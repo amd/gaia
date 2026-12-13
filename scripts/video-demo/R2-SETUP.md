@@ -184,10 +184,11 @@ scripts/testing/upload-evidence.sh pr-1234 chat.png run.log
 - **Images and video** are recognised by their content, not just the extension,
   so a log renamed `.png` is scanned as text. Their bytes are scanned too, so a
   key in EXIF, a PNG text chunk or a GIF comment is caught. Their structure is
-  checked so nothing can hide after the image: a PNG, JPEG, GIF or WebP with
-  data after its end, a BMP or MP4/MOV whose declared sizes don't cover the
-  file exactly, a truncated or malformed file, and a PNG with a compressed text
-  chunk or a private chunk are refused. Pixels can't be scanned, so the helper
+  checked so nothing can hide after the image: a PNG, JPEG, GIF, WebP or WebM
+  with data after its end, a BMP or MP4/MOV whose declared sizes don't cover
+  the file exactly, a truncated or malformed file, a PNG with a compressed text
+  chunk or a private chunk (re-save it without metadata), and a WebM with
+  attached files are refused. Pixels can't be scanned, so the helper
   names each image for you to check by eye for keys, tokens, emails, and
   personal data. Each URL prints as soon as its file is uploaded.
 - **Needs** rclone with the `gaia` remote above (or set `R2_REMOTE`), and this

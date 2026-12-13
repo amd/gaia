@@ -16,9 +16,9 @@ message ids are not counted.
 A file that really is an image or video (by extension and magic bytes) is
 scanned as raw bytes, Latin-1 and UTF-16, so text in its metadata is caught.
 Its structure is checked too, so nothing can hide after the image: a JPEG, GIF,
-PNG or WebP with data after its end, a BMP or MP4/MOV whose declared sizes
-don't cover the file exactly, a truncated file, and a PNG with a compressed
-text chunk or a private chunk are refused. Pixels can't be scanned, so each
+PNG, WebP or WebM with data after its end, a BMP or MP4/MOV whose declared
+sizes don't cover the file exactly, a truncated file, a PNG with a compressed
+text chunk or a private chunk, and a WebM with attached files are refused. Pixels can't be scanned, so each
 image also gets a review-by-eye reminder. Every other file must be UTF-8 text;
 anything else (an archive, gzip, UTF-16) is refused, since a key inside it
 can't be seen. Symlinks are refused.
@@ -43,6 +43,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from gaia.llm.failure_record import matched_pattern_names  # noqa: E402
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+#: Animated PNG chunks: lowercase second letter, but public and registered.
+APNG_CHUNKS = (b"acTL", b"fcTL", b"fdAT")
 
 
 class Unscannable(Exception):
@@ -65,10 +67,14 @@ def _check_png(data):
         if kind == b"zTXt" or (
             kind == b"iTXt" and body.partition(b"\x00")[2][:1] == b"\x01"
         ):
-            raise Unscannable("the PNG has a compressed text chunk")
+            raise Unscannable(
+                "the PNG has a compressed text chunk; re-save it without metadata"
+            )
         # The case bit of a chunk type's second letter marks it private.
-        if len(kind) == 4 and kind[1] & 0x20:
-            raise Unscannable("the PNG has a private chunk")
+        if kind[1] & 0x20 and kind not in APNG_CHUNKS:
+            raise Unscannable(
+                "the PNG has a private chunk; re-save it without metadata"
+            )
         if kind == b"IEND":
             if pos != len(data):
                 raise Unscannable("the PNG has data after its end")
@@ -225,6 +231,91 @@ def _check_iso_media(data):
         pos += size
 
 
+_EBML_HEADER = 0x1A45DFA3
+_SEGMENT = 0x18538067
+_CLUSTER = 0x1F43B675
+_ATTACHMENTS = 0x1941A469
+_VOID, _CRC32 = 0xEC, 0xBF
+#: Elements a Segment may hold (SeekHead, Info, Tracks, Cluster, Cues,
+#: Chapters, Tags, Attachments, Void, CRC-32).
+_SEGMENT_CHILDREN = {
+    0x114D9B74,
+    0x1549A966,
+    0x1654AE6B,
+    _CLUSTER,
+    0x1C53BB6B,
+    0x1043A770,
+    0x1254C367,
+    _ATTACHMENTS,
+    _VOID,
+    _CRC32,
+}
+#: Elements a Cluster may hold (Timestamp, SilentTracks, Position, PrevSize,
+#: SimpleBlock, BlockGroup, EncryptedBlock, Void, CRC-32).
+_CLUSTER_CHILDREN = {0xE7, 0x58D7, 0xA7, 0xAB, 0xA3, 0xA0, 0xAF, _VOID, _CRC32}
+
+
+def _ebml_vint(data, pos, keep_marker):
+    """(value, end, unknown size?) of the EBML variable-length integer at *pos*."""
+    if pos >= len(data) or data[pos] == 0:
+        raise Unscannable("the WebM is malformed")
+    length = 9 - data[pos].bit_length()
+    if pos + length > len(data):
+        raise Unscannable("the WebM is truncated")
+    value = int.from_bytes(data[pos : pos + length], "big")
+    if not keep_marker:
+        value &= (1 << (7 * length)) - 1
+    unknown = not keep_marker and value == (1 << (7 * length)) - 1
+    return value, pos + length, unknown
+
+
+def _ebml_element(data, pos):
+    element, pos, _ = _ebml_vint(data, pos, keep_marker=True)
+    size, pos, unknown = _ebml_vint(data, pos, keep_marker=False)
+    if not unknown and pos + size > len(data):
+        raise Unscannable("the WebM is truncated")
+    return element, pos, None if unknown else pos + size
+
+
+def _check_webm(data):
+    """An EBML header, then one Segment whose children cover the file exactly.
+
+    A Segment or Cluster of unknown size (what a live recorder writes) runs
+    until the next element that can't be its child, so every byte to the end
+    of the file must still be a known element.
+    """
+    element, _, end = _ebml_element(data, 0)
+    if element != _EBML_HEADER or end is None:
+        raise Unscannable("the WebM is malformed")
+    element, pos, seg_end = _ebml_element(data, end)
+    if element != _SEGMENT:
+        raise Unscannable("the WebM is malformed")
+    seg_end = len(data) if seg_end is None else seg_end
+    if seg_end != len(data):
+        raise Unscannable("the WebM has data after its end")
+    while pos < seg_end:
+        element, body, end = _ebml_element(data, pos)
+        if element not in _SEGMENT_CHILDREN:
+            raise Unscannable("the WebM has data it can't account for")
+        if element == _ATTACHMENTS:
+            raise Unscannable("the WebM has attached files")
+        if end is not None:
+            pos = end
+            continue
+        if element != _CLUSTER:
+            raise Unscannable("the WebM is malformed")
+        pos = body
+        while pos < seg_end:
+            element, _, end = _ebml_element(data, pos)
+            if element in _SEGMENT_CHILDREN - {_VOID, _CRC32}:
+                break
+            if element not in _CLUSTER_CHILDREN or end is None:
+                raise Unscannable("the WebM has data it can't account for")
+            pos = end
+    if pos != seg_end:
+        raise Unscannable("the WebM has data after its end")
+
+
 def _is_png(head):
     return head.startswith(PNG_SIGNATURE)
 
@@ -264,7 +355,7 @@ MEDIA = {
     ".bmp": (_is_bmp, _check_bmp),
     ".mp4": (_is_iso_media, _check_iso_media),
     ".mov": (_is_iso_media, _check_iso_media),
-    ".webm": (_is_webm, lambda data: None),
+    ".webm": (_is_webm, _check_webm),
 }
 
 
@@ -521,13 +612,13 @@ def main(argv):
         return 2
     refused = 0
     if ref is not None:
-        for kind in matched_pattern_names(ref):
+        for kind in _pattern_hits(ref):
             refused += 1
             _refuse(f"the ref contains a {kind}; pick a plain ref like pr-1234")
     for index, name in enumerate(argv, 1):
         path = Path(name)
         # A name that matches is never echoed: it is the secret.
-        name_hits = matched_pattern_names(path.name)
+        name_hits = _pattern_hits(path.name)
         if name_hits:
             refused += len(name_hits)
             for kind in name_hits:

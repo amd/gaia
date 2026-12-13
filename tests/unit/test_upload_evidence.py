@@ -313,7 +313,7 @@ def test_a_key_in_other_media_metadata_is_refused(tmp_path, capsys, name, data):
         ),
         (_png()[:-6], "truncated"),
         (b"\x89PNG\r\n\x1a\n" + LEAK.encode(), "truncated"),
-        (_png(_chunk(b"zTXt", b"c\x00\x00not-deflate")), "compressed text chunk"),
+        (_png(_chunk(b"zTXt", b"c\x00\x00not-deflate")), "re-save it without"),
         (_png(_chunk(b"zTXt", b"c\x00\x00" + zlib.compress(b"hi"))), "compressed text"),
         (
             _png(_chunk(b"iTXt", b"XML\x00\x01\x00en\x00\x00" + zlib.compress(b"hi"))),
@@ -565,6 +565,25 @@ def _gif_with_comment(comment):
     return GIF_1X1[: 13 + 6] + b"\x21\xfe" + blocks + b"\x00" + GIF_1X1[13 + 6 :]
 
 
+def _ebml(element_id, body, unknown_size=False):
+    if unknown_size:
+        return element_id + b"\x01" + b"\xff" * 7 + body
+    return element_id + b"\x01" + len(body).to_bytes(7, "big") + body
+
+
+EBML_HEADER = _ebml(b"\x1a\x45\xdf\xa3", _ebml(b"\x42\x82", b"webm"))
+SEGMENT, CLUSTER = b"\x18\x53\x80\x67", b"\x1f\x43\xb6\x75"
+INFO = _ebml(b"\x15\x49\xa9\x66", _ebml(b"\x2a\xd7\xb1", b"\x0f\x42\x40"))
+BLOCKS = _ebml(b"\xe7", b"\x00") + _ebml(b"\xa3", b"\x81\x00\x00\x80" + b"\x11" * 40)
+
+
+def _webm(live=False, extra=b""):
+    if live:
+        clusters = _ebml(CLUSTER, BLOCKS, unknown_size=True) * 2
+        return EBML_HEADER + _ebml(SEGMENT, INFO + clusters + extra, unknown_size=True)
+    return EBML_HEADER + _ebml(SEGMENT, INFO + _ebml(CLUSTER, BLOCKS) + extra)
+
+
 REAL_MEDIA = {
     "png": ("shot.png", lambda: _pillow("PNG")),
     "jpeg": ("shot.jpg", lambda: _pillow("JPEG")),
@@ -582,6 +601,9 @@ REAL_MEDIA = {
     "bmp-mono": ("shot.bmp", lambda: _pillow("BMP", mode="1")),
     "bmp-rgba": ("shot.bmp", lambda: _pillow("BMP", mode="RGBA")),
     "mp4": ("clip.mp4", lambda: _mp4()),
+    "webm": ("clip.webm", lambda: _webm()),
+    "webm-live-unknown-sizes": ("clip.webm", lambda: _webm(live=True)),
+    "png-animated": ("anim.png", lambda: _pillow("PNG", frames=2)),
     "mov-open-ended-mdat": (
         "clip.mov",
         lambda: _mp4(_box(b"moov"), struct.pack(">I4s", 0, b"mdat") + b"\x00" * 99),
@@ -603,7 +625,7 @@ def test_real_encoder_output_is_cleared_for_review_by_eye(tmp_path, capsys, case
 
 @pytest.mark.parametrize(
     "case",
-    ["png", "jpeg", "jpeg-progressive-exif", "gif", "gif-1x1", "webp-lossy"],
+    ["png", "jpeg", "jpeg-progressive-exif", "gif", "gif-1x1", "webp-lossy", "webm"],
 )
 def test_data_after_an_image_ends_is_refused(tmp_path, capsys, case):
     name, build = REAL_MEDIA[case]
@@ -724,6 +746,43 @@ def test_a_malformed_image_is_refused(tmp_path, capsys, name, data, reason):
     code, err = _scan(capsys, _write(tmp_path, name, data))
     assert code == 1
     assert "can't be scanned" in err and reason in err
+
+
+@pytest.mark.parametrize(
+    "data, reason",
+    [
+        (_webm(live=True) + TRAILER, "the WebM"),
+        (_webm(live=True, extra=TRAILER), "the WebM"),
+        (_webm(extra=_ebml(b"\x19\x41\xa4\x69", TRAILER)), "attached files"),
+        (_webm()[:-5], "truncated"),
+        (EBML_HEADER + _ebml(b"\x1f\x43\xb6\x75", BLOCKS), "malformed"),
+        (b"\x1a\x45\xdf\xa3" + TRAILER, "the WebM"),
+        (_webm(live=True, extra=_ebml(b"\x1f\x8b\x08\x00", b"x")), "can't account for"),
+    ],
+    ids=[
+        "live-trailer",
+        "live-trailer-inside-segment",
+        "attachment",
+        "truncated",
+        "no-segment",
+        "magic-only",
+        "live-unknown-element",
+    ],
+)
+def test_a_webm_that_cannot_be_accounted_for_is_refused(tmp_path, capsys, data, reason):
+    code, err = _scan(capsys, _write(tmp_path, "clip.webm", data))
+    assert code == 1
+    assert "can't be scanned" in err and reason in err
+    assert "review by eye" not in err
+
+
+def test_an_encoded_key_in_a_file_name_or_ref_is_refused(tmp_path, capsys):
+    hidden = base64.urlsafe_b64encode(LEAK.encode()).decode().rstrip("=")
+    code, err = _scan(capsys, _write(tmp_path, f"{hidden}.log", b"clean\n"))
+    assert code == 1 and "in its name" in err and hidden not in err
+    clean = _write(tmp_path, "run.log", b"clean\n")
+    code, err = _scan(capsys, clean, ref=hidden)
+    assert code == 1 and "the ref contains a" in err
 
 
 def test_a_key_split_across_gif_comment_sub_blocks_is_caught(tmp_path, capsys):

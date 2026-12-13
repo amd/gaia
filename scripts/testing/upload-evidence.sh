@@ -16,7 +16,7 @@
 # Every file is copied to a private temp dir, and that copy is what gets scanned
 # and uploaded, so a file that changes after the scan can't leak. The scan
 # (scan_evidence.py, using the patterns of gaia.llm.failure_record) checks each
-# file, its name and the ref, after stripping ANSI codes, undoing URL-encoding,
+# file, its name and the ref, each after stripping ANSI codes, undoing URL-encoding,
 # decoding base64 runs and joining tokens broken across lines; text files are
 # also checked for long random-looking strings (unlabelled keys). One hit, a
 # non-media file that isn't UTF-8 text (an archive, gzip, UTF-16), or a symlink
