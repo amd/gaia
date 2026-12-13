@@ -80,13 +80,16 @@ def _cpu_only(ram_gb: float) -> dict:
     }
 
 
-def _recommend(info, version="2026.50.3"):
+def _recommend(info, version="2026.50.3", downloaded=()):
     class FakeClient:
         def get_system_info(self, timeout=None):
             return info
 
         def health_check(self):
             return {"version": version} if version else {}
+
+        def check_model_available(self, model_id):
+            return model_id in downloaded
 
     model_id, skipped, _ = lc.recommend_default_chat_model(FakeClient())
     return model_id, dict(skipped)
@@ -324,6 +327,12 @@ class TestDefaultPick:
         model_id, skipped = _recommend(info)
         assert model_id != lc.LARGE_DEFAULT_MODEL_NAME
         assert "disk" in skipped[lc.LARGE_DEFAULT_MODEL_NAME]
+
+    def test_a_small_disk_keeps_it_when_already_downloaded(self):
+        info = _strix_halo_linux(128, 96, 15.8)
+        info["model_storage"] = {"free_bytes": 30e9}
+        model_id, _ = _recommend(info, downloaded={lc.LARGE_DEFAULT_MODEL_NAME})
+        assert model_id == lc.LARGE_DEFAULT_MODEL_NAME
 
     def test_ladder_is_largest_first(self):
         assert lc.DEFAULT_MODEL_LADDER[:2] == (

@@ -395,6 +395,7 @@ func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) model
 			note = "The model you chose last isn't listed: " + cerr.Error()
 		}
 		entries = lemonade.OnlyProvenNPU(entries, chosen)
+		entries = lemonade.OnlyTestedEngines(entries, chosen, readExperimental())
 	}
 	return modelsMsg{source: c, entries: entries, capacity: line, err: err, note: note}
 }
@@ -1088,6 +1089,10 @@ func (m Model) View() string {
 			label := entryName(e, m.chosen())
 			if e.Featured() && !e.Recommended.Custom {
 				label = "★ " + label
+			}
+			// Plain text: the whole row takes one style below.
+			if e.BackendUntested() {
+				label += " · " + lemonade.UntestedBackendTag
 			}
 			if rank, note, ok := lemonade.Rank(e.Model.ID); ok {
 				label += fmt.Sprintf(" · #%d %s", rank, note)

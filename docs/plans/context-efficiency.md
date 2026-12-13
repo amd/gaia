@@ -298,18 +298,21 @@ as today.
 - **Failure is loud.** If the summary call raises, returns nothing (a reasoning model
   that spent its cap thinking), or the summary file is damaged, GAIA logs a WARNING,
   tells the user ("Couldn't summarize earlier messages (reason), so N older turns are
-  out of the model's view"), and drops the oldest turns as today. There is no retry
-  loop; the next overflow tries again.
+  out of the model's view"). A stored summary still in force stays first in view and
+  only the turns after it that still overflow drop; without one, the oldest turns drop
+  as today. There is no retry loop; the next overflow tries again.
 - **Visible.** The chat shows "Summarized N earlier turns so this conversation can
   keep going; the full messages are still saved". The context panel fills its
   existing `summarized` field (`context_state()`: turns folded, tokens before and
   after).
-- **On by default, except in Light mode.** It replaces dropping old turns. The
+- **On by default, in every mode.** It replaces dropping old turns. The
   user turns it off under Settings › Memory (**Summarize long chats**), saved as
   `history_compaction` in `~/.gaia/config.json`, which the Agent UI, the sidecar and
-  the TUI all read. Light mode (`harness_mode`) never summarizes, so a small PC
-  makes no extra model calls; the switch says so. `GAIA_HISTORY_COMPACTION`
-  (`on`/`off`) overrides both, for evals and debugging.
+  the TUI all read. Light mode (`harness_mode`) summarizes too: dropping turns lost
+  facts on the small PCs that pick it (1 of 11 recalled in a 53-turn chat at 32K,
+  10–11 with summaries), and a fold costs only an occasional summary call
+  (#10224). `GAIA_HISTORY_COMPACTION` (`on`/`off`) overrides the switch, for evals
+  and debugging.
   - Merging needs the flagship eval in CI with no regression in
     `context_retention`, `memory` or `gaia_memory`. Those scenarios are 3–5 short
     turns and rarely reach a fold, so a long-chat recall scenario is still owed to

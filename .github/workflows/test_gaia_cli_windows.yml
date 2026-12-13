@@ -50,6 +50,9 @@ on:
       - 'src/gaia/chat/**'
       - 'src/gaia/rag/**'
       - 'src/gaia/schedule/**'
+      - 'src/gaia/messaging/__init__.py'
+      - 'src/gaia/messaging/telegram.py'
+      - 'src/gaia/messaging/telegram_api.py'
       - 'src/gaia/daemon/sidecars/**'
       - 'tests/unit/conftest.py'
       - 'tests/unit/test_daemon_secret_acl.py'
@@ -63,6 +66,13 @@ on:
       - 'tests/integration/test_llm.py'
       - 'tests/unit/test_asr.py'
       - 'tests/unit/test_lemonade_speech.py'
+      - 'tests/integration/conftest.py'
+      - 'tests/integration/test_media_live.py'
+      - 'tests/integration/test_model_add_live.py'
+      - 'tests/integration/test_schedule_live.py'
+      - 'tests/integration/test_browser_use_agent_live.py'
+      - 'tests/integration/test_telegram_live.py'
+      - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
@@ -107,6 +117,9 @@ on:
       - 'src/gaia/chat/**'
       - 'src/gaia/rag/**'
       - 'src/gaia/schedule/**'
+      - 'src/gaia/messaging/__init__.py'
+      - 'src/gaia/messaging/telegram.py'
+      - 'src/gaia/messaging/telegram_api.py'
       - 'src/gaia/daemon/sidecars/**'
       - 'tests/unit/conftest.py'
       - 'tests/unit/test_daemon_secret_acl.py'
@@ -120,6 +133,13 @@ on:
       - 'tests/integration/test_llm.py'
       - 'tests/unit/test_asr.py'
       - 'tests/unit/test_lemonade_speech.py'
+      - 'tests/integration/conftest.py'
+      - 'tests/integration/test_media_live.py'
+      - 'tests/integration/test_model_add_live.py'
+      - 'tests/integration/test_schedule_live.py'
+      - 'tests/integration/test_browser_use_agent_live.py'
+      - 'tests/integration/test_telegram_live.py'
+      - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
   merge_group:
   workflow_dispatch:
@@ -476,6 +496,82 @@ jobs:
               echo [SUCCESS] Lemonade client integration tests passed successfully
               echo ================================================================
           )
+
+      # The speech tests above mock Lemonade; this sends real audio to real
+      # Whisper and Kokoro and checks the words come back.
+      - name: Speech in and out on real models
+        shell: cmd
+        timeout-minutes: 30
+        env:
+          PYTHONUTF8: 1
+          GAIA_RUN_MEDIA_LIVE: '1'
+          HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+          HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+        run: |
+          call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
+          python -m pytest tests\integration\test_media_live.py -k "whisper" -v -rs --tb=short --capture=sys
+          exit /b %ERRORLEVEL%
+
+      # `gaia model add` is otherwise tested only against mocks: add a small
+      # GGUF from its link, chat with it (its first use registers and downloads
+      # it on this real Lemonade), then remove it.
+      - name: Add a model from a Hugging Face link and chat with it
+        shell: cmd
+        timeout-minutes: 30
+        env:
+          PYTHONUTF8: 1
+          GAIA_RUN_MODEL_ADD_LIVE: '1'
+          HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+          HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+        run: |
+          call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
+          python -m pytest tests\integration\test_model_add_live.py -v -rs --tb=short --capture=sys
+          exit /b %ERRORLEVEL%
+
+      # Every other scheduler test fakes the agent: schedule a prompt a minute
+      # ahead, let `gaia schedule daemon` fire it, and read Gemma's answer from
+      # the file sink.
+      - name: A scheduled prompt fires and a real model answers
+        shell: cmd
+        timeout-minutes: 15
+        env:
+          PYTHONUTF8: 1
+          GAIA_RUN_SCHEDULE_LIVE: '1'
+        run: |
+          call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
+          python -m pytest tests\integration\test_schedule_live.py -v -rs --tb=short --capture=sys
+          exit /b %ERRORLEVEL%
+
+      # The live-browser driver is tested in real Chromium, but nothing showed a
+      # model choosing the browser tools: one gaiapy turn on Gemma opens a local
+      # page, clicks, and must report the code word the click reveals.
+      - name: A real model drives the live browser
+        shell: cmd
+        timeout-minutes: 30
+        env:
+          PYTHONUTF8: 1
+          GAIA_RUN_BROWSER_AGENT_LIVE: '1'
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}\playwright-browsers
+        run: |
+          call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
+          python -m pip install "playwright>=1.45.0" || exit /b 1
+          python -m playwright install chromium || exit /b 1
+          python -m pytest tests\integration\test_browser_use_agent_live.py -v -rs --tb=short --capture=sys
+          exit /b %ERRORLEVEL%
+
+      # The Telegram adapter's tests fake the model: run the real adapter and
+      # Bot API client against a fake Bot API on loopback, and require Gemma's
+      # streamed answer to be what the chat is left showing.
+      - name: A Telegram message is answered by a real model
+        shell: cmd
+        timeout-minutes: 15
+        env:
+          PYTHONUTF8: 1
+          GAIA_RUN_TELEGRAM_LIVE: '1'
+        run: |
+          call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
+          python -m pytest tests\integration\test_telegram_live.py -v -rs --tb=short --capture=sys
+          exit /b %ERRORLEVEL%
 
       - name: Debug GAIA Logs on Failure
         if: failure()

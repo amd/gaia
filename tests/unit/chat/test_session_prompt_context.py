@@ -132,7 +132,7 @@ def test_the_agent_ui_names_its_scheduled_tasks_page(gaia_docs):
     finally:
         agent.__del__()
 
-    assert "**Scheduled tasks** in the sidebar" in context
+    assert "**Scheduled** in the sidebar" in context
     assert "never say scheduling is unavailable" in context
 
 
@@ -140,7 +140,7 @@ def test_the_agent_ui_names_its_scheduled_tasks_page(gaia_docs):
 def test_other_front_ends_get_no_scheduled_tasks_line(gaia_docs, surface):
     agent = _build(allowed_paths=[str(gaia_docs)], surface=surface)
     try:
-        assert "Scheduled tasks" not in agent.system_prompt + agent.session_context
+        assert "**Scheduled**" not in agent.system_prompt + agent.session_context
     finally:
         agent.__del__()
 
@@ -158,7 +158,7 @@ def test_only_the_agent_ui_is_pointed_at_scheduled_tasks(gaia_docs, surface):
     finally:
         agent.__del__()
 
-    assert ("Scheduled tasks" in context) == (surface == "agent_ui")
+    assert ("**Scheduled**" in context) == (surface == "agent_ui")
 
 
 # Gemma follows whichever of two contradicting lines it read last, so no

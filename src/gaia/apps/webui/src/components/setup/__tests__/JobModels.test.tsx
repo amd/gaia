@@ -25,6 +25,22 @@ const get = () => within(screen.getByRole('region', { name: "What you'll get" })
 const fact = (term: string) => get().getByText(term).closest('div') as HTMLElement;
 const pending = (p: SetupPlan) => pendingDownloads(p.catalog!, current).map((e) => e.id);
 
+describe('models by job: the document model row', () => {
+    const docs = () => screen.getByRole('checkbox', { name: /Search your documents|embeddinggemma/i }).closest('li') as HTMLElement;
+
+    it('says On this PC once the model is downloaded', () => {
+        render(<Harness plan={plan([QWEN_READS, { ...EMBED, downloaded: true, size_gb: 0 }])} />);
+        expect(docs()).toHaveTextContent('On this PC');
+        expect(docs()).not.toHaveTextContent('checked during setup');
+    });
+
+    it('says its file is on this PC when nothing is left to download, not "0.0 GB"', () => {
+        render(<Harness plan={plan([QWEN_READS, { ...EMBED, downloaded: false, size_gb: 0, partial: false }])} />);
+        expect(docs()).toHaveTextContent('On this PC, checked during setup');
+        expect(docs()).not.toHaveTextContent('0.0 GB');
+    });
+});
+
 describe('models by job: support labels', () => {
     it('marks verified models and explains the label', () => {
         render(<Harness plan={REAL()} />);
@@ -46,6 +62,16 @@ describe('models by job: support labels', () => {
         expect(screen.queryByText(/we haven't tested it/)).not.toBeInTheDocument();
         fireEvent.click(chat(/My own model/));
         expect(screen.getByRole('note')).toHaveTextContent("GAIA will use this model, but we haven't tested it.");
+    });
+
+    it('tags a model on an untested backend apart from its own Untested tag', () => {
+        const loom = entry({ id: 'Qwen3-8B-Loom', name: 'Qwen3 8B Loom', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', backend_untested: true, recipe: 'loom' });
+        render(<Harness plan={plan([QWEN_READS, GEMMA_CHAT, EMBED, loom])} />);
+        fireEvent.click(screen.getByText('Show untested models (1)'));
+        const row = chat(/Qwen3 8B Loom/).closest('li')!;
+        expect(within(row).getByText('Untested backend')).toHaveClass('is-untested-backend');
+        expect(within(row).getByText('Untested')).toHaveClass('is-untested');
+        expect(chat(/Qwen3\.6-35B-A3B/).closest('li')).not.toHaveTextContent('Untested backend');
     });
 
     it('opens the untested models when the chat model already is one', () => {

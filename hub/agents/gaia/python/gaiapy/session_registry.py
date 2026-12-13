@@ -148,6 +148,8 @@ def _carry_session_state(old: Any, new: Any, session_id: str) -> None:
     old_dir = getattr(getattr(old, "config", None), "working_directory", None)
     if old_dir is not None and getattr(new, "config", None) is not None:
         new.config.working_directory = old_dir
+    # Re-checked against the copied grants at the next turn's start.
+    new._granted_workspace = getattr(old, "_granted_workspace", None)
     failures = []
     for name in list(getattr(old, "loaded_skills", None) or {}):
         try:

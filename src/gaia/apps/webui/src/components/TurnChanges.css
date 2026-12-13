@@ -59,7 +59,6 @@
     gap: 6px;
 }
 
-.turn-changes-warning,
 .turn-changes.is-error {
     display: flex;
     gap: 6px;
@@ -135,8 +134,6 @@
 /* Where Undo would be, on an agent that keeps no record to undo from. */
 .turn-changes.is-unavailable {
     display: flex;
-    gap: 6px;
-    align-items: flex-start;
+    flex-wrap: wrap;
     color: var(--text-muted);
 }
-.turn-changes.is-unavailable svg { flex-shrink: 0; margin-top: 2px; }

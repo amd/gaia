@@ -386,9 +386,11 @@ def run(host: str = HOST) -> None:
 
     # GAIA's own private, self-contained Lemonade instance (#3121), which the
     # daemon starts at boot and stops at shutdown.
-    from gaia.daemon.lemonade import EmbeddedLemonadeOwner
+    from gaia.daemon.lemonade import EmbeddedLemonadeOwner, restore_cloud_keys
 
-    lemonade_owner = EmbeddedLemonadeOwner(owner_pid=pid)
+    lemonade_owner = EmbeddedLemonadeOwner(
+        owner_pid=pid, restore_keys=restore_cloud_keys
+    )
 
     # The front ends using it: unload its models when the last app closes, and
     # stop it after the configured idle time with nobody connected.
@@ -396,12 +398,16 @@ def run(host: str = HOST) -> None:
     from gaia.daemon.relay import RelayTurns
 
     relay_turns = RelayTurns()
+
     # An idle sidecar does not hold the models; a turn relayed to one does.
+    def _relaying() -> bool:
+        return relay_turns.count > 0
+
     lemonade_clients = LemonadeClients(
         lemonade_owner,
-        busy=lambda: relay_turns.count > 0,
+        busy=_relaying,
         agent_pids=registry.process_ids,
-        stop_agents=registry.stop_idle,
+        stop_agents=lambda: registry.stop_idle(busy=_relaying),
     )
 
     # The machine's model server. The daemon owns the process: front-ends ask

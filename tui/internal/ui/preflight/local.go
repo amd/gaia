@@ -318,7 +318,7 @@ func (l localRunner) checkBinary(_ context.Context, cfg Config) Row {
 				"right program to run.", found.Unverified, catalog.SentinelName)
 		row.Remedy = Remedy{
 			Action:  "Install it again so the install can finish and verify itself.",
-			Command: catalog.InstallCommand(cfg.AgentID),
+			Command: catalog.InstallCommand,
 			Where:   catalog.AgentDocsURL,
 		}
 		row.Raw = found.Unverified
@@ -650,7 +650,7 @@ func checkLocalModelDownloaded(ctx context.Context, base, picked string, row Row
 		return row
 	}
 	for _, m := range models {
-		if strings.EqualFold(strings.TrimPrefix(m.ID, "user."), strings.TrimPrefix(picked, "user.")) {
+		if lemonade.SameLocalID(m.ID, picked) {
 			row.State = StateOK
 			row.Line = "downloaded — chat uses " + picked
 			return row

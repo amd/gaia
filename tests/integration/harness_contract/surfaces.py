@@ -3,8 +3,8 @@
 """The three ways a person reaches the GAIA agent, each driven as its app drives it.
 
 - ``ui``: the Agent UI backend's HTTP API, with the headers the desktop app sends.
-- ``cli``: ``gaia -p`` on an installed build, where the agent is its own program
-  and the turn goes through GAIA's background service.
+- ``cli``: ``gaia -p`` on an installed build: gaiacpp runs itself, and the Python
+  agent, not in that process, runs through GAIA's background service.
 - ``stdio``: the agent as the terminal UI's child, one JSON event per line.
 
 Plus ``print``: the agent's own one-shot run with no service in between
@@ -170,10 +170,24 @@ def ask_ui(
 
 
 def ask_cli(
-    world: World, text: str, *flags: str, timeout: float = TURN_TIMEOUT_S
+    world: World,
+    text: str,
+    *flags: str,
+    timeout: float = TURN_TIMEOUT_S,
+    harness: Optional[str] = None,
 ) -> Turn:
+    """`gaia -p` on the world's harness: gaiapy through the service, gaiacpp itself."""
     done = world.run(
-        [*INSTALLED_GAIA, "-p", text, "--output-format", "json", *flags],
+        [
+            *INSTALLED_GAIA,
+            "-p",
+            text,
+            "--harness",
+            harness or world.harness,
+            "--output-format",
+            "json",
+            *flags,
+        ],
         timeout=timeout,
     )
     return _printed_turn(done, "gaia -p")
@@ -184,15 +198,15 @@ def ask_print(
 ) -> Turn:
     """One ``-p`` run of *world*'s agent itself, with *env* added to its environment.
 
-    gaiacpp runs as its own program; the Python agent through ``gaia -p``,
-    which runs it in the same process when it is importable.
+    gaiacpp runs as its own program; the Python agent through ``gaia -p
+    --harness gaiapy``, which runs it in the same process when it is importable.
     """
     if world.harness == "gaiacpp":
         binary = gaiacpp_binary()
         assert binary is not None
         argv, program = [str(binary)], "gaiacpp -p"
     else:
-        argv, program = list(OWN_GAIA), "gaia -p"
+        argv, program = [*OWN_GAIA, "--harness", "gaiapy"], "gaia -p --harness gaiapy"
         env = {"PYTHONPATH": source_agent_path(world), **env}
     done = world.run(
         [*argv, "-p", text, "--output-format", "json", *flags], timeout=timeout, **env

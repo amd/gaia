@@ -42,7 +42,7 @@ function withSlot(text: string, node: ReactNode): ReactNode {
     return <>{before}{node}{after}</>;
 }
 
-const Size = ({ text }: { text: string }) => <bdi dir="ltr">{text}</bdi>;
+const Size = ({ text }: { text: string }) => <bdi dir="ltr" className="features-size">{text}</bdi>;
 
 /** A change on its way to the server: shown at once, since applying it reloads models. */
 type Pending = { mode: HarnessUpdate['mode'] } | { part: HarnessPartId; on: boolean };

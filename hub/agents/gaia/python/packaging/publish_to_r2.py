@@ -65,25 +65,23 @@ inferred from the filename when the suffix is omitted.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import sys
 from pathlib import Path
-
-import requests
 
 # The helpers both Agent Hub publishers share live in util/.
 sys.path.insert(0, str(Path(__file__).resolve().parents[5] / "util"))
 from hub_r2_publish import (  # noqa: E402
     DIRECT_UPLOAD_THRESHOLD,
-    PUBLISH_PATH,
+    Artifact,
     _download_published,
     _listed_sha256,
     _load_manifest,
     _r2_credentials,
     _read_token,
     _sha256_file,
-    _upload_to_r2,
+    read_publish_response,
+    send_publish,
 )
 
 # filename prefix -> (component, installed executable stem). Sidecar only: the
@@ -175,7 +173,6 @@ def publish_one(
     local_sha, size = _sha256_file(artifact_path)
     agent_id = str(manifest["id"])
     version = str(manifest["version"])
-    publish_url = f"{base_url.rstrip('/')}{PUBLISH_PATH}"
 
     print(
         f"[publish] {component}/{platform_key} {filename} ({size} bytes, "
@@ -183,139 +180,19 @@ def publish_one(
         flush=True,
     )
 
-    # Oversized artifacts cannot travel through the Worker at all, so they go
-    # straight to R2 and the POST below only carries their coordinates.
-    by_reference = size >= DIRECT_UPLOAD_THRESHOLD
-    if by_reference:
-        # Check BEFORE uploading. The Worker's by-reference immutability guard
-        # keys on the agent manifest and therefore fires only AFTER this PUT
-        # would already have replaced the published bytes — leaving the catalog
-        # describing the old artifact while R2 serves the new one, and the 409
-        # handler below re-downloading the bytes it just overwrote and happily
-        # agreeing with itself. Skipping the upload keeps that 409 meaningful.
-        download_url = f"{base_url.rstrip('/')}/agents/{agent_id}/{version}/{filename}"
-        head = requests.head(download_url, timeout=60, allow_redirects=True)
-        if head.status_code == 200:
-            print(
-                f"[publish] {filename} is already in R2 — not overwriting it; "
-                "the POST below verifies the stored bytes against this build.",
-                flush=True,
-            )
-        else:
-            _upload_to_r2(
-                artifact_path, f"agents/{agent_id}/{version}/{filename}", local_sha
-            )
-
-    with contextlib.ExitStack() as stack:
-        files = {
-            "manifest": (
-                "gaia-agent.yaml",
-                manifest_path.read_bytes(),
-                "application/x-yaml",
-            ),
-        }
-        if by_reference:
-            files["artifact_ref_filename"] = (None, filename)
-            files["artifact_ref_sha256"] = (None, local_sha)
-            files["artifact_ref_size"] = (None, str(size))
-            files["artifact_ref_content_type"] = (None, "application/octet-stream")
-        else:
-            fh = stack.enter_context(artifact_path.open("rb"))
-            files["artifact"] = (filename, fh, "application/octet-stream")
-        # The docs ride on every POST so the catalog index always reflects the
-        # latest published copy; Workers predating a field ignore the unknown part.
-        for dest, payload in docs.items():
-            field, upload_name, content_type = DOC_PARTS[dest]
-            files[field] = (upload_name, payload, content_type)
-        resp = requests.post(
-            publish_url,
-            headers={"authorization": f"Bearer {token}"},
-            files=files,
-            timeout=300,
-        )
-
-    published_now = False
-    if resp.status_code == 201:
-        body = resp.json()
-        server_sha = body.get("published", {}).get("artifact", {}).get("sha256")
-        if server_sha != local_sha:
-            raise SystemExit(
-                f"error: integrity check FAILED for {filename}: Worker stored "
-                f"sha256={server_sha} but local sha256={local_sha}. The upload was "
-                "corrupted in transit; failing loudly."
-            )
-        published_now = True
-        n = body.get("published", {}).get("version_artifacts", "?")
-        print(
-            f"[publish] OK 201 — stored, server sha256 verified. "
-            f"{agent_id}@{version} now has {n} artifact(s).",
-            flush=True,
-        )
-    elif resp.status_code == 409:
-        # Only version_exists means "already published". artifact_mismatch /
-        # artifact_unverifiable / id_conflict / manifest_mismatch say the catalog
-        # was NOT modified, and concurrent_publish_conflict says a racing publish
-        # left the stored file disagreeing with the catalog -- reconciling any of
-        # those would report success for a release installs cannot use.
-        error_code = ""
-        try:
-            error_code = str(resp.json().get("error", {}).get("code", ""))
-        except ValueError:
-            pass
-        if error_code != "version_exists":
-            raise SystemExit(
-                f"error: publish of {filename} was rejected with HTTP 409 "
-                f"{error_code or '(no error code)'} -- this is NOT 'already "
-                f"published' and the Worker did not record it in the catalog. "
-                f"{resp.text[:500]}"
-            )
-        # Already published. A racing publish can still have overwritten the
-        # stored bytes, so check them against the checksum installs verify.
-        remote_sha, remote_size = _download_published(
-            base_url, agent_id, version, filename
-        )
-        listed_sha = _listed_sha256(base_url, agent_id, version, filename)
-        if remote_sha != listed_sha:
-            raise SystemExit(
-                f"error: concurrent_publish_conflict: {filename} at "
-                f"{agent_id}@{version} serves sha256={remote_sha} but the catalog "
-                f"lists {listed_sha}, so installs fail their checksum check. A "
-                "racing publish overwrote the committed file. Release a new "
-                "version to replace this one."
-            )
-        if remote_sha == local_sha:
-            print(
-                "[publish] OK 409 — already published with identical bytes "
-                "(idempotent no-op).",
-                flush=True,
-            )
-        elif strict_immutable:
-            raise SystemExit(
-                f"error: {filename} is already published at {agent_id}@{version} "
-                f"with a DIFFERENT sha256 (remote={remote_sha}, local={local_sha}). "
-                "Published artifacts are immutable — bump the version to change it."
-            )
-        else:
-            # A rebuild of an already-released version. Neither Go nor
-            # PyInstaller is byte-reproducible, so re-running any published
-            # version lands here every time -- that is a no-op to skip, not a
-            # failure. The PUBLISHED bytes are authoritative: report their hash
-            # and size so the lock describes what the hub actually serves, never
-            # this run's throwaway rebuild.
-            print(
-                f"::warning::{filename} is already published at "
-                f"{agent_id}@{version} and this rebuild differs "
-                f"(remote={remote_sha[:12]}…, local={local_sha[:12]}…). Keeping "
-                f"the published bytes. If you meant to ship a CHANGE, bump the "
-                f"version — a published version can never be replaced.",
-                flush=True,
-            )
-            local_sha, size = remote_sha, remote_size
-    else:
-        raise SystemExit(
-            f"error: publish of {filename} failed: HTTP {resp.status_code} "
-            f"{resp.text[:500]}"
-        )
+    doc_parts = {}
+    for dest, payload in docs.items():
+        field, upload_name, content_type = DOC_PARTS[dest]
+        doc_parts[field] = (upload_name, payload, content_type)
+    art = Artifact(base_url, agent_id, version, artifact_path, local_sha, size)
+    resp = send_publish(art, manifest_path, token, doc_parts)
+    local_sha, size, published_now = read_publish_response(
+        resp,
+        art,
+        strict_immutable,
+        download_published=_download_published,
+        listed_sha256=_listed_sha256,
+    )
 
     stem = EXECUTABLE_STEMS[component]
     executable = f"{stem}.exe" if filename.endswith(".exe") else stem

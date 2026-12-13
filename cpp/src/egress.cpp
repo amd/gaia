@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/egress.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -24,12 +25,6 @@ bool isHex(unsigned char c) { return isDigit(c) || (c >= 'a' && c <= 'f') || (c 
 // Python's \w: letters, digits and underscore, any non-ASCII byte standing in for a Unicode letter.
 bool isWord(unsigned char c) { return isAlnum(c) || c == '_' || c >= 0x80; }
 char lower(unsigned char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c); }
-
-std::string lowerAscii(const std::string& s) {
-    std::string out(s);
-    for (auto& c : out) c = lower(static_cast<unsigned char>(c));
-    return out;
-}
 
 int hexValue(unsigned char c) {
     if (isDigit(c)) return c - '0';
@@ -152,7 +147,7 @@ bool wordAt(const std::string& text, size_t at, std::string_view word) {
 
 // Python's _NEGATED, searched in one sentence's text before a match.
 bool negated(const std::string& clause) {
-    const std::string l = lowerAscii(clause);
+    const std::string l = detail::lowerAscii(clause);
     static const std::string_view words[] = {"don't", "dont", "never", "no", "without", "avoid", "stop"};
     for (size_t i = 0; i < l.size(); ++i) {
         for (const auto& w : words) {
@@ -204,7 +199,7 @@ size_t urlMatchAt(const std::string& text, size_t at) {
         return std::string::npos;
     };
     size_t end = std::string::npos;
-    const std::string head = lowerAscii(text.substr(at, 8));
+    const std::string head = detail::lowerAscii(text.substr(at, 8));
     for (const char* scheme : {"https://", "http://"}) {
         if (head.rfind(scheme, 0) == 0) {
             end = domain(at + std::char_traits<char>::length(scheme));
@@ -236,13 +231,6 @@ std::string afterScheme(const std::string& url) {
 std::string rstripSlash(std::string s) {
     while (!s.empty() && s.back() == '/') s.pop_back();
     return s;
-}
-
-std::string trimSpace(const std::string& s) {
-    size_t b = 0, e = s.size();
-    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
-    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
-    return s.substr(b, e - b);
 }
 
 void stringsOf(const json& value, std::vector<std::string>& out) {
@@ -301,7 +289,7 @@ struct SplitUrl {
 
 SplitUrl splitUrl(const std::string& url) {
     SplitUrl out;
-    std::string u = url.find("://") != std::string::npos ? trimSpace(url) : "http://" + trimSpace(url);
+    std::string u = url.find("://") != std::string::npos ? detail::trimAllSpace(url) : "http://" + detail::trimAllSpace(url);
     u.erase(std::remove_if(u.begin(), u.end(), [](char c) { return c == '\t' || c == '\r' || c == '\n'; }),
             u.end());
     std::string rest = u;
@@ -354,7 +342,7 @@ SplitUrl splitUrl(const std::string& url) {
     } else {
         hostname = hostinfo.substr(0, hostinfo.find(':'));
     }
-    hostname = lowerAscii(hostname);
+    hostname = detail::lowerAscii(hostname);
     return out;
 }
 
@@ -476,7 +464,7 @@ std::vector<std::string> tokensOf(const std::string& text) {
             alpha = alpha || isAlpha(at(j));
             ++j;
         }
-        if (j - i >= 8 && digit && alpha) found.push_back(lowerAscii(text.substr(i, j - i)));
+        if (j - i >= 8 && digit && alpha) found.push_back(detail::lowerAscii(text.substr(i, j - i)));
         i = j;
     }
 
@@ -592,7 +580,7 @@ std::optional<Outbound> outbound(const std::string& toolName, const json& args) 
         std::vector<std::string> all;
         stringsOf(a, all);
         for (auto& s : all) {
-            if (!trimSpace(s).empty()) out.fragments.push_back(std::move(s));
+            if (!detail::trimAllSpace(s).empty()) out.fragments.push_back(std::move(s));
         }
         return out;
     }
@@ -614,9 +602,9 @@ std::optional<Outbound> outbound(const std::string& toolName, const json& args) 
     for (const auto& key : sink->second.second) {
         if (!a.contains(key) || !a[key].is_string()) continue;
         const std::string value = a[key].get<std::string>();
-        if (trimSpace(value).empty()) continue;
+        if (detail::trimAllSpace(value).empty()) continue;
         if (out.kind == FETCH) {
-            out.url = trimSpace(value);
+            out.url = detail::trimAllSpace(value);
             for (auto& f : urlFragments(out.url)) out.fragments.push_back(std::move(f));
         } else {
             out.fragments.push_back(value);
@@ -669,9 +657,9 @@ bool userAskedFor(const std::string& kind, const std::string& url, const std::st
     if (kind == MCP) {
         if (toolName.size() <= 4) return false;
         const std::string rest = toolName.substr(4);
-        const std::string server = lowerAscii(rest.substr(0, rest.find('_')));
+        const std::string server = detail::lowerAscii(rest.substr(0, rest.find('_')));
         if (server.empty()) return false;
-        const std::string text = lowerAscii(userText);
+        const std::string text = detail::lowerAscii(userText);
         for (size_t at = text.find(server); at != std::string::npos; at = text.find(server, at + 1)) {
             if (wordAt(text, at, server)) return true;
         }

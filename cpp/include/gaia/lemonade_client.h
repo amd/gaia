@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <utility>
@@ -30,6 +31,14 @@ inline constexpr const char* LEMONADE_DEFAULT_URL        = "http://localhost:133
 inline constexpr int         LEMONADE_REQUEST_TIMEOUT    = 900;   // 15 min  (matches Python)
 inline constexpr int         LEMONADE_MODEL_LOAD_TIMEOUT = 12000; // ~200 min (matches Python)
 inline constexpr size_t      LEMONADE_MAX_REPLY_BYTES    = 64u << 20; // one chat reply, as received
+inline constexpr const char* LEMONADE_CHAT_LLAMACPP_ARGS =
+    "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+    "--ctx-checkpoints 16 --no-warmup --cache-type-k q8_0 --cache-type-v q8_0";
+inline constexpr const char* LEMONADE_COMPACT_LLAMACPP_ARGS =
+    "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 "
+    "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0";
+inline constexpr const char* LEMONADE_GPU_TOKEN_EMBD_ARGS =
+    "--override-tensor token_embd=Vulkan0";
 
 // ---- Config ----
 
@@ -64,18 +73,44 @@ struct GAIA_API ModelCapacity {
 
 // ---- Composite status ----
 
-/// Composite status from health + models endpoints.
+/// The server's status, read from /health.
 /// Mirrors Python LemonadeStatus dataclass.
 struct GAIA_API LemonadeStatus {
     bool running = false;
     std::string url;
     int contextSize = 0;
+    /// The models in memory: /health's all_models_loaded entries, each with its
+    /// model_name (else its checkpoint) repeated as "id". Downloaded models are listModels().
     std::vector<json> loadedModels;
     json healthData;
-    std::string error;
+    std::string error;  // why the server could not be reached (empty when it answered)
 };
 
+// ---- Model download ----
+
+/// One `progress` event of a streamed POST /pull. Lemonade counts bytes per file.
+struct GAIA_API PullProgress {
+    std::string file;
+    int fileIndex = 0;               // 1-based
+    int totalFiles = 0;
+    uint64_t bytesDownloaded = 0;    // of this file
+    uint64_t bytesTotal = 0;         // of this file; 0 until the server knows
+    uint64_t totalDownloadSize = 0;  // of the whole model when the server says, else 0
+};
+
+using PullProgressCallback = std::function<void(const PullProgress&)>;
+
 // ---- Client ----
+
+/// The window a loaded /health entry runs at, or 0 when it reports none:
+/// recipe_options.ctx_size, or for a recipe whose bundle fixes the window
+/// (Loom) the entry's max_context_window. Mirrors Python entry_ctx_size.
+GAIA_API int loadedContextSize(const json& entry);
+
+/// True when two Lemonade model ids name the same model: case, surrounding
+/// spaces and a leading "user." are ignored, and an empty id matches nothing.
+/// Mirrors Python _model_ids_match.
+GAIA_API bool modelIdsMatch(const std::string& a, const std::string& b);
 
 /// HTTP client for the Lemonade inference server.
 ///
@@ -83,11 +118,11 @@ struct GAIA_API LemonadeStatus {
 ///   - isServerRunning()        → quick reachability check
 ///   - ready()                  → server running with status "ok"
 ///   - healthCheck()            → full status including loaded model + ctx size
-///   - getStatus()              → composite health + models status
+///   - getStatus()              → health plus the models in memory
 ///   - listModels()             → GET /models
 ///   - getModelDetails()        → GET /models/{id}
 ///   - unloadModel()            → POST /unload
-///   - checkModelLoaded()       → case-insensitive model search in listModels
+///   - checkModelLoaded()       → whether /health lists the model as in memory
 ///   - getStats()               → GET /stats
 ///   - getSystemInfo()          → GET /system-info
 ///   - setParams()              → POST /params
@@ -128,7 +163,9 @@ public:
     /// Fetch full health status (model id, context size, …).
     LemonadeHealth healthCheck();
 
-    /// Composite status from health + models endpoints.
+    /// Whether the server answers and which models it holds in memory, from /health.
+    /// Never throws: a server that cannot be reached is `running == false`, with
+    /// `error` saying why.
     /// Mirrors Python get_status().
     LemonadeStatus getStatus();
 
@@ -145,21 +182,24 @@ public:
 
     // ---- Model management ----
 
-    /// List models available on the server.
-    /// @param showAll  Also include models not currently loaded
+    /// List the models on the server: the downloaded ones, in memory or not.
+    /// @param showAll  Also include the catalog models that are not downloaded
     /// Mirrors Python list_models().
     json listModels(bool showAll = false);
 
-    /// Get details for a specific model by ID.
-    /// Mirrors Python get_model_details().
+    /// Get details for a specific model by ID (GET /models/{id}).
     json getModelDetails(const std::string& modelId);
 
-    /// Unload the currently loaded model from the server.
-    /// Clears the stored model_ name on success.
+    /// Unload a specific model (when modelName is non-empty) or all loaded models.
+    /// When ignoreIfNotLoaded is true and modelName is set, a 404 "not loaded"
+    /// response is treated as a no-op. Clears stored model_ when it was unloaded.
     /// Mirrors Python unload_model().
-    void unloadModel();
+    void unloadModel(const std::string& modelName = "", bool ignoreIfNotLoaded = false);
 
-    /// Return true if the given model is currently loaded (case-insensitive match).
+    /// True when /health lists the model as in memory, not merely downloaded. Names
+    /// are compared without case and without a leading "user.".
+    /// @throws HttpError when the server cannot be reached or answers with an error,
+    ///         std::runtime_error when its answer is not a JSON object.
     /// Mirrors Python check_model_loaded().
     bool checkModelLoaded(const std::string& modelId);
 
@@ -175,12 +215,18 @@ public:
     /// Set server-side parameters.
     json setParams(const json& params);
 
-    /// Download a model with POST /pull. A built-in model is pulled by name
-    /// alone; `checkpoint` / `recipe` register a new one and are only valid for
-    /// a `user.` model (Lemonade rejects them for built-ins). Throws
-    /// std::invalid_argument on that misuse, HttpError on a server refusal.
+    /// Download a model with a streamed POST /pull, calling `onProgress` for each
+    /// progress event. A built-in model is pulled by name alone; `checkpoint` /
+    /// `recipe` register a new one and are only valid for a `user.` model
+    /// (Lemonade rejects them for built-ins). Returns the `complete` event's data.
+    /// Ending the stream (the abort check, or the process exiting) cancels the pull.
+    /// @param timeoutSec  Max seconds to wait for the next byte of the stream.
+    /// @throws std::invalid_argument on that misuse; HttpError on a server refusal;
+    ///         std::runtime_error on an `error` event, a stream that ends without
+    ///         `complete`, or a stop through the abort check.
     json pullModel(const std::string& modelName, const std::string& checkpoint = "",
-                   const std::string& recipe = "", int timeoutSec = 3600);
+                   const std::string& recipe = "", const PullProgressCallback& onProgress = {},
+                   int timeoutSec = 3600);
 
     /// Embed `inputs` with `model` via POST /embeddings (OpenAI shape), in
     /// batches. One vector per input, in order. Throws on any failure or a
@@ -208,7 +254,8 @@ public:
     ///
     /// Mirrors Python Agent._ensure_model_loaded():
     ///   1. healthCheck()
-    ///   2. If modelId matches AND (ctxSize == 0 OR contextSize matches) → skip
+    ///   2. If modelId is loaded AND (ctxSize == 0 OR its window is at least ctxSize
+    ///      OR the server is the user's own) → skip
     ///   3. Otherwise call loadModel()
     ///
     /// When called with no args, falls back to stored model_ / contextSize_.
@@ -276,16 +323,26 @@ public:
 
     int contextSize() const { return contextSize_; }
     /// modelId's recipe as the server last reported it ("flm", "llamacpp"), or "" if not yet seen.
-    std::string recipeOf(const std::string& modelId) const {
-        return modelId == recipeModel_ ? loadedRecipe_ : std::string();
-    }
+    std::string recipeOf(const std::string& modelId) const;
     void setContextSize(int ctx) { contextSize_ = ctx; }
+
+    /// Bounds how long ensureModelLoaded() waits for /health to confirm an
+    /// unloaded model disappeared before reloading it at a larger ctx_size.
+    void setUnloadSettleTimeoutMs(int timeoutMs, int pollIntervalMs = 50) {
+        if (timeoutMs > 0) unloadSettleTimeoutMs_ = timeoutMs;
+        if (pollIntervalMs > 0) unloadSettlePollMs_ = pollIntervalMs;
+    }
+    /// The server is the user's own (GAIA's saved `external` choice): a model loaded there
+    /// keeps the window its owner gave it and is never reloaded, whatever that window is.
+    bool usersServer() const { return usersServer_; }
+    void setUsersServer(bool users) { usersServer_ = users; }
 
     bool debug() const { return debug_; }
     void setDebug(bool d) { debug_ = d; http_.setDebug(d); }
 
-    /// Sends `Authorization: Bearer <key>` on every request; empty removes it.
-    void setApiKey(const std::string& key);
+    /// Sends `Authorization: Bearer <key>` on every request, or `<header>: <key>`
+    /// when @p header names one; an empty key removes it.
+    void setApiKey(const std::string& key, const std::string& header = "");
     bool hasApiKey() const { return hasApiKey_; }
 
     /// Called with each piece of reasoning a streamed reply carries; empty stops that.
@@ -331,13 +388,20 @@ private:
                            std::function<bool(const char*, size_t)> receiver,
                            int timeoutSec);
 
+    /// Poll /health until modelName is no longer listed in all_models_loaded.
+    void waitUntilModelUnloaded(const std::string& modelName);
+
     std::string baseUrl_;
     std::string model_;
     int contextSize_ = 0;
+    bool usersServer_ = false;
     std::string loadedRecipe_;
     std::string recipeModel_;
+    int unloadSettleTimeoutMs_ = 120000;
+    int unloadSettlePollMs_ = 200;
     bool debug_ = false;
     bool hasApiKey_ = false;
+    std::string apiKeyHeaderName_;  // the header setApiKey last set, removed on the next call
     size_t maxReplyBytes_ = LEMONADE_MAX_REPLY_BYTES;
     std::function<bool()> abortCheck_;
     StreamCallback reasoningCallback_;

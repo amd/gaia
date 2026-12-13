@@ -481,6 +481,9 @@ type ConfirmationModel struct {
 	// riskFromAgent is set when tier came from the agent reading the call,
 	// rather than this client guessing from the tool name.
 	riskFromAgent bool
+	// rerunQuestion says this call repeats an effect the user declined earlier
+	// in the turn (#9855). Empty on an ordinary prompt.
+	rerunQuestion string
 	// modeHint is the line naming the permission mode and the key that changes
 	// it. The chat view owns the mode, so it supplies the words.
 	modeHint string
@@ -533,6 +536,15 @@ func (m ConfirmationModel) WithRisk(risk string) ConfirmationModel {
 		m.tier = tier
 		m.riskFromAgent = true
 	}
+	return m
+}
+
+// WithRerunQuestion says on the card that this call repeats an effect the user
+// declined earlier in the turn. It is answered once or not at all: no scope is
+// on offer, whatever arrived, so "always" stays off the prompt.
+func (m ConfirmationModel) WithRerunQuestion(question string) ConfirmationModel {
+	m.rerunQuestion = strings.TrimSpace(question)
+	m.alwaysScope = ""
 	return m
 }
 
@@ -602,8 +614,8 @@ func (m *ConfirmationModel) SetWidth(w int) {
 	m.markSeen()
 }
 
-// SetMaxRows tells the prompt how many rows it may use. A prompt that must be
-// read whole scrolls inside them; any other is left to the caller to clip.
+// SetMaxRows tells the prompt how many rows it may use. A prompt taller than
+// that scrolls inside them, so all of what is being approved can be read.
 func (m *ConfirmationModel) SetMaxRows(rows int) {
 	if rows < 1 {
 		rows = 1
@@ -625,14 +637,34 @@ func (m ConfirmationModel) innerWidth() int {
 
 // scrolls reports whether this prompt is shown as a window over its text.
 func (m ConfirmationModel) scrolls() bool {
-	return m.state == ConfirmationPending && (wholeTextActions[m.action] || m.fullSummary != "") &&
+	return m.state == ConfirmationPending &&
 		m.maxRows > 0 && lipgloss.Height(m.fullView()) > m.maxRows
 }
 
-// unread reports whether part of the text has not been on screen yet, which is
-// what keeps y from approving.
+// unread reports whether part of a text that must be read whole (an email, or
+// a call the agent's summary cut) has not been on screen yet, which is what
+// keeps y from approving.
 func (m ConfirmationModel) unread() bool {
-	return m.scrolls() && m.seen < len(m.textLines())
+	return m.mustReadWhole() && m.scrolls() && m.seen < len(m.textLines())
+}
+
+// mustReadWhole reports whether y waits until every line has been on screen.
+func (m ConfirmationModel) mustReadWhole() bool {
+	return wholeTextActions[m.action] || m.fullSummary != ""
+}
+
+// windowWarning is the risk sentence a scrolling prompt keeps under its text.
+func (m ConfirmationModel) windowWarning() string {
+	if m.tier != RiskDestructive {
+		return ""
+	}
+	inner := m.innerWidth()
+	warning := WrapText(destructiveWarning(m.action, m.riskFromAgent), inner)
+	// The warning yields before the text does.
+	if m.maxRows-lipgloss.Height(WrapText(m.styledKeyHint(), inner))-lipgloss.Height(warning) < 4 {
+		return ""
+	}
+	return warning
 }
 
 // windowLayout is the pieces of a scrolling prompt that fit in maxRows: the rows
@@ -641,6 +673,9 @@ func (m ConfirmationModel) unread() bool {
 func (m ConfirmationModel) windowLayout() (rows int, title, position bool) {
 	inner := m.innerWidth()
 	rows = m.maxRows - lipgloss.Height(WrapText(m.styledKeyHint(), inner))
+	if w := m.windowWarning(); w != "" {
+		rows -= lipgloss.Height(w)
+	}
 	title, position = true, true
 	titleRows := lipgloss.Height(WrapText(m.titleLine(), inner))
 	if rows-titleRows-1 >= 1 {
@@ -882,6 +917,9 @@ func (m ConfirmationModel) windowView() string {
 	if position {
 		lines = append(lines, confirmationHintStyle.Render(ansi.Truncate(m.positionLine(rows, len(text)), inner, "…")))
 	}
+	if w := m.windowWarning(); w != "" {
+		lines = append(lines, confirmationWarnStyle.Render(w))
+	}
 	lines = append(lines, lipgloss.PlaceVertical(
 		lipgloss.Height(WrapText(m.styledKeyHint(), inner)), lipgloss.Bottom,
 		WrapText(m.windowKeyHint(), inner)))
@@ -894,8 +932,11 @@ func (m ConfirmationModel) positionLine(rows, total int) string {
 		end = total
 	}
 	where := "lines " + strconv.Itoa(m.scroll+1) + "-" + strconv.Itoa(end) + " of " + strconv.Itoa(total)
-	if m.unread() {
+	if end < total || m.unread() {
 		return where + " · ↓ to read the rest"
+	}
+	if !m.mustReadWhole() && m.scroll > 0 {
+		return where + " · ↑ to go back"
 	}
 	return where + " · read to the end"
 }
@@ -917,6 +958,10 @@ func (m ConfirmationModel) fullView() string {
 	lines = append(lines, m.titleLine())
 	if m.calendarAccount != "" {
 		lines = append(lines, confirmationBodyStyle.Render(WrapText("Calendar: "+m.calendarAccount, inner)))
+	}
+	if said := m.rerunSaid(); said != "" {
+		// Said first: why this call is unusual, before what it would run.
+		lines = append(lines, "", confirmationBodyStyle.Render(WrapText(said, inner)))
 	}
 
 	// The call itself, once. The title already says what kind of action it is.
@@ -943,6 +988,17 @@ func (m ConfirmationModel) fullView() string {
 	lines = append(lines, m.resultOrHint(inner))
 
 	return confirmationPanelStyle.Width(m.width - confirmationBorderCols).Render(strings.Join(lines, "\n"))
+}
+
+// rerunSaid is the re-run question without its middle paragraph. The agent sets
+// the call off by blank lines, and the call is the card's own line — shown
+// twice it would read as two things to approve.
+func (m ConfirmationModel) rerunSaid() string {
+	paragraphs := strings.Split(strings.TrimSpace(m.rerunQuestion), "\n\n")
+	if len(paragraphs) <= 2 {
+		return textutil.SanitizeTerminal(strings.TrimSpace(m.rerunQuestion))
+	}
+	return textutil.SanitizeTerminal(strings.TrimSpace(paragraphs[0] + "\n\n" + paragraphs[len(paragraphs)-1]))
 }
 
 // longTurnSummary words the agent's every-N-steps check-in, whose arguments

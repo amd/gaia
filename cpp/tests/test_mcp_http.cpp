@@ -7,6 +7,7 @@
 // notifications.
 
 #include "support/unique_temp.h"
+#include "support/wait_until.h"
 #include <gtest/gtest.h>
 #include <gaia/agent.h>
 #include <gaia/mcp_client.h>
@@ -74,7 +75,7 @@ public:
         port_ = server_->bind_to_any_port("127.0.0.1");
         if (port_ <= 0) throw std::runtime_error("MockMcpHttpServer: bind failed");
         thread_ = std::thread([this] { server_->listen_after_bind(); });
-        while (!server_->is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        EXPECT_TRUE(testsupport::waitListening(*server_));
     }
 
     ~MockMcpHttpServer() {
@@ -261,7 +262,7 @@ void expectGoldenPath(MockMcpHttpServer& server) {
 
     json result = client.callTool("get_weather", {{"city", "Austin"}});
     ASSERT_TRUE(result.contains("content")) << result.dump();
-    EXPECT_EQ(result["content"][0]["text"], "Sunny in Austin");
+    EXPECT_EQ(result["content"], "Sunny in Austin") << "content[] text reaches the model as plain text";
 }
 
 } // namespace
@@ -449,8 +450,7 @@ TEST(MCPHttpTransportTest, ExpiredSession404AsksToReconnect) {
 
     // A fresh handshake gets a new session and works again.
     ASSERT_TRUE(client.connect()) << client.lastError();
-    EXPECT_EQ(client.callTool("get_weather", {{"city", "Oslo"}})["content"][0]["text"],
-              "Sunny in Oslo");
+    EXPECT_EQ(client.callTool("get_weather", {{"city", "Oslo"}})["content"], "Sunny in Oslo");
 }
 
 TEST(MCPHttpTransportTest, MalformedJsonBodyFailsConnect) {
@@ -685,11 +685,13 @@ TEST(MCPStdioHandshakeTest, ConnectSendsInitializedNotification) {
     ASSERT_TRUE(client.connect()) << client.lastError();
 
     std::string second;
-    for (int i = 0; i < 200 && second.empty(); ++i) {
-        std::ifstream in(out);
-        std::getline(in, second);
-        if (second.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
+    ASSERT_TRUE(testsupport::waitUntil(
+        [&] {
+            std::ifstream in(out);
+            std::getline(in, second);
+            return !second.empty();
+        },
+        "the server to record the line after initialize"));
     client.disconnect();
     json notification = json::parse(second);
     EXPECT_EQ(notification["method"], "notifications/initialized");
@@ -781,7 +783,7 @@ TEST(MCPHttpConfigTest, TheServersOwnTimeoutBoundsAnHttpCall) {
             if (t.joinable()) t.join();
         }
     } stop{slow, runner, release};
-    while (!slow.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ASSERT_TRUE(testsupport::waitListening(slow));
 
     const std::string url = "http://127.0.0.1:" + std::to_string(port) + "/mcp";
     for (const json& timeout : {json(1), json(0.5)}) {

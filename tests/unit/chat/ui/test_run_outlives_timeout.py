@@ -55,7 +55,7 @@ def runtime():
     db = ChatDatabase(":memory:")
     manager = RunManager()
     state = SimpleNamespace(session_locks={}, turn_queue=TurnQueue())
-    request = SimpleNamespace(app=SimpleNamespace(state=state), headers={})
+    request = SimpleNamespace(app=SimpleNamespace(state=state), headers={}, scope={})
     server = SimpleNamespace(
         _stream_chat_response=helpers._stream_chat_response,
         _get_chat_response=helpers._get_chat_response,

@@ -969,7 +969,7 @@ describe('Chat App Integration', () => {
     });
 
     it('should have accessible names on sidebar buttons', () => {
-      expectTranslated(sidebarContent, "title={t.hint(t('sidebar.newChat'), formatShortcut('Mod+Shift+O'))}", 'sidebar.newChat', 'New chat');
+      expectTranslated(sidebarContent, "title={t.hint(t('sidebar.newChat'), formatShortcut(newChatShortcut()))}", 'sidebar.newChat', 'New chat');
       expectTranslated(sidebarContent, "aria-label={t('sidebar.settings')}", 'sidebar.settings', 'Settings');
       expectTranslated(sidebarContent, "aria-label={t('sidebar.search')}", 'sidebar.search', 'Search chats');
       expectTranslated(sidebarContent, "aria-label={isCollapsed ? t('sidebar.expand') : t('sidebar.collapse')}", 'sidebar.expand', 'Expand sidebar');
@@ -1179,7 +1179,7 @@ describe('Chat App Integration', () => {
       expectTranslated(composerContent, "aria-label={t('composer.send')}", 'composer.send', 'Send');
       expectTranslated(composerContent, "aria-label={t('composer.stop')}", 'composer.stop', 'Stop');
       expectTranslated(composerContent, "aria-label={t('composer.attach')}", 'composer.attach', 'Attach files');
-      expect(chatContent).toContain('aria-label="Chat title"');
+      expectTranslated(chatContent, "aria-label={t('chat.titleLabel')}", 'chat.titleLabel', 'Chat title');
       expectTranslated(chatContent, "aria-label={t('chat.exportLabel')}", 'chat.exportLabel', 'Export chat');
       expectTranslated(chatContent, "aria-label={t('chat.browseFiles')}", 'chat.browseFiles', 'Browse files on this PC');
     });
@@ -1259,8 +1259,13 @@ describe('Chat App Integration', () => {
     });
 
     it('should detect error messages', () => {
+      const answerErrors = fs.readFileSync(
+        path.join(CHAT_APP_PATH, 'src/utils/answerErrors.core.ts'),
+        'utf8'
+      );
       expect(msgContent).toContain('isErrorContent');
-      expect(msgContent).toContain("startsWith('error:')");
+      expect(answerErrors).toContain('export function isErrorContent');
+      expect(answerErrors).toContain("startsWith('error:')");
     });
 
     it('should render error banner with AlertTriangle icon', () => {

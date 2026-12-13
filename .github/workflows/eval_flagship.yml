@@ -1046,6 +1046,34 @@ jobs:
             Write-Host "Pulled $env:AGENT_MODEL in $([math]::Round($sw.Elapsed.TotalMinutes, 1)) min."
           }
 
+      # A scenario tagged requires_asr, requires_sd or requires_music records
+      # SKIPPED_NO_MODEL unless its model is on the server, and transcription
+      # also needs ffmpeg. Give the lanes that hold them what they need.
+      - name: Setup FFmpeg (transcription scenarios)
+        if: contains(env.EVAL_CATEGORIES, 'gaia_media') || contains(env.EVAL_CATEGORIES, 'gaia_skills_')
+        uses: ./.github/actions/setup-ffmpeg
+
+      - name: Pull the speech, image and music models this lane needs
+        if: contains(env.EVAL_CATEGORIES, 'gaia_media') || contains(env.EVAL_CATEGORIES, 'gaia_skills_')
+        timeout-minutes: 45
+        env:
+          HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+          HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+        run: |
+          $want = @('Whisper-Large-v3-Turbo')
+          if ($env:EVAL_CATEGORIES -match 'gaia_skills_tasks') { $want += @('SDXL-Turbo', 'ACE-Step-Music') }
+          $base = $env:LEMONADE_BASE_URL.TrimEnd('/') -replace '/api/v1$', ''
+          foreach ($model in $want) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $body = @{ model_name = $model } | ConvertTo-Json
+            try {
+              Invoke-RestMethod "$base/api/v1/pull" -Method POST -ContentType "application/json" -Body $body -TimeoutSec 1800 | Out-Null
+            } catch {
+              throw "Could not pull $model into Lemonade at $base : $($_.Exception.Message). The scenarios that need it would skip, so the lane stops here. Check the runner's network and disk, then re-run."
+            }
+            Write-Host "Pulled $model in $([math]::Round($sw.Elapsed.TotalMinutes, 1)) min."
+          }
+
       # Before any scenario, prove on this machine that the large default loads
       # at GAIA's window, chats, calls a tool, reads an image and follows its
       # thinking switch (tests/integration/test_large_default_model_live.py).
@@ -1721,9 +1749,11 @@ jobs:
             # Deliberately not asserting a literal "gaia": the id is read from
             # gaia.eval.config so the registration check below tracks the default
             # instead of becoming a second place to update.
-            $defaultAgent = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print(DEFAULT_AGENT_TYPE)" 2>&1 | Out-String).Trim()
+            # A marked line: GAIA may log warnings (e.g. loosened security settings) on stderr.
+            $agentProbe = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print('DEFAULT_AGENT_TYPE=' + DEFAULT_AGENT_TYPE)" 2>&1 | Out-String)
+            $defaultAgent = "$($agentProbe -split "`r?`n" | Where-Object { $_ -like 'DEFAULT_AGENT_TYPE=*' } | Select-Object -Last 1)" -replace '^DEFAULT_AGENT_TYPE=', ''
             if ($LASTEXITCODE -ne 0 -or -not $defaultAgent) {
-              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $defaultAgent"
+              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $agentProbe"
               exit 1
             }
 
@@ -1841,7 +1871,8 @@ jobs:
                 Write-Host "::error::Could not pin $env:AGENT_MODEL in $catHome for $category (NOT PINNED lines above). Refusing to score whatever model the home would fall back to."
                 exit 1
               }
-              if ($env:EVAL_HARNESS -and $env:EVAL_HARNESS -ne 'gaiapy') {
+              # Pinned even for gaiapy: an unset flagship_agent runs gaiacpp on this pool.
+              if ($env:EVAL_HARNESS) {
                 & $env:VENV_PY util/eval_gaia_home.py pin-harness --home $catHome --harness $env:EVAL_HARNESS
                 if ($LASTEXITCODE -ne 0) {
                   Write-Host "::error::Could not pin harness $env:EVAL_HARNESS in $catHome for $category (NOT PINNED lines above). Refusing to score the default harness."
@@ -2255,6 +2286,8 @@ jobs:
           $regressed = @()
           $failedCompare = $false
           $incomplete = @()
+          $harnessMismatch = @()
+          $compared = @()
 
           # Say it, do not skip quietly. With nothing to compare against, this
           # step has no verdict to give, and a green check that looks like
@@ -2314,6 +2347,7 @@ jobs:
             }
             $partial = (Get-Content -Raw -Encoding UTF8 $current | ConvertFrom-Json).partial
             if ($partial) { $incomplete += $category }
+            $compared += $category
             # `--compare` exits 2 on status/score/time regressions, 0 otherwise
             # (src/gaia/cli.py). It only DIFFS - the eval above already ran.
             # Reset first: a launch failure would otherwise inherit the PREVIOUS
@@ -2326,11 +2360,33 @@ jobs:
                 Write-Host "::warning::${category}: regression detected vs $baseline (see the diff above)."
                 $regressed += $category
               }
-              # Exit 3: the baseline was measured on another agent model or
-              # eval model. A config error, never a verdict, so always fatal.
+              # Exit 3: compare refused. A known-harness-only refusal is not a
+              # regression and must never be diffed anyway. On a dispatched
+              # report-mode run it is reported plainly and this run's own
+              # scorecard still publishes (the upload step is always()); with
+              # enforce=true, and on every non-dispatched run, it stays a
+              # fatal config error. An unread harness ('unknown') is never
+              # classified here: the pin above means the backend lookup
+              # failed, a broken measurement, so it stays fatal everywhere.
+              # Any other refusal stays fatal everywhere.
               3 {
-                Write-Host "::error::${category}: refused to compare - $baseline was captured on a different agent model or eval model than this run ($env:AGENT_MODEL, $env:EVAL_MODEL). The reason is printed above."
-                $failedCompare = $true
+                $global:LASTEXITCODE = 0
+                $harnessLines = @(& $env:VENV_PY -c "import sys; from gaia.eval.runner import harness_only_mismatch; r = harness_only_mismatch(sys.argv[1], sys.argv[2]); print(' '.join(r) if r else '')" "$baseline" "$current")
+                $harnessPair = if ($harnessLines.Count -gt 0) { ($harnessLines[-1] -join ' ').Trim() } else { '' }
+                if ($harnessPair) {
+                  $harnessLabels = $harnessPair -split '\s+'
+                  $harnessMismatch += $category
+                  $harnessNote = "baseline was captured on harness '$($harnessLabels[0])' but this run recorded '$($harnessLabels[1])', so nothing was compared. This is not a baseline regression. This run's own scorecard is uploaded as the 'eval-$env:EVAL_LANE' artifact."
+                  if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:ENFORCE -ne 'true') {
+                    Write-Host "::warning::${category}: HARNESS MISMATCH - $harnessNote Report mode on a dispatch does not fail the job for this; re-dispatch with harness=$($harnessLabels[0]) to compare, or with enforce=true to make a mismatch blocking."
+                  } else {
+                    Write-Host "::error::${category}: HARNESS MISMATCH - $harnessNote Failing: enforce=true needs a verdict, and a non-dispatched run must not pass over a harness it cannot compare."
+                    $failedCompare = $true
+                  }
+                } else {
+                  Write-Host "::error::${category}: refused to compare - $baseline was not measured under the same setup as this run: captured on a different agent model, eval model or harness than this run ($env:AGENT_MODEL, $env:EVAL_MODEL, harness '$env:EVAL_HARNESS'). The reason is printed above."
+                  $failedCompare = $true
+                }
               }
               default {
                 Write-Host "::error::${category}: compare failed with exit $LASTEXITCODE (not a regression verdict - a harness/IO error)."
@@ -2356,6 +2412,21 @@ jobs:
             Write-Host "INCOMPLETE (partial run, only what ran was compared, not a pass): $($incomplete -join ' ')"
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "**INCOMPLETE - partial run, only what ran was compared, not a pass:** $($incomplete -join ', ')" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+          if ($harnessMismatch.Count -gt 0) {
+            Write-Host "HARNESS MISMATCH (not compared, not regressions): $($harnessMismatch -join ' ')"
+            "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            "**HARNESS MISMATCH - not compared, not a regression:** $($harnessMismatch -join ', ') ran on a different harness than its baseline, so no verdict was produced for it. Its own scorecard is in the 'eval-$env:EVAL_LANE' artifact; re-dispatch with the baseline's harness to compare." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+          # Same rule as the no-baseline branches above, mirrored here: a
+          # dispatch that had to compare and compared nothing must not pass.
+          # A partial mismatch keeps the warning path, because at least one
+          # category really was compared.
+          if ($mustCompare -and $compared.Count -gt 0 -and $harnessMismatch.Count -eq $compared.Count) {
+            Write-Host "::error::NOT CHECKED: this dispatch compared nothing: every category that had a baseline ($($compared -join ' ')) recorded a different harness than its baseline, so this run cannot stand as evidence of no regression. The categories' own scorecards are uploaded as the 'eval-$env:EVAL_LANE' artifact. Re-dispatch with harness=$env:EVAL_HARNESS so the run is scored on the harness its baseline was captured on."
+            "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            "**NOT CHECKED - harness mismatch on every compared category:** $($compared -join ', ') recorded a different harness than its baseline, so nothing was compared and this dispatch fails instead of passing without a verdict. Its own scorecards are in the 'eval-$env:EVAL_LANE' artifact." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            exit 1
           }
           Write-Host "Model under test: $env:AGENT_MODEL"
           Write-Host "Baselines: $env:BASELINE_DIR (captured on the same model)"

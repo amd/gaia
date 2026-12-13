@@ -11,6 +11,7 @@ import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
 import { displayModelName } from '../stores/modelStore';
 import type { RateCard, UsageReport, UsageSpeedSeries, UsageTimeSplit, UsageTokens } from '../types';
+import { formatUsd } from '../utils/format';
 import { log } from '../utils/logger';
 import './UsageDashboard.css';
 
@@ -21,11 +22,6 @@ export function formatTokens(n: number): string {
     if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
     if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
     return String(Math.round(n));
-}
-
-/** Four places for a share of a cent, so it never reads as $0.00; else two. */
-export function formatUsd(n: number): string {
-    return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
 }
 
 export interface Savings {
