@@ -713,7 +713,7 @@ void GaiaAgent::registerTools() {
                             {"hint", "Ask the user to open the file themselves, or name only the files you need."}};
             }
             // As on the Python agent, full access aside: no wildcard or search takes a credential file in.
-            const std::string swept = ws ? shellCredentialReadRefusal(asRun, folder, /*folderWide=*/true) : "";
+            const std::string swept = ws ? shellFolderWideCredentialRefusal(asRun, folder) : "";
             if (!swept.empty()) {
                 return json{{"status", "error"},
                             {"error", swept},

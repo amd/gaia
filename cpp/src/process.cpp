@@ -74,9 +74,6 @@ thread_local const std::function<bool()>* t_cancelled = nullptr;
 
 bool cancelRequestedHere() { return t_cancelled && *t_cancelled && (*t_cancelled)(); }
 
-// The variables of the ChildEnvScope alive on this thread, if any.
-thread_local const std::map<std::string, std::string>* t_childEnv = nullptr;
-
 #ifdef _WIN32
 // Commands, folders and file names are UTF-8 strings; Windows takes them wide.
 using detail::narrow;
@@ -814,18 +811,6 @@ CommandCancelScope::CommandCancelScope(std::function<bool()> cancelled)
 CommandCancelScope::~CommandCancelScope() { t_cancelled = previous_; }
 
 bool CommandCancelScope::requested() { return cancelRequestedHere(); }
-
-ChildEnvScope::ChildEnvScope(std::map<std::string, std::string> vars) : vars_(std::move(vars)), previous_(t_childEnv) {
-    if (previous_) vars_.insert(previous_->begin(), previous_->end());
-    t_childEnv = &vars_;
-}
-
-ChildEnvScope::~ChildEnvScope() { t_childEnv = previous_; }
-
-const std::map<std::string, std::string>& ChildEnvScope::current() {
-    static const std::map<std::string, std::string> none;
-    return t_childEnv ? *t_childEnv : none;
-}
 
 std::string ProcessResult::stdoutText() const { return joinCapture(stdout_output, stdoutTail, stdoutDropped); }
 

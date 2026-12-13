@@ -712,7 +712,7 @@ std::string credentialWord(const std::string& word, const std::filesystem::path&
 }
 }  // namespace
 
-std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd, bool folderWide) {
+std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd) {
     namespace fs = std::filesystem;
     // gaiapy's _CREDENTIAL_READERS plus `source` and `.`; test_gaiacpp_credential_readers_parity.py pins it.
     static const std::set<std::string> readers = {
@@ -740,35 +740,6 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
         const std::string program = programName(seg[at]);
         const bool reads = readers.count(program) != 0;
         const bool uploads = uploaders.count(program) != 0;
-        if (folderWide) {
-            std::vector<std::string> words(seg.begin() + static_cast<std::ptrdiff_t>(at), seg.end());
-            words[0] = program;
-            const detail::FolderWideRead found = detail::folderWideCredentialRead(words, base.u8string());
-            const std::string unchecked =
-                found.unresolved
-                    ? "which folder '" + found.folder + "' names is only known once the shell expands it, so it "
-                      "can't be checked for credential files (.env, *.pem, ...). Write the folder out instead."
-                    : "'" + found.folder + "' is too large or can't be read to its end, so it can't be checked "
-                      "for credential files (.env, *.pem, ...). Name the files, or search a smaller folder.";
-            if (found.search) {
-                return "Not run: `" + seg[at] + "` searches every file under a folder, and " +
-                       (found.file.empty() ? unchecked : "that takes in the credential file '" + found.file + "'.") +
-                       " Credential files never take part in a search, even after approval.";
-            }
-            if (found) {
-                std::string why;
-                if (!found.file.empty()) {
-                    why = "would put the credential file '" + found.file + "' in the output.";
-                } else if (found.unresolved) {
-                    why = "in '" + found.folder + "' can't be checked for credential files (.env, *.pem, ...): where "
-                          "it points is only known once the shell expands it. Write the folder out instead.";
-                } else {
-                    why = "in '" + found.folder + "' can't be checked for credential files (.env, *.pem, ...).";
-                }
-                return "Not run: `" + seg[at] + "` reading a wildcard " + why +
-                       " Shell commands may not read it, even after approval.";
-            }
-        }
         if (!reads && !uploads) continue;
         std::vector<std::string> operands;
         for (size_t i = at + 1; i < seg.size(); ++i) {

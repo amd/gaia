@@ -34,6 +34,13 @@ GAIA_API std::string resolveWriteTarget(const std::string& path);
 /// interpreter: `bin`, or on Windows `Scripts` (any case).
 GAIA_API bool isVenvScriptsFolder(const std::string& name);
 
+/// Why `command`, run in `cwd` ("" = the current folder), would take in a credential file
+/// many files at a time; "" when it wouldn't. Refuses a wildcard that matches a credential
+/// file and a search down a folder that holds one (grep -r, rg, find -exec), as well as one
+/// too large to check or aimed at a folder written as a shell expansion ($HOME, ${X},
+/// $(pwd), %USERPROFILE%). No approval lifts this refusal.
+GAIA_API std::string shellFolderWideCredentialRefusal(const std::string& command, const std::string& cwd);
+
 class GAIA_API Workspace {
 public:
     /// Roots and every path checked against them are UTF-8

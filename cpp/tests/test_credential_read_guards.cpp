@@ -185,10 +185,10 @@ TEST(CredentialReadGuards, TheCredentialCheckRefusesWhatTheFolderCheckLetsBy) {
         ASSERT_FALSE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
         EXPECT_TRUE(ws.judgeCommand(cmd, true, cwd).refusal.empty()) << cmd;
         EXPECT_EQ(shellCredentialReadRefusal(cmd, cwd), "") << cmd;
-        EXPECT_NE(shellCredentialReadRefusal(cmd, cwd, /*folderWide=*/true), "") << cmd;
+        EXPECT_NE(shellFolderWideCredentialRefusal(cmd, cwd), "") << cmd;
     }
     for (const char* cmd : {"cat notes.txt", "cat src/main.cpp notes.txt", "grep -r hello docs", "ls *", "cp * docs"}) {
-        EXPECT_EQ(shellCredentialReadRefusal(cmd, cwd, /*folderWide=*/true), "") << cmd;
+        EXPECT_EQ(shellFolderWideCredentialRefusal(cmd, cwd), "") << cmd;
     }
     fs::remove_all(dir);
 }
@@ -447,13 +447,13 @@ TEST(CredentialReadGuards, ASearchOfAFolderOnlyTheShellCanNameIsRefused) {
           "rg -e KEY $HOME", "grep -r KEY %USERPROFILE%", "findstr /s KEY %USERPROFILE%\\*.txt",
           "find $HOME -name x -exec cat {} +", "cat $HOME/*", "head -1 ${HOME}/*", "grep KEY $HOME/*",
           "ls && grep -r KEY $HOME"}) {
-        const std::string refusal = shellCredentialReadRefusal(cmd, cwd, /*folderWide=*/true);
+        const std::string refusal = shellFolderWideCredentialRefusal(cmd, cwd);
         EXPECT_NE(refusal.find("only known once the shell expands it"), std::string::npos) << cmd << ": " << refusal;
     }
     // An expansion in the search text, or in a file named outright, is not a folder to search.
     for (const char* cmd : {"grep -r '$HOME' src", "grep -rn \"${NAME}\" src", "rg '$scope' src", "rg 'x$' src",
                             "cat $HOME/notes.txt", "cat ${PWD%/*}/notes.txt", "grep -r 100% src", "grep -r -e $X src"}) {
-        EXPECT_EQ(shellCredentialReadRefusal(cmd, cwd, /*folderWide=*/true), "") << cmd;
+        EXPECT_EQ(shellFolderWideCredentialRefusal(cmd, cwd), "") << cmd;
     }
     fs::remove_all(dir);
 }

@@ -297,6 +297,7 @@ add_library(gaia_core
     src/internet_refusal.cpp
     src/sse_parser.cpp
     src/process.cpp
+    src/child_env.cpp
     src/file_tools.cpp
     src/ignore.cpp
     src/git_tools.cpp
