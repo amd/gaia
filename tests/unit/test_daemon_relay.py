@@ -481,6 +481,11 @@ class _StubRegistry:
         self._base_url = self._restarted_url
         return True
 
+    def open_turn(self, agent_id, opened):
+        if agent_id not in self._known:
+            self.connection(agent_id)  # raises UnknownAgentError
+        opened()
+
     def connection(self, agent_id):
         if agent_id not in self._known:
             raise UnknownAgentError(
@@ -545,6 +550,75 @@ def test_the_status_reads_the_turn_counter_the_daemon_shares():
     turns.opened()
     status = TestClient(app).get("/daemon/v1/status", headers=_auth()).json()
     assert status["relayed_turns"] == 1
+
+
+class _CountingRegistry(_StubRegistry):
+    """Records how many turns were open when the relay looked the agent up."""
+
+    def __init__(self, turns, **kwargs):
+        super().__init__(**kwargs)
+        self._turns = turns
+        self.open_at_lookup = []
+
+    def connection(self, agent_id):
+        self.open_at_lookup.append(self._turns.count)
+        return super().connection(agent_id)
+
+
+def _counting_client(registry, turns):
+    from fastapi.testclient import TestClient
+
+    from gaia.daemon.app import create_app
+
+    app = create_app(
+        token=_DAEMON_TOKEN,
+        port=55555,
+        pid=1,
+        started_at=time.time(),
+        registry=registry,
+        relay_turns=turns,
+    )
+    return TestClient(app, raise_server_exceptions=False)
+
+
+@needs_fastapi
+def test_a_turn_counts_from_the_moment_the_relay_accepts_it():
+    """#8544: an idle stop must see a turn before its stream starts."""
+    from gaia.daemon.relay import RelayTurns
+
+    turns = RelayTurns()
+    registry = _CountingRegistry(turns)  # not running: the relay answers 503
+    r = _counting_client(registry, turns).post(
+        "/v1/email/query", json={"query": "hi"}, headers=_auth()
+    )
+    assert r.status_code == 503
+    assert registry.open_at_lookup == [1]
+    assert turns.count == 0, "a refused request left a turn counted"
+
+
+@needs_fastapi
+def test_a_request_for_an_unknown_agent_counts_no_turn():
+    from gaia.daemon.relay import RelayTurns
+
+    turns = RelayTurns()
+    r = _counting_client(_CountingRegistry(turns), turns).post(
+        "/v1/bogus/query", json={"query": "hi"}, headers=_auth()
+    )
+    assert r.status_code == 404
+    assert turns.count == 0
+
+
+def test_a_turn_hold_ends_once_however_often_it_is_ended():
+    from gaia.daemon.relay import RelayTurns
+
+    turns = RelayTurns()
+    end = turns.hold()
+    other = turns.hold()
+    end()
+    end()
+    assert turns.count == 1
+    other()
+    assert turns.count == 0
 
 
 @needs_fastapi

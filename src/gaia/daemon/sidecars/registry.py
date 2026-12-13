@@ -594,11 +594,28 @@ class SidecarRegistry:
             managers = [manager for manager, _ in self._managers.values()]
         return {m.pid for m in managers if m.is_running and m.pid is not None}
 
-    def stop_idle(self) -> "list[str]":
+    def open_turn(self, agent_id: str, opened: Callable[[], None]) -> None:
+        """Call *opened* under *agent_id*'s lock.
+
+        Paired with :meth:`stop_idle`'s *busy*: a turn counted here is either
+        seen by a stop that follows, or arrives after that stop has finished.
+        """
+        self._spec(agent_id)
+        with self._lock:
+            holder = self._managers.get(agent_id)
+        if holder is None:
+            opened()
+            return
+        with holder[1]:
+            opened()
+
+    def stop_idle(self, busy: Callable[[], bool] = lambda: False) -> "list[str]":
         """Stop every running sidecar that is not being started, stopped or
         installed right now; return the ids stopped.
 
         Never waits on an agent's lock: whoever holds it wants that agent.
+        Stops nothing once *busy* says a turn is open, checked under each
+        agent's lock (see :meth:`open_turn`).
 
         Raises:
             StopFailedError: A sidecar survived its tree-kill. The others are
@@ -611,6 +628,9 @@ class SidecarRegistry:
             if not agent_lock.acquire(blocking=False):
                 continue
             try:
+                if busy():
+                    logger.info("registry: a turn opened; not stopping %s", agent_id)
+                    continue
                 with self._lock:
                     manager = self._managers[agent_id][0]
                 if not manager.is_running:
