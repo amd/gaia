@@ -237,3 +237,27 @@ def test_forgetting_in_a_chat_renames_the_other_chats_at_the_next_turn(store):
 
     assert db.get_session(named)["title"] == HIDDEN_TITLE
     assert db.get_session(sid)["title"] == "Weekend plans"
+
+
+def test_forgetting_one_of_two_facts_in_a_sentence_keeps_the_other(store, client):
+    """Forgetting lithium erases only lithium; the sertraline rows and the
+    titles naming them stay hidden."""
+    db = client.db
+    lithium_chat = _chat(db, "Lithium dose question")
+    sertraline_chat = _chat(db, "Sertraline refill")
+    ids = {
+        content: store.store(category="fact", content=content, sensitive=True)
+        for content in (
+            "Takes sertraline",
+            "Takes sertraline and lithium",
+            "Takes lithium",
+        )
+    }
+
+    body = client.delete(f"/api/memory/knowledge/{ids['Takes lithium']}").json()
+
+    assert "knowledge_ids" not in body
+    assert store.get_item(ids["Takes sertraline"]) is not None
+    assert store.get_item(ids["Takes sertraline and lithium"]) is not None
+    assert db.get_session(lithium_chat)["title"] == HIDDEN_TITLE
+    assert db.get_session(sertraline_chat)["title"] == HIDDEN_TITLE

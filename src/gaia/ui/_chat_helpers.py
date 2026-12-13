@@ -1388,7 +1388,7 @@ async def _maybe_update_session_title(
         return
     current_title = session.get("title") or ""
     title_is_custom = bool(session.get("title_is_custom"))
-    latest_msg = user_msg
+    latest_msg = said = user_msg
     # Name the chat after its first question, even when that turn was stopped.
     user_msg, assistant_msg = _first_exchange(db, session_id, user_msg, assistant_msg)
     # A later turn is title material only when the model already found no
@@ -1415,9 +1415,7 @@ async def _maybe_update_session_title(
     from gaia.llm.lemonade_client import resolve_lemonade_base_url
     from gaia.llm.lemonade_manager import LemonadeManager
 
-    if at_turn_start and (
-        not _ui_cloud_provider(title_model) or says_sensitive(latest_msg)
-    ):
+    if at_turn_start and (not _ui_cloud_provider(title_model) or says_sensitive(said)):
         # A private fact is saved by the turn: name the chat once it is.
         return
     # Use the same Lemonade endpoint the chat just used.
