@@ -901,6 +901,11 @@ class _RunRegistry:
         with self._lock:
             return self._runs.get(run_id)
 
+    def count(self) -> int:
+        """Runs in flight, a turn waiting on an approval included."""
+        with self._lock:
+            return len(self._runs)
+
     def cancel(self, run_id: str) -> bool:
         """Stop a live run, or remember the cancel for one about to register.
 
@@ -2121,7 +2126,7 @@ _QUERY_SSE_RESPONSES = {
         "description": (
             "Server-Sent Events stream (text/event-stream). Each `data:` line is "
             "one canonical event discriminated on `type`: status {message, "
-            "level?, phase?, queue?, retracts_answer?} | token {delta} | "
+            "level?, phase?, queue?, retracts_answer?, key?, params?} | token {delta} | "
             "reasoning {delta, retracts_answer?} | "
             "tool_call {tool, args} | tool_result {tool, data, render?} | "
             "context_usage {window, used, ...} | speed {tokens, ms} | "
@@ -2138,7 +2143,10 @@ _QUERY_SSE_RESPONSES = {
             "at 64,000 characters (`args_truncated: true` when one was cut); "
             "what the agent adds to its prompt is in `prompt_context` "
             "{working_directory?, risk_note?, file_path?, script?}, never in "
-            "`args`. The "
+            '`args`. A warning status (`level: "warning"`) may carry '
+            "`key` (a locale message key) and string-valued `params` so a "
+            "client renders it in its own language, falling back to "
+            "`message` for an unknown key. The "
             "stream ends "
             "with exactly one `final` or `error`. `:`-prefixed heartbeat "
             "comments carry no payload."
@@ -3257,8 +3265,13 @@ def build_app() -> FastAPI:
     app.add_middleware(caller_auth.HostOriginMiddleware)
 
     @app.get("/health", include_in_schema=True)
-    async def health() -> Dict[str, str]:
-        return {"status": "ok", "service": f"gaia-agent-{AGENT_ID}"}
+    async def health() -> Dict[str, Any]:
+        # active_runs lets the daemon refuse to restart this agent mid-answer.
+        return {
+            "status": "ok",
+            "service": f"gaia-agent-{AGENT_ID}",
+            "active_runs": _registry.count(),
+        }
 
     @app.get("/version", include_in_schema=True)
     async def version() -> Dict[str, str]:

@@ -59,10 +59,12 @@ import {
 } from '../utils/agentActivity.core';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
+import { warningText } from '../utils/streamSteps';
 import { ensureModel } from '../stores/modelNeededStore';
 import './AgentActivity.css';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
 import { eyesPhase, type EyesGlyph } from '../utils/gaiaEyes';
+import { serverMessageText } from '../utils/failedTurn';
 import { visibleName, markStrayDirection } from './CalendarApproval';
 
 // ── Tool metadata: friendly names, icons, colors ──────────────────────────
@@ -482,10 +484,13 @@ function isPlanShownLive(row: ActivityRow, livePlan?: ActivityRow): boolean {
 
 function FlowWarning({ step }: { step: AgentStep }) {
     const t = useT();
+    // A saved structured warning (#7116) renders from its key and params, so a
+    // reopened chat reads in the reader's language like the live one did.
+    const text = warningText(step.key, step.params, localizeLiveStatus(t, step.label));
     return (
         <div className="flow-warning" role="status">
             <AlertCircle size={13} />
-            <span>{localizeLiveStatus(t, step.label)}</span>
+            <span>{text}</span>
         </div>
     );
 }
@@ -857,7 +862,7 @@ function FlowError({ step }: { step: AgentStep }) {
     return (
         <div className="flow-error">
             <AlertCircle size={13} />
-            <span dir="auto">{step.detail || step.label || t('activity.errorOccurred')}</span>
+            <span dir="auto">{step.detail ? serverMessageText(t, step.detail) : step.label || t('activity.errorOccurred')}</span>
         </div>
     );
 }

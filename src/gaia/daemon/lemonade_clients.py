@@ -229,6 +229,7 @@ class LemonadeClients:
         self._identity = identity
         self._clock = clock
         self._lock = threading.Lock()
+        self._departing = threading.Lock()
         self._clients: Dict[str, _Client] = {}
         # Bumped by every registration; a decision to unload or stop is only
         # carried out if no client arrived since it was made.
@@ -337,8 +338,12 @@ class LemonadeClients:
         )
         return {"client_id": client.client_id, "clients": count, "added": True}
 
-    def release(self, client_id: str) -> dict:
+    def release(self, client_id: str, *, wait: bool = True) -> dict:
         """Remove a client; unload the models if it was the last app.
+
+        With ``wait=False`` the release is answered at once and the agents are
+        stopped and the models unloaded on a background thread, so a quitting
+        app isn't kept waiting on an agent's stop.
 
         Raises:
             KeyError: No such client (already released, or swept as dead).
@@ -347,8 +352,23 @@ class LemonadeClients:
             client = self._clients.pop(client_id)
             if client.kind == "app" and not client.agent:
                 self._unload_pending = True
+            remaining = len(self._users())
         logger.info("lemonade clients: %s released", client.name)
-        return self._after_departure()
+        if wait:
+            return self._after_departure()
+        threading.Thread(
+            target=self._after_departure_logged,
+            name="lemonade-clients-release",
+            daemon=True,
+        ).start()
+        return {"clients": remaining, "unloaded": False, "unloading": True}
+
+    def _after_departure_logged(self) -> None:
+        try:
+            self._after_departure()
+        except Exception:  # pylint: disable=broad-except
+            # Nobody waits on this thread, so the log is where it shows.
+            logger.exception("lemonade clients: freeing memory after a release failed")
 
     def sweep(self) -> None:
         """Drop clients whose processes exited or whose lease lapsed, then
@@ -481,6 +501,11 @@ class LemonadeClients:
         return seen is None or (not seen.busy and seen.marker == marker)
 
     def _after_departure(self) -> dict:
+        # A release answered early and the sweep can both get here.
+        with self._departing:
+            return self._depart()
+
+    def _depart(self) -> dict:
         from gaia.llm.lemonade_embedded import EmbeddedLemonadeError
 
         with self._lock:

@@ -187,16 +187,6 @@ class OutputHandler(ABC):
         """Print completion summary."""
         ...
 
-    @abstractmethod
-    def print_step_paused(self, description: str):
-        """Print step paused message."""
-        ...
-
-    @abstractmethod
-    def print_command_executing(self, command: str):
-        """Print command executing message."""
-        ...
-
     # === Optional Methods (with default no-op implementations) ===
 
     def print_prompt(self, prompt: str, title: str = "Prompt"):
@@ -292,7 +282,6 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
     Provides:
     - Syntax highlighting for code and JSON
     - Progress spinners
-    - Live file preview during code generation
     - Colored output with emojis
     - Formatted tables for statistics
     """
@@ -318,33 +307,10 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         """
         ...
 
-    # File Preview Methods
-
-    def start_file_preview(
-        self,
-        filename: str,
-        max_lines: int = 15,
-        title_prefix: str = "📄"
-    ) -> None:
-        """Start a live streaming file preview window."""
-        ...
-
-    def update_file_preview(self, content_chunk: str) -> None:
-        """Update the live file preview with new content."""
-        ...
-
-    def stop_file_preview(self) -> None:
-        """Stop the live file preview and show final summary."""
-        ...
-
     # Additional Display Methods
 
     def print_diff(self, diff: str, filename: str) -> None:
         """Print a code diff with syntax highlighting."""
-        ...
-
-    def print_checklist(self, items: List[Any], current_idx: int) -> None:
-        """Print checklist with current item highlighted."""
         ...
 
     def get_streaming_buffer(self) -> str:

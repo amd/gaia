@@ -272,6 +272,45 @@ TEST(ContextEviction, ASixteenKWindowNeverOverflowsAndAnEvictedFactReadsBack) {
     }
 }
 
+TEST(ContextEviction, TheTurnResultCountsTheClearedResultsOfThatTurnOnly) {
+    CleanEvictionEnv clean;
+    constexpr int kReads = 12;
+    bench::MockLlmServer mock;
+    for (int n = 1; n <= kReads; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
+    mock.pushResponse(answerWith("done"));
+    mock.pushResponse(answerWith("still done"));
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 16384;
+    cfg.maxSteps = kReads + 5;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxToolResultChars = 20000;
+    FileAgent agent(cfg);
+    agent.initForTest();
+    long loggedResults = 0, loggedTokens = 0;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") != "context_evict") return;
+        loggedResults += step.value("evicted_results", 0L);
+        loggedTokens += step.value("evicted_tokens_est", 0L);
+    });
+    const json r = agent.processQuery("read twelve files");
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump().substr(0, 2000);
+    EXPECT_GT(r.value("cleared_tool_results", 0L), 0) << "twelve reads on a 16K window must clear some";
+    EXPECT_EQ(r.value("cleared_tool_results", 0L), loggedResults) << "the result and the step log agree";
+    EXPECT_EQ(r.value("cleared_tool_tokens", 0L), loggedTokens);
+    EXPECT_GT(r.value("cleared_tool_tokens", 0L), 0);
+
+    // The next turn may clear turn one's results again, which history keeps whole; it reports only its own.
+    loggedResults = 0;
+    loggedTokens = 0;
+    const json next = agent.processQuery("anything else?");
+    EXPECT_EQ(next.value("cleared_tool_results", -1L), loggedResults) << "the counts are the turn's own, not the chat's";
+    EXPECT_EQ(next.value("cleared_tool_tokens", -1L), loggedTokens);
+}
+
 TEST(ContextEviction, OffSendsEveryResultWhole) {
     CleanEvictionEnv clean;
     testsupport::setEnv("GAIA_CONTEXT_EVICTION", "off");
@@ -288,7 +327,9 @@ TEST(ContextEviction, OffSendsEveryResultWhole) {
     cfg.maxToolResultChars = 20000;
     FileAgent agent(cfg);
     agent.initForTest();
-    agent.processQuery("read six files");
+    const json r = agent.processQuery("read six files");
+    EXPECT_EQ(r.value("cleared_tool_results", -1L), 0);
+    EXPECT_EQ(r.value("cleared_tool_tokens", -1L), 0);
     const auto last = toolTexts(json::parse(mock.receivedBodies().back())["messages"]);
     ASSERT_EQ(last.size(), 6u);
     for (const auto& t : last) EXPECT_EQ(t.rfind("[evicted:", 0), std::string::npos);

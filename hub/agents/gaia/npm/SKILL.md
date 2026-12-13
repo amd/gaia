@@ -630,8 +630,9 @@ where the file tools open only the files you sent in `documents` or
 it.** Reads refuse secrets — `.env`, `id_rsa`, `credentials.json`, `.netrc`,
 `.pem`/`.key`, and everything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube` —
 even in an allowed directory. Writes additionally refuse anything that executes
-on its own: shell startup files, PowerShell profiles, `~/.config/autostart/*`,
-systemd user units, `LaunchAgents`, and a repo's `.git/` (hooks and config). Both
+on its own: shell startup files, PowerShell profiles and modules, `~/.config/autostart/*`,
+systemd user units, `LaunchAgents`, the Windows Startup folder, gaiacpp's settings
+folder, and a repo's `.git/` (hooks and config). Both
 come back as a structured error naming the file and the reason, so do not plan an
 integration around reading a credential file or editing a shell rc — perform
 those from your own code.
@@ -878,7 +879,7 @@ Then, in another terminal, with `TOKEN` read from the file `serve` printed:
 
 ```bash
 TOKEN=$(cat /path/printed/by/serve/launch-secret)
-curl -s http://127.0.0.1:8141/health          # {"status":"ok","service":"gaia-agent-gaia"}
+curl -s http://127.0.0.1:8141/health          # {"status":"ok","service":"gaia-agent-gaia","active_runs":0}
 curl -s http://127.0.0.1:8141/version         # {"apiVersion":"2.35","agentVersion":"0.3.10"}
 curl -s -H "authorization: Bearer $TOKEN"   http://127.0.0.1:8141/v1/gaia/init          # 200 + "ready":true, or 503 + a "hint"
 curl -N -X POST http://127.0.0.1:8141/v1/gaia/query \

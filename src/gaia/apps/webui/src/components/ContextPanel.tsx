@@ -271,7 +271,7 @@ export function ContextDetails({ sessionId, busy, onUsage }: ContextDetailsProps
                     onUsageRef.current?.(ctx);
                 } else {
                     setUsage(null);
-                    setUnavailable({ reason: ctx.reason, code: ctx.reason_code });
+                    setUnavailable({ reason: ctx.reason, code: ctx.reason_code, detail: ctx.reason_detail });
                 }
                 setUsageError(null);
             })

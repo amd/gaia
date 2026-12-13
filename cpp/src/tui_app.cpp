@@ -143,11 +143,6 @@ void TuiConfirmBroker::shutdown() {
     cv_.notify_all();
 }
 
-bool TuiConfirmBroker::isShutdown() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return shutdown_;
-}
-
 // ---------------------------------------------------------------------------
 // TerminalResetGuard
 // ---------------------------------------------------------------------------
