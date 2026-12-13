@@ -13,6 +13,11 @@
 # callers in one run never upload the same artifact name. Dispatch it on its
 # own to check that main still freezes.
 #
+# A release freezes each platform once for all three (publish.yml and the
+# release-train dry run): `stage: freeze` as the run starts, then `stage: check`
+# once the run's flagship exists, and each packer is told the core is already
+# in the run (core_from_run / core_artifact) so it freezes none of its own.
+#
 # The Linux build runs in a Rocky Linux 9 container (glibc 2.34), like the
 # flagship agent's, so it runs on RHEL 9, Ubuntu 22.04 and Debian 12 too.
 # darwin-x64 and linux-arm64 are best-effort: a caller that finds no artifact
@@ -53,6 +58,11 @@ on:
         required: false
         type: string
         default: ''
+      stage:
+        description: 'all (the default): freeze, then the real-engine check. freeze: only freeze and upload. check: only the real-engine check, on the <artifact_prefix>gaia-core-<platform> artifacts a freeze call in this run uploaded.'
+        required: false
+        type: string
+        default: all
   workflow_dispatch:
     inputs:
       platforms:
@@ -74,6 +84,7 @@ env:
 jobs:
   freeze:
     name: Freeze core (${{ matrix.key }})
+    if: inputs.stage != 'check'
     # A leg nobody asked for only reports so, on a cheap runner: it must not wait
     # for an Intel Mac runner that may never come.
     runs-on: ${{ contains(format(' {0} ', inputs.platforms), format(' {0} ', matrix.key)) && matrix.os || 'ubuntu-latest' }}
@@ -286,6 +297,7 @@ jobs:
     name: Pack this run's flagship (release candidate)
     # Only when a real-engine leg will install it: darwin-x64 and linux-arm64 have none.
     if: >-
+      inputs.stage != 'freeze' &&
       inputs.flagship == 'artifact' && (contains(inputs.tag, '-rc') || contains(inputs.version, '-rc')) &&
       (contains(format(' {0} ', inputs.platforms), ' win32-x64 ') ||
        contains(format(' {0} ', inputs.platforms), ' darwin-arm64 ') ||
@@ -350,7 +362,9 @@ jobs:
     needs: [freeze, rc-flagship]
     if: >-
       !cancelled() &&
-      needs.freeze.result == 'success' &&
+      inputs.stage != 'freeze' &&
+      (needs.freeze.result == 'success' ||
+       (inputs.stage == 'check' && needs.freeze.result == 'skipped')) &&
       (needs.rc-flagship.result == 'success' || needs.rc-flagship.result == 'skipped')
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}

@@ -85,6 +85,11 @@ on:
         required: false
         type: string
         default: ''
+      core_from_run:
+        description: 'true: the caller''s run already froze and real-engine checked <artifact_prefix>gaia-core-<platform> (build_core.yml), so none is frozen here.'
+        required: false
+        type: boolean
+        default: false
     # Explicit secret declarations. Callers (publish.yml) must forward
     # each one explicitly via `secrets:` — we intentionally do NOT use
     # `secrets: inherit` on the caller side so forks / PRs can't leak
@@ -183,6 +188,7 @@ env:
 jobs:
   # The frozen `gaia` each installer ships, from the same commit and version.
   core:
+    if: ${{ !inputs.core_from_run }}
     uses: ./.github/workflows/build_core.yml
     with:
       platforms: 'win32-x64 darwin-arm64 linux-x64'
@@ -194,6 +200,11 @@ jobs:
   build:
     name: Build ${{ matrix.platform }} installer
     needs: core
+    # A skipped freeze passes only when the caller's run holds the cores.
+    if: >-
+      !cancelled() &&
+      (needs.core.result == 'success' ||
+       (inputs.core_from_run && needs.core.result == 'skipped'))
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     # Build job is strictly read-only — it produces workflow-run artifacts

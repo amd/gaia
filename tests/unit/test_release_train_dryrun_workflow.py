@@ -27,6 +27,7 @@ DRYRUN = WORKFLOWS / "release_train_dryrun.yml"
 # Reusable workflows the dry run may call: builds and tests, nothing that uploads.
 ALLOWED_CALLEES = {
     "./.github/workflows/build-installers.yml",
+    "./.github/workflows/build_core.yml",
     "./.github/workflows/build_gaiapy.yml",
     "./.github/workflows/test_agent_gaia_npm.yml",
     "./.github/workflows/tui_installers.yml",
@@ -313,6 +314,80 @@ def test_a_windows_setup_with_a_core_from_this_run_freezes_none():
     assert core["artifact_prefix"] == "${{ inputs.artifact_prefix }}"
 
 
+CORE_PACKERS = {"build-installers.yml": "build", "tui_installers.yml": "tui-installers"}
+
+
+def test_the_core_freezes_and_checks_in_separate_calls():
+    wf = _load(WORKFLOWS / "build_core.yml")
+    stage = _triggers(wf)["workflow_call"]["inputs"]["stage"]
+    assert stage["required"] is False and stage["default"] == "all"
+    jobs = wf["jobs"]
+    assert jobs["freeze"]["if"] == "inputs.stage != 'check'"
+    assert "inputs.stage != 'freeze'" in jobs["rc-flagship"]["if"]
+    check = jobs["real-engine"]["if"]
+    assert "!cancelled()" in check and "inputs.stage != 'freeze'" in check
+    # Without a freeze of its own it runs only when asked to check another's.
+    assert "needs.freeze.result == 'success' ||" in check
+    assert "(inputs.stage == 'check' && needs.freeze.result == 'skipped')" in check
+
+
+@pytest.mark.parametrize("filename, job", sorted(CORE_PACKERS.items()))
+def test_a_packer_freezes_no_core_only_when_its_run_holds_them(filename, job):
+    wf = _load(WORKFLOWS / filename)
+    spec = _triggers(wf)["workflow_call"]["inputs"]["core_from_run"]
+    assert spec["type"] == "boolean" and spec["default"] is False
+    jobs = wf["jobs"]
+    assert "!inputs.core_from_run" in jobs["core"]["if"]
+    cond = jobs[job]["if"]
+    assert "!cancelled()" in cond
+    assert "needs.core.result == 'success' ||" in cond
+    assert "(inputs.core_from_run && needs.core.result == 'skipped')" in cond
+
+
+def test_the_terminal_packages_read_the_runs_cores_by_their_own_name():
+    text = (WORKFLOWS / "tui_installers.yml").read_text(encoding="utf-8")
+    prefix = "${{ inputs.artifact_prefix }}${{ !inputs.core_from_run && 'tui-' || '' }}"
+    assert text.count(f"pattern: {prefix}gaia-core-*") == 2  # the try and its retry
+    assert f"CORE_PREFIX: {prefix}\n" in text
+    assert "tui-gaia-core" not in text
+
+
+@pytest.mark.parametrize("flavor", ["rc", "final"])
+def test_each_flavor_freezes_its_core_once(workflow, flavor):
+    jobs = workflow["jobs"]
+    freeze, check = jobs[f"core-{flavor}"], jobs[f"core-{flavor}-check"]
+    for job in (freeze, check):
+        assert job["uses"] == "./.github/workflows/build_core.yml"
+        assert job["with"]["artifact_prefix"] == f"{flavor}-"
+        assert job["with"]["ref"] == "${{ github.sha }}"
+    assert freeze["needs"] == "plan", "the freeze waits for no sidecar"
+    assert freeze["with"]["stage"] == "freeze"
+    assert check["with"]["stage"] == "check"
+    assert check["with"]["platforms"] == freeze["with"]["platforms"]
+    assert check["with"]["tag"] == freeze["with"]["tag"]
+    assert f"core-{flavor}" in check["needs"]
+    assert f"needs.core-{flavor}.result == 'success'" in check["if"]
+    frozen = set(freeze["with"]["platforms"].split())
+    # Every platform a packer reads: the desktop three, the terminal default
+    # (with linux-arm64 for install.sh) and the Windows setup.
+    packed = set(
+        _load(WORKFLOWS / "build-installers.yml")["jobs"]["core"]["with"][
+            "platforms"
+        ].split()
+    )
+    tui = _triggers(_load(WORKFLOWS / "tui_installers.yml"))["workflow_call"]
+    packed |= set(tui["inputs"]["platforms"]["default"].split()) | {"linux-arm64"}
+    assert packed <= frozen
+    for name in (f"ui-{flavor}", f"tui-{flavor}"):
+        job = jobs[name]
+        assert job["with"]["core_from_run"] is True
+        assert job["with"]["artifact_prefix"] == f"{flavor}-"
+        assert f"core-{flavor}-check" in job["needs"]
+        assert f"needs.core-{flavor}-check.result == 'success'" in job["if"]
+    for name in (f"core-{flavor}", f"core-{flavor}-check"):
+        assert name in jobs["verify"]["needs"], f"verify does not gate on {name}"
+
+
 def test_job_conditions_survive_a_skipped_ancestor(workflow):
     for name, job in workflow["jobs"].items():
         cond = str(job.get("if", ""))
@@ -324,6 +399,7 @@ def test_job_conditions_survive_a_skipped_ancestor(workflow):
 
 NEW_INPUTS = {
     "build-installers.yml": ["ref", "artifact_prefix"],
+    "build_core.yml": ["ref", "artifact_prefix", "flagship"],
     "tui_installers.yml": ["artifact_prefix"],
     "windows_setup.yml": ["artifact_prefix", "agent_ui_artifact", "core_artifact"],
 }
