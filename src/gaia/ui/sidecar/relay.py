@@ -53,6 +53,7 @@ from gaia.ui import saved_grants
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
+    forget_result_narration,
     is_private_memory_write,
     sanitize_memory_args,
     sanitize_memory_result,
@@ -661,6 +662,9 @@ def _dispatch_one(
             "success": success,
             "data": data if data is not None else {},
         }
+        finished = forget_result_narration(tool, data)
+        if finished:
+            out["narration"] = finished
         # The call's time, so its row shows it live and in a reopened chat.
         if latency_ms is not None:
             out["latency_ms"] = latency_ms

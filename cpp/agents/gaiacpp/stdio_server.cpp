@@ -165,6 +165,12 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
     return false;
 }
 
+bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots) {
+    if (tool != "file_write" && tool != "file_edit") return false;
+    if (!args.is_object() || !args.contains("path") || !args["path"].is_string()) return false;
+    return editIsInside(args["path"].get<std::string>(), roots);
+}
+
 const std::vector<std::string>& StdioServer::eventTypes() {
     static const std::vector<std::string> types = {"status", "token", "tool_call", "tool_result",
                                                    "needs_confirmation", "final", "error"};
@@ -527,10 +533,8 @@ bool StdioServer::askForPath(const std::string& path) {
 ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
                                       const std::function<ToolConfirmResult()>& ask) {
     const bool pathAccess = tool == kPathAccessPrompt;
-    const bool edit = (tool == "file_write" || tool == "file_edit") && args.is_object() && args.contains("path") &&
-                      args["path"].is_string();
     // Judged off the lock: it reads the filesystem and PATH.
-    const bool acceptable = edit && editIsInside(args["path"].get<std::string>(), options_.editRoots);
+    const bool acceptable = acceptsEdit(tool, args, options_.editRoots);
     // Read off the lock: it looks at the files the command names.
     const bool shell = isShellTool(tool);
     const std::string command =

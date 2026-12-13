@@ -106,7 +106,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--dangerously-skip-permissions` | Interactive, `-p`, `--stdio`, `--mcp` | Runs gated tools (shell commands that change things, file writes) without asking. Without it, `-p` and `--mcp` deny them, and each denial is reported on stderr. A shell command GAIA can't check still needs `--full-access`; with `--stdio` this flag turns approval prompts off as `--full-access` does there |
 | `--full-access` | All | Interactive, `-p`, `serve`, `--mcp`: lifts the folder confinement and runs shell commands GAIA can't check. **With `--stdio` it only turns approval prompts off,** except for a shell command GAIA can't check, which still asks; the tools stay in the folders |
 | `--yolo` | All | `--full-access` plus `--dangerously-skip-permissions`. Only in a sandbox you can throw away. With `--stdio` a command GAIA can't check still asks |
-| `--accept-edits` | `--stdio` | File edits inside the working folder run without asking |
+| `--accept-edits` | `-p`, `--stdio` | File edits inside the working folder run without asking. Every other gated tool still asks, and `-p` refuses it. Writes under `.git`, a dotfile or dot-folder, or a folder on `PATH` are not covered |
 | `--dev` | `--stdio` | Step-by-step `status` events and debug lines on stderr |
 
 `serve` never asks: whoever holds its key owns the decision to run tools.

@@ -834,10 +834,10 @@ bool MemoryStore::update(const std::string& id, const std::string& rawContent) {
     return true;
 }
 
-bool MemoryStore::forget(const std::string& id) {
+std::optional<MemoryEntry> MemoryStore::forget(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction txn(*db_, Transaction::Behavior::Immediate);
-    if (!chatWritableCategory(*db_, id, "forget")) return false;
+    if (!chatWritableCategory(*db_, id, "forget")) return std::nullopt;
 
     struct Member {
         std::string id;
@@ -859,7 +859,14 @@ bool MemoryStore::forget(const std::string& id) {
         return m;
     };
     const auto target = readMember(id);
-    if (!target) return false;
+    if (!target) return std::nullopt;
+    MemoryEntry gone;
+    {
+        auto s = db_->prepare(std::string("SELECT ") + kEntryCols + " FROM knowledge k WHERE k.id = ?");
+        s.bindText(1, id);
+        if (!s.step()) return std::nullopt;
+        gone = rowToEntry(s);
+    }
 
     // The whole group first, inside this transaction: the target, every older version
     // reachable downward through superseded_by, and every current copy of the target
@@ -960,7 +967,9 @@ bool MemoryStore::forget(const std::string& id) {
         db_->prepare("DELETE FROM knowledge WHERE id = ?").bindAll(m.id).execute();
     }
     txn.commit();
-    return true;
+    // Sensitive when any erased row was, so the result never names a private copy's fact.
+    gone.sensitive = groupSensitive;
+    return gone;
 }
 
 size_t MemoryStore::count() {
@@ -1931,10 +1940,14 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     if (userText) forget.needsConfirm = [userText](const json&) { return !asksToForget(userText()); };
     forget.callback = [this](const json& a) -> json {
         try {
-            if (!this->forget(a.value("id", ""))) {
-                return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
+            const auto gone = this->forget(a.value("id", ""));
+            if (!gone) return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
+            // The Agent UI names what went; a private or credential-like memory's text stays out of the result and its logs.
+            const std::string& text = gone->content;
+            if (gone->sensitive || !refusalFor(text).empty() || redactCredentials(text) != text) {
+                return {{"status", "success"}, {"sensitive", true}};
             }
-            return {{"status", "success"}};
+            return {{"status", "success"}, {"erased", text}};
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
         }
