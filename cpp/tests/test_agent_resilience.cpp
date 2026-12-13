@@ -1184,6 +1184,8 @@ TEST(AgentTelemetry, ToolCallArgumentsAreMaskedInTheTelemetryAndTheStepLog) {
     EXPECT_EQ(logged.find("TELEMETRYSECRET"), std::string::npos) << logged;
     EXPECT_NE(logged.find("plain words"), std::string::npos) << "masking hid more than the credential: " << logged;
     EXPECT_EQ(tools[0]["refused"], false);
+    const std::string sent = "(" + std::to_string(args.dump().size()) + " bytes)";
+    EXPECT_NE(logged.find(sent), std::string::npos) << "the cut names the size sent, not the clipped size: " << logged;
     EXPECT_FALSE(stepArgs.empty());
     EXPECT_EQ(stepArgs.find("TELEMETRYSECRET"), std::string::npos) << stepArgs;
 }
