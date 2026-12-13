@@ -189,6 +189,95 @@ async def test_footer_first_word_is_the_turns_first_call_not_lemonades_last(runt
     assert stats["time_to_first_token"] == 9.5
 
 
+class _UnprintedAnswerAgent(_TotalsAgent):
+    """Ends on an error exit: summed counts on the result, no answer event."""
+
+    def process_query(self, _message):
+        self.console.print_step_header(1, 150)
+        self.console.print_step_header(2, 150)
+        self.console.print_thought("Working out an answer.")
+        return {
+            "result": "Three invoices saved.",
+            "input_tokens": 3000,
+            "output_tokens": 300,
+            "cached_tokens": 0,
+            "steps_taken": 2,
+        }
+
+
+@pytest.mark.asyncio
+async def test_turn_that_never_printed_its_answer_still_shows_its_totals(runtime):
+    db = runtime
+    agent = _UnprintedAnswerAgent({}, steps=0)
+
+    session, done = await _turn(db, agent)
+
+    assert done["stats"]["input_tokens"] == 3000
+    assert done["stats"]["output_tokens"] == 300
+    assert done["stats"]["steps"] == 2
+    saved = db.get_messages(session["id"])[-1]
+    stats = saved.get("stats") or saved.get("inference_stats")
+    assert stats["input_tokens"] == 3000
+    assert stats["output_tokens"] == 300
+    assert stats["steps"] == 2
+
+
+class _TimedStepsAgent(_TotalsAgent):
+    """A tool turn whose events carry no measured tool time of their own."""
+
+    def process_query(self, _message):
+        import time
+
+        console = self.console
+        console.print_processing_start(_message, 150, "M-GGUF")
+        console.print_step_header(1, 150)
+        console.print_thought("Let me look that up.")
+        time.sleep(0.25)
+        console.print_tool_usage("slow_lookup")
+        time.sleep(0.35)
+        console._emit(
+            {
+                "type": "tool_result",
+                "tool": "slow_lookup",
+                "summary": "Found it",
+                "success": True,
+            }
+        )
+        console.print_tool_complete()
+        console.print_step_header(2, 150)
+        console.print_thought("Now I know the answer.")
+        time.sleep(0.2)
+        console.print_final_answer(
+            "The value is 42.", total_tokens=300, input_tokens=3000
+        )
+        return {"result": "The value is 42."}
+
+
+@pytest.mark.asyncio
+async def test_saved_steps_keep_their_durations_for_a_reopened_chat(runtime):
+    db = runtime
+    agent = _TimedStepsAgent({}, steps=0)
+
+    session, _done = await _turn(db, agent)
+
+    saved = db.get_messages(session["id"])[-1]
+    from gaia.ui.utils import message_to_response
+
+    steps = message_to_response(saved).agent_steps
+    assert steps is not None
+    by_type = {}
+    for step in steps:
+        by_type.setdefault(step.type, []).append(step)
+    # The tool call ran about 0.35 s, though its result carried no time.
+    tool = by_type["tool"][0]
+    assert tool.latencyMs is not None and tool.latencyMs >= 250
+    # The last stretch of reasoning ran about 0.2 s before the answer, with
+    # no chunk after it to close it.
+    thoughts = by_type["thinking"]
+    last_thought = thoughts[-1]
+    assert last_thought.latencyMs is not None and last_thought.latencyMs >= 120
+
+
 @pytest.mark.asyncio
 async def test_unmeasured_first_word_shows_nothing_not_lemonades_last(runtime):
     db = runtime
@@ -248,3 +337,27 @@ class TestTurnInferenceStats:
         merged = _turn_inference_stats(None, {"steps": 10, "tools_used": 6})
         assert merged == {"steps": 10}
         assert _turn_inference_stats(None, {"steps": 0}) is None
+
+    def test_result_totals_fill_in_when_no_answer_event_printed(self):
+        # An error exit returns the turn's summed counts on its result but
+        # never prints an answer event, so the footer would drop them.
+        result = {
+            "input_tokens": 3000,
+            "output_tokens": 300,
+            "cached_tokens": 0,
+            "steps_taken": 2,
+        }
+        merged = _turn_inference_stats(dict(LAST_CALL), None, result)
+        assert merged["input_tokens"] == 3000
+        assert merged["output_tokens"] == 300
+        assert merged["cached_tokens"] == 0
+        assert merged["steps"] == 2
+        # The backend's last-call rate still rides along, its counts do not.
+        assert merged["tokens_per_second"] == 255.2
+
+    def test_printed_answer_totals_win_over_the_result(self):
+        result = {"input_tokens": 1, "output_tokens": 1, "steps_taken": 1}
+        merged = _turn_inference_stats(
+            None, {"tokens": 300, "input_tokens": 3000, "steps": 2}, result
+        )
+        assert merged == {"output_tokens": 300, "input_tokens": 3000, "steps": 2}

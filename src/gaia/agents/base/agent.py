@@ -18131,6 +18131,7 @@ Do NOT wrap conversational replies in JSON.
                     cached_tokens=_sum_cached_tokens(conversation),
                     ttft_seconds=_query_ttft_seconds(conversation),
                     tok_per_s=_query_tok_per_s(conversation),
+                    steps_taken=steps_taken,
                 )
                 break
 
@@ -18333,6 +18334,7 @@ Do NOT wrap conversational replies in JSON.
                         cached_tokens=_sum_cached_tokens(conversation),
                         ttft_seconds=_query_ttft_seconds(conversation),
                         tok_per_s=_query_tok_per_s(conversation),
+                        steps_taken=steps_taken,
                     )
 
         # Closes the last step, filling its stats record before anyone reads
@@ -18426,6 +18428,7 @@ Do NOT wrap conversational replies in JSON.
                 cached_tokens=_sum_cached_tokens(conversation),
                 ttft_seconds=_query_ttft_seconds(conversation),
                 tok_per_s=_query_tok_per_s(conversation),
+                steps_taken=steps_taken,
             )
 
         # Print completion message

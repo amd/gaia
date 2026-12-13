@@ -605,6 +605,7 @@ class OutputHandler(ABC):
         tok_per_s: Optional[float] = None,
         input_tokens: Optional[int] = None,
         cached_tokens: Optional[int] = None,
+        steps_taken: Optional[int] = None,
     ):
         """Print final answer/result.
 
@@ -617,6 +618,9 @@ class OutputHandler(ABC):
         tok_per_s: the backend's own generation rate for this turn, if it
         reported one. None means unmeasured — never derive it from the turn's
         wall clock, which includes tool time and agent overhead.
+        steps_taken: the agent's own step count for the turn, loop steps plus
+        a closing call a limit stop makes. Step headers alone drop that
+        closing call from the count a footer shows.
         """
         ...
 
@@ -1883,6 +1887,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         tok_per_s: Optional[float] = None,  # pylint: disable=unused-argument
         input_tokens: Optional[int] = None,  # pylint: disable=unused-argument
         cached_tokens: Optional[int] = None,  # pylint: disable=unused-argument
+        steps_taken: Optional[int] = None,  # pylint: disable=unused-argument
     ) -> None:
         """
         Print the final answer with appropriate styling.
@@ -2405,6 +2410,7 @@ class SilentConsole(TerminalConfirmationMixin, OutputHandler):
         tok_per_s: Optional[float] = None,  # pylint: disable=unused-argument
         input_tokens: Optional[int] = None,  # pylint: disable=unused-argument
         cached_tokens: Optional[int] = None,  # pylint: disable=unused-argument
+        steps_taken: Optional[int] = None,  # pylint: disable=unused-argument
     ) -> None:
         """
         Print the final answer.
