@@ -192,7 +192,18 @@ jobs:
             -DVCPKG_MANIFEST_MODE=OFF \
             -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }} \
             -DVCPKG_OVERLAY_TRIPLETS="${GITHUB_WORKSPACE}/cpp/triplets" \
-            -DCMAKE_TOOLCHAIN_FILE="${VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake"
+            -DCMAKE_TOOLCHAIN_FILE="${VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake" \
+            | tee cpp-configure.log
+          # OpenSSL is optional to CMake, so a release must refuse to ship without it.
+          grep -q "GAIA SSL: enabled" cpp-configure.log || { echo "::error::OpenSSL not found; gaiacpp would ship without HTTPS"; exit 1; }
+          if [ -n "${OPENSSL_INSTALLED}" ]; then
+            found=$(sed -n 's/^OPENSSL_INCLUDE_DIR:[A-Z]*=//p' cpp/build/CMakeCache.txt | tr '\\' '/' | tr '[:upper:]' '[:lower:]')
+            pinned=$(printf '%s' "${OPENSSL_INSTALLED}" | tr '\\' '/' | tr '[:upper:]' '[:lower:]')
+            case "${found}" in
+              "${pinned}"/*) echo "OpenSSL from the pinned archive: ${found}" ;;
+              *) echo "::error::CMake found OpenSSL at '${found}', not in the pinned archive at '${OPENSSL_INSTALLED}'"; exit 1 ;;
+            esac
+          fi
 
       - name: Build (Release)
         run: cmake --build cpp/build --config Release --parallel

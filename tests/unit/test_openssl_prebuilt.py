@@ -227,6 +227,12 @@ def test_gaiacpp_checks_for_a_pin_before_it_builds_openssl():
         '${OPENSSL_INSTALLED:+"-DVCPKG_INSTALLED_DIR=${OPENSSL_INSTALLED}"}'
         in steps[configure]["run"]
     )
+    # CMake treats OpenSSL as optional: the release must fail without it, and a
+    # pinned build must link the pinned copy, not a system or Homebrew one.
+    run = steps[configure]["run"]
+    assert "set -euo pipefail" in run and "| tee cpp-configure.log" in run
+    assert 'grep -q "GAIA SSL: enabled" cpp-configure.log' in run
+    assert "OPENSSL_INCLUDE_DIR" in run and '"${pinned}"/*)' in run
 
 
 def test_a_change_to_the_pins_or_the_fetcher_rebuilds_gaiacpp():
