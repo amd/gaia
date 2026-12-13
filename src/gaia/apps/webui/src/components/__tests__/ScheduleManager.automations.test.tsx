@@ -111,21 +111,23 @@ describe('Scheduled lists what GAIA set up in chat', () => {
         expect(within(card('Weekday tech news')).getByRole('button', { name: /Resume/ })).toBeInTheDocument();
     });
 
-    it('deletes an automation only after the user confirms', async () => {
+    it('deletes an automation at once, and Undo restores it without a backend call', async () => {
         vi.mocked(automationsApi.removeAutomation).mockResolvedValue(news);
         await open();
 
         fireEvent.click(within(card('Weekday tech news')).getByRole('button', { name: /Delete/ }));
-        expect(automationsApi.removeAutomation).not.toHaveBeenCalled();
-        const sheet = screen.getByRole('alertdialog', { name: /Remove “Weekday tech news”/ });
-        await act(async () => { fireEvent.click(within(sheet).getByRole('button', { name: 'Delete' })); });
 
-        expect(automationsApi.removeAutomation).toHaveBeenCalledWith('9540878c');
-        expect(scheduleApi.deleteSchedule).not.toHaveBeenCalled();
         expect(screen.queryByText('Weekday tech news')).not.toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('Deleted "Weekday tech news"');
+        expect(automationsApi.removeAutomation).not.toHaveBeenCalled();
+        expect(scheduleApi.deleteSchedule).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+        expect(card('Weekday tech news')).toBeInTheDocument();
+        expect(automationsApi.removeAutomation).not.toHaveBeenCalled();
     });
 
-    it('keeps the Delete confirmation open through a poll when no schedule was made here', async () => {
+    it('keeps a pending delete (and its Undo) through a poll when no schedule was made here', async () => {
         await open();
         fireEvent.click(within(card('Weekday tech news')).getByRole('button', { name: /Delete/ }));
 
@@ -133,10 +135,15 @@ describe('Scheduled lists what GAIA set up in chat', () => {
         vi.mocked(scheduleApi.listSchedules).mockReturnValueOnce(new Promise((r) => { answer = r; }));
         let poll!: Promise<void>;
         act(() => { poll = useScheduleStore.getState().loadSchedules(); });
-        expect(screen.getByRole('alertdialog', { name: /Remove “Weekday tech news”/ })).toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('Deleted "Weekday tech news"');
 
         await act(async () => { answer({ schedules: [], total: 0 }); await poll; });
-        expect(screen.getByRole('alertdialog', { name: /Remove “Weekday tech news”/ })).toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('Deleted "Weekday tech news"');
+        expect(screen.queryByText('Weekday tech news')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+        expect(card('Weekday tech news')).toBeInTheDocument();
+        expect(automationsApi.removeAutomation).not.toHaveBeenCalled();
     });
 
     it('says when nothing would deliver them, with a way to fix it', async () => {

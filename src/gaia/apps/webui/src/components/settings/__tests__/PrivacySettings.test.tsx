@@ -333,6 +333,16 @@ describe('PrivacySettings delete all chats', () => {
         expect(useChatStore.getState().sessions).toEqual([]);
     });
 
+    it('puts focus on the deleted line where the eye already is, so the pane does not jump to its top', async () => {
+        render(<PrivacySettings />);
+        askToDelete();
+        confirmDelete();
+
+        const done = await screen.findByRole('status');
+        expect(done).toHaveTextContent('All chats deleted.');
+        expect(done).toHaveFocus();
+    });
+
     it('keeps the count it asked about while the chats are being deleted', async () => {
         let finishFirst: () => void = () => {};
         mockedApi.deleteSession.mockReturnValueOnce(new Promise<void>((r) => { finishFirst = r; }));

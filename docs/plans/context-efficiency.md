@@ -298,8 +298,9 @@ as today.
 - **Failure is loud.** If the summary call raises, returns nothing (a reasoning model
   that spent its cap thinking), or the summary file is damaged, GAIA logs a WARNING,
   tells the user ("Couldn't summarize earlier messages (reason), so N older turns are
-  out of the model's view"), and drops the oldest turns as today. There is no retry
-  loop; the next overflow tries again.
+  out of the model's view"). A stored summary still in force stays first in view and
+  only the turns after it that still overflow drop; without one, the oldest turns drop
+  as today. There is no retry loop; the next overflow tries again.
 - **Visible.** The chat shows "Summarized N earlier turns so this conversation can
   keep going; the full messages are still saved". The context panel fills its
   existing `summarized` field (`context_state()`: turns folded, tokens before and

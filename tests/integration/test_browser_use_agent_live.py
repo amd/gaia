@@ -42,12 +42,29 @@ PAGE = """<!doctype html><title>Vault</title><body>
 </body>"""
 
 
+_WORDS = (
+    "marigold",
+    "lantern",
+    "harbor",
+    "falcon",
+    "juniper",
+    "copper",
+    "meadow",
+    "orchid",
+    "glacier",
+    "thimble",
+    "saffron",
+    "walnut",
+    "tundra",
+    "pelican",
+)
+
+
 @pytest.fixture
 def site(tmp_path):
     """A page on 127.0.0.1 and the code word it reveals."""
-    word = secrets.token_hex(4)
-    while not any(c.isalpha() for c in word):
-        word = secrets.token_hex(4)
+    # A word plus digits: hex runs like "dddf" get miscopied by the model.
+    word = f"{secrets.choice(_WORDS)}{100 + secrets.randbelow(900)}"
     encoded = base64.b64encode(word.encode()).decode()
     (tmp_path / "index.html").write_text(
         PAGE.replace("{encoded}", encoded), encoding="utf-8"

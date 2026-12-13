@@ -1,7 +1,41 @@
 /* Schedule Manager */
-.schedule-modal { width: 640px; max-height: 80vh; display: flex; flex-direction: column; }
+.schedule-modal { width: 640px; max-height: calc(100vh - 2 * max(24px, 7vh)); display: flex; flex-direction: column; }
+
+/* Pinned to the top, as in the document library, so the title stays put while
+   the form opens, tasks come and go and an edit starts. */
+.modal-overlay:has(> .schedule-modal) {
+    align-items: flex-start;
+    padding-block-start: max(24px, 7vh);
+}
 
 .schedule-modal .modal-body { overflow-y: auto; flex: 1; }
+
+/* A deleted task waiting on its Undo, as in the document library. */
+.schedule-removed-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+}
+.schedule-removed-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.schedule-undo {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    color: var(--accent);
+    font-weight: 500;
+    white-space: nowrap;
+}
+.schedule-undo:hover { background: var(--bg-hover); }
 
 /* Create form */
 .schedule-create-form {

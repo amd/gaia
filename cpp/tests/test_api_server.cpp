@@ -43,8 +43,16 @@ class ServedAgent : public Agent {
 public:
     explicit ServedAgent(const AgentConfig& cfg) : Agent(cfg) { init(); }
     std::atomic<int> echoCalls{0};
+    std::atomic<bool> reviews{false};
+    std::string sendBackNote;  // set before a run; the first answer goes back with it
+    bool reviewsAnswers() const override { return reviews.load(); }
 
 protected:
+    std::optional<std::string> reviewFinalAnswer(const std::string&) override {
+        if (sendBackNote.empty()) return std::nullopt;
+        return sendBackNote;
+    }
+
     void registerTools() override {
         toolRegistry().registerTool(
             "echo", "Echo a message back",
@@ -637,6 +645,55 @@ TEST(ApiServerTest, StreamingForwardsLiveTokens) {
     }
     EXPECT_GE(contentChunks, 2);
     EXPECT_EQ(chunks.back()["choices"][0]["finish_reason"], "stop");
+}
+
+std::string sseStream(const std::vector<std::string>& pieces) {
+    std::string out;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const json finish = i + 1 == pieces.size() ? json("stop") : json(nullptr);
+        out += "data: " +
+               json{{"choices", json::array({{{"index", 0}, {"delta", {{"content", pieces[i]}}}, {"finish_reason", finish}}})}}
+                   .dump() +
+               "\n\n";
+    }
+    return out + "data: [DONE]\n\n";
+}
+
+TEST(ApiServerTest, AnAnswerTheCheckSendsBackNeverReachesAStreamingClient) {
+    Harness h({}, /*streaming=*/true);
+    h.mock.enableSseStreaming(true);
+    h.agent->reviews = true;
+    h.agent->sendBackNote = "REVIEW-NOTE it says report.md was saved, but there is no such file";
+    h.mock.pushSseStream(sseStream({"DRAFT ", "that was ", "sent back"}));
+    h.mock.pushSseStream(sseStream({"The checked ", "answer"}));
+    auto res = h.client().Post("/v1/chat/completions", chatBody(userOnly("hi"), true), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    bool done = false;
+    auto chunks = parseSse(res->body, done);
+    EXPECT_TRUE(done);
+    EXPECT_EQ(checkChunks(chunks), "The checked answer");
+    EXPECT_EQ(res->body.find("DRAFT"), std::string::npos) << res->body;
+    EXPECT_EQ(res->body.find("REVIEW-NOTE"), std::string::npos) << "the review note is the model's: " << res->body;
+    bool sawCheck = false;
+    for (const auto& c : chunks) sawCheck |= c.contains("gaia") && c["gaia"]["type"] == "answer_check";
+    EXPECT_TRUE(sawCheck) << res->body;
+}
+
+TEST(ApiServerTest, AHeldAnswerTheCheckAcceptsIsSentOnceWhole) {
+    Harness h({}, /*streaming=*/true);
+    h.mock.enableSseStreaming(true);
+    h.agent->reviews = true;
+    // Pieces that repeat each other, so a held copy sent beside the result would show.
+    h.mock.pushSseStream(sseStream({"42", " and ", "42"}));
+    auto res = h.client().Post("/v1/chat/completions", chatBody(userOnly("hi"), true), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    bool done = false;
+    auto chunks = parseSse(res->body, done);
+    EXPECT_TRUE(done);
+    EXPECT_EQ(checkChunks(chunks), "42 and 42");
+    for (const auto& c : chunks) EXPECT_FALSE(c.contains("gaia") && c["gaia"]["type"] == "answer_check");
 }
 
 TEST(ApiServerTest, StreamingWithoutAgentStreamingSendsAnswerAndUsage) {

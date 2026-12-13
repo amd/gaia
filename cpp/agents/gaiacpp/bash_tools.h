@@ -65,6 +65,16 @@ public:
     /// Returns: {"shell": string, "os": string, "path": [string], "tools": {"name": bool}}
     static ToolInfo envInspect();
 
+    /// How Python 3 starts on this machine.
+    struct Python {
+        std::string command;  ///< What to type in the shell: "python", "py -3" or "python3"; "" for none.
+        std::string program;  ///< What gaiacpp itself runs: on Windows the quoted full path, so nothing in the working folder runs instead.
+    };
+
+    /// Python 3 as found on PATH now, skipping the Store's `python` alias, which runs nothing.
+    /// Only a name that may not be Python 3 (`python3` on Windows, `python` elsewhere) is started to check.
+    static Python findPython();
+
     /// get_system_info: the Python agent's tool of the same name, so "how much free disk space
     /// or memory do I have?" needs no shell command and no folder.
     /// Args: {} (no args)
@@ -95,9 +105,6 @@ private:
     /// Check if a command is available on PATH.
     /// Uses "which" on POSIX; on Windows a PATH scan that never looks in the working folder.
     static bool isToolAvailable(const std::string& toolName);
-
-    /// Maximum output size before truncation (32 KB).
-    static inline constexpr size_t MAX_OUTPUT_BYTES = 32768;
 
     /// Default command timeout in milliseconds.
     static inline constexpr int DEFAULT_TIMEOUT_MS = 30000;
