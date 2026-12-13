@@ -44,16 +44,12 @@ describe('a long turn', () => {
         };
 
         // Six times the steps cost six to ten times as much on any runner; a
-        // scan of every step for each step costs thirty-six. The sizes take
-        // turns after a warm-up and each keeps its fastest run, so a busy
-        // moment on a shared runner slows one sample, not the ratio.
+        // scan of every step for each step costs thirty-six. The short turn is
+        // timed after a warm-up and keeps its fastest run, so a busy moment on
+        // a shared runner can only make the bound looser.
         turn(100);
-        let small = Infinity;
-        let large = Infinity;
-        for (let run = 0; run < 2; run++) {
-            small = Math.min(small, turn(100), turn(100), turn(100));
-            large = Math.min(large, turn(600));
-        }
+        const small = Math.min(turn(100), turn(100), turn(100), turn(100));
+        const large = turn(600);
 
         expect(shown).toBeGreaterThan(0);
         expect(large, `600 steps took ${large.toFixed(0)} ms, 100 took ${small.toFixed(0)} ms`).toBeLessThan(small * 20);
