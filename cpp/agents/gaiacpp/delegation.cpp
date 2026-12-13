@@ -203,6 +203,7 @@ json GaiaAgent::delegateTasks(const json& args) {
     }
     const std::string baseFolder = workingFolder();
     const ToolRunner runner = toolRunner();
+    const ModelGate gate = modelGate();
     std::vector<Task> tasks;
     for (size_t i = 0; i < list.size(); ++i) {
         const std::string where = "Nothing ran. Task " + std::to_string(i + 1);
@@ -374,6 +375,7 @@ json GaiaAgent::delegateTasks(const json& args) {
             } else {
                 HelperAgent helper(cfg, workspace_, withheld, allowed, baseFolder);
                 if (runner) helper.setToolRunner(runner);
+                if (gate) helper.setModelGate(gate);
                 const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
                 std::atomic<bool> timedOut{false};
                 // The run budget is this turn's: each helper's tokens count toward it as they are spent.

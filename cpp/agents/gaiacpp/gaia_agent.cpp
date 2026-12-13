@@ -2124,6 +2124,12 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             return failed("Image analysis with " + model + " failed: " + shown + "." + advice, false, !serversState);
         };
         try {
+            // A separate vision model would otherwise unload the model another chat is replying from.
+            std::shared_ptr<void> modelHold;
+            if (modelGate()) {
+                modelHold = modelGate()(model, [this] { return isCancelled(); });
+                if (!modelHold) return {{"status", "error"}, {"error", "Cancelled while waiting for the model"}};
+            }
             const json resp = parseBoundedJson(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
             const json& choice = resp.at("choices").at(0);
             const json& msg = choice.at("message");

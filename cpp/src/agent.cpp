@@ -919,6 +919,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         }
     } npuRelease{*this};
 
+    // Held through the load and the reply: another chat on another model waits until it ends.
+    std::shared_ptr<void> modelHold;
+    if (modelGate_) {
+        modelHold = modelGate_(cfg.modelId, [this] { return cancelRequested(); });
+        if (!modelHold) throw std::runtime_error("Cancelled while waiting for the model");
+    }
+
     // Re-check before every request: another client can reload the model at a smaller ctx mid-turn.
     if (!cfg.modelId.empty()) {
         try {

@@ -2086,6 +2086,28 @@ TEST_F(GaiacppSidecar, CancelDuringTheModelCallDoesNotWaitForTheModel) {
     held.release();
 }
 
+TEST_F(GaiacppSidecar, AChatOnAnotherModelWaitsUntilTheFirstChatsReplyEnds) {
+    Hold& held = hold();  // the first chat's reply answers only when released
+    mock().pushResponse(answerReply("Second chat answered."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn first(port_, queryBody("run-m1", "think hard", {{"session_id", "chat-m1"}, {"model", "model-one"}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << first.describe();
+    Turn second(port_, queryBody("run-m2", "quick one", {{"session_id", "chat-m2"}, {"model", "model-two"}}));
+    EXPECT_FALSE(second.waitDone(seconds(2))) << "a chat on another model ran mid-reply: " << second.describe();
+    EXPECT_EQ(mock().requestCount(), 1) << "model-two was asked while model-one was still replying";
+
+    held.release();
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(second.events(), "final")) << second.describe();
+    EXPECT_EQ(second.events().back()["answer"], "Second chat answered.");
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_NE(sent[0].value("model", "").find("model-one"), std::string::npos) << sent[0].dump();
+    EXPECT_NE(sent[1].value("model", "").find("model-two"), std::string::npos) << sent[1].dump();
+}
+
 TEST_F(GaiacppSidecar, AnotherChatAnswersWhileTheFirstChatWaitsOnTheModel) {
     Hold& held = hold();  // the first chat's model call answers only when released
     mock().pushResponse(answerReply("Second chat answered."));

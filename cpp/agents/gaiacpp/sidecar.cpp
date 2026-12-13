@@ -32,6 +32,7 @@
 #include <gaia/lemonade_client.h>
 #include <gaia/model_registry.h>
 #include <gaia/memory_store.h>
+#include <gaia/model_gate.h>
 #include <gaia/model_registry.h>
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
@@ -2119,9 +2120,19 @@ private:
                     }
                     return runTool();
                 });
+                // Chats on one model reply side by side; a chat on another model waits for them to finish.
+                liveAgent->setModelGate([turns = modelTurns_, baseUrl = server.baseUrl](
+                                            const std::string& model, const std::function<bool()>& cancelled) {
+                    // A hosted model loads nothing on this PC, so it never unloads another chat's.
+                    if (isHostedModel(model, baseUrl)) return std::shared_ptr<void>(std::make_shared<int>(0));
+                    return turns->enter(model, cancelled);
+                });
                 struct ClearToolRunner {
                     GaiaAgent* agent;
-                    ~ClearToolRunner() { agent->setToolRunner(nullptr); }
+                    ~ClearToolRunner() {
+                        agent->setToolRunner(nullptr);
+                        agent->setModelGate(nullptr);
+                    }
                 } clearToolRunner{liveAgent};
                 liveAgent->setFollowupTakenCallback([run](const std::string& msg) {
                     run->push({{"type", "followup_taken"}, {"text", msg}});
@@ -2624,6 +2635,7 @@ private:
     std::set<std::string> earlyCancels_;
     std::deque<std::string> earlyCancelOrder_;
     std::timed_mutex folderMu_;               // the process's working folder: see takeFolder()
+    std::shared_ptr<ModelTurns> modelTurns_ = std::make_shared<ModelTurns>();  // see setModelGate()
     std::atomic<int> approvalsReturning_{0};  // chats waiting to take folderMu_ back after an approval
 
     // Waits for the working folder; a chat whose user has just answered an approval goes first.

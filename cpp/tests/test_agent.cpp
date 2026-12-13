@@ -5,7 +5,9 @@
 
 #include <limits>
 #include <gaia/agent.h>
+#include <gaia/model_gate.h>
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <mutex>
@@ -570,4 +572,73 @@ TEST(AgentTest, ToolRunnerReceivesResolvedInfoAndExcludesRunnerWaitFromWallTime)
     const double wall = res["telemetry"]["tool_calls"][0].value("wall_s", -1.0);
     EXPECT_GE(wall, 0.0);
     EXPECT_LT(wall, 0.12) << "toolRunner wait time must not be charged to tool wall_s";
+}
+
+TEST(AgentTest, EachModelRequestTakesTheModelGateForItsModel) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(bench::kToolCall);
+    mock.pushResponse(bench::kDefaultAnswer);
+
+    MockAgent agent(mockLoopConfig(mock, 4));
+    std::vector<std::string> asked;
+    agent.setModelGate([&](const std::string& model, const std::function<bool()>&) -> std::shared_ptr<void> {
+        asked.push_back(model);
+        return std::make_shared<int>(0);
+    });
+    const json res = agent.processQuery("call echo");
+    EXPECT_EQ(res["status"], "success");
+    ASSERT_GE(asked.size(), 2u) << "one hold per model request";
+    for (const auto& model : asked) EXPECT_EQ(model, "mock-model");
+}
+
+TEST(ModelTurnsTest, RequestsOnOneModelRunSideBySide) {
+    auto turns = std::make_shared<ModelTurns>();
+    auto a = turns->enter("Model-A");
+    auto b = turns->enter(" model-a ");  // the same model, however it is written
+    ASSERT_TRUE(a != nullptr && b != nullptr);
+    EXPECT_EQ(turns->inFlight(), 2);
+}
+
+TEST(ModelTurnsTest, ARequestForAnotherModelWaitsUntilTheRunningOnesEnd) {
+    auto turns = std::make_shared<ModelTurns>();
+    auto a = turns->enter("model-a");
+    std::atomic<bool> entered{false};
+    std::thread other([&] {
+        auto b = turns->enter("model-b");
+        entered = true;
+        EXPECT_EQ(turns->current(), "model-b");
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT_FALSE(entered.load()) << "model-b ran while model-a's request was open";
+    a.reset();
+    other.join();
+    EXPECT_TRUE(entered.load());
+    EXPECT_EQ(turns->inFlight(), 0);
+}
+
+TEST(ModelTurnsTest, AWaitingSwitchHoldsBackNewRequestsOnTheCurrentModel) {
+    auto turns = std::make_shared<ModelTurns>();
+    auto a = turns->enter("model-a");
+    std::thread switcher([&] { auto b = turns->enter("model-b"); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    std::atomic<bool> lateEntered{false};
+    std::thread late([&] {
+        auto again = turns->enter("model-a");
+        lateEntered = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT_FALSE(lateEntered.load()) << "model-b would wait forever behind a stream of model-a requests";
+    a.reset();
+    switcher.join();
+    late.join();
+    EXPECT_TRUE(lateEntered.load());
+}
+
+TEST(ModelTurnsTest, ACancelledWaitGivesUpAndLeavesNoWaiterBehind) {
+    auto turns = std::make_shared<ModelTurns>();
+    auto a = turns->enter("model-a");
+    EXPECT_TRUE(turns->enter("model-b", [] { return true; }) == nullptr);
+    auto again = turns->enter("model-a");  // nothing is left waiting for model-b
+    EXPECT_TRUE(again != nullptr);
+    EXPECT_EQ(turns->inFlight(), 2);
 }
