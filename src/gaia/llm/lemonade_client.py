@@ -742,7 +742,7 @@ def vision_reader(
     chat_model: Optional[str], client: "LemonadeClient"
 ) -> Tuple[Optional[str], Optional[str]]:
     """The model to read images with while *chat_model* chats, for a harness
-    that can't pick one itself (gaiacpp behind the Agent UI).
+    that can't pick one itself (gaiacpp, in every app).
 
     Returns ``(model, None)``, or ``(None, why)`` when no model can read them.
     Same rule as the image tools: :func:`resolve_default_vision_model`, a loaded
@@ -751,7 +751,7 @@ def vision_reader(
     that says ``downloaded: false`` refuses, as in the VLM client; a catalog
     that can't be read leaves the request to report what fails.
     """
-    from gaia.llm.surface_hints import AGENT_UI_VISION_DOWNLOAD_STEP
+    from gaia.llm.surface_hints import VISION_DOWNLOAD_HINT
 
     picked = resolve_default_vision_model(chat_model)
     if picked is None:
@@ -783,7 +783,7 @@ def vision_reader(
     return None, (
         f"GAIA can't read this image yet: it reads images with {picked}, which "
         f"isn't downloaded, and it won't send them to this chat model. "
-        f"{AGENT_UI_VISION_DOWNLOAD_STEP}"
+        f"{VISION_DOWNLOAD_HINT}"
     )
 
 
