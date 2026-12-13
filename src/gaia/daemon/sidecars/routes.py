@@ -24,6 +24,9 @@ the caller talks to. With ``replace_program: true`` the agent is started on it,
 restarting one on the other program unless it is answering (a 409 of kind
 ``program_busy``); without it, an agent running on, or saved
 to start on, the other program is a 409 (kind ``program_conflict``).
+The stop route's optional ``switch_to`` (the GAIA agent only) makes the stop a
+switch to that program: it is left running if it already runs it, and an agent
+that is answering is not stopped (a 409 of kind ``program_busy``).
 
 The daemon serves no OpenAPI schema, so this table IS the contract:
 
@@ -211,12 +214,30 @@ def build_agents_router(token: str, registry):
         except (SidecarSpawnError, HealthTimeoutError, VersionMismatchError) as e:
             raise _ensure_failed(502, e) from e
 
-    @router.post(f"{API_PREFIX}/agents/{{agent_id}}/stop")
-    async def stop(agent_id: str) -> dict:
+    async def _body_switch_to(request: Request) -> Optional[str]:
         try:
-            return await run_in_threadpool(registry.stop, agent_id)
+            body = await request.json()
+        except ValueError:
+            return None
+        switch_to = body.get("switch_to") if isinstance(body, dict) else None
+        if switch_to is not None and not isinstance(switch_to, str):
+            raise HTTPException(status_code=400, detail="switch_to must be a string")
+        return switch_to
+
+    @router.post(f"{API_PREFIX}/agents/{{agent_id}}/stop")
+    async def stop(agent_id: str, request: Request) -> dict:
+        switch_to = await _body_switch_to(request)
+        try:
+            check_program(agent_id, switch_to)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        kwargs = {"switch_to": switch_to} if switch_to is not None else {}
+        try:
+            return await run_in_threadpool(registry.stop, agent_id, **kwargs)
         except UnknownAgentError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
+        except ProgramBusyError as e:
+            raise _ensure_failed(409, e) from e
         except StopFailedError as e:
             raise HTTPException(status_code=500, detail=str(e)) from e
 

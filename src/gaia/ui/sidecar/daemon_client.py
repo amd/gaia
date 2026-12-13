@@ -35,8 +35,10 @@ from gaia.daemon.errors import DaemonError, DaemonVersionError
 from gaia.daemon.instance import DaemonInstance
 from gaia.daemon.sidecars.errors import (
     ERROR_KIND_HEADER,
+    KIND_PROGRAM_BUSY,
     KIND_SERVICE_OUTDATED,
     KIND_SERVICE_UNREACHABLE,
+    ProgramBusyError,
     SidecarError,
 )
 from gaia.daemon.sidecars.spec import (
@@ -255,12 +257,15 @@ def _ensure(inst: DaemonInstance, agent_id: str) -> SidecarHandle:
     )
 
 
-def stop_sidecar(agent_id: str) -> None:
+def stop_sidecar(agent_id: str, switch_to: Optional[str] = None) -> None:
     """Stop *agent_id*'s sidecar via the daemon. Attach-only.
 
     No live daemon → genuine no-op (never auto-starts a daemon just to stop
     nothing). A stop-route 500 (the sidecar survived the tree-kill, D-4b)
     raises so callers about to mutate the install dir can abort.
+
+    *switch_to* makes it a switch of the GAIA agent to that program, which the
+    daemon refuses with ``ProgramBusyError`` while the agent is answering.
     """
     try:
         inst = attach()
@@ -274,6 +279,7 @@ def stop_sidecar(agent_id: str) -> None:
         r = requests.post(
             url,
             headers={"Authorization": f"Bearer {inst.token}"},
+            json={"switch_to": switch_to} if switch_to else None,
             timeout=_STOP_TIMEOUT,
         )
     except requests.exceptions.RequestException as e:
@@ -282,6 +288,8 @@ def stop_sidecar(agent_id: str) -> None:
             f"'{agent_id}' sidecar: {e}. {APP_RESTART_HINT} The daemon log is at "
             f"{paths.log_path()}."
         ) from e
+    if r.status_code == 409 and r.headers.get(ERROR_KIND_HEADER) == KIND_PROGRAM_BUSY:
+        raise ProgramBusyError(error_detail(r))
     if r.status_code != 200:
         raise SidecarError(
             f"the daemon failed to stop the '{agent_id}' sidecar: {error_detail(r)}"

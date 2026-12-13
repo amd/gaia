@@ -171,12 +171,12 @@ func TestAgentProgramSwitchEndToEnd(t *testing.T) {
 	tui.waitFor(map[string]any{"state": map[string]any{"view": control.ViewChat}})
 	tui.waitFor(map[string]any{"contains": "Ask anything"})
 
-	// 1. The listing: both programs, Beta, which is running.
+	// 1. The listing: both programs, which is running.
 	tui.run("/agent")
 	tui.waitFor(map[string]any{"contains": "Agent programs"})
 	listing := tui.screen()
 	for _, want := range []string{"gaiapy", "Full-featured (gaia-agent)", "running now",
-		"gaiacpp", "Fast and light · Beta", "Every tool and feature, and well tested",
+		"gaiacpp", "Fast and light", "Every tool and feature.",
 		"Starts quickly", "No saved choice yet"} {
 		if !strings.Contains(listing, want) {
 			t.Errorf("the listing does not say %q:\n%s", want, listing)
@@ -196,11 +196,11 @@ func TestAgentProgramSwitchEndToEnd(t *testing.T) {
 	// 2. Switch to gaiacpp: through the gate, back in chat, header marked.
 	tui.run("/agent gaiacpp")
 	tui.waitFor(map[string]any{"state": map[string]any{"view": control.ViewChat},
-		"contains": "(" + catalog.HarnessLabel(catalog.NativeAgentBinary) + " · Beta)"})
+		"contains": "(" + catalog.HarnessLabel(catalog.NativeAgentBinary) + ")"})
 	// The new agent warms up behind a stage that covers the transcript, and a
 	// command typed meanwhile runs once it is ready: its answer is the wait.
 	tui.run("/agent")
-	tui.waitFor(map[string]any{"contains": "Beta · running now · your saved choice"})
+	tui.waitFor(map[string]any{"contains": "Fast and light · running now · your saved choice"})
 	onNative := tui.screen()
 	for _, want := range []string{"Agent programs", "Switched the agent program from gaiapy to gaiacpp",
 		"gaiacpp now answers", "agent gaia"} {
@@ -216,7 +216,7 @@ func TestAgentProgramSwitchEndToEnd(t *testing.T) {
 	// 3. And back.
 	tui.run("/agent gaiapy")
 	tui.waitFor(map[string]any{"state": map[string]any{"view": control.ViewChat},
-		"absent": "(" + catalog.HarnessLabel(catalog.NativeAgentBinary) + " · Beta)"})
+		"absent": "(" + catalog.HarnessLabel(catalog.NativeAgentBinary) + ")"})
 	tui.run("/agent")
 	tui.waitFor(map[string]any{"contains": "Full-featured (gaia-agent) · running now · your saved choice"})
 	onPython := tui.screen()
@@ -251,7 +251,7 @@ func TestAgentProgramSwitchEndToEnd(t *testing.T) {
 	tui.run("/agent gaiacpp")
 	tui.waitFor(map[string]any{"contains": "Press Enter to download it and switch, or Esc to cancel"})
 	offer := tui.screen()
-	for _, want := range []string{"gaiacpp (Beta) is not on this PC yet", "12.0 MB", "checksums"} {
+	for _, want := range []string{"gaiacpp is not on this PC yet", "12.0 MB", "checksums"} {
 		if !strings.Contains(offer, want) {
 			t.Errorf("the offer does not say %q:\n%s", want, offer)
 		}
@@ -278,11 +278,11 @@ func TestAgentProgramSwitchEndToEnd(t *testing.T) {
 		tui.keys("enter")
 		time.Sleep(100 * time.Millisecond)
 	}
-	tui.waitFor(map[string]any{"state": map[string]any{"view": control.ViewChat}, "contains": "(Fast and light · Beta)", "timeout_ms": 20000})
+	tui.waitFor(map[string]any{"state": map[string]any{"view": control.ViewChat}, "contains": "(Fast and light)", "timeout_ms": 20000})
 	// The download line shows before the warm-up stage covers it, so wait on
 	// the queued /agent, which only answers once the new agent is ready.
 	tui.run("/agent")
-	tui.waitFor(map[string]any{"contains": "Beta · running now · your saved choice", "timeout_ms": 20000})
+	tui.waitFor(map[string]any{"contains": "Fast and light · running now · your saved choice", "timeout_ms": 20000})
 	if n := downloads.Load(); n != 1 {
 		t.Fatalf("gaiacpp was downloaded %d times, want once", n)
 	}

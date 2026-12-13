@@ -19,6 +19,7 @@ import { useT, type Translate } from '../i18n/useT';
 import { isMessageKey, type MessageKey } from '../i18n/registry';
 import { ConfirmSheet } from './setup/ConfirmSheet';
 import { DownloadContents } from './setup/DownloadContents';
+import { FIREWORKS_KEYS_URL, GATEWAY_GUIDE_URL } from './setup/keyLinks';
 import { DownloadProgress, downloadsActive } from './setup/DownloadProgress';
 import { RunActivity } from './setup/RunActivity';
 import { formatFitGb, formatSize, totalMemory } from './setup/format';
@@ -47,9 +48,6 @@ import type {
 } from '../types';
 import './SetupScreen.css';
 import './setup/setup.css';
-
-const FIREWORKS_KEYS_URL = 'https://app.fireworks.ai/settings/users/api-keys';
-const GATEWAY_GUIDE_URL = 'https://amd-gaia.ai/docs/guides/llm-gateway';
 
 const CHOICES: Array<{ id: ProviderId; title: MessageKey | string; note: MessageKey }> = [
     { id: 'local', title: 'setup.where.local', note: 'setup.where.localNote' },
@@ -1447,7 +1445,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                         job={agentJob}
                         name={agentPick?.id ?? 'gaiacpp'}
                         onRetry={() => void startAgentDownload()}
-                        failedNote={t('setup.agent.carryOnNote', { name: agentName(agentPick?.current ?? 'gaiapy') })}
+                        failedNote={t('setup.agent.carryOnNote', { name: agentName(agentPick?.current ?? 'gaiacpp') })}
                         interrupted={agentDownload.interrupted}
                     />
                 </section>
@@ -1460,7 +1458,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             <SetupFooter>
                 {(agentFailed || agentError) && (
                     <button type="button" className="btn-secondary" onClick={carryOn} disabled={agentSaving}>
-                        {t('setup.agent.carryOn', { name: agentName(agentPick?.current ?? 'gaiapy') })}
+                        {t('setup.agent.carryOn', { name: agentName(agentPick?.current ?? 'gaiacpp') })}
                     </button>
                 )}
                 {agentError && heldRun && (

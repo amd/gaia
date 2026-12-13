@@ -307,6 +307,17 @@ python util/lint.py --doc-versions # verify versions in docs match src/gaia/vers
 python util/lint.py --release-versions # every version field matches its source
 ```
 
+To check only the files you changed, name them with `--files`. Black, isort,
+pylint, flake8 and mypy then run on just those files, each within the
+directories CI runs it on (pylint and mypy look only at `src/gaia`). Add
+`--json` for one report a tool can read, with each finding as file, line,
+column, rule and message:
+
+```bash
+python util/lint.py --files src/gaia/cli.py tests/unit/test_lint_files_mode.py
+python util/lint.py --files src/gaia/cli.py --flake8 --json
+```
+
 <Note>
 `--workflow-triggers` blocks a `branches:` filter under a workflow's
 `on.pull_request`. That key matches the PR's **base** branch, so `branches: [ main ]`

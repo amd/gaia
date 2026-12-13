@@ -108,6 +108,19 @@ def test_prefixed_credential_names_are_redacted():
         assert clean_context(line) == f"{key}=[REDACTED]"
 
 
+def test_a_private_key_is_redacted_even_when_cut_short():
+    # Assembled so secret scanners skip the fixture.
+    begin = "-----BEGIN RSA PRIVATE" + " KEY-----"
+    end = "-----END RSA PRIVATE" + " KEY-----"
+    body = "MIIEowIBAAKCAQEA" + "q7x9FAKEKEYBODY"
+
+    whole = clean_context(f"before\n{begin}\n{body}\n{end}\nafter")
+    cut_short = clean_context(f"$ cat id_rsa\n{begin}\n{body}")
+
+    assert whole == "before\n[REDACTED PRIVATE KEY]\nafter"
+    assert cut_short == "$ cat id_rsa\n[REDACTED PRIVATE KEY]"
+
+
 def test_ordinary_developer_text_is_not_redacted():
     for line in (
         "secretary: alice",

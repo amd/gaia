@@ -78,6 +78,19 @@ def test_ui_exe_is_electron_builders_executable_name():
     assert _define("UI_EXE") == f"{_electron('executableName')}.exe"
 
 
+def test_setup_accepts_the_desktop_app_under_its_earlier_name():
+    """A PR's setup embeds the published app, which can still be gaia-desktop.exe."""
+    assert _define("LEGACY_UI_EXE") == "gaia-desktop.exe"
+    install = _nsi()
+    assert re.search(
+        r'\$\{IfNot\} \$\{FileExists\} "\$UiDir\\\$\{UI_EXE\}"\s+'
+        r'\$\{AndIf\} \$\{FileExists\} "\$UiDir\\\$\{LEGACY_UI_EXE\}"\s+'
+        r'StrCpy \$UiExe "\$\{LEGACY_UI_EXE\}"',
+        install,
+    )
+    assert '${AndIf} ${FileExists} "$UiDir\\$UiExe"' in install
+
+
 def _deb() -> dict:
     deb = yaml.safe_load(ELECTRON_BUILDER.read_text(encoding="utf-8")).get("deb")
     assert deb, "electron-builder.yml no longer defines the Debian target"
@@ -668,8 +681,8 @@ def test_finish_page_offers_each_app_its_own_checkbox():
 def test_each_checkbox_opens_only_its_own_app():
     desktop = _function("LaunchDesktopApp")
     terminal = _function("LaunchTerminal")
-    assert "${UI_EXE}" in desktop and "$LaunchExe" not in desktop
-    assert "$LaunchExe" in terminal and "${UI_EXE}" not in terminal
+    assert "$UiExe" in desktop and "$LaunchExe" not in desktop
+    assert "$LaunchExe" in terminal and "$UiExe" not in terminal
 
 
 def test_finish_page_hides_and_unchecks_apps_that_were_not_installed():

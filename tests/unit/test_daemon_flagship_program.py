@@ -159,10 +159,10 @@ def test_replace_starts_a_stopped_agent_on_the_program_asked_for(saved):
     assert entry["program"] == fetch.PYTHON_FLAGSHIP
 
 
-def test_an_ensure_without_a_program_starts_the_saved_choice_again(saved):
+def test_an_explicit_switch_makes_the_saved_choice_start_again(saved):
     reg = _registry()
     reg.ensure("gaia", program=fetch.PYTHON_FLAGSHIP, replace_program=True)
-    reg.stop("gaia")
+    reg.stop("gaia", switch_to=fetch.NATIVE_FLAGSHIP)
     assert reg.ensure("gaia")["program"] == fetch.NATIVE_FLAGSHIP
 
 
@@ -264,3 +264,239 @@ def test_the_manager_reads_active_runs_from_health(tmp_path, body, count):
     m.base_url = "http://127.0.0.1:1"
     m._http_get = lambda url, timeout: _Resp()
     assert m.active_runs() == count
+
+
+# ---------------------------------------------------------------------------
+# A terminal's move outlives an ordinary stop; only a real switch undoes it.
+# ---------------------------------------------------------------------------
+
+
+def _moved_by_a_terminal(reg):
+    """The Agent UI runs gaiacpp; a terminal session moves it onto gaiapy."""
+    reg.ensure("gaia")
+    reg.ensure("gaia", program=fetch.PYTHON_FLAGSHIP, replace_program=True)
+    return _manager(reg)
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [
+        pytest.param(lambda reg: reg.stop("gaia"), id="settings-toggle-stop"),
+        pytest.param(lambda reg: reg.stop_idle(), id="idle-stop"),
+    ],
+)
+def test_an_ordinary_stop_keeps_the_terminal_session_on_its_program(saved, stop):
+    reg = _registry()
+    _moved_by_a_terminal(reg)
+    stop(reg)
+    assert not _manager(reg).is_running
+
+    # The terminal's next turn: no false "switched elsewhere".
+    entry = reg.ensure("gaia", program=fetch.PYTHON_FLAGSHIP)
+    assert entry["program"] == fetch.PYTHON_FLAGSHIP
+
+
+def test_the_agent_ui_restarting_a_stopped_agent_brings_it_back_on_the_pin(saved):
+    reg = _registry()
+    _moved_by_a_terminal(reg)
+    reg.stop("gaia")
+    assert reg.ensure("gaia")["program"] == fetch.PYTHON_FLAGSHIP
+    assert reg.ensure("gaia", program=fetch.PYTHON_FLAGSHIP)["program"] == "gaiapy"
+
+
+def test_a_daemon_restart_keeps_the_terminal_session_on_its_program(saved):
+    reg = _registry()
+    _moved_by_a_terminal(reg)
+    reg.shutdown_all()
+
+    fresh = _registry()  # a new daemon process: only the pin file remains
+    entry = fresh.ensure("gaia", program=fetch.PYTHON_FLAGSHIP)
+    assert entry["program"] == fetch.PYTHON_FLAGSHIP
+
+
+def test_a_crash_mid_stream_restarts_on_the_terminals_program(saved):
+    reg = _registry()
+    manager = _moved_by_a_terminal(reg)
+    manager.busy = 1  # a turn is streaming when the sidecar dies
+    manager._running = False
+    manager.exited_unexpectedly = True
+
+    assert reg.restart_if_crashed("gaia")
+    assert _manager(reg).program == fetch.PYTHON_FLAGSHIP
+    assert reg.ensure("gaia", program=fetch.PYTHON_FLAGSHIP)["program"] == "gaiapy"
+
+
+def test_a_plain_stop_mid_stream_is_still_a_stop_not_a_switch(saved):
+    reg = _registry()
+    manager = _moved_by_a_terminal(reg)
+    reg.relayed_turns = lambda agent_id: 1
+    manager.busy = 1
+    reg.stop("gaia")  # e.g. `gaia daemon stop-agent gaia`
+    assert not manager.is_running
+    reg.relayed_turns = lambda agent_id: 0
+    assert reg.ensure("gaia", program=fetch.PYTHON_FLAGSHIP)["program"] == "gaiapy"
+
+
+def test_a_real_switch_is_reported_as_one(saved):
+    from gaia.daemon.sidecars.errors import ProgramConflictError
+
+    reg = _registry()
+    _moved_by_a_terminal(reg)
+    reg.stop("gaia", switch_to=fetch.NATIVE_FLAGSHIP)
+    with pytest.raises(ProgramConflictError, match="set to start on gaiacpp"):
+        reg.ensure("gaia", program=fetch.PYTHON_FLAGSHIP)
+
+
+def test_the_pin_lapses_once_the_saved_choice_changes(saved):
+    reg = _registry()
+    _moved_by_a_terminal(reg)
+    reg.stop("gaia")
+    assert fetch.pinned_flagship() == fetch.PYTHON_FLAGSHIP
+    saved["value"] = fetch.PYTHON_FLAGSHIP
+    assert fetch.pinned_flagship() is None
+    saved["value"] = fetch.NATIVE_FLAGSHIP  # back to the value the pin was over
+    assert fetch.pinned_flagship() == fetch.PYTHON_FLAGSHIP
+
+
+def test_a_replace_onto_the_saved_program_leaves_no_pin(saved):
+    saved["value"] = fetch.PYTHON_FLAGSHIP
+    reg = _registry()
+    reg.ensure("gaia", program=fetch.PYTHON_FLAGSHIP, replace_program=True)
+    assert not fetch._flagship_pin_path().exists()
+
+
+@pytest.mark.parametrize(
+    "content", ["not json", '{"program": "gaia-agent", "over": "gaiacpp"}', "[]"]
+)
+def test_a_damaged_pin_file_is_a_loud_error_naming_it(saved, content):
+    from gaia.daemon.sidecars.errors import SidecarError
+
+    path = fetch._flagship_pin_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(SidecarError, match="Delete that file"):
+        fetch.pinned_flagship()
+
+
+# ---------------------------------------------------------------------------
+# A switch from Settings never cuts off an answer, the terminal's included.
+# ---------------------------------------------------------------------------
+
+
+def test_a_switch_mid_turn_in_the_terminal_is_refused(saved):
+    from gaia.daemon.sidecars.errors import KIND_PROGRAM_BUSY, ProgramBusyError
+
+    reg = _registry()
+    manager = _moved_by_a_terminal(reg)
+    reg.relayed_turns = lambda agent_id: 1 if agent_id == "gaia" else 0
+    manager.busy = None  # a gaiapy too old to count its turns
+    with pytest.raises(ProgramBusyError) as e:
+        reg.stop("gaia", switch_to=fetch.NATIVE_FLAGSHIP)
+    assert e.value.kind == KIND_PROGRAM_BUSY
+    assert "terminal" in str(e.value) and "Nothing was changed" in str(e.value)
+    assert manager.is_running and manager.stops == 1  # only the terminal's replace
+    # The refused switch changed nothing: the terminal keeps its program.
+    assert fetch.pinned_flagship() == fetch.PYTHON_FLAGSHIP
+
+
+def test_a_switch_while_the_agent_counts_an_open_turn_is_refused(saved):
+    from gaia.daemon.sidecars.errors import ProgramBusyError
+
+    reg = _registry()
+    manager = _moved_by_a_terminal(reg)
+    manager.busy = 2
+    with pytest.raises(ProgramBusyError, match="another window"):
+        reg.stop("gaia", switch_to=fetch.NATIVE_FLAGSHIP)
+    assert manager.is_running
+
+
+def test_a_switch_goes_through_once_the_answer_finishes(saved):
+    from gaia.daemon.sidecars.errors import ProgramBusyError
+
+    reg = _registry()
+    manager = _moved_by_a_terminal(reg)
+    turns = {"open": 1}
+    reg.relayed_turns = lambda agent_id: turns["open"]
+    with pytest.raises(ProgramBusyError):
+        reg.stop("gaia", switch_to=fetch.NATIVE_FLAGSHIP)
+    turns["open"] = 0
+    manager.busy = None  # doesn't count; the Agent UI vouches for its own chats
+    assert reg.stop("gaia", switch_to=fetch.NATIVE_FLAGSHIP)["state"] == "stopped"
+    assert reg.ensure("gaia")["program"] == fetch.NATIVE_FLAGSHIP
+
+
+def test_a_switch_to_the_program_already_running_stops_nothing(saved):
+    reg = _registry()
+    manager = _moved_by_a_terminal(reg)
+    manager.busy = 1  # answering, which a no-op switch must not disturb
+    saved["value"] = fetch.NATIVE_FLAGSHIP
+    assert reg.stop("gaia", switch_to=fetch.PYTHON_FLAGSHIP)["state"] == "running"
+    assert manager.is_running and manager.stops == 1
+
+
+def test_a_terminal_launch_mid_turn_in_another_terminal_is_refused(saved):
+    from gaia.daemon.sidecars.errors import ProgramBusyError
+
+    reg = _registry()
+    reg.ensure("gaia")
+    _manager(reg).busy = 0
+    reg.relayed_turns = lambda agent_id: 1
+    with pytest.raises(ProgramBusyError):
+        reg.ensure("gaia", program=fetch.PYTHON_FLAGSHIP, replace_program=True)
+    assert _manager(reg).program == fetch.NATIVE_FLAGSHIP
+
+
+def test_route_maps_a_switch_mid_turn_to_409_program_busy(saved):
+    from gaia.daemon.sidecars.errors import ERROR_KIND_HEADER, KIND_PROGRAM_BUSY
+
+    reg = _registry()
+    _moved_by_a_terminal(reg)
+    reg.relayed_turns = lambda agent_id: 1
+    r = _client(reg).post(
+        "/daemon/v1/agents/gaia/stop", json={"switch_to": "gaiacpp"}, headers=_AUTH
+    )
+    assert r.status_code == 409
+    assert r.headers[ERROR_KIND_HEADER] == KIND_PROGRAM_BUSY
+    assert _manager(reg).is_running
+
+
+@pytest.mark.parametrize("body", [{"switch_to": "nope"}, {"switch_to": 1}])
+def test_route_refuses_a_malformed_switch_with_400(saved, body):
+    r = _client(_registry()).post(
+        "/daemon/v1/agents/gaia/stop", json=body, headers=_AUTH
+    )
+    assert r.status_code == 400
+
+
+def test_route_stop_without_a_body_still_stops(saved):
+    reg = _registry()
+    reg.ensure("gaia")
+    r = _client(reg).post("/daemon/v1/agents/gaia/stop", headers=_AUTH)
+    assert r.status_code == 200
+    assert not _manager(reg).is_running
+
+
+def test_relayed_turns_are_counted_per_agent():
+    from gaia.daemon.relay import RelayTurns
+
+    turns = RelayTurns()
+    end = turns.hold("gaia")
+    other = turns.hold("other")
+    assert (turns.count, turns.count_for("gaia"), turns.count_for("other")) == (2, 1, 1)
+    end()
+    end()  # ending twice counts once
+    other()
+    assert (turns.count, turns.count_for("gaia")) == (0, 0)
+
+
+def test_a_hung_agent_with_nothing_relayed_can_still_be_switched_away_from(saved):
+    from gaia.daemon.sidecars.errors import HealthTimeoutError
+
+    reg = _registry()
+    manager = _moved_by_a_terminal(reg)
+
+    def _hung():
+        raise HealthTimeoutError("no answer from /health")
+
+    manager.active_runs = _hung
+    assert reg.stop("gaia", switch_to=fetch.NATIVE_FLAGSHIP)["state"] == "stopped"
