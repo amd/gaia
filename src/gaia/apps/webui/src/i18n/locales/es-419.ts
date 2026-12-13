@@ -4535,6 +4535,8 @@ const messages: Messages = {
     'mem.about.add': 'Agregar',
     'mem.about.forgotten': 'Olvidado: “{content}”. GAIA no lo volverá a aprender de chats anteriores.',
     'mem.about.forgottenSensitive': 'Olvidado: un recuerdo confidencial. GAIA no lo volverá a aprender de chats anteriores.',
+    'mem.about.forgottenMany': 'Olvidado: “{content}” y las otras entradas que decían lo mismo, {count} en total. GAIA no lo volverá a aprender de chats anteriores.',
+    'mem.about.forgottenSensitiveMany': 'Olvidado: un recuerdo confidencial, guardado en {count} entradas. GAIA no lo volverá a aprender de chats anteriores.',
     'mem.about.undo': 'Deshacer',
     'mem.about.loadFailed': 'No se pudieron cargar tus recuerdos: {error}',
     'mem.store.change': 'Cambiar de agente en Configuración › {tab}',
