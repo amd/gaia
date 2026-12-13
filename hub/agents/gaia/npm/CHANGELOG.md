@@ -6,7 +6,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
 ### Changed
 
 - **A tracker, dashboard, tool, game or report with no format named is a web
@@ -18,7 +17,7 @@ Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
   file. A compact model (Gemma 4 E4B, Qwen3.5 4B and 2B) writes Markdown
   instead unless asked for a web page. `office-docs` no longer claims
   trackers and budgets with no format named.
-Requires the `gaia` Python CLI 0.27.2+ on `PATH`, released with GAIA 0.27.2.
+
 ### Added
 
 - **`GET /health` reports `active_runs`.** The number of turns running or
