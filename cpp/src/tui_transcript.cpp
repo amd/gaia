@@ -407,11 +407,6 @@ std::string TuiTranscript::modelId() const {
     return modelId_;
 }
 
-std::string TuiTranscript::progressMessage() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return progressMessage_;
-}
-
 bool TuiTranscript::streaming() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return streaming_;

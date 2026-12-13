@@ -225,6 +225,33 @@ TEST(HelperWidth, AHostedModelGetsTheCloudWidth) {
     EXPECT_EQ(helperWidth("some-id", "http://localhost:13305/api/v1", cloud, -1).source, "cloud");
 }
 
+// ---- Unset window ----
+
+TEST(UnsetWindow, AHostedModelStartsAtItsProvidersWindow) {
+    const std::string lemonade = "http://localhost:13305/api/v1";
+    EXPECT_EQ(unsetWindowFor("fireworks.deepseek-v4p1-flash", lemonade, 32768), kHostedContextWindow);
+    EXPECT_EQ(unsetWindowFor("amd.DeepSeek-V4.1-Flash", lemonade, 32768), kHostedContextWindow);
+    EXPECT_EQ(unsetWindowFor("accounts/fireworks/models/x", lemonade, 32768), kHostedContextWindow);
+    EXPECT_EQ(unsetWindowFor("some-id", "https://api.fireworks.ai/inference/v1", 32768), kHostedContextWindow);
+    EXPECT_EQ(unsetWindowFor("venice.fast", lemonade, 32768, /*cloud=*/true), kHostedContextWindow);
+}
+
+TEST(UnsetWindow, ALocalModelGetsTheBaseOrItsOwnFloor) {
+    const std::string lemonade = "http://localhost:13305/api/v1";
+    EXPECT_EQ(unsetWindowFor("mock-model", lemonade, 32768), 32768);
+    EXPECT_EQ(unsetWindowFor("Gemma-4-E4B-it-GGUF", lemonade, 32768), 65536);
+}
+
+TEST(UnsetWindow, LookalikeNamesAndLargerBasesAreNotTakenForHosted) {
+    const std::string lemonade = "http://localhost:13305/api/v1";
+    // Only a prefix names a provider: these are local models.
+    for (const std::string id : {"my-fireworks.model", "xamd.model", "fireworks-local-GGUF", "AMD-Llama-GGUF"}) {
+        EXPECT_EQ(unsetWindowFor(id, lemonade, 32768), 32768) << id;
+    }
+    // A hosted model never shrinks a window that is already larger.
+    EXPECT_EQ(unsetWindowFor("fireworks.x", lemonade, 262144), 262144);
+}
+
 TEST(HelperWidth, ALocalModelGetsItsSlotsUpToFour) {
     ModelCapacity cap;
     cap.recipe = "llamacpp";

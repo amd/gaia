@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: MIT
 """Workspace permission mode over the gaiapy stdio transport."""
 
-from gaiapy import stdio
+import pytest
 
 from gaia.ui.sse_handler import SSEOutputHandler
+
+stdio = pytest.importorskip("gaiapy.stdio")
 
 
 def test_the_launch_flag_starts_in_workspace_mode():

@@ -53,6 +53,7 @@ from gaia.ui import saved_grants
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
+    forget_result_narration,
     is_private_memory_write,
     sanitize_memory_args,
     sanitize_memory_result,
@@ -538,6 +539,10 @@ def _dispatch_one(
             )
         if event.get("level") == "warning":
             status["status"] = "warning"
+            if isinstance(event.get("key"), str):
+                status["key"] = event["key"]
+                if isinstance(event.get("params"), dict):
+                    status["params"] = event["params"]
         # The phase is what makes it the live line ("Reading your request").
         for key in ("phase", "words", "chars", "queue"):
             if key in event:
@@ -648,7 +653,7 @@ def _dispatch_one(
         if was_sensitive:
             data = sanitize_memory_result(tool, data)
         success = _derive_success(data)
-        handler.record_tool_result(data, success)
+        latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
@@ -657,6 +662,12 @@ def _dispatch_one(
             "success": success,
             "data": data if data is not None else {},
         }
+        finished = forget_result_narration(tool, data)
+        if finished:
+            out["narration"] = finished
+        # The call's time, so its row shows it live and in a reopened chat.
+        if latency_ms is not None:
+            out["latency_ms"] = latency_ms
         if isinstance(data, dict) and isinstance(data.get("mcp_output"), dict):
             out["mcp_output"] = data["mcp_output"]
         # The step's detail and summary are cut short; this is the whole command and output.

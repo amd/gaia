@@ -1195,9 +1195,10 @@ def release_lemonade_client(
     """Release a registration from :func:`register_lemonade_client`.
 
     Returns:
-        The daemon's answer (``clients`` left, whether it ``unloaded``), or None
-        when there was nothing to release: the daemon has exited, or already
-        dropped the registration.
+        The daemon's answer (``clients`` left; the agents are stopped and the
+        models unloaded after it answers, ``unloading``), or None when there
+        was nothing to release: the daemon has exited, or already dropped the
+        registration.
 
     Raises:
         DaemonError: The daemon could not be reached or refused the release.

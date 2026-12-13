@@ -49,7 +49,8 @@ namespace gaia {
 ///   - processQuery() main loop
 ///   - JSON parsing with multi-strategy fallback
 ///   - Error recovery with loop detection
-/// Drop <think>…</think> reasoning (and a stray leading </think>) from a reply.
+/// Drop <think>…</think> reasoning (and the text before a lone </think>) from a reply.
+/// An unclosed <think> is reasoning only when the reply opens with it.
 GAIA_API std::string stripReasoning(const std::string& text);
 
 /// `text` as the request and answer checks read it: at most `maxBytes` (the start
@@ -204,6 +205,7 @@ public:
     void clearHistory() {
         conversationHistory_.clear();
         toldHistoryDropped_ = false;
+        toldNoteNotPlaced_ = false;
         foldedPrefix_.reset();
         failedPrefix_.reset();
         summaryBackoff_ = false;
@@ -430,6 +432,11 @@ public:
 
     /// Get a copy of the current config (thread-safe snapshot).
     AgentConfig config() const;
+
+    /// Whether a final answer may be sent back to the model before it is accepted, so a
+    /// transport that can't take back streamed text holds the answer until the turn ends.
+    /// True for an unattended run's final check; an agent that reviews answers says so too.
+    virtual bool reviewsAnswers() const;
 
     /// Replace the entire config. Validates before applying; propagates to LemonadeClient.
     /// Throws std::invalid_argument if the config is invalid.
@@ -871,6 +878,8 @@ private:
     std::atomic<int> readPageChars_{1 << 30};  // a read_tool_output page's most JSON characters
     // Said once per conversation: the oldest turns no longer reach the model.
     bool toldHistoryDropped_ = false;
+    // Said once per conversation: turns were dropped with no user message left to carry the note.
+    bool toldNoteNotPlaced_ = false;
     // Said once: the window is too small for a summary, so old turns are dropped.
     bool toldSummaryFloor_ = false;
     // The history messages a summary stands for, so a host that sends the whole chat

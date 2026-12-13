@@ -108,7 +108,9 @@ Never tell anyone to run `lemonade-server serve`; that command no longer exists.
 
 The `gaia` agent in this plugin does this: it runs `gaiacpp -p "<task>"
 --output-format json` on the model chosen above and returns one result. It refuses
-the same tools as the MCP server unless the user asks for
-`--dangerously-skip-permissions`; do not add that flag unprompted.
+the same tools as the MCP server unless the user asks for changes. Then it adds
+`--accept-edits` when only files in the working folder change, and
+`--dangerously-skip-permissions` only when commands must run too; neither is
+added unprompted.
 
 Every flag: https://amd-gaia.ai/docs/cpp/gaia-agent.md

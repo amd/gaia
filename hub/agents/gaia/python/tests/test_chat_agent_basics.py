@@ -22,9 +22,11 @@ def test_memory_failure_is_reported_to_chat_console():
     class Console:
         def __init__(self):
             self.messages = []
+            self.structured = []
 
-        def print_warning(self, message):
+        def print_warning(self, message, key=None, params=None):
             self.messages.append(message)
+            self.structured.append((key, params))
 
     class Agent:
         def __init__(self, reason):
@@ -35,11 +37,21 @@ def test_memory_failure_is_reported_to_chat_console():
         def memory_unavailable_message(self):
             return "Embedding model is unavailable; pull it and restart."
 
+        def memory_unavailable_parts(self):
+            return (
+                "Embedding model is unavailable; pull it and restart.",
+                "chat.memoryNotPulledRetry",
+                {"model": "embed-model"},
+            )
+
     reported = Agent(MEMORY_UNAVAILABLE_MODEL_NOT_PULLED)
     assert MemoryMixin.report_memory_unavailable(reported) is True
     assert MemoryMixin.report_memory_unavailable(reported) is False
     assert reported.console.messages == [
         "Embedding model is unavailable; pull it and restart."
+    ]
+    assert reported.console.structured == [
+        ("chat.memoryNotPulledRetry", {"model": "embed-model"})
     ]
 
     for reason in (MEMORY_UNAVAILABLE_DISABLED_BY_ENV, None):

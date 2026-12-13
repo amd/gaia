@@ -32,7 +32,7 @@ from gaia.agents.base.context_eviction import (
     evict_threshold_from_env,
     resolve_context_eviction,
 )
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import tool
 from gaia.llm.cache_pricing import bare_model_id, cached_input_price_ratio
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 
@@ -60,14 +60,6 @@ def _isolated_env(monkeypatch, tmp_path):
         EVICT_MIN_BATCH_ENV_VAR,
     ):
         monkeypatch.delenv(name, raising=False)
-
-
-@pytest.fixture
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
 
 
 class _ProbeAgent(Agent):
@@ -159,7 +151,6 @@ def _stats_entries(result):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_off_by_default_sends_every_result_whole():
     agent = _make_agent(
         context_eviction_threshold_tokens=_THRESHOLD,
@@ -181,7 +172,6 @@ def test_off_by_default_sends_every_result_whole():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_on_evicts_old_results_in_batches_and_keeps_them_readable():
     agent = _make_agent(
         context_eviction="on",
@@ -225,7 +215,6 @@ def test_on_evicts_old_results_in_batches_and_keeps_them_readable():
     assert fired[5]["evicted_tokens_est"] == fired[7]["evicted_tokens_est"] > 1600
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_nothing_is_evicted_under_the_threshold():
     agent = _make_agent(
         context_eviction="on",
@@ -240,7 +229,6 @@ def test_nothing_is_evicted_under_the_threshold():
     assert _tool_texts(sent[-1]) == [_full(n) for n in range(1, 8)]
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_eviction_still_fires_in_a_second_turn_on_replayed_history():
     """A result stubbed in turn 1 is replayed at full size in turn 2 (the turn
     log always keeps the pre-eviction copy) under its original tool_call_id;
@@ -490,7 +478,6 @@ def test_auto_is_on_for_a_local_model():
     assert bare_model_id("fireworks.glm-5p3") == "glm-5p3"
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_agent_resolves_auto_from_its_model():
     assert _make_agent(
         "fireworks.kimi-k2p7-code", context_eviction="auto"
@@ -512,7 +499,6 @@ def test_agent_resolves_auto_from_its_model():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_env_wins_over_the_constructor(monkeypatch):
     monkeypatch.setenv(CONTEXT_EVICTION_ENV_VAR, "on")
     monkeypatch.setenv(EVICT_THRESHOLD_ENV_VAR, "123")

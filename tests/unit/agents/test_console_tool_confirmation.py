@@ -131,7 +131,7 @@ class _MinimalHandler(OutputHandler):
     def print_error(self, error_message, recoverable=False):
         pass
 
-    def print_warning(self, warning_message):
+    def print_warning(self, warning_message, key=None, params=None):
         pass
 
     def print_info(self, message):
@@ -156,12 +156,6 @@ class _MinimalHandler(OutputHandler):
         pass
 
     def print_completion(self, steps_taken, steps_limit):
-        pass
-
-    def print_step_paused(self, description):
-        pass
-
-    def print_command_executing(self, command):
         pass
 
 

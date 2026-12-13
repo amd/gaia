@@ -88,7 +88,7 @@ bool isPythonUpper(unsigned cp) {
     return it != kUpperRanges && cp <= (it - 1)->last;
 }
 
-std::string strip(const std::string& s) {
+std::string stripUnicode(const std::string& s) {
     std::size_t begin = 0;
     while (begin < s.size()) {
         const CodePoint cp = codePointAt(s, begin);
@@ -229,7 +229,7 @@ std::vector<std::string> splitParagraphs(const std::string& text) {
 
     std::vector<std::string> out;
     for (const auto& p : paragraphs) {
-        std::string s = strip(p);
+        std::string s = stripUnicode(p);
         if (!s.empty()) out.push_back(s);
     }
     return out;
@@ -243,7 +243,7 @@ std::vector<std::string> splitSections(const std::string& text) {
     std::vector<std::string> current;
 
     for (std::size_t i = 0; i < lines.size(); ++i) {
-        const std::string stripped = strip(lines[i]);
+        const std::string stripped = stripUnicode(lines[i]);
         bool isBoundary = false;
 
         if (!stripped.empty() && stripped[0] == '#') {
@@ -251,9 +251,9 @@ std::vector<std::string> splitSections(const std::string& text) {
         } else if (isHorizontalRule(stripped)) {
             isBoundary = true;
         } else if (!stripped.empty() && utf8Length(stripped) < 100 && i > 0) {
-            const bool prevEmpty = strip(lines[i - 1]).empty();
+            const bool prevEmpty = stripUnicode(lines[i - 1]).empty();
             const bool nextExists = i + 1 < lines.size();
-            const bool nextNotEmpty = nextExists && !strip(lines[i + 1]).empty();
+            const bool nextNotEmpty = nextExists && !stripUnicode(lines[i + 1]).empty();
             if (prevEmpty && nextNotEmpty) {
                 const char last = stripped.back();
                 const bool endsWithPunctuation =
@@ -449,7 +449,7 @@ std::vector<std::string> withinBudget(const std::vector<std::string>& sentences,
         }
         std::string piece;
         for (const auto& line : detail::splitLines(sentence)) {
-            const std::string row = strip(line);
+            const std::string row = stripUnicode(line);
             if (row.empty()) continue;
             if (!piece.empty() && estimateTokens(piece) + estimateTokens(row) + 1 > budget) {
                 out.push_back(std::move(piece));
@@ -515,7 +515,7 @@ std::vector<std::string> splitIntoSentences(const std::string& text) {
     std::vector<std::string> sentences;
     for (auto& s : raw) {
         replaceAll(s, "<DOT>", ".");
-        std::string trimmed = strip(s);
+        std::string trimmed = stripUnicode(s);
         if (!trimmed.empty()) sentences.push_back(trimmed);
     }
     return sentences;
@@ -545,7 +545,7 @@ std::vector<std::string> splitTextIntoChunks(const std::string& text,
     std::size_t currentSize = 0;
 
     for (const auto& rawPara : paragraphs) {
-        const std::string para = strip(rawPara);
+        const std::string para = stripUnicode(rawPara);
         if (para.empty()) continue;
 
         const std::size_t paraTokens = estimateTokens(para);
@@ -594,7 +594,7 @@ ExtractedText extractPlainTextFile(const std::string& filePath) {
     ExtractedText result;
     result.extension = extensionOf(filePath);
     result.format = classify(result.extension);
-    result.text = strip(decodeText(readFileBytes(filePath), filePath));
+    result.text = stripUnicode(decodeText(readFileBytes(filePath), filePath));
     return result;
 }
 
@@ -611,7 +611,7 @@ ExtractedText extractFile(const std::string& filePath) {
         ExtractedText result;
         result.extension = ext;
         result.format = classify(ext);
-        result.text = strip(custom(filePath));
+        result.text = stripUnicode(custom(filePath));
         return result;
     }
 

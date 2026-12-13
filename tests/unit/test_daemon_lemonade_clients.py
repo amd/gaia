@@ -7,6 +7,7 @@ is still using them. Rule 2: with nobody connected for the idle timeout, the
 server is stopped. Both only ever reach GAIA's own server.
 """
 
+import threading
 import time
 from unittest import mock
 
@@ -963,6 +964,65 @@ class TestNoStopUnderANewClient:
             world.clients().register("app", [world.spawn(10)], client_id="../x")
 
 
+def _wait_until(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+class TestEarlyRelease:
+    """#8544: a quitting app is answered before the agents are stopped."""
+
+    def _slow_stop(self, world):
+        stopping, go_on = threading.Event(), threading.Event()
+
+        def _stop():
+            stopping.set()
+            assert go_on.wait(5)
+
+        world.stop_agents.side_effect = _stop
+        return stopping, go_on
+
+    def test_the_release_is_answered_before_a_slow_agent_stop(self, world):
+        clients = world.clients()
+        world.sidecar(50)
+        app = clients.register("app", [world.spawn(10)])["client_id"]
+        stopping, go_on = self._slow_stop(world)
+
+        started = time.monotonic()
+        result = clients.release(app, wait=False)
+        assert time.monotonic() - started < 1.0
+        assert result == {"clients": 0, "unloaded": False, "unloading": True}
+        assert stopping.wait(5)
+        world.owner.unload_models.assert_not_called()  # agents stop first
+        go_on.set()
+        _wait_until(lambda: world.owner.unload_models.called)
+
+    def test_a_sweep_during_the_late_unload_does_not_unload_twice(self, world):
+        clients = world.clients()
+        world.sidecar(50)
+        app = clients.register("app", [world.spawn(10)])["client_id"]
+        stopping, go_on = self._slow_stop(world)
+        clients.release(app, wait=False)
+        assert stopping.wait(5)
+        sweeper = threading.Thread(target=clients.sweep)
+        sweeper.start()
+        go_on.set()
+        sweeper.join(timeout=5)
+        _wait_until(lambda: world.owner.unload_models.called)
+        time.sleep(0.1)
+        assert world.owner.unload_models.call_count == 1
+        assert world.stop_agents.call_count == 1
+
+    def test_a_failed_late_unload_is_logged_not_raised(self, world, caplog):
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)])["client_id"]
+        world.owner.unload_models.side_effect = RuntimeError("boom")
+        clients.release(app, wait=False)
+        _wait_until(lambda: "freeing memory after a release failed" in caplog.text)
+
+
 class TestRoutes:
     def _client(self, world, owner=None):
         from fastapi.testclient import TestClient
@@ -1005,7 +1065,9 @@ class TestRoutes:
             f"/daemon/v1/lemonade/clients/{r.json()['client_id']}", headers=auth
         )
         assert r.status_code == 200
-        assert r.json()["unloaded"] is True
+        # Answered before the unload, which follows on its own.
+        assert r.json() == {"clients": 0, "unloaded": False, "unloading": True}
+        _wait_until(lambda: world.owner.unload_models.called)
 
     def test_an_app_reports_its_window_hidden_through_the_route(self, world):
         http = self._client(world)

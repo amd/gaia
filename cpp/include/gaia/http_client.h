@@ -46,6 +46,9 @@ struct GAIA_API HttpResponse {
     std::string body;
     HttpHeaders headers;
 
+    /// True when the body stopped at HttpClientConfig::maxResponseBytes and the rest was not read.
+    bool truncated = false;
+
     bool ok() const { return status >= 200 && status < 300; }
 
     /// Case-insensitive header lookup. Returns `fallback` when absent.
@@ -158,7 +161,8 @@ struct GAIA_API HttpClientConfig {
     std::map<std::string, std::string> hostAddresses;
 
     /// GET only: stop reading a response body at this many bytes and return what
-    /// arrived, so a huge or endless page can't fill memory. 0 reads it all.
+    /// arrived with HttpResponse::truncated set, so a huge or endless page can't
+    /// fill memory. 0 reads it all.
     std::size_t maxResponseBytes = 0;
 
     /// Asked about ten times a second while a request is in flight. Once it
