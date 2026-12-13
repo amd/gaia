@@ -3704,6 +3704,7 @@ const messages: Messages = {
     'server.chosenServerAt': 'Der Modellserver, den GAIA nutzt, ist unter {address}.',
     'server.otherServerStart': 'GAIA betreibt diesen Modellserver nicht und kann ihn daher nicht starten. Starte ihn wie gewohnt.',
     'server.engineStartFailed': 'Der Modellserver antwortet nicht, daher kann GAIA noch nicht antworten. Normalerweise startet er von selbst wieder, also sende deine Nachricht gleich noch einmal. Wenn das weiter passiert, öffne Einstellungen > Einrichtung und klicke auf Einrichtung erneut ausführen.',
+    'server.serverDown': 'Der Modellserver antwortet nicht, daher konnte GAIA nicht antworten.',
     'server.serverDownHint': 'Sende deine Nachricht noch einmal, dann startet GAIA seinen Modellserver. Wenn das weiter passiert, schließe GAIA und öffne es erneut.',
     'server.otherServerDownHint': 'GAIA betreibt diesen Modellserver nicht und kann ihn daher nicht starten. Starte ihn wie gewohnt und sende deine Nachricht dann noch einmal.',
     'banner.restartHint': 'Wenn es so bleibt, starte ihn neu:',

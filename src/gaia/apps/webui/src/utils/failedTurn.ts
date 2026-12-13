@@ -70,6 +70,7 @@ export function describeFailedTurn(content: string): FailedTurn {
 /** The backend's outage sentences (`relay.py`, `surface_hints.py`), each with its key; a test pins the English. */
 const SERVER_SENTENCES: ReadonlyArray<readonly [string, MessageKey]> = [
     ["The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.", 'server.engineStartFailed'],
+    ["The model server isn't answering, so GAIA couldn't reply.", 'server.serverDown'],
     ["Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.", 'server.serverDownHint'],
     ["GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.", 'server.otherServerDownHint'],
 ];

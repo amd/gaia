@@ -10,6 +10,7 @@ const ar = translator('ar');
 const ENGINE = en('server.engineStartFailed');
 const HINT = en('server.serverDownHint');
 const OTHER_HINT = en('server.otherServerDownHint');
+const SERVER_DOWN = en('server.serverDown');
 
 describe("the backend's model-server outage sentences in chat", () => {
     it('read in Arabic when the UI is Arabic', () => {
@@ -20,6 +21,11 @@ describe("the backend's model-server outage sentences in chat", () => {
     it('translate each sentence when the text is several of them', () => {
         expect(serverMessageText(ar, `${ENGINE} ${OTHER_HINT}`))
             .toBe(`${ar('server.engineStartFailed')} ${ar('server.otherServerDownHint')}`);
+    });
+
+    it('translate the refused-connection outage the relay sends', () => {
+        expect(serverMessageText(ar, `${SERVER_DOWN} ${OTHER_HINT}`))
+            .toBe(`${ar('server.serverDown')} ${ar('server.otherServerDownHint')}`);
     });
 
     it('stay as written when any part is not one of them', () => {

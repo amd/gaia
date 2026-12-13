@@ -3863,6 +3863,7 @@ export const enMessages = {
     'server.chosenServerAt': 'The model server GAIA uses is at {address}.',
     'server.otherServerStart': "GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.",
     'server.engineStartFailed': "The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.",
+    'server.serverDown': "The model server isn't answering, so GAIA couldn't reply.",
     'server.serverDownHint': 'Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.',
     'server.otherServerDownHint': "GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.",
     'banner.restartHint': 'If it stays this way, restart it:',

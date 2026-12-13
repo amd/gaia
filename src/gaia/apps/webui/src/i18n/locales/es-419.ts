@@ -3800,6 +3800,7 @@ const messages: Messages = {
     'server.chosenServerAt': 'El servidor de modelos que usa GAIA está en {address}.',
     'server.otherServerStart': 'GAIA no administra este servidor de modelos, así que no puede iniciarlo. Inícialo como lo haces normalmente.',
     'server.engineStartFailed': 'El servidor de modelos no responde, así que GAIA todavía no puede responder. Normalmente vuelve a iniciarse solo, así que envía tu mensaje otra vez en un momento. Si sigue pasando, abre Configuración > Configuración inicial y presiona Ejecutar la configuración otra vez.',
+    'server.serverDown': 'El servidor de modelos no responde, así que GAIA no pudo responder.',
     'server.serverDownHint': 'Envía tu mensaje otra vez y GAIA iniciará su servidor de modelos. Si sigue pasando, cierra GAIA y ábrelo de nuevo.',
     'server.otherServerDownHint': 'GAIA no administra este servidor de modelos, así que no puede iniciarlo. Inícialo como lo haces normalmente y luego envía tu mensaje otra vez.',
     'banner.restartHint': 'Si sigue así, reinícialo:',
