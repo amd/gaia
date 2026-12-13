@@ -310,7 +310,7 @@ func TestNewPlanNeedsAVerifiableScriptBuild(t *testing.T) {
 
 func TestScriptRollbackStopsAtTheFirstScriptThatHonoursTheTag(t *testing.T) {
 	withScriptInstall(t)
-	assets := []Asset{{Name: "gaia-linux-amd64"}, {Name: tuiSums}}
+	assets := []Asset{{Name: "gaia-linux-amd64"}, {Name: tuiSums}, {Name: installScriptName(), Sums: installerSums}, {Name: installerSums}}
 	for _, tag := range []string{"v0.25.1-rc3", "v0.25.1", "v0.26.0"} {
 		if _, err := NewPlan(Release{Tag: tag, Assets: assets}, true); err != nil {
 			t.Errorf("%s: %v; its install script honours GAIA_RELEASE_TAG", tag, err)
