@@ -265,6 +265,7 @@ _PATH_MUTATORS = frozenset(
         "rd",
         "unlink",
         "truncate",
+        "shred",
         "mv",
         "move",
         "ren",
@@ -307,6 +308,7 @@ _PATH_DELETERS = frozenset(
         "remove-item",
         "ri",
         "truncate",
+        "shred",
         "clear-content",
     }
 )
@@ -2453,8 +2455,8 @@ _ASKS_AGAIN = re.compile(
     re.IGNORECASE,
 )
 _NEGATED_ASK = re.compile(
-    r"\b(?<!why )(?:don['’]?t|do not|never|not)\s+"
-    r"(?:try|retry|re-?run|run|do|allow|approve|go|again)\b",
+    r"\b(?<!why )(?:don['’]?t|do not|never|not)\s+(?:to\s+)?"
+    r"(?:try|retry|re-?run|run|do|allow|approve|go|again|proceed)\b",
     re.IGNORECASE,
 )
 

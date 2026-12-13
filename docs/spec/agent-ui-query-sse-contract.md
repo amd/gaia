@@ -237,7 +237,7 @@ the wire; a receiver applies the §7 unknown-type rule to anything else.
 
 | `type` | Payload | UI effect |
 |---|---|---|
-| `status` | `{message, level?, phase?, words?, chars?, queue?, retracts_answer?}` (§4.4; the stdio transport adds model fields, §10.3) | progress line / spinner label. `level: "warning"` means the agent is warning the user (for example, configured MCP servers were dropped): show it as a warning, not only as the live line. `retracts_answer: true` (phase `answer_restart`) means the reply was cut off and the step starts over: drop the `token` text since the last `tool_call` and show `message` in its place. With phase `answer_check` it means the end-of-turn check is rewriting the answer: drop that text the same way, so the turn shows one answer |
+| `status` | `{message, level?, phase?, words?, chars?, queue?, retracts_answer?, key?, params?}` (§4.4; the stdio transport adds model fields, §10.3) | progress line / spinner label. `level: "warning"` means the agent is warning the user (for example, configured MCP servers were dropped): show it as a warning, not only as the live line. With `level: "warning"` the event may also carry `key` (a locale message key) and `params` (its string-valued interpolations) so a client renders the warning in its own language, falling back to `message` for a key it does not know. `retracts_answer: true` (phase `answer_restart`) means the reply was cut off and the step starts over: drop the `token` text since the last `tool_call` and show `message` in its place. With phase `answer_check` it means the end-of-turn check is rewriting the answer: drop that text the same way, so the turn shows one answer |
 | `token` | `{delta}` | stream assistant text |
 | `reasoning` | `{delta, retracts_answer?}` | stream the model's reasoning, apart from the answer. Sent only when the request asked for it (`reasoning: true`, contract ≥ 2.22); pieces keep their own spacing, so a client joins them as they come. `retracts_answer: true` means the `token` text since the last `tool_call` was this reasoning (a model whose template opened the block sends only `</think>`): drop it from the answer shown so far |
 | `tool_call` | `{tool, args}` | "using tool" card |
@@ -269,7 +269,9 @@ indistinguishable from a dead one.
     "words":   { "type": "integer" },  // with phase "reasoning"
     "chars":   { "type": "integer" },  // with phase "tool_call"
     "queue":   { "type": "object" },   // with phase "model_queue", §4.4
-    "retracts_answer": { "type": "boolean" }  // with phase "answer_restart" or "answer_check", §4.4
+    "retracts_answer": { "type": "boolean" },  // with phase "answer_restart" or "answer_check", §4.4
+    "key":     { "type": "string" },   // optional, with level "warning": locale key for `message`
+    "params":  { "type": "object", "additionalProperties": { "type": "string" } }  // optional, with `key`
   } }
 
 // token
@@ -766,7 +768,7 @@ truth:** [`src/gaia/ui/sse_handler.py`](../../src/gaia/ui/sse_handler.py) on
 
 | Source event | Emitters (`sse_handler.py`) | Decision | → Canonical | Rationale |
 |---|---|---|---|---|
-| `status` | `print_processing_start`, `print_goal`, `print_warning`, `print_info`, `start_progress`, `print_repeated_tool_warning`, `print_completion`, confirm-timeout | **map** | `status` | Already the canonical shape; keep `message`, carry `status: "warning"` as `level: "warning"`, drop the other `status` values and the `steps`/`elapsed` sub-fields (progress-only). |
+| `status` | `print_processing_start`, `print_goal`, `print_warning`, `print_info`, `start_progress`, `print_repeated_tool_warning`, `print_completion`, confirm-timeout | **map** | `status` | Already the canonical shape; keep `message`, carry `status: "warning"` as `level: "warning"` and any warning `key`/`params` alongside it so a client can localize the warning, drop the other `status` values and the `steps`/`elapsed` sub-fields (progress-only). |
 | `step` | `print_step_header` | **fold** | `status` | Step counter is progress narration; render as a `status` line (e.g. `"Step 3/20"`). No dedicated canonical type. |
 | `thinking` | `print_thought`, `print_streaming_text` (`<think>…</think>`) | **fold** / **map** | `status`, or `reasoning` | Reasoning narration, not final assistant text — never `token` (which is answer text the UI commits to the message). Folds to `status` unless the request set `reasoning: true` (contract ≥ 2.22), which maps it to `reasoning` unchanged, `retracts_answer` included. See §9 Q1, now resolved. |
 | `commentary` | `_emit` (before a `tool_start`) | **drop** | — | Re-derived from the `token` text by the receiving host's own handler, so the sidecar's copy would double it. |
@@ -782,7 +784,7 @@ truth:** [`src/gaia/ui/sse_handler.py`](../../src/gaia/ui/sse_handler.py) on
 | `context_usage` | `_restore_model_history` (`_chat_helpers.py`) | **map** | `context_usage` | Already the canonical shape, streamed at turn start; passed through unchanged. A caller that sends `turns` gets the same event from the sidecar before its answer (contract ≥ 2.28). |
 | `draft` | `report_draft` (`sse_handler.py`) | **map** | `draft` | Already the canonical shape: `tool`, `text`, and `target` when the call names a file. The Agent UI shows it as a live preview; the TUI ignores it, since the `tool_call` that follows reports the call. |
 | `speed` | `report_speed` (`sse_handler.py`) | **map** | `speed` | Already the canonical shape; passed through with whole `tokens` and `ms`, and a malformed one raises. The Agent UI never replays it to a client that re-attaches: the next reading follows within a second (contract ≥ 2.33). |
-| `agent_created` | `print_agent_created` | **drop** | — | Registry-refresh signal with no chat-stream meaning. Must move to a **host control channel**, not the `/query` event stream. Dropping it here is a contract decision, not a silent loss — call it out in #2016. |
+| `agent_created` | none (no in-process emitter remains) | **drop** | — | Registry-refresh signal with no chat-stream meaning. Must move to a **host control channel**, not the `/query` event stream. Dropping it here is a contract decision, not a silent loss — call it out in #2016. |
 | `None` (queue sentinel) | `signal_done` | **n/a** | *stream close* | Not a wire event. The canonical stream ends after the terminal `final`/`error`; the sentinel maps to closing the `text/event-stream` response. |
 
 ### 6.3 `tool_start` + `tool_args` → one `tool_call`
@@ -932,6 +934,7 @@ unknown, and the shared fixture lists only the `event_inbox` field, so that
 | `tool_decision` | `decision`, `confirm_id?` | Answers the pending `needs_confirmation`. `decision` is `allow`, `deny`, `always` or `timeout`; `timeout` denies but tells the agent nobody answered, so it does not report a refusal. Any other value is treated as `deny`. |
 | `full_access` | `enabled` | Turns full access on or off for the session: gated tools run unasked and the shell guardrails come off. (`bypass`, the retired name, turns it off.) |
 | `accept_edits` | `enabled` | Turns "accept edits" on or off: file edits inside the agent's starting folder run unasked; everything else still asks, and so do `.py` and pytest config files while a loaded skill grants `python` or `pytest`. |
+| `workspace` | `enabled` | Turns workspace mode on or off: file edits inside the agent's starting folder run unasked as under `accept_edits`, and so do shell commands that start there, inside an OS sandbox (bubblewrap, Linux) with no network that can write only that folder, and nothing in it that runs code on its own (hidden files and folders, git's hooks and config). Everything else asks as in ask mode. `--workspace` starts the process in it. Offered only by an agent whose model ping lists it in `permission_modes`. |
 | `cancel` | — | Stops the running turn but keeps the process, so skills, grants and history survive. |
 | `clear_history` | — | Clears history and the session's "always" grants after the current turn. The agent accepts it, but the TUI sends the `clear_conversation` sentinel instead, because only the sentinel gets an acknowledgement. |
 
@@ -953,6 +956,8 @@ does not list them. A plain progress `status` omits them.
 | `lemonade_base_url` | string | The Lemonade URL that was probed. |
 | `agent_version` | string | The running agent's own release version (`gaiapy.__version__`). The TUI header shows this and no other source, so an agent that omits it gets a header with no version. |
 | `gaia_version` | string | The GAIA core version the running agent has loaded. |
+| `permission_modes` | string[] | The permission modes the agent can be put in (`ask`, `accept_edits`, `workspace`, `full_access`). A receiver offers `workspace` only when it is listed; a missing field offers none of the newer modes. |
+| `commands_ask` | string? | Why workspace mode's shell commands still ask on this PC: `unsupported_os`, `not_installed` (no bubblewrap) or `blocked` (the sandbox can't start). Absent when they run in the sandbox. |
 
 A turn whose history no longer fits the model's context sends one more `status`
 before it starts: `history_cut` is `{"turns": N, "tokens": T}`, the completed

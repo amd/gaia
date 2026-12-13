@@ -34,6 +34,11 @@
 # (build_gaiapy.yml), because the committed pin is the last
 # published flagship, not one built from the candidate's commit.
 #
+# `core_artifact` names the frozen core of the caller's own run (publish.yml
+# and the release-train dry run pass the win32-x64 their desktop app build
+# froze and real-engine checked from this commit), so one release freezes it
+# once. Empty, for a caller with no such build, freezes one here.
+#
 # Reads the `tui-binaries` artifact the caller's tui_installers.yml run uploaded,
 # so the setup wraps the same gaia-cli bytes the raw downloads publish, and its
 # `gaiacpp-binaries`: the gaiacpp that run verified. `gaiacpp` names the same
@@ -80,6 +85,11 @@ on:
         type: string
       gaiacpp:
         description: "The gaiacpp source given to tui_installers.yml: artifact or release (its verified gaiacpp-binaries), or stub (PR gate)."
+        required: false
+        default: ''
+        type: string
+      core_artifact:
+        description: "Take the frozen core from this artifact of the caller's own run: the win32-x64 build_core.yml froze and real-engine checked for the desktop app. Empty freezes one here."
         required: false
         default: ''
         type: string
@@ -144,8 +154,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The frozen gaia the terminal component ships beside gaia-cli.exe.
+  # The frozen gaia the terminal component ships beside gaia-cli.exe. A caller
+  # whose run already froze this commit's win32-x64 core names it instead.
   core:
+    if: inputs.core_artifact == ''
     uses: ./.github/workflows/build_core.yml
     with:
       platforms: 'win32-x64'
@@ -158,7 +170,8 @@ jobs:
     needs: [agent-ui-setup, core]
     if: >-
       !cancelled() &&
-      needs.core.result == 'success' &&
+      (needs.core.result == 'success' ||
+       (inputs.core_artifact != '' && needs.core.result == 'skipped')) &&
       (needs.agent-ui-setup.result == 'success' ||
        (inputs.agent_ui_artifact != '' && needs.agent-ui-setup.result == 'skipped'))
     runs-on: windows-latest
@@ -271,13 +284,20 @@ jobs:
           name: gaia-agent-win32-x64
           path: flagship
 
+      - name: Name the frozen core
+        id: core_name
+        env:
+          CORE_ARTIFACT: ${{ inputs.core_artifact }}
+          PREFIX: ${{ inputs.artifact_prefix }}
+        run: echo "name=${CORE_ARTIFACT:-${PREFIX}winsetup-gaia-core-win32-x64}" >> "${GITHUB_OUTPUT}"
+
       # One bounded retry: a stalled download once cancelled a whole release.
       - uses: actions/download-artifact@v8
         id: download_try_5
         continue-on-error: true
         timeout-minutes: 5
         with:
-          name: ${{ inputs.artifact_prefix }}winsetup-gaia-core-win32-x64
+          name: ${{ steps.core_name.outputs.name }}
           path: core-download
 
       - name: Download (second try)
@@ -285,7 +305,7 @@ jobs:
         if: steps.download_try_5.outcome == 'failure'
         timeout-minutes: 5
         with:
-          name: ${{ inputs.artifact_prefix }}winsetup-gaia-core-win32-x64
+          name: ${{ steps.core_name.outputs.name }}
           path: core-download
 
       # One bounded retry: a stalled download once cancelled a whole release.

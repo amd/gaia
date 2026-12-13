@@ -12,6 +12,7 @@
 #include <thread>
 
 #include <gaia/file_tools.h>
+#include <gaia/model_registry.h>
 #include <gaia/security.h>
 #include <gaia/utf8.h>
 
@@ -39,6 +40,11 @@ bool isHostedModel(const std::string& modelId, const std::string& baseUrl) {
         if (modelId.rfind(prefix, 0) == 0) return true;
     }
     return detail::lowerAscii(baseUrl).find("api.fireworks.ai") != std::string::npos;
+}
+
+int unsetWindowFor(const std::string& modelId, const std::string& baseUrl, int base, bool cloud) {
+    if (cloud || isHostedModel(modelId, baseUrl)) return (std::max)(base, kHostedContextWindow);
+    return (std::max)(base, knownMinContext(modelId));
 }
 
 HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,

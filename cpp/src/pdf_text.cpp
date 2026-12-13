@@ -15,6 +15,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "text_util.h"
+
 namespace gaia::detail {
 
 namespace {
@@ -1107,8 +1109,7 @@ struct Font {
 // Which standard font metrics fit @p baseFont: -2 for Courier, -1 for none.
 int standardFontFor(std::string base) {
     if (const size_t plus = base.find('+'); plus == 6) base = base.substr(7);
-    std::string lower;
-    for (char c : base) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    const std::string lower = lowerAscii(base);
     const bool bold = lower.find("bold") != std::string::npos || lower.find("black") != std::string::npos;
     const bool italic = lower.find("italic") != std::string::npos || lower.find("oblique") != std::string::npos;
     if (lower.find("courier") != std::string::npos || lower.find("mono") != std::string::npos) return -2;
@@ -1711,6 +1712,13 @@ std::string inflate(const std::string& data, size_t maxBytes) {
     const bool zlib = (p[0] & 0x0F) == 8 && ((p[0] << 8) | p[1]) % 31 == 0;
     std::string out;
     Inflater inf(p + (zlib ? 2 : 0), data.size() - (zlib ? 2 : 0), maxBytes, out);
+    inf.run();
+    return out;
+}
+
+std::string inflateRaw(const std::string& data, size_t maxBytes) {
+    std::string out;
+    Inflater inf(reinterpret_cast<const unsigned char*>(data.data()), data.size(), maxBytes, out);
     inf.run();
     return out;
 }
