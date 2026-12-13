@@ -111,7 +111,11 @@ export function SetupSettings() {
             <div className="settings-setup-status">
                 <span>
                     <strong>{t(serverDown ? 'settings.setup.serverDown' : chatUnusable ? 'settings.setup.chatUnusable' : 'settings.setup.ready')}</strong>
-                    {chatUnusable && chatFailure && <span className="settings-hint"> <bdi>{chatFailure}</bdi></span>}
+                    {chatUnusable && chatFailure && <span className="settings-hint"> <bdi>{chatFailure}</bdi>{' '}
+                        <button type="button" className="link-btn" onClick={() => jumpToSetting({ section: 'model', target: '.settings-pane-title', from: 'setup' })}>
+                            {t('model.restore.pick')}
+                        </button>
+                    </span>}
                     {chatName && !serverDown && !chatUnusable && <span className="settings-hint"> <bdi>{t('settings.setup.running', { name: chatName })}</bdi></span>}
                 </span>
                 <button type="button" className="btn-secondary" data-testid="setup-run-again" onClick={() => setAsking(true)}>

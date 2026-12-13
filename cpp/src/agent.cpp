@@ -2406,7 +2406,8 @@ namespace {
 // A tool call's arguments for the step log: enough to see what was asked, not a whole file body.
 std::string clippedArgs(const json& args) {
     constexpr size_t kMax = 300;
-    std::string text = maskedArgsText(args);
+    // Masked before clipping, so a cut can't leave a key too short to recognise.
+    std::string text = redactCredentials(maskCredentials(args.dump(-1, ' ', false, json::error_handler_t::replace)));
     if (text.size() <= kMax) return text;
     return utf8Clip(text, kMax) + "...";
 }
@@ -2501,12 +2502,15 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
-        stepLogger_({{"kind", "tool"},
+        json line = {{"kind", "tool"},
                      {"step", call.step},
                      {"name", call.name},
                      {"args", clippedArgs(call.args)},
                      {"wall_s", std::round(wall * 1000) / 1000},
-                     {"ok", call.succeeded}});
+                     {"ok", call.succeeded},
+                     {"result_chars", call.output.size()}};
+        if (!call.succeeded) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
+        stepLogger_(line);
     }
     return result;
 }
@@ -3679,6 +3683,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (stepLogger_) {
             json line = llmCallLog.back();
             line["kind"] = "llm";
+            // A tool line after a reply with no native calls means the model wrote the call as text.
+            line["finish_reason"] = r.finishReason;
+            line["native_tool_calls"] = r.toolCalls.size();
+            line["reply_chars"] = r.content.size();
             stepLogger_(line);
         }
     };

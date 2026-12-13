@@ -99,6 +99,7 @@ export function fromApiMessages(raw: unknown[] | undefined): Message[] {
             libraryNotices: m.libraryNotices || m.library_notices || undefined,
             stopState: m.stopState ?? (m.stopped ? 'stopped' : undefined),
             agentProgram: m.agentProgram || m.agent_program || undefined,
+            retryable: typeof m.retryable === 'boolean' ? m.retryable : undefined,
         };
     });
 }

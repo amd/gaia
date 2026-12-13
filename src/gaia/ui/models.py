@@ -801,6 +801,10 @@ class AgentStepResponse(BaseModel):
     autoDeclined: Optional[bool] = None
     # A memory save was refused (private chat, memory off); nothing was stored, and it did not fail.
     skipped: Optional[bool] = None
+    # A structured warning's locale key and params (#7116), so a reopened chat
+    # renders the saved warning in the reader's language, not its English label.
+    key: Optional[str] = None
+    params: Optional[Dict[str, str]] = None
     active: bool = False
     planSteps: Optional[List[str]] = None
     planNarrations: Optional[List[str]] = None
@@ -967,6 +971,8 @@ class MessageResponse(BaseModel):
     agent_program: Optional[str] = None
     # The named cause of a failed turn (``model_server_down``), when one was named.
     failure: Optional[str] = None
+    # Whether asking again could succeed, when the failure was classified; None is unknown.
+    retryable: Optional[bool] = None
 
 
 class MessageListResponse(BaseModel):
