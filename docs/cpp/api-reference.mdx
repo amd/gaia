@@ -719,7 +719,7 @@ public:
     bool isConnected() const;
 
     std::vector<MCPToolSchema> listTools(bool refresh = false);
-    json callTool(const std::string& toolName, const json& arguments);
+    json callTool(const std::string& toolName, const json& arguments);  // see below
 
     void setCancelCheck(std::function<bool()> check);                   // MCPCancelledError
     void setProgressCallback(std::function<void(const json&)> onProgress);
@@ -727,6 +727,14 @@ public:
     void setProgressLineCallback(std::function<void(const std::string&)> show);
 };
 ```
+
+**What `callTool` returns.** The server's `content[]` blocks come back joined into one
+`content` string, so the model reads the tool's answer rather than protocol JSON: text as
+written, a text resource's text, and a short line in place of an image, audio, binary resource
+or link (their data is not passed on). A block of a type the client doesn't know is kept as
+JSON. `structuredContent` is kept as sent. A result with `isError: true` comes back as
+`{"isError": true, "error": "<the text>"}`, and one with no `content` array is returned as the
+server sent it. `mcpToolResultForModel()` does the same to a result you got another way.
 
 **How long a call may run.** A server entry may set `"timeout"` in seconds (a number
 above 0 and at most 600, rounded up to whole seconds); anything else is an error naming the
