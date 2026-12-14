@@ -73,10 +73,12 @@ int helperRoom(const ModelCapacity& capacity, int width, int fallback) {
 
 HelperWidth fitHelperWidth(HelperWidth width, const ModelCapacity& capacity, int fallback) {
     const int asked = width.width;
+    // Only a shared window gives each helper more room when fewer run; per-slot windows do not.
+    if (!capacity.sharedWindow || capacity.contextSize <= 0 || capacity.recipe == "cloud") return width;
     while (width.width > 1 && helperRoom(capacity, width.width, fallback) < kMinHelperRoomTokens) --width.width;
     if (width.width < asked) {
         width.note = "the model's " + std::to_string(capacity.contextSize) + "-token window is " +
-                     (capacity.sharedWindow ? "shared by every request it serves" : "split among its slots") +
+                     "shared by every request it serves" +
                      ", so " + std::to_string(width.width) + " at once leaves each helper about " +
                      std::to_string(helperRoom(capacity, width.width, fallback)) + " tokens";
     }
@@ -84,7 +86,7 @@ HelperWidth fitHelperWidth(HelperWidth width, const ModelCapacity& capacity, int
 }
 
 std::uintmax_t helperShareBytes(int roomTokens) {
-    // About three bytes of text per token, after the helper's own reserve; 8,000 tokens at most.
+    // About three bytes of text per token, after the helper's own reserve; 32 KB at most.
     const long long bytes = (static_cast<long long>(roomTokens) - kHelperReserveTokens) * 3;
     return static_cast<std::uintmax_t>(std::clamp(bytes, 4096LL, 32768LL));
 }
@@ -243,7 +245,8 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
         if (call.name == "file_read") {
             const std::string p = fullPath(call.args.value("path", ""), cwd);
             if (!p.empty()) read.push_back(p);
-        } else if (call.name == "file_search") {
+        } else if (call.name == "file_search" && !call.args.value("content_pattern", "").empty()) {
+            // A search by file name alone looks inside no file.
             std::string root = call.args.value("path", "");
             const std::string p = fullPath(root.empty() ? "." : root, cwd);
             if (!p.empty()) searched.push_back(p);
@@ -292,6 +295,8 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
             in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
             raw.resize(static_cast<size_t>(in.gcount()));
         }
+        // file_read shows UTF-16 decoded, so a helper quotes the decoded text.
+        if (textKind(raw.substr(0, 4096)) == TextKind::Utf16) raw = utf16ToUtf8(raw);
         return texts.emplace(path, fold(raw)).first->second;
     };
 
@@ -551,6 +556,8 @@ json GaiaAgent::delegateTasks(const json& args) {
     cfg.maxTurnSeconds = 0;
     // A helper's whole job is reading, so one file may take more of its window than the agent's own cap.
     cfg.maxToolResultChars = (std::max)(cfg.maxToolResultChars, 60000);
+    // A helper's turn is short; pruning by count could drop its brief before it is asked again.
+    cfg.maxHistoryMessages = 0;
 
     ModelCapacity capacity;
     if (!cachedCloudProvider(cfg).empty()) {
@@ -653,6 +660,12 @@ json GaiaAgent::delegateTasks(const json& args) {
     releaseNpu();
 
     const std::string request = turnRequest();
+    // Read once: another chat in the same process may change the working folder while helpers run.
+    std::string cwd;
+    {
+        std::error_code ec;
+        cwd = fs::current_path(ec).u8string();
+    }
     const std::vector<std::string> withheld = tools().withheldPatterns();
     const std::vector<std::vector<std::string>> allowed = tools().allowedPatternSets();
     const auto began = std::chrono::steady_clock::now();
@@ -730,11 +743,6 @@ json GaiaAgent::delegateTasks(const json& args) {
                 brief += "\n\nKeep your whole answer under " + std::to_string(answerChars) +
                          " characters; anything past that is cut off. " + kEvidenceBrief;
                 json r = helper.processQuery(brief, options_.helperMaxSteps);
-                std::string cwd;
-                {
-                    std::error_code ec;
-                    cwd = fs::current_path(ec).u8string();
-                }
                 json evidence;
                 takeCalls();
                 const bool answeredFirst = r.value("status", "error") == "success";
@@ -764,12 +772,11 @@ json GaiaAgent::delegateTasks(const json& args) {
                         for (const char* k : {"steps_taken", "tool_calls", "llm_retries", "rate_limited"}) {
                             merged[k] = r.value(k, 0) + again.value(k, 0);
                         }
-                        if (r.contains("usage") && r["usage"].is_object() && again.contains("usage") &&
-                            again["usage"].is_object()) {
-                            for (const char* k :
-                                 {"prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens"}) {
-                                merged["usage"][k] = r["usage"].value(k, 0) + again["usage"].value(k, 0);
-                            }
+                        const auto usageOf = [](const json& x, const char* k) {
+                            return x.contains("usage") && x["usage"].is_object() ? x["usage"].value(k, 0) : 0;
+                        };
+                        for (const char* k : {"prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens"}) {
+                            merged["usage"][k] = usageOf(r, k) + usageOf(again, k);
                         }
                         r = std::move(merged);
                         if (answered) {

@@ -393,6 +393,15 @@ TEST(HelperRoom, FewerHelpersRunWhenTheWindowCannotHoldThem) {
     const HelperWidth asked = fitHelperWidth({8, "override", ""}, cap, 16384);
     EXPECT_EQ(asked.width, 7) << "an override is fitted too, and says so";
     EXPECT_FALSE(asked.note.empty());
+
+    cap.sharedWindow = false;
+    cap.contextSize = 32768;
+    cap.slots = 4;
+    const HelperWidth perSlot = fitHelperWidth({4, "slots", ""}, cap, 16384);
+    EXPECT_EQ(perSlot.width, 4) << "each slot has its own share, so running fewer frees nothing";
+    EXPECT_TRUE(perSlot.note.empty());
+    cap.contextSize = 0;
+    EXPECT_EQ(fitHelperWidth({3, "slots", ""}, cap, 8192).width, 3) << "an unreported window narrows nothing";
 }
 
 TEST(HelperRoom, AHelpersShareOfReadingLeavesRoomForItsAnswer) {
@@ -450,11 +459,28 @@ TEST(HelperEvidence, AGivenFileNeverReadIsListedAndSoIsAnUnlookedAbsence) {
     EXPECT_EQ(e["unread"].size(), 2u);
     EXPECT_TRUE(e.value("unlooked_absence", false)) << "said absent without reading or searching";
 
+    const std::vector<HelperCall> byName = {{"file_search", {{"pattern", "*.md"}, {"path", w.path.u8string()}}, true}};
+    e = checkHelperEvidence("No mention of budgets.", {a, b}, byName, "");
+    EXPECT_TRUE(e.contains("unread")) << "a search by file name looks inside no file";
+    EXPECT_TRUE(e.value("unlooked_absence", false));
+
     const std::vector<HelperCall> searched = {
-        {"file_search", {{"pattern", "budget"}, {"path", w.path.u8string()}}, true}};
+        {"file_search", {{"pattern", "*.md"}, {"content_pattern", "budget"}, {"path", w.path.u8string()}}, true}};
     e = checkHelperEvidence("No mention of budgets.", {a, b}, searched, "");
-    EXPECT_FALSE(e.contains("unread")) << "a search over the folder reached both files";
+    EXPECT_FALSE(e.contains("unread")) << "a content search over the folder reached both files";
     EXPECT_FALSE(e.contains("unlooked_absence"));
+}
+
+TEST(HelperEvidence, AQuoteFromAUtf16FileIsMatchedAgainstTheDecodedText) {
+    Workdir w;
+    std::string utf16 = "\xFF\xFE";  // little-endian mark, then "Status: Running" in UTF-16
+    for (char c : std::string("Status: Running\r\n")) {
+        utf16.push_back(c);
+        utf16.push_back('\0');
+    }
+    const std::string out = writeFile(w.path, "service.txt", utf16);
+    const json e = checkHelperEvidence("service.txt: \"Status: Running\"", {out}, {{"file_read", {{"path", out}}, true}}, "");
+    EXPECT_EQ(e["matched"], 1) << e.dump();
 }
 
 TEST(HelperEvidence, AFailedReadDoesNotCountAsReading) {

@@ -306,11 +306,11 @@ A call takes up to 16 tasks the agent writes itself, each `{"task": "<the brief>
 | A model on the NPU | 1, whatever `--max-helpers` says |
 | The server does not report a slot count | 1, and the result says why |
 
-Fewer run at once when the model's window cannot hold them. A local model loaded with `--kv-unified` shares one window among every request it serves, the agent's own included; without it, each slot gets its share. If that leaves a helper less than 16,384 tokens, `gaiacpp` runs fewer helpers at once, gives each a smaller share of the files, and `width_note` says why. This applies to `--max-helpers` too.
+Fewer run at once when the model's window cannot hold them. A local model loaded with `--kv-unified` shares one window among every request it serves, the agent's own included: if that leaves a helper less than 16,384 tokens, `gaiacpp` runs fewer helpers at once and `width_note` says why, `--max-helpers` included. Without `--kv-unified` each slot has its own share of the window, so running fewer would free nothing. Either way, each helper is given a share of the files that fits the room it has.
 
 Tasks beyond that number wait their turn. `--max-helpers N` (or `maxHelpers` in the settings file, or `GAIA_MAX_HELPERS`), from 0 to 64, sets the number yourself, and `0` removes the tool. The flag and the variable also apply when `gaiacpp` runs as the Agent UI's agent. `gaiacpp` reads the slot count the model was loaded with; it does not reload a model to get more.
 
-**Limits and failures.** A helper has 30 steps and 10 minutes; a model request still running when the 10 minutes end is cut off there. The result lists every helper with a status:
+**Limits and failures.** A helper has 30 steps, and as many again when the evidence check asks it a second time, and 10 minutes; a model request still running when the 10 minutes end is cut off there. The result lists every helper with a status:
 
 | Helper `status` | Meaning |
 |---|---|
@@ -318,7 +318,7 @@ Tasks beyond that number wait their turn. `--max-helpers N` (or `maxHelpers` in 
 | `partial` | It stopped short and gave a closing answer from what it had. `reason` says why it stopped. |
 | `failed` | Nothing usable came back. `reason` says why. |
 
-**The evidence check.** A helper is told its quotes are checked against the files, and they are, without another model call: a quote on a line that names a file must be in that file, each path the task gave must have been read or searched, and saying something is not there needs a look first. A helper whose answer fails the check is asked once more, told what did not match. Its record carries `evidence`: `quotes` and `matched`, plus `unmatched`, `unread` and `unlooked_absence` for what still could not be confirmed, and `asked_again` when it was asked twice. The helper's status does not change; the `summary` counts helpers with unconfirmed evidence, and `advice` tells the agent not to rely on those parts.
+**The evidence check.** A helper is told its quotes are checked against the files, and they are, without another model call: a quote on a line that names a file must be in that file, each path the task gave must have been read or searched through by content (a search by file name alone does not count), and saying something is not there needs a look first. A helper whose answer fails the check is asked once more, told what did not match. Its record carries `evidence`: `quotes` and `matched`, plus `unmatched`, `unread` and `unlooked_absence` for what still could not be confirmed, and `asked_again` when it was asked twice. The helper's status does not change; the `summary` counts helpers with unconfirmed evidence, and `advice` tells the agent not to rely on those parts.
 
 `reason` is `step_limit` (out of steps), `loop` (stopped for repeating a tool call), `empty` (the model returned no text), `error` (the model server failed, or the helper could not start), `timeout`, `cancelled` (the user stopped the turn), or `token_limit_reached` / `time_limit_reached` (the turn's run budget ended it).
 
