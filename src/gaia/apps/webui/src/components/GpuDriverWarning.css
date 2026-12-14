@@ -139,3 +139,9 @@
     color: inherit;
     text-decoration: underline;
 }
+
+@media (max-width: 768px) {
+    .gpu-driver--chat {
+        padding-inline-start: var(--sidebar-toggle-clearance);
+    }
+}
