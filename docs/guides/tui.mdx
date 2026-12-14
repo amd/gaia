@@ -820,7 +820,7 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/workspace off` | Turn it off for this session |
 | `/workspace always` | Trust this folder: every launch here starts in workspace mode (saved as `workspace_folders` in `~/.gaia/config.json`). Also turns it on now |
 | `/workspace never` | Stop trusting this folder. This session keeps the mode until `/workspace off` |
-| `/image` | Show the model, size and steps GAIA creates images with, and the image models this Lemonade has, each with its sizes. `/image model Z-Image-Turbo`, `/image size 1280x720` (or `auto`) and `/image steps 12` (or `auto`) change them; saved to `~/.gaia/config.json`, shared with the [Agent UI](/guides/agent-ui#settings). A created image prints as a link; `/image open` opens the latest in the PC's image viewer. Flagship only |
+| `/image` | Show the model, size and steps GAIA creates images with, and the image models this Lemonade has, each with its sizes. `/image model Z-Image-Turbo`, `/image size 1280x720` (or `auto`) and `/image steps 12` (or `auto`) change them; saved to `~/.gaia/config.json`, shared with the [Agent UI](/guides/agent-ui/settings#settings). A created image prints as a link; `/image open` opens the latest in the PC's image viewer. Flagship only |
 | `/read-aloud` | Read the last reply aloud through Lemonade's voice model, played by the PC's own player. Run it again, or `/read-aloud stop`, to stop. Works while the agent is still answering. To turn a whole document into an MP3, type its path and ask ([Dictate a Document](/guides/dictation)); the audio card appears here and `Ctrl+F` plays it. Not offered on macOS yet: it says why instead of reading |
 | `/voice` | Show the read-aloud voice, speed and auto-read, and list the voices (American or British English, female or male). `/voice bm_george` picks one, `/voice speed 125` sets the speed in percent (50–200), `/voice auto on` reads each finished reply (refused on macOS, where read aloud isn't offered yet). Saved to `~/.gaia/config.json`, shared with the [Agent UI](/guides/agent-ui/chat#read-aloud) |
 | `/cost` | What this session has spent — time, steps, tool calls, tokens, dollars |
@@ -1401,7 +1401,7 @@ it off:
 
 ```bash
 gaia config set reduced_motion true     # every launch
-GAIA_TUI_REDUCED_MOTION=1 gaia-tui      # this launch
+GAIA_TUI_REDUCED_MOTION=1 gaia-cli      # this launch
 ```
 
 Motion is also off when `NO_COLOR` is set or the output is not a terminal.

@@ -889,3 +889,15 @@ class TestCallbackPort:
             await start_authorization("google", scopes=["openid"], callback_port=-1)
 
         assert flow_id in _pending
+
+
+def test_importing_the_flow_leaves_aiohttp_unloaded():
+    # The Agent UI backend imports this module; aiohttp is only for a sign-in in progress.
+    import subprocess
+    import sys
+
+    code = "import sys, gaia.connectors.flow; print('aiohttp' in sys.modules)"
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip().splitlines()[-1] == "False"

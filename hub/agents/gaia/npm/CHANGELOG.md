@@ -36,6 +36,9 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
   plugins its `.claude/settings.json` or `settings.local.json` turns on, and
   names the fix: `gaia trust add <folder>`. `GET /v1/gaia/skills` still lists
   those skills.
+- **Clearing old tool results starts sooner on 16K windows.** gaiacpp now clears in
+  batches of 15% of the window at every size, as gaiapy does, so a long turn with a
+  small model's full tool list no longer overflows before the first batch forms.
 
 ### Fixed
 
