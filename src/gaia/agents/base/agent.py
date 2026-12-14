@@ -14205,7 +14205,7 @@ Do NOT wrap conversational replies in JSON.
                             "Its answer is not in later turns' context."
                         ) from e
                     # The list itself shows the turn just recorded.
-                    history.prepare(self, "")
+                    history.prepare(self, "", defer=True)
                 return result
         finally:
             # The impl re-raises on purpose (the wrong-ctx reload its caller
@@ -14259,7 +14259,7 @@ Do NOT wrap conversational replies in JSON.
         self.conversation_history = history
         if previous is not None:
             previous.close()
-        history.prepare(self, "")
+        history.prepare(self, "", defer=True)
         return history
 
     def switch_model(
@@ -14799,12 +14799,16 @@ Do NOT wrap conversational replies in JSON.
         except OSError as e:
             logger.warning("Could not save a long message to %s: %s", path, e)
             return user_input
+        from gaia.agents.base.history import (
+            LONG_MESSAGE_NOTE_HEAD,
+            LONG_MESSAGE_NOTE_TAIL,
+        )
+
         note = (
-            f"[GAIA: the user's message is {len(raw):,} characters long. Its full "
+            f"{LONG_MESSAGE_NOTE_HEAD}{len(raw):,} characters long. Its full "
             f"text is saved at {path}, exactly as typed: the file holds the "
             "request itself too, not only the text it is about. To count, search "
-            "or process it, read that file with a tool; never copy the message "
-            "into a tool call.]"
+            f"or process it, read that file with a tool; {LONG_MESSAGE_NOTE_TAIL}"
         )
         return f"{note}\n\n{user_input}"
 

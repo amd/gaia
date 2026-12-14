@@ -1264,7 +1264,7 @@ def _record_turn(
             {"role": "assistant", "content": str(answer or "")},
         ]
     history.record(_with_note(messages) if interrupted else messages)
-    history.prepare(agent, "")
+    history.prepare(agent, "", defer=True)
 
 
 def _begin_turn_record(agent: Any, query: str) -> None:
