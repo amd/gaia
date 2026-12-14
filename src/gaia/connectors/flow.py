@@ -42,7 +42,6 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 import httpx
-from aiohttp import web
 
 from gaia.connectors._refresh_lock import locked_write
 from gaia.connectors.errors import (
@@ -65,6 +64,8 @@ from gaia.connectors.store import (
 )
 
 if TYPE_CHECKING:
+    from aiohttp import web
+
     from gaia.connectors.accounts import Account
 
 logger = logging.getLogger(__name__)
@@ -475,6 +476,9 @@ async def start_authorization(
     future: "asyncio.Future[Dict[str, Any]]" = loop.create_future()
     # The apps never await it; each failure also goes out as an event.
     future.add_done_callback(lambda f: f.cancelled() or f.exception())
+
+    # Only while an account is connecting: aiohttp costs the backend ~14 MB.
+    from aiohttp import web  # pylint: disable=import-outside-toplevel
 
     app = web.Application()
 
@@ -938,6 +942,10 @@ def not_revoked_on_weak_keyring(
 
 async def _handle_callback(request: web.Request, flow_id: str) -> web.Response:
     """Loopback handler for ``GET /callback``."""
+    from aiohttp import (
+        web,
+    )  # pylint: disable=import-outside-toplevel,redefined-outer-name
+
     flow = _pending.get(flow_id)
     if flow is None:
         # Stale callback for a flow that was already cleaned up.
