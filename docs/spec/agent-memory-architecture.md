@@ -1301,7 +1301,7 @@ Some knowledge is private -- email addresses, API tokens, health information, fi
 | Tool history `args` | Full args logged | Args redacted to keys only |
 | Dashboard | Normal display | Badge, content blurred until clicked |
 
-The LLM reaches sensitive data through `recall()` only when the user's own message this turn asks for it: it names sensitive, private, secret, password or PIN, or asks to forget or delete something. A filter alone no longer brings sensitive rows back, so text read from a file or page can't have the model read them out. Every call that holds rows back says how many (`sensitive_withheld`). `search_past_conversations` holds back, the same way, past turns that repeat a current sensitive memory.
+The LLM reaches sensitive data through `recall()` only when the user's own message this turn asks for it: it names sensitive, private, secret, password or PIN, asks to forget or delete something, or asks directly for their own fact ("what's my ...", "when's my ...", "do you remember my ..."). A filter alone no longer brings sensitive rows back, so text read from a file or page can't have the model read them out. Every call that holds rows back, listing or searching, says how many matching rows it held back (`sensitive_withheld`), counted without returning their content. Allergies and dietary restrictions save as ordinary facts unless the user asked to keep them private, so they reach the stable prompt and later food suggestions. `search_past_conversations` holds back, the same way, past turns that repeat a current sensitive memory.
 
 ---
 

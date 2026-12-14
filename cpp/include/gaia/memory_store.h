@@ -182,6 +182,7 @@ public:
 private:
     void importOldStore(const std::string& path);
     size_t sensitiveCount(const std::string& category);
+    size_t sensitiveCount(const std::string& query, const std::string& category);
     std::optional<MemoryEntry> entryById(const std::string& id);
     std::unique_ptr<Database> db_;
     std::mutex mutex_;

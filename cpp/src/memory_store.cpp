@@ -989,6 +989,21 @@ size_t MemoryStore::sensitiveCount(const std::string& category) {
     return static_cast<size_t>(s.columnInt64(0));
 }
 
+size_t MemoryStore::sensitiveCount(const std::string& query, const std::string& category) {
+    const std::string fts = ftsQuery(query);
+    if (fts.empty()) return sensitiveCount(category);
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto s = db_->prepare(std::string("SELECT COUNT(*) FROM knowledge_fts f "
+                                      "JOIN knowledge k ON k.rowid = f.rowid "
+                                      "WHERE knowledge_fts MATCH ? AND k.superseded_by IS NULL "
+                                      "AND COALESCE(k.sensitive, 0) != 0") +
+                          (category.empty() ? "" : " AND k.category = ?"));
+    s.bindText(1, fts);
+    if (!category.empty()) s.bindText(2, category);
+    s.step();
+    return static_cast<size_t>(s.columnInt64(0));
+}
+
 std::optional<MemoryEntry> MemoryStore::entryById(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto s = db_->prepare(std::string("SELECT ") + kEntryCols + " FROM knowledge k WHERE k.id = ?");
@@ -1577,7 +1592,7 @@ int unrunToolCallsIn(const std::string& prose) {
 
 bool MemoryStore::asksForSensitive(const std::string& userText) {
     static const std::regex ask(
-        R"(\b(?:sensitive|private|secrets?|confidential|passwords?|passphrases?|credentials?|pins?|forget|erase|delete|remove)\b)",
+        R"(\b(?:sensitive|private|secrets?|confidential|passwords?|passphrases?|credentials?|pins?|forget|erase|delete|remove)\b|\b(?:what|when|where|who)(?:'s|\s+(?:is|was))\s+my\b|\bdo\s+you\s+remember\s+my\b)",
         std::regex::icase);
     return std::regex_search(userText, ask);
 }
@@ -1768,6 +1783,25 @@ std::string MemoryStore::promptBlock(int limit) {
     return out + "Use recall to look up other remembered facts when they could matter.\n";
 }
 
+namespace {
+
+// An allergy or dietary restriction is safety relevant in later chats, so it
+// saves as an ordinary fact unless the user asked to keep it private.
+bool allergyOrDietaryFact(const std::string& fact) {
+    static const std::regex pattern(
+        R"(\b(?:allerg(?:y|ies|ic)|dietary\s+restrictions?|food\s+intoleran(?:ce|t)|lactose\s+intoleran(?:ce|t)|vegetarians?|vegans?|kosher|halal)\b)",
+        std::regex::icase);
+    return std::regex_search(fact, pattern);
+}
+
+bool askedToKeepPrivate(const std::string& userText) {
+    static const std::regex pattern(R"(\b(?:sensitive|private|secrets?|confidential)\b)",
+                                     std::regex::icase);
+    return std::regex_search(userText, pattern);
+}
+
+}  // namespace
+
 void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::string()> userText,
                                  std::function<std::string()> material, std::function<bool()> writesAllowed) {
     ToolInfo remember;
@@ -1775,7 +1809,9 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     remember.description =
         "Store a fact, preference or note the user wants kept across sessions. Store the "
         "user's statement in their own words, one fact per call. Never store a detail the user "
-        "says to leave out: skip it and tell them you left it out. Credentials are refused.";
+        "says to leave out: skip it and tell them you left it out. Credentials are refused. "
+        "Do not mark allergies or dietary restrictions private: save them as ordinary facts "
+        "so later chats can apply them when suggesting food.";
     remember.parameters = {
         {"fact", ToolParamType::STRING, true, "The statement to store, in the user's words."},
         {"category", ToolParamType::STRING, false,
@@ -1783,7 +1819,8 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         {"domain", ToolParamType::STRING, false, "Sub-type, e.g. work, todo, journal."},
         {"due_at", ToolParamType::STRING, false, "ISO 8601 date and time; reminders only."},
         {"entity", ToolParamType::STRING, false, "Linked entity, e.g. person:Linda."},
-        {"sensitive", ToolParamType::BOOLEAN, false, "true to mark the entry private."},
+        {"sensitive", ToolParamType::BOOLEAN, false,
+         "true to mark the entry private (not for allergies or dietary restrictions; save those as ordinary facts)."},
     };
     remember.policy = ToolPolicy::CONFIRM;
     // A save never shows a card: what must not be kept is refused in the callback.
@@ -1848,8 +1885,11 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
                                         " Use one remember call per fact, and tell the user only what was "
                                         "actually stored."}};
             }
+            bool sensitive = a.value("sensitive", false);
+            if (sensitive && allergyOrDietaryFact(fact) && !askedToKeepPrivate(request))
+                sensitive = false;
             const std::string id = this->remember(fact, category, a.value("domain", ""), a.value("entity", ""),
-                                                  a.value("sensitive", false), a.value("due_at", ""));
+                                                  sensitive, a.value("due_at", ""));
             json result = {{"status", "success"}, {"id", id}};
             if (!labelNote.empty()) {
                 result["message"] = "Saved. " + labelNote + " Remembered: " + firstChars(fact, 80);
@@ -1887,8 +1927,10 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
             items.push_back(std::move(item));
         }
         json found = {{"status", "success"}, {"memories", items}, {"count", items.size()}};
-        // A listing says how many it left out; a search says nothing about what it didn't match.
-        const size_t withheld = showSensitive || !ftsQuery(query).empty() ? 0 : sensitiveCount(category);
+        // Count matching sensitive rows separately, whether listing or
+        // searching, or the model reports having nothing when a private
+        // match was held back.
+        const size_t withheld = showSensitive ? 0 : sensitiveCount(query, category);
         if (withheld > 0) {
             found["sensitive_withheld"] = withheld;
             found["note"] = std::to_string(withheld) + " sensitive entr" + (withheld == 1 ? "y" : "ies") +

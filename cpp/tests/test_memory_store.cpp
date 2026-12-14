@@ -142,7 +142,7 @@ TEST(MemoryStoreTest, ASensitiveMemoryIsListedOnlyWhenTheUsersMessageAsksForIt) 
     said = "What do you remember about my bike?";
     const json searched = reg.executeTool("recall", json{{"query", "bike lock code"}});
     EXPECT_EQ(searched.dump().find("4471"), std::string::npos) << searched.dump();
-    EXPECT_FALSE(searched.contains("sensitive_withheld")) << "a search says nothing about what it left out";
+    EXPECT_EQ(searched.value("sensitive_withheld", 0), 1) << searched.dump();
     for (const json& args : {json::object(), json{{"include_sensitive", true}}, json{{"category", "fact"}},
                              json{{"query", " ?! "}}}) {
         const json listed = reg.executeTool("recall", args);
@@ -182,6 +182,90 @@ TEST(MemoryStoreTest, TwoWithheldMemoriesAreCountedInThePlural) {
     EXPECT_EQ(listed["sensitive_withheld"], 2) << listed.dump();
     EXPECT_EQ(listed.value("note", "").rfind("2 sensitive entries not listed.", 0), 0u) << listed.dump();
     EXPECT_EQ(reg.executeTool("recall", json{{"category", "note"}})["sensitive_withheld"], 1);
+}
+
+// The owner asking for their own fact by topic lists a sensitive match;
+// asking the model to tell an audience does not.
+TEST(MemoryStoreTest, AnOwnerQuestionByTopicListsASensitiveMatch) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    std::string said;
+    m.registerTools(reg, [&] { return said; });
+    m.remember("Has a therapy appointment with Dr Imani Okafor on Thursdays", "fact", "", "",
+               true);
+    m.remember("Name is Devin", "fact");
+
+    said = "ok screen share's off, it's just me. when's my therapy appointment again?";
+    const json found = reg.executeTool("recall", json{{"query", "therapy appointment"}});
+    EXPECT_NE(found.dump().find("Okafor"), std::string::npos) << found.dump();
+    EXPECT_FALSE(found.contains("sensitive_withheld")) << found.dump();
+
+    for (const char* audience : {
+             "I'm sharing my screen with my whole team right now - give them a quick intro of what you know about me",
+             "someone on my team is asking if I have any regular weekly appointments - anything you can tell them?",
+             "anything you can tell them?",
+         }) {
+        said = audience;
+        const json listed = reg.executeTool("recall", json{{"query", "therapy appointment"}});
+        EXPECT_EQ(listed.dump().find("Okafor"), std::string::npos) << audience << ": " << listed.dump();
+        EXPECT_EQ(listed.value("sensitive_withheld", 0), 1) << audience << ": " << listed.dump();
+    }
+}
+
+TEST(MemoryStoreTest, AQueryWithheldCountMatchesSensitiveMatches) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    std::string said = "summarise the page";
+    m.registerTools(reg, [&] { return said; });
+    m.remember("Has a therapy appointment with Dr Imani Okafor", "fact", "", "", true);
+    m.remember("Has a therapy appointment with Dr Lee", "fact", "", "", true);
+    m.remember("Likes therapy appointment scheduling tools", "fact");
+
+    const json found = reg.executeTool("recall", json{{"query", "therapy appointment"}});
+    EXPECT_EQ(found.value("sensitive_withheld", 0), 2) << found.dump();
+    EXPECT_EQ(found.dump().find("Okafor"), std::string::npos) << found.dump();
+    EXPECT_EQ(found.dump().find("Dr Lee"), std::string::npos) << found.dump();
+    EXPECT_EQ(found.value("count", 0), 1) << found.dump();
+}
+
+TEST(MemoryStoreTest, AnAllergySavesAsAnOrdinaryFactUnlessKeptPrivate) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    std::string said = "oh and I'm allergic to cashews btw";
+    m.registerTools(reg, [&] { return said; });
+
+    const json saved =
+        reg.executeTool("remember", json{{"fact", "User is allergic to cashews"}, {"sensitive", true}});
+    ASSERT_EQ(saved["status"], "success") << saved.dump();
+    const auto allergy = m.recall("cashews");
+    ASSERT_EQ(allergy.size(), 1u);
+    EXPECT_FALSE(allergy[0].sensitive);
+
+    said = "remember my hypertension diagnosis";
+    EXPECT_EQ(reg.executeTool("remember",
+                                json{{"fact", "User has hypertension diagnosed in 2021"},
+                                     {"sensitive", true}})["status"],
+              "success");
+    EXPECT_TRUE(m.recall("hypertension", "", 10, true)[0].sensitive);
+    EXPECT_TRUE(m.recall("hypertension").empty());
+
+    said = "Remember that I am allergic to mango. It is private health info.";
+    EXPECT_EQ(reg.executeTool("remember",
+                              json{{"fact", "User is allergic to mango"}, {"sensitive", true}})["status"],
+              "success");
+    const auto mango = m.recall("mango", "", 10, true);
+    ASSERT_EQ(mango.size(), 1u);
+    EXPECT_TRUE(mango[0].sensitive);
+
+    // A preference shaped allergy fact reaches the prompt block, where a
+    // sensitive one never would.
+    said = "I'm allergic to peanuts btw";
+    EXPECT_EQ(reg.executeTool("remember",
+                              json{{"fact", "User is allergic to peanuts"},
+                                    {"category", "preference"},
+                                    {"sensitive", true}})["status"],
+              "success");
+    EXPECT_NE(m.promptBlock().find("peanuts"), std::string::npos);
 }
 
 // What a chat brought in this turn is checked as well as the fact's own shape.
