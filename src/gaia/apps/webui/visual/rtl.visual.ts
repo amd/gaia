@@ -10,7 +10,7 @@
  *   npm run test:rtl
  */
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
@@ -1788,6 +1788,97 @@ for (const locale of ['ar', 'en']) {
         }
         expect(await audit(page)).toEqual([]);
         await answer.screenshot({ path: info.outputPath(`answer-actions-${locale}.png`) });
+    });
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`Delete stands apart from Copy by a rule, in both action rows (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        // Copy and Delete keep their 28 px boxes; between their centres sit the
+        // 2 px flex gap and Delete's 18 px inline-start margin, ruled midway.
+        const checkApart = async (message: Locator) => {
+            const copy = message.locator('.msg-copy');
+            const del = message.locator('.msg-delete');
+            await expect(copy).toHaveCount(1);
+            await expect(del).toHaveCount(1);
+            const [copyBox, deleteBox] = [await copy.boundingBox(), await del.boundingBox()];
+            expect(copyBox).not.toBeNull();
+            expect(deleteBox).not.toBeNull();
+            expect(Math.abs(copyBox!.width - 28)).toBeLessThan(1);
+            expect(Math.abs(deleteBox!.width - 28)).toBeLessThan(1);
+            const centres = Math.abs(deleteBox!.x + deleteBox!.width / 2 - (copyBox!.x + copyBox!.width / 2));
+            expect(centres).toBeGreaterThanOrEqual(47);
+            expect(centres).toBeLessThanOrEqual(49);
+            const edgeGap = locale === 'ar'
+                ? copyBox!.x - (deleteBox!.x + deleteBox!.width)
+                : deleteBox!.x - (copyBox!.x + copyBox!.width);
+            expect(edgeGap).toBeGreaterThanOrEqual(19);
+            expect(edgeGap).toBeLessThanOrEqual(21);
+            if (locale === 'ar') expect(deleteBox!.x).toBeLessThan(copyBox!.x);
+            else expect(deleteBox!.x).toBeGreaterThan(copyBox!.x);
+            const rule = await del.evaluate((el) => {
+                const style = getComputedStyle(el, '::before');
+                return {
+                    content: style.content,
+                    width: style.width,
+                    backgroundColor: style.backgroundColor,
+                    pointerEvents: style.pointerEvents,
+                };
+            });
+            expect(rule.content).not.toBe('none');
+            expect(rule.width).toBe('1px');
+            expect(rule.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+            expect(rule.pointerEvents).toBe('none');
+            const [rowBox, msgBox] = [await message.locator('.msg-actions').boundingBox(), await message.boundingBox()];
+            expect(rowBox).not.toBeNull();
+            expect(msgBox).not.toBeNull();
+            expect(rowBox!.height).toBeLessThanOrEqual(29);
+            // The latest answer's row carries a -6 px inline-start margin by
+            // design, to align its first icon with the text; allow that, no more.
+            const startSlack = 7;
+            const endSlack = 1;
+            if (locale === 'ar') {
+                expect(rowBox!.x).toBeGreaterThanOrEqual(msgBox!.x - endSlack);
+                expect(rowBox!.x + rowBox!.width).toBeLessThanOrEqual(msgBox!.x + msgBox!.width + startSlack);
+            } else {
+                expect(rowBox!.x).toBeGreaterThanOrEqual(msgBox!.x - startSlack);
+                expect(rowBox!.x + rowBox!.width).toBeLessThanOrEqual(msgBox!.x + msgBox!.width + endSlack);
+            }
+        };
+        const clipAroundActions = async (message: Locator, name: string) => {
+            const rowBox = await message.locator('.msg-actions').boundingBox();
+            expect(rowBox).not.toBeNull();
+            await page.screenshot({
+                path: info.outputPath(name),
+                clip: {
+                    x: Math.max(0, rowBox!.x - 16),
+                    y: Math.max(0, rowBox!.y - 56),
+                    width: rowBox!.width + 32,
+                    height: rowBox!.height + 72,
+                },
+            });
+        };
+
+        const sent = page.locator('.msg-user').first();
+        await sent.hover();
+        await expect(sent.locator('.msg-delete')).toBeVisible();
+        await checkApart(sent);
+        await clipAroundActions(sent, `delete-apart-sent-${locale}.png`);
+
+        const answer = page.locator('.msg-assistant').last();
+        await checkApart(answer);
+        await answer.locator('.msg-actions').scrollIntoViewIfNeeded();
+        await clipAroundActions(answer, `delete-apart-answer-${locale}.png`);
+        expect(await audit(page)).toEqual([]);
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        await sent.locator('.msg-actions').scrollIntoViewIfNeeded();
+        await sent.hover();
+        await checkApart(sent);
+        await checkApart(answer);
+        // The closed sidebar drawer waits off screen at this width; judge the rows.
+        const narrowProblems = (await audit(page)).filter((p) => p.includes('msg-actions') || p.includes('msg-delete') || p.includes('msg-copy') || p.includes('scrolls sideways'));
+        expect(narrowProblems).toEqual([]);
     });
 }
 
