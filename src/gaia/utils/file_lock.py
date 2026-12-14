@@ -779,6 +779,37 @@ def replace_retrying(src: Union[str, Path], target: Union[str, Path]) -> None:
             time.sleep(_POLL_SECONDS)
 
 
+def unlink_retrying(path: Union[str, Path]) -> None:
+    """Delete *path* if it exists, waiting out a brief hold the way
+    :func:`replace_retrying` does.
+
+    Windows refuses to delete a file another reader has open for a moment.
+    Retried every 20 ms for up to :data:`REPLACE_RETRY_SECONDS`; any other
+    error, or a hold that outlasts the budget, raises.
+    """
+    path = Path(path)
+    deadline = time.monotonic() + REPLACE_RETRY_SECONDS
+    while True:
+        try:
+            path.unlink()
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError as e:
+            if not held_by_another_program(e):
+                raise
+            if time.monotonic() >= deadline:
+                raise PermissionError(
+                    e.errno,
+                    f"Cannot delete {path}: another program has it open and did "
+                    f"not let go within {REPLACE_RETRY_SECONDS:g}s. Close any "
+                    "editor or viewer showing it; if it persists, exclude the GAIA "
+                    "folder from antivirus real-time scanning",
+                    str(path),
+                ) from e
+            time.sleep(_POLL_SECONDS)
+
+
 def read_bytes_retrying(path: Union[str, Path]) -> bytes:
     """Read *path*, waiting out a brief hold the way :func:`replace_retrying` does.
 

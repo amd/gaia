@@ -1092,8 +1092,11 @@ def test_non_english_rtl_emoji_and_broken_text_are_quoted_exactly(question, twel
     poisoned[0] = [{"role": "user", "content": question}, twelve[0][1]]
     view = hc.compact_turns(agent, poisoned, BUDGET)
     summary = view[0][0]["content"]
-    assert f'"{" ".join(question.split())}"' in summary
+    # A lone surrogate can't be sent (httpx refuses it), so it becomes "?".
+    quoted = " ".join(question.split()).encode("utf-8", "replace").decode("utf-8")
+    assert f'"{quoted}"' in summary
     assert notes in summary
+    summary.encode("utf-8")
     # Stored and read back intact, and a restart reuses it without a new call.
     hc._scope_locks.clear()
     fresh = make_agent()
@@ -1287,3 +1290,93 @@ def test_the_meter_ignores_another_chats_summary(meter, twelve):
     usage = meter(make_agent(scope="session:other"), twelve, 12000)
     assert usage["turns_summarized"] == 0
     assert usage["turns_hidden"] > 0
+
+
+# ---------------------------------------------------------------- post-merge review
+
+
+def test_a_summary_nobody_was_told_about_is_announced_later(twelve):
+    agent = make_agent()
+    hc.compact_turns(agent, twelve, BUDGET)  # no on_cut: nobody can be told
+    assert hc.SummaryStore("session:abc").records()[-1].announced is False
+    seen = []
+    hc.compact_turns(agent, twelve, BUDGET, seen.append)
+    assert [type(e) for e in seen] == [hc.HistorySummarized]
+
+
+def test_a_deferred_refit_folds_in_the_background_not_in_the_turn(twelve):
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowChat(FakeChat):
+        def send_messages(self, *args, **kwargs):
+            started.set()
+            release.wait(10)
+            return super().send_messages(*args, **kwargs)
+
+    agent = make_agent(chat=SlowChat())
+    # Returns at once: the post-answer re-fit must not wait on a summary call.
+    hc.compact_turns(agent, twelve, BUDGET, defer=True)
+    assert started.wait(5), "the fold runs, in the background"
+    assert hc._background.get("session:abc") is not None
+    release.set()
+    hc._background["session:abc"].join(10)
+    seen = []
+    view = hc.compact_turns(agent, twelve, BUDGET, seen.append)
+    assert opens_with_summary(view)
+    assert [type(e) for e in seen] == [hc.HistorySummarized]
+    assert len(agent.chat.calls) == 1, "the next turn reused it"
+
+
+def test_session_history_post_answer_refit_defers(monkeypatch, tmp_path, twelve):
+    from gaia.agents.base.history import SessionHistory
+
+    history = SessionHistory(tmp_path / "t.sqlite3")
+    for t in twelve:
+        history.record(t)
+    calls = []
+    monkeypatch.setattr(history_module, "history_budget", lambda a, q: BUDGET)
+    monkeypatch.setattr(
+        hc,
+        "precompact",
+        lambda agent, turns, budget, epoch=None: calls.append(len(turns)),
+    )
+    agent = make_agent(scope=None)
+    agent._uses_native_tool_calls = lambda: True
+    history.prepare(agent, "", defer=True)
+    assert agent.chat.calls == [], "no summary call inside the turn"
+    assert calls == [12]
+    history.close()
+
+
+def test_a_fold_finishing_after_its_chat_is_deleted_writes_nothing(twelve):
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowChat(FakeChat):
+        def send_messages(self, *args, **kwargs):
+            started.set()
+            release.wait(10)
+            return super().send_messages(*args, **kwargs)
+
+    agent = make_agent(chat=SlowChat())
+    thread = hc.precompact(agent, chat(6), BUDGET)
+    assert started.wait(5)
+    hc.forget_chat("session:abc")
+    release.set()
+    thread.join(10)
+    store = hc.SummaryStore("session:abc")
+    assert not store.path.exists(), "the deleted chat's questions stay deleted"
+
+
+def test_a_cleared_chat_can_be_summarized_again(twelve):
+    agent = make_agent()
+    hc.compact_turns(agent, twelve, BUDGET)
+    hc.forget_chat("session:abc")
+    view = hc.compact_turns(agent, twelve, BUDGET)
+    assert opens_with_summary(view)
+    assert hc.SummaryStore("session:abc").path.exists()
