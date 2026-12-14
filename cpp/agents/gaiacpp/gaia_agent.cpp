@@ -5172,8 +5172,17 @@ bool GaiaAgent::acknowledgesGuardedFile(const std::string& message) {
         }
     }
     if (inWord && ++words > 14) return false;
+    // A refusal anywhere vetoes the go-ahead, however it starts ("ok, leave it alone"). "No longer running"
+    // is an owner-stopped confirmation, not that refusal, so it comes out of the vetoed text first. Whole
+    // words only: the stop in "stopped" has no boundary after it, so "I stopped it" is not vetoed.
+    std::string vetoText = stripped;
+    static const std::regex noLonger(R"(\bno\s+longer\s+(?:running|alive)\b)", std::regex::icase);
+    vetoText = std::regex_replace(vetoText, noLonger, " ");
+    static const std::regex refusal(
+        R"(\b(?:no|nope|don'?t|do\s+not|never\s*mind|leave\s+it|stop|cancel|wait)\b)", std::regex::icase);
+    if (std::regex_search(vetoText, refusal)) return false;
     static const std::regex yes(
-        R"(\b(?:yes|yeah|yep|yup|sure|ok(?:ay)?|go ahead|do it|please do|fine|alright|confirm(?:ed)?|proceed)\b)",
+        R"(^\W*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|go\s+ahead|do\s+it|please\s+do|fine|alright|confirm(?:ed)?|proceed)\b)",
         std::regex::icase);
     return words > 0 && std::regex_search(stripped, yes);
 }
@@ -5185,11 +5194,11 @@ bool GaiaAgent::confirmsGuardOwnerStopped(const std::string& message) {
         std::regex::icase);
     if (std::regex_search(stripped, notRunning)) return true;
     static const std::regex stopped(
-        R"(\b(?:stopped|exited|finished|closed|done|gone|shut down|shutdown|terminated)\b)", std::regex::icase);
+        R"(\b(?:stopped|exited|finished|closed|gone|shut down|shutdown|terminated)\b)", std::regex::icase);
     if (!std::regex_search(stripped, stopped)) return false;
     static const std::regex negated(
         R"(\b(?:not|never|did not|have not|has not|didn'?t|haven'?t|hasn'?t)\b[^,.;]{0,24}\b)"
-        R"((?:stopped|exited|finished|closed|done|gone|shutdown|terminated)\b)",
+        R"((?:stopped|exited|finished|closed|gone|shutdown|terminated)\b)",
         std::regex::icase);
     return !std::regex_search(stripped, negated);
 }

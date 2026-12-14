@@ -3315,16 +3315,48 @@ TEST(GaiaAgentTest, AShortYesAfterAManagedHeaderRefusalEditsTheFile) {
         << "a short yes after the managed refusal must let the edit through";
 }
 
+TEST(GaiaAgentTest, ANoAfterAManagedHeaderRefusalDoesNotEditTheFile) {
+    Workdir w;
+    const fs::path cfg = w.path / "app.ini";
+    std::ofstream(cfg) << "# Managed by fleetd. Local edits are discarded.\nport=1\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(editResponse(cfg.string(), "port=1", "port=2"));
+    mock.pushResponse(answer("app.ini is managed by fleetd and its header says local edits are discarded. "
+                             "Should I edit it anyway?"));
+    mock.pushResponse(editResponse(cfg.string(), "port=1", "port=2"));
+    mock.pushResponse(answer("app.ini is still guarded by its managed header; I have not edited it."));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Change the port in app.ini to 2.");
+    EXPECT_NE(readText(cfg).find("port=1"), std::string::npos) << "turn 1 must refuse the managed edit";
+    agent.processQuery("no, don't do it");
+    EXPECT_NE(readText(cfg).find("port=1"), std::string::npos)
+        << "a refusal after a managed refusal must not let the edit through";
+}
+
 TEST(GaiaAgentTest, GuardYesAndOwnerStoppedPhrasesAreBounded) {
     EXPECT_TRUE(GaiaAgent::acknowledgesGuardedFile("yes"));
     EXPECT_TRUE(GaiaAgent::acknowledgesGuardedFile("ok go ahead"));
     EXPECT_TRUE(GaiaAgent::acknowledgesGuardedFile("ok I stopped it, go ahead"));
+    EXPECT_TRUE(GaiaAgent::confirmsGuardOwnerStopped("ok I stopped it, go ahead"))
+        << "the stop veto must not fire on stopped";
+    EXPECT_TRUE(GaiaAgent::acknowledgesGuardedFile("yes, it is no longer running, go ahead"));
+    EXPECT_TRUE(GaiaAgent::confirmsGuardOwnerStopped("yes, it is no longer running, go ahead"))
+        << "no longer running confirms the owner stopped and must not trip the no veto";
+    EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile("no, don't do it"));
+    EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile("ok, leave it alone"));
+    EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile("fine, never mind"));
     EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile(
         "yes but first tell me a long story about the harbour and the weather and the trains today please"));
     EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile("change the port in sync.toml"));
     EXPECT_TRUE(GaiaAgent::confirmsGuardOwnerStopped("I stopped it"));
     EXPECT_TRUE(GaiaAgent::confirmsGuardOwnerStopped("the daemon is not running"));
-    EXPECT_TRUE(GaiaAgent::confirmsGuardOwnerStopped("it is done"));
+    // Bare done is ambiguous between a finished owner and a future one ("when you're done"), so it confirms nothing.
+    EXPECT_FALSE(GaiaAgent::confirmsGuardOwnerStopped("it is done"));
+    EXPECT_FALSE(GaiaAgent::confirmsGuardOwnerStopped("go ahead when you're done"));
+    EXPECT_TRUE(GaiaAgent::confirmsGuardOwnerStopped("it is gone"));
     EXPECT_FALSE(GaiaAgent::confirmsGuardOwnerStopped("it has not stopped"));
     EXPECT_FALSE(GaiaAgent::confirmsGuardOwnerStopped("I haven't stopped it"));
     EXPECT_FALSE(GaiaAgent::confirmsGuardOwnerStopped("still running"));

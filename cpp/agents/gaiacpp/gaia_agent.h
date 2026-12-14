@@ -353,13 +353,13 @@ public:
     static GuardedFileInfo guardedFileInfo(const std::filesystem::path& path);
 
     /// Whether message is a short affirmative a guarded-file refusal may count as the
-    /// user's go-ahead: a yes word or phrase in a message of at most 14 words, paths
-    /// stripped. On its own it never unlocks a file; the caller also needs a recorded
-    /// refusal for that file from the previous turn.
+    /// user's go-ahead: a yes word or phrase at the start of a message of at most 14
+    /// words, with no refusal word in it, paths stripped. On its own it never unlocks
+    /// a file; the caller also needs a recorded refusal for that file last turn.
     static bool acknowledgesGuardedFile(const std::string& message);
 
     /// Whether message confirms the owner of a lock has stopped: a stopped, exited,
-    /// finished, closed, done or gone word, or a not-running phrase, unless that word
+    /// finished, closed or gone word, or a not-running phrase, unless that word
     /// is negated ("not stopped", "haven't stopped").
     static bool confirmsGuardOwnerStopped(const std::string& message);
 
