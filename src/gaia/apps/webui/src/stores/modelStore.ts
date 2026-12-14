@@ -8,8 +8,10 @@ import { create } from 'zustand';
 import * as api from '../services/api';
 import { useChatStore } from './chatStore';
 import { log } from '../utils/logger';
+import { distinctLabels, sameModelId, shortModelName } from '../utils/modelList.core';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import type { ActiveModel, Session, WarmUpStatus } from '../types';
+import type { RestoreFailure } from '../utils/restoreNotice';
 
 /** Why a pick's load failed: the backend's own reason, or a translated one when GAIA lost track. */
 export interface PickLoadError {
@@ -28,7 +30,7 @@ interface ModelState {
     active: ActiveModel | null;
     error: string | null;
     /** One-line notice about restoring the last model, shown once per launch. */
-    restoreNotice: { ok: boolean; message: string } | null;
+    restoreNotice: ({ ok: boolean } & RestoreFailure) | null;
     /** A model picked while a reply was running; applied when that reply ends. */
     queued: string | null;
     /** Why applying the queued model failed, shown on the chip. */
@@ -56,6 +58,8 @@ export const MODEL_RETRY_INITIAL_MS = 1_000;
 export const MODEL_RETRY_MAX_MS = 30_000;
 let restoreRetries = 0;
 let restoreTimer: ReturnType<typeof setTimeout> | null = null;
+// The failure the user closed; rechecks that repeat it stay quiet until they pick a model.
+let dismissedRestore: string | null = null;
 let namesRequested = false;
 let failRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let failRetryMs = MODEL_RETRY_INITIAL_MS;
@@ -78,6 +82,7 @@ export function resetModelRetryForTests(): void {
     clearRestoreRetry();
     failRetryMs = MODEL_RETRY_INITIAL_MS;
     restoreRetries = 0;
+    dismissedRestore = null;
     namesRequested = false;
     pickLoadWatch += 1;
 }
@@ -152,11 +157,12 @@ export const useModelStore = create<ModelState>((set, get) => ({
             }
             const recovered = (r?.status === 'restored' || r?.status === 'none') && !r.message
                 && get().restoreNotice?.ok === false;
+            const dismissed = r?.status !== 'restored' && !!r?.message && r.message === dismissedRestore;
             set({
                 active,
                 error: null,
-                ...(r && r.status !== 'none' && r.message
-                    ? { restoreNotice: { ok: r.status === 'restored', message: r.message } }
+                ...(r && r.status !== 'none' && r.message && !dismissed
+                    ? { restoreNotice: { ok: r.status === 'restored', message: r.message, model: r.model, reason: r.reason, reasonCode: r.reason_code } }
                     : recovered ? { restoreNotice: null } : {}),
             });
         } catch (err) {
@@ -179,6 +185,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
         forgetModelChecks();
         clearRestoreRetry();
         const active = await api.selectModel(model);
+        dismissedRestore = null;
         // Sessions name the model they run; refetch so the chip doesn't lag a poll behind.
         let sessions: Session[] | null = null;
         try {
@@ -220,7 +227,11 @@ export const useModelStore = create<ModelState>((set, get) => ({
         for (const m of models) if (m.display_name) next[m.id] = m.display_name;
         set({ names: next });
     },
-    dismissRestoreNotice: () => set({ restoreNotice: null }),
+    dismissRestoreNotice: () => {
+        const notice = get().restoreNotice;
+        if (notice && !notice.ok) dismissedRestore = notice.message;
+        set({ restoreNotice: null });
+    },
     retryPickLoad: async () => {
         const model = get().pickLoad?.model;
         if (!model) return;
@@ -270,13 +281,6 @@ useChatStore.subscribe((state, prev) => {
 /** Re-render when friendly names arrive; pair with displayModelName in render. */
 export function useModelNames(): Record<string, string> {
     return useModelStore((s) => s.names);
-}
-
-/** Same local model: Lemonade lists a registered `user.X` as `X`, in any case. */
-export function sameModelId(a: string | null | undefined, b: string | null | undefined): boolean {
-    if (!a || !b) return false;
-    const bare = (id: string) => id.toLowerCase().replace(/^user\./, '');
-    return bare(a) === bare(b);
 }
 
 /** The friendly name the backend gave a model, else its short id. */
@@ -383,40 +387,11 @@ export function selectChipModel(
     return session?.effective_model || active?.model || null;
 }
 
-/** The model id without its cloud provider prefix ("fireworks." or "amd."). */
-function stripProviderPrefix(model: string): string {
-    return /^(fireworks|amd)\./.test(model) ? model.slice(model.indexOf('.') + 1) : model;
-}
+export { sameModelId, shortModelName };
 
-/** The model name without its provider prefix or catalogue path. */
-export function shortModelName(model: string): string {
-    const withoutProvider = stripProviderPrefix(model);
-    return withoutProvider.slice(withoutProvider.lastIndexOf('/') + 1);
-}
-
-/**
- * A label per model for one list, keyed by id. Names already unique are kept;
- * models that would share one show as much of their id as tells them apart.
- */
+/** A label per model for one list, keyed by id; see `distinctLabels`. */
 export function distinctModelLabels(models: Array<{ id: string; display_name?: string | null }>): Record<string, string> {
-    const labels: Record<string, string> = {};
-    for (const m of models) labels[m.id] = m.display_name || displayModelName(m.id);
-    const byLabel = new Map<string, string[]>();
-    for (const m of models) byLabel.set(labels[m.id], [...(byLabel.get(labels[m.id]) ?? []), m.id]);
-    for (const ids of byLabel.values()) {
-        if (ids.length < 2) continue;
-        const paths = ids.map((id) => stripProviderPrefix(id).split('/'));
-        let tails = ids;
-        for (let n = 1; n <= Math.max(...paths.map((p) => p.length)); n++) {
-            const candidate = paths.map((p) => p.slice(-n).join('/'));
-            if (new Set(candidate).size === candidate.length) { tails = candidate; break; }
-        }
-        ids.forEach((id, i) => { labels[id] = tails[i]; });
-    }
-    return labels;
+    return distinctLabels(models, displayModelName);
 }
 
-/** A cloud provider's name as people know it; an unknown id is shown as given. */
-export function cloudProviderName(provider: string): string {
-    return provider === 'fireworks' ? 'Fireworks AI' : provider === 'amd' ? 'AMD LLM Gateway' : provider;
-}
+export { cloudProviderName } from '../utils/contextPanel.core';

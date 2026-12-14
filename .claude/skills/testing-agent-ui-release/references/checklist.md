@@ -81,8 +81,8 @@ whenever a person finds a bug the pass missed.
 
 - The composer focus border is thin. A thick border was "fixed" once without anyone
   looking at the rebuilt app.
-- English and Arabic, light and dark, at 390 px phone width. Rules are in the
-  `reviewing-agent-ui` skill.
+- English, light and dark, at 390 px phone width, first. Arabic comes after and ranks
+  lower; its rules are in the `reviewing-agent-ui` skill.
 - New strings from the backend (banners, step lines, errors) are translated.
 - Visit every screen in Arabic, not only the ones the diff touched. In rc4, the Memory
   dashboard, Scheduled tasks and the model-status popover were still entirely English

@@ -133,6 +133,27 @@ def test_a_dead_lemonds_backends_are_reaped_when_status_finds_it_gone(
     assert _gone(orphan), "the dead lemond's llama-server is still running"
 
 
+def test_a_backend_on_a_reused_pid_is_still_reaped(
+    manager, tmp_path, spawned, monkeypatch
+):
+    """psutil.process_iter caches a Process per pid and never rechecks it, so
+    a backend started on a pid an earlier process held is listed under that
+    process's name. The reaper must look at what runs there now (#10316)."""
+    backend = _interpreter_as(_backend_path(manager))
+    stand_in = _interpreter_as(tmp_path / "other" / "lemond.exe")
+    orphan = _orphan_backend(stand_in, backend, spawned)
+    earlier = psutil.Process(os.getpid())
+    earlier.name()  # caches this interpreter's name, as process_iter's entry would
+    # The cache is psutil's own module state; only a stale entry reproduces this.
+    monkeypatch.setitem(
+        psutil._pmap, orphan.pid, earlier  # pylint: disable=protected-access
+    )
+
+    manager._reap_orphaned_backends()
+
+    assert _gone(orphan), "a backend on a reused pid was taken for its old process"
+
+
 def test_a_start_reaps_backends_an_earlier_lemond_left(
     manager, tmp_path, spawned, monkeypatch
 ):

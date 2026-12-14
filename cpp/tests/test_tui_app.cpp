@@ -31,6 +31,7 @@
 
 #include "support/mock_llm_server.h"
 #include "support/screen_text.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 using namespace std::chrono_literals;
@@ -52,6 +53,7 @@ public:
     explicit TuiTestAgent(const AgentConfig& config) : Agent(config) { init(); }
 
     std::atomic<int> confirmToolRuns{0};
+    std::atomic<int> confirmEachRuns{0};
 
 protected:
     void registerTools() override {
@@ -66,6 +68,16 @@ protected:
                 return json{{"ran", args.value("message", "")}};
             },
             {}, false, ToolPolicy::CONFIRM);
+        ToolInfo each;
+        each.name = "confirm_each";
+        each.description = "A tool a person approves every time";
+        each.policy = ToolPolicy::CONFIRM;
+        each.allowAlways = false;
+        each.callback = [this](const json&) -> json {
+            ++confirmEachRuns;
+            return json{{"ran", true}};
+        };
+        toolRegistry().registerTool(std::move(each));
     }
 
     std::string getSystemPrompt() const override { return "test agent"; }
@@ -97,13 +109,8 @@ bool contains(const std::string& haystack, const std::string& needle) {
 }
 
 template <typename Predicate>
-bool waitFor(Predicate predicate, std::chrono::milliseconds timeout = 5s) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (predicate()) return true;
-        std::this_thread::sleep_for(5ms);
-    }
-    return predicate();
+::testing::AssertionResult waitFor(Predicate predicate) {
+    return testsupport::waitUntil(predicate, "the condition");
 }
 
 /// Unique temp directory for an AllowedToolsStore, removed on destruction.
@@ -272,6 +279,41 @@ TEST(TuiApp, ConfirmToolRaisesAModalAndApproveRunsTheTool) {
     EXPECT_FALSE(app.modalVisible());
 }
 
+TEST(TuiApp, ConfirmModalShowsTheEndOfLongArguments) {
+    // 1230 characters once dumped, so the last wrapped line holds the tail marker whole.
+    const std::string message = "HEAD-MARK" + std::string(1198, 'x') + "TAIL-MARK";
+    const json call = {{"thought", "t"},
+                       {"goal", "g"},
+                       {"tool", "confirm_me"},
+                       {"tool_args", {{"message", message}}}};
+    json choice = json::object();
+    choice["message"] = json::object();
+    choice["message"]["content"] = call.dump();
+    json reply = json::object();
+    reply["choices"] = json::array({choice});
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(reply.dump());
+    mock.pushResponse(kAnswer);
+
+    TempDir dir;
+    TuiTestAgent agent(makeConfig(mock.baseUrl()));
+    agent.toolRegistry().setAllowedToolsStore(std::make_shared<AllowedToolsStore>(dir.str()));
+
+    TuiApp app(agent);
+    submitText(app, "run the tool");
+    ASSERT_TRUE(waitFor([&] { return app.modalVisible(); })) << "no confirmation modal appeared";
+
+    const std::string frame = app.renderToString(80, 24);
+    EXPECT_TRUE(contains(frame, "HEAD-MARK")) << frame;
+    EXPECT_TRUE(contains(frame, "TAIL-MARK")) << frame;
+    EXPECT_TRUE(contains(frame, "... 780 characters hidden ...")) << frame;
+    EXPECT_TRUE(contains(frame, "[y] allow once")) << frame;
+
+    app.handleEvent(ftxui::Event::Character('n'));
+    ASSERT_TRUE(app.waitForIdle(10s));
+}
+
 // A key typed while the agent was working is delivered *after* the modal
 // opens (FTXUI drains its queue before drawing). It must not answer a modal
 // the user never saw - 'a' would otherwise permanently whitelist the tool.
@@ -322,7 +364,8 @@ TEST(TuiApp, ConfirmModalDenyBlocksTheTool) {
     ASSERT_TRUE(app.waitForIdle(10s));
 
     EXPECT_EQ(agent.confirmToolRuns.load(), 0);
-    EXPECT_TRUE(contains(app.renderToString(80, 24), "[!] denied"));
+    // Use a taller frame so the pretty-printed denial hint does not scroll "[!] denied" above row 0.
+    EXPECT_TRUE(contains(app.renderToString(80, 40), "[!] denied"));
 }
 
 TEST(TuiApp, ConfirmModalEscapeDenies) {
@@ -369,6 +412,37 @@ TEST(TuiApp, AlwaysAllowPersistsToTheAllowedToolsStore) {
     // A fresh store over the same directory sees the persisted decision.
     AllowedToolsStore reloaded(dir.str());
     EXPECT_TRUE(reloaded.isAlwaysAllowed("confirm_me"));
+}
+
+TEST(TuiApp, AToolWithNoStandingGrantOffersNoAlwaysAllow) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        R"({"choices":[{"message":{"content":"{\"thought\":\"t\",\"goal\":\"g\",\"tool\":\"confirm_each\",\"tool_args\":{}}"}}]})");
+    mock.pushResponse(kAnswer);
+
+    TempDir dir;
+    TuiTestAgent agent(makeConfig(mock.baseUrl()));
+    auto store = std::make_shared<AllowedToolsStore>(dir.str());
+    agent.toolRegistry().setAllowedToolsStore(store);
+
+    TuiApp app(agent);
+    submitText(app, "run the tool");
+    ASSERT_TRUE(waitFor([&] { return app.modalVisible(); }));
+
+    const std::string frame = app.renderToString(80, 24);
+    EXPECT_TRUE(contains(frame, "confirm_each")) << frame;
+    EXPECT_TRUE(contains(frame, "[y] allow once")) << frame;
+    // The option itself: a notice elsewhere on the screen may use the word.
+    EXPECT_FALSE(contains(frame, "always allow")) << frame;
+
+    app.handleEvent(ftxui::Event::Character('a'));
+    EXPECT_TRUE(app.modalVisible()) << "'a' answered a modal that offers no \"always\"";
+    EXPECT_FALSE(contains(app.renderToString(80, 24), "always allowed"));
+
+    app.handleEvent(ftxui::Event::Character('y'));
+    ASSERT_TRUE(app.waitForIdle(10s));
+    EXPECT_EQ(agent.confirmEachRuns.load(), 1);
+    EXPECT_FALSE(store->isAlwaysAllowed("confirm_each"));
 }
 
 TEST(TuiApp, SecondConfirmSkipsTheModalOnceAlwaysAllowed) {

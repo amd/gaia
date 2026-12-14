@@ -9,23 +9,28 @@ import { CloudPrices } from '../CloudPrices';
 import { SpendingLimit } from '../SpendingLimit';
 import { ModelSettings } from '../ModelSettings';
 import { formatPrice } from '../cloudPrice';
-import { ModelChip } from '../../ModelChip';
+import { RunModeChip } from '../../RunModeChip';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
+import * as thinkingApi from '../../../services/thinkingApi';
 import { mockSetupApis } from '../../../test/setupApiMocks';
 import type { ActiveModel, ModelPrice, ProviderInfo, SpendingReport } from '../../../types';
 
+import { openModeMenu, runModesView } from '../../../test/runModes';
+
 vi.mock('../../../services/api');
+vi.mock('../../../services/thinkingApi');
 
 const mockedApi = vi.mocked(api);
+const mockedThinking = vi.mocked(thinkingApi);
 
 const FLASH: ModelPrice = {
     input_per_million: 0.15, cached_input_per_million: 0.03, output_per_million: 0.5, source: 'Fireworks AI list price',
 };
 const REPORT: SpendingReport = {
     month: '2026-10', total_usd: 1.25, turns: 12, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit',
-    by_model: [], price_source: 'Fireworks AI list price',
+    by_model: [], price_source: 'Fireworks AI list price', may_raise: true,
 };
 const LOCAL_ACTIVE: ActiveModel = {
     provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma', remote: false, is_default: true,
@@ -56,6 +61,8 @@ beforeEach(() => {
     mockedApi.getSpending.mockResolvedValue(REPORT);
     mockedApi.setSpendingLimit.mockImplementation(async (limit) => ({ ...REPORT, limit_usd: limit, state: limit ? 'ok' : 'no_limit' }));
     mockedApi.allowSpendingThisMonth.mockResolvedValue({ ...REPORT, limit_usd: 1, state: 'allowed_over' });
+    mockedApi.getContextCap.mockResolvedValue({ max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null });
+    mockedThinking.getThinkingChoice.mockResolvedValue({ model: 'm', display_name: 'm', chosen: null, options: [] });
     mockedApi.getContextChoice.mockResolvedValue({
         model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B', chosen: null, automatic: 65536,
         min: 65536, max_fit: 65536, options: [65536], loaded_ctx: null, memory_source: 'AMD iGPU', note: null,
@@ -145,6 +152,20 @@ describe('SpendingLimit', () => {
         await waitFor(() => expect(mockedApi.allowSpendingThisMonth).toHaveBeenCalled());
         expect(await screen.findByText(/you allowed more for this month/)).toBeInTheDocument();
     });
+
+    it('on a phone, offers only a lower limit and says where to raise it', async () => {
+        mockedApi.getSpending.mockResolvedValue({ ...REPORT, limit_usd: 1, state: 'reached', may_raise: false });
+        render(<SpendingLimit />);
+        expect(await screen.findByText(/Raise or remove it on the PC running GAIA/)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Allow more this month' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Remove limit' })).toBeNull();
+        const input = screen.getByLabelText('Monthly limit ($)');
+        fireEvent.change(input, { target: { value: '5' } });
+        expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+        fireEvent.change(input, { target: { value: '0.5' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+        await waitFor(() => expect(mockedApi.setSpendingLimit).toHaveBeenLastCalledWith(0.5));
+    });
 });
 
 describe('Settings › Model', () => {
@@ -178,7 +199,7 @@ describe('Settings › Model', () => {
     });
 });
 
-describe('ModelChip', () => {
+describe('RunModeChip', () => {
     it('shows a cloud model’s price in the picker', async () => {
         mockedApi.listProviders.mockResolvedValue({
             providers: [LOCAL, fireworks({ models_discovered: true })], active: LOCAL_ACTIVE, lemonade_error: null,
@@ -189,9 +210,9 @@ describe('ModelChip', () => {
                 { id: 'fireworks.glm-5p3-flash', context_length: null, downloaded: true, labels: [], rank: 2, note: 'cheapest', evidence: null, price: FLASH },
             ],
         }));
-        render(<ModelChip />);
-        fireEvent.click(screen.getByRole('button', { name: /Gemma|Model/ }));
-        const dialog = await screen.findByRole('dialog', { name: 'Choose a model' });
+        mockedApi.getRunModes.mockResolvedValue(runModesView('local'));
+        render(<RunModeChip />);
+        const dialog = await openModeMenu();
         fireEvent.mouseEnter(await within(dialog).findByRole('button', { name: /^About glm-5p3-flash/i }));
         const bubble = await screen.findByRole('tooltip');
         expect(bubble).toHaveTextContent('#2 cheapest');

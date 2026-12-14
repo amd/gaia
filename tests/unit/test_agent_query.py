@@ -101,6 +101,13 @@ def test_renderer_unknown_event_is_visible():
     assert "unknown event" in err.getvalue()
 
 
+def test_renderer_prints_nothing_for_a_speed_reading():
+    out, err = io.StringIO(), io.StringIO()
+    r = ConsoleRenderer(out=out, err=err)
+    r.render({"type": "speed", "tokens": 120, "ms": 3000})
+    assert out.getvalue() == "" and err.getvalue() == ""
+
+
 def test_ensure_agent_discards_sidecar_token(monkeypatch):
     """ensure_agent returns the daemon instance and NEVER surfaces the sidecar
     bearer the ensure response carries."""

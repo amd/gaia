@@ -51,3 +51,72 @@ describe('ModelRow recommendation', () => {
         expect(seen(document.querySelectorAll('.model-row-meta')[0])).toContain('القياس: run on 3 suites');
     });
 });
+
+describe('ModelRow memory badge', () => {
+    afterEach(() => useChatStore.setState({ locale: 'en' }));
+    const LOCAL: ProviderModel = { id: 'Gemma-4-E4B-it-GGUF', context_length: null, downloaded: false, labels: [], rank: null, note: null, evidence: null, fits: true, available: true };
+
+    it('says a model fits when it leaves other apps their room', () => {
+        renderRow(LOCAL);
+        expect(screen.getByText('Fits this PC')).toBeInTheDocument();
+        expect(screen.queryByText('Tight on memory')).not.toBeInTheDocument();
+    });
+
+    it('says a tight model is tight, not that it fits, and why on hover', () => {
+        renderRow({ ...LOCAL, tight: true });
+        const badge = screen.getByText('Tight on memory');
+        expect(badge).toHaveAttribute('title', 'Leaves your other apps little memory, so your PC may slow down while it runs.');
+        expect(screen.queryByText('Fits this PC')).not.toBeInTheDocument();
+    });
+
+    it('translates the tight badge in Arabic', () => {
+        useChatStore.setState({ locale: 'ar' });
+        renderRow({ ...LOCAL, tight: true });
+        expect(document.querySelector('.model-badge.is-tight')!.textContent).toContain('ذاكرة محدودة');
+    });
+});
+
+describe('ModelRow support tag', () => {
+    const LOCAL: ProviderModel = { id: 'gpt-oss-20b-GGUF', context_length: null, downloaded: false, labels: [], rank: null, note: null, evidence: null, support: 'untested' };
+    const renderLocal = (model: ProviderModel, remote = false) =>
+        render(<ModelRow model={model} label="gpt-oss 20B" current={false} remote={remote} busy={null} onUse={() => {}} onDownload={() => {}} onAskRemove={() => {}} />);
+
+    it('marks a local model untested, as the chat box model menu does', () => {
+        renderLocal(LOCAL);
+        expect(screen.getByText('Untested')).toBeInTheDocument();
+    });
+
+    it('marks a verified local model verified', () => {
+        renderLocal({ ...LOCAL, support: 'verified' });
+        expect(screen.getByText('Verified')).toBeInTheDocument();
+    });
+
+    it('adds no tag to a cloud model', () => {
+        renderLocal({ ...LOCAL, support: 'untested' }, true);
+        expect(screen.queryByText('Untested')).not.toBeInTheDocument();
+    });
+});
+
+describe('ModelRow backend tag', () => {
+    const LOOM: ProviderModel = {
+        id: 'Qwen3-8B-Loom', context_length: null, downloaded: true, labels: ['chat'],
+        rank: null, note: null, evidence: null, recipe: 'loom', support: 'untested', backend_untested: true,
+    };
+    const local = (model: ProviderModel) => {
+        const noop = () => {};
+        return render(
+            <ModelRow model={model} label={model.id} current={false} remote={false} busy={null} onUse={noop} onDownload={noop} onAskRemove={noop} />,
+        );
+    };
+
+    it('shows Untested backend beside the Untested tag for a model on an untested backend', () => {
+        local(LOOM);
+        expect(screen.getByText('Untested backend')).toHaveClass('is-untested-backend');
+        expect(screen.getByText('Untested')).toHaveClass('is-untested');
+    });
+
+    it('shows no backend tag on a tested backend', () => {
+        local({ ...LOOM, recipe: 'llamacpp', backend_untested: false });
+        expect(screen.queryByText('Untested backend')).not.toBeInTheDocument();
+    });
+});

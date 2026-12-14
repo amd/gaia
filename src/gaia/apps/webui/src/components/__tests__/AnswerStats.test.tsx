@@ -59,6 +59,10 @@ describe('answerSummary', () => {
         expect(answerSummary(16_000, undefined, 'interrupted')).toBe('Interrupted after 16 s');
     });
 
+    it('keeps the first word of an interrupted turn, whose first word was real', () => {
+        expect(answerSummary(16_000, stats, 'interrupted')).toBe('Interrupted after 16 s on your GPU · first word in 1 s');
+    });
+
     it('claims no first word for a failed turn', () => {
         const cloud = { ...stats, time_to_first_token: 0.4, place: 'via Fireworks AI' };
         expect(answerSummary(1_000, cloud, 'failed')).toBe('Failed after 1 s via Fireworks AI');
@@ -99,6 +103,21 @@ describe('AnswerStats', () => {
         fireEvent.click(summary);
         expect(screen.queryByText(line('First token 1012 ms'))).not.toBeInTheDocument();
         expect(screen.getByText(line('Total time 1.0 s'))).toBeInTheDocument();
+    });
+
+    it('says how long the turn waited on the user, apart from its own time', () => {
+        render(<AnswerStats latencyMs={25_000} stats={{ ...stats, waiting_seconds: 80 }} />);
+        const summary = screen.getByRole('button', { name: 'Answered in 25 s on your GPU' });
+        expect(summary).toHaveAttribute('title', expect.stringContaining('Waited 1 min 20 s for you'));
+        fireEvent.click(summary);
+        expect(screen.getByText(line('Waited 1 min 20 s for you'))).toBeInTheDocument();
+        expect(screen.getByText(line('Total time 25.0 s'))).toBeInTheDocument();
+    });
+
+    it('says nothing about waiting when the turn never waited', () => {
+        render(<AnswerStats latencyMs={25_000} stats={stats} />);
+        fireEvent.click(screen.getByRole('button'));
+        expect(document.body).not.toHaveTextContent('Waited');
     });
 
     it('renders nothing with nothing measured', () => {
@@ -163,5 +182,13 @@ describe('AnswerStats in Arabic', () => {
             'الرموز: 68 → 510 (68 → 510 tokens)',
             'رموز في الثانية: 38.1 (38.1 tokens/s)',
         ]);
+    });
+
+    it('translates the time the turn waited on the user', () => {
+        useChatStore.setState({ locale: 'ar' });
+        const { container } = render(<AnswerStats latencyMs={25_000} stats={{ ...stats, waiting_seconds: 80 }} />);
+        fireEvent.click(screen.getByRole('button'));
+        const lines = [...container.querySelectorAll(':scope > span')].slice(1).map((s) => read(s.textContent));
+        expect(lines).toContain('انتظر ردّك 1 min 20 s (Waited 1 min 20 s for you)');
     });
 });

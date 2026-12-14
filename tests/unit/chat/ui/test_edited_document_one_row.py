@@ -86,7 +86,9 @@ async def test_the_monitor_and_a_re_add_racing_leave_one_complete_row(db, tmp_pa
         await release.wait()
         return 2
 
-    monitor = DocumentMonitor(db=db, index_fn=slow_index, interval=0.1)
+    monitor = DocumentMonitor(
+        db=db, index_fn=slow_index, interval=0.1, startup_delay=0.0
+    )
     await monitor.start()
     try:
         await asyncio.wait_for(started.wait(), timeout=10)
@@ -120,7 +122,7 @@ async def test_a_re_index_that_cannot_be_saved_says_why(db, tmp_path):
         done.set()
         return 1
 
-    monitor = DocumentMonitor(db=db, index_fn=index, interval=0.1)
+    monitor = DocumentMonitor(db=db, index_fn=index, interval=0.1, startup_delay=0.0)
     await monitor.start()
     try:
         await asyncio.wait_for(done.wait(), timeout=10)
@@ -159,12 +161,16 @@ async def test_a_re_index_that_raises_says_why(db, tmp_path):
     doc = _add(db, path)
     _edit(path, "v2")
 
+    called = asyncio.Event()
+
     async def index(_filepath) -> int:
+        called.set()
         raise RuntimeError("embedder unreachable")
 
-    monitor = DocumentMonitor(db=db, index_fn=index, interval=0.1)
+    monitor = DocumentMonitor(db=db, index_fn=index, interval=0.1, startup_delay=0.0)
     await monitor.start()
     try:
+        await asyncio.wait_for(called.wait(), timeout=10)
         for _ in range(100):
             if db.get_document(doc["id"])["indexing_status"] == "failed":
                 break

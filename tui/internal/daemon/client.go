@@ -60,6 +60,11 @@ type Options struct {
 	// Logf receives progress and best-effort-failure notes. It MUST never be
 	// given a raw token; pass Instance values (whose String redacts it).
 	Logf func(format string, args ...any)
+
+	// Noticef receives a user-facing note worth showing on screen, such as a
+	// deferred daemon restart while work is still running. It fires at most
+	// once per deferral window (see recentlyDeferred).
+	Noticef func(format string, args ...any)
 }
 
 // Client is a thin client for one machine's GAIA daemon.
@@ -99,6 +104,9 @@ func New(opts Options) *Client {
 	}
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
+	}
+	if opts.Noticef == nil {
+		opts.Noticef = func(string, ...any) {}
 	}
 	return &Client{
 		opts:    opts,
@@ -270,6 +278,17 @@ func markDeferred(inst *Instance) {
 	deferredAt[deferredKey(inst)] = time.Now()
 }
 
+// deferredNoticeLine lifts the CLI's deferred-restart sentence out of its
+// captured output, so the TUI can show it instead of only logging it (#6002).
+func deferredNoticeLine(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "GAIA's background service is out of date") {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
+}
+
 // restartOutdated replaces a daemon an update left on the previous release.
 // The GAIA CLI's start stops it and starts the installed one under the start
 // lock, or keeps it while it is busy; the TUI attaches to whichever runs.
@@ -301,6 +320,9 @@ func (c *Client) restartOutdated(ctx context.Context, inst *Instance, why string
 			// The CLI keeps a busy daemon running until its work is done.
 			c.opts.Logf("daemon: %s is out of date (%s) but busy; using it for now: %s",
 				fresh, again, strings.TrimSpace(out.String()))
+			if line := deferredNoticeLine(out.String()); line != "" {
+				c.opts.Noticef("%s", line)
+			}
 			markDeferred(fresh)
 			return fresh, nil
 		}
@@ -377,7 +399,8 @@ func StubDefaultStartForTest(fn func(context.Context) (*exec.Cmd, error)) (resto
 func gaiaDaemonStart(ctx context.Context) (*exec.Cmd, error) {
 	bin, err := gaiainit.ResolveCLI()
 	if err != nil {
-		return nil, &StartError{Reason: unresolvableGaiaReason(findInstalledButUnresolvable())}
+		ev := findInstalledButUnresolvable()
+		return nil, &StartError{Reason: unresolvableGaiaReason(ev), NoCLI: !ev.runnable}
 	}
 	return exec.CommandContext(ctx, bin, "daemon", "start"), nil
 }
@@ -691,7 +714,7 @@ func (c *Client) afterRestart(ctx context.Context, fresh *Instance, r Request) (
 	if agentID == "" {
 		return fresh, nil
 	}
-	ensured, err := c.ensureOn(ctx, fresh, agentID)
+	ensured, err := c.ensureOn(ctx, fresh, agentID, false)
 	if err != nil {
 		return fresh, err
 	}
@@ -802,7 +825,20 @@ func (c *Client) newRequest(
 //
 // Blocking — daemon start, sidecar spawn, and a possible first-run binary fetch
 // all happen here. Call it off the UI event loop.
+//
+// For the GAIA agent it also says the session talks to the Python agent, so a
+// sidecar running gaiacpp is a *ProgramConflictError, never quietly attached.
 func (c *Client) EnsureAgent(ctx context.Context, agentID string) (*Instance, error) {
+	return c.ensureAgent(ctx, agentID, false)
+}
+
+// LaunchAgent is EnsureAgent for a session's launch: a GAIA agent running on
+// gaiacpp is restarted on the Python agent, which this session talks to.
+func (c *Client) LaunchAgent(ctx context.Context, agentID string) (*Instance, error) {
+	return c.ensureAgent(ctx, agentID, true)
+}
+
+func (c *Client) ensureAgent(ctx context.Context, agentID string, replace bool) (*Instance, error) {
 	if agentID == "" {
 		return nil, &RequestError{Op: "ensure an agent sidecar", Detail: "no agent id was given"}
 	}
@@ -810,15 +846,15 @@ func (c *Client) EnsureAgent(ctx context.Context, agentID string) (*Instance, er
 	if err != nil {
 		return nil, err
 	}
-	return c.ensureOn(ctx, inst, agentID)
+	return c.ensureOn(ctx, inst, agentID, replace)
 }
 
 // ensureOn asks the daemon at inst to start-or-attach agentID's sidecar.
-func (c *Client) ensureOn(ctx context.Context, inst *Instance, agentID string) (*Instance, error) {
+func (c *Client) ensureOn(ctx context.Context, inst *Instance, agentID string, replace bool) (*Instance, error) {
 	if err := inst.CheckAgentsFloor(); err != nil {
 		return nil, err
 	}
-	body, err := ensureRequestBody(agentID)
+	body, err := ensureRequestBody(agentID, replace)
 	if err != nil {
 		return nil, &RequestError{
 			Op:     fmt.Sprintf("resolve the caller settings for the '%s' sidecar", agentID),
@@ -838,6 +874,14 @@ func (c *Client) ensureOn(ctx context.Context, inst *Instance, agentID string) (
 	}
 	defer drainAndClose(resp)
 
+	if resp.StatusCode == http.StatusConflict {
+		switch resp.Header.Get(ErrorKindHeader) {
+		case KindProgramConflict:
+			return nil, &ProgramConflictError{Detail: ErrorDetail(resp)}
+		case KindProgramBusy:
+			return nil, &ProgramBusyError{Detail: busyDetail(resp)}
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, &RequestError{
 			Op:     fmt.Sprintf("ensure the '%s' sidecar via the daemon", agentID),
@@ -904,8 +948,36 @@ func callerDevSrcDir(agentID string) (string, error) {
 	return filepath.Join(root, "hub", "agents", agentID, "python"), nil
 }
 
-func ensureRequestBody(agentID string) ([]byte, error) {
-	body := map[string]string{}
+// SavedFlagshipHarness returns the flagship_agent that runs: the saved one,
+// else the default. The CLI sets it: this package can't read config.json without an
+// import cycle. Left nil, dev mode always resolves a checkout.
+var SavedFlagshipHarness func() (string, error)
+
+// DevModeApplies mirrors the daemon's dev_mode_applies: gaiacpp starts the same
+// way in either mode, so dev mode resolves no checkout for it.
+func DevModeApplies(agentID string) (bool, error) {
+	if agentID != "gaia" || SavedFlagshipHarness == nil {
+		return true, nil
+	}
+	harness, err := SavedFlagshipHarness()
+	if err != nil {
+		return false, err
+	}
+	return harness != "gaiacpp", nil
+}
+
+// PythonProgram is the GAIA agent program a daemon sidecar session talks to;
+// the terminal UI runs gaiacpp only as its own child.
+const PythonProgram = "gaiapy"
+
+func ensureRequestBody(agentID string, replace bool) ([]byte, error) {
+	body := map[string]any{}
+	if agentID == "gaia" {
+		body["program"] = PythonProgram
+		if replace {
+			body["replace_program"] = true
+		}
+	}
 	mode, explicit := CallerMode(agentID)
 	if !explicit {
 		// No key at all — the daemon reads a present "mode" as a REQUEST and
@@ -913,7 +985,14 @@ func ensureRequestBody(agentID string) ([]byte, error) {
 		return json.Marshal(body)
 	}
 	body["mode"] = mode
-	if mode == "dev" {
+	if mode != "dev" {
+		return json.Marshal(body)
+	}
+	applies, err := DevModeApplies(agentID)
+	if err != nil {
+		return nil, err
+	}
+	if applies {
 		devSrcDir, err := callerDevSrcDir(agentID)
 		if err != nil {
 			return nil, err
@@ -928,6 +1007,11 @@ func ensureRequestBody(agentID string) ([]byte, error) {
 // through the same channel. Never pass a raw token.
 func (c *Client) Logf(format string, args ...any) {
 	c.opts.Logf(format, args...)
+}
+
+// busyDetail is the daemon's own sentence for a busy agent, without the status code.
+func busyDetail(resp *http.Response) string {
+	return strings.TrimPrefix(ErrorDetail(resp), fmt.Sprintf("HTTP %d: ", resp.StatusCode))
 }
 
 // ErrorDetail extracts the actionable `detail` from a daemon error response,

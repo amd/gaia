@@ -23,7 +23,7 @@ import eval_lane_matrix as lanes  # noqa: E402
 import eval_tiers as tiers  # noqa: E402
 
 SCENARIOS = REPO_ROOT / "eval" / "scenarios"
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 GEMMA = "Gemma-4-E4B-it-GGUF"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "eval_flagship.yml"
 
@@ -538,7 +538,7 @@ def _artifacts(tmp_path, statuses):
     return tmp_path / "art"
 
 
-def _trend_args(tmp_path, art, previous=None):
+def _trend_args(tmp_path, art, previous=None, harness="gaiacpp"):
     args = [
         "--artifacts-dir",
         str(art),
@@ -554,6 +554,8 @@ def _trend_args(tmp_path, art, previous=None):
         "2026-10-25",
         "--model",
         QWEN,
+        "--harness",
+        harness,
     ]
     if previous:
         args += ["--previous", str(previous)]
@@ -588,9 +590,25 @@ def test_trend_appends_this_week_and_flags_a_backlog_pass(tmp_path, capsys):
     assert week["passed"] == 1 and week["total"] == 41
     assert week["statuses"]["git_t2_branch_compare"] == "FAIL"
     assert week["statuses"]["skills_hub_search"] == "NOT_RUN"
+    assert week["harness"] == "gaiacpp"
     out = capsys.readouterr().out
     assert "**1 of 41**" in out
     assert "`git_t3_merge_conflict`" in out.split("left the full sweep")[1]
+    # The earlier week predates the harness field, so it reads as the Python agent.
+    assert f"| {QWEN} | gaiapy |" in out
+    assert "harness changed from gaiapy to gaiacpp" in out
+
+
+def test_trend_notes_nothing_when_the_harness_is_unchanged(tmp_path, capsys):
+    art = _artifacts(tmp_path, {"git_t3_merge_conflict": "PASS"})
+    previous = tmp_path / "prev.json"
+    week = {"date": "2026-10-18", "sha": "0" * 9, "run": "r", "model": QWEN}
+    week.update(harness="gaiacpp", passed=0, total=41, statuses={})
+    previous.write_text(json.dumps([week]), "utf-8")
+    assert trend.main(_trend_args(tmp_path, art, previous)) == 0
+    out = capsys.readouterr().out
+    assert "harness changed" not in out
+    assert f"| {QWEN} | gaiacpp |" in out
 
 
 def test_trend_with_no_results_fails_and_keeps_the_history(tmp_path):
@@ -600,3 +618,44 @@ def test_trend_with_no_results_fails_and_keeps_the_history(tmp_path):
     previous.write_text("[]", "utf-8")
     assert trend.main(_trend_args(tmp_path, art, previous)) == 1
     assert json.loads((tmp_path / "out" / "trend.json").read_text("utf-8")) == []
+
+
+def test_harness_baselines_resolve_by_model_and_harness(ctx):
+    doc, lanes_doc, index = ctx
+    model_py, dir_py = tiers.resolve_model(doc, QWEN, "gaiapy")
+    model_cpp, dir_cpp = tiers.resolve_model(doc, QWEN, "gaiacpp")
+    assert model_py == model_cpp == QWEN
+    assert dir_py == "tests/fixtures/eval_baselines/gaia-flagship-qwen"
+    assert dir_cpp == "tests/fixtures/eval_baselines/gaia-flagship-qwen-gaiacpp"
+
+    built = tiers.build(
+        {"EVAL_TIER": "smoke", "EVAL_HARNESS": "gaiacpp"},
+        doc,
+        lanes_doc,
+        index,
+        SCENARIOS,
+    )
+    assert built["harness"] == "gaiacpp"
+    assert built["baseline_dir"] == dir_cpp
+
+
+def test_unknown_harness_rejected(ctx):
+    doc, _, _ = ctx
+    with pytest.raises(tiers.TierError, match="unknown harness"):
+        tiers.resolve_model(doc, QWEN, "gaiacode")
+
+
+def test_check_rejects_mismatched_harness_meta(ctx, tmp_path):
+    doc, lanes_doc, index = ctx
+    bad_doc = copy.deepcopy(doc)
+    bad_dir = tmp_path / "bad-baseline"
+    bad_dir.mkdir()
+    (bad_dir / "meta.json").write_text(
+        json.dumps(
+            {"model": QWEN, "eval_model": "claude-sonnet-4-6", "harness": "gaiapy"}
+        ),
+        "utf-8",
+    )
+    bad_doc["harness_baselines"]["gaiacpp"][QWEN] = str(bad_dir)
+    with pytest.raises(tiers.TierError, match="another harness"):
+        tiers.check(bad_doc, lanes_doc, index, SCENARIOS)

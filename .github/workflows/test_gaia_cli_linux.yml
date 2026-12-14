@@ -57,7 +57,8 @@ jobs:
     name: Test GAIA CLI on Linux (Full Integration)
     # Pinned: the Lemonade PPA has no 26.04 build, so apt there installs Ubuntu's stale lemonade-server.
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Headroom for the Launchpad retries (up to 7 min of backoff) on a ~5 min job.
+    timeout-minutes: 20
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
 
     steps:
@@ -73,7 +74,6 @@ jobs:
         uses: ./.github/actions/setup-venv
         with:
           python-version: '3.12'
-          # Note: 'blender' excluded as bpy requires Blender runtime
           install-package: '.[dev,talk,rag,mcp,api]'
 
       - name: Install Lemonade Server (PPA)
@@ -87,8 +87,28 @@ jobs:
           # re-raised after it if the cause was anything else.
           set -o pipefail
           add_apt_rc=0
-          sudo add-apt-repository -y ppa:lemonade-team/stable 2>&1 | tee add-apt.log || add_apt_rc=$?
-          sudo apt-get update 2>&1 | tee apt-update.log \
+          # --no-update: a 503 in add-apt's own refresh would outlive the retried update below.
+          sudo add-apt-repository -y --no-update ppa:lemonade-team/stable 2>&1 | tee add-apt.log || add_apt_rc=$?
+
+          # Launchpad 503s come in short bursts. Re-run a command only while
+          # its log shows a 5xx from the PPA, at most 4 tries; if the last one
+          # still fails, the outage diagnosis below names it.
+          retry_on_launchpad_5xx() {
+            local log=$1 attempt rc delay
+            shift
+            for attempt in 1 2 3 4; do
+              rc=0
+              "$@" 2>&1 | tee "$log" || rc=$?
+              if [ "$attempt" -eq 4 ] || ! python -c 'import sys; from gaia.installer.lemonade_installer import is_launchpad_server_error as e; sys.exit(0 if e(open(sys.argv[1], encoding="utf-8", errors="replace").read()) else 1)' "$log"; then
+                return "$rc"
+              fi
+              delay=$((15 << attempt))
+              echo "::warning::Launchpad returned a 5xx for the Lemonade PPA (try $attempt/4); retrying in ${delay}s"
+              sleep "$delay"
+            done
+          }
+
+          retry_on_launchpad_5xx apt-update.log sudo apt-get update \
             || echo "::warning::apt-get update exited non-zero (see log above)"
 
           # Both commands exit 0 when Launchpad 503s on the PPA, so without this
@@ -118,7 +138,24 @@ jobs:
             exit "$add_apt_rc"
           fi
 
-          sudo apt-get install -y lemonade-server
+          install_rc=0
+          retry_on_launchpad_5xx apt-install.log sudo apt-get install -y lemonade-server || install_rc=$?
+          if [ "$install_rc" -ne 0 ]; then
+            # A 503 on a .deb exits 100 with no hint that Launchpad is at fault.
+            python - <<'PY'
+          import sys
+          from gaia.installer.lemonade_installer import diagnose_launchpad_outage
+
+          with open("apt-install.log", encoding="utf-8", errors="replace") as handle:
+              outage = diagnose_launchpad_outage(handle.read())
+          if outage:
+              print(outage)
+              print(f"::error title=Launchpad PPA outage::{outage.replace(chr(10), '%0A')}")
+              sys.exit(1)
+          PY
+            echo "::error::apt-get install lemonade-server failed (exit $install_rc) for a reason other than a Launchpad outage -- see the log above"
+            exit "$install_rc"
+          fi
 
           echo "=== Verifying Lemonade Installation ==="
           lemonade --version
@@ -428,7 +465,8 @@ jobs:
             local name="$1"
             shift
             echo "Testing ${name}:"
-            if timeout 30s "$@"; then
+            # Allow the 2,048-token reasoning budget to complete on CPU runners.
+            if timeout 120s "$@"; then
               echo "✅ ${name} completed"
             else
               local rc=$?
@@ -441,10 +479,11 @@ jobs:
 
           # No `gaia chat` here: the flagship doesn't answer within minutes on
           # this CPU runner with Qwen3-0.6B.
+          # Give the reasoning model a bounded reply budget for both smoke commands.
           run_core_smoke "prompt command with Qwen3-0.6B-GGUF" \
-            gaia prompt --model "Qwen3-0.6B-GGUF" "What is 2+2?"
+            gaia prompt --model "Qwen3-0.6B-GGUF" --max-tokens 2048 "What is 2+2?"
           run_core_smoke "llm command with Qwen3-0.6B-GGUF" \
-            gaia llm --model "Qwen3-0.6B-GGUF" "Say hello"
+            gaia llm --model "Qwen3-0.6B-GGUF" --max-tokens 2048 "Say hello"
 
           if [ "$CORE_TEST_EXIT" -eq 0 ]; then
             echo "✅ Core commands tested successfully!"

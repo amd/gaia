@@ -17,7 +17,33 @@ runs. That needs hardware and is the job of the eval and hardware lanes.
     # then LEMONADE_BASE_URL=http://127.0.0.1:<port>/api/v1
 
 Every request is appended to --log, so a turn that fails shows which endpoint
-the client wanted and what it was told.
+the client wanted and what it was told. A chat request's line also carries the
+start of its first message (``opening``), so a test can tell what asked.
+
+With --api-key it is a server that has a key, as GAIA's own Lemonade does: a
+request without ``Authorization: Bearer <key>`` gets 401, and each log line
+says whether the key was ``ok``, ``missing`` or ``wrong`` (never the key).
+With --admin-key as well it has Lemonade's separate admin key: that key works
+for every request, and a /load that sets llama.cpp options without it gets
+Lemonade's 403 ``admin_required``.
+With --api-key-header NAME as well it plays an API gateway that checks
+``NAME: <key>`` instead, and refuses a request that also sends Authorization.
+
+With --script FILE the chat endpoint plays a model that calls tools. The file
+is JSON, read on every request so a test can rewrite it between turns: a list
+of rules; a rule applies to the conversation whose user message contains its
+``when`` text, so give each turn a text of its own.
+
+    [{"when": "write the note",
+      "tool_calls": [{"name": "write_file", "arguments": {"path": "a.txt"}}],
+      "then": "Done."}]
+
+The rule's ``tool_calls`` are the reply to the user's message; once their
+results are in the conversation the reply is ``then``, followed by what the
+tools returned (without its JSON punctuation) when ``echo_results`` is true, so
+a test reads what the model was told. A rule with no ``tool_calls`` answers
+``then`` straight away, and ``delay`` seconds pass before each of a rule's
+replies.
 
 With --catalog it plays a Lemonade on a PC that has downloaded nothing, for the
 first-run setup journey. Only --model ids start downloaded. /pull streams
@@ -30,12 +56,26 @@ labelled vision accepts an image. Environment:
     FAKE_LEMONADE_PULL_FAIL        disk_full | network | lemonade: pulls stop partway
     FAKE_LEMONADE_PULL_FAIL_TIMES  how many pulls fail before they work (default 1)
     FAKE_LEMONADE_LOAD_SECONDS     how long each /load takes (default 0)
-    FAKE_LEMONADE_GPU              discrete (default) | igpu, what /system-info reports
+    FAKE_LEMONADE_LOAD_FAIL        comma-separated model ids whose /load fails
+    FAKE_LEMONADE_GPU              discrete (default) | igpu | igpu+dgpu, what
+                                   /system-info reports; with two GPUs a load naming
+                                   Vulkan0 fails, as llama-server can on such a PC
+    FAKE_LEMONADE_LLAMACPP_BACKEND llama.cpp's default backend (default cpu)
     FAKE_LEMONADE_DISK_FREE_GB     free space in the model store (default 500)
     FAKE_LEMONADE_MAX_LLM          chat models kept loaded; a load past it unloads
                                    the oldest, as Lemonade's one chat slot does
                                    (default: no limit)
     FAKE_LEMONADE_NPU              1: /system-info reports a ready NPU
+    FAKE_LEMONADE_FLM_STATE       installed (default) | installable | update_required |
+                                   unsupported: what /system-info says of flm:npu. Unless
+                                   it is installed, the real server hides FLM models and
+                                   400s their pull, and so does this one
+    FAKE_LEMONADE_LOAD_ERROR      comma-separated model ids whose /load answers 200 with
+                                   {"status": "error", "message": ...}, as the real one can
+    FAKE_LEMONADE_TOKENIZE_UNSUPPORTED
+                                   comma-separated model ids whose /tokenize answers the
+                                   real 400 unsupported_operation; * for every model
+    FAKE_LEMONADE_EMPTY_CATALOG   1: /models lists nothing, as a server with no catalog
 
 A model whose id ends in -FLM is a FastFlowLM one: recipe flm, on the NPU.
 
@@ -52,6 +92,7 @@ import json
 import math
 import os
 import re
+import socket
 import socketserver
 import struct
 import sys
@@ -85,10 +126,20 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "labels": ["chat", "tool-calling", "vision", "llamacpp"],
         "checkpoint": "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M",
     },
-    "Qwen3.6-35B-A3B-GGUF": {
-        "size": 21.7,
+    "Qwen4-35B-A3B-GGUF": {
+        "size": 37.1,
         "labels": ["chat", "vision", "tool-calling"],
-        "checkpoint": "unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+        "checkpoint": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+    },
+    "Qwen3.5-4B-GGUF": {
+        "size": 3.58,
+        "labels": ["chat", "vision", "tool-calling"],
+        "checkpoint": "unsloth/Qwen3.5-4B-GGUF:Qwen3.5-4B-UD-Q4_K_XL.gguf",
+    },
+    "Qwen3.5-2B-GGUF": {
+        "size": 2.01,
+        "labels": ["chat", "vision", "tool-calling"],
+        "checkpoint": "unsloth/Qwen3.5-2B-GGUF:Qwen3.5-2B-UD-Q4_K_XL.gguf",
     },
     "gpt-oss-120b-mxfp-GGUF": {
         "size": 63.4,
@@ -117,11 +168,27 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "recipe": "kokoro",
         "checkpoint": "mikkoph/kokoro-onnx",
     },
+    # Lemonade's Loom engine, which GAIA hasn't tested: offered only with
+    # Experimental backends on.
+    "Qwen4-35B-A3B-Loom": {
+        "size": 4.0,
+        "labels": ["chat", "vision", "tool-calling"],
+        "recipe": "loom",
+        "checkpoint": "loom-fun/Qwen-Qwen4-35B-A3B-loom:chat",
+    },
     "SDXL-Turbo": {
         "size": 6.46,
         "labels": ["image"],
         "recipe": "sd-cpp",
         "checkpoint": "stabilityai/sdxl-turbo:sd_xl_turbo_1.0_fp16.safetensors",
+    },
+    # An image model on a user's own server, from Lemonade's TheNoise engine.
+    "TheNoise-Flux-Schnell": {
+        "size": 8.0,
+        "labels": ["image"],
+        "recipe": "thenoise",
+        "checkpoint": "thenoise/flux-schnell",
+        "image_defaults": {"width": 1024, "height": 1024, "steps": 4},
     },
 }
 
@@ -134,6 +201,11 @@ _catalog: Dict[str, Dict[str, Any]] = {}
 _downloaded: Dict[str, bool] = {}
 _installed_backends: Dict[str, bool] = {}
 _pull_failures_left = 0
+#: --api-key: the bearer token every request must carry; empty means none.
+_api_key = ""
+_api_key_header = ""
+_admin_key = ""
+_script_path: Optional[Path] = None
 
 
 def _log(entry: Dict[str, Any]) -> None:
@@ -176,6 +248,8 @@ def _model_entry(model_id: str) -> Dict[str, Any]:
         ),
         "size": known.get("size", 0.1),
     }
+    if "image_defaults" in known:
+        entry["image_defaults"] = known["image_defaults"]
     if _catalog:
         with _lock:
             ctx = _loaded.get(_listed_id(model_id))
@@ -183,15 +257,46 @@ def _model_entry(model_id: str) -> Dict[str, Any]:
     return entry
 
 
+def _load_fails(model_id: Optional[str]) -> bool:
+    """Whether FAKE_LEMONADE_LOAD_FAIL names *model_id*."""
+    failing = os.environ.get("FAKE_LEMONADE_LOAD_FAIL") or ""
+    names = {m.strip() for m in failing.split(",") if m.strip()}
+    return _listed_id(model_id) in names
+
+
 def _is_downloaded(model_id: Optional[str]) -> bool:
     return not _catalog or bool(_downloaded.get(_listed_id(model_id)))
+
+
+def _flm_state() -> str:
+    """The flm:npu state /system-info reports."""
+    return os.environ.get("FAKE_LEMONADE_FLM_STATE") or "installed"
+
+
+def _flm_hidden() -> bool:
+    """The real server lists FLM models only when the state is exactly installed."""
+    return _flm_state() != "installed"
+
+
+def _is_flm(model_id: Optional[str]) -> bool:
+    return bool(model_id) and _recipe(model_id) == "flm"
+
+
+def _named_models(name: str) -> set:
+    """The model ids in the comma-separated list *name*, or {"*"} for all."""
+    return {m.strip() for m in (os.environ.get(name) or "").split(",") if m.strip()}
 
 
 def _known_models(show_all: bool = False) -> List[str]:
     with _lock:
         if not _catalog:
             return sorted(_loaded)
-        return sorted(_catalog) if show_all else sorted(_downloaded)
+        ids = sorted(_catalog) if show_all else sorted(_downloaded)
+    if os.environ.get("FAKE_LEMONADE_EMPTY_CATALOG") == "1":
+        return []
+    if _flm_hidden():
+        ids = [m for m in ids if not _is_flm(m)]
+    return ids
 
 
 def _fake_png() -> bytes:
@@ -229,7 +334,25 @@ def _has_image(body: Dict[str, Any]) -> bool:
     return False
 
 
+_IGPU = {
+    "available": True,
+    "family": "gfx1151",
+    "integrated": True,
+    "name": "Fake Radeon 8060S Graphics",
+    "vram_gb": 8.0,
+}
+_DGPU = {
+    "available": True,
+    "family": "gfx1201",
+    "integrated": False,
+    "name": "Fake Radeon AI PRO R9700",
+    "vram_gb": 32.0,
+}
+
+
 def _gpu_devices() -> Dict[str, Any]:
+    if os.environ.get("FAKE_LEMONADE_GPU") == "igpu+dgpu":
+        return {"amd_gpu": [_IGPU, _DGPU]}
     if os.environ.get("FAKE_LEMONADE_GPU") == "igpu":
         return {
             "amd_gpu": [
@@ -281,10 +404,13 @@ def _system_info() -> Dict[str, Any]:
             "used_bytes": free,
         },
         "recipes": {
-            "llamacpp": recipe("llamacpp", "cpu"),
+            "llamacpp": recipe(
+                "llamacpp", os.environ.get("FAKE_LEMONADE_LLAMACPP_BACKEND") or "cpu"
+            ),
             "whispercpp": recipe("whispercpp", "cpu"),
             "kokoro": recipe("kokoro", "cpu"),
             "sd-cpp": recipe("sd-cpp", "cpu"),
+            "loom": recipe("loom", "cpu"),
             **(
                 {
                     "flm": {
@@ -292,7 +418,7 @@ def _system_info() -> Dict[str, Any]:
                         "backends": {
                             "npu": {
                                 "devices": ["amd_npu"],
-                                "state": "installed",
+                                "state": _flm_state(),
                                 "tier": "core",
                             }
                         },
@@ -404,6 +530,70 @@ def _finish_pull(model: str, body: Dict[str, Any]) -> None:
             }
 
 
+def _text(content: Any) -> str:
+    """A message's text, whether it is a string or a list of parts."""
+    if isinstance(content, list):
+        return " ".join(
+            str(part.get("text", "")) for part in content if isinstance(part, dict)
+        )
+    return "" if content is None else str(content)
+
+
+def _opening(body: Dict[str, Any]) -> str:
+    """The first 80 characters of a chat request's first message."""
+    first = (body.get("messages") or [None])[0]
+    return _text(first.get("content") if isinstance(first, dict) else None)[:80]
+
+
+def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The --script reply to this chat request: ``content`` or ``tool_calls``."""
+    if _script_path is None or not _script_path.is_file():
+        return None
+    rules = json.loads(_script_path.read_text(encoding="utf-8"))
+    messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
+    rule, asked = None, 0
+    for i, message in enumerate(messages):
+        if message.get("role") != "user":
+            continue
+        text = _text(message.get("content"))
+        rule = next((r for r in rules if r.get("when") and r["when"] in text), None)
+        if rule is not None:
+            # The first message that says it: an agent may quote the request
+            # back in a later user-role note about a failed tool.
+            asked = i
+            break
+    if rule is None:
+        return None
+    results = [
+        _text(m.get("content"))
+        for m in messages[asked + 1 :]
+        if m.get("role") == "tool"
+    ]
+    delay = float(rule.get("delay") or 0)
+    if rule.get("tool_calls") and not results:
+        return {"tool_calls": rule["tool_calls"], "delay": delay}
+    answer = rule.get("then", ANSWER)
+    if rule.get("echo_results"):
+        # Plain words: an agent reads braces in an answer as a tool call.
+        answer = " ".join([answer, *(re.sub(r'[{}\[\]"\\]', " ", r) for r in results)])
+    return {"content": answer, "delay": delay}
+
+
+def _tool_calls(calls: List[Dict[str, Any]], streamed: bool) -> List[Dict[str, Any]]:
+    return [
+        {
+            **({"index": i} if streamed else {}),
+            "id": f"call_fake_{i}",
+            "type": "function",
+            "function": {
+                "name": call["name"],
+                "arguments": json.dumps(call.get("arguments") or {}),
+            },
+        }
+        for i, call in enumerate(calls)
+    ]
+
+
 class LoopbackServer(ThreadingHTTPServer):
     """HTTPServer without the reverse-DNS lookup in server_bind.
 
@@ -417,6 +607,25 @@ class LoopbackServer(ThreadingHTTPServer):
         host, port = self.server_address[:2]
         self.server_name = str(host)
         self.server_port = port
+
+
+class LoopbackServerV6(LoopbackServer):
+    address_family = socket.AF_INET6
+
+
+def _also_on_ipv6(port: int) -> Optional[LoopbackServer]:
+    """Answer on ::1 too, as lemond does: Windows tries ``localhost`` there first
+    and waits ~2 s per request before falling back to 127.0.0.1."""
+    if not socket.has_ipv6:
+        return None
+    try:
+        server = LoopbackServerV6(("::1", port), Handler)
+    except OSError as e:
+        # No IPv6 loopback on this host, so ``localhost`` never resolves to it.
+        print(f"fake Lemonade: not on [::1]:{port} ({e})", flush=True)
+        return None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -479,13 +688,47 @@ class Handler(BaseHTTPRequestHandler):
                 "status": status,
                 "body_keys": sorted(body) if body else [],
                 "model": (body or {}).get("model") or (body or {}).get("model_name"),
+                **(
+                    {"opening": _opening(body)} if body and body.get("messages") else {}
+                ),
+                **({"auth": self._auth()} if _api_key else {}),
+                **(
+                    {"llamacpp_args": body["llamacpp_args"]}
+                    if body and body.get("llamacpp_args")
+                    else {}
+                ),
             }
         )
+
+    def _auth(self) -> str:
+        if _api_key_header:
+            # A gateway that checks a named header takes the bare key and no Authorization.
+            sent = (self.headers.get(_api_key_header) or "").strip()
+            if not sent:
+                return "missing"
+            if self.headers.get("Authorization"):
+                return "wrong"
+            return "ok" if sent == _api_key else "wrong"
+        sent = (self.headers.get("Authorization") or "").strip()
+        if not sent:
+            return "missing"
+        if _admin_key and sent == f"Bearer {_admin_key}":
+            return "admin"
+        return "ok" if sent == f"Bearer {_api_key}" else "wrong"
+
+    def _refused_for_key(self) -> bool:
+        """Answer 401 when --api-key is set and this request lacks it."""
+        if not _api_key or self._auth() in ("ok", "admin"):
+            return False
+        self._json(401, {"error": {"message": "Invalid or missing API key"}})
+        return True
 
     # ── GET ──
     def do_GET(self) -> None:  # noqa: N802 - stdlib name
         self._request_body, self._unrecorded = None, True
         path = self._path()
+        if self._refused_for_key():
+            return
         if path == "/health":
             with _lock:
                 models = sorted(_loaded)
@@ -519,7 +762,11 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path.startswith("/models/"):
             model_id = path[len("/models/") :]
-            if _catalog and _listed_id(model_id) not in _catalog:
+            if (
+                os.environ.get("FAKE_LEMONADE_EMPTY_CATALOG") == "1"
+                or (_flm_hidden() and _is_flm(model_id))
+                or (_catalog and _listed_id(model_id) not in _catalog)
+            ):
                 self._refuse(404, f"no model {model_id}", {})
                 return
             if not _catalog:
@@ -537,9 +784,19 @@ class Handler(BaseHTTPRequestHandler):
         path = self._path()
         body = self._body()
         self._request_body, self._unrecorded = body, True
+        if self._refused_for_key():
+            return
         model = body.get("model") or body.get("model_name")
         if path in _NEEDS_A_DOWNLOADED_MODEL and not _is_downloaded(model):
             self._refuse(404, f"{model} is not downloaded", body)
+            return
+        if path == "/pull" and _flm_hidden() and _is_flm(model):
+            # The real server refuses a model it does not list.
+            self._refuse(
+                400,
+                f"{model} needs the FLM backend, which is {_flm_state()}, not installed",
+                body,
+            )
             return
         if path == "/pull" and _catalog:
             problem = _pull_problem(body, model)
@@ -550,6 +807,41 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/load":
             time.sleep(_env_float("FAKE_LEMONADE_LOAD_SECONDS", 0))
+        if (
+            path == "/load"
+            and _admin_key
+            and body.get("llamacpp_args")
+            and self._auth() != "admin"
+        ):
+            self._json(
+                403,
+                {
+                    "error": "The request changes backend arguments or a collection "
+                    "manifest source without admin authorization",
+                    "code": "admin_required",
+                },
+            )
+            return
+        if (
+            path == "/load"
+            and os.environ.get("FAKE_LEMONADE_GPU") == "igpu+dgpu"
+            and "token_embd=Vulkan0" in str(body.get("llamacpp_args") or "")
+        ):
+            self._refuse(500, f"llama-server failed to start for {model}", body)
+            return
+        if path in ("/load", "/chat/completions") and _load_fails(model):
+            # A chat request loads its model first, as Lemonade's does.
+            self._refuse(500, f"llama-server failed to start for {model}", body)
+            return
+        if path == "/load" and _listed_id(model) in _named_models(
+            "FAKE_LEMONADE_LOAD_ERROR"
+        ):
+            # Lemonade can report a failed load inside an HTTP 200, which the
+            # client reads as {"status": "error", "message": ...}.
+            self._json(
+                200, {"status": "error", "message": f"Failed to load model {model}"}
+            )
+            return
         if path in ("/load", "/pull"):
             _remember(_catalog_id(model), body.get("ctx_size"))
             self._json(200, {"status": "success", "message": f"{path[1:]}ed {model}"})
@@ -629,6 +921,22 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/install":
             _installed_backends[f"{body.get('recipe')}:{body.get('backend')}"] = True
             self._json(200, {"status": "success"})
+        elif path == "/tokenize":
+            unsupported = _named_models("FAKE_LEMONADE_TOKENIZE_UNSUPPORTED")
+            if "*" in unsupported or _listed_id(model) in unsupported:
+                # The real server has no tokenizer for an NPU model (#10089).
+                self._json(
+                    400,
+                    {
+                        "error": {
+                            "message": f"Operation 'tokenize' is not supported for model {model}",
+                            "type": "unsupported_operation",
+                        }
+                    },
+                )
+                return
+            text = str(body.get("content") or "")
+            self._json(200, {"tokens": list(range(len(text.split()) or 1))})
         elif path in ("/params", "/uninstall"):
             self._json(200, {"status": "success"})
         else:
@@ -714,6 +1022,13 @@ class Handler(BaseHTTPRequestHandler):
         created = int(time.time())
         usage = {"prompt_tokens": 12, "completion_tokens": 12, "total_tokens": 24}
         answer = VISION_ANSWER if _has_image(body) else ANSWER
+        scripted = _scripted(body) or {}
+        time.sleep(scripted.get("delay", 0))
+        answer = scripted.get("content", answer)
+        calls = scripted.get("tool_calls")
+        if calls:
+            self._call_tools(body, model, calls, created, usage)
+            return
         if not body.get("stream"):
             self._json(
                 200,
@@ -776,15 +1091,71 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
         self.close_connection = True
 
+    def _call_tools(
+        self,
+        body: Dict[str, Any],
+        model: str,
+        calls: List[Dict[str, Any]],
+        created: int,
+        usage: Dict[str, int],
+    ) -> None:
+        """Reply with tool calls instead of text, in OpenAI's wire format."""
+        streamed = bool(body.get("stream"))
+        message = {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": _tool_calls(calls, streamed),
+        }
+        if not streamed:
+            self._json(
+                200,
+                {
+                    "id": "chatcmpl-fake",
+                    "object": "chat.completion",
+                    "created": created,
+                    "model": model,
+                    "choices": [
+                        {"index": 0, "finish_reason": "tool_calls", "message": message}
+                    ],
+                    "usage": usage,
+                },
+            )
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        base = {
+            "id": "chatcmpl-fake",
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+        }
+        for choice in (
+            {"index": 0, "delta": message, "finish_reason": None},
+            {"index": 0, "delta": {}, "finish_reason": "tool_calls"},
+        ):
+            chunk = {**base, "choices": [choice]}
+            if choice["finish_reason"]:
+                chunk["usage"] = usage
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode("utf-8"))
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+        self.close_connection = True
+
 
 def main(argv: Optional[List[str]] = None) -> int:
-    global _log_path, _lemonade_version, _pull_failures_left
+    global _log_path, _lemonade_version, _pull_failures_left, _api_key, _script_path
+    global _api_key_header, _admin_key
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=0, help="0 picks a free port")
     ap.add_argument("--port-file", help="write the bound port here once listening")
+    # A venv's python.exe on Windows runs the server as its child: the caller's pid isn't it.
+    ap.add_argument("--pid-file", help="write this process's pid here once listening")
     ap.add_argument("--log", help="append one JSON line per request here")
     ap.add_argument(
         "--lemonade-version",
@@ -799,7 +1170,27 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="store_true",
         help="play a PC with nothing downloaded: only --model ids start downloaded",
     )
+    ap.add_argument(
+        "--api-key", default="", help="refuse requests without this bearer token"
+    )
+    ap.add_argument(
+        "--admin-key",
+        default="",
+        help="Lemonade's admin key: only it may send llama.cpp options to /load",
+    )
+    ap.add_argument(
+        "--api-key-header",
+        default="",
+        help="check --api-key in this header (e.g. api-key) instead of a bearer token",
+    )
+    ap.add_argument(
+        "--script", help="JSON rules for chat replies that call tools; see above"
+    )
     args = ap.parse_args(argv)
+    _api_key = args.api_key
+    _api_key_header = args.api_key_header
+    _admin_key = args.admin_key
+    _script_path = Path(args.script) if args.script else None
     fail = os.environ.get("FAKE_LEMONADE_PULL_FAIL")
     if fail and fail not in PULL_ERRORS:
         print(
@@ -835,8 +1226,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     server = LoopbackServer((args.host, args.port), Handler)
     port = server.server_address[1]
+    if args.host == "127.0.0.1":
+        _also_on_ipv6(port)
     if args.port_file:
         Path(args.port_file).write_text(str(port), encoding="utf-8")
+    if args.pid_file:
+        Path(args.pid_file).write_text(str(os.getpid()), encoding="utf-8")
     print(
         f"fake Lemonade {version} listening on http://{args.host}:{port}/api/v1",
         flush=True,

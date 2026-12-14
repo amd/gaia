@@ -511,7 +511,7 @@ def resolve_project_root(
     # Walk to the home directory or the filesystem root, the way git does. A
     # fixed depth cap looks safe and silently skips the map on ordinary trees:
     # Maven's `src/main/java/com/acme/svc` is six deep, and this repo's own
-    # `hub/agents/gaia/python/gaia_agent` is five.
+    # `hub/agents/gaia/python/gaiapy` is five.
     for ancestor in [cwd, *cwd.parents]:
         if ancestor == home or ancestor == ancestor.parent:
             break
@@ -1064,6 +1064,22 @@ class ProjectMapMixin:
 
     def _lists_project_skills(self) -> bool:
         return self._full_project_context()
+
+    def _project_skills_trusted(self, folder) -> bool:
+        """The base rule, plus the user's other say-so: ``full``, Full access, or this chat's yes."""
+        from gaia.project_context import FULL
+        from gaia.project_trust import TRUSTED, folder_key
+
+        setting, _ = self._project_context_choice()
+        grants = getattr(self, "_path_access_grants_unasked", None)
+        # The two settings that already load this folder's CLAUDE.md unasked.
+        if setting == FULL or (callable(grants) and grants()):
+            return True
+        asked = self._trust_check_folder()
+        if asked is not None and folder_key(asked) == folder_key(folder):
+            if self._project_trust(asked)[1] == TRUSTED:
+                return True
+        return super()._project_skills_trusted(folder)
 
     def turn_content_provenance(self) -> str:
         """Repository text in the prompt taints every turn for skill learning.

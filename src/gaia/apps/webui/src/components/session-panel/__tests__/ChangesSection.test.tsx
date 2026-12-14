@@ -272,6 +272,23 @@ describe('ChangesSection git', () => {
         expect(screen.getByText(/Switch to a new branch/)).toBeInTheDocument();
     });
 
+    it('says why it did not check a repo whose config names programs, and still offers the commit', async () => {
+        const why = "This repository's git settings name programs that `git status` would run, so GAIA didn't check which of these files are committed.";
+        mocked.getSessionGit.mockResolvedValue({
+            available: true,
+            repos: [{ ...REPO, uncommitted: [], status_unchecked: why }],
+        });
+        renderSection();
+        const commit = await screen.findByRole('button', { name: /Commit…/ });
+        expect(screen.getByText(why)).toBeInTheDocument();
+        expect(screen.queryByText(/· committed/)).not.toBeInTheDocument();
+        expect(commit).toBeEnabled();
+        fireEvent.click(commit);
+        const dialog = screen.getByRole('dialog', { name: 'Commit this chat’s changes' });
+        expect(within(dialog).getByRole('button', { name: 'Commit 3 files' })).toBeInTheDocument();
+        expect(mocked.commitChanges).not.toHaveBeenCalled();
+    });
+
     it('shows a refused commit in the dialog and keeps it open', async () => {
         mocked.commitChanges.mockRejectedValue(new Error('`git commit -F` failed: pre-commit hook failed'));
         renderSection();
@@ -293,5 +310,48 @@ describe('totalText', () => {
     it('reads like a sentence', () => {
         expect(totalText(CHANGES)).toBe('3 files changed, +13 −4');
         expect(totalText({ ...CHANGES, totals: { files: 1, additions: 0, deletions: 2, uncounted: 0 } })).toBe('1 file changed, +0 −2');
+    });
+});
+
+describe('ChangesSection marks hidden characters in names', () => {
+    it('shows a right-to-left override as a code in the list and in the review', async () => {
+        mocked.getSessionChanges.mockResolvedValue({
+            ...CHANGES,
+            files: [file({ path: 'C:\\repo\\invoice\u202Etxt.md', message_ids: [2] })],
+            totals: { files: 1, additions: 1, deletions: 1, uncounted: 0 },
+        });
+        renderSection();
+        const name = await waitFor(() => {
+            const found = document.querySelector('.sp-change .sp-item-name');
+            expect(found).not.toBeNull();
+            return found!;
+        });
+        expect(name.textContent).toBe('invoice[U+202E]txt.md');
+        expect(name.getAttribute('title')).toBe('C:\\repo\\invoice[U+202E]txt.md');
+
+        fireEvent.click(screen.getByRole('button', { name: /Review changes/ }));
+        const dialog = screen.getByRole('dialog', { name: "Review this chat's changes" });
+        expect(dialog).toHaveTextContent('C:\\repo\\invoice[U+202E]txt.md');
+        expect(document.body.textContent).not.toContain('\u202E');
+    });
+});
+
+describe('ChangesSection git line marks hidden characters', () => {
+    it('shows an override in the repository folder and branch as a code', async () => {
+        const rlo = String.fromCodePoint(0x202e);
+        mocked.getSessionGit.mockResolvedValue({
+            available: true, repos: [{ ...REPO, root: `C:\\repo${rlo}x`, branch: `fix${rlo}y` }],
+        });
+        renderSection();
+        const line = await waitFor(() => {
+            const found = document.querySelector('.sp-git-repo .sp-meta');
+            expect(found).not.toBeNull();
+            return found!;
+        });
+        expect(line.textContent).toContain('repo[U+202E]x · fix[U+202E]y');
+        expect(line.getAttribute('title')).toBe('C:\\repo[U+202E]x');
+        fireEvent.click(screen.getByRole('button', { name: /Commit…/ }));
+        expect(screen.getByRole('dialog')).toHaveTextContent('In C:\\repo[U+202E]x on fix[U+202E]y.');
+        expect(document.body.innerHTML).not.toContain(rlo);
     });
 });

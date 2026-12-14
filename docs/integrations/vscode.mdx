@@ -1,6 +1,6 @@
 ---
 title: 'VSCode Integration'
-description: 'Integrate GAIA AI agents with Visual Studio Code through extension and MCP protocols'
+description: "Give VS Code's agent mode GAIA's tools with gaiacpp, a native MCP server that idles at about 10 MB, or pick GAIA agents as language models through the GAIA extension"
 icon: 'code'
 ---
 
@@ -14,14 +14,14 @@ icon: 'code'
 
 ## Overview
 
-GAIA can be integrated with Visual Studio Code in two powerful ways:
+GAIA can be integrated with Visual Studio Code in two ways. Start with the first.
 
 <CardGroup cols={2}>
+  <Card title="MCP with gaiacpp" icon="plug" href="#mcp-client-integration">
+    Give VS Code's agent mode GAIA's tools from one small native binary, with no Python and no server to start
+  </Card>
   <Card title="VSCode Extension" icon="puzzle-piece" href="#vscode-extension-api-server">
     Use GAIA agents as selectable language models in VSCode's model picker
-  </Card>
-  <Card title="MCP Integration" icon="plug" href="#mcp-client-integration">
-    Connect directly using the Model Context Protocol
   </Card>
 </CardGroup>
 
@@ -248,110 +248,53 @@ VSCode language model provider.
 
 ### Overview
 
-VSCode can also integrate with GAIA through the Model Context Protocol (MCP) server. This is an alternative approach that uses MCP client capabilities rather than the Language Model Provider API.
-
-<Note>This is not a VSCode extension, but rather a client integration using MCP protocol</Note>
-
-### Prerequisites
-
-<Steps>
-  <Step title="Install GAIA Framework">
-    Install GAIA
-  </Step>
-
-  <Step title="Install the LLM backend">
-    Run `gaia init` once — `gaia daemon` starts and supervises the model server from then on
-  </Step>
-
-  <Step title="Start GAIA MCP Server">
-    The MCP server must be running
-  </Step>
-</Steps>
+VS Code's agent mode can use GAIA's tools (files, shell, git, document and code
+search, web search with no API key, web fetch, memory) through
+[`gaiacpp`](/cpp/gaia-agent), GAIA's native agent, running as an MCP server.
+VS Code starts it on its own; there is no server for you to keep running. It
+contacts no model, so the model you picked in VS Code decides which tools to call.
 
 ### Getting Started
 
 <Steps>
-  <Step title="Start the GAIA MCP Server">
-    ```bash
-    gaia mcp start
-    ```
-
-    The server will run on `http://localhost:8765` by default.
+  <Step title="Get gaiacpp">
+    [Download `gaiacpp`](/guides/embed#get-gaiacpp) for your platform: an 11 to
+    19 MB binary. Put it on your `PATH`, or use its full path below.
   </Step>
 
-  <Step title="Configure MCP Client">
-    Configure your MCP client in VSCode to connect to `http://localhost:8765`.
+  <Step title="Add it to the workspace">
+    Create `.vscode/mcp.json`:
+
+    ```json
+    {
+      "servers": {
+        "gaia": {
+          "type": "stdio",
+          "command": "gaiacpp",
+          "args": ["--mcp", "--cwd", "${workspaceFolder}"]
+        }
+      }
+    }
+    ```
   </Step>
 
-  <Step title="Test Connection">
-    Test the MCP integration:
-
-    ```bash
-    # List available tools
-    curl http://localhost:8765/tools
-
-    # Test a query
-    curl -X POST http://localhost:8765/chat \
-      -H "Content-Type: application/json" \
-      -d '{"query":"Hello GAIA"}'
-    ```
+  <Step title="Use it">
+    Start the server from the `mcp.json` editor or the **MCP: List Servers**
+    command, then open Chat in agent mode. GAIA's tools appear in the tools list.
   </Step>
 </Steps>
 
-### Architecture
+### What to know
 
-```mermaid
-%%{init: {'theme':'base', 'themeVariables': { 'primaryColor':'#E2A33E', 'primaryTextColor':'#1a1a1a', 'primaryBorderColor':'#A87B2D', 'lineColor':'#EFC480', 'fontFamily': 'system-ui, -apple-system, sans-serif'}}}%%
-graph TB
-    A(["VSCode MCP Client"]) --> B(["GAIA MCP Server"])
-    B --> C(["GAIA Agents"])
-    C --> D(["Lemonade Server"])
-
-    style A fill:#f8f9fa,stroke:#dee2e6,stroke-width:2px,color:#495057
-    style B fill:#E2A33E,stroke:#A87B2D,stroke-width:2px,color:#1a1a1a
-    style C fill:#EFC480,stroke:#E2A33E,stroke-width:2px,color:#1a1a1a
-    style D fill:#2d2d2d,stroke:#1a1a1a,stroke-width:2px,color:#fff
-
-    linkStyle 0,1,2 stroke:#E2A33E,stroke-width:2px
-```
-
-### Available Tools
-
-The MCP server exposes these tools:
-
-| Tool | Description |
-|------|-------------|
-| `gaia.chat` | Conversational chat with context |
-| `gaia.query` | Direct LLM queries (no context) |
-
-### Configuration
-
-- **MCP Server URL**: `http://localhost:8765` (default)
-- **Protocol**: JSON-RPC 2.0 + REST endpoints
-
-For detailed MCP server documentation, see [MCP Server Documentation](/integrations/mcp).
-
-### Troubleshooting
-
-<AccordionGroup>
-  <Accordion title="Connection Issues">
-    **Symptoms**: Cannot connect to MCP server
-
-    **Solutions**:
-    - Verify MCP server is running: `gaia mcp status`
-    - Start server if needed: `gaia mcp start`
-    - Check server health: `curl http://localhost:8765/health`
-  </Accordion>
-
-  <Accordion title="Tool Not Available">
-    **Symptoms**: Specific GAIA tool not showing up
-
-    **Solutions**:
-    - List available tools: `curl http://localhost:8765/tools`
-    - Check server logs for errors
-    - Ensure required agent dependencies are installed
-  </Accordion>
-</AccordionGroup>
+- The tools stay inside the workspace folder and any folder added with
+  `--allow-dir`.
+- Nobody can answer GAIA's approval prompt over MCP, so a tool that changes
+  something (a shell command that changes something, a file write) is refused
+  unless you add `--dangerously-skip-permissions` to `args`. A command GAIA cannot
+  check, such as `python` or `make`, also needs `--full-access`, which lifts the
+  folder limit too.
+- The Python agents also have an HTTP bridge, `gaia mcp start` on port 8765, for
+  clients that speak HTTP rather than stdio. See [MCP](/integrations/mcp).
 
 ---
 
@@ -415,7 +358,7 @@ src/vscode/gaia/
     4. This opens a new VSCode window (Extension Development Host) with the extension loaded
 
     <Info>
-    The launch configuration is defined in `.vscode/launch.json` and automatically compiles TypeScript before launching. Use **GAIA VSCode Extension (API)** to run the extension against the GAIA API server (port 8080). A separate **MCP Bridge Debug** configuration launches the standalone MCP bridge (port 8765) for the MCP-client workflow — that path is a client integration, not a VSCode extension.
+    The launch configuration is defined in `.vscode/launch.json` and automatically compiles TypeScript before launching. Use **GAIA VSCode Extension (API)** to run the extension against the GAIA API server (port 8080). A separate **MCP Bridge Debug** configuration launches the Python MCP bridge (port 8765), for MCP clients that speak HTTP; VS Code's own MCP client uses `gaiacpp --mcp` instead (see [MCP Client Integration](#mcp-client-integration)).
     </Info>
   </Step>
 
@@ -597,16 +540,16 @@ When making changes to the extension:
 
 ## Comparison: Extension vs MCP Integration
 
-| Feature | VSCode Extension (API) | MCP Integration |
-|---------|----------------------|-----------------|
-| **Integration Type** | VSCode Extension | MCP Client |
-| **Protocol** | OpenAI-compatible REST + SSE | JSON-RPC + REST |
-| **Port** | 8080 | 8765 |
-| **Exposes** | Agents as "models" | Agents as "tools" |
-| **Model Picker** | ✅ Yes | ❌ No |
-| **Setup Complexity** | Install extension | Configure MCP client |
-| **Launch Config** | "GAIA VSCode Extension (API)" | "MCP Bridge Debug" (runs the bridge) |
-| **Best For** | Language model provider workflow | MCP client workflow |
+| Feature | MCP with gaiacpp | VSCode Extension (API) |
+|---------|-----------------|----------------------|
+| **Integration Type** | MCP server VS Code starts | VSCode Extension |
+| **Protocol** | MCP over stdio | OpenAI-compatible REST + SSE |
+| **Port** | None | 8080 |
+| **Exposes** | GAIA's tools | Agents as "models" |
+| **Model Picker** | ❌ No; VS Code's model calls the tools | ✅ Yes |
+| **What runs** | One 11 to 19 MB binary, about 10 MB of memory while idle | `gaia api start` from a source install of GAIA |
+| **Setup** | One `.vscode/mcp.json` entry | Install extension, start the API server |
+| **Best For** | Agent mode with local tools | Language model provider workflow |
 
 ---
 

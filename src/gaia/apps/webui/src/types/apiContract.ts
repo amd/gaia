@@ -36,6 +36,7 @@ import type {
     ParsedSchedule,
     PreflightReport,
     QuickLink,
+    RateCard,
     ResourceUsage,
     Schedule,
     ScheduleDescription,
@@ -43,6 +44,11 @@ import type {
     Settings,
     SourceInfo,
     SystemStatus,
+    UsageModel,
+    UsageReport,
+    UsageSpeedSeries,
+    UsageTimeSplit,
+    UsageTokens,
 } from './index';
 
 type Kind<T> = T extends null
@@ -128,4 +134,13 @@ export type ApiContract = [
     NoDrift<Drift<Api.SettingsResponse, Settings>>,
     NoDrift<Drift<Api.SourceInfo, SourceInfo>>,
     NoDrift<Drift<Api.SystemStatus, SystemStatus>>,
+    NoDrift<Drift<Api.RateCard, RateCard>>,
+    NoDrift<Drift<Api.UsageModel, UsageModel>>,
+    NoDrift<Drift<Api.UsageReport, UsageReport>>,
+    NoDrift<Drift<Api.UsageReport['by_day'][number], UsageReport['by_day'][number]>>,
+    NoDrift<Drift<Api.CloudUsageTokens, UsageReport['totals']['cloud']>>,
+    NoDrift<Drift<Api.UsageSpeedSeries, UsageSpeedSeries>>,
+    NoDrift<Drift<Api.UsageSpeedDay, UsageSpeedSeries['days'][number]>>,
+    NoDrift<Drift<Api.UsageTimeSplit, UsageTimeSplit>>,
+    NoDrift<Drift<Api.UsageTokens, UsageTokens>>,
 ];

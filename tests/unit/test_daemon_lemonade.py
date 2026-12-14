@@ -677,3 +677,92 @@ class TestOwnerAlive:
         assert _owner_alive(CRASHED, 100.0) is False
         self._process(monkeypatch, "denied")
         assert _owner_alive(CRASHED, 100.0) is True
+
+
+class TestCloudKeysAfterStart:
+    """Lemonade keeps cloud keys in memory only, so a server the daemon starts
+    again after its idle stop gets them back before any client is answered."""
+
+    def test_a_started_server_gets_the_keys_once_outside_the_lock(self):
+        embedded = _embedded(_status())
+        calls = []
+        owner = EmbeddedLemonadeOwner(
+            factory=lambda: embedded,
+            owner_pid=OWNER,
+            owner_alive=lambda pid, started: pid == OWNER,
+            restore_keys=lambda: calls.append(owner._lock.locked()),
+        )
+
+        assert owner.ensure().started is True
+        # Outside the lock: the replay reaches the server through this daemon.
+        assert calls == [False]
+
+    def test_a_server_already_running_is_left_alone(self):
+        embedded = _embedded(_running())
+        restore = mock.Mock()
+        owner = EmbeddedLemonadeOwner(
+            factory=lambda: embedded,
+            owner_pid=OWNER,
+            owner_alive=lambda pid, started: pid == OWNER,
+            restore_keys=restore,
+        )
+
+        owner.ensure()
+        restore.assert_not_called()
+
+    def test_a_start_that_fails_restores_nothing(self):
+        embedded = _embedded(_status())
+        embedded.start.side_effect = EmbeddedLemonadeError("would not start")
+        restore = mock.Mock()
+        owner = EmbeddedLemonadeOwner(
+            factory=lambda: embedded,
+            owner_pid=OWNER,
+            owner_alive=lambda pid, started: pid == OWNER,
+            restore_keys=restore,
+        )
+
+        with pytest.raises(EmbeddedLemonadeError):
+            owner.ensure()
+        restore.assert_not_called()
+
+
+class TestRestoreCloudKeys:
+    @pytest.fixture
+    def reconnect(self, monkeypatch):
+        reconnect = mock.Mock(return_value=True)
+        monkeypatch.setattr("gaia.llm.cloud_keys.reconnect_provider", reconnect)
+        monkeypatch.setattr(
+            "gaia.llm.cloud_keys.known_providers", lambda: ("fireworks", "amd")
+        )
+        monkeypatch.setattr("gaia.llm.local_only.cloud_blocked", lambda: False)
+        return reconnect
+
+    def test_every_provider_is_restored(self, reconnect):
+        from gaia.daemon.lemonade import restore_cloud_keys
+
+        restore_cloud_keys()
+        assert [c.args[0] for c in reconnect.call_args_list] == ["fireworks", "amd"]
+
+    def test_local_only_hands_lemonade_no_key(self, reconnect, monkeypatch):
+        from gaia.daemon.lemonade import restore_cloud_keys
+
+        monkeypatch.setattr("gaia.llm.local_only.cloud_blocked", lambda: True)
+        restore_cloud_keys()
+        reconnect.assert_not_called()
+
+    def test_one_provider_failing_does_not_cost_the_others(self, reconnect, caplog):
+        from gaia.daemon.lemonade import restore_cloud_keys
+        from gaia.llm.cloud_keys import CloudKeyError
+
+        reconnect.side_effect = [CloudKeyError("store locked"), True]
+        restore_cloud_keys()
+        assert reconnect.call_count == 2
+        assert "fireworks" in caplog.text and "store locked" in caplog.text
+
+    def test_an_unexpected_failure_is_not_swallowed(self, reconnect):
+        """Adversarial: only the known key failures are logged and skipped."""
+        from gaia.daemon.lemonade import restore_cloud_keys
+
+        reconnect.side_effect = TypeError("bug")
+        with pytest.raises(TypeError):
+            restore_cloud_keys()

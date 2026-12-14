@@ -176,6 +176,26 @@ PANE_SKILL_UNAVAILABLE = (
 )
 
 
+#: Opt-in that lets the live browser reach loopback and private LAN addresses.
+ALLOW_PRIVATE_ENV = "GAIA_BROWSER_ALLOW_PRIVATE"
+_allow_private_logged = False
+
+
+def browser_allows_private() -> bool:
+    """Whether :data:`ALLOW_PRIVATE_ENV` is set; says so in the log once per process."""
+    global _allow_private_logged  # pylint: disable=global-statement
+    on = os.getenv(ALLOW_PRIVATE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+    if on and not _allow_private_logged:
+        _allow_private_logged = True
+        logger.warning(
+            "%s is set: the live browser may open loopback and private LAN "
+            "addresses. Link-local, multicast and reserved addresses and blocked "
+            "ports stay refused. Unset it when you are done with local servers.",
+            ALLOW_PRIVATE_ENV,
+        )
+    return on
+
+
 class _Refused(Exception):
     """A tool refusing its arguments; the message goes to the model as written."""
 
@@ -510,6 +530,20 @@ class BrowserUseToolsMixin:
         except BrowserError:
             return shown  # the tool body raises this before reading anything
         if pane is None:
+            origin = (
+                self._saved_signin_to_ask(tool_args)
+                if tool_name == "browser_open"
+                else None
+            )
+            if origin:
+                shown = {
+                    **shown,
+                    RISK_NOTE_ARG: (
+                        f"This opens {origin} with the sign-in you saved for it, "
+                        "so GAIA can read your account's pages there for the "
+                        "rest of this chat."
+                    ),
+                }
             return shown
         # A box read, or an approval recorded, for an earlier call must never answer for this one.
         self._dialog_memo = None
@@ -616,9 +650,10 @@ class BrowserUseToolsMixin:
         last one is what keeps a page from steering the agent at a cloud
         metadata endpoint.
 
-        Set ``GAIA_BROWSER_ALLOW_PRIVATE=1`` to permit private addresses when
-        the point is to drive a local dev server. Deliberately explicit: the
-        default denies, and the opt-in is visible in the environment.
+        Set ``GAIA_BROWSER_ALLOW_PRIVATE=1`` to permit loopback and private
+        LAN addresses when the point is to drive a local dev server. Every
+        other check stays on: the scheme, blocked ports, and link-local
+        (cloud metadata), multicast and reserved addresses.
 
         This screens the URL the agent asks for; the driver additionally
         routes every top-level navigation through :meth:`_navigation_allowed`,
@@ -629,24 +664,64 @@ class BrowserUseToolsMixin:
                 f"Error: invalid URL {url!r}. It must start with http:// "
                 "or https://."
             )
-        if os.getenv("GAIA_BROWSER_ALLOW_PRIVATE", "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        ):
-            return None
         from gaia.web.client import WebClient
 
+        allow_private = browser_allows_private()
         try:
-            WebClient().validate_url(url)
+            WebClient().validate_url(url, allow_private=allow_private)
         except ValueError as e:
+            if allow_private:
+                return (
+                    f"Error: refusing to open {url} — {e}\n"
+                    "  GAIA_BROWSER_ALLOW_PRIVATE opens loopback and private LAN "
+                    "addresses only; link-local, multicast and reserved "
+                    "addresses and blocked ports stay refused."
+                )
             return (
                 f"Error: refusing to open {url} — {e}\n"
                 "  This address is not on the public internet. Set "
                 "GAIA_BROWSER_ALLOW_PRIVATE=1 to allow local addresses."
             )
         return None
+
+    def _saved_signin_to_ask(self, tool_args: Optional[dict]) -> Optional[str]:
+        """The site whose saved sign-in this ``browser_open`` would first put to use, or None.
+
+        Asked once per site per chat: once restored, the site is in
+        :meth:`_authenticated_origins`. Not asked when the user's own message
+        this turn names the address. A store that cannot be read asks.
+        """
+        from gaia.agents.base.agent import user_requested_call
+        from gaia.browser import session as session_store
+        from gaia.browser.errors import SessionStoreError
+
+        url = (tool_args or {}).get("url") if isinstance(tool_args, dict) else None
+        if not isinstance(url, str) or not url.strip():
+            return None
+        try:
+            origin = session_store.origin_of(url.strip())
+        except SessionStoreError:
+            return None  # not a site, so there is no sign-in for it
+        if origin in self._authenticated_origins():
+            return None
+        try:
+            saved = session_store.has_saved(url.strip())
+        except OSError as e:
+            logger.warning(
+                "Could not check for a saved sign-in for %s (%s); asking first.",
+                origin,
+                e,
+            )
+            saved = True
+        if not saved:
+            return None
+        request = getattr(self, "_original_user_input", None) or getattr(
+            self, "_current_query", ""
+        )
+        if user_requested_call("browser_open", tool_args, str(request or "")):
+            logger.info("Using the saved sign-in for %s: the user named it", origin)
+            return None
+        return origin
 
     def browser_origin_is_authenticated(self, url: str) -> bool:
         """True when this run holds a signed-in session for ``url``'s origin.
@@ -827,7 +902,8 @@ class BrowserUseToolsMixin:
         does. What earns a prompt is acting *inside someone's signed-in
         session*, where a page carrying a prompt injection could otherwise talk
         the model into something consequential. Signing in is always confirmed:
-        it opens a window and persists a session.
+        it opens a window and persists a session. So is the first
+        ``browser_open`` that would put a saved sign-in to use in this chat.
 
         "Signed in" is answered by the **browser context**, not by the URL the
         user signed in at. Cookies are context-wide, so a login at
@@ -866,6 +942,8 @@ class BrowserUseToolsMixin:
             return True
         if tool_name not in _ACTING:
             return False
+        if tool_name == "browser_open" and self._saved_signin_to_ask(tool_args):
+            return True
 
         # Irreversible by its own label — gate regardless of sign-in state.
         # A transfer or a deletion is no more undoable on a site you happen not

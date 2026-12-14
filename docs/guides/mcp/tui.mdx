@@ -115,8 +115,8 @@ lie. `tui_status` and `tui_screen` keep working, and `tui_status` reports
 
     The TUI prints the port it bound and writes `~/.gaia/tui/control.json`
     (mode `0600`) holding the pid, port, and bearer token. The token is never
-    printed. Add `--dev` to log input counts, state transitions, and
-    wait resolution to stderr.
+    printed. `--dev` does the same as `--control` and also logs input counts,
+    state transitions, and wait resolution to the TUI log.
 
     For a fixed port: `gaia-cli --control-port 8770`.
   </Step>
@@ -148,6 +148,17 @@ gaia mcp tui --port 9100     # custom port
 # Equivalent module invocations
 uv run python -m gaia.mcp.servers.tui_mcp --stdio
 uv run python -m gaia.mcp.servers.tui_mcp --port 9100
+```
+
+Over HTTP every request needs `Authorization: Bearer <token>`: this server
+types into the TUI, which can approve a tool prompt, and any process on this PC
+can reach a loopback port. On first start GAIA creates the token, readable only
+by you, in `~/.gaia/tui-mcp-token`; set `GAIA_TUI_MCP_TOKEN` to use your own of
+at least 32 characters. The server binds loopback only: any other `--host` is
+refused. stdio needs no token.
+
+```bash
+claude mcp add --transport http gaia-tui http://localhost:8767/mcp   --header "Authorization: Bearer $(cat ~/.gaia/tui-mcp-token)"
 ```
 
 ---
@@ -213,12 +224,13 @@ plus the command to start one.
 |------|---------|-------------|
 | `--stdio` | off | Use stdio transport (for Claude Code) |
 | `--port` | `8767` | HTTP MCP server port |
-| `--host` | `localhost` | HTTP MCP server host |
+| `--host` | `localhost` | HTTP MCP server host; loopback only |
 
 Environment:
 
 | Variable | Description |
 |----------|-------------|
+| `GAIA_TUI_MCP_TOKEN` | Bearer token for HTTP clients, at least 32 characters (default: generated in `~/.gaia/tui-mcp-token`). |
 | `GAIA_TUI_HOME` | Directory holding `control.json` (default `~/.gaia/tui`). Both halves read it, so tests can isolate a run from your real session. |
 
 ---

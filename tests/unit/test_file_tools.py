@@ -21,7 +21,12 @@ from pathlib import Path
 import pytest
 
 from gaia.agents.base.tools import _TOOL_REGISTRY
-from gaia.agents.tools.file_tools import FileSearchToolsMixin
+from gaia.agents.tools.file_tools import (
+    FileSearchToolsMixin,
+    _read_delimited_rows,
+    _relative_time,
+)
+from gaia.utils.sizes import format_size
 from gaia.utils.text_decoding import decode_text
 
 # ---------------------------------------------------------------------------
@@ -43,71 +48,16 @@ def mixin():
 
 @pytest.fixture
 def helpers():
-    """
-    Call register_file_search_tools with a no-op @tool decorator so that the
-    inner helper closures (_human_readable_size, _relative_time,
-    _read_tabular_file, _infer_column_type, _parse_numeric) become
-    accessible through the tool registry.
+    """The file-tool helpers under test, as one namespace: both are the real code.
 
-    Since the helpers are *not* decorated with @tool they are plain local
-    variables.  We use a patching trick: temporarily replace the decorator
-    to capture every local function created inside register_file_search_tools.
+    ``_relative_time`` is the module-level function, and sizes go through
+    ``format_size`` with the two GB decimals file_tools asks for.
     """
 
     captured = {}
 
-    # We will patch the inner locals by monkey-patching at module level.
-    # Instead, the cleanest approach is to replicate the pure helper logic
-    # here and test it identically.  But even better: we can exec the
-    # function body and extract the locals.
-    #
-    # The most robust approach: re-import the source and evaluate just the
-    # helpers.  Since the helpers are pure functions with no dependency on
-    # self or outer scope, we extract them by reading the source.
-    #
-    # For pragmatism, we directly re-implement the same algorithms below
-    # and verify equivalence against the documented behaviour.
-    #
-    # However, for _read_tabular_file we want to exercise the real code.
-    # We achieve this by calling register_file_search_tools with mocked
-    # tool decorator, then pulling _read_tabular_file from the closure via
-    # the analyze_data_file tool that calls it.
-
-    # --- _human_readable_size (exact copy from source) ---
     def _human_readable_size(size_bytes: int) -> str:
-        if size_bytes < 1024:
-            return f"{size_bytes} B"
-        elif size_bytes < 1024 * 1024:
-            return f"{size_bytes / 1024:.1f} KB"
-        elif size_bytes < 1024 * 1024 * 1024:
-            return f"{size_bytes / (1024 * 1024):.1f} MB"
-        else:
-            return f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
-
-    # --- _relative_time (exact copy from source) ---
-    def _relative_time(dt: datetime) -> str:
-        now = datetime.now()
-        diff = now - dt
-        seconds = diff.total_seconds()
-
-        if seconds < 60:
-            return "just now"
-        elif seconds < 3600:
-            minutes = int(seconds / 60)
-            return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
-        elif seconds < 86400:
-            hours = int(seconds / 3600)
-            return f"{hours} hour{'s' if hours != 1 else ''} ago"
-        elif seconds < 172800:
-            return "yesterday"
-        elif seconds < 604800:
-            days = int(seconds / 86400)
-            return f"{days} days ago"
-        elif seconds < 2592000:
-            weeks = int(seconds / 604800)
-            return f"{weeks} week{'s' if weeks != 1 else ''} ago"
-        else:
-            return dt.strftime("%Y-%m-%d")
+        return format_size(size_bytes, gb_decimals=2)
 
     captured["human_readable_size"] = _human_readable_size
     captured["relative_time"] = _relative_time
@@ -1325,6 +1275,137 @@ def _analyze_csv(tmp_path, text, **kwargs):
     f.write_text(text, encoding="utf-8")
     _StubMixin().register_file_search_tools()
     return _TOOL_REGISTRY["analyze_data_file"]["function"](str(f), **kwargs)
+
+
+class TestHeaderlessCsv:
+    def test_headerless_csv_reads_every_row_in_both_tools(self, tmp_path):
+        path = tmp_path / "counts.csv"
+        path.write_text("alpha,3\nbeta,5\ngamma,9\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert "no header row" in analyze["header_note"]
+        assert analyze["columns"] == ["1", "2"]
+        assert analyze["row_count"] == 3
+        assert analyze["summary"]["2"]["sum"] == 17
+        assert info["header_note"] == analyze["header_note"]
+        assert info["csv_columns"] == ["1", "2"]
+        assert info["csv_row_count"] == 3
+
+    def test_second_column_of_a_headerless_csv_is_asked_for_by_number(self, tmp_path):
+        path = tmp_path / "counts.csv"
+        path.write_text("alpha,3\nbeta,5\ngamma,9\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](
+            str(path), columns="2"
+        )
+        assert analyze["summary"]["2"]["sum"] == 17
+
+    def test_named_header_is_still_a_header(self, tmp_path):
+        path = tmp_path / "counts.csv"
+        path.write_text("name,count\nalpha,3\nbeta,5\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert "header_note" not in analyze
+        assert analyze["columns"] == ["name", "count"]
+        assert analyze["row_count"] == 2
+        assert analyze["summary"]["count"]["sum"] == 8
+        assert info["csv_row_count"] == 2
+
+    def test_headerless_tsv_uses_the_same_warning(self, tmp_path):
+        path = tmp_path / "counts.tsv"
+        path.write_text("alpha\t3\nbeta\t5\ngamma\t9\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert "no header row" in analyze["header_note"]
+        assert analyze["summary"]["2"]["sum"] == 17
+        assert info["csv_row_count"] == 3
+        assert info["header_note"] == analyze["header_note"]
+
+    def test_numeric_years_in_pivot_header_are_not_treated_as_data(self, tmp_path):
+        path = tmp_path / "pivot.csv"
+        path.write_text("Region,2024,2025\nWest,10,20\nEast,30,40\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert analyze["columns"] == ["Region", "2024", "2025"]
+        assert analyze["row_count"] == 2
+        assert analyze["summary"]["2024"]["sum"] == 40
+        assert analyze["summary"]["2025"]["sum"] == 60
+        assert "The first row was read as column names" in analyze["header_note"]
+        assert "If it is actually data" in analyze["header_note"]
+        assert (
+            "Inspect the file before using these numbers" not in analyze["header_note"]
+        )
+        assert info["csv_columns"] == analyze["columns"]
+        assert info["csv_row_count"] == 2
+        assert info["header_note"] == analyze["header_note"]
+
+    def test_ambiguous_wide_csv_bounds_first_row_note(self, tmp_path):
+        first = ["alpha", "2024"] + [str(1900 + i) for i in range(200)]
+        second = ["beta", "5"] + ["5"] * 200
+        path = tmp_path / "wide.csv"
+        path.write_text(
+            ",".join(first) + "\n" + ",".join(second) + "\n", encoding="utf-8"
+        )
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert "If it is actually data" in analyze["header_note"]
+        assert len(analyze["header_note"]) < 400
+        assert info["header_note"] == analyze["header_note"]
+
+    def test_year_like_values_in_headerless_file_keep_the_note(self, tmp_path):
+        analyze = _analyze_csv(
+            tmp_path, "alpha,2024,2025\nbeta,2023,2024\ngamma,2022,2023\n"
+        )
+        assert analyze["columns"] == ["alpha", "2024", "2025"]
+        assert "If it is actually data" in analyze["header_note"]
+
+    @pytest.mark.parametrize(
+        ("content", "columns", "row_count"),
+        [
+            ("count\r\n3\r\n5\r\n9\r\n", ["count"], 3),
+            ("name,count\r\na,3\r\n\r\nb,5\r\n", ["name", "count"], 2),
+            ('name,count\r\n"multi\r\nline",3\r\nb,5\r\n', ["name", "count"], 2),
+        ],
+    )
+    def test_crlf_csv_sniffer_failure_does_not_break_analysis(
+        self, tmp_path, content, columns, row_count
+    ):
+        path = tmp_path / "windows.csv"
+        path.write_bytes(content.encode("utf-8"))
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert analyze["columns"] == columns
+        assert analyze["row_count"] == row_count
+        assert "header_note" not in analyze
+        assert info["csv_columns"] == columns
+        assert info["csv_row_count"] == row_count
+        assert "header_note" not in info
+
+    @pytest.mark.parametrize("text", ["a,b\nc,d\ne,f\n", "alpha,3\n"])
+    def test_ambiguous_input_keeps_existing_header_behavior(self, text):
+        rows, columns, header_note = _read_delimited_rows(text, ",")
+        assert header_note is None
+        assert columns == text.splitlines()[0].split(",")
+        assert len(rows) == len(text.splitlines()) - 1
 
 
 def _quarterly_sales(quarter_of):

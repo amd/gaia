@@ -166,6 +166,26 @@ class TestInstallFailures:
         assert diarize.DOCS_URL in message
         assert not (tmp_path / "m.onnx").exists()
 
+    @pytest.mark.parametrize("status", [404, 503, 618])
+    def test_non_2xx_status_is_a_failed_download(self, tmp_path, status):
+        """GitHub's 618 (jwt:expired) passed raise_for_status and saved the
+        error page as the model archive."""
+        response = MagicMock()
+        response.status_code = status
+        response.iter_content.return_value = [b"<html>error</html>"]
+        response.__enter__.return_value = response
+        target = tmp_path / "m.onnx"
+        url = "https://example.invalid/m.onnx"
+        with patch("requests.get", return_value=response):
+            with pytest.raises(DiarizationError) as e:
+                diarize._download(url, target)
+        message = str(e.value)
+        assert url in message
+        assert str(status) in message
+        assert diarize.DOCS_URL in message
+        assert not target.exists()
+        assert not target.with_suffix(".onnx.part").exists()
+
     def test_partial_download_is_not_left_behind(self, tmp_path):
         """An interrupted download must not look like a finished one."""
         import requests
@@ -201,3 +221,93 @@ class TestArchiveSafety:
 
         with pytest.raises(DiarizationError, match="device or special file"):
             diarize._unpack_models(archive, tmp_path / "models")
+
+
+#: What glibc's loader says when the Linux binary's sherpa-onnx cannot find the
+#: system ALSA library (captured from a real import).
+_NO_ALSA = "libasound.so.2: cannot open shared object file: No such file or directory"
+
+
+def _broken_engine(root: Path, message: str) -> Path:
+    """A sherpa_onnx package whose import fails the way a native load does."""
+    package = root / "sherpa_onnx"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        f"raise ImportError({message!r})\n", encoding="utf-8"
+    )
+    return root
+
+
+class TestMissingSystemAlsa:
+    """The Linux binary ships no ALSA; a host without it must be told the fix."""
+
+    @pytest.fixture
+    def no_alsa(self, tmp_path, monkeypatch):
+        monkeypatch.delitem(sys.modules, "sherpa_onnx", raising=False)
+        monkeypatch.syspath_prepend(str(_broken_engine(tmp_path, _NO_ALSA)))
+        return tmp_path
+
+    def test_names_the_library_and_both_package_managers(self, no_alsa):
+        with pytest.raises(DiarizationError) as e:
+            diarize.load_engine()
+        message = str(e.value)
+        assert _NO_ALSA in message
+        for part in (
+            "sudo apt install libasound2",
+            "libasound2t64",
+            "sudo dnf install alsa-lib",
+            diarize.DOCS_URL,
+        ):
+            assert part in message, part
+        assert isinstance(e.value.__cause__, ImportError)
+
+    def test_message_is_one_line(self, no_alsa):
+        """diarize_in_child reports only the child's last stderr line."""
+        with pytest.raises(DiarizationError) as e:
+            diarize.load_engine()
+        assert "\n" not in str(e.value)
+
+    def test_diarize_raises_it_before_reading_audio(self, no_alsa):
+        with pytest.raises(DiarizationError, match="libasound2"):
+            diarize.diarize(no_alsa / "never-read.wav")
+
+    def test_other_import_failures_do_not_blame_alsa(self, tmp_path, monkeypatch):
+        monkeypatch.delitem(sys.modules, "sherpa_onnx", raising=False)
+        monkeypatch.syspath_prepend(
+            str(_broken_engine(tmp_path, "libonnxruntime.so: undefined symbol"))
+        )
+        with pytest.raises(DiarizationError) as e:
+            diarize.load_engine()
+        assert "sherpa-onnx" in str(e.value)
+        assert "alsa" not in str(e.value).lower()
+
+    def test_a_frozen_build_checks_before_downloading_models(self, monkeypatch):
+        monkeypatch.setattr(diarize.sys, "frozen", True, raising=False)
+        monkeypatch.setattr(diarize, "_ensure_package", lambda _say: None)
+        monkeypatch.setattr(
+            diarize, "load_engine", MagicMock(side_effect=DiarizationError("no alsa"))
+        )
+        models = MagicMock()
+        monkeypatch.setattr(diarize, "_ensure_models", models)
+        with pytest.raises(DiarizationError, match="no alsa"):
+            diarize.ensure_ready()
+        models.assert_not_called()
+
+    def test_a_source_install_does_not_import_the_engine_to_set_up(self, monkeypatch):
+        """The pip wheel brings its own ALSA, and the server must stay lean."""
+        monkeypatch.delattr(diarize.sys, "frozen", raising=False)
+        monkeypatch.setattr(diarize, "_ensure_package", lambda _say: None)
+        monkeypatch.setattr(diarize, "_ensure_models", lambda _say: None)
+        engine = MagicMock()
+        monkeypatch.setattr(diarize, "load_engine", engine)
+        diarize.ensure_ready()
+        engine.assert_not_called()
+
+    def test_the_hint_survives_the_child_process(self, no_alsa, monkeypatch):
+        """End to end through a real child, as the UI server runs it."""
+        monkeypatch.setenv("PYTHONPATH", str(no_alsa))
+        with pytest.raises(DiarizationError) as e:
+            diarize.diarize_in_child(no_alsa / "never-read.wav")
+        message = str(e.value)
+        assert "libasound.so.2" in message
+        assert "sudo dnf install alsa-lib" in message

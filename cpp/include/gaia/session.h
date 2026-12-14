@@ -20,6 +20,9 @@ struct GAIA_API SessionInfo {
     std::string timestamp;    ///< ISO 8601 creation time.
     std::string preview;      ///< First user message (truncated to ~100 chars).
     size_t messageCount = 0;  ///< Total messages in session.
+    std::string problem;      ///< Why the file could not be read; empty for a readable session.
+    std::string workingDirectory;  ///< The folder the session worked in (UTF-8); empty when not recorded.
+    std::string file;              ///< The session file's path (UTF-8); its stem is the id load() takes.
 };
 
 /// Persistent session store for agent conversation history.
@@ -56,6 +59,11 @@ public:
     /// @throws std::invalid_argument if the session ID contains invalid characters.
     void save(const std::string& id, const std::vector<Message>& history);
 
+    /// save(), also recording the folder the session worked in (UTF-8), which list()
+    /// reports as SessionInfo::workingDirectory.
+    void save(const std::string& id, const std::vector<Message>& history,
+              const std::string& workingDirectory);
+
     /// Load conversation history from a session file.
     /// @param id Session identifier.
     /// @return The persisted conversation messages, preserving ordered text/image parts.
@@ -74,11 +82,14 @@ public:
     bool remove(const std::string& id);
 
     /// List all saved sessions, sorted by timestamp (newest first).
-    /// @return Vector of SessionInfo for every valid session file in the directory.
+    /// A file that cannot be read is still listed, with SessionInfo::problem set
+    /// and no timestamp, so it sorts last.
+    /// @return Vector of SessionInfo for every session file in the directory.
     std::vector<SessionInfo> list() const;
 
     /// Generate a unique session ID based on current timestamp.
-    /// Format: "session-YYYYMMDD-HHMMSS" (with disambiguation suffix if needed).
+    /// Format: "session-YYYYMMDD-HHMMSS", then "-N" for every id after the
+    /// process's first. Safe to call from several threads.
     /// @return A unique session identifier string.
     static std::string generateId();
 

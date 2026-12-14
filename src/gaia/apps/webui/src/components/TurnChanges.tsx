@@ -5,22 +5,40 @@ import { useCallback, useState } from 'react';
 import { AlertTriangle, FileDiff as FileDiffIcon, Undo2 } from 'lucide-react';
 import * as api from '../services/api';
 import { useTurnChanges } from '../hooks/useTurnChanges';
+import { useSessionProgram } from '../hooks/useSessionProgram';
+import { pluralKey, type PluralKey, type Say } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { announceUndo } from '../utils/undoEvents';
-import { groupUntracked, untrackedWarning } from '../utils/untrackedWork';
+import { describeUntracked, groupUntracked, untrackedWarning } from '../utils/untrackedWork';
 import { ChangesReview } from './ChangesReview';
+import { QuietNote } from './QuietNote';
 import './TurnChanges.css';
 
-function plural(n: number, one: string, many = `${one}s`): string {
-    return `${n} ${n === 1 ? one : many}`;
-}
+const sayCount = (say: Say, base: PluralKey, n: number) => say(pluralKey(base, n), { n });
 
 type Phase = 'idle' | 'confirm' | 'working' | 'conflict' | 'done';
 
+interface TurnChangesProps {
+    sessionId: string;
+    messageId: number;
+    /** The turn ran a tool that writes files or runs commands. */
+    ranChangingTool?: boolean;
+    /** The flagship program recorded on this message (`gaiapy` or `gaiacpp`), if known. */
+    agentProgram?: string;
+}
+
 /** "Undo this turn" and "Review changes" under an answer whose turn changed files. */
-export function TurnChanges({ sessionId, messageId }: { sessionId: string; messageId: number }) {
+export function TurnChanges({ sessionId, messageId, ranChangingTool = false, agentProgram }: TurnChangesProps) {
     const t = useT();
-    const { turn, error: loadError, refresh } = useTurnChanges(sessionId, messageId);
+    const { turn, error: loadError, checked, refresh } = useTurnChanges(sessionId, messageId);
+    const unrecorded = !turn || (turn.files.length === 0 && !turn.incomplete);
+    const knownProgram = agentProgram === 'gaiacpp' || agentProgram === 'gaiapy' ? agentProgram : null;
+    // gaiacpp keeps no record of a turn's file changes, so Undo has nothing to work from.
+    const queriedProgram = useSessionProgram(
+        sessionId,
+        checked && !loadError && unrecorded && ranChangingTool && knownProgram === null,
+    );
+    const program = knownProgram ?? queriedProgram;
     const [phase, setPhase] = useState<Phase>('idle');
     const [message, setMessage] = useState<string | null>(null);
     const [reviewing, setReviewing] = useState(false);
@@ -31,14 +49,16 @@ export function TurnChanges({ sessionId, messageId }: { sessionId: string; messa
         setMessage(null);
         try {
             const result = await api.undoTurn(sessionId, turn.turn_id, force);
-            const parts = [];
-            if (result.restored.length) parts.push(`restored ${plural(result.restored.length, 'file')}`);
-            if (result.removed.length) parts.push(`removed ${plural(result.removed.length, 'new file')}`);
-            let text = `Undone: ${parts.join(', ') || 'no files needed changing'}.`;
-            if (result.kept_folders.length) {
-                text += ` Kept ${plural(result.kept_folders.length, 'folder')} it created, because they now hold other files.`;
-            }
-            setMessage(text);
+            setMessage(t.compose((say) => {
+                const parts = [];
+                if (result.restored.length) parts.push(sayCount(say, 'turnChanges.restored', result.restored.length));
+                if (result.removed.length) parts.push(sayCount(say, 'turnChanges.removed', result.removed.length));
+                let text = parts.length
+                    ? say('turnChanges.undone', { list: parts.join(say('untracked.sep')) })
+                    : say('turnChanges.undoneNothing');
+                if (result.kept_folders.length) text += ` ${sayCount(say, 'turnChanges.keptFolders', result.kept_folders.length)}`;
+                return text;
+            }));
             setPhase('done');
             announceUndo(sessionId);
             await refresh();
@@ -47,7 +67,7 @@ export function TurnChanges({ sessionId, messageId }: { sessionId: string; messa
             setMessage(err instanceof api.ApiError ? err.detail : String(err));
             setPhase(conflict ? 'conflict' : 'idle');
         }
-    }, [refresh, sessionId, turn]);
+    }, [refresh, sessionId, t, turn]);
 
     if (loadError) {
         return (
@@ -57,71 +77,86 @@ export function TurnChanges({ sessionId, messageId }: { sessionId: string; messa
             </div>
         );
     }
-    if (!turn || (turn.files.length === 0 && !turn.incomplete)) return null;
+    if (!turn || unrecorded) {
+        if (!ranChangingTool || program !== 'gaiacpp') return null;
+        return (
+            <div className="turn-changes is-unavailable">
+                <QuietNote
+                    icon={<Undo2 size={12} aria-hidden="true" />}
+                    label={t('turnChanges.nativeNoUndoShort')}
+                    text={t('turnChanges.nativeNoUndo', { name: 'gaiacpp' })}
+                />
+            </div>
+        );
+    }
 
     const count = turn.files.length;
     const undone = Boolean(turn.restored_at);
     const groups = groupUntracked(turn.untracked, t);
 
     return (
-        <div className="turn-changes" aria-label="File changes from this turn">
-            {count > 0 && (
+        <div className="turn-changes" aria-label={t('turnChanges.label')}>
+            {(count > 0 || turn.incomplete) && (
                 <div className="turn-changes-row">
-                    <span className="turn-changes-summary">
-                        Changed {plural(count, 'file')}
-                        {undone && ' · undone'}
-                    </span>
-                    <button type="button" className="turn-changes-btn" onClick={() => setReviewing(true)}>
-                        <FileDiffIcon size={12} aria-hidden="true" /> Review changes
-                    </button>
-                    {!undone && phase !== 'confirm' && phase !== 'conflict' && (
-                        <button
-                            type="button"
-                            className="turn-changes-btn"
-                            onClick={() => setPhase('confirm')}
-                            disabled={phase === 'working'}
+                    {count > 0 && (
+                        <>
+                            <span className="turn-changes-summary">
+                                {t.plural(undone ? 'turnChanges.changedUndone' : 'turnChanges.changed', count)}
+                            </span>
+                            <button type="button" className="turn-changes-btn" onClick={() => setReviewing(true)}>
+                                <FileDiffIcon size={12} aria-hidden="true" /> {t('chg.review')}
+                            </button>
+                            {!undone && phase !== 'confirm' && phase !== 'conflict' && (
+                                <button
+                                    type="button"
+                                    className="turn-changes-btn"
+                                    onClick={() => setPhase('confirm')}
+                                    disabled={phase === 'working'}
+                                >
+                                    <Undo2 size={12} aria-hidden="true" /> {phase === 'working' ? t('chg.undoing') : t('turnChanges.undo')}
+                                </button>
+                            )}
+                            {phase === 'confirm' && (
+                                <span className="turn-changes-confirm" role="group" aria-label={t('turnChanges.confirmLabel')}>
+                                    {t.plural('turnChanges.confirm', count)}
+                                    <button type="button" className="turn-changes-btn is-primary" onClick={() => void undo(false)}>{t('turnChanges.confirmUndo')}</button>
+                                    <button type="button" className="turn-changes-btn" onClick={() => setPhase('idle')}>{t('turnChanges.cancel')}</button>
+                                </span>
+                            )}
+                        </>
+                    )}
+                    {turn.incomplete && (
+                        <QuietNote
+                            className="turn-changes-warning is-warning"
+                            icon={<AlertTriangle size={12} aria-hidden="true" />}
+                            label={t('untracked.chip', { work: describeUntracked(turn.untracked, t) })}
+                            text={untrackedWarning(turn.untracked, { also: count > 0 }, t)}
                         >
-                            <Undo2 size={12} aria-hidden="true" /> {phase === 'working' ? 'Undoing…' : 'Undo this turn'}
-                        </button>
+                            {groups.length > 0 && (
+                                <ul>
+                                    {groups.map((g) => (
+                                        <li key={g.kind}>
+                                            {g.entries.length === 1 ? (
+                                                <span title={g.entries[0].detail || undefined}>{g.title}</span>
+                                            ) : (
+                                                <details>
+                                                    <summary>{g.title}</summary>
+                                                    <ul>
+                                                        {g.entries.map((e) => (
+                                                            <li key={e.detail} title={e.detail || undefined}>
+                                                                {e.label || t('untracked.noDescription')}
+                                                                {e.count > 1 && ` ×${e.count}`}
+                                                            </li>
+                                                        ))}
+                                                    </ul>
+                                                </details>
+                                            )}
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </QuietNote>
                     )}
-                    {phase === 'confirm' && (
-                        <span className="turn-changes-confirm" role="group" aria-label="Confirm undo">
-                            Put {plural(count, 'file')} back the way {count === 1 ? 'it was' : 'they were'} before this turn?
-                            <button type="button" className="turn-changes-btn is-primary" onClick={() => void undo(false)}>Undo</button>
-                            <button type="button" className="turn-changes-btn" onClick={() => setPhase('idle')}>Cancel</button>
-                        </span>
-                    )}
-                </div>
-            )}
-            {turn.incomplete && (
-                <div className="turn-changes-warning" role="note">
-                    <AlertTriangle size={12} aria-hidden="true" />
-                    <span>
-                        {untrackedWarning(turn.untracked, { also: count > 0 }, t)}
-                        {groups.length > 0 && (
-                            <ul>
-                                {groups.map((g) => (
-                                    <li key={g.kind}>
-                                        {g.entries.length === 1 ? (
-                                            <span title={g.entries[0].detail || undefined}>{g.title}</span>
-                                        ) : (
-                                            <details>
-                                                <summary>{g.title}</summary>
-                                                <ul>
-                                                    {g.entries.map((e) => (
-                                                        <li key={e.detail} title={e.detail || undefined}>
-                                                            {e.label || t('untracked.noDescription')}
-                                                            {e.count > 1 && ` ×${e.count}`}
-                                                        </li>
-                                                    ))}
-                                                </ul>
-                                            </details>
-                                        )}
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
-                    </span>
                 </div>
             )}
             {message && (
@@ -130,9 +165,9 @@ export function TurnChanges({ sessionId, messageId }: { sessionId: string; messa
                     {phase === 'conflict' && (
                         <span className="turn-changes-confirm">
                             <button type="button" className="turn-changes-btn is-danger" onClick={() => void undo(true)}>
-                                Undo anyway and lose those changes
+                                {t('chg.undoAnyway')}
                             </button>
-                            <button type="button" className="turn-changes-btn" onClick={() => { setPhase('idle'); setMessage(null); }}>Keep them</button>
+                            <button type="button" className="turn-changes-btn" onClick={() => { setPhase('idle'); setMessage(null); }}>{t('chg.keep')}</button>
                         </span>
                     )}
                 </div>

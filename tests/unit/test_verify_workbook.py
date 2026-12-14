@@ -9,6 +9,7 @@ recalculated the file, so the agent reported it as done. Another saved plain
 text as a .docx.
 """
 
+import gc
 import hashlib
 import importlib.util
 import inspect
@@ -367,18 +368,43 @@ def _rows_and_aggregates(rows: int, aggregates: int):
     return wb
 
 
-def test_a_long_data_sheet_is_checked_in_seconds(tmp_path):
-    """Each reference used to scan every formula on its sheet: 20,000 row
-    formulas under 50 whole-column aggregates took over a minute."""
-    path = _save(_rows_and_aggregates(20_000, 50), tmp_path)
-
-    started = time.perf_counter()
-    result = _static(path)
-    elapsed = time.perf_counter() - started
-
-    assert result["formula_count"] == 20_051
+def _check_seconds(path: Path) -> float:
+    """CPU seconds for one check, without a garbage collection landing in it."""
+    gc.collect()
+    gc.disable()
+    try:
+        started = time.process_time()
+        result = _static(path)
+        elapsed = time.process_time() - started
+    finally:
+        gc.enable()
     assert result["error_count"] == 0, result["errors"][:3]
-    assert elapsed < 10, f"took {elapsed:.1f}s"
+    return elapsed
+
+
+def test_checking_time_grows_linearly_with_the_sheet(tmp_path):
+    """Each reference used to scan every formula on its sheet: 20,000 row
+    formulas under 50 whole-column aggregates took over a minute.
+
+    Four times the rows must cost about four times as long; that scan made
+    it twelve times or more. A ratio of CPU times holds on a loaded runner,
+    where a wall-clock limit did not."""
+    rows = 1_500
+    small = _save(_rows_and_aggregates(rows, 50), tmp_path, "small.xlsx")
+    large = _save(_rows_and_aggregates(4 * rows, 50), tmp_path, "large.xlsx")
+
+    small_times, large_times = [], []
+    for _ in range(3):
+        small_times.append(_check_seconds(small))
+        large_times.append(_check_seconds(large))
+    ratio = min(large_times) / max(min(small_times), 0.01)
+
+    assert _static(large)["formula_count"] == 4 * rows + 51
+    assert ratio < 8, (
+        f"4x the rows took {ratio:.1f}x as long ({min(small_times):.2f}s vs "
+        f"{min(large_times):.2f}s of CPU): the check no longer scales "
+        "linearly with the sheet"
+    )
 
 
 def test_a_formula_under_a_range_is_still_a_dependency(tmp_path):
@@ -1058,3 +1084,106 @@ def test_the_reference_examples_build_files_the_tool_accepts(agent, folders):
     assert (word["tables"], word["pictures"], word["warnings"]) == (1, 1, [])
     assert deck["status"] == "success", deck
     assert (deck["slides"], deck["charts"], deck["warnings"]) == (2, 1, [])
+
+
+# A check reads the workbook; it never lets the workbook fetch from elsewhere.
+
+
+def _recalc_spy():
+    calls = []
+
+    def _recalc(path):
+        calls.append(path)
+        raise RuntimeError("stop after the call is recorded")
+
+    return calls, _recalc
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        '=WEBSERVICE("http://example.invalid/x")',
+        '=webservice("http://example.invalid/x")',
+        '=_xlfn.WEBSERVICE("http://example.invalid/x")',
+        '=LEN( WEBSERVICE ("http://example.invalid/x"))',
+        "=[1]Sheet1!A1",
+        "='[1]Sheet1'!A1",
+        "=SUM([2]Data!A:A)",
+        "='[1]Q1 (draft), v2'!A1",
+        "='[1]It''s'!A1",
+        "=[1]!Rate",
+        "=cmd|' /c calc'!A0",
+        "='file:///C:/x.ods'#$Sheet1.A1",
+        "='FILE:///tmp/x.ods'#$Sheet1.A1",
+    ],
+)
+def test_a_formula_that_reaches_outside_is_never_recalculated(
+    data_book, tmp_path, formula
+):
+    data_book["Summary"]["B2"] = formula
+    calls, recalc = _recalc_spy()
+    result = check_workbook(
+        _save(data_book, tmp_path), opener=_open, recalculator=recalc
+    )
+    assert calls == []
+    assert result["recalculated"] is False
+    assert "outside itself" in result["recalc_skipped"]
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        "xl/externalLinks/externalLink1.xml",
+        "xl/connections.xml",
+        "xl/queryTables/queryTable1.xml",
+        "XL/ExternalLinks/externalLink1.xml",
+    ],
+)
+def test_a_workbook_with_a_link_part_is_never_recalculated(data_book, tmp_path, part):
+    data_book["Summary"]["B2"] = "=SUM(Data!C2:C4)"
+    path = _save(data_book, tmp_path)
+    with zipfile.ZipFile(path, "a") as archive:
+        archive.writestr(part, "<x/>")
+    calls, recalc = _recalc_spy()
+    result = check_workbook(path, opener=_open, recalculator=recalc)
+    assert calls == []
+    assert part in result["recalc_skipped"]
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "=SUM(Data!C2:C4)",
+        '=CONCATENATE("a|b", "[1]", "file:x", "webservice(")',
+        '=Data!C2&"|"',
+        "=Table1[[#This Row],[2024]]",
+        "=SUM(Table1[[2024]:[2025]])+'Q1 (draft)'!A1",
+    ],
+)
+def test_ordinary_formulas_are_still_recalculated(data_book, tmp_path, formula):
+    data_book["Summary"]["B2"] = formula
+    calls, recalc = _recalc_spy()
+    result = check_workbook(
+        _save(data_book, tmp_path), opener=_open, recalculator=recalc
+    )
+    assert len(calls) == 1
+    assert "recalc_skipped" not in result
+
+
+def test_a_sheet_name_with_a_bar_is_not_a_link(tmp_path):
+    wb = openpyxl.Workbook()
+    wb.active.title = "In|Out"
+    wb.active["A1"] = 3
+    wb.create_sheet("Summary")["A1"] = "='In|Out'!A1*2"
+    calls, recalc = _recalc_spy()
+    check_workbook(_save(wb, tmp_path), opener=_open, recalculator=recalc)
+    assert len(calls) == 1
+
+
+def test_the_private_profile_never_updates_links_or_runs_macros():
+    profile = workbook_check._ALWAYS_RECALC_PROFILE
+    assert re.search(
+        r'Calc/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>1<', profile
+    )
+    assert re.search(r'"MacroSecurityLevel" oor:op="fuse"><value>3<', profile)
+    assert re.search(r'"DisableMacrosExecution" oor:op="fuse"><value>true<', profile)

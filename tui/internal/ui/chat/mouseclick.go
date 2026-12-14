@@ -5,14 +5,14 @@ package chat
 
 import (
 	"fmt"
-	"os/exec"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/amd/gaia/tui/internal/browser"
 )
 
 // What a click in the transcript does.
@@ -176,6 +176,10 @@ func (m ChatModel) handleClick(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m, openURL(u)
 		}
 	}
+	if idx := m.messageAt(msg.Y); idx >= 0 && idx < len(m.messages) && m.messages[idx].ImagePath != "" {
+		m.lastClickRow, m.lastClickAt = -1, time.Time{}
+		return m, openImage(m.messages[idx].ImagePath)
+	}
 
 	double := msg.Y == m.lastClickRow && time.Since(m.lastClickAt) <= doubleClickWindow
 	m.lastClickRow, m.lastClickAt = msg.Y, time.Now()
@@ -207,25 +211,7 @@ type urlOpenResultMsg struct {
 // `file://` or a custom scheme is text, not a link.
 func openURL(u string) tea.Cmd {
 	return func() tea.Msg {
-		var cmd *exec.Cmd
-		switch runtime.GOOS {
-		case "darwin":
-			cmd = exec.Command("open", u)
-		case "windows":
-			// Not `cmd /c start`, which treats the URL's & as a command
-			// separator and needs quoting rules that differ by shell.
-			cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
-		default:
-			cmd = exec.Command("xdg-open", u)
-		}
-		if err := cmd.Start(); err != nil {
-			return urlOpenResultMsg{url: u, err: err}
-		}
-		// Reaped in the background: xdg-open can outlive the click by as long
-		// as the browser takes to start, and an unwaited child is a zombie for
-		// the rest of the session.
-		go func() { _ = cmd.Wait() }()
-		return urlOpenResultMsg{url: u}
+		return urlOpenResultMsg{url: u, err: browser.Open(u)}
 	}
 }
 

@@ -7,9 +7,12 @@
  * way the UI sends one is checked here, and a new raw request has to be added.
  */
 
+import { createElement } from 'react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AttachmentLink } from '../../components/AttachmentLink';
 import { apiFetch, sendMessageStream, uploadDocumentBlob, uploadFile, uploadMedia } from '../api';
-import { createKnowledge, deleteKnowledge, editKnowledge } from '../memoryApi';
+import { createKnowledge, deleteKnowledge, editKnowledge, streamRefusedAsPcOnly } from '../memoryApi';
 import { speak } from '../speechApi';
 
 const jsonResponse = (body: unknown) =>
@@ -84,6 +87,15 @@ describe('every mutating request carries x-gaia-ui', () => {
         expect(uiHeaderOf(fetchMock)).toBe('1');
     });
 
+    it('opening an attached file in the preview', async () => {
+        fetchMock.mockResolvedValue(new Response('hello', { status: 200 }));
+        const { getByRole } = render(createElement(AttachmentLink, { href: '/api/files/uploads/a.txt', children: 'a.txt' }));
+        fireEvent.click(getByRole('button', { name: 'a.txt' }));
+        await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+        expect(fetchMock.mock.calls[0][0]).toBe('/api/files/uploads/a.txt');
+        expect(uiHeaderOf(fetchMock)).toBe('1');
+    });
+
     it('uploading a recording, which uses XMLHttpRequest for its progress', async () => {
         const sent: Record<string, string> = {};
         class FakeRequest {
@@ -106,6 +118,14 @@ describe('every mutating request carries x-gaia-ui', () => {
         await uploadMedia(new File(['x'], 'talk.wav'), () => {}).catch(() => {});
         expect(sent['x-gaia-ui']).toBe('1');
     });
+
+    it.each(['discovery', 'inference'] as const)('the %s stream probe stays a GET, which the guard lets through', async (kind) => {
+        fetchMock.mockResolvedValue(new Response('', { status: 403 }));
+        await streamRefusedAsPcOnly(kind);
+        const init = fetchMock.mock.calls[0][1] as RequestInit | undefined;
+        expect(init?.method ?? 'GET').toBe('GET');
+        expect(init?.body).toBeUndefined();
+    });
 });
 
 const SOURCES = import.meta.glob(['/src/**/*.{ts,tsx}', '!/src/**/__tests__/**', '!/src/**/*.test.{ts,tsx}'], {
@@ -116,7 +136,9 @@ const SOURCES = import.meta.glob(['/src/**/*.{ts,tsx}', '!/src/**/__tests__/**',
 
 /** Every file that sends a request itself instead of through apiFetch, and how often. */
 const RAW_REQUESTS: Record<string, { fetch: number; xhr: number }> = {
-    '/src/services/api.ts': { fetch: 5, xhr: 1 },
+    '/src/components/AttachmentLink.tsx': { fetch: 1, xhr: 0 },
+    '/src/services/api.ts': { fetch: 4, xhr: 1 },
+    '/src/services/apiFetch.ts': { fetch: 1, xhr: 0 },
     '/src/services/memoryApi.ts': { fetch: 1, xhr: 0 },
     '/src/services/setupApi.ts': { fetch: 1, xhr: 0 },
     '/src/services/speechApi.ts': { fetch: 1, xhr: 0 },

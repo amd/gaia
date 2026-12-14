@@ -1,37 +1,44 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-    Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeftClose, PanelLeftOpen,
-    Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, Trash2, X,
+    BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
+    Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
 import { ModelStatusPill } from './ModelStatusPill';
 import { DownloadChip } from './setup/DownloadChip';
 import { useNotificationStore, selectUnreadCount, selectPromptingSessionIds } from '../stores/notificationStore';
+import { useDeviceStore } from '../stores/deviceStore';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import {
     groupSessionsForList, hiddenAutomatedCount, sessionRowStatus, type ListGroup, type LiveRuns, type RowStatus,
 } from '../utils/sessionGrouping';
-import { ordinal } from '../utils/chatAlerts';
+import { placeInLine } from '../utils/chatAlerts';
 import { formatShortcut } from '../utils/platform';
 import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
-import { MAX_SESSION_TITLE_CHARS } from '../utils/constants';
+import { CHAT_DELETE_UNDO_MS } from '../utils/undo';
+import { APP_NAME, MAX_SESSION_TITLE_CHARS, MOBILE_MAX_PX } from '../utils/constants';
+import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
+import { shownTitle as shownChatTitle } from '../utils/sessionTitle';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useToday } from '../hooks/useToday';
 import { Popover } from './Popover';
+import { newChatShortcut } from './ShortcutsDialog';
+import { SessionContextMenu, SessionRowMenuItems } from './SessionRowMenu';
 import gaiaRobot from '../assets/gaia-robot.png';
 import { useSidebarWidth } from './SidebarResizer';
 import type { Session } from '../types';
-import { pluralKey, ref, type MessageKey } from '../i18n/registry';
-import { useT } from '../i18n/useT';
+import type { MessageKey } from '../i18n/registry';
+import { getT, useT } from '../i18n/useT';
 import type { SessionSearchResult } from '../types/api.gen';
 import { foldText, splitMatch, type MatchParts } from '../utils/chatSearch';
 import './Sidebar.css';
+import { markStrayDirection } from './CalendarApproval';
 
 interface SidebarProps {
     onNewChat: () => void;
@@ -62,7 +69,7 @@ const SEARCH_DEBOUNCE_MS = 200;
 const NO_HITS = new Map<string, SessionSearchResult>();
 
 function Highlight({ parts }: { parts: MatchParts }) {
-    return <>{parts.before}<mark className="sb-hit">{parts.match}</mark>{parts.after}</>;
+    return <>{markStrayDirection(parts.before)}<mark className="sb-hit">{markStrayDirection(parts.match)}</mark>{markStrayDirection(parts.after)}</>;
 }
 
 function readShowAutomated(): boolean {
@@ -76,13 +83,20 @@ function readShowAutomated(): boolean {
 
 const resultRowId = (id: string) => `sb-result-${id}`;
 
-function SessionRow({ session, active, phone, moved, focusPin, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, rowId, kbdActive, titleMatch, snippet }: {
+/** Memoised: a long list otherwise redraws every row when one chat opens or a dialog does. */
+const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, focusRow, contextOpen, startRename, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
     session: Session;
     active: boolean;
     /** Just pinned or unpinned from the phone menu: the row jumped groups, so scroll to it and mark it. */
     moved: boolean;
     /** Pinned by keyboard and remounted in its new group: focus its pin button once. */
     focusPin: boolean;
+    /** Restored by Undo after a pending delete: focus the row itself once. */
+    focusRow: boolean;
+    /** Desktop right-click menu is currently open for this row. */
+    contextOpen: boolean;
+    /** One-shot trigger from the desktop context menu to start renaming this row. */
+    startRename: boolean;
     /** Phone width: the row's actions sit behind one ⋯ menu instead of three icons. */
     phone: boolean;
     /** DOM id the search box points at while this row is the keyboard pick. */
@@ -101,16 +115,20 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
     onDelete: (id: string) => void;
     onPin: (id: string, pinned: boolean, follow?: boolean, byKeyboard?: boolean) => void;
     onRename: (id: string, title: string) => void;
+    onCopyId: (id: string) => void;
+    onCopyTitle: (title: string) => void;
+    onContextMenu: (id: string, x: number, y: number, returnFocusTo: HTMLElement | null) => void;
 }) {
     const t = useT();
-    const [confirm, setConfirm] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
     const moreRef = useRef<HTMLButtonElement>(null);
-    const closeMenu = useCallback(() => { setMenuOpen(false); setConfirm(false); }, []);
+    const closeMenu = useCallback(() => { setMenuOpen(false); }, []);
     const [draft, setDraft] = useState<string | null>(null);
     const editing = draft !== null;
     const settled = useRef(false);
-    const startEdit = () => { settled.current = false; setDraft(session.title); };
+    const latestTitle = useRef(session.title);
+    latestTitle.current = session.title;
+    const startEdit = useCallback(() => { settled.current = false; setDraft(latestTitle.current); }, []);
     const mainRef = useRef<HTMLButtonElement>(null);
     const pinRef = useRef<HTMLButtonElement>(null);
     const refocus = useRef(false);
@@ -122,13 +140,9 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
         setDraft(null);
         if (save) onRename(session.id, draft);
     };
-    // Held while the pointer rests on it: the wider label reverting under a reader puts Pin under the click.
-    const [overDelete, setOverDelete] = useState(false);
     useEffect(() => {
-        if (!confirm || overDelete) return;
-        const timer = setTimeout(() => setConfirm(false), 3000);
-        return () => clearTimeout(timer);
-    }, [confirm, overDelete]);
+        if (startRename) startEdit();
+    }, [startRename, startEdit]);
     useEffect(() => {
         if (!editing && refocus.current) {
             refocus.current = false;
@@ -138,6 +152,9 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
     useEffect(() => {
         if (focusPin) pinRef.current?.focus();
     }, [focusPin]);
+    useEffect(() => {
+        if (focusRow) mainRef.current?.focus();
+    }, [focusRow]);
     const rowRef = useRef<HTMLLIElement>(null);
     useEffect(() => {
         if (moved) rowRef.current?.scrollIntoView?.({ block: 'nearest' });
@@ -148,18 +165,28 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
     const unread = !!session.unread && !active;
     // Done is news only until read; failed stays until the next turn.
     const dot = status === 'done' && !unread ? null : status;
-    const place = queuePlace > 0 ? `${ordinal(queuePlace)} in line` : null;
+    const place = queuePlace > 0 ? placeInLine(t, 'row.queuePlace', queuePlace) : null;
     const label = dot ? [t(STATUS_LABEL[dot]), place].filter(Boolean).join(', ') : undefined;
-    const waiting = failed > 0 ? `${failed} not sent` : unsent > 0 ? `${unsent} to send` : null;
+    const waiting = failed > 0 ? t.plural('row.notSent', failed) : unsent > 0 ? t.plural('row.toSend', unsent) : null;
     const note = [place, waiting].filter(Boolean).join(' · ');
     const snippetText = snippet ? `${snippet.before}${snippet.match}${snippet.after}` : null;
-    const title = <span className="sb-row-title" dir="auto">{titleMatch ? <Highlight parts={titleMatch} /> : session.title}</span>;
+    const shownTitle = shownChatTitle(t, session);
+    const title = <span className="sb-row-title" dir="auto">{titleMatch ? <Highlight parts={titleMatch} /> : shownTitle}</span>;
 
     return (
         <li
             ref={rowRef}
-            className={`sb-row${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}`}
+            className={`sb-row${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}${contextOpen ? ' is-menu-open' : ''}`}
             data-status={dot ?? undefined}
+            onContextMenu={!phone && !editing ? (e) => {
+                e.preventDefault();
+                const rect = rowRef.current?.getBoundingClientRect();
+                const keyboard = e.clientX === 0 && e.clientY === 0;
+                const rtl = rowRef.current ? getComputedStyle(rowRef.current).direction === 'rtl' : false;
+                const x = keyboard && rect ? (rtl ? rect.right - 16 : rect.left + 16) : e.clientX;
+                const y = keyboard && rect ? rect.bottom - 4 : e.clientY;
+                onContextMenu(session.id, x, y, mainRef.current);
+            } : undefined}
         >
             {editing ? (
                 <input
@@ -178,7 +205,7 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                     {...CLAIMS_ESCAPE}
                     autoFocus
                     onFocus={(e) => e.currentTarget.select()}
-                    aria-label={t('row.renameAria', { title: session.title })}
+                    aria-label={t('row.renameAria', { title: shownTitle })}
                     dir="auto"
                 />
             ) : (
@@ -190,18 +217,24 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                     onClick={() => onSelect(session.id)}
                     onDoubleClick={startEdit}
                     aria-current={active ? 'page' : undefined}
-                    aria-label={[session.title, label, waiting, unread ? t('row.unread') : null, snippetText].filter(Boolean).join(', ')}
-                    title={session.title}
+                    aria-label={[shownTitle, label, waiting, unread ? t('row.unread') : null, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
+                    title={shownTitle}
                 >
                     {dot && <span className={`sb-dot is-${dot}`} aria-hidden="true" title={label} />}
                     {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
-                    {snippet ? (
+                    {snippet || note ? (
                         <span className="sb-row-text">
                             {title}
-                            <span className="sb-row-snippet"><Highlight parts={snippet} /></span>
+                            {snippet && <span className="sb-row-snippet" dir="auto"><Highlight parts={snippet} /></span>}
+                            {/* Its own line, so the notes never cut a long title short; the second wraps rather than clip. */}
+                            {note && (
+                                <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`} title={note}>
+                                    {place && <span className="sb-row-note">{place}</span>}
+                                    {waiting && <span className="sb-row-note">{waiting}</span>}
+                                </span>
+                            )}
                         </span>
                     ) : title}
-                    {note && <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`}>{note}</span>}
                 </button>
             )}
             {phone && editing && (
@@ -237,32 +270,20 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                         onClick={() => (menuOpen ? closeMenu() : setMenuOpen(true))}
                         aria-haspopup="dialog"
                         aria-expanded={menuOpen}
-                        aria-label={t('row.moreActions', { title: session.title })}
+                        aria-label={t('row.moreActions', { title: shownTitle })}
                     >
                         <MoreHorizontal size={18} aria-hidden="true" />
                     </button>
                     <Popover open={menuOpen} onClose={closeMenu} anchor={moreRef} label={t('row.actions')} placement="below" align="end">
-                        <div className="sb-row-menu">
-                            <button type="button" className="popover-item" onClick={() => { closeMenu(); startEdit(); }}>
-                                <Pencil size={15} aria-hidden="true" />
-                                {t('row.rename')}
-                            </button>
-                            <button type="button" className="popover-item" onClick={() => { closeMenu(); onPin(session.id, !session.pinned, true); }}>
-                                {session.pinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}
-                                {session.pinned ? t('row.unpin') : t('row.pin')}
-                            </button>
-                            <button
-                                type="button"
-                                className="popover-item sb-row-menu-delete"
-                                onClick={() => (confirm ? onDelete(session.id) : setConfirm(true))}
-                            >
-                                <Trash2 size={15} aria-hidden="true" />
-                                {confirm
-                                    ? t('row.tapAgain', { label: unsent > 0 ? ref(pluralKey('row.deleteUnsent', unsent), { n: unsent }) : ref('row.deleteConfirm') })
-                                    : t('row.delete')}
-                            </button>
-                            {confirm && <p className="sb-row-menu-note">{t('row.deleteMemoryNote')}</p>}
-                        </div>
+                        <SessionRowMenuItems
+                            session={session}
+                            variant="popover"
+                            onRename={() => { closeMenu(); startEdit(); }}
+                            onPin={() => { closeMenu(); onPin(session.id, !session.pinned, true); }}
+                            onCopyId={() => { closeMenu(); onCopyId(session.id); }}
+                            onCopyTitle={() => { closeMenu(); onCopyTitle(shownTitle); }}
+                            onDelete={() => { closeMenu(); onDelete(session.id); }}
+                        />
                     </Popover>
                 </>
             )) : (
@@ -272,7 +293,7 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                             type="button"
                             className="sb-row-rename"
                             onClick={startEdit}
-                            aria-label={t('row.renameAria', { title: session.title })}
+                            aria-label={t('row.renameAria', { title: shownTitle })}
                             title={t('row.rename')}
                         >
                             <Pencil size={13} />
@@ -283,7 +304,7 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                         type="button"
                         className={`sb-row-pin${session.pinned ? ' is-pinned' : ''}`}
                         onClick={(e) => onPin(session.id, !session.pinned, false, e.detail === 0)}
-                        aria-label={t(session.pinned ? 'row.unpinAria' : 'row.pinAria', { title: session.title })}
+                        aria-label={t(session.pinned ? 'row.unpinAria' : 'row.pinAria', { title: shownTitle })}
                         aria-pressed={!!session.pinned}
                         title={session.pinned ? t('row.unpin') : t('row.pinToTop')}
                     >
@@ -291,30 +312,22 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                     </button>
                     <button
                         type="button"
-                        className={`sb-row-delete${confirm ? ' is-confirm' : ''}`}
-                        onClick={() => (confirm ? onDelete(session.id) : setConfirm(true))}
-                        onPointerEnter={() => setOverDelete(true)}
-                        onPointerLeave={() => setOverDelete(false)}
-                        aria-label={confirm
-                            ? (unsent > 0
-                                ? t.plural('row.confirmDeleteUnsentAria', unsent, { title: session.title })
-                                : t('row.confirmDeleteAria', { title: session.title }))
-                            : t('row.deleteAria', { title: session.title })}
-                        title={confirm
-                            ? `${unsent > 0 ? t.plural('row.clickAgainUnsent', unsent) : t('row.clickAgain')}\n${t('row.deleteMemoryNote')}`
-                            : t('row.delete')}
+                        className="sb-row-delete"
+                        onClick={() => onDelete(session.id)}
+                        aria-label={t('row.deleteAria', { title: shownTitle })}
+                        title={`${t('row.delete')}\n${t('row.deleteMemoryNote')}`}
                     >
-                        {confirm
-                            ? <span className="sb-row-delete-label">{unsent > 0 ? t.plural('row.deleteUnsent', unsent) : t('row.deleteConfirm')}</span>
-                            : <Trash2 size={13} />}
+                        <Trash2 size={13} />
                     </button>
                 </span>
             )}
         </li>
     );
-}
+});
 
 export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProps) {
+    // Shown whenever paired devices can reach this PC, so the open port is never a secret.
+    const devicesListening = useDeviceStore((s) => s.available === true && s.status?.listening === true);
     const t = useT();
     const sessions = useChatStore((s) => s.sessions);
     const currentSessionId = useChatStore((s) => s.currentSessionId);
@@ -336,9 +349,11 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const openSettings = useChatStore((s) => s.openSettings);
     const skillsOpen = useChatStore((s) => s.settingsSection === 'skills');
     const setShowMemoryDashboard = useChatStore((s) => s.setShowMemoryDashboard);
+    const setShowUsageDashboard = useChatStore((s) => s.setShowUsageDashboard);
     const setShowSchedules = useChatStore((s) => s.setShowSchedules);
     const setShowDocLibrary = useChatStore((s) => s.setShowDocLibrary);
     const showMemory = useChatStore((s) => s.showMemoryDashboard);
+    const showUsage = useChatStore((s) => s.showUsageDashboard);
     const showSchedules = useChatStore((s) => s.showSchedules);
     const unread = useNotificationStore(selectUnreadCount);
     const showNotifications = useNotificationStore((s) => s.showPanel);
@@ -349,9 +364,30 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const [searchError, setSearchError] = useState<string | null>(null);
     const [activeIdx, setActiveIdx] = useState(-1);
     const [deleteError, setDeleteError] = useState<string | null>(null);
+    // A deleted chat stays on the server until its Undo runs out, as in the document library.
+    const [pendingRemoval, setPendingRemoval] = useState<{ id: string } | null>(null);
+    const pendingRemovalRef = useRef<{ id: string } | null>(null);
+    const removalTimer = useRef<number | null>(null);
     const [rowError, setRowError] = useState<string | null>(null);
+    const [copyNotice, setCopyNotice] = useState<string | null>(null);
+    const copyNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [contextMenu, setContextMenu] = useState<{
+        sessionId: string;
+        x: number;
+        y: number;
+        returnFocusTo: HTMLElement | null;
+    } | null>(null);
+    const [renameTargetId, setRenameTargetId] = useState<string | null>(null);
     const [showAutomated, setShowAutomated] = useState(readShowAutomated);
-    const phone = useMediaQuery('(max-width: 768px)');
+
+    useEffect(() => {
+        if (renameTargetId) setRenameTargetId(null);
+    }, [renameTargetId]);
+
+    useEffect(() => () => {
+        if (copyNoticeTimer.current) clearTimeout(copyNoticeTimer.current);
+    }, []);
+    const phone = useMediaQuery(`(max-width: ${MOBILE_MAX_PX}px)`);
     const searchRef = useRef<HTMLInputElement>(null);
     // What had focus before search took it, so Esc can give it back.
     const beforeSearch = useRef<HTMLElement | null>(null);
@@ -393,7 +429,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                 .catch((err) => {
                     if (ctrl.signal.aborted) return;
                     log.chat.error('Chat search failed', err);
-                    setSearchError(`Could not search inside chats: ${err instanceof Error ? err.message : err}`);
+                    setSearchError(getT()('sidebar.searchFailed', { error: requestErrorParam(err) }));
                     setHits({ query: q, results: [], truncated: false });
                 });
         }, SEARCH_DEBOUNCE_MS);
@@ -408,15 +444,20 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         [hits, q],
     );
 
-    const hiddenCount = hiddenAutomatedCount(sessions);
+    // The chat waiting on Undo is already gone from the list, so from the count too.
+    const shownSessions = useMemo(
+        () => (pendingRemoval ? sessions.filter((s) => s.id !== pendingRemoval.id) : sessions),
+        [sessions, pendingRemoval],
+    );
+    const hiddenCount = hiddenAutomatedCount(shownSessions);
     const today = useToday();
     const groups = useMemo(() => {
         const needle = foldText(q);
         const list = q
-            ? sessions.filter((s) => foldText(s.title).includes(needle) || contentHits.has(s.id))
-            : sessions;
+            ? shownSessions.filter((s) => foldText(s.title).includes(needle) || contentHits.has(s.id))
+            : shownSessions;
         return groupSessionsForList(list, live, { showAutomated, now: today });
-    }, [sessions, q, contentHits, live, showAutomated, today]);
+    }, [shownSessions, q, contentHits, live, showAutomated, today]);
     const results = useMemo(() => (q ? groups.flatMap((g) => g.sessions) : []), [q, groups]);
     const picked = activeIdx >= 0 && results.length > 0 ? results[Math.min(activeIdx, results.length - 1)] : undefined;
 
@@ -440,7 +481,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         // No rollback: flipping unread back would re-fire this effect in a tight loop.
         api.markSessionRead(id).catch((err) => {
             log.chat.error(`Could not mark chat ${id} read`, err);
-            setRowError(`Could not mark the chat read: ${err instanceof Error ? err.message : err}`);
+            setRowError(getT()('sidebar.markReadFailed', { error: requestErrorParam(err) }));
         });
     }, [updateSessionInList]);
 
@@ -464,6 +505,11 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     useEffect(() => {
         if (pinFocusId) setPinFocusId(null);
     }, [pinFocusId]);
+    // Undo brings the row back; a keyboard user's focus goes back onto it.
+    const [restoreFocusId, setRestoreFocusId] = useState<string | null>(null);
+    useEffect(() => {
+        if (restoreFocusId) setRestoreFocusId(null);
+    }, [restoreFocusId]);
     useEffect(() => {
         if (!movedId) return;
         const timer = setTimeout(() => setMovedId(null), 1200);
@@ -478,7 +524,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         } catch (err) {
             log.chat.error(`Could not ${pinned ? 'pin' : 'unpin'} chat ${id}`, err);
             updateSessionInList(id, { pinned: !pinned });
-            setRowError(err instanceof Error ? err.message : `Could not ${pinned ? 'pin' : 'unpin'} the chat.`);
+            setRowError(err instanceof Error ? err.message : getT()(pinned ? 'sidebar.pinFailed' : 'sidebar.unpinFailed'));
         }
     }, [updateSessionInList]);
 
@@ -495,26 +541,34 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         } catch (err) {
             log.chat.error(`Could not rename chat ${id}`, err);
             if (previous !== undefined) updateSessionInList(id, { title: previous });
-            setRowError(err instanceof Error ? err.message : 'Could not rename the chat.');
+            setRowError(err instanceof Error ? err.message : getT()('sidebar.renameFailed'));
         }
     }, [updateSessionInList]);
 
     const closeOnMobile = useCallback(() => {
-        if (window.innerWidth <= 768) setSidebarOpen(false);
+        if (window.innerWidth <= MOBILE_MAX_PX) setSidebarOpen(false);
     }, [setSidebarOpen]);
 
+    // Reads the open chat when called, so every row keeps the same handler across switches.
     const select = useCallback((id: string) => {
-        if (id === currentSessionId) {
+        const openId = useChatStore.getState().currentSessionId;
+        if (id === openId) {
             // Still leaves Memory / Scheduled tasks for the open chat.
             setCurrentSession(id);
             closeOnMobile();
             return;
         }
-        void cleanupAbandonedDraft(currentSessionId);
+        void cleanupAbandonedDraft(openId);
         setCurrentSession(id);
         setMessages([]);
         closeOnMobile();
-    }, [currentSessionId, setCurrentSession, setMessages, closeOnMobile]);
+    }, [setCurrentSession, setMessages, closeOnMobile]);
+    const pinRow = useCallback((id: string, pinned: boolean, follow?: boolean, byKeyboard?: boolean) => {
+        if (follow) setMovedId(id);
+        if (byKeyboard) setPinFocusId(id);
+        void pin(id, pinned);
+    }, [pin]);
+    const renameRow = useCallback((id: string, title: string) => void rename(id, title), [rename]);
 
     const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
         if (e.key === 'Escape') {
@@ -541,21 +595,97 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         }
     };
 
-    const remove = useCallback(async (id: string) => {
-        setDeleteError(null);
+    const copyToClipboard = useCallback(async (text: string, noticeKey: 'row.sessionIdCopied' | 'row.titleCopied') => {
+        setRowError(null);
+        try {
+            if (!navigator.clipboard?.writeText) {
+                throw new Error('Clipboard is not available');
+            }
+            await navigator.clipboard.writeText(text);
+            setCopyNotice(t(noticeKey));
+            if (copyNoticeTimer.current) clearTimeout(copyNoticeTimer.current);
+            copyNoticeTimer.current = setTimeout(() => setCopyNotice(null), 2000);
+        } catch (err) {
+            log.ui.warn('Could not copy chat details to clipboard', err);
+            setCopyNotice(null);
+            setRowError(t('row.copyFailed', { error: requestErrorText(err, t) }));
+        }
+    }, [t]);
+
+    const openContextMenu = useCallback((sessionId: string, x: number, y: number, returnFocusTo: HTMLElement | null) => {
+        setContextMenu({ sessionId, x, y, returnFocusTo });
+    }, []);
+    const copyId = useCallback((id: string) => void copyToClipboard(id, 'row.sessionIdCopied'), [copyToClipboard]);
+    const copyTitle = useCallback((title: string) => void copyToClipboard(title, 'row.titleCopied'), [copyToClipboard]);
+
+    const closeContextMenu = useCallback(() => setContextMenu(null), []);
+
+    const commitPendingDelete = useCallback(async ({ id }: { id: string }, keepalive = false) => {
+        // The guard against a poll resurrecting the chat covers only this in-flight
+        // request; the Undo window itself must keep the chat in the store (shownSessions hides it).
         addPendingDelete(id);
         try {
-            await api.deleteSession(id);
+            if (keepalive) await api.deleteSession(id, { keepalive: true });
+            else await api.deleteSession(id);
             removeSession(id);
         } catch (err) {
             log.chat.error(`Delete failed for session ${id}`, err);
-            setDeleteError(err instanceof Error ? err.message : 'Could not delete the chat.');
+            setDeleteError(err instanceof Error ? err.message : getT()('sidebar.deleteFailed'));
         } finally {
             removePendingDelete(id);
+            setPendingRemoval((p) => (p?.id === id ? null : p));
         }
     }, [addPendingDelete, removePendingDelete, removeSession]);
 
+    /** Deletes the chat waiting on Undo now, if there is one. */
+    const flushPendingDelete = useCallback((keepalive = false) => {
+        if (removalTimer.current !== null) clearTimeout(removalTimer.current);
+        removalTimer.current = null;
+        const pending = pendingRemovalRef.current;
+        pendingRemovalRef.current = null;
+        if (pending) void commitPendingDelete(pending, keepalive);
+    }, [commitPendingDelete]);
+
+    // A running turn keeps running through the window; the backend delete cancels it at commit.
+    const startDelete = useCallback((id: string) => {
+        setDeleteError(null);
+        flushPendingDelete();
+        const pending = { id };
+        pendingRemovalRef.current = pending;
+        setPendingRemoval(pending);
+        removalTimer.current = window.setTimeout(() => flushPendingDelete(), CHAT_DELETE_UNDO_MS);
+    }, [flushPendingDelete]);
+
+    const undoPendingDelete = useCallback(() => {
+        if (removalTimer.current !== null) clearTimeout(removalTimer.current);
+        removalTimer.current = null;
+        const pending = pendingRemovalRef.current;
+        pendingRemovalRef.current = null;
+        setPendingRemoval(null);
+        if (pending) {
+            setRestoreFocusId(pending.id);
+        }
+    }, []);
+
+    // Closing or reloading doesn't cancel a deletion; only Undo does. The delete goes out with
+    // keepalive on unload so it lands after the page is gone.
+    const flushOnClose = useRef(flushPendingDelete);
+    flushOnClose.current = flushPendingDelete;
+    useEffect(() => {
+        const flush = () => flushOnClose.current(true);
+        window.addEventListener('pagehide', flush);
+        window.addEventListener('beforeunload', flush);
+        return () => {
+            window.removeEventListener('pagehide', flush);
+            window.removeEventListener('beforeunload', flush);
+            flush();
+        };
+    }, []);
+
     const isCollapsed = collapsed && !phone;
+    const contextSession = contextMenu && !phone && !isCollapsed
+        ? sessions.find((s) => s.id === contextMenu.sessionId) ?? null
+        : null;
     const setSidebarCollapsed = useChatStore((s) => s.setSidebarCollapsed);
     const collapse = useCallback(() => setSidebarCollapsed(true), [setSidebarCollapsed]);
     const pane = useSidebarWidth(collapse);
@@ -563,6 +693,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
 
     const nav = [
         { key: 'memory', label: t('sidebar.memory'), icon: Brain, on: showMemory, onClick: () => { setShowMemoryDashboard(true); closeOnMobile(); } },
+        { key: 'usage', label: t('sidebar.usage'), icon: BarChart3, on: showUsage, onClick: () => { setShowUsageDashboard(true); closeOnMobile(); } },
         { key: 'schedules', label: t('sidebar.schedules'), icon: Clock, on: showSchedules, onClick: () => { setShowSchedules(true); closeOnMobile(); } },
         { key: 'connectors', label: t('settings.section.connectors'), icon: Plug, on: false, onClick: () => { openSettings('connectors'); closeOnMobile(); } },
         { key: 'documents', label: t('sidebar.documents'), icon: FileText, on: false, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
@@ -580,7 +711,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                 {/* The icon stays when collapsed: with no title bar it is the app's mark. */}
                 <div className="sb-brand">
                     <img src={gaiaRobot} alt="" width={22} height={22} />
-                    {!isCollapsed && <span>GAIA</span>}
+                    {!isCollapsed && <span>{APP_NAME}</span>}
                 </div>
                 <button
                     type="button"
@@ -589,7 +720,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     aria-label={isCollapsed ? t('sidebar.expand') : t('sidebar.collapse')}
                     title={t.hint(isCollapsed ? t('sidebar.expand') : t('sidebar.collapse'), formatShortcut('Mod+B'))}
                 >
-                    {phone ? <X size={17} /> : isCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+                    {phone ? <X size={17} /> : <PanelLeft size={17} />}
                 </button>
             </div>
 
@@ -613,7 +744,6 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             aria-label={t.hint(t('sidebar.search'), formatShortcut('Mod+K'))}
                             aria-controls="sb-chat-list"
                             aria-activedescendant={picked ? resultRowId(picked.id) : undefined}
-                            dir="auto"
                         />
                     </label>
                 )}
@@ -624,9 +754,12 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             : t.plural('sidebar.matchCount', results.length)
                         : ''}
                 </p>
-                <button type="button" className="sb-nav-item" onClick={() => { onNewChat(); closeOnMobile(); }} title={t.hint(t('sidebar.newChat'), formatShortcut('Mod+Shift+O'))}>
+                <button type="button" className="sb-nav-item" onClick={() => { onNewChat(); closeOnMobile(); }} title={t.hint(t('sidebar.newChat'), formatShortcut(newChatShortcut()))}>
                     <SquarePen size={16} aria-hidden="true" />
-                    {!isCollapsed && <span>{t('sidebar.newChat')}</span>}
+                    {!isCollapsed && <span className="sb-nav-label">{t('sidebar.newChat')}</span>}
+                    {!isCollapsed && !phone && (
+                        <kbd className="sb-nav-kbd" dir="ltr" aria-hidden="true">{formatShortcut(newChatShortcut())}</kbd>
+                    )}
                 </button>
                 {nav.map(({ key, label, icon: Icon, on, onClick }) => (
                     <button
@@ -657,23 +790,25 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                     <SessionRow
                                         key={s.id}
                                         session={s}
-                                        // Memory replaces the chat on screen, so its row is the one selected.
-                                        active={s.id === currentSessionId && !showMemory}
+                                        // Memory and Usage replace the chat on screen, so their row is the one selected.
+                                        active={s.id === currentSessionId && !showMemory && !showUsage}
                                         phone={phone}
                                         moved={s.id === movedId}
                                         focusPin={s.id === pinFocusId}
+                                        focusRow={s.id === restoreFocusId}
+                                        contextOpen={contextSession?.id === s.id}
+                                        startRename={renameTargetId === s.id}
                                         status={sessionRowStatus(s, live)}
                                         queuePlace={queuedSessionIds.indexOf(s.id) + 1}
                                         unsent={messageQueues[s.id]?.length ?? 0}
                                         failed={messageQueues[s.id]?.filter((m) => m.state === 'failed').length ?? 0}
                                         onSelect={select}
-                                        onDelete={remove}
-                                        onPin={(id, pinned, follow, byKeyboard) => {
-                                            if (follow) setMovedId(id);
-                                            if (byKeyboard) setPinFocusId(id);
-                                            void pin(id, pinned);
-                                        }}
-                                        onRename={(id, title) => void rename(id, title)}
+                                        onDelete={startDelete}
+                                        onPin={pinRow}
+                                        onRename={renameRow}
+                                        onCopyId={copyId}
+                                        onCopyTitle={copyTitle}
+                                        onContextMenu={openContextMenu}
                                         rowId={q ? resultRowId(s.id) : undefined}
                                         kbdActive={picked?.id === s.id}
                                         titleMatch={q ? splitMatch(s.title, q) : null}
@@ -704,6 +839,22 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                 </nav>
             )}
 
+            {!isCollapsed && copyNotice && (
+                <div className="sb-copy-toast" role="status" aria-live="polite">
+                    <Check size={13} aria-hidden="true" />
+                    <span>{copyNotice}</span>
+                </div>
+            )}
+            {!isCollapsed && pendingRemoval && (
+                <div key={pendingRemoval.id} className="sb-copy-toast sb-delete-toast" role="status">
+                    <Trash2 size={13} aria-hidden="true" />
+                    <span>{t('sidebar.chatDeleted')}</span>
+                    {/* The Delete button just left with its row; keep keyboard focus in the sidebar. */}
+                    <button type="button" className="sb-delete-undo" onClick={undoPendingDelete} autoFocus>
+                        <Undo2 size={12} aria-hidden="true" /> {t('docs.undo')}
+                    </button>
+                </div>
+            )}
             {!isCollapsed && <DownloadChip />}
             <div className="sb-bottom">
                 {!isCollapsed && <ModelStatusPill />}
@@ -730,11 +881,57 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             <Smartphone size={16} />
                         </button>
                     )}
+                    {devicesListening && (
+                        <button
+                            type="button"
+                            className="sb-icon-btn is-active"
+                            onClick={() => openSettings('devices')}
+                            aria-label={t('sidebar.devicesOn')}
+                            title={t('sidebar.devicesOn')}
+                        >
+                            <TabletSmartphone size={16} />
+                        </button>
+                    )}
                     <button type="button" className="sb-icon-btn" onClick={() => openSettings()} aria-label={t('sidebar.settings')} title={t.hint(t('sidebar.settings'), formatShortcut('Mod+,'))}>
                         <Settings size={16} />
                     </button>
                 </div>
             </div>
+            {contextMenu && contextSession && (
+                <SessionContextMenu
+                    session={contextSession}
+                    x={contextMenu.x}
+                    y={contextMenu.y}
+                    returnFocusTo={contextMenu.returnFocusTo}
+                    onClose={closeContextMenu}
+                    onRename={() => {
+                        const id = contextSession.id;
+                        closeContextMenu();
+                        setRenameTargetId(id);
+                    }}
+                    onPin={() => {
+                        const id = contextSession.id;
+                        const next = !contextSession.pinned;
+                        closeContextMenu();
+                        void pin(id, next);
+                    }}
+                    onCopyId={() => {
+                        const id = contextSession.id;
+                        closeContextMenu();
+                        void copyToClipboard(id, 'row.sessionIdCopied');
+                    }}
+                    onCopyTitle={() => {
+                        const title = shownChatTitle(t, contextSession);
+                        closeContextMenu();
+                        void copyToClipboard(title, 'row.titleCopied');
+                    }}
+                    onDelete={() => {
+                        const id = contextSession.id;
+                        closeContextMenu();
+                        startDelete(id);
+                    }}
+                />
+            )}
         </aside>
     );
 }

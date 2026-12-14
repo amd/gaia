@@ -29,13 +29,14 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from gaia.agents.tools.connect_card import AGENT_UI, agent_surface
-from gaia.agents.tools.path_access import read_access_error
+from gaia.agents.tools.path_access import image_file_error, read_access_error
+from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 from gaia.llm.vlm_client import VisionModelMissingError
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
 
-DEFAULT_VLM_MODEL = "Gemma-4-E4B-it-GGUF"
+DEFAULT_VLM_MODEL = DEFAULT_MODEL_NAME
 
 #: Put on a call that found no vision model, so the model stops instead of reading the pixels with code.
 VISION_MISSING_HINT = (
@@ -86,20 +87,6 @@ _FOCUS_PROMPTS = {
 IMAGE_ANALYSIS_FOCUSES = frozenset(_FOCUS_PROMPTS)
 
 
-def _image_file_error(path: Path, image_path: str) -> Optional[Dict[str, Any]]:
-    """Tool error when *path* is not an existing file, or None when it is."""
-    if path.is_file():
-        return None
-    if path.is_dir():
-        return {
-            "status": "error",
-            "error": f"Not an image file: {image_path} is a directory",
-        }
-    if path.exists():
-        return {"status": "error", "error": f"Not an image file: {image_path}"}
-    return {"status": "error", "error": f"Image not found: {image_path}"}
-
-
 class VLMToolsMixin:
     """
     Mixin providing Vision Language Model (VLM) tools for image analysis.
@@ -130,7 +117,7 @@ class VLMToolsMixin:
 
         Args:
             model: VLM model to use for image analysis; None when reading
-                images is off (chat on the NPU), so the tools say so
+                images is off (an NPU chat model that reads no images), so the tools say so
             base_url: Lemonade Server base URL (default: LEMONADE_BASE_URL,
                 else GAIA's own Lemonade)
 
@@ -246,7 +233,7 @@ class VLMToolsMixin:
         denied = read_access_error(self, path)
         if denied:
             return denied
-        not_a_file = _image_file_error(path, image_path)
+        not_a_file = image_file_error(path, image_path)
         if not_a_file:
             return not_a_file
 
@@ -298,7 +285,7 @@ class VLMToolsMixin:
         denied = read_access_error(self, path)
         if denied:
             return denied
-        not_a_file = _image_file_error(path, image_path)
+        not_a_file = image_file_error(path, image_path)
         if not_a_file:
             return not_a_file
 

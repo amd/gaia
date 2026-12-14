@@ -199,3 +199,24 @@ describe('Test step', () => {
         expect(screen.getByRole('button', { name: `Download ${GEMMA.name} again` })).toBeInTheDocument();
     });
 });
+
+describe('a server that refuses GAIA\'s key (#10220)', () => {
+    const refused = [row('chat', 'failed', { subject: QWEN.id, kind: 'refused', error: 'HTTP 403, admin_required' })];
+
+    it('says the server refused the key, not that the model is damaged, and takes the admin key', async () => {
+        const onAdminKey = vi.fn(() => Promise.resolve());
+        render(<TestStep run={runStatus([], { state: 'failed', tests: refused })} expected={[]} names={NAMES} catalog={[QWEN]} busy={false} onRetry={vi.fn()} onAdminKey={onAdminKey} />);
+        expect(screen.getByText(/refused GAIA's key/)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Download it again/ })).not.toBeInTheDocument();
+        const use = screen.getByRole('button', { name: 'Use this key and test again' });
+        expect(use).toBeDisabled();
+        fireEvent.change(screen.getByLabelText("The server's admin key"), { target: { value: ' admin-123 ' } });
+        fireEvent.click(use);
+        expect(onAdminKey).toHaveBeenCalledWith('admin-123');
+    });
+
+    it('asks for no key on GAIA\'s own server', () => {
+        render(<TestStep run={runStatus([], { state: 'failed', tests: refused })} expected={[]} names={NAMES} catalog={[QWEN]} busy={false} onRetry={vi.fn()} />);
+        expect(screen.queryByLabelText("The server's admin key")).not.toBeInTheDocument();
+    });
+});

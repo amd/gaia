@@ -34,7 +34,7 @@ describe("external links go through the scheme allow-list", () => {
     const handler = MAIN.slice(start, MAIN.indexOf("});", start));
     expect(handler.indexOf("isAllowedExternalUrl(url)")).toBeGreaterThan(-1);
     expect(handler.indexOf("isAllowedExternalUrl(url)")).toBeLessThan(
-      handler.indexOf("shell.openExternal(url)")
+      handler.indexOf("openExternalSafely(shell, url")
     );
     expect(handler).toContain('return { action: "deny" }');
   });
@@ -45,7 +45,7 @@ describe("external links go through the scheme allow-list", () => {
     const handler = MAIN.slice(start, MAIN.indexOf("\n  });", start));
     expect(handler).toContain("event.preventDefault()");
     expect(handler.indexOf("isAllowedExternalUrl(url)")).toBeLessThan(
-      handler.indexOf("shell.openExternal(url)")
+      handler.indexOf("openExternalSafely(shell, url")
     );
   });
 
@@ -75,7 +75,7 @@ describe("backend port selection fails loudly", () => {
 
 describe("crash-loop safe mode (issue #938)", () => {
   test("safe mode is decided from the counter at the threshold", () => {
-    expect(MAIN).toContain("const _crashCount = readCount(() => os.homedir());");
+    expect(MAIN).toContain("const _crashCount = readCount(() => os.homedir(), app.getVersion());");
     expect(MAIN).toContain("const _inSafeMode = _crashCount >= SAFE_MODE_THRESHOLD;");
   });
 

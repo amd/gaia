@@ -32,6 +32,37 @@ def add_parser(subparsers) -> None:
     share.add_argument("backend", choices=["claude", "codex"])
     share.add_argument("--summary", required=True)
     share.add_argument("--context-file", type=Path, required=True)
+    fix = commands.add_parser(
+        "fix",
+        help="Run a coding agent on a problem in a worktree of this GAIA's source",
+    )
+    fix.add_argument("problem", help="What is wrong, in your own words")
+    fix.add_argument(
+        "--coder",
+        choices=["gaia", "claude-code"],
+        help="Who does the work: GAIA on DeepSeek, or the Claude Code CLI "
+        "(default: the coder chosen on the Developer screen, else gaia)",
+    )
+    fix.add_argument(
+        "--model",
+        help="The coder's model (default: fireworks.deepseek-v4p1-flash for gaia, "
+        "claude-opus-5-5 for claude-code)",
+    )
+    fix.add_argument(
+        "--repo", type=Path, help="A GAIA clone to fix (default: the one running)"
+    )
+    fix.add_argument(
+        "--worktrees-dir",
+        type=Path,
+        help="Where fix worktrees are made (default: ~/gaia-fixes)",
+    )
+    fix.add_argument(
+        "--time-limit",
+        type=int,
+        default=1800,
+        help="Seconds the coder may run (default: 1800)",
+    )
+    fix.add_argument("--json", action="store_true", help="Print the result as JSON")
     for action in ("status", "revoke", "approve-code", "open", "append"):
         child = commands.add_parser(action)
         child.add_argument("job_id")
@@ -48,7 +79,35 @@ def _consent(backend: str, content: str) -> None:
         raise PermissionError("Sharing declined; no data sent")
 
 
+def _fix(args) -> None:
+    from gaia import developer_mode
+    from gaia.engineering import coder
+
+    if not (args.developer_mode or developer_mode.is_requested()):
+        raise PermissionError(
+            "Fixing GAIA's own code needs developer mode. Turn it on in Settings › "
+            "Developer (or /developer in the terminal UI), or pass --developer-mode."
+        )
+    result = coder.start_fix(
+        args.problem,
+        coder=args.coder,
+        model=args.model,
+        repo=args.repo,
+        worktrees_dir=args.worktrees_dir,
+        time_limit_s=args.time_limit,
+    )
+    if args.json:
+        print(json.dumps(result.as_dict(), indent=2, ensure_ascii=False))
+        return
+    print("\n".join(coder.describe(result)))
+    if result.answer:
+        print("\n" + result.answer)
+
+
 def run(args) -> None:
+    if args.engineering_action == "fix":
+        _fix(args)
+        return
     from gaia.engineering.service import EngineeringService
     from gaia.engineering.store import clean_context
 
