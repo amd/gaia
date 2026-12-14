@@ -400,7 +400,12 @@ std::string toolCategory(const ToolInfo& t) {
         {"list_indexed_documents", "rag"}, {"query_specific_file", "rag"}, {"search_indexed_chunks", "rag"},
         {"rag_status", "rag"}, {"dump_document", "rag"}, {"summarize_document", "rag"}, {"add_watch_directory", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
-        {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"}, {"transcribe_audio", "audio"},
+        {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"},
+        {"generate_music", "audio_generation"}, {"generate_sound_effect", "audio_generation"},
+        {"list_audio_generation_models", "audio_generation"}, {"text_to_speech", "audio"}, {"export_transcript", "audio"}, {"refine_transcript", "audio"},
+        {"analyze_transcript", "audio"},
+        {"transcribe_media", "audio"},
+        {"dictate_document", "dictation"}, {"transcribe_audio", "audio"},
         {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"},
         {"search_skill_hub", "skills"}, {"install_skill", "skills"}, {"remove_skill", "skills"},
         {"list_automations", "automations"}, {"create_automation", "automations"}, {"edit_automation", "automations"},
@@ -1634,6 +1639,8 @@ private:
         if (action == "web_search") return "Searching the web";
         if (action == "take_screenshot") return "Taking screenshot";
         if (action == "generate_image") return "Generating image";
+        if (action == "generate_music") return "Generating music";
+        if (action == "generate_sound_effect") return "Generating sound effect";
         if (action == kPathAccessPrompt) return "Accessing a folder or file";
         std::string label = action;
         std::replace(label.begin(), label.end(), '_', ' ');

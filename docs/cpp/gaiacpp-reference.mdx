@@ -272,6 +272,10 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_RESEND_REASONING` | gaiacpp | `1` under `-p` | `0` stops a `-p` run sending a reply's reasoning back within the turn |
 | `GAIA_SESSION_KIND` | gaiacpp | unset | Keeps a listing beside the history file so a host can show and reopen the `--stdio` session, when `--session-kind` is not passed |
 | `GAIA_SHELL_STATE` | library | - | Not a setting: a `ShellSession` never carries it from one command to the next |
+| `GAIA_SKILL_AUTOLOAD` | gaiacpp | off | `1` loads a built-in skill that clearly fits the request before the turn, instead of only naming it; `0` keeps it off |
+| `GAIA_SKILL_AUTOLOAD_MARGIN` | gaiacpp | `0.03` | How far a skill must lead the rest to load before the turn |
+| `GAIA_SKILL_AUTOLOAD_TAU` | gaiacpp | `0.40` | Lowest score a skill loads before the turn at |
+| `GAIA_SKILL_SUGGEST` | gaiacpp | on | `0` stops naming the skill that fits each request. Hints need an embedding model (`--embedding-model`) |
 | `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |
@@ -368,6 +372,14 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Images | `take_screenshot` | Ask | Only with `--screenshots` |
 | Images | `generate_image` | Ask | Only with `--image-model` |
 | Audio | `transcribe_audio` | Free | Only with `--transcribe-model` |
+| Audio, on demand | `generate_music` (WAV music from an ACE-Step model), `generate_sound_effect` (a WAV sound effect from a ThinkSound or OpenMOSS model) | Ask | Always |
+| Audio, on demand | `list_audio_generation_models` (the downloaded music and sound-effect models) | Free | Always |
+| Audio, on demand | `text_to_speech` (text read into one WAV or MP3 with GAIA's Kokoro voice) | Free | Windows and Linux |
+| Audio, on demand | `transcribe_media` (an audio or video file of any length decoded with ffmpeg and transcribed by Lemonade's Whisper, saved to `~/.gaia/transcripts/` with its timings) | Free | All |
+| Audio, on demand | `refine_transcript` (a raw transcript split into speaker turns, named by the chat model, with timestamps) | Free | All |
+| Audio, on demand | `analyze_transcript` (every matching item across a whole recording, with timestamps, saved as a Markdown report) | Free | All |
+| Audio, on demand | `export_transcript` (a timed transcript as SRT or VTT subtitles, or text with timestamps) | Free | All |
+| Audio, on demand | `dictate_document` (a PDF, Word, Excel, PowerPoint, text or Markdown file read aloud into one MP3 or WAV) | Free | Windows and Linux |
 | Helpers | `delegate_task` | Free | Not with `--max-helpers 0`, nor on the compact tier unless `--max-helpers` is above 0 |
 | Command-line tools | `check_cli_setup` | Free | Always |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |

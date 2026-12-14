@@ -168,6 +168,9 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"allow_path_access": RiskAccess,
 	// Not a tool: the agent asking whether to read this folder's CLAUDE.md, AGENTS.md and skills.
 	"trust_project_folder": RiskWrite,
+
+	"generate_music":        RiskWrite,
+	"generate_sound_effect": RiskWrite,
 }
 
 // actionTitles is the question the prompt asks, in words. The tool name is the
@@ -209,6 +212,9 @@ var actionTitles = map[string]string{
 	"forward_message":      "Forward this email?",
 	"discard_draft":        "Delete this draft?",
 	"update_draft":         "Change this draft?",
+
+	"generate_music":        "Create this music?",
+	"generate_sound_effect": "Create this sound effect?",
 
 	// gaiacpp's names for its gated tools.
 	"bash_execute":      "Run this command?",

@@ -19,6 +19,7 @@
 #include <gaia/automation_store.h>
 #include <gaia/document_index.h>
 #include <gaia/document_items.h>
+#include <gaia/skill_suggester.h>
 #include <gaia/egress.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
@@ -75,6 +76,13 @@ public:
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
         // Corrections to skills kept in memory are applied when a skill loads, as on the Python agent.
         bool learnedSkills = true;
+        // Name the installed skills that fit each request, when an embedding model is set
+        // (embeddingModel). GAIA_SKILL_SUGGEST overrides it.
+        bool skillSuggestions = true;
+        // Load the clearest match before the turn instead of only naming it. Off unless asked
+        // for; GAIA_SKILL_AUTOLOAD overrides it. Only on GAIA's own embedder, which the
+        // floors were chosen on.
+        bool skillAutoload = false;
         // The tools to review, dismiss and undo skill corrections suggested while idle. Off unless asked for.
         bool learning = false;
         // Folders the tools may touch; empty = the working directory. Ignored
@@ -104,6 +112,8 @@ public:
         std::string transcribeModel; // empty = no transcribe_audio
         std::string audioBaseUrl;    // empty = the agent's endpoint
         bool imageTools = true;      // generate_image / list_sd_models (reads GAIA config.json)
+        bool audioGeneration = true; // generate_music / generate_sound_effect, on demand
+        bool speech = true;          // text_to_speech, on demand (Windows and Linux)
         std::string imageModel;      // empty = read image_model from config.json (default SDXL-Turbo)
         bool screenshots = false;    // take_screenshot (off unless asked: privacy)
         // The shell this agent's commands run in; unset = one per process.
@@ -619,6 +629,19 @@ private:
     std::unique_ptr<LemonadeClient> embedClient_;
     std::unique_ptr<DocumentIndex> docs_;
     DocumentItems items_;  // this turn's "list every item" inventory
+    // Naming, or loading, the skills that fit this turn's request.
+    void suggestSkills();
+    std::vector<std::string> autoloadSkills(const std::vector<std::string>& names,
+                                            const std::map<std::string, Skill>& listed,
+                                            std::vector<std::string>& left);
+    std::vector<std::vector<float>> embedForSkills(const std::vector<std::string>& texts);
+    std::unique_ptr<SkillSuggester> suggester_;
+    std::unique_ptr<LemonadeClient> skillEmbedClient_;
+    std::string skillEmbedModel_;          // chosen on the first call
+    std::set<std::string> skillsSeenLoaded_;  // loaded at some point this session, by anyone
+    std::string turnSkillHint_;            // guarded by turnListingMu_
+    std::string skillSuggestWarned_;
+    bool skillAutoloadWarned_ = false;
     /// The instructions of each loaded skill built on extract_document_items.
     std::string extractionInstructions();
     /// Whether this turn is one the extraction tools are for; shows them to the model when it is.

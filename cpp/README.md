@@ -240,6 +240,10 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_RESEND_REASONING` | gaiacpp | `1` under `-p` | `0` stops a `-p` run sending a reply's reasoning back within the turn |
 | `GAIA_SESSION_KIND` | gaiacpp | unset | Keeps a listing beside the history file so a host can show and reopen the `--stdio` session, when `--session-kind` is not passed |
 | `GAIA_SHELL_STATE` | library | - | Not a setting: a `ShellSession` never carries it from one command to the next |
+| `GAIA_SKILL_AUTOLOAD` | gaiacpp | off | `1` loads a built-in skill that clearly fits the request before the turn, instead of only naming it; `0` keeps it off |
+| `GAIA_SKILL_AUTOLOAD_MARGIN` | gaiacpp | `0.03` | How far a skill must lead the rest to load before the turn |
+| `GAIA_SKILL_AUTOLOAD_TAU` | gaiacpp | `0.40` | Lowest score a skill loads before the turn at |
+| `GAIA_SKILL_SUGGEST` | gaiacpp | on | `0` stops naming the skill that fits each request. Hints need an embedding model (`--embedding-model`) |
 | `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |
@@ -327,6 +331,7 @@ The public headers, and which ones are stable:
 | `gaia/data_analysis.h` | Experimental | analyze_data_file: totals, groups and trends computed from a CSV, TSV or Excel file, so the model reports figures the tool counted and never adds up rows itself |
 | `gaia/database.h` | Experimental | SQLite-backed structured persistence for GAIA agents |
 | `gaia/desktop_tools.h` | Experimental | notify_desktop and list_windows: a desktop notification, and the titles of the open windows |
+| `gaia/dictation.h` | Experimental | Turn a document's text into what a text-to-speech voice should say |
 | `gaia/document_index.h` | Experimental | DocumentIndex: index documents into page-tagged chunks and retrieve the ones that answer a question |
 | `gaia/document_items.h` | Experimental | Listing every item in a long text document: the document is read in small overlapping pages, each page is asked for its items twice (the second pass looks only for what the first missed), every item must quote the page word for word, and the same item found on two pages is merged by where it sits in the source |
 | `gaia/document_summary.h` | Experimental | summarize_document: a summary of a whole indexed document, however long |
@@ -363,9 +368,14 @@ The public headers, and which ones are stable:
 | `gaia/skill_overlay.h` | Experimental | The learned overlay on an authored skill: corrections kept in agent memory (the skill_deltas table) and composed over SKILL.md when the skill loads |
 | `gaia/skill_sets.h` | Experimental | Declarative skill sets |
 | `gaia/skill_signing.h` | Experimental | Verifies a skill bundle's `SIGNATURE.json` as the Python runtime does |
+| `gaia/skill_suggester.h` | Experimental | Naming the installed skills that fit a request, at the start of a turn |
+| `gaia/speech.h` | Experimental | GAIA's local voice: Lemonade's Kokoro speech model, and the pieces that turn a reply from it into one WAV or MP3 file |
+| `gaia/speech_to_text.h` | Experimental | transcribe_media's engine: the port of gaiapy's gaia.audio.lemonade_asr |
 | `gaia/sse_parser.h` | Experimental | SSE (Server-Sent Events) parser for OpenAI-compatible streaming endpoints |
 | `gaia/tool_draft.h` | Experimental | Live drafts of a tool call still being written by the model |
 | `gaia/tool_registry.h` | Stable | Tool registry for agent tools |
+| `gaia/transcript.h` | Experimental | A transcript's saved timings and the files written from them: the port of the timing and subtitle half of gaiapy's gaia.audio.transcript_analysis |
+| `gaia/transcript_analysis.h` | Experimental | analyze_transcript's engine: the port of gaiapy's gaia.audio.transcript_analysis |
 | `gaia/tui_app.h` | Experimental | Interactive fullscreen TUI for a GAIA agent, built on FTXUI |
 | `gaia/tui_markdown.h` | Experimental | Markdown to FTXUI element renderer |
 | `gaia/tui_transcript.h` | Experimental | Transcript model for the interactive TUI |

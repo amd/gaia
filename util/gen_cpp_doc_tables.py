@@ -246,6 +246,22 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "Not a setting: a `ShellSession` never carries it from one command to the next",
     ),
+    "GAIA_SKILL_AUTOLOAD": EnvVar(
+        "off",
+        "`1` loads a built-in skill that clearly fits the request before the turn, "
+        "instead of only naming it; `0` keeps it off",
+    ),
+    "GAIA_SKILL_AUTOLOAD_MARGIN": EnvVar(
+        "`0.03`", "How far a skill must lead the rest to load before the turn"
+    ),
+    "GAIA_SKILL_AUTOLOAD_TAU": EnvVar(
+        "`0.40`", "Lowest score a skill loads before the turn at"
+    ),
+    "GAIA_SKILL_SUGGEST": EnvVar(
+        "on",
+        "`0` stops naming the skill that fits each request. Hints need an "
+        "embedding model (`--embedding-model`)",
+    ),
     "GAIA_STEP_LOG": EnvVar(
         "-",
         "File that gets one JSON line per model call and tool call, as each finishes",

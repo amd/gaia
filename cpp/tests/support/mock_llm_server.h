@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <httplib.h>
+#include <nlohmann/json.hpp>
 
 // gaia_testing compiles this under its own namespace, so the installed library
 // defines no bench:: symbols that could collide with an embedder's.
@@ -185,6 +186,45 @@ public:
         modelsList_ = body;
     }
 
+    /// Serve POST /api/v1/embeddings: `vectorFor` gives the vector for each input text.
+    /// Without it the route answers 404, as a server with no embedding model does.
+    void setEmbeddings(std::function<std::vector<float>(const std::string& text)> vectorFor) {
+        std::lock_guard<std::mutex> lk(mu_);
+        vectorFor_ = std::move(vectorFor);
+    }
+
+    /// What POST /api/v1/audio/generations answers with from now on (404 until set).
+    void setAudioGeneration(const std::string& body, const std::string& contentType = "audio/wav", int status = 200) {
+        std::lock_guard<std::mutex> lk(mu_);
+        audioBody_ = body;
+        audioType_ = contentType;
+        audioStatus_ = status;
+    }
+
+    /// What POST /api/v1/audio/speech answers with, given the request's JSON (404 until set).
+    void setSpeech(std::function<std::pair<std::string, std::string>(const nlohmann::json&)> reply) {
+        std::lock_guard<std::mutex> lk(mu_);
+        speech_ = std::move(reply);
+    }
+
+    /// Every request body posted to /api/v1/audio/speech, in order.
+    std::vector<std::string> speechBodies() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return speechBodies_;
+    }
+
+    /// Every request body posted to /api/v1/audio/generations, in order.
+    std::vector<std::string> audioGenerationBodies() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return audioBodies_;
+    }
+
+    /// Every text sent to /api/v1/embeddings so far, in order.
+    std::vector<std::string> embeddedTexts() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return embeddedTexts_;
+    }
+
     /// Body every later POST /api/v1/pull answers with, as an event stream (one
     /// `complete` event by default).
     void setPullStream(const std::string& rawSse) {
@@ -308,6 +348,43 @@ private:
             ++modelsCount_;
             std::lock_guard<std::mutex> lk(mu_);
             res.set_content(modelsList_, "application/json");
+        });
+
+        server_->Post("/api/v1/audio/speech", [this](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lk(mu_);
+            speechBodies_.push_back(req.body);
+            if (!speech_) {
+                res.status = 404;
+                return;
+            }
+            const auto [body, type] = speech_(nlohmann::json::parse(req.body));
+            res.set_content(body, type);
+        });
+
+        server_->Post("/api/v1/audio/generations", [this](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lk(mu_);
+            audioBodies_.push_back(req.body);
+            res.status = audioStatus_;
+            res.set_content(audioBody_, audioType_);
+        });
+
+        server_->Post("/api/v1/embeddings", [this](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (!vectorFor_) {
+                res.status = 404;
+                res.set_content(R"({"error":{"message":"no embedding model is loaded"}})", "application/json");
+                return;
+            }
+            const nlohmann::json body = nlohmann::json::parse(req.body, nullptr, false);
+            nlohmann::json data = nlohmann::json::array();
+            if (body.is_object() && body.contains("input") && body["input"].is_array()) {
+                for (const auto& input : body["input"]) {
+                    const std::string text = input.is_string() ? input.get<std::string>() : std::string();
+                    embeddedTexts_.push_back(text);
+                    data.push_back({{"index", data.size()}, {"embedding", vectorFor_(text)}});
+                }
+            }
+            res.set_content(nlohmann::json{{"object", "list"}, {"data", data}}.dump(), "application/json");
         });
 
         server_->Post("/api/v1/chat/completions",
@@ -523,6 +600,14 @@ private:
     bool reportModelLoaded_ = true;
     std::atomic<int> loadStatus_{200};
     std::string modelsList_ = kModelsList;
+    std::function<std::vector<float>(const std::string&)> vectorFor_;
+    std::vector<std::string> embeddedTexts_;
+    std::string audioBody_ = R"({"error":{"message":"no audio model"}})";
+    std::string audioType_ = "application/json";
+    int audioStatus_ = 404;
+    std::vector<std::string> audioBodies_;
+    std::function<std::pair<std::string, std::string>(const nlohmann::json&)> speech_;
+    std::vector<std::string> speechBodies_;
     std::string health_;
     std::string loadError_ = R"({"error":"load refused"})";
     std::string pullStream_ = "event: complete\ndata: {\"file_index\":1,\"total_files\":1,\"percent\":100}\n\n";

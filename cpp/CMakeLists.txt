@@ -317,6 +317,7 @@ add_library(gaia_core
     src/skill_yaml.cpp
     src/skill_sets.cpp
     src/skill_library.cpp
+    src/skill_suggester.cpp
     src/skill_overlay.cpp
     src/skill_signing.cpp
     src/database.cpp
@@ -331,6 +332,11 @@ add_library(gaia_core
     src/automation_store.cpp
     src/replace_file.cpp
     src/media_tools.cpp
+    src/speech.cpp
+    src/dictation.cpp
+    src/transcript.cpp
+    src/transcript_analysis.cpp
+    src/speech_to_text.cpp
     src/clipboard_tools.cpp
     src/desktop_tools.cpp
     src/keyring.cpp
@@ -713,6 +719,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_egress.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
+        tests/test_skill_suggester.cpp
         tests/test_skill_overlay.cpp
         tests/test_learned_skills.cpp
         tests/test_skill_learning.cpp
@@ -731,6 +738,10 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_hub_tools.cpp
         tests/test_embedded_skills.cpp
         tests/test_media_tools.cpp
+        tests/test_speech.cpp
+        tests/test_dictation.cpp
+        tests/test_transcript.cpp
+    tests/test_speech_to_text.cpp
         tests/test_clipboard_tools.cpp
         tests/test_desktop_tools.cpp
         tests/test_text_util.cpp

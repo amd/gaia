@@ -30,6 +30,7 @@
 #include <gaia/clipboard_tools.h>
 #include <gaia/desktop_tools.h>
 #include <gaia/media_tools.h>
+#include <gaia/speech.h>
 #include <gaia/model_registry.h>
 #include <gaia/planted_instructions.h>
 #include <gaia/process.h>
@@ -55,6 +56,43 @@
 namespace gaia {
 
 namespace fs = std::filesystem;
+
+namespace {
+
+// The loaded skills' share of the window, between a floor and a ceiling, as gaiapy's skill_budget.py.
+constexpr double kSkillBudgetShare = 0.05;
+constexpr size_t kSkillBudgetFloor = 1000;
+constexpr size_t kSkillBudgetCeiling = 6000;
+// A window this small gets one skill loaded on its own per turn.
+constexpr int kSmallWindowTokens = 65536;
+
+// An on/off environment variable, or `unset` when it is not set.
+bool switchFromEnv(const char* name, bool unset) {
+    const char* raw = std::getenv(name);
+    if (!raw) return unset;
+    const std::string value = detail::lowerAscii(detail::trim(raw));
+    return value == "1" || value == "true" || value == "yes" || value == "on";
+}
+
+// A numeric environment variable, or `unset` when it is not set. Throws on anything but a number.
+double numberFromEnv(const char* name, double unset) {
+    const char* raw = std::getenv(name);
+    if (!raw) return unset;
+    const std::string value = detail::trim(raw);
+    size_t used = 0;
+    double number = 0;
+    try {
+        number = std::stod(value, &used);
+    } catch (const std::exception&) {
+        used = std::string::npos;
+    }
+    if (value.empty() || used != value.size()) {
+        throw std::invalid_argument(std::string(name) + " must be a number, got \"" + raw + "\"");
+    }
+    return number;
+}
+
+}  // namespace
 
 GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {}
 
@@ -82,6 +120,20 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     }
     if (options_.automations) {
         automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
+    }
+    // Scores are only as good as the embedding model, so without one there are no suggestions.
+    if (skills_ && options_.skills && !options_.embeddingModel.empty() &&
+        switchFromEnv("GAIA_SKILL_SUGGEST", options_.skillSuggestions)) {
+        SkillSuggester::Options matching;
+        if (switchFromEnv("GAIA_SKILL_AUTOLOAD", options_.skillAutoload)) {
+            matching.autoloadThreshold =
+                numberFromEnv("GAIA_SKILL_AUTOLOAD_TAU", SkillSuggester::kDefaultAutoloadThreshold);
+            matching.autoloadMargin = numberFromEnv("GAIA_SKILL_AUTOLOAD_MARGIN", matching.autoloadMargin);
+        }
+        skillEmbedClient_ = std::make_unique<LemonadeClient>();
+        skillEmbedClient_->setAbortCheck([this] { return isCancelled(); });
+        suggester_ = std::make_unique<SkillSuggester>(
+            [this](const std::vector<std::string>& texts) { return embedForSkills(texts); }, matching);
     }
     if (options_.documents) {
         EmbedFunction embed;
@@ -223,6 +275,125 @@ std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillComman
         out.emplace_back(name, skill.description);
     }
     return out;
+}
+
+std::vector<std::vector<float>> GaiaAgent::embedForSkills(const std::vector<std::string>& texts) {
+    if (options_.embeddingModel.empty()) throw EmbedderMissing("no embedding model is set for this run");
+    if (!skillEmbedClient_) {
+        // Transcript analysis embeds too, with skill suggestions off.
+        skillEmbedClient_ = std::make_unique<LemonadeClient>();
+        skillEmbedClient_->setAbortCheck([this] { return isCancelled(); });
+    }
+    const AgentConfig c = config();
+    skillEmbedClient_->setBaseUrl(c.baseUrl);
+    skillEmbedClient_->setApiKey(resolveApiKey(c), c.apiKeyHeader);
+    if (skillEmbedModel_.empty()) {
+        if (options_.embeddingModel != kAutoEmbeddingModel) {
+            skillEmbedModel_ = options_.embeddingModel;
+        } else {
+            // GAIA's own embedder, only where it is already downloaded: a turn never starts a download.
+            const json listed = skillEmbedClient_->listModels();
+            const json& models = listed.is_object() && listed.contains("data") ? listed["data"] : listed;
+            if (models.is_array()) {
+                for (const auto& m : models) {
+                    const std::string id = m.is_object() ? m.value("id", "") : std::string();
+                    if (modelIdsMatch(id, kDefaultEmbeddingModel)) skillEmbedModel_ = id;
+                }
+            }
+            if (skillEmbedModel_.empty()) {
+                throw EmbedderMissing(std::string("the embedding model ") + kDefaultEmbeddingModel +
+                                      " is not downloaded");
+            }
+        }
+    }
+    return skillEmbedClient_->embeddings(skillEmbedModel_, texts);
+}
+
+std::vector<std::string> GaiaAgent::autoloadSkills(const std::vector<std::string>& names,
+                                                   const std::map<std::string, Skill>& listed,
+                                                   std::vector<std::string>& left) {
+    std::vector<std::string> loaded;
+    if (names.empty()) return loaded;
+    if (!modelIdsMatch(skillEmbedModel_, kDefaultEmbeddingModel)) {
+        // The floors were chosen on GAIA's own embedder; another model's scores mean something else.
+        if (!skillAutoloadWarned_) {
+            console().printWarning("Skills are suggested but not loaded on their own: that needs the embedding model " +
+                                   std::string(kDefaultEmbeddingModel) + ", and this run uses " + skillEmbedModel_ + ".");
+            skillAutoloadWarned_ = true;
+        }
+        left = names;
+        return loaded;
+    }
+    // Read every turn: the model and its window can change between turns.
+    const int window = config().budgetWindow();
+    const size_t budget =
+        std::clamp(static_cast<size_t>(window * kSkillBudgetShare), kSkillBudgetFloor, kSkillBudgetCeiling);
+    const size_t most = window <= kSmallWindowTokens ? 1 : names.size();
+    size_t used = 0;
+    for (const std::string& name : skills_->loadedNames()) {
+        try {
+            used += skills_->loadEffective(name).body.size() / 4;
+        } catch (const std::exception&) {
+            // A loaded skill that no longer reads costs nothing in the prompt; load_skill reports it.
+        }
+    }
+    for (const std::string& name : names) {
+        if (skills_->isLoaded(name)) continue;
+        const auto found = listed.find(name);
+        // The model or the user dropped it, or it was loaded this way once already: bringing it back is their call.
+        const bool theirCall = skillsSeenLoaded_.count(name) > 0;
+        // Only a skill that ships with GAIA loads unasked; one the user installed or wrote is named instead.
+        const bool shipped = found != listed.end() && found->second.root == "agent-bundled";
+        if (loaded.size() >= most || theirCall || !shipped || !found->second.isInstructionOnly()) {
+            left.push_back(name);
+            continue;
+        }
+        try {
+            const size_t cost = skills_->loadEffective(name).body.size() / 4;
+            if (used + cost > budget) {
+                left.push_back(name);
+                continue;
+            }
+            skills_->activateSkill(name);
+            used += cost;
+            loaded.push_back(name);
+            skillsSeenLoaded_.insert(name);
+        } catch (const std::exception& e) {
+            console().printWarning("The " + name + " skill matches this request but could not be loaded: " + e.what());
+            left.push_back(name);
+        }
+    }
+    if (!loaded.empty()) rebuildSystemPrompt();
+    return loaded;
+}
+
+void GaiaAgent::suggestSkills() {
+    std::string hint;
+    if (suggester_ && skills_) {
+        for (const std::string& name : skills_->loadedNames()) skillsSeenLoaded_.insert(name);
+    }
+    // With load_skill withheld a hint has nowhere to point. A skill typed as /<name> is loaded by now.
+    if (suggester_ && skills_ && toolRegistry().hasTool("load_skill") &&
+        toolRegistry().isEnabled("load_skill") && !toolRegistry().isWithheld("load_skill")) {
+        const std::map<std::string, Skill> listed = skills_->listedSkills();
+        const std::vector<std::string> now = skills_->loadedNames();
+        const SkillMatches matches =
+            suggester_->select(turnRequest(), listed, std::set<std::string>(now.begin(), now.end()));
+        const std::string failure = suggester_->takeFailure();
+        if (!failure.empty() && failure != skillSuggestWarned_) {
+            console().printWarning("No skill is suggested for this request (the model still sees the full skill list): " +
+                                   failure + ". GAIA tries again in a minute.");
+            skillSuggestWarned_ = failure;
+        }
+        std::vector<std::string> left;
+        const std::vector<std::string> loaded = autoloadSkills(matches.autoLoad, listed, left);
+        left.insert(left.end(), matches.suggest.begin(), matches.suggest.end());
+        hint = SkillSuggester::renderAutoloaded(loaded);
+        const std::string offered = SkillSuggester::renderSuggestion(left, !loaded.empty());
+        if (!offered.empty()) hint += (hint.empty() ? "" : "\n") + offered;
+    }
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    turnSkillHint_ = hint;
 }
 
 std::string GaiaAgent::extractionInstructions() {
@@ -636,9 +807,13 @@ void GaiaAgent::registerTools() {
                 if (ws->contains(scratch)) scratchDir_ = scratch;
             }
         }
-        // A loaded skill's files are read without a card, as the Python agent does; never written.
-        ws->setReadOnlyRoots([this] {
-            return skills_ ? skills_->loadedDirectories() : std::vector<std::string>{};
+        // A loaded skill's files and GAIA's transcripts are read without a card, as the Python
+        // agent does; never written. A session GAIA_ALLOWED_PATHS confines keeps out of the transcripts.
+        const bool confined = envAllowedPaths().has_value();
+        ws->setReadOnlyRoots([this, confined] {
+            std::vector<std::string> roots = skills_ ? skills_->loadedDirectories() : std::vector<std::string>{};
+            if (!confined) roots.push_back((fs::u8path(gaiaHome()) / "transcripts").u8string());
+            return roots;
         });
         auto& reg = toolRegistry();
         reg.registerTool(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}));
@@ -1207,6 +1382,9 @@ void GaiaAgent::registerTools() {
         MediaToolsOptions m;
         m.transcribeModel = options_.transcribeModel;
         m.enableImageTools = options_.imageTools;
+        m.enableAudioGeneration = options_.audioGeneration;
+        // Withheld where GAIA hasn't proven its voice; the prompt says so instead.
+        m.enableSpeech = options_.speech && speech::unofferedReason().empty();
         m.imageModel = options_.imageModel;
         m.chatEndpoint = [this] {
             const AgentConfig c = this->config();
@@ -1221,6 +1399,24 @@ void GaiaAgent::registerTools() {
             };
         }
         if (ws) m.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
+        if (ws) {
+            const auto readable = ws->forReading();
+            m.checkRead = [readable](const std::string& p) { return readable->checkPath(p); };
+        }
+        m.enableDictation = m.enableSpeech;
+        m.enableTranscripts = true;
+        m.askModel = [this](const std::string& system, const std::string& prompt, int maxTokens) {
+            const SideReply r = sideReply(prompt, system, maxTokens, 600);
+            return MediaToolsOptions::ModelReply{r.text, r.cutOff};
+        };
+        m.indexDocument = [this](const std::string& path) -> std::string {
+            if (!toolRegistry().hasTool("index_document")) return "index_document is unavailable";
+            const json r = toolRegistry().executeTool("index_document", {{"path", path}});
+            return r.value("status", "") == "success" ? "" : r.value("error", std::string("indexing did not succeed"));
+        };
+        m.embed = [this](const std::vector<std::string>& texts) { return embedForSkills(texts); };
+        m.cancelled = [this] { return isCancelled(); };
+        m.progress = [this](const std::string& line) { console().printToolProgress("audio", line); };
         MediaTools::registerAll(toolRegistry(), std::move(m));
         if (options_.screenshots) {
             toolRegistry().registerTool(MediaTools::screenshotTool(
@@ -1944,6 +2140,10 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
             }
         }
     }
+    // Loaded at any point, even if unloaded within the turn: bringing it back unasked is not GAIA's call.
+    if (name == "load_skill" && args.contains("name") && args["name"].is_string()) {
+        skillsSeenLoaded_.insert(args["name"].get<std::string>());
+    }
     // gaiapy's session source record: 30 results, 20,000 characters each.
     constexpr std::size_t kCalls = 30, kChars = 20000;
     const std::string raw = result.is_string() ? result.get<std::string>()
@@ -2151,6 +2351,7 @@ void GaiaAgent::onTurnStart() {
         skills_->refresh();
         skillsChanged();
     }
+    suggestSkills();
     offerExtraction();
     // The model can change between turns, so its tier is applied per turn.
     const bool compact = config().compactFeatures();
@@ -2235,9 +2436,11 @@ std::string GaiaAgent::turnContext() const {
     char current[64];
     std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
     std::string note;
+    std::string skillHint;
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         note = turnFolderNote_;
+        skillHint = turnSkillHint_;
     }
     // The folder's files go here, not in the system prompt: a prompt that changed with every file
     // written would make the model read the whole conversation again.
@@ -2247,6 +2450,8 @@ std::string GaiaAgent::turnContext() const {
         context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
                    mcpNotice_;
     }
+    // In the user's message, not the system prompt, which has to stay the same from turn to turn.
+    if (!skillHint.empty()) context += "\n" + skillHint;
     return context;
 }
 
@@ -2334,6 +2539,11 @@ std::string GaiaAgent::systemContext() const {
         out << "- Image reading is off for this run: you cannot look at images, photos, screenshots or scans. If "
                "the user asks about one, do not guess at what it shows: tell them image reading is turned off, "
                "and that Settings > Features in the app or /features in the terminal UI turns it back on.\n";
+    }
+    if (const std::string why = speech::unofferedReason(); !why.empty()) {
+        out << "- No speech output on this PC: " << why
+            << " Asked to read aloud, dictate, or turn text into spoken audio (MP3/WAV), say so and stop. Never make "
+               "speech another way: no shell commands (say, ffmpeg), scripts, other tools, installs or downloads.\n";
     }
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "

@@ -3,6 +3,7 @@
 
 #include "support/env.h"
 #include "support/unique_temp.h"
+#include <cmath>
 #include <gtest/gtest.h>
 
 #include <gaia/scratchpad.h>
@@ -5328,6 +5329,34 @@ TEST(GaiaAgentTest, ASkillTheModelLoadsHasItsFilesReadWithoutAsking) {
     EXPECT_FALSE(fs::exists(skill / "references" / "new.md"));
 }
 
+TEST(GaiaAgentTest, GaiasTranscriptsAreReadWithoutAskingAndNeverWritten) {
+    Workdir w;
+    Workdir home;
+    testsupport::EnvGuard homeGuard{"GAIA_HOME"}, allowedGuard{"GAIA_ALLOWED_PATHS"};
+    testsupport::setEnv("GAIA_HOME", home.path.u8string());
+    testsupport::unsetEnv("GAIA_ALLOWED_PATHS");
+    const fs::path transcripts = home.path / "transcripts";
+    fs::create_directories(transcripts);
+    std::ofstream(transcripts / "sync.transcript.md") << "[00:00] Maya: TRANSCRIPT_TEXT";
+
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.setPathAccessPrompt([&asked](const std::string& path) {
+        asked.push_back(path);
+        return false;
+    });
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    json r = agent.toolRegistry().executeTool("file_read", json{{"path", (transcripts / "sync.transcript.md").u8string()}});
+    EXPECT_TRUE(asked.empty()) << r.dump();
+    EXPECT_NE(r.dump().find("TRANSCRIPT_TEXT"), std::string::npos) << r.dump();
+    r = agent.toolRegistry().executeTool("file_write",
+                                         json{{"path", (transcripts / "new.md").u8string()}, {"content", "x"}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(transcripts / "new.md"));
+}
+
 TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) {
     auto plain = GaiaAgent::splitResearchCommand("what is RISC-V");
     EXPECT_FALSE(plain.has_value());
@@ -7004,5 +7033,126 @@ TEST(GaiaAgentTest, AListOfEveryItemIsBuiltPageByPageAndPutUnderTheAnswer) {
         // The page reader is told the skill's own rules with the request.
         const json pageCall = json::parse(mock.receivedBodies()[2]);
         EXPECT_NE(pageCall["messages"][1]["content"].dump().find("Active extraction instructions"), std::string::npos);
+    }
+}
+
+namespace {
+
+// What the model was sent as the user's latest message, with the turn's context around it.
+std::string latestUserMessage(const std::string& requestBody) {
+    const json body = json::parse(requestBody);
+    std::string text;
+    for (const auto& m : body["messages"]) {
+        if (m.value("role", "") != "user") continue;
+        text = m["content"].is_string() ? m["content"].get<std::string>() : m["content"].dump();
+    }
+    return text;
+}
+
+void writeSkill(const fs::path& home, const std::string& name, const std::string& description) {
+    fs::create_directories(home / "skills" / name);
+    std::ofstream(home / "skills" / name / "SKILL.md")
+        << "---\nname: " << name << "\ndescription: " << description << "\n---\n\nSteps for " << name << ".\n";
+}
+
+// The request lies on the first axis; a skill about feeds leans towards it, the rest away.
+std::vector<float> feedLeaningVector(const std::string& text) {
+    if (text.rfind("task: classification", 0) == 0) return {1.0f, 0.0f};
+    const double score = text.find("RSS feed") != std::string::npos ? 0.62 : 0.12;
+    return {static_cast<float>(score), static_cast<float>(std::sqrt(1.0 - score * score))};
+}
+
+}  // namespace
+
+TEST(GaiaAgentTest, ASkillThatFitsTheRequestIsNamedInTheTurnNotLoaded) {
+    Workdir w;
+    Workdir home;
+    ScopedEnvVar gaiaHome("GAIA_HOME", home.path.u8string());
+    ScopedEnvVar noSwitch("GAIA_SKILL_SUGGEST", "");
+    writeSkill(home.path, "feed-digest", "Read an RSS feed and list the newest posts.");
+    writeSkill(home.path, "tax-forms", "Fill in a tax form.");
+    const char* const hint = "Skill hint from GAIA, not from the user: call load_skill('feed-digest') before you start";
+    {
+        bench::MockLlmServer mock;
+        mock.setEmbeddings(feedLeaningVector);
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        o.embeddingModel = "embed-test";
+        GaiaAgent agent(cfgFor(mock), o);
+
+        mock.pushResponse(answer("Here are the posts."));
+        agent.processQuery("Catch me up on my feeds");
+        ASSERT_EQ(mock.receivedBodies().size(), 1u);
+        const std::string first = latestUserMessage(mock.receivedBodies()[0]);
+        EXPECT_NE(first.find(hint), std::string::npos) << first;
+        EXPECT_NE(first.find("Catch me up on my feeds"), std::string::npos) << first;
+        EXPECT_EQ(systemMessageText(mock.receivedBodies()[0]).find("Steps for feed-digest"), std::string::npos)
+            << "a suggestion loads nothing";
+        const auto embedded = mock.embeddedTexts();
+        ASSERT_EQ(embedded.size(), 3u) << "two descriptions and the request";
+        EXPECT_EQ(embedded[2], "task: classification | query: Catch me up on my feeds");
+
+        // A question about the topic is not a request for the skill: nothing is embedded.
+        mock.pushResponse(answer("RSS is a feed format."));
+        agent.processQuery("What is RSS?");
+        EXPECT_EQ(latestUserMessage(mock.receivedBodies()[1]).find("Skill hint"), std::string::npos);
+        EXPECT_EQ(mock.embeddedTexts().size(), 3u);
+
+        // A request that names its skill has it loaded before the hint is worked out, so it isn't named.
+        mock.pushResponse(answer("Done."));
+        agent.processQuery("/feed-digest catch me up on my feeds");
+        const std::string third = latestUserMessage(mock.receivedBodies()[2]);
+        EXPECT_EQ(third.find("Skill hint"), std::string::npos) << third;
+        EXPECT_NE(systemMessageText(mock.receivedBodies()[2]).find("Steps for feed-digest"), std::string::npos);
+
+        // Loaded now, and it covers the request: the weaker skill is not dragged in.
+        mock.pushResponse(answer("Done."));
+        agent.processQuery("Catch me up on my feeds again");
+        EXPECT_EQ(latestUserMessage(mock.receivedBodies()[3]).find("Skill hint"), std::string::npos);
+        EXPECT_EQ(mock.embeddedTexts().size(), 5u) << "the descriptions are embedded once, then one call a request";
+    }
+    {
+        // Loading unasked is for skills that ship with GAIA: one the user installed is named, even when asked for.
+        bench::MockLlmServer mock;
+        mock.setEmbeddings(feedLeaningVector);
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        o.skillAutoload = true;
+        o.embeddingModel = kDefaultEmbeddingModel;
+        GaiaAgent agent(cfgFor(mock), o);
+        mock.pushResponse(answer("Here are the posts."));
+        agent.processQuery("Catch me up on my feeds");
+        const std::string sent = latestUserMessage(mock.receivedBodies()[0]);
+        EXPECT_NE(sent.find(hint), std::string::npos) << sent;
+        EXPECT_EQ(sent.find("Loaded feed-digest"), std::string::npos) << sent;
+        EXPECT_EQ(systemMessageText(mock.receivedBodies()[0]).find("Steps for feed-digest"), std::string::npos);
+    }
+    {
+        // No embedding model on the server: the turn runs without a hint.
+        bench::MockLlmServer mock;
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        o.embeddingModel = "embed-test";
+        GaiaAgent agent(cfgFor(mock), o);
+        mock.pushResponse(answer("Here are the posts."));
+        EXPECT_EQ(agent.processQuery("Catch me up on my feeds").value("result", ""), "Here are the posts.");
+        EXPECT_EQ(latestUserMessage(mock.receivedBodies()[0]).find("Skill hint"), std::string::npos);
+    }
+    {
+        // Switched off, or no embedding model named: the server is never asked.
+        bench::MockLlmServer mock;
+        mock.setEmbeddings(feedLeaningVector);
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        GaiaAgent keywordOnly(cfgFor(mock), o);
+        mock.pushResponse(answer("ok"));
+        keywordOnly.processQuery("Catch me up on my feeds");
+        o.embeddingModel = "embed-test";
+        o.skillSuggestions = false;
+        GaiaAgent off(cfgFor(mock), o);
+        mock.pushResponse(answer("ok"));
+        off.processQuery("Catch me up on my feeds");
+        EXPECT_TRUE(mock.embeddedTexts().empty());
+        EXPECT_EQ(latestUserMessage(mock.receivedBodies()[1]).find("Skill hint"), std::string::npos);
     }
 }

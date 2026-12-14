@@ -198,6 +198,11 @@ std::string promptSummary(const std::string& tool, const json& args) {
         const std::string to = one("output_path");
         return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;
     }
+    if (tool == "generate_music" || tool == "generate_sound_effect") {
+        const std::string to = one("save_to");
+        const std::string p = clipCounted(visible(argOf(args, "prompt"), Shown::Line), 600);
+        return to.empty() ? p : p + "\nA copy saved to " + to;
+    }
     if (tool == "generate_image") {
         const std::string to = one("output_path");
         const std::string p = clipCounted(visible(argOf(args, "prompt"), Shown::Line), 600);
@@ -312,6 +317,14 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "rag_status") return "Checking the document index";
     if (tool == "add_watch_directory") return "Watching " + argOf(args, "directory");
     if (tool == "summarize_document") return "Summarizing " + argOf(args, "file_path");
+    if (tool == "generate_music") return "Making music";
+    if (tool == "generate_sound_effect") return "Making a sound effect";
+    if (tool == "text_to_speech") return "Speaking";
+    if (tool == "export_transcript") return "Exporting transcript";
+    if (tool == "transcribe_media") return "Transcribing " + argOf(args, "file_path");
+    if (tool == "refine_transcript") return "Naming the speakers";
+    if (tool == "analyze_transcript") return "Reading the recording";
+    if (tool == "dictate_document") return "Dictating " + argOf(args, "file_path");
     if (tool == "extract_document_items") return "Listing every item in " + argOf(args, "file_path");
     if (tool == "save_extracted_items") return "Saving the full list to " + argOf(args, "file_path");
     if (tool == "dump_document") return "Saving the text of " + argOf(args, "file_name");

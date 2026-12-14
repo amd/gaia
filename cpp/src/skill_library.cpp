@@ -642,14 +642,21 @@ void SkillLibrary::refresh() {
     }
 }
 
-std::string SkillLibrary::renderPrompt() const {
-    std::ostringstream out;
-    bool any = false;
+std::map<std::string, Skill> SkillLibrary::listedSkills() const {
+    std::map<std::string, Skill> out;
     for (const auto& [name, skill] : skills_) {
         const bool listed = std::any_of(roots_.begin(), roots_.end(), [&](const SkillRoot& r) {
             return r.label == skill.root && r.listed;
         });
-        if (!listed) continue;
+        if (listed) out.emplace(name, skill);
+    }
+    return out;
+}
+
+std::string SkillLibrary::renderPrompt() const {
+    std::ostringstream out;
+    bool any = false;
+    for (const auto& [name, skill] : listedSkills()) {
         if (!any) out << kCatalogHeader << "\n";
         any = true;
         out << "- " << name << ": " << catalogDescription(skill.description) << "\n";

@@ -4,6 +4,7 @@
 // Runs the built gaiacpp program against a mock model server and checks what
 // `-p --output-format json` prints and what GAIA_TURN_LOG records.
 
+#include <cmath>
 #include <gtest/gtest.h>
 
 #include <cctype>
@@ -3265,4 +3266,53 @@ TEST_F(GaiacppCli, AHeadlessRunChangesAMemoryTheUserAskedToChange) {
     const std::string unasked = reply("Tell me a joke", "forget", {{"id", "mem-0001"}}, 1);
     EXPECT_NE(unasked.find("nobody could give it"), std::string::npos) << "an unasked forget ran: " << unasked;
     EXPECT_EQ(unasked.find("No memory with id"), std::string::npos) << "an unasked forget ran: " << unasked;
+}
+
+TEST_F(GaiacppCli, ASkillThatShipsWithGaiaIsLoadedForAMatchingRequestOnlyWhenAskedFor) {
+#ifndef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+    GTEST_SKIP() << "this gaiacpp build carries no starter skills";
+#else
+    const auto summarizeLeaning = [](const std::string& text) -> std::vector<float> {
+        if (text.rfind("task: classification", 0) == 0) return {1.0f, 0.0f};
+        const double score = text.find("Summarize a document, meeting transcript") != std::string::npos ? 0.62 : 0.12;
+        return {static_cast<float>(score), static_cast<float>(std::sqrt(1.0 - score * score))};
+    };
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const auto userMessage = [](const std::string& requestBody) {
+        std::string text;
+        const json body = json::parse(requestBody);
+        for (const auto& m : body["messages"]) {
+            if (m.value("role", "") == "user") text = m["content"].is_string() ? m["content"].get<std::string>() : m["content"].dump();
+        }
+        return text;
+    };
+    for (const bool asked : {false, true}) {
+        bench::MockLlmServer mock;
+        mock.setEmbeddings(summarizeLeaning);
+        mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("Done.")}}})}}.dump());
+        const std::string cmd = bin + " -p \"Summarize note.txt for me\" -m mock-model --base-url " + mock.baseUrl() +
+                                " --native-tools always --output-format json --no-memory --no-web --no-final-check"
+                                " --embedding-model user.embeddinggemma-300m-GGUF";
+        std::map<std::string, std::string> env = isolated();
+        env["GAIA_SKILL_AUTOLOAD"] = asked ? "1" : "0";
+        const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 1u);
+        const std::string sent = userMessage(bodies[0]);
+        const std::string system = json::parse(bodies[0])["messages"][0]["content"];
+        SCOPED_TRACE(asked ? "auto-load asked for" : "suggestions only");
+        const bool inPrompt = system.find("==== SKILL: summarize (loaded) ====") != std::string::npos;
+        if (asked) {
+            EXPECT_TRUE(inPrompt);
+            EXPECT_NE(sent.find("Loaded summarize because it matches this request"), std::string::npos) << sent;
+            EXPECT_EQ(sent.find("Skill hint"), std::string::npos) << sent;
+        } else {
+            EXPECT_NE(sent.find("call load_skill('summarize') before you start"), std::string::npos) << sent;
+            EXPECT_EQ(sent.find("Loaded summarize"), std::string::npos) << sent;
+            EXPECT_FALSE(inPrompt);
+        }
+    }
+#endif
 }

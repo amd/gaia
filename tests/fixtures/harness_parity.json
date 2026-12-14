@@ -18,8 +18,9 @@
       "outcome": "ported"
     },
     "analyze_transcript": {
-      "outcome": "port",
-      "batch": "F"
+      "outcome": "ported",
+      "batch": "F",
+      "note": "Sections are read one after another, never in parallel, and without a JSON response format."
     },
     "answer_question_about_image": {
       "outcome": "twin",
@@ -106,8 +107,8 @@
       "outcome": "ported"
     },
     "dictate_document": {
-      "outcome": "port",
-      "batch": "F"
+      "outcome": "ported",
+      "note": "Never replaces an existing file at output_path; text and the listening rewrite count bytes where gaiapy counts characters. Rules checked case by case against gaiapy in tests/fixtures/dictation_parity.json."
     },
     "download_file": {
       "outcome": "ported",
@@ -134,8 +135,8 @@
       "covered_by": "run_python"
     },
     "export_transcript": {
-      "outcome": "port",
-      "batch": "F"
+      "outcome": "ported",
+      "note": "Reads and writes gaiapy's <transcript>.timing.json; output checked case by case against gaiapy in tests/fixtures/transcript_parity.json."
     },
     "fetch_page": {
       "outcome": "twin",
@@ -163,12 +164,11 @@
       "outcome": "ported"
     },
     "generate_music": {
-      "outcome": "port",
-      "batch": "F"
+      "outcome": "ported",
+      "note": "A file made is not recorded for undo, as gaiacpp's generate_image isn't, and no model-slot lease is taken."
     },
     "generate_sound_effect": {
-      "outcome": "port",
-      "batch": "F"
+      "outcome": "ported"
     },
     "get_file_info": {
       "outcome": "retire",
@@ -213,8 +213,7 @@
       "note": "Installs an exact version or the newest; a version range is refused."
     },
     "list_audio_generation_models": {
-      "outcome": "port",
-      "batch": "F"
+      "outcome": "ported"
     },
     "list_connected_mailboxes": {
       "outcome": "port",
@@ -296,8 +295,8 @@
       "outcome": "ported"
     },
     "refine_transcript": {
-      "outcome": "port",
-      "batch": "F"
+      "outcome": "ported",
+      "note": "Same turns, prompts and name rules as gaiapy, checked in tests/fixtures/transcript_parity.json."
     },
     "remember": {
       "outcome": "ported"
@@ -390,13 +389,13 @@
       "outcome": "ported"
     },
     "text_to_speech": {
-      "outcome": "port",
-      "batch": "F"
+      "outcome": "ported",
+      "note": "Never replaces an existing file at output_path, where gaiapy overwrites it after a snapshot; withheld on macOS as in gaiapy."
     },
     "transcribe_media": {
-      "outcome": "port",
+      "outcome": "ported",
       "batch": "F",
-      "note": "transcribe_audio reads audio files; video files and video links are owed."
+      "note": "Local files: decode with ffmpeg, the speech model downloaded once, 40-minute chunks kept on disk, repeated lines re-decoded. Still owed: links to videos and podcasts, and separating voices (a transcript has speaker labels only when the user says one person speaks)."
     },
     "tree": {
       "outcome": "ported"
@@ -833,8 +832,12 @@
       "note": "A page with under 200 characters of its own text has its pictures read, at most 50 pages a document. Pictures stored as fax (CCITT), JBIG2 or JPEG 2000 are not decoded: those pages are listed as not read. Tables on a text page are not re-read by the vision model."
     },
     "auto-loading the matching skill": {
-      "outcome": "port",
-      "batch": "E"
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/src/skill_suggester.cpp",
+        "text": "SkillSuggester::select"
+      },
+      "note": "Same floors, leads and wording. Hints need an embedding model, which gaiacpp sets only with --embedding-model until document embeddings are on by default. Auto-load is stricter: only a built-in, instructions-only skill loads unasked, where gaiapy also loads a hub install at a trusted tier. Text handed over to translate or reword is not set apart, so it can get a hint."
     },
     "bundled document-extract skill": {
       "outcome": "ported",

@@ -109,6 +109,8 @@ public:
     /// skill), or "" when there are none. Bodies of skills loaded through the
     /// SkillLoader seam follow it.
     std::string renderPrompt() const;
+    /// The skills the catalog lists: skills() without those from a root that is never offered.
+    std::map<std::string, Skill> listedSkills() const;
 
     /// Full instructions for `name`, parsed from disk. Throws SkillError when
     /// no such skill exists or it no longer parses.

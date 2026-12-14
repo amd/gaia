@@ -58,7 +58,7 @@ double closingReserveSec(int limitSec) {
 bool onlyReads(const ToolInfo* tool, const std::string& name, const json& args) {
     static const std::set<std::string> kReading = {
         "add_watch_directory", "analyze_data_file", "analyze_image", "app_help", "browse_directory", "check_cli_setup", "env_inspect",
-        "extract_document_items", "file_info", "file_read",
+        "extract_document_items", "list_audio_generation_models", "file_info", "file_read",
         "file_search", "tree",
         "get_index_status", "get_mcp_prompt", "get_shell_state", "get_system_info", "git_diff",
         "git_log", "git_show", "git_status", "index_codebase", "index_document", "list_automations", "list_tables", "query_data",

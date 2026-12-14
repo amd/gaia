@@ -33,6 +33,8 @@ std::string deniedActionLabel(const std::string& tool) {
     if (tool == "web_search") return "Searching the web";
     if (tool == "take_screenshot") return "Taking a screenshot";
     if (tool == "generate_image") return "Generating an image";
+    if (tool == "generate_music") return "Generating music";
+    if (tool == "generate_sound_effect") return "Generating a sound effect";
     if (tool == "create_automation") return "Creating that automation";
     if (tool == "edit_automation") return "Editing that automation";
     if (tool == "remove_automation") return "Removing that automation";

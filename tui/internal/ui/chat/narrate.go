@@ -169,6 +169,16 @@ var toolPhrases = map[string]toolPhrase{
 	"resume_automation":         {With: "Resuming automation %s", Without: "Resuming an automation", Arg: "ref"},
 	"remove_automation":         {With: "Removing automation %s", Without: "Removing an automation", Arg: "ref"},
 
+	"generate_music":               {With: "Making music: %s", Without: "Making music", Arg: "prompt"},
+	"generate_sound_effect":        {With: "Making a sound effect: %s", Without: "Making a sound effect", Arg: "prompt"},
+	"list_audio_generation_models": {Without: "Listing music and sound models"},
+	"text_to_speech":               {Without: "Speaking"},
+	"export_transcript":            {Without: "Exporting transcript"},
+	"refine_transcript":            {Without: "Naming the speakers"},
+	"transcribe_media":             {With: "Transcribing %s", Without: "Transcribing a recording", Arg: "file_path"},
+	"analyze_transcript":           {Without: "Reading the recording"},
+	"dictate_document":             {With: "Dictating %s", Without: "Dictating a document", Arg: "file_path"},
+
 	// Web
 	"web_search":    {With: "Searching the web for %s", Without: "Searching the web", Arg: "query"},
 	"search_web":    {With: "Searching the web for %s", Without: "Searching the web", Arg: "query"},
