@@ -1,8 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { Fragment, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { AlertCircle, ArrowRight, Check, ChevronDown, ChevronRight, Cloud, Cpu, Download, HelpCircle, KeyRound, Loader2, SlidersHorizontal } from 'lucide-react';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { AlertCircle, ArrowRight, Check, ChevronDown, ChevronRight, Cloud, Cpu, Download, HelpCircle, KeyRound, Loader2, Search, SlidersHorizontal } from 'lucide-react';
 import { Popover } from './Popover';
 import './ModelPicker.css';
 import './setup/setup.css';
@@ -146,6 +146,7 @@ export function RunModeChip() {
     const [view, setView] = useState<RunModesView | null>(null);
     const [expanded, setExpanded] = useState<Record<RunModeId, boolean>>({ local: false, cloud: false });
     const [showAllFireworksModels, setShowAllFireworksModels] = useState(false);
+    const [query, setQuery] = useState('');
     const [unavailable, setUnavailable] = useState(0);
     const [error, setError] = useState<string | null>(null);
     const [pendingCloud, setPendingCloud] = useState<{ model: string; provider: ProviderInfo } | null>(null);
@@ -164,6 +165,7 @@ export function RunModeChip() {
     const lastCountedList = useRef<ProviderModels[] | null>(null);
     const listId = useId();
     const list = useRef<HTMLDivElement>(null);
+    const searchInput = useRef<HTMLInputElement>(null);
     const consent = useRef<HTMLDivElement>(null);
     // The row holding the list's one Tab stop, and the row whose info bubble a key opened.
     const [activeRow, setActiveRow] = useState<string | null>(null);
@@ -223,6 +225,7 @@ export function RunModeChip() {
             setPendingCloud(null);
             setPendingDownload(null);
             setShowAllFireworksModels(false);
+            setQuery('');
             setExpanded({ local: false, cloud: false });
             setActiveRow(null);
             setInfoRow(null);
@@ -257,6 +260,16 @@ export function RunModeChip() {
     useEffect(() => {
         if (pendingCloud || pendingDownload) consent.current?.scrollIntoView?.({ block: 'nearest' });
     }, [pendingCloud, pendingDownload]);
+
+    const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
+        if (e.key !== 'ArrowDown') return;
+        const rows = Array.from(list.current?.querySelectorAll<HTMLElement>('[role="option"]:not(:disabled)') ?? []);
+        if (!rows.length) return;
+        e.preventDefault();
+        const target = (query.trim() ? rows.find((r) => !r.dataset.row?.startsWith('mode:')) : undefined) ?? rows[0];
+        target.focus();
+        target.scrollIntoView?.({ block: 'nearest' });
+    };
 
     const onListKey = (e: KeyboardEvent<HTMLDivElement>) => {
         if (e.altKey || e.ctrlKey || e.metaKey) return;
@@ -409,10 +422,16 @@ export function RunModeChip() {
     const modeOf = (g: ProviderModels): RunModeId => (g.provider.remote ? 'cloud' : 'local');
     const chatOf = (mode: RunModeId) => view?.modes.find((m) => m.id === mode)?.chat.model ?? null;
     const cloudChat = chatOf('cloud');
+    const trimmedQuery = query.trim().toLowerCase();
+    const searching = trimmedQuery.length > 0;
+    const rowLabels = useMemo(
+        () => Object.fromEntries((groups ?? []).map((g) => [g.provider.id, distinctModelLabels(g.models)])),
+        [groups],
+    );
     // Rows a collapsed Fireworks list still shows: the model in use and the one Cloud is set to.
     const kept = (id: string) => sameModelId(currentModel, id) || (!!cloudChat && sameListedModel(cloudChat, id));
     const fireworksCollapsed = (provider: ProviderInfo, models: ProviderModel[]) =>
-        provider.id === 'fireworks' && !showAllFireworksModels && models.some((m) => m.rank !== null);
+        provider.id === 'fireworks' && !showAllFireworksModels && !searching && models.some((m) => m.rank !== null);
     const fireworksVisibleModels = (provider: ProviderInfo, models: ProviderModel[]) =>
         fireworksCollapsed(provider, models)
             ? models.filter((m) => m.rank !== null || kept(m.id))
@@ -420,15 +439,36 @@ export function RunModeChip() {
     const fireworksHasHiddenModels = (provider: ProviderInfo, models: ProviderModel[]) =>
         fireworksCollapsed(provider, models)
         && models.some((m) => m.rank === null && !kept(m.id));
-    const shownGroups = groups && orderGroups(groups, active?.provider, currentModel);
+    const orderedGroups = groups && orderGroups(groups, active?.provider, currentModel);
+    const shownGroups = useMemo(() => {
+        if (!orderedGroups || !searching) return orderedGroups;
+        return orderedGroups
+            .map((g) => {
+                const pName = providerName(t, g.provider).toLowerCase();
+                const providerMatches = pName.includes(trimmedQuery) || g.provider.id.toLowerCase().includes(trimmedQuery);
+                const labelsForProvider = rowLabels[g.provider.id] ?? {};
+                const models = providerMatches
+                    ? g.models
+                    : g.models.filter((m) => (
+                        m.id.toLowerCase().includes(trimmedQuery)
+                        || (m.display_name ?? '').toLowerCase().includes(trimmedQuery)
+                        || (labelsForProvider[m.id] ?? '').toLowerCase().includes(trimmedQuery)
+                    ));
+                return { ...g, models };
+            })
+            .filter((g) => g.models.length > 0);
+    }, [orderedGroups, searching, trimmedQuery, rowLabels, t]);
+    const hasAnyModels = !!groups?.some((g) => g.models.length > 0);
     const groupsIn = (mode: RunModeId) => (shownGroups ?? []).filter((g) => modeOf(g) === mode);
+    const visibleModes = searching ? MODES.filter((mode) => groupsIn(mode).length > 0) : MODES;
+    const isExpanded = (mode: RunModeId) => searching || expanded[mode];
     const queuedGroup = queued ? groups?.find((g) => g.models.some((m) => sameModelId(queued, m.id))) : undefined;
     // The mode new messages run in: a queued pick already counts.
     const currentMode: RunModeId | null = queuedGroup ? modeOf(queuedGroup) : active?.model ? (active.remote ? 'cloud' : 'local') : null;
     // The row Tab lands on: the last one focused, else the mode in use, else the first.
-    const pickable = MODES.flatMap((mode) => [
+    const pickable = visibleModes.flatMap((mode) => [
         `mode:${mode}`,
-        ...(expanded[mode] ? groupsIn(mode).flatMap(({ provider, models }) => [
+        ...(isExpanded(mode) ? groupsIn(mode).flatMap(({ provider, models }) => [
             ...(provider.key_state === KEY_LOCKED ? [`unlock:${provider.id}`] : []),
             ...(provider.remote && !provider.models_discovered ? [`key:${provider.id}`] : []),
             ...fireworksVisibleModels(provider, models)
@@ -515,7 +555,6 @@ export function RunModeChip() {
     const Icon = chipMode === 'cloud' ? Cloud : chipMode ? Cpu : HelpCircle;
     const name = chipModel ? displayModelName(chipModel) : t('runMode.noModel');
     const label = chipMode ? t(`runMode.${chipMode}`) : t('runMode.unknown');
-    const rowLabels = Object.fromEntries((groups ?? []).map((g) => [g.provider.id, distinctModelLabels(g.models)]));
     // A queued switch to the other mode is named by the mode; within a mode, by the model.
     const queuedMode: RunModeId | null = !queued ? null
         : queuedGroup ? modeOf(queuedGroup)
@@ -587,9 +626,27 @@ export function RunModeChip() {
                 {!groups && !error && (
                     <div className="popover-message"><Loader2 size={13} className="spin" /> {t('modelMenu.loading')}</div>
                 )}
+                {groups && hasAnyModels && (
+                    <div className="run-mode-search-wrap">
+                        <Search size={13} className="run-mode-search-icon" aria-hidden="true" />
+                        <input
+                            ref={searchInput}
+                            type="search"
+                            className="run-mode-search"
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                            onKeyDown={onSearchKey}
+                            placeholder={t('settings.model.search')}
+                            aria-label={t('settings.model.search')}
+                        />
+                    </div>
+                )}
                 {groups && (
                 <div ref={list} role="listbox" aria-label={t('runMode.menuLabel')} onKeyDown={onListKey}>
-                {MODES.map((mode) => {
+                {searching && visibleModes.length === 0 && (
+                    <div className="popover-message">{t('settings.model.noMatch')}</div>
+                )}
+                {visibleModes.map((mode) => {
                     const state = modeState(mode);
                     const ModeIcon = mode === 'cloud' ? Cloud : Cpu;
                     const modeName = t(`runMode.${mode}`);
@@ -622,19 +679,19 @@ export function RunModeChip() {
                         <button
                             type="button"
                             className="run-mode-expand"
-                            aria-expanded={expanded[mode]}
+                            aria-expanded={isExpanded(mode)}
                             aria-label={t(`runMode.showModels.${mode}`)}
                             title={t(`runMode.showModels.${mode}`)}
                             // ArrowRight on the mode's row opens it, so the list keeps one Tab stop.
                             tabIndex={-1}
                             onClick={() => setExpanded((x) => ({ ...x, [mode]: !x[mode] }))}
                         >
-                            {expanded[mode]
+                            {isExpanded(mode)
                                 ? <ChevronDown size={13} aria-hidden="true" />
                                 : <ChevronRight size={13} className="run-mode-chevron" aria-hidden="true" />}
                         </button>
                     </div>
-                    {expanded[mode] && groupsIn(mode).map(({ provider, models, error: groupError }) => (
+                    {isExpanded(mode) && groupsIn(mode).map(({ provider, models, error: groupError }) => (
                     <div key={provider.id} role="group" aria-label={providerName(t, provider)} className="run-mode-models">
                         {provider.remote && <div className="popover-heading">{providerName(t, provider)}</div>}
                         {groupError && <div className="popover-message is-error">{groupError}</div>}

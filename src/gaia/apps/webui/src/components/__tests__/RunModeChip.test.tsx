@@ -958,3 +958,80 @@ describe('RunModeChip in Arabic', () => {
         expect(ltrBdis).toEqual(expect.arrayContaining(['6 GB', '42 tok/s']));
     });
 });
+
+describe('RunModeChip search', () => {
+    const VENICE: ProviderInfo = {
+        id: 'venice', name: 'Venice', remote: true, custom: true, models_discovered: true,
+        privacy_notice: 'Your chats go to Venice.',
+    };
+
+    beforeEach(() => {
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, FIREWORKS, VENICE],
+            active: LOCAL_ACTIVE,
+            lemonade_error: null,
+        });
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'local'
+                ? [model('Gemma-4-E4B-it-GGUF'), model('Qwen3-8B-GGUF')]
+                : id === 'fireworks'
+                    ? [model('fireworks.glm-5p3-flash', { rank: 1 }), model('fireworks.llama-unranked')]
+                    : [model('venice.deepseek-v4-1-flash-1214', { display_name: 'deepseek-v4-1-flash-1214' })],
+        }));
+    });
+
+    it('filters models across Local and Cloud, auto-expands matching modes, and uncollapses Fireworks', async () => {
+        const user = userEvent.setup();
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+
+        const search = within(dialog).getByRole('searchbox', { name: 'Search models' });
+        await user.type(search, '1214');
+
+        expect(within(dialog).getByRole('option', { name: /deepseek-v4-1-flash-1214/ })).toBeInTheDocument();
+        expect(within(dialog).queryByRole('option', { name: /^Gemma-4-E4B-it-GGUF/ })).not.toBeInTheDocument();
+
+        await user.clear(search);
+        await user.type(search, 'unranked');
+        expect(within(dialog).getByRole('option', { name: /llama-unranked/ })).toBeInTheDocument();
+    });
+
+    it('filters by provider name', async () => {
+        const user = userEvent.setup();
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+
+        const search = within(dialog).getByRole('searchbox', { name: 'Search models' });
+        await user.type(search, 'venice');
+
+        expect(within(dialog).getByRole('option', { name: /deepseek-v4-1-flash-1214/ })).toBeInTheDocument();
+        expect(within(dialog).queryByRole('option', { name: /glm-5p3-flash/ })).not.toBeInTheDocument();
+    });
+
+    it('shows a no-match message when nothing matches and clears on reopen', async () => {
+        const user = userEvent.setup();
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+
+        const search = within(dialog).getByRole('searchbox', { name: 'Search models' });
+        await user.type(search, 'definitely-not-a-model');
+        expect(within(dialog).getByText('No models match.')).toBeInTheDocument();
+
+        await user.keyboard('{Escape}');
+        const reopened = await openPicker();
+        expect(within(reopened).getByRole('searchbox', { name: 'Search models' })).toHaveValue('');
+    });
+
+    it('moves focus to the first matching model option on ArrowDown from search', async () => {
+        const user = userEvent.setup();
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+
+        const search = within(dialog).getByRole('searchbox', { name: 'Search models' });
+        await user.type(search, '1214');
+        await user.keyboard('{ArrowDown}');
+
+        expect(within(dialog).getByRole('option', { name: /deepseek-v4-1-flash-1214/ })).toHaveFocus();
+    });
+});
