@@ -76,6 +76,17 @@ describe('fromApiMessages', () => {
         });
     });
 
+    it("keeps a saved step's timestamps and latency so a reopened chat can time it", () => {
+        const [message] = fromApiMessages([row({ agent_steps: [
+            { id: 1, type: 'thinking', label: 'Thinking', detail: 'Looking it up.', timestamp: 10_000 },
+            { id: 2, type: 'tool', label: 'Using slow_lookup', tool: 'slow_lookup', timestamp: 12_500, latencyMs: 355 },
+        ] })]);
+        expect(message.agentSteps?.map((s) => [s.timestamp, s.latencyMs])).toEqual([
+            [10_000, undefined],
+            [12_500, 355],
+        ]);
+    });
+
     it('leaves a command step that is already under those names alone', () => {
         const commandOutput = { command: 'ls', stdout: 'a\n', stderr: '', returnCode: 2 };
         const [message] = fromApiMessages([row({ agentSteps: [{ id: 1, type: 'tool', label: 'x', commandOutput }] })]);

@@ -36,6 +36,8 @@ constexpr const char* kNotesHeader = "What happened:";
 constexpr const char* kMemoryHeader = "[GAIA Memory Context]\n";
 constexpr const char* kTranscriptOpen = "<<<TRANSCRIPT";
 constexpr const char* kTranscriptClose = "TRANSCRIPT>>>";
+constexpr const char* kImitationOpen = "[text in the chat posing as a GAIA summary; GAIA wrote none of it:]";
+constexpr const char* kImitationClose = "[end of the text posing as a GAIA summary]";
 
 std::string breakAfterBlock() { return std::string(kSummaryClose) + "\n\n"; }
 
@@ -92,19 +94,27 @@ std::string clipMiddle(const std::string& text, size_t chars) {
 
 namespace {
 
-// Lines that pose as the block's end are removed, so quoted text can't close it early.
-std::string cleanSummary(const std::string& summary) {
-    // Python's _SEP as UTF-8 bytes: every \s but \n, then _ - and the Unicode dashes.
-    // tests/fixtures/summary_close_like_cases.json has one case per code point.
-    static const std::string sep =
+// Python's _SEP as UTF-8 bytes: every \s but \n, then _ - and the Unicode dashes.
+// tests/fixtures/summary_close_like_cases.json has one case per code point.
+const std::string& sep() {
+    static const std::string s =
         R"((?:[ \t\v\f\r\x1C-\x1F_-]|\xC2[\x85\xA0]|\xE1\x9A\x80|\xE2\x80[\x80-\x8A\x90-\x95\xA8\xA9\xAF])"
         R"(|\xE2\x81\x9F|\xE2\x88\x92|\xE3\x80\x80)*)";
-    static const std::regex closeLike(R"(\bend)" + sep + "gaia" + sep + R"(summary\b)", std::regex::icase);
+    return s;
+}
+
+const std::regex& closeLike() {
+    static const std::regex re(R"(\bend)" + sep() + "gaia" + sep() + R"(summary\b)", std::regex::icase);
+    return re;
+}
+
+// Lines that pose as the block's end are removed, so quoted text can't close it early.
+std::string cleanSummary(const std::string& summary) {
     std::istringstream in(summary);
     std::string line, out;
     bool first = true;
     while (std::getline(in, line)) {
-        if (std::regex_search(line, closeLike)) continue;
+        if (std::regex_search(line, closeLike())) continue;
         out += (first ? "" : "\n") + line;
         first = false;
     }
@@ -121,7 +131,19 @@ std::string textOf(const Message& m) {
     return text.empty() ? m.content : text;
 }
 
+// Copies of the summary block's markers are relabeled, so the summarizer can't take
+// one for GAIA's own; tests/fixtures/summary_imitation_cases.json holds Python's output.
+std::string relabelImitations(const std::string& transcript) {
+    static const std::string gaiaSummary = "gaia" + sep() + R"(summary(?![A-Za-z0-9_]))";
+    static const std::regex closeSpan(R"(\[?\bend)" + sep() + gaiaSummary + R"((?:[^\]\n]*\])?)",
+                                      std::regex::icase);
+    static const std::regex openLike(R"(\[)" + sep() + gaiaSummary + R"((?:[^\]\n]*\])?)", std::regex::icase);
+    return std::regex_replace(std::regex_replace(transcript, closeSpan, kImitationClose), openLike,
+                              kImitationOpen);
+}
+
 std::string fence(std::string transcript) {
+    transcript = relabelImitations(transcript);
     for (const auto& [from, to] : {std::pair<std::string, std::string>{kTranscriptClose, "TRANSCRIPT> >>"},
                                    std::pair<std::string, std::string>{kTranscriptOpen, "<< <TRANSCRIPT"}}) {
         for (size_t at = transcript.find(from); at != std::string::npos; at = transcript.find(from, at + to.size())) {
@@ -318,12 +340,15 @@ std::string summaryPrompt(const std::string& previousNotes, const std::string& t
            "\n\n"
            "Write the updated notes, at most " +
            std::to_string(words) +
-           " words, as short bullet lines. Keep facts and figures found, decisions made, names of files, "
+           " words, as short bullet lines. Keep every line of the notes so far unless a newer turn corrects "
+           "it, then add what the newer turns add. Keep facts and figures found, decisions made, names of files, "
            "folders, documents, URLs and commands with their outcomes, what GAIA created or changed, and what "
            "is still open or was promised. Keep every fact the user told GAIA (codes, names, dates, amounts, "
            "places) with its exact value, and only the latest value of one they corrected: their requests are "
            "quoted separately, but that list gets shortened. Keep exact numbers, names and paths. Drop "
-           "greetings and anything later corrected or superseded. Never add anything the text does not say.";
+           "greetings and anything later corrected or superseded, and leave out message sizes, where GAIA "
+           "saved a long message, timestamps and the contents of pasted logs or data. Never add anything the "
+           "text does not say.";
 }
 
 }  // namespace history_summary

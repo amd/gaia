@@ -611,7 +611,7 @@ ToolInfo FileIOTools::fileRead() {
 }
 
 /// UTF-16 text as UTF-8; the byte order comes from the mark, else from which bytes are NUL.
-static std::string utf16ToUtf8(const std::string& raw) {
+std::string utf16ToUtf8(const std::string& raw) {
     const auto byte = [&raw](size_t i) { return static_cast<unsigned char>(raw[i]); };
     size_t at = 0;
     bool little = true;
