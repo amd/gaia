@@ -121,6 +121,9 @@
     background: var(--border);
     pointer-events: none;
 }
+/* A lone Delete has nothing to stand apart from: no gap, no rule. */
+.msg-actions .msg-delete:first-child { margin-inline-start: 0; }
+.msg-actions .msg-delete:first-child::before { content: none; }
 .msg-copy.copied { color: var(--accent-green); }
 .msg-copy.failed { color: var(--danger); }
 

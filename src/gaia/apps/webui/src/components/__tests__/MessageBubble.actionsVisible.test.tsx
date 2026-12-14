@@ -45,4 +45,26 @@ describe('answer actions', () => {
         expect(flat).toMatch(/\.msg-actions \.msg-delete \{ position: relative; margin-inline-start: 18px; \}/);
         expect(flat).toMatch(/\.msg-actions \.msg-delete::before \{ content: ''; position: absolute; inset-inline-start: -10px; inset-block-start: 6px; inset-block-end: 6px; width: 1px; background: var\(--border\); pointer-events: none; \}/);
     });
+
+    it('drops the gap and rule when Delete is alone in the row', () => {
+        expect(flat).toMatch(/\.msg-actions \.msg-delete:first-child \{ margin-inline-start: 0; \}/);
+        expect(flat).toMatch(/\.msg-actions \.msg-delete:first-child::before \{ content: none; \}/);
+    });
+
+    it('renders Delete as the row\'s only child when an answer has no text and no regenerate handler', () => {
+        const lone = render(<MessageBubble message={{ ...answer, content: '' }} onDelete={vi.fn()} />);
+        const loneDelete = lone.container.querySelector('.msg-delete');
+        expect(loneDelete).not.toBeNull();
+        expect(lone.container.querySelector('.msg-copy')).toBeNull();
+        const loneRow = lone.container.querySelector('.msg-actions');
+        expect(loneRow?.childElementCount).toBe(1);
+        expect(loneRow?.firstElementChild).toBe(loneDelete);
+        expect(loneDelete?.matches('.msg-delete:first-child')).toBe(true);
+        lone.unmount();
+
+        // With an answer (and Copy) present, Delete is preceded and its reset must not apply.
+        const preceded = render(<MessageBubble message={answer} onDelete={vi.fn()} />);
+        expect(preceded.container.querySelector('.msg-copy')).not.toBeNull();
+        expect(preceded.container.querySelector('.msg-delete')?.matches('.msg-delete:first-child')).toBe(false);
+    });
 });
