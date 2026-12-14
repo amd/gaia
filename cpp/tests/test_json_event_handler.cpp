@@ -1855,3 +1855,25 @@ TEST(JsonEventParity, TheLibraryEmitsWhatGaiacppStdioEmitsForTheSameTurn) {
     for (const auto& e : b) sawScope = sawScope || (e["type"] == "needs_confirmation" && e.contains("always_scope"));
     EXPECT_TRUE(sawScope) << "the compared turn holds a card with always_scope";
 }
+
+TEST(JsonEventStdio, ACardToolsResultCarriesItsRenderAndCard) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.printToolUsage("guides/show_recipe");
+    h.prettyPrintJson({{"name", "Soup"}}, "Tool Args");
+    h.prettyPrintJson({{"ok", true}, {"message", "shown"}, {"data", {{"kind", "guide"}, {"title", "Soup"}}}},
+                      "Tool Result");
+    h.printToolUsage("guides/show_recipe");
+    h.prettyPrintJson({{"name", "Soup"}}, "Tool Args");
+    h.prettyPrintJson({{"ok", false}, {"error", "No steps given."}}, "Tool Result");
+    expectStdioContract(sink.lines());
+    std::vector<json> results;
+    for (const auto& e : sink.events()) {
+        if (e.value("type", "") == "tool_result") results.push_back(e);
+    }
+    ASSERT_EQ(results.size(), 2u);
+    EXPECT_EQ(results[0].value("render", ""), "guide");
+    EXPECT_EQ(results[0]["data"], (json{{"kind", "guide"}, {"title", "Soup"}}));
+    EXPECT_FALSE(results[1].contains("render")) << "a failed call is a plain result, never a broken card";
+}

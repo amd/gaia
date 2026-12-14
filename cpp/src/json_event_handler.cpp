@@ -11,6 +11,7 @@
 #include <stdexcept>
 
 #include "gaia/agent.h"
+#include "gaia/render_cards.h"
 #include "gaia/http_client.h"
 #include "gaia/secure_random.h"
 #include "gaia/shell_guard.h"
@@ -554,8 +555,14 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
             json shown = data;
             const std::string dumped = dumps(data);
             if (dumped.size() > kMaxEventData) shown = {{"truncated", true}, {"text", clip(dumped, kMaxEventData)}};
-            emit({{"type", "tool_result"}, {"tool", currentTool_}, {"data", shown},
-                  {"preview", toolResultPreview(currentTool_, data)}});
+            json event = {{"type", "tool_result"}, {"tool", currentTool_}, {"data", shown},
+                          {"preview", toolResultPreview(currentTool_, data)}};
+            // The TUI draws a card from `render` and `data`, as the Python agent sends them.
+            if (auto card = renderCardFor(currentTool_, data)) {
+                event["render"] = card->kind;
+                event["data"] = std::move(card->data);
+            }
+            emit(event);
         }
         return;
     }

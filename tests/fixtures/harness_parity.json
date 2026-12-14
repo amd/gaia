@@ -743,6 +743,14 @@
     }
   },
   "features": {
+    "cards drawn from tool results (render)": {
+      "outcome": "ported",
+      "note": "Guide, calculator and media cards, over the sidecar and stdio. The mail table card waits for batch H.",
+      "evidence": {
+        "file": "cpp/src/render_cards.cpp",
+        "text": "renderCardFor"
+      }
+    },
     "undo of a turn's file changes (changes_turn_id)": {
       "outcome": "ported",
       "evidence": {

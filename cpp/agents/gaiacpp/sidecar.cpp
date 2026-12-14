@@ -34,6 +34,7 @@
 #include <gaia/lemonade_client.h>
 #include <gaia/model_registry.h>
 #include <gaia/memory_store.h>
+#include <gaia/render_cards.h>
 #include <gaia/model_registry.h>
 #include <gaia/secrets.h>
 #include <gaia/security.h>
@@ -271,7 +272,14 @@ public:
         if (title == "Tool Args") {
             emit({{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}});
         } else if (title == "Tool Result") {
-            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data}});
+            json ev = {{"type", "tool_result"}, {"tool", tool}, {"data", data}};
+            // The apps draw a card from `render` and `data`, as they do for the Python agent.
+            if (auto card = renderCardFor(tool, data)) {
+                ev["render"] = card->kind;
+                ev["data"] = card->data;
+                ev["result_data"] = std::move(card->data);
+            }
+            emit(ev);
         }
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }

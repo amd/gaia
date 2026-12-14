@@ -332,6 +332,7 @@ add_library(gaia_core
     src/automation_store.cpp
     src/replace_file.cpp
     src/media_tools.cpp
+    src/render_cards.cpp
     src/speech.cpp
     src/dictation.cpp
     src/transcript.cpp
@@ -741,7 +742,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_speech.cpp
         tests/test_dictation.cpp
         tests/test_transcript.cpp
-    tests/test_speech_to_text.cpp
+        tests/test_speech_to_text.cpp
+        tests/test_render_cards.cpp
         tests/test_clipboard_tools.cpp
         tests/test_desktop_tools.cpp
         tests/test_text_util.cpp

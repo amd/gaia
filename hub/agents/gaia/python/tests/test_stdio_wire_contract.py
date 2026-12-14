@@ -249,6 +249,13 @@ def _translated_events():
         {"type": "tool_start", "tool": "read_file"},
         {"type": "tool_args", "tool": "read_file", "args": {"path": "a.txt"}},
         {"type": "tool_result", "summary": "read 3 lines", "success": True},
+        {"type": "tool_start", "tool": "guides/show_recipe"},
+        {
+            "type": "tool_result",
+            "render": "guide",
+            "result_data": {"kind": "guide", "title": "Soup"},
+            "success": True,
+        },
         {
             "type": "permission_request",
             "tool": "run_shell_command",

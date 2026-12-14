@@ -355,6 +355,7 @@ The public headers, and which ones are stable:
 | `gaia/model_registry.h` | Experimental | Model capability registry |
 | `gaia/planted_instructions.h` | Experimental | Flags text written to instruct an AI inside content a tool brought in (a file, page, command output, MCP result), the moment the result arrives |
 | `gaia/process.h` | Experimental | Cross-platform process execution utility for the GAIA C++ agent framework |
+| `gaia/render_cards.h` | Experimental | The card a tool result is drawn as in the Agent UI and the TUI: the `render` and `data` of a tool_result event (docs/spec/agent-ui-query-sse-contract.md, sections 4.2 and 4.3) |
 | `gaia/repl.h` | Experimental | Reusable interactive REPL runner for any GAIA agent |
 | `gaia/run_budget.h` | Experimental | One turn's run budget: a token limit and a deadline (AgentConfig::maxTurnTokens / maxTurnSeconds) |
 | `gaia/scratchpad.h` | Experimental | The scratchpad: SQLite tables the agent fills with rows it pulled out of documents and then queries with SQL |

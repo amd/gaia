@@ -7560,3 +7560,38 @@ TEST_F(GaiacppSidecar, AnMcpNoticeIsAKeyedWarning) {
     EXPECT_EQ((*notice)["params"].value("namesSuffix", "?"), "") << notice->dump();
     EXPECT_FALSE((*notice)["params"].value("error", "").empty()) << notice->dump();
 }
+
+// A song the model asked for reaches the apps as a media card, as with the Python agent.
+TEST_F(GaiacppSidecar, AToolsMediaFileIsSentAsACardTheAppsDraw) {
+    std::string wav = "RIFF";
+    wav += std::string("\x24\x00\x00\x00", 4);
+    wav += "WAVEfmt ";
+    wav += std::string(36, '\0');
+    mock().setAudioGeneration(wav);
+    mock().setModelsList(R"({"data":[{"id":"mock-model"},)"
+                         R"({"id":"ACE-Step-Music","recipe":"acestep","labels":["audio-generation"]}]})");
+    mock().pushResponse(toolReply("generate_music", {{"prompt", "slow piano"}, {"duration", 10}}));
+    mock().pushResponse(answerReply("Here is your song."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-song", "make a short piano song", {{"session_id", "chat-song"}}));
+    if (auto card = t.waitEvent([](const json& e) { return e.value("type", "") == "needs_confirmation"; })) {
+        auto r = decide("run-song", "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(r);
+        ASSERT_EQ(r->status, 200) << r->body;
+    }
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    std::optional<json> result;
+    for (const auto& e : t.events()) {
+        if (e.value("type", "") == "tool_result" && e.value("tool", "") == "generate_music") result = e;
+    }
+    ASSERT_TRUE(result) << t.describe();
+    EXPECT_EQ(result->value("render", ""), "media") << result->dump();
+    const json& card = (*result)["data"];
+    EXPECT_EQ(card.value("media_type", ""), "audio") << card.dump();
+    const fs::path song = fs::u8path(card.value("audio_path", ""));
+    EXPECT_TRUE(song.is_absolute()) << card.dump();
+    EXPECT_TRUE(fs::is_regular_file(song)) << card.dump();
+    EXPECT_EQ(card.value("path", ""), card.value("audio_path", ""));
+    EXPECT_EQ((*result)["result_data"], card);
+}

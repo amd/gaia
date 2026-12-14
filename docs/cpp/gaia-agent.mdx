@@ -571,6 +571,8 @@ printf '%s\n' '{"gaia_query": "What is in this folder?"}' | gaiacpp --stdio -m Q
 {"type":"final","answer":"…","usage":{"steps":2,"input_tokens":2100,"cached_tokens":900,"tokens":60,"tools_used":1}}
 ```
 
+A result the apps draw as a card carries `render` (`guide`, `calculator` or `media`), and its `data` is the card, as the Python agent sends it. A media card names only an absolute, existing image or audio file the tool wrote, never a path from the model's text.
+
 **What it reads.** A line is a query: either `{"gaia_query": "text"}`, which keeps a multi-line question as one question, or any other text, taken as written. A line that starts with `{` but is not valid JSON, or nests more than 256 levels deep, is answered with an `error` event, not asked as a question and not applied as a control, so a cut-off control message is never sent to the model. A JSON object with a `gaia_control` key is a control message instead. Controls are read on their own thread, so they take effect while a turn is running, and they never write anything to stdout, except the two event controls, which answer with a `status`.
 
 | Control | Fields | Effect |
