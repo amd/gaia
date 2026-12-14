@@ -808,6 +808,9 @@ TEST_F(GaiacppCli, AGatedToolWithNobodyToAskEndsTheRunFailedAndNamesTheFlag) {
     EXPECT_EQ(out["error_kind"], "refused") << out.dump();
     EXPECT_NE(out.value("error", "").find("'file_write'"), std::string::npos) << out.dump();
     EXPECT_NE(out.value("error", "").find("--dangerously-skip-permissions"), std::string::npos) << out.dump();
+    ASSERT_EQ(out["tool_calls"].size(), 1u) << out.dump();
+    EXPECT_EQ(out["tool_calls"][0]["refused"], true) << "the write never ran: " << out.dump();
+    EXPECT_EQ(out["tool_calls"][0]["ok"], false);
     EXPECT_EQ(mock.requestCount(), 1) << "the model is not asked again after the refusal";
 }
 
