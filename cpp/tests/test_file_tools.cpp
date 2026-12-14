@@ -162,6 +162,23 @@ TEST_F(FileToolsTest, FileRead_AStrayWindows1252ByteIsShownAsItsCharacter) {
     EXPECT_FALSE(tool.callback({{"path", plain}}).contains("note"));
 }
 
+TEST_F(FileToolsTest, FileRead_AWindows1252FileIsDecoded) {
+    ToolInfo tool = FileIOTools::fileRead();
+    const std::string menu = writeFile("menu_ansi.txt", "Caf\xE9 cr\xE8me br\xFBl\xE9" "e \x97 \x80" "12, \xE0 la carte\n");
+    const json read = tool.callback({{"path", menu}});
+    EXPECT_EQ(read.value("content", ""),
+              "Caf\xC3\xA9 cr\xC3\xA8me br\xC3\xBBl\xC3\xA9" "e \xE2\x80\x94 \xE2\x82\xAC" "12, \xC3\xA0 la carte")
+        << read.dump();
+    EXPECT_NE(read.value("note", "").find("Windows-1252"), std::string::npos) << read.dump();
+
+    // Russian in CP1251 is valid Windows-1252 too, but would decode to gibberish.
+    const std::string russian = writeFile("notes_1251.txt", "\xcf\xf0\xe8\xe2\xe5\xf2 \xec\xe8\xf0 \xef\xf0\xe8\xe2\xe5\xf2\n");
+    EXPECT_NE(tool.callback({{"path", russian}}).value("error", "").find("legacy encoding"), std::string::npos);
+    // A byte Windows-1252 leaves undefined rules it out.
+    const std::string undefined = writeFile("undefined.txt", "Caf\xE9 cr\xE8me br\xFBl\xE9" "e \x81\x9D\n");
+    EXPECT_NE(tool.callback({{"path", undefined}}).value("error", "").find("legacy encoding"), std::string::npos);
+}
+
 TEST_F(FileToolsTest, FileRead_ACsvComesWithItsTotals) {
     ToolInfo tool = FileIOTools::fileRead();
     const std::string messy = writeFile(
