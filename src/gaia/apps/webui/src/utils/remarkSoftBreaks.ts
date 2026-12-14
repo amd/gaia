@@ -13,6 +13,7 @@ interface MdNode {
     type: string;
     value?: string;
     children?: MdNode[];
+    position?: { start: { column: number } };
 }
 
 function splitSoftBreaks(node: MdNode): void {
@@ -35,5 +36,78 @@ function splitSoftBreaks(node: MdNode): void {
 export function remarkSoftBreaks() {
     return (tree: MdNode) => {
         splitSoftBreaks(tree);
+    };
+}
+
+/** Lines longer than this were never wrapped by hand, so they say nothing about the wrap width. */
+const LONGEST_WRAPPED_LINE = 120;
+/** Below this, the longest line is a poem or an address, not prose wrapped at a margin. */
+const NARROWEST_WRAP = 60;
+
+function paragraphs(node: MdNode, out: MdNode[] = []): MdNode[] {
+    if (node.type === 'paragraph') out.push(node);
+    else node.children?.forEach((child) => paragraphs(child, out));
+    return out;
+}
+
+/** A paragraph's lines as the reader sees them: text and inline code, split where its text has a newline. */
+function linesOf(node: MdNode): string[] {
+    let plain = '';
+    const walk = (n: MdNode) => {
+        if (n.type === 'text') plain += n.value ?? '';
+        else if (n.type === 'inlineCode') plain += (n.value ?? '').replace(/\n/g, ' ');
+        else n.children?.forEach(walk);
+    };
+    walk(node);
+    return plain.split('\n').map((line) => line.trim());
+}
+
+function joinWrapped(node: MdNode, wrapped: boolean[], seen: { n: number }): void {
+    if (!node.children) return;
+    const out: MdNode[] = [];
+    for (const child of node.children) {
+        if (child.type === 'text' && child.value?.includes('\n')) {
+            let text = '';
+            child.value.split('\n').forEach((part, i) => {
+                if (i > 0) {
+                    if (wrapped[seen.n++]) {
+                        text += ' ';
+                    } else {
+                        if (text) out.push({ type: 'text', value: text });
+                        out.push({ type: 'break' });
+                        text = '';
+                    }
+                }
+                text += part;
+            });
+            if (text) out.push({ type: 'text', value: text });
+        } else {
+            joinWrapped(child, wrapped, seen);
+            out.push(child);
+        }
+    }
+    node.children = out;
+}
+
+/**
+ * `remarkSoftBreaks` for a file: a line that stopped only because the next
+ * word did not fit the file's wrap width joins the next one, as Markdown means
+ * it to. Every other newline stays a line break, so a block of "Label: value"
+ * lines still reads one per line.
+ */
+export function remarkDocumentBreaks() {
+    return (tree: MdNode) => {
+        // A bullet's or a quote's lines sit after its marker in the file, which the text leaves out.
+        const all = paragraphs(tree).map((p) => ({ p, lines: linesOf(p), indent: (p.position?.start.column ?? 1) - 1 }));
+        const width = all
+            .flatMap(({ lines, indent }) => lines.map((l) => indent + l.length))
+            .filter((n) => n <= LONGEST_WRAPPED_LINE)
+            .reduce((a, b) => Math.max(a, b), 0);
+        for (const { p, lines, indent } of all) {
+            const wrapped = lines.slice(0, -1).map((line, i) => (
+                width >= NARROWEST_WRAP && indent + line.length + 1 + lines[i + 1].split(/\s/, 1)[0].length > width
+            ));
+            joinWrapped(p, wrapped, { n: 0 });
+        }
     };
 }

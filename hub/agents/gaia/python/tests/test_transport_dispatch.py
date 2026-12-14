@@ -38,6 +38,9 @@ from gaiapy import stdio as stdio_mod  # noqa: E402
 def served(monkeypatch):
     """Records ``(app, kwargs)`` for every uvicorn boot main() asks for."""
     calls = []
+    # Every real launcher passes a caller token; the sidecar refuses to start without.
+    monkeypatch.delenv("GAIA_GAIA_SIDECAR_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("GAIA_GAIA_SIDECAR_TOKEN", "launch-test-token")
     monkeypatch.setattr(
         uvicorn, "run", lambda app, **kwargs: calls.append((app, kwargs))
     )
@@ -90,8 +93,8 @@ def test_the_daemons_bind_flags_select_http_without_serve(served, piped):
 
 
 def test_an_equals_form_bind_flag_still_selects_http(served, piped):
-    server_mod.main(["--host=0.0.0.0", "--port=9000"])
-    assert [(kw["host"], kw["port"]) for _, kw in served] == [("0.0.0.0", 9000)]
+    server_mod.main(["--host=::1", "--port=9000"])
+    assert [(kw["host"], kw["port"]) for _, kw in served] == [("::1", 9000)]
     assert piped == []
 
 
@@ -151,6 +154,7 @@ def test_the_caller_auth_banner_still_reaches_the_http_startup(caplog, monkeypat
     """Moving it to the lifespan must not lose it: it is a security notice."""
     monkeypatch.delenv("GAIA_GAIA_SIDECAR_TOKEN", raising=False)
     monkeypatch.delenv("GAIA_GAIA_SIDECAR_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("GAIA_SIDECAR_ALLOW_NO_TOKEN", "1")
     with caplog.at_level(logging.WARNING):
         with TestClient(server_mod.build_app()):
             pass
@@ -286,6 +290,24 @@ def test_the_dispatcher_runs_as_a_module_too():
     assert "two transports" in result.stdout, "the transport help must lead"
 
 
+def test_the_package_runs_as_a_module_too():
+    """`python -m gaiapy` must reach the same dispatcher as the console script.
+
+    The npm launcher's real-sidecar suite starts the source agent this way, and
+    a package without ``__main__`` exits silently under ``-m``.
+    """
+    import subprocess
+
+    result = subprocess.run(
+        [sys.executable, "-m", "gaiapy", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert "usage:" in result.stdout.lower(), result.stdout + result.stderr
+    assert "two transports" in result.stdout, "the transport help must lead"
+
+
 def test_the_freeze_entry_runs_a_python_file_before_building_the_agent(tmp_path):
     """The frozen binary is the only Python a release user has (#5088).
 
@@ -326,3 +348,40 @@ def test_the_freeze_entry_runs_a_python_file_before_building_the_agent(tmp_path)
 
     assert result.returncode == 5, result.stderr
     assert result.stdout.strip() == "__main__ ['x'] False", result.stderr
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["-p", "hi"], ["--print", "hi", "--model", "m"], ["--print=hi"], ["-p"]],
+)
+def test_print_runs_gaia_p_on_the_python_agent(monkeypatch, served, piped, argv):
+    import gaia.cli
+
+    runs = []
+    monkeypatch.setattr(gaia.cli, "main", runs.append)
+    assert entry_mod.main(list(argv)) == 0
+    assert runs == [[*argv, "--harness", "gaiapy"]]
+    assert piped == [] and served == []
+
+
+@pytest.mark.parametrize(
+    "frozen, fix",
+    [(False, "Update the amd-gaia package"), (True, "Update GAIA")],
+)
+def test_print_needs_an_amd_gaia_that_knows_harness(
+    monkeypatch, capsys, piped, frozen, fix
+):
+    import importlib.util
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: None if name == "gaia.harness_cli" else real(name, *a),
+    )
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    assert entry_mod.main(["-p", "hi"]) == 1
+    err = capsys.readouterr().err
+    assert fix in err
+    assert ("amd-gaia package" in err) is not frozen
+    assert piped == []

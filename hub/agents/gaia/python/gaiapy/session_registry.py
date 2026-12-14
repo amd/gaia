@@ -148,6 +148,8 @@ def _carry_session_state(old: Any, new: Any, session_id: str) -> None:
     old_dir = getattr(getattr(old, "config", None), "working_directory", None)
     if old_dir is not None and getattr(new, "config", None) is not None:
         new.config.working_directory = old_dir
+    # Re-checked against the copied grants at the next turn's start.
+    new._granted_workspace = getattr(old, "_granted_workspace", None)
     failures = []
     for name in list(getattr(old, "loaded_skills", None) or {}):
         try:
@@ -222,6 +224,17 @@ class _AgentSession:
         #: docstring), and an LRU-cap eviction can happen to a conversation
         #: that is still very much in use, just crowded out by others.
         self.reclaimed_after_eviction = False
+        #: True once, for the turn that finds this session newly built —
+        #: eviction-reclaim, a sidecar restart that has lost all memory of
+        #: this id, or true first use (deliberately included, not just the
+        #: two recognisable-as-a-loss cases: the caller drops stale
+        #: pre-this-turn state either way, and on first use there IS none,
+        #: so the drop is a harmless no-op there). Unlike
+        #: ``reclaimed_after_eviction`` (eviction only), the caller surfaces
+        #: this on every fresh build so state the client assumed outlived
+        #: the old agent, such as paths approved at a prompt, is dropped on
+        #: a restart too.
+        self.freshly_built = True
         #: Permission state that outlives any single turn: whether bypass is on,
         #: and which calls the user has granted "always". A fresh
         #: ``SSEOutputHandler`` is built per turn, so without this both are lost
@@ -309,8 +322,8 @@ def close_agent(agent: Any) -> None:
     get to reach disk. Callers are off the turn's critical path by then — the
     sidecar closes only after ``signal_done``.
 
-    ``close()`` is the flagship's teardown; ``close_db()`` is the email agent's,
-    accepted so a caller can hand either here. An agent exposing neither is a
+    ``close()`` is the flagship's teardown; ``close_db()``, the removed email
+    agent's name for it, is still accepted. An agent exposing neither is a
     LOUD error, not a quiet skip: this helper reached that state once already by
     probing only ``close_db``, which ``GaiaAgent`` does not define, and every
     eviction leaked the whole agent while looking like it had cleaned up.

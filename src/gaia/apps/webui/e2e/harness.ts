@@ -8,9 +8,11 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, type WriteStream } from 'node:fs';
+import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type WriteStream } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { createServer, type Server } from 'node:net';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,10 +24,19 @@ import { HUB_URL } from './hub';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..', '..', '..', '..');
 const FAKE_SERVER = join(REPO, 'installer', 'headless', 'fake_model_server.py');
+/** Holds journey_keyring.py, the keyring every GAIA process of a journey shares. */
+const JOURNEY_PYTHON = join(REPO, 'src', 'gaia', 'apps', 'webui', 'e2e', 'python');
 const PYTHON = process.env.GAIA_E2E_PYTHON || 'python';
 const UI_DIST = process.env.GAIA_E2E_UI_DIST || resolve(HERE, '..', 'dist');
 const SCREENS = process.env.GAIA_E2E_SCREENS || join(HERE, 'test-results', 'screens');
+/** A built gaiacpp for the journeys that choose it; unset, those journeys cannot run. */
+export const GAIACPP = process.env.GAIA_E2E_GAIACPP || '';
 const START_TIMEOUT_MS = 120_000;
+/** How long one setup step may take. Real downloads on real hardware set GAIA_E2E_STEP_MINUTES. */
+export const STEP_TIMEOUT_MS = Number(process.env.GAIA_E2E_STEP_MINUTES || 5) * 60_000;
+
+const uiToken = createRequire(import.meta.url)('../services/ui-token.cjs') as { uiTokenPath: (opts?: { env?: NodeJS.ProcessEnv }) => string };
+const { taskkillExe } = createRequire(import.meta.url)('../services/process-tree.cjs') as { taskkillExe: () => string };
 
 export const CHAT_MODEL = 'Gemma-4-E4B-it-GGUF';
 export const EMBEDDER = 'user.embeddinggemma-300m-GGUF';
@@ -49,6 +60,25 @@ export interface FakeOptions {
     models?: string[];
     /** `FAKE_LEMONADE_*` settings: see fake_model_server.py. */
     env?: Record<string, string>;
+    /**
+     * Run it as GAIA's own Lemonade: behind a key, and known only from the record
+     * GAIA keeps in its home. The backend then gets no address for it, so GAIA and
+     * its agents have to find it the way an installed GAIA does.
+     */
+    own?: boolean;
+    /**
+     * Serve it on this PC's network address, not loopback, so GAIA treats it as a
+     * Lemonade on another PC: the setup the reporter of #10107 had.
+     */
+    remote?: boolean;
+}
+
+/** This PC's first non-loopback IPv4 address: what another PC would reach it by. */
+export function networkAddress(): string {
+    for (const list of Object.values(networkInterfaces())) {
+        for (const nic of list ?? []) if (nic.family === 'IPv4' && !nic.internal) return nic.address;
+    }
+    throw new Error('This PC has no network address, so no journey can play a Lemonade on another PC.');
 }
 
 interface FakeRequest {
@@ -57,6 +87,17 @@ interface FakeRequest {
     status: number;
     model: string | null;
     body_keys: string[];
+    /** A /load's llama.cpp flags, when it sent any. */
+    llamacpp_args?: string;
+    /** With a key set: whether the request carried it. */
+    auth?: 'ok' | 'admin' | 'missing' | 'wrong';
+}
+
+/** The Lemonade version this GAIA targets, which its own server's record names. */
+function lemonadeVersion(): string {
+    const found = /LEMONADE_VERSION = "([^"]+)"/.exec(readFileSync(join(REPO, 'src', 'gaia', 'version.py'), 'utf-8'));
+    if (!found) throw new Error('src/gaia/version.py has no LEMONADE_VERSION');
+    return found[1];
 }
 
 async function freePort(): Promise<number> {
@@ -95,13 +136,18 @@ class Service {
         return this.child.exitCode !== null || this.child.signalCode !== null;
     }
 
-    async waitUntilServing(url: string): Promise<void> {
+    get pid(): number {
+        if (!this.child.pid) throw new Error(`${this.name} has no pid: it did not start`);
+        return this.child.pid;
+    }
+
+    async waitUntilServing(url: string, headers: Record<string, string> = {}): Promise<void> {
         const deadline = Date.now() + START_TIMEOUT_MS;
         while (Date.now() < deadline) {
             // Checked first: another process on this port must not pass for ours.
             if (this.exited) throw new Error(`${this.name} exited:\n${tail(this.logPath)}`);
             try {
-                if ((await fetch(url, { signal: AbortSignal.timeout(3_000) })).ok) return;
+                if ((await fetch(url, { headers, signal: AbortSignal.timeout(3_000) })).ok) return;
             } catch {
                 // Not listening yet; the deadline below names the failure.
             }
@@ -121,7 +167,7 @@ class Service {
                 if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e;
             }
         } else if (pid && !this.exited) {
-            spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore' });
+            spawnSync(taskkillExe(), ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore' });
         }
         if (pid) {
             const deadline = Date.now() + 10_000;
@@ -157,21 +203,38 @@ export class Journey {
     private readonly requestLog = join(this.logs, 'fake-requests.jsonl');
     private backend: Service | null = null;
     private fake: Service | null = null;
+    private usersServer: Service | null = null;
+    private readonly usersLog = join(this.logs, 'users-server-requests.jsonl');
     private backendPort = 0;
     private lemonadePort = 0;
+    private lemonadeHost = '127.0.0.1';
+    /** Set when the fake runs as GAIA's own server: the key it requires. */
+    private ownKey = '';
     private readonly listeners: Server[] = [];
 
     constructor() {
         mkdirSync(this.home);
         mkdirSync(this.logs);
+        // Keys go to a file in the journey's home, never this PC's credential store; keyring
+        // reads this config even in a frozen agent (Windows: LOCALAPPDATA, else XDG_CONFIG_HOME).
+        const config = `[backend]\ndefault-keyring = journey_keyring.JourneyKeyring\nkeyring-path = ${JOURNEY_PYTHON}\n`;
+        for (const root of [join(this.home, 'AppData', 'Local', 'Python Keyring'), join(this.home, '.config', 'python_keyring')]) {
+            mkdirSync(root, { recursive: true });
+            writeFileSync(join(root, 'keyringrc.cfg'), config);
+        }
     }
 
     get url(): string {
         return `http://127.0.0.1:${this.backendPort}`;
     }
 
+    /** The API token file the backend writes into this journey's home. */
+    get tokenFile(): string {
+        return uiToken.uiTokenPath({ env: this.env() });
+    }
+
     get lemonadeUrl(): string {
-        return `http://127.0.0.1:${this.lemonadePort}/api/v1`;
+        return `http://${this.lemonadeHost}:${this.lemonadePort}/api/v1`;
     }
 
     private env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -194,6 +257,8 @@ export class Journey {
             PYTHONIOENCODING: 'utf-8',
             ...(process.env.GAIA_E2E_PYTHONPATH ? { PYTHONPATH: process.env.GAIA_E2E_PYTHONPATH } : {}),
             ...(HUB_URL ? { GAIA_HUB_URL: HUB_URL } : {}),
+            // Where GAIA looks first for gaiacpp, so the journey tests this build, not a download.
+            ...(GAIACPP ? { GAIA_GAIACPP_PATH: resolve(GAIACPP) } : {}),
             ...extra,
         };
     }
@@ -218,20 +283,83 @@ export class Journey {
         expect(run.status, `gaia init --agent-only:\n${run.error ?? ''}${run.stdout}${run.stderr}`).toBe(0);
     }
 
-    async startFake({ port, models = [], env = {} }: FakeOptions = {}): Promise<void> {
+    async startFake({ port, models = [], env = {}, own = false, remote = false }: FakeOptions = {}): Promise<void> {
         this.lemonadePort = port ?? (await freePort());
-        const argv = [PYTHON, FAKE_SERVER, '--catalog', '--port', String(this.lemonadePort), '--log', this.requestLog];
+        this.lemonadeHost = remote ? networkAddress() : '127.0.0.1';
+        const argv = [PYTHON, FAKE_SERVER, '--catalog', '--host', this.lemonadeHost, '--port', String(this.lemonadePort), '--log', this.requestLog];
         for (const model of models) argv.push('--model', model);
+        const pidFile = join(this.logs, 'fake.pid');
+        if (own) {
+            this.ownKey = randomBytes(16).toString('hex');
+            argv.push('--api-key', this.ownKey, '--pid-file', pidFile);
+        }
         this.fake = new Service('the fake Lemonade', join(this.logs, 'fake.log'), argv, this.env(env), this.root);
-        await this.fake.waitUntilServing(`${this.lemonadeUrl}/health`);
+        await this.fake.waitUntilServing(`${this.lemonadeUrl}/health`, own ? { Authorization: `Bearer ${this.ownKey}` } : {});
+        // The pid serving the port: GAIA stops its own server by it.
+        if (own) this.recordOwnServer(Number(readFileSync(pidFile, 'utf-8')));
     }
 
-    async startBackend(env: Record<string, string> = {}): Promise<void> {
+    /** Stop the first fake, as if GAIA's own server had been stopped. */
+    async stopFake(): Promise<void> {
+        await this.fake?.stop();
+        this.fake = null;
+    }
+
+    /**
+     * A second fake: the user's own Lemonade on a port setup doesn't look at, behind
+     * an API key and, with *adminKey*, Lemonade's separate admin key. Returns its address.
+     */
+    async startUsersServer({ apiKey, adminKey, models = [], env = {} }: { apiKey: string; adminKey?: string; models?: string[]; env?: Record<string, string> }): Promise<string> {
+        const port = await freePort();
+        const argv = [PYTHON, FAKE_SERVER, '--catalog', '--host', '127.0.0.1', '--port', String(port), '--log', this.usersLog, '--api-key', apiKey];
+        if (adminKey) argv.push('--admin-key', adminKey);
+        for (const model of models) argv.push('--model', model);
+        this.usersServer = new Service("the user's fake Lemonade", join(this.logs, 'users-server.log'), argv, this.env(env), this.root);
+        const url = `http://127.0.0.1:${port}`;
+        await this.usersServer.waitUntilServing(`${url}/api/v1/health`, { Authorization: `Bearer ${apiKey}` });
+        return url;
+    }
+
+    /** What reached the user's server, oldest first. */
+    usersServerRequests(): FakeRequest[] {
+        return this.readRequests(this.usersLog);
+    }
+
+    /**
+     * What GAIA's embedded Lemonade leaves in the home once it runs: the record of
+     * its port and key, and the unpacked server. Setup finds that server answering
+     * and takes it as its own, so it downloads and starts no Lemonade, and the
+     * `lemond` here is never run.
+     */
+    private recordOwnServer(pid: number): void {
+        const version = lemonadeVersion();
+        const lemonade = join(this.home, '.gaia', 'lemonade');
+        const dist = join(lemonade, 'dist', version);
+        mkdirSync(dist, { recursive: true });
+        const lemond = join(dist, process.platform === 'win32' ? 'lemond.exe' : 'lemond');
+        writeFileSync(lemond, '#!/bin/sh\nexit 1\n');
+        chmodSync(lemond, 0o755);
+        writeFileSync(join(lemonade, 'state.json'), JSON.stringify({ pid, port: this.lemonadePort, api_key: this.ownKey, version }));
+        writeFileSync(join(lemonade, 'last_port.json'), JSON.stringify({ port: this.lemonadePort }));
+    }
+
+    async startBackend(env: Record<string, string> = {}, noServer = false): Promise<void> {
         this.backendPort = await freePort();
         const argv = [PYTHON, '-m', 'gaia.ui.server', '--host', '127.0.0.1', '--port', String(this.backendPort), '--ui-dist', UI_DIST];
-        const lemonade = { LEMONADE_BASE_URL: this.lemonadeUrl, ...env };
+        // GAIA's own server has no address to hand over: it is found from the home.
+        const lemonade = this.ownKey || noServer ? env : { LEMONADE_BASE_URL: this.lemonadeUrl, ...env };
         this.backend = new Service('the GAIA backend', join(this.logs, 'backend.log'), argv, this.env(lemonade), this.root);
         await this.backend.waitUntilServing(`${this.url}/api/health`);
+    }
+
+    /**
+     * A PC with no Lemonade at all: setup finds none, and GAIA's own can't be
+     * downloaded (every request off this PC goes to a closed port), so it fails fast.
+     */
+    async startBackendOnEmptyPc(env: Record<string, string> = {}): Promise<void> {
+        const blocked = `http://127.0.0.1:${await this.closedPort()}`;
+        const local = ['127.0.0.1', 'localhost'].join(',');
+        await this.startBackend({ HTTP_PROXY: blocked, HTTPS_PROXY: blocked, NO_PROXY: local, no_proxy: local, ...env }, true);
     }
 
     /** Point a backend at a Lemonade that isn't running yet. */
@@ -248,8 +376,12 @@ export class Journey {
 
     /** What reached the fake, oldest first. */
     requests(): FakeRequest[] {
-        if (!existsSync(this.requestLog)) return [];
-        return readFileSync(this.requestLog, 'utf-8').split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line) as FakeRequest);
+        return this.readRequests(this.requestLog);
+    }
+
+    private readRequests(log: string): FakeRequest[] {
+        if (!existsSync(log)) return [];
+        return readFileSync(log, 'utf-8').split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line) as FakeRequest);
     }
 
     pulls(): FakeRequest[] {
@@ -275,15 +407,37 @@ export class Journey {
         return existsSync(join(this.home, '.gaia', name));
     }
 
+    /** The program the daemon runs as the GAIA agent, by its command line; null when none runs. */
+    agentProgram(): 'gaiapy' | 'gaiacpp' | null {
+        const sidecars = readJson(join(this.home, '.gaia', 'host', 'sidecars.json'));
+        for (const entry of Array.isArray(sidecars) ? (sidecars as Array<{ agent_id?: string; pid?: number; argv?: string[] }>) : []) {
+            if (entry.agent_id !== 'gaia' || typeof entry.pid !== 'number' || !alive(entry.pid)) continue;
+            return /(^|[\\/])gaiacpp(\.exe)?$/i.test(entry.argv?.[0] ?? '') ? 'gaiacpp' : 'gaiapy';
+        }
+        return null;
+    }
+
+    /** A stand-in gaiacpp that runs the real one where it cannot see GAIA's home. POSIX only. */
+    blindGaiacpp(): string {
+        const folder = join(this.root, 'blind');
+        mkdirSync(join(folder, 'home'), { recursive: true });
+        const wrapper = join(folder, 'gaiacpp');
+        const home = join(folder, 'home');
+        writeFileSync(wrapper, `#!/bin/sh\nHOME="${home}" GAIA_HOME="${join(home, '.gaia')}" exec "${resolve(GAIACPP)}" "$@"\n`);
+        chmodSync(wrapper, 0o755);
+        return wrapper;
+    }
+
     /** The backend's and fake's logs, for a failure's report. */
     describe(): string {
-        return [join(this.logs, 'backend.log'), join(this.logs, 'fake.log')].map((p) => `--- ${p}\n${tail(p, 80)}`).join('\n');
+        return [join(this.logs, 'backend.log'), join(this.logs, 'fake.log'), join(this.logs, 'users-server.log')].filter((p) => existsSync(p)).map((p) => `--- ${p}\n${tail(p, 80)}`).join('\n');
     }
 
     /** Stop everything this journey started; throws, naming the pid, for any that outlives it. */
     async stop(): Promise<void> {
         await this.backend?.stop();
         await this.fake?.stop();
+        await this.usersServer?.stop();
         await Promise.all(this.listeners.map((s) => new Promise((done) => s.close(done))));
         await this.stopDaemon();
     }
@@ -391,20 +545,51 @@ export const test = base.extend<Fixtures & JourneyOptions>({
     open: async ({ page, lang, journey }, use) => {
         await page.addInitScript((code) => window.localStorage.setItem('gaia-chat-locale', code), lang);
         await use(async () => {
-            await page.goto(`${journey.url}/`);
+            await signIn(page, journey.url, journey.tokenFile);
         });
     },
 });
 
 export { expect };
 
+/** Where an installed app's backend keeps its API token, as this process's env resolves it. */
+export const installedTokenFile = (): string => uiToken.uiTokenPath();
+
+/** Sign the page in the way `gaia chat --ui` does: open a single-use launch link, which sets the cookie and lands on /. */
+export async function signIn(page: Page, base: string, tokenFile: string): Promise<void> {
+    const token = readFileSync(tokenFile, 'utf-8').trim();
+    const reply = await fetch(`${base}/api/auth/launch-code`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'X-Gaia-UI': '1' } });
+    const body = await reply.text();
+    expect(reply.ok, `POST ${base}/api/auth/launch-code: HTTP ${reply.status} ${body}`).toBe(true);
+    const { path } = JSON.parse(body) as { path: string };
+    await page.goto(`${base}${path}`);
+}
+
 export const stepTitle = (page: Page) => page.locator('#setup-title');
 
 /** The checks stop on what they found: check it is there, then Continue to the plan. */
 export async function pastChecks(page: Page, say: Say, timeout = 2 * 60_000): Promise<void> {
-    await expect(page.getByRole('region', { name: say('setup.found.title') })).toBeVisible({ timeout });
-    await page.getByRole('button', { name: say('setup.continue') }).click();
-    await expect(stepTitle(page)).toHaveText(say('setup.plan.title'));
+    const found = page.getByRole('region', { name: say('setup.found.title') });
+    // A Lemonade already on this PC is offered before the checks finish or after,
+    // whichever it answers; its Continue keeps GAIA's own, as that user would.
+    const offer = page.getByRole('form', { name: say('setup.offer.label') });
+    const next = page.getByRole('button', { name: say('setup.continue') });
+    await expect(found.or(offer).first()).toBeVisible({ timeout });
+    let most = 0;
+    const onePlace = () => expect(most, 'Continue buttons on screen at once').toBeLessThanOrEqual(1);
+    try {
+        await expect(async () => {
+            const shown = await next.count();
+            most = Math.max(most, shown);
+            // A click can land as the button goes; the next pass looks again.
+            if (shown === 1 && (await next.isEnabled())) await next.click({ timeout: 1_000 }).catch(() => undefined);
+            await expect(stepTitle(page)).toHaveText(say('setup.plan.title'), { timeout: 1_000 });
+        }).toPass({ timeout });
+    } catch (err) {
+        onePlace();
+        throw err;
+    }
+    onePlace();
 }
 
 /** From the plan: press Download and start, watch the bar move, end on Ready. */
@@ -440,14 +625,19 @@ export async function watchDownload(page: Page, say: Say, shot: (name: string) =
 /** The Test step runs for real, and Ready comes only when it passed. */
 export async function testToReady(page: Page, say: Say, shot: (name: string) => Promise<void>): Promise<void> {
     // The Download step stays up for as long as the models take.
-    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: 5 * 60_000 });
+    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: STEP_TIMEOUT_MS });
     await expect(page.locator('.setup-result.is-running, .setup-result.is-passed').first()).toBeVisible();
     await shot('testing');
     const ready = page.getByRole('button', { name: say('setup.ready.start') });
     const failed = page.locator('.setup-failure');
-    await expect(ready.or(failed)).toBeVisible({ timeout: 5 * 60_000 });
+    await expect(ready.or(failed)).toBeVisible({ timeout: STEP_TIMEOUT_MS });
     if (await failed.count()) {
-        throw new Error(`the Test step failed: ${(await page.locator('.setup-result-error').allTextContents()).join('; ')}`);
+        // A run that stops before a test row fails keeps its reason in the collapsed Details.
+        const why = [
+            ...(await page.locator('.setup-result-error').allTextContents()),
+            ...(await failed.locator('xpath=following-sibling::details[1]').allTextContents()),
+        ];
+        throw new Error(`the Test step failed: ${why.join('; ')}`);
     }
     await expect(stepTitle(page)).toHaveText(say('setup.ready.heading'));
 }

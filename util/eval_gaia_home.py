@@ -120,11 +120,18 @@ def check(home: Path) -> list[str]:
     return problems
 
 
+def write_config_keys(home: Path, **keys) -> Path:
+    """Set *keys* in *home*'s config, keeping any already there, as `gaia config set` would."""
+    path = Path(home) / "config.json"
+    doc = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    doc.update(keys)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
 def write_default_model(home: Path, model: str) -> Path:
     """Write *model* as ``default_model`` in *home*'s config, as `gaia config set` would."""
-    path = Path(home) / "config.json"
-    path.write_text(json.dumps({"default_model": model}), encoding="utf-8")
-    return path
+    return write_config_keys(home, default_model=model)
 
 
 def pin_model(home: Path, model: str) -> list[str]:
@@ -148,11 +155,33 @@ def pin_model(home: Path, model: str) -> list[str]:
     return problems
 
 
+def pin_harness(home: Path, harness: str) -> list[str]:
+    """Pin *harness* as ``flagship_agent`` in *home* and confirm GAIA resolves it."""
+    write_config_keys(home, flagship_agent=harness)
+    src = str(REPO_ROOT / "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    from gaia import config
+
+    problems = []
+    if not _within(config.GAIA_CONFIG_FILE, home):
+        problems.append(
+            f"GAIA reads its config from {config.GAIA_CONFIG_FILE}, outside {home}, "
+            "so the pin would not reach the backend. Export the variables "
+            "`util/eval_gaia_home.py env` prints first."
+        )
+    resolved = config.GaiaConfig.load().flagship_agent
+    if resolved != harness:
+        problems.append(f"flagship_agent reads back as {resolved!r}, not {harness!r}")
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=["env", "check", "pin-model"])
+    parser.add_argument("action", choices=["env", "check", "pin-model", "pin-harness"])
     parser.add_argument("--home", required=True, type=Path)
     parser.add_argument("--model", help="Model id to pin (pin-model only)")
+    parser.add_argument("--harness", help="Harness id to pin (pin-harness only)")
     args = parser.parse_args(argv)
     home = Path(os.path.abspath(args.home))
     if args.action == "env":
@@ -168,6 +197,16 @@ def main(argv: list[str] | None = None) -> int:
         if problems:
             return 1
         print(f"GAIA home {home} runs {args.model}.")
+        return 0
+    if args.action == "pin-harness":
+        if not args.harness:
+            parser.error("pin-harness needs --harness")
+        problems = pin_harness(home, args.harness)
+        for problem in problems:
+            print(f"NOT PINNED: {problem}", file=sys.stderr)
+        if problems:
+            return 1
+        print(f"GAIA home {home} uses harness {args.harness}.")
         return 0
     problems = check(home)
     if problems:

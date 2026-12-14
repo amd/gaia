@@ -5,6 +5,7 @@
 import hashlib
 import json
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -205,8 +206,8 @@ def test_a_release_without_gaiacpp_says_why_it_cannot_be_downloaded(
     gaiacpp = _program(client.get("/api/agent-programs").json(), "gaiacpp")
     assert gaiacpp["can_download"] is False
     assert gaiacpp["size_bytes"] is None
-    assert "could not read" in gaiacpp["unavailable_reason"]
-    assert gaiacpp["unavailable_code"] is None
+    assert "has no gaiacpp to download" in gaiacpp["unavailable_reason"]
+    assert gaiacpp["unavailable_code"] == "no_release"
 
 
 class _Answers:
@@ -303,7 +304,9 @@ def test_downloading_through_the_api_installs_it_and_then_it_can_be_chosen(
 ):
     from gaia.ui.sidecar import daemon_client
 
-    monkeypatch.setattr(daemon_client, "stop_sidecar", lambda agent_id="email": None)
+    monkeypatch.setattr(
+        daemon_client, "stop_sidecar", lambda agent_id="email", switch_to=None: None
+    )
     refused = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
     assert refused.status_code == 422
 
@@ -334,6 +337,30 @@ def test_gaiacpp_already_here_is_not_downloaded_again(client, release, tmp_path)
     _place(target, PAYLOAD)
     r = client.post("/api/agent-programs/gaiacpp/download")
     assert r.status_code == 409
+    assert r.json()["detail"]["status"] == "gaiacpp_already_installed"
+
+
+def test_a_gaiacpp_that_fails_its_check_can_be_downloaded_again(
+    client, release, tmp_path
+):
+    target = _target(tmp_path)
+    target.parent.mkdir(parents=True)
+    _place(target, b"changed after download")
+    (target.parent / gaiacpp_fetch.INSTALL_RECORD_NAME).write_text(
+        json.dumps(
+            {
+                "version": "0.26.1",
+                "sha256": hashlib.sha256(PAYLOAD).hexdigest(),
+                "tag": "v0.26.1",
+            }
+        )
+    )
+    gaiacpp = _program(client.get("/api/agent-programs").json(), "gaiacpp")
+    assert gaiacpp["installed"] is True and gaiacpp["can_download"] is True
+    assert gaiacpp["update_available"] is False
+    assert client.post("/api/agent-programs/gaiacpp/download").status_code == 202
+    assert _wait(client, {"done", "failed"})["state"] == "done"
+    assert fetch.verified_native_flagship() == target
 
 
 def test_only_gaiacpp_is_downloaded_here(client):
@@ -477,7 +504,8 @@ def test_updating_the_agent_in_use_is_refused_while_a_chat_is_answering(
     monkeypatch.setattr(run_manager, "active_sessions", lambda: ["chat-1"])
     r = client.post("/api/agent-programs/gaiacpp/download")
     assert r.status_code == 409
-    assert "answering" in r.json()["detail"]
+    assert r.json()["detail"]["status"] == "gaiacpp_update_chat_busy"
+    assert "answering" in r.json()["detail"]["message"]
     assert target.read_bytes() == b"last release"
 
 
@@ -492,7 +520,8 @@ def test_updating_the_agent_in_use_is_refused_while_setup_is_testing(
     monkeypatch.setattr(runner, "status", lambda: {"state": "verifying"})
     r = client.post("/api/agent-programs/gaiacpp/download")
     assert r.status_code == 409
-    assert "setting up" in r.json()["detail"]
+    assert r.json()["detail"]["status"] == "gaiacpp_update_setup_busy"
+    assert "setting up" in r.json()["detail"]["message"]
     assert target.read_bytes() == b"last release"
 
 
@@ -506,3 +535,410 @@ def test_an_update_of_an_agent_not_in_use_goes_ahead_during_a_chat(
     assert client.post("/api/agent-programs/gaiacpp/download").status_code == 202
     assert _wait(client, {"done", "failed"})["state"] == "done"
     assert target.read_bytes() == PAYLOAD
+
+
+# ------------------------------------------------- recovery: adversarial cases
+
+
+def _broken_copy(tmp_path):
+    """A gaiacpp whose bytes no longer match the record its download wrote."""
+    target = _target(tmp_path)
+    target.parent.mkdir(parents=True)
+    _place(target, b"changed after download")
+    record = {
+        "version": "0.26.1",
+        "sha256": hashlib.sha256(PAYLOAD).hexdigest(),
+        "tag": "v0.26.1",
+    }
+    record_path = target.parent / gaiacpp_fetch.INSTALL_RECORD_NAME
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    return target, record_path
+
+
+def test_a_tampered_release_never_blesses_a_broken_copy(client, release, tmp_path):
+    target, record_path = _broken_copy(tmp_path)
+    record_before = record_path.read_text(encoding="utf-8")
+    (release / gaiacpp_fetch.ASSETS["win32-x64"]).write_bytes(b"also tampered")
+    assert client.post("/api/agent-programs/gaiacpp/download").status_code == 202
+    failed = _wait(client, {"done", "failed"})
+    assert failed["state"] == "failed" and "SHA-256 mismatch" in failed["error"]
+    assert target.read_bytes() == b"changed after download"
+    assert record_path.read_text(encoding="utf-8") == record_before
+    with pytest.raises(IntegrityError):
+        fetch.verified_native_flagship()
+
+
+def test_a_broken_copy_on_a_release_without_gaiacpp_says_why_with_its_code(
+    client, tmp_path, monkeypatch
+):
+    _broken_copy(tmp_path)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv(gaiacpp_fetch.ASSETS_URL_ENV, empty.as_uri())
+    gaiacpp = _program(client.get("/api/agent-programs").json(), "gaiacpp")
+    assert gaiacpp["installed"] is True and gaiacpp["can_download"] is False
+    assert "has no gaiacpp to download" in gaiacpp["unavailable_reason"]
+    assert gaiacpp["unavailable_code"] == "no_release"
+
+
+def test_a_working_copy_carries_no_unavailable_reason_or_code(
+    client, tmp_path, monkeypatch
+):
+    target = _target(tmp_path)
+    target.parent.mkdir(parents=True)
+    _place(target, PAYLOAD)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv(gaiacpp_fetch.ASSETS_URL_ENV, empty.as_uri())
+    gaiacpp = _program(client.get("/api/agent-programs").json(), "gaiacpp")
+    assert gaiacpp["unavailable_reason"] is None
+    assert gaiacpp["unavailable_code"] is None
+
+
+def test_a_part_left_by_a_killed_download_is_never_run_as_gaiacpp(release, tmp_path):
+    from gaia.config import GaiaConfig
+    from gaia.ui.routers.agent_programs import GAIACPP_MISSING, chosen_agent_problem
+
+    bin_dir = _target(tmp_path).parent
+    bin_dir.mkdir(parents=True)
+    _place(bin_dir / f"gaiacpp-part-x1{_target(tmp_path).suffix}", PAYLOAD)
+    (bin_dir / "gaiacpp-part-record.json").write_text("{}", encoding="utf-8")
+    GaiaConfig.save_key("flagship_agent", "gaiacpp")
+    assert fetch.native_flagship() is None
+    assert chosen_agent_problem()["code"] == GAIACPP_MISSING
+    gaiacpp_fetch.download(core_version="0.26.1")
+    assert list(bin_dir.glob("gaiacpp-part-*")) == []
+    assert fetch.verified_native_flagship() == _target(tmp_path)
+
+
+def test_a_download_cut_off_mid_stream_installs_nothing(release, tmp_path, monkeypatch):
+    import requests
+
+    def cut_off(url, session):
+        def body():
+            yield PAYLOAD[:1000]
+            raise requests.ConnectionError("connection reset")
+
+        return len(PAYLOAD), body()
+
+    monkeypatch.setattr(gaiacpp_fetch, "_stream", cut_off)
+    with pytest.raises(RuntimeError, match="stopped after 1000 bytes"):
+        gaiacpp_fetch.download(core_version="0.26.1")
+    bin_dir = _target(tmp_path).parent
+    assert not _target(tmp_path).exists()
+    assert list(bin_dir.glob("gaiacpp*")) == []
+    assert not (bin_dir / gaiacpp_fetch.INSTALL_RECORD_NAME).exists()
+
+
+def test_the_binary_is_not_run_for_its_version_until_its_checksum_matches(
+    release, tmp_path, monkeypatch
+):
+    ran = []
+    monkeypatch.setattr(fetch, "native_flagship_stamp", lambda p: ran.append(p))
+    (release / gaiacpp_fetch.ASSETS["win32-x64"]).write_bytes(b"tampered")
+    with pytest.raises(IntegrityError):
+        gaiacpp_fetch.download(core_version="0.26.1")
+    assert ran == []
+
+
+@pytest.mark.parametrize(
+    "header", ["X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"]
+)
+def test_a_download_over_mobile_access_is_refused(client, release, tmp_path, header):
+    r = client.post(
+        "/api/agent-programs/gaiacpp/download", headers={header: "phone.example"}
+    )
+    assert r.status_code == 403
+    assert not _target(tmp_path).exists()
+    assert agent_programs._job["state"] == "idle"
+
+
+# ---------------------------------------------------------------- a copy from another release
+
+
+def _older_copy_on_path(tmp_path, monkeypatch, printed="0.26.0-rc.8"):
+    """A gaiacpp an older installer left on PATH: no download record beside it."""
+    old = tmp_path / "usr-local-bin" / fetch.native_flagship_executable_name()
+    old.parent.mkdir()
+    _place(old, b"an older release's gaiacpp")
+    monkeypatch.setattr(
+        fetch,
+        "native_flagship_candidates",
+        lambda: [_target(tmp_path), old],
+    )
+    monkeypatch.setattr(
+        fetch,
+        "native_flagship_stamp",
+        lambda path: printed if path == old else "0.26.1",
+    )
+    return old
+
+
+def test_a_gaiacpp_from_an_older_install_with_no_record_is_out_of_date(
+    client, release, tmp_path, monkeypatch
+):
+    """The rc8 .pkg's /usr/local/bin/gaiacpp under an rc10 app ran with no notice."""
+    old = _older_copy_on_path(tmp_path, monkeypatch)
+    gaiacpp = _program(client.get("/api/agent-programs").json(), "gaiacpp")
+    assert gaiacpp["installed"] is True
+    assert gaiacpp["update_available"] is True and gaiacpp["can_download"] is True
+    assert gaiacpp["version"] == "0.26.0-rc.8"
+    assert gaiacpp["release_version"] == "0.26.1"
+
+    assert client.post("/api/agent-programs/gaiacpp/download").status_code == 202
+    assert _wait(client, {"done", "failed"})["state"] == "done"
+    # This release's copy lands in GAIA's bin dir, which is looked in first.
+    assert fetch.native_flagship() == _target(tmp_path)
+    assert old.read_bytes() == b"an older release's gaiacpp"
+    after = _program(client.get("/api/agent-programs").json(), "gaiacpp")
+    assert after["update_available"] is False and after["version"] == "0.26.1"
+
+
+def test_a_recordless_gaiacpp_of_this_release_is_not_flagged(
+    client, release, tmp_path, monkeypatch
+):
+    _older_copy_on_path(tmp_path, monkeypatch, printed="0.26.1")
+    gaiacpp = _program(client.get("/api/agent-programs").json(), "gaiacpp")
+    assert gaiacpp["update_available"] is False and gaiacpp["can_download"] is False
+    assert client.post("/api/agent-programs/gaiacpp/download").status_code == 409
+
+
+def test_a_development_build_of_gaia_never_calls_gaiacpp_out_of_date(
+    tmp_path, monkeypatch
+):
+    """No release to compare with: the copy runs as it is, unflagged."""
+    old = _older_copy_on_path(tmp_path, monkeypatch)
+
+    def _dev(core=None):
+        raise PlatformError("GAIA 0.27.0.dev1 is a development build")
+
+    monkeypatch.setattr(gaiacpp_fetch, "release_tag", _dev)
+    assert gaiacpp_fetch.release_version() is None
+    assert gaiacpp_fetch.update_available(old) is False
+
+
+def test_a_build_named_by_the_environment_is_never_out_of_date(tmp_path, monkeypatch):
+    old = _older_copy_on_path(tmp_path, monkeypatch)
+    monkeypatch.setattr(gaiacpp_fetch, "release_tag", lambda core=None: "v0.26.1")
+    assert gaiacpp_fetch.update_available(old) is True
+    monkeypatch.setenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, str(old))
+    assert gaiacpp_fetch.update_available(old) is False
+
+
+def test_the_version_a_copy_prints_is_asked_once_per_file(tmp_path, monkeypatch):
+    old = _older_copy_on_path(tmp_path, monkeypatch)
+    asked = []
+    monkeypatch.setattr(
+        fetch,
+        "native_flagship_stamp",
+        lambda path: asked.append(path) or "0.26.0-rc.8",
+    )
+    monkeypatch.setattr(gaiacpp_fetch, "release_tag", lambda core=None: "v0.26.1")
+    assert gaiacpp_fetch.update_available(old) is True
+    assert gaiacpp_fetch.update_available(old) is True
+    assert asked == [old]
+
+
+def test_a_copy_that_cannot_say_its_version_is_not_flagged(tmp_path, monkeypatch):
+    old = _older_copy_on_path(tmp_path, monkeypatch)
+
+    def _silent(path):
+        raise PlatformError(f"{path} --version did not print a version")
+
+    monkeypatch.setattr(fetch, "native_flagship_stamp", _silent)
+    monkeypatch.setattr(gaiacpp_fetch, "release_tag", lambda core=None: "v0.26.1")
+    assert gaiacpp_fetch.update_available(old) is False
+    assert agent_programs._installed_version(old) is None
+
+
+def test_a_copy_whose_version_fails_is_run_once_per_file(tmp_path, monkeypatch):
+    """A hung --version costs up to 20 s; a listing must not pay it twice."""
+    old = _older_copy_on_path(tmp_path, monkeypatch)
+    asked = []
+
+    def _silent(path):
+        asked.append(path)
+        raise PlatformError(f"{path} --version did not print a version")
+
+    monkeypatch.setattr(fetch, "native_flagship_stamp", _silent)
+    monkeypatch.setattr(gaiacpp_fetch, "release_tag", lambda core=None: "v0.26.1")
+    assert gaiacpp_fetch.update_available(old) is False
+    assert agent_programs._installed_version(old) is None
+    with pytest.raises(PlatformError, match="did not print a version"):
+        gaiacpp_fetch.installed_version(old)
+    assert asked == [old]
+
+
+# ------------------------------------- the record is written before the program
+
+
+class _Killed(BaseException):
+    """GAIA stopped mid-install: nothing after this point runs, not even cleanup."""
+
+
+def _kill_when_installing_the_program(monkeypatch, target):
+    real_replace = gaiacpp_fetch.os.replace
+
+    def _replace(src, dst):
+        if str(dst) == str(target):
+            raise _Killed()
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(gaiacpp_fetch.os, "replace", _replace)
+    return real_replace
+
+
+def test_the_program_is_never_in_place_before_its_record(
+    release, tmp_path, monkeypatch
+):
+    target = _target(tmp_path)
+    record_path = target.parent / gaiacpp_fetch.INSTALL_RECORD_NAME
+    real_replace = gaiacpp_fetch.os.replace
+    order = []
+
+    def _replace(src, dst):
+        if str(dst) == str(target):
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            assert record["sha256"] == hashlib.sha256(PAYLOAD).hexdigest()
+        order.append(Path(dst).name)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(gaiacpp_fetch.os, "replace", _replace)
+    gaiacpp_fetch.download(core_version="0.26.1")
+    assert order == [gaiacpp_fetch.INSTALL_RECORD_NAME, target.name]
+    assert fetch.verified_native_flagship() == target
+
+
+def test_a_first_install_stopped_between_the_steps_leaves_nothing_to_run(
+    release, tmp_path, monkeypatch
+):
+    target = _target(tmp_path)
+    real_replace = _kill_when_installing_the_program(monkeypatch, target)
+    with pytest.raises(_Killed):
+        gaiacpp_fetch.download(core_version="0.26.1")
+    assert not target.exists()
+    assert fetch.native_flagship() is None
+    assert fetch.verified_native_flagship() is None
+
+    monkeypatch.setattr(gaiacpp_fetch.os, "replace", real_replace)
+    gaiacpp_fetch.download(core_version="0.26.1")
+    assert fetch.verified_native_flagship() == target
+
+
+def test_an_update_stopped_between_the_steps_fails_its_check_and_offers_a_download(
+    client, release, tmp_path, monkeypatch
+):
+    target = _target(tmp_path)
+    target.parent.mkdir(parents=True)
+    _place(target, b"last release")
+    (target.parent / gaiacpp_fetch.INSTALL_RECORD_NAME).write_text(
+        json.dumps(
+            {
+                "version": "0.26.1",
+                "sha256": hashlib.sha256(b"last release").hexdigest(),
+                "tag": "v0.26.1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    real_replace = _kill_when_installing_the_program(monkeypatch, target)
+    with pytest.raises(_Killed):
+        gaiacpp_fetch.download(core_version="0.26.1")
+    monkeypatch.setattr(gaiacpp_fetch.os, "replace", real_replace)
+
+    with pytest.raises(IntegrityError, match="Download gaiacpp again"):
+        fetch.verified_native_flagship()
+    gaiacpp = _program(client.get("/api/agent-programs").json(), "gaiacpp")
+    assert gaiacpp["installed"] is True and gaiacpp["can_download"] is True
+    assert client.post("/api/agent-programs/gaiacpp/download").status_code == 202
+    assert _wait(client, {"done", "failed"})["state"] == "done"
+    assert fetch.verified_native_flagship() == target
+
+
+def test_a_recordless_copy_stopped_mid_update_no_longer_runs_unchecked(
+    release, tmp_path, monkeypatch
+):
+    target = _target(tmp_path)
+    target.parent.mkdir(parents=True)
+    _place(target, b"left by an older install, no record")
+    _kill_when_installing_the_program(monkeypatch, target)
+    with pytest.raises(_Killed):
+        gaiacpp_fetch.download(core_version="0.26.1")
+    with pytest.raises(IntegrityError):
+        fetch.verified_native_flagship()
+
+
+def test_a_record_that_cannot_be_written_installs_nothing(
+    release, tmp_path, monkeypatch
+):
+    target = _target(tmp_path)
+    target.parent.mkdir(parents=True)
+    _place(target, b"the copy in use")
+    record_path = target.parent / gaiacpp_fetch.INSTALL_RECORD_NAME
+    old = {
+        "version": "0.25.9",
+        "sha256": hashlib.sha256(b"the copy in use").hexdigest(),
+        "tag": "v0.25.9",
+    }
+    record_path.write_text(json.dumps(old), encoding="utf-8")
+    real_replace = gaiacpp_fetch.os.replace
+
+    def _replace(src, dst):
+        if str(dst) == str(record_path):
+            raise PermissionError("access denied")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(gaiacpp_fetch.os, "replace", _replace)
+    with pytest.raises(RuntimeError, match="Nothing was installed"):
+        gaiacpp_fetch.download(core_version="0.26.1")
+    assert target.read_bytes() == b"the copy in use"
+    assert json.loads(record_path.read_text(encoding="utf-8")) == old
+    assert fetch.verified_native_flagship() == target
+    assert list(target.parent.glob("gaiacpp-part-*")) == []
+
+
+def test_a_failed_first_install_leaves_no_record_behind(release, tmp_path, monkeypatch):
+    target = _target(tmp_path)
+    real_replace = gaiacpp_fetch.os.replace
+
+    def _locked(src, dst):
+        if str(dst) == str(target):
+            raise PermissionError("blocked")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(gaiacpp_fetch.os, "replace", _locked)
+    with pytest.raises(RuntimeError, match="could not put gaiacpp"):
+        gaiacpp_fetch.download(core_version="0.26.1")
+    assert not (target.parent / gaiacpp_fetch.INSTALL_RECORD_NAME).exists()
+    assert list(target.parent.glob("gaiacpp-part-*")) == []
+
+
+def test_a_record_that_cannot_be_put_back_leaves_the_old_copy_refused(
+    release, tmp_path, monkeypatch
+):
+    target = _target(tmp_path)
+    target.parent.mkdir(parents=True)
+    _place(target, b"the copy in use")
+    record_path = target.parent / gaiacpp_fetch.INSTALL_RECORD_NAME
+    record_path.write_text(
+        json.dumps(
+            {
+                "version": "0.25.9",
+                "sha256": hashlib.sha256(b"the copy in use").hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    real_replace = gaiacpp_fetch.os.replace
+
+    def _replace(src, dst):
+        if str(dst) == str(target) or "record-restore" in str(src):
+            raise PermissionError("blocked")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(gaiacpp_fetch.os, "replace", _replace)
+    with pytest.raises(RuntimeError, match="could not put gaiacpp"):
+        gaiacpp_fetch.download(core_version="0.26.1")
+    assert target.read_bytes() == b"the copy in use"
+    with pytest.raises(IntegrityError, match="Download gaiacpp again"):
+        fetch.verified_native_flagship()

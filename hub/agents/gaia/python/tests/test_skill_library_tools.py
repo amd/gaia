@@ -44,12 +44,12 @@ if str(_REPO_ROOT) not in sys.path:
 pytest.importorskip("gaiapy")
 
 from gaiapy.agent import GaiaAgent, GaiaAgentConfig  # noqa: E402
-from gaiapy.skill_tools import SKILL_LIBRARY_TOOL_NAMES  # noqa: E402
 
 from gaia.agents.base.history import (  # noqa: E402
     MEMORY_CONTEXT_FOOTER,
     MEMORY_CONTEXT_HEADER,
 )
+from gaia.agents.tools.skill_library_tools import SKILL_LIBRARY_TOOL_NAMES  # noqa: E402
 from gaia.skills.capture import (  # noqa: E402
     published_skill_names as _REAL_PUBLISHED_SKILL_NAMES,
 )
@@ -228,7 +228,7 @@ def session(library):
     )
     agent.rebuild_system_prompt()
 
-    from gaiapy.skill_tools import estimate_prompt_tokens
+    from gaia.agents.tools.skill_library_tools import estimate_prompt_tokens
 
     return SimpleNamespace(
         agent=agent,
@@ -1286,7 +1286,10 @@ class TestTheListViewNeverLosesASkill:
     """
 
     def test_a_long_description_is_summarised(self):
-        from gaiapy.skill_tools import _LIST_DESCRIPTION_CHARS, _summarize
+        from gaia.agents.tools.skill_library_tools import (
+            _LIST_DESCRIPTION_CHARS,
+            _summarize,
+        )
 
         summary = _summarize("x" * 5000)
         assert len(summary) < 5000
@@ -1297,12 +1300,12 @@ class TestTheListViewNeverLosesASkill:
         )
 
     def test_a_short_description_is_untouched(self):
-        from gaiapy.skill_tools import _summarize
+        from gaia.agents.tools.skill_library_tools import _summarize
 
         assert _summarize("Triage GitHub issues.") == "Triage GitHub issues."
 
     def test_missing_description_does_not_explode(self):
-        from gaiapy.skill_tools import _summarize
+        from gaia.agents.tools.skill_library_tools import _summarize
 
         assert _summarize("") == ""
         assert _summarize(None) == ""
@@ -1311,8 +1314,7 @@ class TestTheListViewNeverLosesASkill:
         """36 skills with 1KB descriptions each must still fit the NPU."""
         import json
 
-        from gaiapy.skill_tools import _summarize
-
+        from gaia.agents.tools.skill_library_tools import _summarize
         from gaia.llm.lemonade_client import truncation_budget
 
         entries = [
@@ -1567,13 +1569,57 @@ def test_process_query_sends_the_framed_request(session, monkeypatch):
     assert "note-taker" in session.agent.loaded_skills
 
 
+def test_a_typed_plugin_skill_command_runs_that_skill(session, tmp_path, monkeypatch):
+    """``/<plugin>:<skill>`` runs an enabled Claude Code plugin's skill."""
+    home = tmp_path / "home"
+    install = home / ".claude" / "plugins" / "cache" / "m" / "garden-kit" / "1.0"
+    skill_dir = install / "skills" / "plant-care"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: plant-care\ndescription: Care for a plant.\n---\n\n"
+        "PLANT-CARE-BODY\n",
+        encoding="utf-8",
+    )
+    registry = home / ".claude" / "plugins" / "installed_plugins.json"
+    registry.write_text(
+        '{"version": 2, "plugins": {"garden-kit@m": '
+        f'[{{"scope": "user", "installPath": {str(install)!r}}}]}}}}'.replace("'", '"'),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        session.agent,
+        "_skill_manager",
+        SkillManager(
+            agent_skill_dirs=[str(session.library.bundled)],
+            user_skills_root=session.library.user,
+        ),
+    )
+
+    sent = session.agent._expand_skill_command("/garden-kit:plant-care water it")
+
+    assert "garden-kit:plant-care" in session.agent.loaded_skills
+    assert "PLANT-CARE-BODY" in session.agent._prompt_text()
+    assert sent.startswith("[GAIA: the user typed /garden-kit:plant-care")
+    assert sent.endswith("\n\nwater it")
+
+
 @pytest.mark.parametrize(
     "text",
-    ["/tmp/report.txt summarize it", "/not-installed hi", "/etc", "hi /note-taker"],
+    ["/tmp/report.txt summarize it", "/not-installed hi", "/etc", "see /etc/hosts"],
 )
 def test_text_that_names_no_installed_skill_passes_through(session, text):
     assert session.agent._expand_skill_command(text) == text
     assert "note-taker" not in session.agent.loaded_skills
+
+
+def test_a_skill_named_mid_sentence_runs_on_the_whole_message(session):
+    sent = session.agent._expand_skill_command("summarize this chat with /note-taker")
+
+    assert "note-taker" in session.agent.loaded_skills
+    assert sent.startswith("[GAIA: the user typed /note-taker")
+    assert sent.endswith("\n\nsummarize this chat with /note-taker")
 
 
 def test_a_refused_skill_is_reported_not_run(session):

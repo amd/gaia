@@ -280,6 +280,30 @@ def _write_link(entry: _Entry, dest: Path) -> None:
         ) from e
 
 
+def _refuse_links_that_now_escape(links: list, dest: Path) -> None:
+    """Check every symlink again once all exist, removing any that leave *dest*.
+
+    Each link was checked when it was made, but a later one can change what an
+    earlier one resolves to: ``a -> b/..`` is inside until ``b -> .`` exists.
+    """
+    escaped = [
+        entry
+        for entry in links
+        if entry.kind == "symlink"
+        and not _is_within(Path(os.path.realpath(entry.target)), dest)
+    ]
+    if not escaped:
+        return
+    for entry in escaped:
+        entry.target.unlink()
+    first = escaped[0]
+    raise ArchiveError(
+        f"entry {first.name!r} links to {first.linkname!r}, which resolves "
+        f"outside {dest} once the archive's other links exist; removed "
+        f"{len(escaped)} such link(s). Discard {dest}: the archive is unsafe."
+    )
+
+
 def safe_extract(
     archive_path: Union[str, Path],
     dest: Union[str, Path],
@@ -307,7 +331,10 @@ def safe_extract(
     Raises:
         ArchiveError: A member escapes *dest*, is a disallowed link or a
             special file, or the format cannot be determined. Nothing is
-            written when a member fails validation.
+            written when a member fails validation. A symlink that only
+            resolves outside *dest* once every link exists is removed after
+            extraction, and the error raised; the rest stays, so discard
+            *dest*.
         ArchiveSizeError: A size cap was exceeded. Declared sizes are checked
             before anything is written; a member that unpacks to more than
             its header declared is removed when it crosses a cap, but members
@@ -357,7 +384,8 @@ def safe_extract(
     else:
         raise ArchiveError(f"unknown archive kind {kind!r}; expected 'zip' or 'tar'")
 
-    for entry in entries:
-        if entry.kind in ("symlink", "hardlink"):
-            _write_link(entry, root)
+    links = [e for e in entries if e.kind in ("symlink", "hardlink")]
+    for entry in links:
+        _write_link(entry, root)
+    _refuse_links_that_now_escape(links, root)
     log.debug("Extracted %d entries from %s into %s", len(entries), archive_path, root)

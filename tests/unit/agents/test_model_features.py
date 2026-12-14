@@ -2,18 +2,23 @@
 # SPDX-License-Identifier: MIT
 """Which features each model tier gets — the table, not an agent."""
 
+import sys
 from dataclasses import fields
 
 import pytest
 
+import gaia.config
 from gaia.agents.base.model_features import (
     COMPACT,
     FEATURE_TOOLS,
     FULL,
+    SPEECH_OUTPUT_TOOLS,
     TIER_ENV,
     TIERS,
     ModelFeatures,
     features_for_model,
+    platform_withheld_prompt,
+    platform_withheld_tools,
     withheld_tools,
 )
 from gaia.llm.lemonade_client import (
@@ -109,3 +114,75 @@ def test_compact_withholds_every_registered_email_tool():
             "send-email/forward_message",
         }
     )
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_a_proven_platform_withholds_no_speech_tool(platform, monkeypatch):
+    assert gaia.config.speech_output_unproven_reason(platform) is None
+    monkeypatch.setattr(gaia.config, "_current_platform", lambda: platform)
+    assert platform_withheld_tools() == {}
+    assert platform_withheld_prompt() == ""
+
+
+def test_a_mac_withholds_the_speech_tools_saying_why(monkeypatch):
+    reason = gaia.config.speech_output_unproven_reason("darwin")
+    assert "aren't offered on macOS" in reason
+    assert "Windows and Linux" in reason and "issues/8831" in reason
+    monkeypatch.setattr(gaia.config, "_current_platform", lambda: "darwin")
+    assert platform_withheld_tools() == dict.fromkeys(SPEECH_OUTPUT_TOOLS, reason)
+
+
+def test_a_mac_tells_the_model_speech_is_off_and_not_to_improvise_it(monkeypatch):
+    monkeypatch.setattr(gaia.config, "_current_platform", lambda: "darwin")
+    block = platform_withheld_prompt()
+    # The reason the user is to be given, with where to follow the fix.
+    assert gaia.config.speech_output_unproven_reason("darwin") in block
+    assert "read aloud" in block and "dictate" in block
+    assert "reply with that and stop" in block
+    for banned in ("shell commands", "installs", "downloads", "other tools"):
+        assert banned in block
+    assert block.startswith("\n**") and block.endswith("\n")
+
+
+@pytest.mark.speech_platform_gate
+def test_this_machine_is_judged_by_its_real_platform():
+    proven = sys.platform in gaia.config.GaiaConfig.TESTED_SPEECH_OUTPUT_PLATFORMS
+    assert (gaia.config.speech_output_unproven_reason() is None) == proven
+
+
+def test_a_saved_tier_is_used_when_the_environment_names_none(monkeypatch, tmp_path):
+    from gaia.agents.base import model_features
+    from gaia.config import GaiaConfig
+
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.delenv(model_features.TIER_ENV, raising=False)
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+    assert model_features.tier_override() == ("", False)
+    GaiaConfig.save_key(model_features.TIER_CONFIG_KEY, "full")
+    # A saved tier is a developer-mode setting: off, it changes nothing.
+    assert model_features.tier_override() == ("", False)
+    GaiaConfig.save_key("developer_mode", True)
+    assert model_features.tier_override() == ("full", False)
+    assert (
+        model_features.features_for_model("Gemma-4-E4B-it-GGUF") is model_features.FULL
+    )
+    monkeypatch.setenv(model_features.TIER_ENV, "compact")
+    assert model_features.tier_override() == ("compact", True)
+
+
+def test_a_saved_tier_gaia_does_not_have_is_named_not_ignored(monkeypatch, tmp_path):
+    import pytest
+
+    from gaia.agents.base import model_features
+    from gaia.config import GaiaConfig
+
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.delenv(model_features.TIER_ENV, raising=False)
+    with pytest.raises(Exception, match="feature_tier must be one of"):
+        GaiaConfig.save_key(model_features.TIER_CONFIG_KEY, "huge")
+    (tmp_path / "config.json").write_text(
+        '{"feature_tier": "huge", "developer_mode": true}'
+    )
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+    with pytest.raises(ValueError, match="feature_tier in ~/.gaia/config.json"):
+        model_features.features_for_model("Gemma-4-E4B-it-GGUF")

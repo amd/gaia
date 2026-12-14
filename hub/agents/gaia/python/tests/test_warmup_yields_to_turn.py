@@ -26,7 +26,7 @@ import gaia.llm.lemonade_client as lc  # noqa: E402
 import gaia.ui.warmup as ui_warmup  # noqa: E402
 from gaia.chat.sdk import LLMCallCancelled  # noqa: E402
 
-LOCAL = "Qwen3.6-35B-A3B-GGUF"
+LOCAL = "Qwen4-35B-A3B-GGUF"
 CLOUD = "fireworks.deepseek-v4p1-flash"
 WAIT_S = 10
 
@@ -97,6 +97,7 @@ def sidecar(monkeypatch):
     caller_auth.reset()
     monkeypatch.delenv(caller_auth.TOKEN_FILE_ENV_VAR, raising=False)
     monkeypatch.delenv(caller_auth.TOKEN_ENV_VAR, raising=False)
+    monkeypatch.setenv(caller_auth.ALLOW_NO_TOKEN_ENV_VAR, "1")
     server = _ModelServer()
     warm_agent = _WarmUpAgent(server)
     turns = []

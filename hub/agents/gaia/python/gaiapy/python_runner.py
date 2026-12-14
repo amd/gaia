@@ -25,6 +25,7 @@ import builtins
 import importlib.util
 import io
 import os
+import re
 import runpy
 import stat
 import sys
@@ -340,12 +341,78 @@ def guarded_move_refusal(path: object, folders: Sequence[str]) -> Optional[str]:
     return None
 
 
+#: Audit events that start a program, and which of their args is the folder it runs in.
+_SPAWN_EVENTS: Dict[str, Optional[int]] = {
+    "subprocess.Popen": 2,
+    "os.system": None,
+    "os.exec": None,
+    "os.posix_spawn": None,
+    "os.spawn": None,
+    "os.startfile": None,
+    "os.startfile/2": None,
+}
+
+#: What separates the words of a command line handed over as one string.
+_COMMAND_WORD_SPLIT = re.compile(r"[\s\"'=,;|&<>()]+")
+
+
+def _spawn_words(args: Sequence[object]) -> List[str]:
+    """Every word in a spawn event's *args*, command-line strings split up."""
+    words: List[str] = []
+    for arg in args:
+        items = arg if isinstance(arg, (list, tuple)) else [arg]
+        for item in items:
+            if isinstance(item, (str, bytes, os.PathLike)):
+                try:
+                    text = os.fsdecode(item)
+                except (TypeError, ValueError):
+                    continue
+                words.append(text)
+                words.extend(w for w in _COMMAND_WORD_SPLIT.split(text) if w)
+    return words
+
+
+def guarded_spawn_refusal(
+    event: str, args: Sequence[object], folders: Sequence[str], ids: set
+) -> Optional[str]:
+    """Why starting a program with *args* is refused: it names a guarded file.
+
+    Catches a program handed a credential path (``cat ~/.ssh/id_rsa``) or run
+    inside a guarded folder. A path the child builds for itself is not seen.
+    """
+    cwd_index = _SPAWN_EVENTS[event]
+    cwd = args[cwd_index] if cwd_index is not None and len(args) > cwd_index else None
+    base = os.getcwd()
+    if isinstance(cwd, (str, bytes, os.PathLike)):
+        base = os.path.abspath(os.fsdecode(cwd))
+        for folder in folders:
+            if _within(os.path.realpath(base), folder):
+                return f"it would run inside {folder}, which holds credentials"
+    spelled = [os.path.normcase(f).rstrip(os.sep) for f in folders]
+    for word in _spawn_words(args[:cwd_index] if cwd_index is not None else args):
+        expanded = os.path.expanduser(os.path.expandvars(word))
+        lowered = os.path.normcase(expanded)
+        for folder, norm in zip(folders, spelled):
+            if norm + os.sep in lowered or lowered.endswith(norm):
+                return f"it names {folder}, which holds credentials"
+        if os.path.isabs(expanded) or os.sep in expanded or "/" in expanded:
+            why = guarded_open_refusal(os.path.join(base, expanded), folders, ids)
+            if why:
+                return why
+    return None
+
+
 def guard_folders(folders: Sequence[str]) -> None:
     """Refuse every file open in *folders* for the rest of this process.
 
     Checked when the file is opened, so a path the script builds at run time
-    is caught as well as one written in its code. An audit hook can't be
-    removed once added.
+    is caught as well as one written in its code. A program the script starts
+    is refused when its command line names a guarded file or it would run in a
+    guarded folder. An audit hook can't be removed once added.
+
+    Best effort, not a sandbox: a child process that builds the path itself,
+    or native code loaded through ``ctypes``, is not seen. Approving a script
+    is what decides whether it runs.
     """
     folders = [os.path.realpath(f) for f in folders if f]
     if not folders:
@@ -368,6 +435,14 @@ def guard_folders(folders: Sequence[str]) -> None:
                 raise PermissionError(
                     "GAIA does not let scripts copy, move, link or delete this "
                     f"file: {why}. Do it yourself if you need to."
+                )
+            return
+        if event in _SPAWN_EVENTS:
+            why = guarded_spawn_refusal(event, args, folders, ids)
+            if why:
+                raise PermissionError(
+                    f"GAIA does not let scripts start this program: {why}. "
+                    "Run it yourself if you need it."
                 )
             return
         if event != "open":

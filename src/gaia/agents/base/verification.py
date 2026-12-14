@@ -98,6 +98,12 @@ TIME_LIMIT_CUT_RUN = (
     "available. Write the result you have now."
 )
 
+#: Replaces "raise the timeout" advice when the turn has no room for a longer one.
+TIME_LIMIT_NO_LONGER_RUN = (
+    "The turn's time limit leaves no room for a longer timeout. Make the "
+    "script do less per run, or write the result you have now."
+)
+
 
 def time_capped(host: Any, seconds: int) -> int:
     """*seconds* cut to the time *host*'s turn has left; 0 means start nothing.
@@ -474,10 +480,22 @@ def build_verification_scope(
         body = reasons[0]
     else:
         body = ", ".join(reasons[:-1]) + ", and " + reasons[-1]
-    statement = f"{VERIFICATION_NOTE_OPENER} — {body}."
-    if len(statement) > VERIFICATION_SCOPE_MAX_CHARS:
-        statement = statement[: VERIFICATION_SCOPE_MAX_CHARS - 1].rstrip() + "…"
-    return statement
+    return _clip(f"{VERIFICATION_NOTE_OPENER} — {body}.")
+
+
+def _clip(statement: str) -> str:
+    """*statement* within ``VERIFICATION_SCOPE_MAX_CHARS``, cut between values.
+
+    A cut mid-value printed a figure the turn never wrote ("-32025.6 (publis…").
+    """
+    if len(statement) <= VERIFICATION_SCOPE_MAX_CHARS:
+        return statement
+    cut = statement[: VERIFICATION_SCOPE_MAX_CHARS - 1]
+    for separator in (", ", " "):
+        at = cut.rfind(separator)
+        if at >= VERIFICATION_SCOPE_MAX_CHARS // 2:
+            return cut[:at].rstrip(" ,;:—–-") + "…"
+    return cut.rstrip() + "…"
 
 
 def split_verification_scope(text: str) -> Tuple[str, str]:

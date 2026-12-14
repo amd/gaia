@@ -56,7 +56,7 @@ from gaia.agents.base.command_facts import (
     line_words,
     read_command,
 )
-from gaia.agents.base.person_approval import visible_line
+from gaia.agents.base.person_approval import visible_strict
 from gaia.agents.base.write_safety import (
     has_hidden_part,
     is_too_broad_folder,
@@ -285,6 +285,23 @@ RESOLVED_PATH_ARG = "_resolved_file_path"
 #: prompt asks about.
 SITE_ARG = "_site"
 
+#: Arguments that name one file, folder, address or id: on an approval card,
+#: every character that doesn't show or joins letters reads as its code.
+NAME_ARGS = frozenset(
+    {
+        "path",
+        "file_path",
+        "folder",
+        "working_directory",
+        "project_root",
+        "output_path",
+        "url",
+        SITE_ARG,
+        "id",
+        "name",
+    }
+)
+
 #: The tool that starts a project's dev server from ``.gaia/launch.json``.
 DEV_SERVER_TOOL = "dev_server"
 
@@ -307,6 +324,12 @@ _FAMILY_TOOLS = {
     "run_python": "Python snippets",
     "execute_python_file": "running Python files",
     "notify_desktop": "desktop notifications",
+    "take_screenshot": "screenshots",
+    "read_clipboard": "reading your clipboard",
+    "write_clipboard": "replacing your clipboard",
+    "list_windows": "listing your open windows",
+    "open_url": "opening pages in your browser",
+    "search_documentation": "documentation searches",
 }
 
 
@@ -367,10 +390,10 @@ def grant_scope(tool_name: str, tool_args: Any) -> Optional[GrantScope]:
             return None
     if scope is None:
         return None
-    # The words a button shows come from the model: a hidden or reordering
-    # character in them reads as its code. The keys keep the real name.
+    # The words a button shows come from the model: a hidden, reordering or
+    # joining character in them reads as its code. The keys keep the real name.
     return replace(
-        scope, label=visible_line(scope.label), subject=visible_line(scope.subject)
+        scope, label=visible_strict(scope.label), subject=visible_strict(scope.subject)
     )
 
 
@@ -960,6 +983,7 @@ __all__ = [
     "BROWSER_PANE_SKILL",
     "DEV_SERVER_TOOL",
     "GrantScope",
+    "NAME_ARGS",
     "PATH_ACCESS_PROMPT_TOOL",
     "PATH_TOOLS",
     "PROJECT_TRUST_PROMPT_TOOL",

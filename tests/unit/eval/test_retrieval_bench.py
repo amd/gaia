@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """`gaia eval retrieval`: answer matching, evidence location, corpus manifest, gate.
 
-None of these need Lemonade; the end-to-end harness over a real FAISS index is
+None of these need Lemonade; the end-to-end harness over a real vector index is
 in tests/unit/rag/test_retrieval_bench_harness.py.
 """
 
@@ -26,7 +26,6 @@ from gaia.eval.retrieval.locate import (
 )
 from gaia.eval.retrieval.scoring import (
     exact_match,
-    is_numeric_answer,
     numeric_match,
     percentile,
     retrieval_summary,
@@ -63,20 +62,6 @@ def test_numeric_match_accepts_rounding_scale_and_sign_conventions(gold, predict
 )
 def test_numeric_match_rejects_a_different_figure_or_a_refusal(gold, prediction):
     assert not numeric_match(gold, prediction)
-
-
-@pytest.mark.parametrize(
-    "gold", ["$1577.00", "24.26", "1.9%", "-0.02", "(1,234)", "1998"]
-)
-def test_short_figures_are_scored_as_numeric(gold):
-    assert is_numeric_answer(gold)
-
-
-@pytest.mark.parametrize(
-    "gold", ["Yes, margins improved.", "AES converted inventory 9.5 times", ""]
-)
-def test_prose_answers_are_not_numeric(gold):
-    assert not is_numeric_answer(gold)
 
 
 def test_exact_match_is_case_and_punctuation_insensitive_and_takes_aliases():
@@ -148,6 +133,22 @@ def test_chunks_are_located_after_whitespace_normalization():
     assert unlocated == [2]
     assert spans[0].pages == {1}
     assert spans[1].pages == {2, 3}
+
+
+def test_a_chinese_chunk_across_a_paragraph_break_is_located():
+    """The chunker joins Chinese sentences with no gap, a paragraph break included."""
+    from gaia.rag.text_units import join_pieces
+
+    full = "# 超级碗50\n\n卡罗来纳黑豹队。\n\n黑豹队的防守只丢了308分。\n\nThe end. Next part."
+    doc = DocText.from_full_text("d.md", full)
+    chunks = [
+        join_pieces(["# 超级碗50", "卡罗来纳黑豹队。", "黑豹队的防守只丢了308分。"]),
+        join_pieces(["The end.", "Next part."]),
+    ]
+    assert "黑豹队。黑豹队" in chunks[0]
+    spans, unlocated = locate_chunks(chunks, {"d.md": [0, 1]}, {"d.md": doc})
+    assert unlocated == []
+    assert spans[1].start > spans[0].start
 
 
 def test_a_chunk_may_start_before_the_previous_one_only_if_it_runs_through_it():

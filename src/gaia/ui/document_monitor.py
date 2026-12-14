@@ -136,6 +136,11 @@ class DocumentMonitor:
 
     async def _check_documents(self) -> None:
         """Check all indexed documents for file changes."""
+        from gaia import harness_modes
+
+        # Re-indexing loads the search model; the library is off, so it waits.
+        if not harness_modes.current().on("document_search"):
+            return
         docs = self._db.list_documents()
         loop = asyncio.get_running_loop()
 

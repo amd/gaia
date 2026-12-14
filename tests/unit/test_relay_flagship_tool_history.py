@@ -50,6 +50,7 @@ class _ToolAgent:
 
     def __init__(self, **_kwargs):
         self.console = None
+        self.indexed_files: set = set()
         self.conversation_history: list = []
         self._cancel_event = None
         # The sidecar syncs attached documents against these every turn.
@@ -117,6 +118,7 @@ def live_sidecar(monkeypatch, request):
     caller_auth.reset()
     monkeypatch.delenv(caller_auth.TOKEN_FILE_ENV_VAR, raising=False)
     monkeypatch.delenv(caller_auth.TOKEN_ENV_VAR, raising=False)
+    monkeypatch.setenv(caller_auth.ALLOW_NO_TOKEN_ENV_VAR, "1")
     agents: list = []
 
     agent_class = getattr(request, "param", _ToolAgent)
@@ -274,7 +276,10 @@ def test_turns_are_fitted_to_the_window_and_the_cut_is_shown(
     base_url, agents, api_version = live_sidecar
     _point_ui_at(monkeypatch, base_url, api_version)
     import gaia.agents.base.history as history
+    from gaia.agents.base.history_compaction import COMPACTION_ENV_VAR
 
+    # The relay fits turns itself only with summaries off; on, the agent does.
+    monkeypatch.setenv(COMPACTION_ENV_VAR, "off")
     monkeypatch.setattr(history, "relayed_history_budget", lambda *a, **k: 300)
 
     events = [chat.send(f"q{i}") for i in range(5)]

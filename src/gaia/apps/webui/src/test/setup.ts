@@ -30,14 +30,35 @@ if (typeof HTMLCanvasElement !== 'undefined') {
     });
 }
 
+// jsdom has no Path2D or 2D canvas.
+if (typeof globalThis.Path2D === 'undefined') {
+    class Path2DStub {
+        addPath() {}
+        closePath() {}
+        moveTo() {}
+        lineTo() {}
+        bezierCurveTo() {}
+        quadraticCurveTo() {}
+        arc() {}
+        arcTo() {}
+        ellipse() {}
+        rect() {}
+        roundRect() {}
+    }
+    Object.defineProperty(globalThis, 'Path2D', { configurable: true, writable: true, value: Path2DStub });
+}
+
 // `waitFor` keeps its own clock, so vitest's testTimeout does not cover it.
 // One second is a scheduling accident away on a contended runner.
 configure({ asyncUtilTimeout: 10_000 });
 
 // RTL auto-cleanup relies on globals being injected; with globals: false
 // we register the cleanup hook explicitly.
-afterEach(() => {
+afterEach(async () => {
     cleanup();
+    // One module copy of the installed skills; imported late so a suite's
+    // vi.mock of the api reaches it.
+    (await import('../utils/installedSkills')).forgetInstalledSkills();
     // Saved drafts and the last open chat outlive a render by design; one
     // test's typing must not prefill the next test's text box.
     if (typeof localStorage === 'undefined') return; // node-environment test files

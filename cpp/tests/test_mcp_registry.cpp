@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include <gtest/gtest.h>
 #include <gaia/agent.h>
 #include <gaia/mcp_client.h>
@@ -56,6 +57,8 @@ protected:
     fs::path dir;
     std::string savedConfigDir;
     bool hadConfigDir = false;
+    std::string savedGaiaHome;
+    bool hadGaiaHome = false;
 
     void SetUp() override {
         // Per-test directory: ctest runs these as concurrent processes, and a
@@ -70,13 +73,19 @@ protected:
             hadConfigDir = true;
             savedConfigDir = existing;
         }
+        if (const char* existing = std::getenv("GAIA_HOME")) {
+            hadGaiaHome = true;
+            savedGaiaHome = existing;
+        }
         // Start from a clean slate so a developer who exports GAIA_CONFIG_DIR
-        // does not run a different suite from CI.
+        // or GAIA_HOME does not run a different suite from CI.
         setEnvVar("GAIA_CONFIG_DIR", nullptr);
+        setEnvVar("GAIA_HOME", nullptr);
     }
 
     void TearDown() override {
         setEnvVar("GAIA_CONFIG_DIR", hadConfigDir ? savedConfigDir.c_str() : nullptr);
+        setEnvVar("GAIA_HOME", hadGaiaHome ? savedGaiaHome.c_str() : nullptr);
         fs::remove_all(dir);
     }
 
@@ -472,10 +481,66 @@ TEST_F(MCPRegistryTest, GaiaConfigDirOverrideIsHonored) {
     EXPECT_EQ(registry.require("github")["command"], "npx");
 }
 
-TEST_F(MCPRegistryTest, EmptyGaiaConfigDirFallsBackToHomeDotGaia) {
-    setEnvVar("GAIA_CONFIG_DIR", "");
-    EXPECT_TRUE(contains(MCPRegistry::configDir(), ".gaia"));
+TEST_F(MCPRegistryTest, ConfigDirTrimsAndExpandsTheOverride) {
+    testsupport::EnvGuard root("GAIA_CPP_9921_CONFIG_DIR");
+    root.set((dir / "nested").string());
+    setEnvVar("GAIA_CONFIG_DIR", "  ${GAIA_CPP_9921_CONFIG_DIR}  ");
+
+    EXPECT_EQ(MCPRegistry::configDir(), (dir / "nested").string());
 }
+
+TEST_F(MCPRegistryTest, ConfigDirExpandsTilde) {
+    testsupport::EnvGuard homeVar("HOME");
+    testsupport::EnvGuard profileVar("USERPROFILE");
+    const fs::path fakeHome = fs::temp_directory_path() / "gaia-9921-mcp-home";
+    fs::create_directories(fakeHome);
+    homeVar.set(fakeHome.string());
+    profileVar.set(fakeHome.string());
+    setEnvVar("GAIA_CONFIG_DIR", "  ~/gaia-9921-config  ");
+
+    EXPECT_EQ(MCPRegistry::configDir(), (fakeHome / "gaia-9921-config").string());
+    std::error_code ec;
+    fs::remove_all(fakeHome, ec);
+}
+
+TEST_F(MCPRegistryTest, ConfigDirFollowsGaiaHomeWhenTheOverrideIsUnset) {
+    setEnvVar("GAIA_CONFIG_DIR", nullptr);
+    setEnvVar("GAIA_HOME", dir.string().c_str());
+
+    EXPECT_EQ(MCPRegistry::configDir(), dir.string());
+    EXPECT_EQ(MCPRegistry::defaultSearchPaths().back(), (dir / "mcp_servers.json").string());
+}
+
+TEST_F(MCPRegistryTest, GaiaHomeWinsOverGaiaConfigDir) {
+    setEnvVar("GAIA_HOME", (dir / "home").string().c_str());
+    setEnvVar("GAIA_CONFIG_DIR", (dir / "config").string().c_str());
+
+    EXPECT_EQ(MCPRegistry::configDir(), (dir / "home").string());
+}
+
+TEST_F(MCPRegistryTest, WhitespaceOnlyGaiaConfigDirFallsThroughToGaiaHome) {
+    setEnvVar("GAIA_HOME", dir.string().c_str());
+    setEnvVar("GAIA_CONFIG_DIR", " \t ");
+
+    EXPECT_EQ(MCPRegistry::configDir(), dir.string());
+}
+
+TEST_F(MCPRegistryTest, EmptyGaiaConfigDirFallsBackToHomeDotGaia) {
+    for (const char* value : {"", "  \t "}) {
+        setEnvVar("GAIA_CONFIG_DIR", value);
+        EXPECT_TRUE(contains(MCPRegistry::configDir(), ".gaia")) << value;
+    }
+}
+
+#ifdef _WIN32
+TEST_F(MCPRegistryTest, ConfigDirExpandsPercentVariablesOnWindows) {
+    testsupport::EnvGuard root("GAIA_CPP_9921_CONFIG_DIR");
+    root.set(dir.string());
+    setEnvVar("GAIA_CONFIG_DIR", "  %GAIA_CPP_9921_CONFIG_DIR%  ");
+
+    EXPECT_EQ(MCPRegistry::configDir(), dir.string());
+}
+#endif
 
 TEST_F(MCPRegistryTest, McpServersJsonWinsOverMcpJson) {
     writeFile("mcp.json",
@@ -695,4 +760,91 @@ TEST_F(MCPRegistryTest, KeyringReferencesResolveFromTheOsKeyring) {
         EXPECT_TRUE(contains(e.what(), "Reconnect the connector"));
     }
     setKeyringBackendForTesting({});
+}
+
+// ---------------------------------------------------------------------------
+// Which servers the flagship sees (activations.py's is_mcp_server_active)
+// ---------------------------------------------------------------------------
+
+TEST_F(MCPRegistryTest, AServerTheUserAddedIsOnForTheFlagshipOnly) {
+    const json none = json::object();
+    EXPECT_TRUE(isMcpServerActive("acme_orders", kFlagshipAgentId, none));
+    EXPECT_FALSE(isMcpServerActive("acme_orders", "installed:other", none));
+}
+
+TEST_F(MCPRegistryTest, ACatalogConnectorIsOffUntilActivated) {
+    const json none = json::object();
+    for (const char* id : {"mcp-github", "mcp-memory", "mcp-brave-search", "google"}) {
+        EXPECT_FALSE(isMcpServerActive(id, kFlagshipAgentId, none)) << id;
+    }
+    EXPECT_TRUE(isMcpServerActive("mcp-memory", kFlagshipAgentId,
+                                  json{{"mcp-memory", {{kFlagshipAgentId, true}}}}));
+}
+
+TEST_F(MCPRegistryTest, AnExplicitLedgerEntryWinsEitherWay) {
+    const json ledger = {{"acme_orders", {{kFlagshipAgentId, false}}},
+                         {"mcp-git", {{kFlagshipAgentId, true}, {"installed:other", false}}},
+                         {"helper", {{"installed:other", true}}}};
+    EXPECT_FALSE(isMcpServerActive("acme_orders", kFlagshipAgentId, ledger));
+    EXPECT_TRUE(isMcpServerActive("mcp-git", kFlagshipAgentId, ledger));
+    EXPECT_FALSE(isMcpServerActive("mcp-git", "installed:other", ledger));
+    EXPECT_TRUE(isMcpServerActive("helper", "installed:other", ledger));
+    // An entry for another agent leaves the flagship's default in place.
+    EXPECT_TRUE(isMcpServerActive("helper", kFlagshipAgentId, ledger));
+}
+
+TEST_F(MCPRegistryTest, ALedgerSubEntryThatIsNotAnObjectCountsAsNoEntry) {
+    const json ledger = {{"acme_orders", false}, {"mcp-git", "yes"}};
+    EXPECT_TRUE(isMcpServerActive("acme_orders", kFlagshipAgentId, ledger));
+    EXPECT_FALSE(isMcpServerActive("mcp-git", kFlagshipAgentId, ledger));
+}
+
+TEST_F(MCPRegistryTest, TheLedgerReadsAsPythonWritesIt) {
+    EXPECT_EQ(loadMcpActivations((dir / "missing.json").string()), json::object());
+    const json read = loadMcpActivations(writeFile("activations.json", R"({
+      "version": 1,
+      "activations": {"acme_orders": {"installed:gaia": true}}
+    })"));
+    EXPECT_TRUE(read["acme_orders"]["installed:gaia"].get<bool>());
+    EXPECT_EQ(loadMcpActivations(writeFile("noactivations.json", R"({"version": 1})")), json::object());
+}
+
+TEST_F(MCPRegistryTest, ABrokenLedgerIsALoudErrorNamingTheFile) {
+    for (const char* body : {"{not json", "[]", R"({"activations": []})"}) {
+        const std::string path = writeFile("activations.json", body);
+        try {
+            loadMcpActivations(path);
+            FAIL() << "expected MCPRegistryError for " << body;
+        } catch (const MCPRegistryError& e) {
+            EXPECT_TRUE(contains(e.what(), path));
+            EXPECT_TRUE(contains(e.what(), "Delete the file"));
+        }
+    }
+}
+
+TEST_F(MCPRegistryTest, TheLedgerFollowsTheGaiaHomeAsInPython) {
+    EXPECT_TRUE(contains(mcpActivationsPath(), (fs::path(".gaia") / "connectors" / "activations.json").string()));
+    setEnvVar("GAIA_CONFIG_DIR", (dir / "config").string().c_str());
+    EXPECT_EQ(fs::path(mcpActivationsPath()), dir / "config" / "connectors" / "activations.json");
+    setEnvVar("GAIA_HOME", dir.string().c_str());
+    EXPECT_EQ(fs::path(mcpActivationsPath()), dir / "connectors" / "activations.json");
+}
+
+TEST_F(MCPRegistryTest, AgentConnectsEachActiveServerAndNamesEveryOneThatFailed) {
+    MCPRegistry registry = over(writeFile("mcp_servers.json", R"({
+      "mcpServers": {
+        "ghost":    {"command": "gaia-no-such-mcp-server-binary"},
+        "off":      {"command": "gaia-no-such-mcp-server-binary", "disabled": true},
+        "inactive": {"command": "gaia-no-such-mcp-server-binary"},
+        "bad":      {"args": ["no command"]}
+      }
+    })"));
+    Agent agent;
+    const auto failed = agent.connectMcpServers(registry, [](const std::string& id) { return id != "inactive"; });
+
+    ASSERT_EQ(failed.size(), 2u);
+    EXPECT_FALSE(failed.at("ghost").empty());
+    EXPECT_TRUE(contains(failed.at("bad"), "no usable \"command\""));
+    EXPECT_EQ(failed.count("off"), 0u) << "a disabled server is never started";
+    EXPECT_EQ(failed.count("inactive"), 0u) << "a server turned off for the agent is never started";
 }

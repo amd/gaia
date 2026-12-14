@@ -863,6 +863,9 @@ def _parse_syslog3164(line: str, ctx: FileContext) -> Optional[Rec]:
     host, _, rest = rest.partition(" ")
     if not host or not rest:
         return None
+    # "2025-03-04 10:00:00 ERROR svc: msg" is a level-first log, not a host.
+    if host.strip("[]:").upper() in LEVELS:
+        return None
     tag = _SYSLOG_TAG_RE.match(rest)
     if not tag:
         return None

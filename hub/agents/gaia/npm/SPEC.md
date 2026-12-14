@@ -1,6 +1,6 @@
 # `@amd-gaia/gaia` — technical reference
 
-Version **0.3.5**. Companion to [`README.md`](./README.md), which is the
+Version **0.3.10**. Companion to [`README.md`](./README.md), which is the
 user-facing doc. This file specifies the wire and file formats the package
 depends on and the guarantees it makes.
 
@@ -32,11 +32,11 @@ of truth for what is downloaded and what it must hash to.
 ```jsonc
 {
   "schemaVersion": "3.0",
-  "agentVersion": "0.3.5",
+  "agentVersion": "0.3.10",
   "components": {
     "sidecar": {
-      "componentVersion": "0.3.5",
-      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.5",
+      "componentVersion": "0.3.10",
+      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.10",
       "platforms": { "<platformKey>": { /* entry */ } }
     },
     "tui": {
@@ -137,7 +137,11 @@ failure anywhere: it is a 404 on a user's first run.
 
 The `linux-x64` sidecar is built on a glibc 2.34 floor (#5545), so it needs
 glibc 2.34 or newer at run time (Ubuntu 22.04, Debian 12, RHEL 9 or later).
-On an older distro it fails at launch.
+On an older distro it fails at launch. It does not bundle ALSA (LGPL): speaker
+labelling loads the host's `libasound.so.2`, and on a host without it raises a
+`DiarizationError` naming the package to install (`libasound2`, `libasound2t64`
+on Ubuntu 24.04+, or `alsa-lib`). The transcript is still produced, and nothing
+else needs the library.
 
 `terminal-hub` publishes all six. The sidecar is a PyInstaller freeze, produced on
 the platform it targets, and there is no arm64 Linux or arm64 Windows freeze.
@@ -261,14 +265,14 @@ the header.
 | ------------------ | --------------------------------------- |
 | Default port       | `8141` (`DEFAULT_PORT` in `server.py`)  |
 | Reserved port      | `4001` — refused with a `RangeError`    |
-| Contract version   | `API_VERSION = "2.30"`                  |
+| Contract version   | `API_VERSION = "2.35"`                  |
 | Agent id / prefix  | `gaia` → `/v1/gaia/...`                 |
 
 ### 5.1 Endpoints
 
 | Method | Path                             | Purpose                                        |
 | ------ | -------------------------------- | ---------------------------------------------- |
-| `GET`  | `/health`                        | Liveness. `{ "status": "ok", "service": "gaia-agent-gaia" }` |
+| `GET`  | `/health`                        | Liveness. `{ "status": "ok", "service": "gaia-agent-gaia", "active_runs": 0 }`; `active_runs` counts turns running or waiting on an answer |
 | `GET`  | `/version`                       | Contract probe. `{ "apiVersion", "agentVersion" }` |
 | `GET`  | `/v1/gaia/version`               | The TUI's negotiation probe                    |
 | `GET`  | `/v1/gaia/init`                  | Readiness detail (Lemonade, model, connectors) |
@@ -279,6 +283,7 @@ the header.
 | `POST` | `/v1/gaia/query/{run_id}/respond`| Answer a mid-run question                      |
 | `POST` | `/v1/gaia/query/{run_id}/tool_decision` | Answer a confirmation-gated tool (≥ 2.14) |
 | `POST` | `/v1/gaia/sessions/{session_id}/bypass` | Turn full access on or off for one session (≥ 2.14): gated tools run unasked, the shell runs any command and Python runs any code. On a run the caller can answer, the file tools are granted out-of-scope paths unasked (still inside `GAIA_ALLOWED_PATHS`) |
+| `POST` | `/v1/gaia/sessions/{session_id}/workspace` | Turn workspace access on or off for one session (≥ 2.35): `{ "enabled", "folders" }`. File edits in the folders, and shell commands that start there, run unasked, the commands inside the OS sandbox; everything else still asks. Returns `commands_ask` when the sandbox can't run on this PC. Needs the caller-auth token to turn on; an unknown session is a `404` |
 | `POST` | `/v1/gaia/sessions/{session_id}/internet` | Turn one session's internet on or off from its next tool call, including in a turn already running (≥ 2.23) |
 | `GET`  | `/v1/gaia/sessions/{session_id}/grants` | The session's "always" answers, `{ key, label }` each (≥ 2.26) |
 | `DELETE` | `/v1/gaia/sessions/{session_id}/grants` | Revoke one (`?key=`) or all of them (≥ 2.26) |
@@ -298,7 +303,8 @@ missing required one is `422` before the agent runs. `run_id` must parse as a
 UUID (`uuid.UUID(v)`); a non-UUID string is also `422`. Everything else
 (`model`, `provider`, `max_steps`, `session_id`, `can_answer_questions`,
 `documents`, `allowed_paths`, `working_directory`, `memory`, `internet_off`,
-`changes_turn_id`, `surface`) is optional.
+`workspace_folders`, `changes_turn_id`, `surface`, and the one-shot fields
+below) is optional.
 
 A `query` that starts with `/research` is a research turn: the agent loads its
 `research-report` skill (or reuses it) and keeps the skill's instructions in the
@@ -315,7 +321,9 @@ the conversation's `search_web`, `fetch_page` and `download_file` results (a
 PDF counts once its downloaded file is read): a link that was never fetched, or that appears in
 no result at all, is sent back to the model once to fetch or drop. Links still
 unbacked after that are listed in the `final` answer under "I couldn't confirm
-all of this".
+all of this". An answer that cites nothing is sent back only when that turn
+fetched pages of its own, so a follow-up in a research chat that does a task
+(drafts a memo) answers with its own result.
 The agent needs `search_web` and `fetch_page` for it; a profile without them
 ends the turn with an `error` naming the missing tools. Any other `query` runs
 unchanged.
@@ -410,6 +418,26 @@ body's value, and on a session's first turn it is a **404** because the
 session does not exist yet. A caller whose user can flip the switch while a
 turn starts re-reads it when `/query` answers and posts it if it changed.
 
+`workspace_folders` (contract ≥ 2.35) is the chat's workspace: absolute folders
+turn workspace access on for them before the turn runs, so its first gated tool
+is already covered, and `[]` turns it off. File edits in the folders run unasked
+(a file that runs code on its own still asks), and so do shell commands that
+start there, inside an OS sandbox (bubblewrap, Linux) with no network that
+can read the PC but write only the folders, the agent's scratch folder and a
+private `/tmp`, and in the folders nothing that runs code on its own (hidden
+files and folders, git's hooks and config, `PATH` folders: what a command
+creates there is set aside into GAIA's home when it exits, and what can't be
+checked or set aside makes the result an error naming it), with GAIA's data,
+credential files and folders, the session sockets and the PC's service sockets
+(`/run` is emptied) hidden. A command that
+names a path outside the folders, installs into the system, pushes, reaches the
+local network or needs the internet (`pip install`, `git fetch`, `curl`) still
+asks, as do Python and every other gated tool; deletes stay refused. Without bubblewrap, and on Windows and macOS, the commands ask.
+It needs `session_id`, and the caller-auth token to turn on; a home folder or a
+drive root is a `422`. A retained session keeps the last value; to reach a turn
+already running, `POST /v1/gaia/sessions/{session_id}/workspace`. Pre-2.35
+binaries `422` the field.
+
 `changes_turn_id` (contract ≥ 2.19) asks the agent to record the turn's file
 changes for undo. Before a tool writes, edits, creates or deletes a file, the
 agent saves a copy of it under `<GAIA home>/snapshots/<session_id>/<changes_turn_id>/`,
@@ -425,7 +453,9 @@ the turn as untracked. Omit the field to record nothing. Pre-2.19 binaries
 
 `surface` (contract ≥ 2.20) is the front-end the turn comes from: `"agent_ui"`,
 `"tui"` or `"cli"`. With `"agent_ui"` the agent points recurring requests at the
-Agent UI's **Scheduled tasks** page instead of saying it cannot schedule. It is
+Agent UI's **Scheduled tasks** page instead of saying it cannot schedule; that
+instruction travels with the session's first user message, so every `surface`
+shares one system prompt and one cached read of it. It is
 read when a session is built and kept for that session. It also picks where a
 model-provider error tells the user to fix it: each front-end gets its own
 settings screen, and a headless caller, which omits it, is pointed at the model
@@ -433,7 +463,35 @@ server the GAIA host uses (`LEMONADE_BASE_URL`). A failed model request also
 names the `host:port` it went through; on a base URL the user set, a local
 model's failure reads "the model server at `host:port`", not "Lemonade on this
 machine". Pre-2.20 binaries `422` the field and word every such error for the
-TUI.
+TUI. With `"cli"`, a gated tool on a run nobody can answer is denied and the
+run goes on. If a tool call succeeds after the last denial, `final` keeps the
+answer and ends it with a note naming the skipped step; otherwise `final` is
+`failed: true` with a refusal. Both name the `gaia -p` flag that allows the step
+(`--dangerously-skip-permissions`, or `--full-access` for a path outside the
+run's scope).
+
+**One-shot run fields** (contract ≥ 2.32) are the `gaia -p` flags, for a
+request with no `session_id`; with one they are a `422`, so none of them can
+outlive the run or reach a chat. `time_limit` (seconds, ≥ 1) gives the turn a
+wall-clock budget: the agent wraps up before it, a stop ends the turn at it,
+and a model call still running 5 s later is abandoned; `final.time_limit_reached`
+is `true` when the limit stopped the turn. `disallowed_tools` (tool-name globs),
+`no_web` and `no_skills` withhold tools for the run and tell the model so, as
+the CLI flags do; a
+glob that matches no tool is a `400`, and `final.withheld_tools` lists what was
+withheld. `skip_permissions` runs confirmation-gated tools without asking, with
+the shell guardrails still on and out-of-scope paths still refused;
+`full_access` also lifts the guardrails and grants out-of-scope paths. Both need
+an authenticated caller (§5.4, a `403` otherwise), apply to this run's handler
+only, and are logged. A chat's full access is the session bypass route.
+Pre-2.32 binaries `422` the fields. The native harness (`gaiacpp`) reports an
+older contract but applies them all, and says so on `/version` as
+`capabilities.one_shot_fields`; there `time_limit` stops the turn at the limit
+without warning the model first, and a `disallowed_tools` glob that matches no
+tool ends the stream with an `error` event of `status` 400, because its tools
+are known only once the run starts. So check `/version`, and refuse the run on
+a binary that neither speaks 2.32 nor lists the field rather than run it
+unrestricted.
 
 `turns` (contract ≥ 2.25) is the conversation so far as the model saw it,
 oldest first. Each entry is one earlier turn's `final.model_messages`, which
@@ -451,6 +509,8 @@ sealed as the agent prints the answer, so a run still storing memory when
 when the run had not finished 15 s after its answer. Pre-2.25 binaries `422`
 `turns`.
 
+`turns_complete` (contract ≥ 2.34) says `turns` is the whole chat, first turn first, not a window of it. With chat summaries on and a `session_id`, the agent then folds older turns that no longer fit into one summary instead of dropping them, keeps that summary under the session id for later turns, and says so in a `status` event. Summaries are on by default, in every harness mode; `history_compaction` in `~/.gaia/config.json` turns them off and `GAIA_HISTORY_COMPACTION=on|off` overrides it. Send the flag only with every turn, since a summary only matches a chat sent from its first turn. `DELETE /sessions/{id}` deletes the stored summary too.
+
 A caller that sends `turns` is also streamed a `context_usage` event before the
 answer (contract ≥ 2.28):
 `{ "type": "context_usage", "window", "used", "turns_in_view", "turns_hidden", ... }`.
@@ -458,6 +518,13 @@ It is the same event an in-process turn streams at turn start, so a composer's
 context meter fills during a long turn instead of staying blank until `final`.
 The counts are the shared estimate; the `final.context` copy that follows is
 measured with the loaded model's own tokenizer when it can be.
+
+While a local model writes, the stream also carries `speed` events, at most
+twice a second (contract ≥ 2.33): `{ "type": "speed", "tokens", "ms" }`, the
+tokens written after the first over the milliseconds since it. They come only
+from a model that streams one token per delta (llama.cpp's GGUF builds), never
+from a cloud model, and stop while a tool call's arguments stream. They are not
+terminal; the measured speed comes with `final.performance`.
 
 `reasoning` (contract ≥ 2.22), when `true`, streams the model's reasoning as
 `reasoning` events, `{ "type": "reasoning", "delta": "…" }`, so a client can
@@ -479,6 +546,12 @@ the daemon restarts the server, `status` lines carry `"phase":
 `failure: "model_server_down"`. A tool's own model calls report the same
 restart, and `extract_document_items` sends `"phase": "reading"` before each
 page's call ("Reading page 4 of 12…").
+
+An answer the end-of-turn check rewrites is taken back the same way: a
+`status` with `"phase": "answer_check"` and `"retracts_answer": true` comes
+before the new text or the check's next `tool_call`, and the client drops the
+`token` text since the last `tool_call`, so a turn shows one answer. A check
+that keeps the answer sends no retraction.
 
 ```json
 {
@@ -520,7 +593,8 @@ model is loaded — `/v1/gaia/init` answers that.
 `GET /v1/gaia/memory` returns the read-only snapshot behind the TUI's
 `/memory` view: `{ "available", "reason", "stats", "contexts", "shown",
 "total", "items" }`. `available: false` means the session has no live memory
-store (Lemonade down, embedding model not pulled, disabled via env) — `reason`
+store (Lemonade down, embedding model not pulled, disabled via env, or turned
+off under Settings › Features) — `reason`
 names why, so an outage never renders as "you have no memories". This is the
 daemon-transport counterpart of the stdio `MEMORY_DUMP_QUERY` sentinel; both
 paths call the same `build_memory_dump()` and return the identical shape.
@@ -528,9 +602,12 @@ paths call the same `build_memory_dump()` and return the identical shape.
 `GET /v1/gaia/skills` (contract ≥ 2.17) lists the skills the agent can load:
 `{ "skills": [{ "name", "description", "version", "tier", "tools", "path",
 "source" }], "invalid": { "<folder>": "<why it failed to parse>" } }`. It reads
-the same roots the agent does — its bundled skills, `~/.gaia/skills`, Claude
-Code skill folders — so a host without the Python package (the bundled skills
-live inside the binary) can still show them. `source` names the root a skill
+the agent's roots — its bundled skills, `~/.gaia/skills`, Claude Code skill
+folders — so a host without the Python package (the bundled skills live inside
+the binary) can still show them. In a project folder the user has not trusted,
+the listing still shows that project's `claude-project` skills and the plugins
+its `.claude/settings.json` turns on, but the agent will not load them until the
+user runs `gaia trust add <folder>`; a listed skill is not proof it is loadable. `source` names the root a skill
 came from: `agent-bundled`, `user`, `claude-project` (contract ≥ 2.26: the
 `.claude/skills` of the project the agent works in) or `claude-import` (other
 Claude Code skill folders), or `null` for any other root. An agent that predates
@@ -544,6 +621,14 @@ bundled `guides` and `calculators` skills and register as `<skill>/<tool>` when
 the skill loads. A failed call carries no `render`, so a client never draws an
 invalid card ahead of the model's retry.
 
+The `app_help` tool answers a question about the GAIA app from its guides. On
+`/query` with `surface: "agent_ui"` its `tool_result` carries
+`render: "app_help"` and `data` of `{ kind: "app_help", items }`, where each
+item is `{ setting: <name> }` or `{ open: <name> }`: names of controls and
+places the Agent UI draws itself. The card carries no value and no label, and
+the agent has no tool that changes an app setting. Any other `surface` gets the
+guide text and no card.
+
 `/query` streams the answer as `token` events before its terminal `final`. A
 run cancelled mid-answer (`/cancel`, or a dropped connection) ends with an
 empty `final` and sends no `token` after the cancel, so a host keeps the text
@@ -555,6 +640,14 @@ A session on the `hybrid` model id gets `final.route` (contract ≥ 2.29): the
 turn's routing decision, with `model` naming the concrete model it ran on. Bill
 and label the turn by `route.model`, not by `hybrid`.
 
+`final` and `error` carry `session_created: true` (contract ≥ 2.31) when the
+sidecar built a fresh agent for this turn instead of finding a live one: the
+session's first turn, a session evicted from the retention table (§5.2), or a
+sidecar restart. Whatever the client kept for the old agent, such as files
+approved at a prompt, belonged to an agent that no longer exists. Drop only the
+client state from before this turn started, never what this turn's own prompts
+just granted. The field is absent otherwise, and older binaries never send it.
+
 `final` carries `context` (contract ≥ 2.21): what the next model call holds
 if the caller pushes this turn back as history — the same payload the Agent
 UI's Context panel shows. `window` is the model's context window in tokens,
@@ -565,6 +658,8 @@ the counts came from the loaded model's own tokenizer or the shared estimate.
 A caller that sends `turns` gets it measured over those turns plus this turn's
 `model_messages`, tool results included, so `turns_in_view` and `turns_hidden`
 count whole turns; turns the caller left out itself are not in either count.
+Turns a stored chat summary stands in for count in `turns_summarized`, not
+`turns_hidden`, and the history counts the summary in their place.
 A turn that was stopped or ended on a model failure carries no `context`; a
 measurement that failed, or did not finish within 15 s, carries
 `context_error`, one sentence saying why, and the answer still stands. The
@@ -590,6 +685,18 @@ connection. Cloud models go through that server too, so the provider was never
 reached; the turn fails at once instead of retrying, and its `answer` names the
 server, not the provider. Offer to start the server. Older binaries never send
 `failure`, so read it only when present.
+
+A one-shot run's `final` carries `time_limit_reached: true` when its
+`time_limit` stopped the turn (treat the answer as incomplete), and
+`withheld_tools` when `disallowed_tools`, `no_web` or `no_skills` withheld any
+(contract ≥ 2.32).
+
+A `surface: "cli"` run nobody can answer denies a gated tool call and goes on.
+When a later tool call succeeds, `final` keeps the answer, with a note naming
+the skipped step, and `skipped_tools` lists the gated tools that were denied;
+show the answer as a result that left those steps undone. When none succeeds,
+`final` is `failed: true` with the refusal and has no `skipped_tools`. Older
+binaries never send it, so read it only when present.
 
 #### The "not confirmed" note on `final.answer`
 
@@ -647,12 +754,15 @@ collapses the rest to a one-line menu entry (re-activated by calling
 `GAIA_DYNAMIC_SKILLS_TAU=<float>` overrides its threshold; an embedder outage
 disables it for the session and every body renders.
 
-A query that starts with `/<skill-name>`, where the name is an installed skill,
-runs on that skill, as in Claude Code: the agent loads it exactly as
-`load_skill` would (same gates, same refusals), keeps its body in the prompt for
-the turn, and sends the model the rest of the line as the request. Host notes in
-front of the line (one `[…]` line each, then a blank line) are kept. Anything
-else, such as `/tmp/notes.txt`, is sent unchanged. A load that is refused is
+A query that names an installed skill as `/<skill-name>` runs on that skill,
+as in Claude Code: the agent loads it exactly as `load_skill` would (same gates,
+same refusals) and keeps its body in the prompt for the turn. The command is a
+whole word, in any case, at the start of the query or after any whitespace, and
+may end in sentence punctuation (`with /pdf.`). Only the first installed skill
+named runs. A command that starts the query is cut from it, and the rest is the
+request; one later in a sentence stays in the request, which is sent whole.
+Host notes in front of the query (one `[…]` line each, then a blank line) are
+kept. Anything else, such as `/tmp/notes.txt` or a URL, is sent unchanged. A load that is refused is
 reported to the user with its fix, and the request is not attempted. This holds
 on `/v1/gaia/query`, over stdio and in `process_query`.
 
@@ -692,7 +802,8 @@ never timed out mid-flight. A `/query` that lands on an
 evicted id gets a fresh agent (the conversation is not blocked) but the
 response stream's first event is a `{"type":"status","status":"warning",...}`
 telling the caller that per-turn state — most visibly any loaded skill — did
-not survive and should be reloaded.
+not survive and should be reloaded. That turn's `final` or `error` also carries
+`session_created: true` (§5.1).
 
 A second `/query` reusing a `run_id` that is still in flight gets `409` —
 `run_id` is caller-minted, so mint a fresh UUID per request; reusing one would
@@ -752,14 +863,21 @@ play, and none of them exposes user data or accepts work. Host and Origin still
 apply to them, so `waitForHealth` and `checkVersion` work against a
 token-protected sidecar without knowing the token.
 
-**Dev mode.** If neither env var is set the token check is skipped and the
-sidecar logs a loud warning saying so; Host and Origin are still enforced. That
-is the state a sidecar this package spawns comes up in, because `spawnSidecar`
-mints nothing — pass your own token through `spawnSidecar`'s `env` option to
-turn the check on. The shipped product does not rely on dev mode: the daemon
-mints a per-session token and passes it as `GAIA_GAIA_SIDECAR_TOKEN_FILE`
-(`gaia.daemon.sidecars.spec` mirrors both names as plain strings so core never
-imports this wheel).
+**No token, no start.** If neither env var is set the sidecar refuses to
+start, with an error naming both variables and the fix. Every launcher mints a
+per-session token: `spawnSidecar` / `startSidecar` (and so `gaia serve`) write
+it to a fresh `0600` file passed as `GAIA_GAIA_SIDECAR_TOKEN_FILE`, return it as
+`sidecar.authToken` (and the file path as `sidecar.tokenFile`), and remove the
+file when the sidecar exits; pass `authToken` to choose the value. The daemon
+does the same (`gaia.daemon.sidecars.spec` mirrors both names as plain strings
+so core never imports this wheel). A developer running the sidecar by hand can
+set `GAIA_SIDECAR_ALLOW_NO_TOKEN=1` (only `1` counts) to start it without a
+token; the token check is then off, a loud warning is logged, and Host and
+Origin are still enforced. No GAIA launcher sets it.
+
+The OpenAPI document declares the gate: a `bearerAuth` HTTP scheme, and
+`security: [{"bearerAuth": []}]` on every gated operation; the token-exempt
+probes declare `security: []`.
 
 **Child processes.** The programs the agent starts — shell commands, MCP
 servers, CLI installs and sign-ins, native hub agents, media tools, the Lemonade
@@ -806,7 +924,8 @@ the HTTP surface above instead (§6.1).
 It emits the identical canonical event vocabulary, but its input channel accepts
 a JSON line carrying a `gaia_control` key: a back-channel that answers a
 confirmation prompt *while* a turn is in flight, toggles full access or
-"accept edits" (file edits inside the starting folder run unasked; commands still
+"accept edits" (file edits inside the starting folder run unasked, except `.py`
+and pytest config files while a skill grants `python` or `pytest`; commands still
 ask), and stops a turn (`cancel`) without ending the process — so loaded skills,
 "always" grants, history and the permission mode survive a cancel. Clearing the
 conversation (the `clear_conversation` query or the `clear_history` control) drops
@@ -881,10 +1000,12 @@ conditions and several lines all run. No working folder, `cd`, path argument,
 link, credential file, package install or address is refused, the shell rate
 limit is dropped, and `run_python` / `execute_python_file` run their code
 unchecked. A refusal GAIA made by itself is not kept against later calls. What
-still holds: a call the user declined stays declined for that request, calendar
+still holds: a call the user declined stays declined (that exact call for the
+rest of the chat, another route to it for that request), calendar
 changes and outgoing mail wait for a person, and a program that is not
 installed fails with the shell's own error. Without full access those commands
-ask the user once, or are refused on a run nobody can answer.
+ask the user once, or are refused on a run nobody can answer; a delete is refused
+even where a person could answer, so only full access runs it.
 
 That is arbitrary code execution with the user's account.
 `POST /v1/gaia/sessions/{id}/bypass` turns the same mode on for an HTTP
@@ -953,7 +1074,7 @@ the Google or Microsoft connector connected and granted to the agent. Drafting
 and sending come from the bundled `send-email` skill, whose tools join the
 list as `send-email/<tool>` once it loads; each send, and each change to a
 saved draft, raises a `needs_confirmation` first. A model on the `compact`
-feature tier (Gemma 4 E4B) is offered neither. Setup:
+feature tier (Gemma 4 E4B, Qwen3.5 4B and 2B) is offered neither. Setup:
 [Email guide](https://amd-gaia.ai/docs/guides/email).
 
 ## 6. Process ownership
@@ -1068,7 +1189,7 @@ Exported from the package root — see `src/index.ts`.
 
 **Lifecycle:** `spawnSidecar`, `startSidecar`, `waitForHealth`, `checkVersion`,
 `health`, `version`, `shutdown`, `runTui`, `resolveSidecarPath`, `resolveTuiPath`,
-`sidecarExecutableName`, `tuiExecutableName`.
+`sidecarExecutableName`, `tuiExecutableName`, `generateSessionToken`.
 
 **Platform:** `currentPlatformKey`, `loadLock`, `resolveEntry`, `componentLock`,
 `componentBaseUrl`, `platformsFor`, `defaultLockPath`, `isPlaceholderSha`,
@@ -1076,7 +1197,7 @@ Exported from the package root — see `src/index.ts`.
 `SUPPORTED_SIDECAR_PLATFORMS`, `SUPPORTED_TUI_PLATFORMS`, `SUPPORTED_PLATFORMS`.
 
 **Constants:** `AGENT_ID`, `API_VERSION`, `DEFAULT_HOST`, `DEFAULT_PORT`,
-`RESERVED_PORT`.
+`RESERVED_PORT`, `TOKEN_FILE_ENV_VAR`, `TOKEN_ENV_VAR`.
 
 `resolveSidecarPath` / `resolveTuiPath` re-verify the file's SHA-256 against
 `binaries.lock.json` before returning a path that is about to be spawned — the
@@ -1095,13 +1216,26 @@ stdout belongs to the TUI once it is exec'd, and to machine-readable JSON for
 
 ## Developer engineering mode
 
-- **Opt-in.** The agent enables it with `--developer-mode` or `GAIA_DEVELOPER_MODE=1`
-  in the host process. `gaia engineering` and the engineering MCP server accept only
+- **Opt-in.** The agent enables it with `--developer-mode`, `GAIA_DEVELOPER_MODE=1`
+  in the host process, or `developer_mode: true` in `~/.gaia/config.json` (the
+  Developer mode switch in both apps); `GAIA_DEVELOPER_MODE=0` turns a saved
+  switch off.
+- **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash`
+  or `fireworks.deepseek-v4-pro-0813`. On any other model the skill and tools are
+  not loaded, and after a mid-chat model switch each tool refuses until the chat
+  is back on one of them. `gaia engineering` and the engineering MCP server accept only
   the explicit `--developer-mode` flag. It is separate from diagnostic `--dev`.
 - **Surface.** Only in that mode does the agent load the `gaia-harness-engineering`
   skill and the `share_engineering_context`, `append_engineering_context`,
-  `approve_engineering_code`, `engineering_status`, `open_engineering_app` and
-  `revoke_engineering_context` tools. Sessions without it have none of them.
+  `approve_engineering_code`, `engineering_status`, `open_engineering_app`,
+  `revoke_engineering_context`, `start_gaia_fix` and `gaia_fix_status` tools.
+- **Fixing itself.** `start_gaia_fix` asks for approval, then runs a coding agent
+  (the coder saved as `developer_coder`, GAIA on DeepSeek unless the user chose
+  the Claude Code CLI; its `coder` argument names one for a single fix) in a new
+  git worktree of the checkout
+  GAIA runs from and returns a `fix_id` at once; `gaia_fix_status` reports
+  `running`, `finished` or `failed` with the worktree, branch and files changed.
+  It needs a source checkout and applies nothing to the running GAIA. Sessions without it have none of them.
 - **Consent.** Sharing, appending and code approval each ask for a fresh approval of
   the exact content or scope shown. None of them can be remembered or auto-approved.
   Snapshots are recipient-bound and expire; revoking stops future reads.

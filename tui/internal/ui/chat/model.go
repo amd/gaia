@@ -22,10 +22,13 @@ import (
 	"github.com/amd/gaia/tui/internal/control"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/gaiainit"
+	"github.com/amd/gaia/tui/internal/textutil"
 	"github.com/amd/gaia/tui/internal/ui/agents"
 	"github.com/amd/gaia/tui/internal/ui/components"
+	"github.com/amd/gaia/tui/internal/ui/developer"
 
 	"github.com/amd/gaia/tui/internal/ui/modelsetup"
+	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/ui/providers"
 	"github.com/amd/gaia/tui/internal/ui/theme"
 )
@@ -58,7 +61,13 @@ type errMsg struct {
 }
 type doneMsg struct{ ch <-chan interface{} }
 type sendQueryMsg struct{ query string }
-type channelReadyMsg struct{ ch <-chan interface{} }
+
+// turnSeq scopes it like errMsg: a channel from an abandoned turn must not
+// replace the live turn's. Always set it from the turn that called Send.
+type channelReadyMsg struct {
+	ch      <-chan interface{}
+	turnSeq int
+}
 
 // cancelRequestFailedMsg carries a failure of the out-of-band Cancel() call
 // (client.AgentCanceler, #2901) — asking the server to stop the run, not the
@@ -159,6 +168,8 @@ type ChatModel struct {
 	// the picked agent is the root model's job, so a SelectedMsg is left to
 	// propagate past this package rather than handled here.
 	agentsPanel *agents.Model
+	// developerPanel is the in-chat "/developer" screen (nil unless open).
+	developerPanel *developer.Model
 	// hubClient feeds agentsPanel — injected by the host rather than built
 	// here, so a test can stub which agents "/agents" sees without a real
 	// daemon. Nil only in a ChatModel nothing ever called WithHubClient on;
@@ -304,6 +315,17 @@ type ChatModel struct {
 	// acceptEdits is the "accept edits" permission mode: file edits in the
 	// workspace run unasked. Set only after the transport confirmed it.
 	acceptEdits bool
+	// workspace is the workspace permission mode: file edits in the workspace
+	// and shell commands that start there run unasked, the commands inside the
+	// OS sandbox. Set only after the transport confirmed it.
+	workspace bool
+	// permissionModes are the modes the agent said it offers (the status
+	// ping's permission_modes); nil until it says, and from an agent that
+	// never does, which is then offered no workspace mode.
+	permissionModes []string
+	// commandsAsk is why workspace mode's commands still ask on this PC, as
+	// the agent reported it; "" when they run in the sandbox.
+	commandsAsk string
 
 	// readAloud is the reply being read aloud, nil when none is; readAloudSeq
 	// tells a stopped reading's late messages from the current one's.
@@ -421,8 +443,9 @@ type ChatModel struct {
 	ctxMeter contextMeter
 	// starters are the first screen's suggestions (suggestions.go); suggests
 	// says this chat offers them, so the agent's skill report refreshes them.
-	starters []starter
-	suggests bool
+	starters     []starter
+	suggests     bool
+	starterFocus int // One-based starter row; zero means the composer.
 	// readyTail is how the Ready line ended when it was written, so a later
 	// skill report can replace it (refreshReadyLine).
 	readyTail string
@@ -455,6 +478,8 @@ type ChatModel struct {
 	// startupmodel.go. saveModel persists a confirmed switch; nil saves nothing.
 	startup   startupModel
 	saveModel func(provider, model string) error
+	// readRunModes reads the Local/Cloud run modes (runmode.go); nil reads config.json.
+	readRunModes func() (preflight.RunModeState, error)
 
 	connected bool
 	// goalFresh says the agent announced a goal since the last tool call, so
@@ -595,7 +620,7 @@ func NewChatModel(c client.AgentClient, agentName string, initialQuery string) C
 	m.spinner.Spinner = m.motion.spinnerFor()
 	// Reads the transport, never a saved preference: full access and Claude mode
 	// are off on a fresh launch unless THIS launch asked on the command line.
-	return m.applyLaunchFullAccess().applyLaunchClaude()
+	return m.applyLaunchFullAccess().applyLaunchWorkspace().applyLaunchClaude()
 }
 
 // composerKeyMap adds the Windows word-delete keys to the textarea defaults.
@@ -785,7 +810,7 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	if len(next.queued) == 0 || next.streaming || next.startup.pending || next.relayedSwitching ||
 		next.setupChecking || next.setupRunning ||
-		next.providerPanel != nil || next.agentsPanel != nil {
+		next.providerPanel != nil || next.agentsPanel != nil || next.developerPanel != nil {
 		return next, cmd
 	}
 	// A mid-turn message still in flight settles within one loopback
@@ -859,12 +884,13 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case providers.SelectedMsg:
 			m.providerPanel = nil
-			if c, ok := m.client.(interface{ SetModelBeforeStart(string) bool }); ok && c.SetModelBeforeStart(v.ID) {
+			id := m.followFeatures(v.ID)
+			if c, ok := m.client.(interface{ SetModelBeforeStart(string) bool }); ok && c.SetModelBeforeStart(id) {
 				m.claudeMode = false
 				m.modelRemote = false
 				m = m.applyLaunchClaude()
 			}
-			return m.submit("/model " + v.ID)
+			return m.submit("/model " + id)
 		default:
 			if size, ok := msg.(tea.WindowSizeMsg); ok {
 				m.width = size.Width
@@ -876,6 +902,22 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.providerPanel = &panel
 			return m, cmd
 		}
+	}
+
+	if m.developerPanel != nil {
+		if _, closed := msg.(developer.ClosedMsg); closed {
+			m.developerPanel = nil
+			return m, nil
+		}
+		if size, ok := msg.(tea.WindowSizeMsg); ok {
+			m.width = size.Width
+			m.height = size.Height
+			m.resize()
+		}
+		updated, cmd := m.developerPanel.Update(msg)
+		panel := updated.(developer.Model)
+		m.developerPanel = &panel
+		return m, cmd
 	}
 
 	if m.agentsPanel != nil {
@@ -940,6 +982,11 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.startWarmUp()
 
 	case channelReadyMsg:
+		if msg.turnSeq == 0 || msg.turnSeq != m.turnSeq {
+			// Send for an abandoned turn returned late; drain its channel so
+			// the producer can finish, and leave the live turn alone.
+			return m, drainStale(msg.ch)
+		}
 		m.events = msg.ch
 		return m, waitForEvent(m.events)
 
@@ -975,6 +1022,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case connectorsRevokedMsg:
 		return m.handleConnectorsRevoked(msg)
+
+	case connectorsAllowedMsg:
+		return m.handleConnectorsAllowed(msg)
 
 	case connectorsSignInMsg:
 		return m.handleConnectorsSignIn(msg)
@@ -1269,11 +1319,17 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.updateViewport()
 		return m, nil
 
+	case skillsCommandListedMsg:
+		return m.showListedSkills(msg)
+
 	case capabilitiesProbedMsg:
 		if msg.err != nil {
 			control.Logf("chat: capability probe failed (%v); gated commands stay in their 'unknown' (shown) state", msg.err)
+			// Unknown is not "no": a launch in a trusted folder stays on, and
+			// the first message says plainly if the agent can't carry it.
+			return m, nil
 		}
-		return m, nil
+		return m.reconcileLaunchWorkspace(), nil
 
 	case fileOpenResultMsg:
 		if msg.err != nil {
@@ -1288,10 +1344,14 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ToggleHelpMsg:
 		// Only ever seen when nothing wrapped this model: root consumes this
 		// message itself and never forwards it.
+		m.clearStarterFocus()
 		m.help.Toggle(components.HelpContextChat, m.availableCommandNames())
 		return m, nil
 
 	case tea.MouseMsg:
+		// A mouse interaction can scroll the ready list off screen or put the
+		// user's attention back in the composer.
+		m.clearStarterFocus()
 		// An open overlay owns clicks and hover while it is up — see
 		// handlePaletteMouse/handleQuestionMouse, both of which still let the
 		// wheel through to the transcript underneath (neither overlay
@@ -1355,6 +1415,11 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Leave starter focus on text, paste, and other shortcuts, without eating
+	// the key. In particular Shift+Tab still belongs to permission mode.
+	if m.starterFocus != 0 && (!starterNavigationKey(msg) || !m.canFocusStarter()) {
+		m.clearStarterFocus()
+	}
 	// An open help panel owns the keyboard: navigation scrolls it, anything
 	// else closes it. Never a trap, whatever the user reaches for.
 	if m.help.HandleKey(msg, m.width, m.height) {
@@ -1455,7 +1520,7 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.hideWarmUpStage()
 	}
 
-	if next, cmd, ok := m.pickSuggestion(msg); ok {
+	if next, cmd, ok := m.handleStarterKey(msg); ok {
 		return next, cmd
 	}
 
@@ -1810,6 +1875,13 @@ func (m *ChatModel) restoreToComposer(text string) {
 // "/clear" typed mid-turn still clears when it finally lands instead of being
 // sent to the agent as a literal question.
 func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
+	query = normalizeCommand(query)
+	if why := m.nativeUnavailable(query); why != "" {
+		return m.refuseCommand(why)
+	}
+	if isQuitCommand(query) {
+		return m, tea.Quit
+	}
 	// `/update` takes a free-form version argument, so like /model it is
 	// dispatched before the exact-match switch.
 	if isUpdateCommand(query) {
@@ -1829,6 +1901,12 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	if isAgentCommand(query) {
 		return m.runAgentCommand(commandArg(query, agentCommand))
 	}
+	if isFeaturesCommand(query) {
+		return m.runFeaturesCommand(commandArg(query, featuresCommand))
+	}
+	if isRetentionCommand(query) {
+		return m.runRetentionCommand(commandArg(query, retentionCommand))
+	}
 	// `/model` takes a free-form argument (a model id), so it can't join the
 	// exact-match switch below like /full-access's fixed variants — it's dispatched
 	// here instead, still before anything falls through to sendQuery.
@@ -1840,6 +1918,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	}
 	if req, ok := parseConnectorsCommand(query); ok {
 		return m.startConnectorsCommand(req)
+	}
+	if isModeCommand(query) {
+		return m.runModeCommand(query)
 	}
 	if isModelCommand(query) {
 		if !m.supportsModelCommand() {
@@ -1853,6 +1934,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 			})
 			m.updateViewport()
 			return m, nil
+		}
+		if arg := modelCommandArg(query); arg != "" && !client.IsClaudeModelID(arg) {
+			query = modelCommandPrefix + " " + m.followFeatures(arg)
 		}
 		// The relay has no `/model` turn: sent as one it is a question.
 		if sw, ok := m.relayedSwitcher(); ok {
@@ -1909,6 +1993,17 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		}
 		panel := agents.New(m.hubClient, m.width, m.height)
 		m.agentsPanel = &panel
+		m.palette.open = false
+		return m, panel.Init()
+
+	case "/developer":
+		if m.agentID != setupAgentID {
+			m.messages = append(m.messages, Message{Role: RoleError, Content: "Developer settings are available for the GAIA flagship agent."})
+			m.updateViewport()
+			return m, nil
+		}
+		panel := developer.New(developer.Session{ModelID: m.modelID, Native: m.nativeAgent()}, m.width, m.height)
+		m.developerPanel = &panel
 		m.palette.open = false
 		return m, panel.Init()
 
@@ -1993,6 +2088,25 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	case "/full-access never":
 		return m.setFullAccessDefault(false)
 
+	case "/workspace", "/workspace on":
+		return m.toWorkspace()
+
+	case "/workspace off":
+		if !m.workspace {
+			return m.statusNote("Workspace mode is already off."), nil
+		}
+		next, _ := m.setWorkspace(false)
+		if cm := next.(ChatModel); !cm.workspace {
+			return cm.statusNote("[✓] Workspace off — you will be asked again before gated tools run."), nil
+		}
+		return next, nil
+
+	case "/workspace always":
+		return m.setWorkspaceTrust(true)
+
+	case "/workspace never":
+		return m.setWorkspaceTrust(false)
+
 	case "/models", "/gpu":
 		if m.agentID != setupAgentID {
 			m.messages = append(m.messages, Message{
@@ -2050,6 +2164,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		return m.handleAutomationsCommand(query)
 	}
 
+	if why := m.unrunnableCommand(query); why != "" {
+		return m.refuseCommand(why)
+	}
 	return m.sendQuery(m.withResearch(query))
 }
 
@@ -2099,9 +2216,22 @@ func (m ChatModel) startTurn(query string) (tea.Model, tea.Cmd) {
 			if err != nil {
 				return errMsg{err: err, turnSeq: seq}
 			}
-			return channelReadyMsg{ch: ch}
+			return channelReadyMsg{ch: ch, turnSeq: seq}
 		},
 	)
+}
+
+// drainStale reads a superseded turn's channel until it closes, dropping its
+// events.
+func drainStale(ch <-chan interface{}) tea.Cmd {
+	if ch == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		for range ch {
+		}
+		return nil
+	}
 }
 
 func waitForEvent(ch <-chan interface{}) tea.Cmd {
@@ -2621,6 +2751,9 @@ func (m ChatModel) copyRegion(msg *Message, span msgSpan) msgSpan {
 }
 
 func (m *ChatModel) updateViewport() {
+	if m.starterFocus != 0 && !m.canFocusStarter() {
+		m.starterFocus = 0
+	}
 	m.viewDirty = false
 	m.lastRender = time.Now()
 	m.syncViewportHeight(m.chatChromeRows())
@@ -2716,7 +2849,7 @@ func (m *ChatModel) updateViewport() {
 	// — same indent, same wrap — so the text does not jump when `final` replaces
 	// the streamed tokens with the authoritative copy.
 	if buf := withoutThinking(m.buffer); m.streaming && buf != "" {
-		sb.WriteString(answerPanelStyle.Width(m.answerWidth()).Render(buf))
+		sb.WriteString(answerPanelStyle.Width(m.answerWidth()).Render(textutil.SanitizeTerminal(buf)))
 		sb.WriteString("\n")
 	}
 
@@ -2933,7 +3066,7 @@ func (m ChatModel) renderMessage(msg *Message) string {
 		return userStyle.Render(prefix + strings.ReplaceAll(body, "\n", "\n"+indent))
 
 	case RoleAssistant:
-		content := msg.Content
+		content := textutil.SanitizeTerminal(msg.Content)
 		if msg.Rendered != "" {
 			if wrap := m.answerWidth() - 2; msg.renderedWrap != wrap {
 				msg.Rendered = components.RenderMarkdown(msg.Content)
@@ -2964,7 +3097,7 @@ func (m ChatModel) renderMessage(msg *Message) string {
 		// Wrapped, not clipped: the viewport does not soft-wrap, so a status
 		// line longer than the pane loses its tail — and for the ones that
 		// carry a remedy, the tail IS the remedy.
-		body := msg.Content
+		body := m.renderReadyStarterFocus(msg.Content)
 		if m.width > 0 {
 			body = components.WrapText(body, max(m.cardWidth()-2, 1))
 		}
@@ -3151,7 +3284,7 @@ func (m ChatModel) phasePhrase() string {
 		return "Loading more tools"
 	case "reasoning":
 		if m.phase.words > 0 {
-			return "Reasoning · " + commas(m.phase.words) + " words"
+			return "Reasoning · " + commas(m.phase.words) + " " + pluralize("words", m.phase.words)
 		}
 		return "Reasoning"
 	}
@@ -3440,6 +3573,9 @@ func (m ChatModel) View() string {
 	if m.agentsPanel != nil {
 		return m.agentsPanel.View()
 	}
+	if m.developerPanel != nil {
+		return m.developerPanel.View()
+	}
 	if m.width == 0 {
 		return m.renderWelcome()
 	}
@@ -3643,7 +3779,7 @@ func (m ChatModel) agentIdentity() string {
 	}
 	if m.nativeAgent() {
 		// Two programs can answer as this agent; say which one is.
-		identity += " (" + catalog.NativeAgentBinary + ")"
+		identity += " (" + catalog.HarnessLabel(catalog.NativeAgentBinary) + ")"
 	}
 	return identity
 }

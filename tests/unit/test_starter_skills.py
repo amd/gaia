@@ -216,6 +216,7 @@ def registry_tool_names(tmp_path_factory) -> frozenset[str]:
     from gaia.agents.tools.rag_tools import RAGToolsMixin
     from gaia.agents.tools.scratchpad_tools import ScratchpadToolsMixin
     from gaia.agents.tools.shell_tools import ShellToolsMixin
+    from gaia.agents.tools.user_input_tools import UserInputToolsMixin
     from gaia.agents.tools.wait_tools import WaitToolsMixin
     from gaia.sd.mixin import SDToolsMixin
 
@@ -245,6 +246,7 @@ def registry_tool_names(tmp_path_factory) -> frozenset[str]:
         (MemoryMixin, "register_memory_tools"),
         (EmailToolsMixin, "register_email_tools"),
         (WaitToolsMixin, "register_wait_tools"),
+        (UserInputToolsMixin, "register_user_input_tools"),
         (DictationToolsMixin, "register_dictation_tools"),
     ]
 
@@ -281,10 +283,6 @@ def _chat_agent_inline_tools() -> frozenset[str]:
     each name is instead verified against the agent's source: the ``def``
     must exist in ``agent.py`` or the name is dropped — keeping this list
     incapable of drifting past a rename.
-
-    ``request_user_input`` comes from ``_register_loop_control_tools``, which
-    every non-``chat`` profile runs, so a skill that has to ask the user a
-    question before acting can legitimately declare it.
     """
     # Ships with the flagship gaia-agent-gaia wheel, which the core-only test
     # job does not install; skip rather than judge the list against nothing.
@@ -297,7 +295,6 @@ def _chat_agent_inline_tools() -> frozenset[str]:
         "execute_python_file",
         "run_python",
         "list_files",
-        "request_user_input",
         "text_to_speech",
     }
     return frozenset(t for t in inline if f"def {t}(" in source)
@@ -781,7 +778,8 @@ def test_fetch_rss_accepts_a_feed_whose_content_embeds_a_doctype(description: by
 # price-watch step order
 #
 # A pre-fetch save fired on plain re-checks and, once refused, displaced the
-# report; a fetch on "watch this at $X" overwrote the user's baseline.
+# report; saving the fetched price on "watch this at $X" overwrote the user's
+# baseline, and skipping the fetch left the user without today's price.
 # ----------------------------------------------------------------------
 
 
@@ -793,13 +791,14 @@ def _price_watch_paths() -> tuple[str, str]:
     return watch.group(1), check.group(1)
 
 
-def test_price_watch_watch_path_saves_the_stated_price_without_fetching():
+def test_price_watch_watch_path_saves_the_stated_price_then_checks_now():
     watch, _ = _price_watch_paths()
 
-    assert "remember(" in watch
     assert "stated by the user" in watch
-    assert "fetch_page(" not in watch, "a watch turn must not fetch the page"
-    assert re.search(r"Do \*\*not\*\* fetch", watch)
+    assert watch.index("remember(") < watch.index("Check the page now")
+    assert "without asking first" in watch
+    assert "already below" in watch
+    assert re.search(r"Do \*\*not\*\* save the price you fetched", watch)
     assert "Never save a price the user did not state" in watch
 
 

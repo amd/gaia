@@ -1298,9 +1298,21 @@ def _linear_bound(source: str) -> float:
 
 
 def _detect_seconds(source: str):
-    started = time.perf_counter()
-    found = _detect_test_runner(source)
-    return found, time.perf_counter() - started
+    """Best of three detector runs, so one stall cannot fail a timing test."""
+    best = float("inf")
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        for _ in range(3):
+            started = time.perf_counter()
+            found = _detect_test_runner(source)
+            best = min(best, time.perf_counter() - started)
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+        else:
+            gc.disable()
+    return found, best
 
 
 @pytest.mark.parametrize(
@@ -1683,3 +1695,74 @@ def test_a_large_script_without_a_summary_returns_without_parsing():
         # Parsing this source takes ~1 s+; the bound is far below that and far
         # above any scheduling noise on a loaded runner.
         assert big < 50 * trivial + 0.1, (big, trivial)
+
+
+# ---------------------------------------------------------------------------
+# A command after the runner owns the exit code (#9852)
+# ---------------------------------------------------------------------------
+
+PASSING_PYTEST = "....\n4 passed in 0.12s\n"
+
+
+@pytest.mark.parametrize(
+    "command,segments,code",
+    [
+        # `tail` missing: the pipe exits 127 but pytest printed its summary.
+        ("pytest -q | tail -3", [["pytest", "-q"], ["tail", "-3"]], 127),
+        # A `;` chain whose last step exits 4.
+        ("pytest -q; ls missing", [["pytest", "-q"], ["ls", "missing"]], 4),
+    ],
+)
+def test_a_later_commands_exit_does_not_fail_a_passing_run(command, segments, code):
+    check = check_from_command(command, segments, code, PASSING_PYTEST)
+    assert check is not None and check.passed is True
+
+
+def test_a_later_command_failing_with_no_summary_is_no_check():
+    """Nothing shows how the tests went, so it is neither a pass nor a fail."""
+    check = check_from_command(
+        "pytest -q | tail -3",
+        [["pytest", "-q"], ["tail", "-3"]],
+        127,
+        "",
+        "tail: command not found\n",
+    )
+    assert check is None
+
+
+def test_a_later_command_cannot_hide_a_failing_summary():
+    check = check_from_command(
+        "pytest -q; echo done",
+        [["pytest", "-q"], ["echo", "done"]],
+        0,
+        "F...\n1 failed, 3 passed in 0.12s\ndone\n",
+    )
+    assert check is not None and check.passed is False
+
+
+@pytest.mark.parametrize(
+    "command,segments",
+    [
+        ("pytest -q", [["pytest", "-q"]]),
+        ("cd repo && pytest -q", [["cd", "repo"], ["pytest", "-q"]]),
+    ],
+)
+def test_the_runners_own_non_zero_exit_still_fails(command, segments):
+    """pytest exits 1 on --cov-fail-under even when every test passed."""
+    check = check_from_command(command, segments, 1, PASSING_PYTEST)
+    assert check is not None and check.passed is False
+
+
+def test_a_timed_out_piped_run_did_not_pass():
+    check = check_from_command(
+        "pytest -q | tail", [["pytest", "-q"], ["tail"]], None, PASSING_PYTEST
+    )
+    assert check is not None and check.passed is False
+
+
+def test_a_piped_run_finding_nothing_still_passes():
+    """`pytest -q | grep FAILED` finding nothing: the caller passes exit 0."""
+    check = check_from_command(
+        "pytest -q | grep FAILED", [["pytest", "-q"], ["grep", "FAILED"]], 0, ""
+    )
+    assert check is not None and check.passed is True

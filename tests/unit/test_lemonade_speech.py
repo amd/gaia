@@ -26,6 +26,7 @@ from gaia.audio.lemonade_tts import (
     TTS_SAMPLE_RATE,
     LemonadeTTSClient,
     LemonadeTTSError,
+    SpeechUnavailableError,
     mp3_frames,
 )
 
@@ -156,6 +157,10 @@ class TestTTSRequestShape:
         with pytest.raises(ConnectionError, match="lemonade.test:13305"):
             LemonadeTTSClient(base_url=BASE).synthesize("Hi.")
 
+    def test_empty_model_is_rejected_before_any_request(self):
+        with pytest.raises(ValueError, match="kokoro-v1"):
+            LemonadeTTSClient(base_url=BASE, model="")
+
     def test_empty_text_never_reaches_the_server(self, monkeypatch):
         wire = Wire(monkeypatch, [])
         with pytest.raises(ValueError):
@@ -198,28 +203,6 @@ class TestTTSRequestShape:
         with pytest.raises(LemonadeTTSError, match=r"no TTS model.*Run setup") as e:
             LemonadeTTSClient(base_url=BASE).check_model_available()
         assert "gaia download" not in str(e.value)
-
-    def test_long_speech_is_split_and_joined(self, monkeypatch, tmp_path):
-        wire = Wire(
-            monkeypatch,
-            [
-                pcm_response(np.full(3, 0.1)),
-                pcm_response(np.full(5, 0.2)),
-            ],
-        )
-        out = tmp_path / "long.wav"
-        text = "First sentence. Second sentence."
-        seconds, chunks = LemonadeTTSClient(base_url=BASE).synthesize_to_wav_long(
-            text, out, limit=20
-        )
-        speech_requests = [
-            request for request in wire.requests if request.method == "POST"
-        ]
-        assert len(speech_requests) == 2
-        assert chunks == 2
-        assert seconds == pytest.approx(8 / TTS_SAMPLE_RATE)
-        with wave.open(str(out)) as handle:
-            assert handle.getnframes() == 8
 
     def test_a_speech_file_goes_to_disk_piece_by_piece(self, monkeypatch, tmp_path):
         wire = Wire(
@@ -407,6 +390,108 @@ class TestTTSRequestShape:
             client.synthesize_file(["One."], tmp_path / "a.ogg", audio_format="ogg")
         with pytest.raises(ValueError, match="must not be empty"):
             client.synthesize_file(["  "], tmp_path / "a.wav")
+
+
+#: 30 words: at most 3 words a second, at least 10 s of speech.
+THIRTY_WORDS = (
+    "The board approved the new berth. Work starts in spring and ends before "
+    "winter. Traffic rose twelve percent to four thousand three hundred ten "
+    "vessels, the busiest year on record."
+)
+
+
+class TestClippedSpeech:
+    """A speech runtime that returns half a second for any text is refused."""
+
+    def test_the_fixture_is_thirty_words(self):
+        assert len(THIRTY_WORDS.split()) == 30
+
+    def test_half_a_second_for_thirty_words_is_refused(self, monkeypatch):
+        Wire(monkeypatch, [pcm_response(np.zeros(int(0.48 * TTS_SAMPLE_RATE)))])
+        with pytest.raises(LemonadeTTSError) as caught:
+            LemonadeTTSClient(base_url=BASE).synthesize(THIRTY_WORDS)
+        said = str(caught.value)
+        assert "returned 0.5 s of audio for 30 words" in said
+        assert "at least 10 s" in said
+        assert "update Lemonade Server" in said
+
+    def test_a_clipped_wav_piece_leaves_no_file(self, monkeypatch, tmp_path):
+        Wire(monkeypatch, [pcm_response(np.zeros(int(0.48 * TTS_SAMPLE_RATE)))])
+        out = tmp_path / "report.wav"
+        with pytest.raises(LemonadeTTSError, match="cut off"):
+            LemonadeTTSClient(base_url=BASE).synthesize_file([THIRTY_WORDS], out)
+        assert not out.exists()
+
+    def test_a_clipped_mp3_piece_leaves_no_file(self, monkeypatch, tmp_path):
+        # 20 MPEG-2 frames of 576 samples at 24 kHz: 0.48 s.
+        Wire(monkeypatch, [mp3_response(mp3_bytes(20))])
+        out = tmp_path / "report.mp3"
+        with pytest.raises(LemonadeTTSError, match="0.5 s of audio for 30 words"):
+            LemonadeTTSClient(base_url=BASE).synthesize_file(
+                [THIRTY_WORDS], out, audio_format="mp3"
+            )
+        assert not out.exists()
+
+    def test_a_later_clipped_piece_removes_the_whole_file(self, monkeypatch, tmp_path):
+        Wire(
+            monkeypatch,
+            [
+                pcm_response(np.zeros(12 * TTS_SAMPLE_RATE)),
+                pcm_response(np.zeros(int(0.48 * TTS_SAMPLE_RATE))),
+            ],
+        )
+        out = tmp_path / "report.wav"
+        with pytest.raises(LemonadeTTSError, match="cut off"):
+            LemonadeTTSClient(base_url=BASE).synthesize_file(
+                [THIRTY_WORDS, THIRTY_WORDS], out
+            )
+        assert not out.exists()
+
+    def test_speech_of_a_normal_length_is_saved(self, monkeypatch, tmp_path):
+        Wire(monkeypatch, [pcm_response(np.zeros(12 * TTS_SAMPLE_RATE))])
+        out = tmp_path / "report.wav"
+        seconds = LemonadeTTSClient(base_url=BASE).synthesize_file([THIRTY_WORDS], out)
+        assert seconds == pytest.approx(12)
+        with wave.open(str(out)) as handle:
+            assert handle.getnframes() == 12 * TTS_SAMPLE_RATE
+
+    def test_fast_speech_is_judged_at_its_speed(self, monkeypatch):
+        # At 2x the 30 words need 5 s at most-fast, so 1.5 s is whole speech.
+        Wire(monkeypatch, [pcm_response(np.zeros(int(1.5 * TTS_SAMPLE_RATE)))])
+        samples, _ = LemonadeTTSClient(base_url=BASE).synthesize(
+            THIRTY_WORDS, speed=2.0
+        )
+        assert len(samples) == int(1.5 * TTS_SAMPLE_RATE)
+
+    def test_short_text_is_not_length_checked(self, monkeypatch):
+        Wire(monkeypatch, [pcm_response(np.zeros(100))])
+        samples, _ = LemonadeTTSClient(base_url=BASE).synthesize("GAIA is ready.")
+        assert len(samples) == 100
+
+
+class TestSpeechWithheldOnUnprovenPlatform:
+    """Where GAIA hasn't proven its voice, no speech request is ever sent."""
+
+    @pytest.fixture(autouse=True)
+    def _on_a_mac(self, monkeypatch):
+        import gaia.config
+
+        monkeypatch.setattr(gaia.config, "_current_platform", lambda: "darwin")
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda c: c.synthesize(THIRTY_WORDS),
+            lambda c: c.synthesize_mp3(THIRTY_WORDS),
+            lambda c: c.check_model_available(),
+            lambda c: c.ensure_model(),
+        ],
+    )
+    def test_every_speech_call_is_refused_before_the_wire(self, monkeypatch, call):
+        wire = Wire(monkeypatch, [])
+        with pytest.raises(SpeechUnavailableError, match="aren't offered on macOS"):
+            call(LemonadeTTSClient(base_url=BASE))
+        assert wire.requests == []
 
 
 class TestEnsureModelPulled:
@@ -704,6 +789,35 @@ class TestKokoroPlayer:
         self._player(fake_sd, client)
         client.ensure_model.assert_called_once()
 
+    def test_model_load_failure_surfaces_at_construction_and_retry_works(self, fake_sd):
+        client = MagicMock()
+        client.ensure_model.side_effect = LemonadeTTSError(
+            "Lemonade has no model 'kokoro-v1'"
+        )
+        with pytest.raises(LemonadeTTSError, match="no model 'kokoro-v1'"):
+            self._player(fake_sd, client)
+        client.synthesize.assert_not_called()
+
+        client.ensure_model.side_effect = None
+        tts = self._player(fake_sd, client)
+        assert tts.client is client
+        assert tts.voice_name in tts.available_voices
+        assert client.ensure_model.call_count == 2
+
+    def test_audio_client_wraps_tts_startup_failure_with_the_no_tts_escape(self):
+        from gaia.audio.audio_client import AudioClient
+
+        failure = LemonadeTTSError("no kokoro model")
+        with (
+            patch("gaia.audio.audio_client.create_client"),
+            patch("gaia.audio.kokoro_tts.KokoroTTS", side_effect=failure),
+        ):
+            client = AudioClient(enable_tts=True)
+            with pytest.raises(RuntimeError, match=r"--no-tts") as exc:
+                client.initialize_tts()
+        assert exc.value.__cause__ is failure
+        assert client.tts is None
+
     def test_speaks_in_sentence_sized_requests_with_the_chosen_voice(self, fake_sd):
         client = MagicMock()
         client.synthesize.return_value = (np.zeros(100, np.float32), TTS_SAMPLE_RATE)
@@ -881,6 +995,33 @@ class TestLiveWhisper:
         Wire(monkeypatch, [requests.ConnectionError("refused")])
         with pytest.raises(ConnectionError, match="not reachable"):
             self._asr(mic_sd)
+
+    def test_missing_sounddevice_fails_before_any_model_work(self):
+        from gaia.audio.whisper_asr import WhisperAsr
+
+        client = MagicMock()
+        with patch("gaia.audio.audio_recorder.sd", None):
+            with pytest.raises(ImportError) as exc:
+                WhisperAsr(client=client, transcription_queue=queue.Queue())
+        assert "audio recording" in str(exc.value)
+        client.ensure_model.assert_not_called()
+        client.transcribe.assert_not_called()
+
+    def test_model_load_failure_surfaces_at_construction_and_retry_works(self, mic_sd):
+        client = MagicMock()
+        client.ensure_model.side_effect = LemonadeASRError(
+            "Lemonade has no model 'Whisper-Base'"
+        )
+        with pytest.raises(LemonadeASRError, match="Whisper-Base"):
+            self._asr(mic_sd, client=client, transcription_queue=queue.Queue())
+        client.transcribe.assert_not_called()
+        assert client.ensure_model.call_count == 1
+
+        client.ensure_model.side_effect = None
+        asr = self._asr(mic_sd, client=client, transcription_queue=queue.Queue())
+        assert asr.client is client
+        assert asr.asr_error is None
+        assert client.ensure_model.call_count == 2
 
 
 class TestVoiceChatReportsASRFailure:

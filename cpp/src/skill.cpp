@@ -6,6 +6,7 @@
 #include "gaia/skill.h"
 
 #include "skill_yaml.h"
+#include "text_util.h"
 
 #include <yaml-cpp/yaml.h>
 
@@ -15,6 +16,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <map>
 #include <regex>
@@ -55,15 +57,6 @@ const SkillJson& at(const SkillJson& obj, const char* key) {
     static const SkillJson kNull = nullptr;
     auto it = obj.find(key);
     return it == obj.end() ? kNull : *it;
-}
-
-std::string joinStrings(const std::vector<std::string>& items, const char* sep) {
-    std::string out;
-    for (size_t i = 0; i < items.size(); ++i) {
-        if (i) out += sep;
-        out += items[i];
-    }
-    return out;
 }
 
 /// Number of Unicode code points in a UTF-8 string — what Python's len() counts.
@@ -110,14 +103,6 @@ std::string stripNewlines(const std::string& text) {
     size_t begin = text.find_first_not_of('\n');
     if (begin == std::string::npos) return "";
     size_t end = text.find_last_not_of('\n');
-    return text.substr(begin, end - begin + 1);
-}
-
-std::string stripWhitespace(const std::string& text) {
-    const char* ws = " \t\r\n\f\v";
-    size_t begin = text.find_first_not_of(ws);
-    if (begin == std::string::npos) return "";
-    size_t end = text.find_last_not_of(ws);
     return text.substr(begin, end - begin + 1);
 }
 
@@ -295,16 +280,16 @@ const std::map<std::string, std::set<std::string>>& domainLevels() {
 std::string sortedDomains() {
     std::vector<std::string> names;
     for (const auto& entry : domainLevels()) names.push_back(entry.first);
-    return joinStrings(names, ", ");
+    return gaia::detail::join(names, ", ");
 }
 
 std::string sortedLevels(const std::string& domain) {
     const auto& levels = domainLevels().at(domain);
-    return joinStrings(std::vector<std::string>(levels.begin(), levels.end()), ", ");
+    return gaia::detail::join(std::vector<std::string>(levels.begin(), levels.end()), ", ");
 }
 
 void validatePermission(const std::string& raw, const std::string& skillName) {
-    const std::string trimmed = stripWhitespace(raw);
+    const std::string trimmed = gaia::detail::trimAllSpace(raw);
     if (trimmed.empty()) {
         throw SkillValidationError(
             "Skill '" + skillName +
@@ -324,8 +309,8 @@ void validatePermission(const std::string& raw, const std::string& skillName) {
     }
     const size_t secondColon = trimmed.find(':', firstColon + 1);
 
-    const std::string domain = stripWhitespace(trimmed.substr(0, firstColon));
-    const std::string level = stripWhitespace(
+    const std::string domain = gaia::detail::trimAllSpace(trimmed.substr(0, firstColon));
+    const std::string level = gaia::detail::trimAllSpace(
         trimmed.substr(firstColon + 1, secondColon == std::string::npos
                                            ? std::string::npos
                                            : secondColon - firstColon - 1));
@@ -349,7 +334,7 @@ void validatePermission(const std::string& raw, const std::string& skillName) {
     }
 
     const std::string scope =
-        secondColon == std::string::npos ? std::string() : stripWhitespace(trimmed.substr(secondColon + 1));
+        secondColon == std::string::npos ? std::string() : gaia::detail::trimAllSpace(trimmed.substr(secondColon + 1));
     if (domain == "program" && level == "run" && scope.empty()) {
         throw SkillValidationError(
             "Skill '" + skillName + "' declares " + pyRepr(raw) +
@@ -649,7 +634,7 @@ GaiaMetadata GaiaMetadata::fromJson(const SkillJson& data, const std::string& sk
             throw SkillValidationError(
                 "Skill '" + skillName + "': metadata.gaia.security_tier is " +
                 pyRepr(rawTier) + ", which is not one of " +
-                joinStrings(std::vector<std::string>(std::begin(SECURITY_TIERS),
+                gaia::detail::join(std::vector<std::string>(std::begin(SECURITY_TIERS),
                                                 std::end(SECURITY_TIERS)),
                             ", ") +
                 ". Omit the field to take the safe default ('" +
@@ -716,7 +701,7 @@ bool Skill::operator==(const Skill& other) const {
 }
 
 std::string Skill::directory() const {
-    return path.empty() ? std::string() : fs::path(path).parent_path().string();
+    return path.empty() ? std::string() : fs::u8path(path).parent_path().u8string();
 }
 
 std::vector<std::string> Skill::toolNames() const {
@@ -733,7 +718,7 @@ std::string Skill::namespacedToolName(const std::string& toolName) const {
 std::string Skill::toolsPath() const {
     const std::string dir = directory();
     return dir.empty() ? std::string()
-                       : (fs::path(dir) / SKILL_TOOLS_FILENAME).string();
+                       : (fs::u8path(dir) / SKILL_TOOLS_FILENAME).u8string();
 }
 
 SkillJson Skill::toFrontmatter() const {
@@ -764,9 +749,12 @@ std::string toMarkdown(const Skill& skill) {
 // Parsing
 // ---------------------------------------------------------------------------
 
-Skill parseSkill(const std::string& text, const std::string& source) {
+namespace {
+
+/// The frontmatter as an object, and the body after it.
+SkillJson loadFrontmatter(const std::string& text, const std::string& source,
+                          std::string& body) {
     std::string rawYaml;
-    std::string body;
     if (!splitFrontmatter(normalizeNewlines(stripBom(text)), rawYaml, body)) {
         throw SkillValidationError(
             source +
@@ -793,6 +781,14 @@ Skill parseSkill(const std::string& text, const std::string& source) {
             source + ": the frontmatter must be a YAML mapping of fields, got " +
             pyTypeName(frontmatter) + ". See " + FORMAT_DOCS_URL);
     }
+    return frontmatter;
+}
+
+}  // namespace
+
+Skill parseSkill(const std::string& text, const std::string& source) {
+    std::string body;
+    const SkillJson frontmatter = loadFrontmatter(text, source, body);
 
     const SkillJson& rawName = at(frontmatter, "name");
     if (!rawName.is_string() || rawName.get<std::string>().empty()) {
@@ -864,7 +860,7 @@ namespace {
 
 std::string resolveSkillFile(const std::string& path) {
     std::error_code ec;
-    if (fs::is_directory(path, ec)) return (fs::path(path) / SKILL_FILENAME).string();
+    if (fs::is_directory(fs::u8path(path), ec)) return (fs::u8path(path) / SKILL_FILENAME).u8string();
     return path;
 }
 
@@ -875,16 +871,16 @@ Skill parseSkillFile(const std::string& path, const std::string& root, bool read
     const std::string skillFile = resolveSkillFile(path);
 
     std::error_code ec;
-    if (!fs::is_regular_file(skillFile, ec)) {
+    if (!fs::is_regular_file(fs::u8path(skillFile), ec)) {
         throw SkillValidationError(
             "No " + std::string(SKILL_FILENAME) + " at " + skillFile +
             ". A skill is a directory whose only required file is " + SKILL_FILENAME +
             ". Create one with 'gaia skill create <name>'. See " + FORMAT_DOCS_URL);
     }
 
-    // fs::path (not std::string) so MSVC routes through _wfopen — the narrow
-    // overload uses the ANSI code page and fails on a non-ASCII profile path.
-    std::ifstream stream(fs::path(skillFile), std::ios::binary);
+    // fs::u8path, not a std::string, so MSVC routes through _wfopen and the
+    // bytes are read as UTF-8 rather than the ANSI code page.
+    std::ifstream stream(fs::u8path(skillFile), std::ios::binary);
     if (!stream) {
         throw SkillValidationError(
             "Could not open " + skillFile +
@@ -906,7 +902,7 @@ Skill parseSkillFile(const std::string& path, const std::string& root, bool read
     skill.readOnly = readOnly;
 
     if (checkDirectoryName) {
-        const std::string directoryName = fs::path(skillFile).parent_path().filename().string();
+        const std::string directoryName = fs::u8path(skillFile).parent_path().filename().u8string();
         if (skill.name != directoryName) {
             throw SkillValidationError(
                 skillFile + ": frontmatter says name: " + pyRepr(skill.name) +
@@ -926,9 +922,150 @@ Skill parseSkillMetadata(const std::string& path, const std::string& root,
     return skill;
 }
 
+
+namespace {
+
+bool isSemver(const std::string& version);
+
+/// "My_Skill" -> "my-skill": the loadable spelling of a Claude Code name.
+std::string projectSkillName(const std::string& raw) {
+    std::string out;
+    bool pendingDash = false;
+    for (unsigned char c : raw) {
+        if (std::isalnum(c) && c < 128) {
+            if (pendingDash && !out.empty()) out += '-';
+            pendingDash = false;
+            out += static_cast<char>(std::tolower(c));
+        } else {
+            pendingDash = true;
+        }
+    }
+    return out;
+}
+
+/// The first non-heading paragraph of a body, on one line.
+std::string firstParagraph(const std::string& body) {
+    size_t pos = 0;
+    while (pos <= body.size()) {
+        size_t end = body.find("\n\n", pos);
+        if (end == std::string::npos) end = body.size();
+        std::istringstream lines(body.substr(pos, end - pos));
+        std::string line, text;
+        while (std::getline(lines, line)) {
+            const size_t first = line.find_first_not_of(" \t");
+            if (first == std::string::npos || line[first] == '#') continue;
+            std::istringstream words(line);
+            std::string word;
+            while (words >> word) text += (text.empty() ? "" : " ") + word;
+        }
+        if (!text.empty()) return text;
+        pos = end + 2;
+    }
+    return "";
+}
+
+}  // namespace
+
+Skill parseProjectSkillFile(const std::string& path, const std::string& root, bool readOnly,
+                            bool checkDirectoryName) {
+    const std::string skillFile = resolveSkillFile(path);
+    std::string reason;
+    try {
+        return parseSkillFile(skillFile, root, readOnly, checkDirectoryName);
+    } catch (const SkillValidationError& strict) {
+        reason = strict.what();
+    }
+
+    std::ifstream stream(fs::u8path(skillFile), std::ios::binary);
+    std::ostringstream buffer;
+    if (stream) buffer << stream.rdbuf();
+    const std::string text = buffer.str();
+    if (!stream || !isValidUtf8(text)) throw SkillValidationError(reason);
+
+    std::string body;
+    const SkillJson frontmatter = loadFrontmatter(text, skillFile, body);
+
+    std::string rawName = at(frontmatter, "name").is_string() ? at(frontmatter, "name").get<std::string>() : "";
+    if (rawName.find_first_not_of(" \t\r\n") == std::string::npos) rawName = fs::u8path(skillFile).parent_path().filename().u8string();
+    const std::string name = projectSkillName(rawName);
+    static const std::regex kNamePattern(R"(^[a-z0-9]+(-[a-z0-9]+)*$)");
+    if (!std::regex_match(name, kNamePattern) || codePointLength(name) > MAX_NAME_LENGTH) {
+        throw SkillValidationError(
+            skillFile + ": name " + pyRepr(rawName) +
+            " cannot be made a skill name (lowercase letters, digits and hyphens, at most " +
+            std::to_string(MAX_NAME_LENGTH) + " characters). Rename it. See " + FORMAT_DOCS_URL +
+            "#naming");
+    }
+
+    std::string description;
+    if (at(frontmatter, "description").is_string()) description = at(frontmatter, "description").get<std::string>();
+    if (description.find_first_not_of(" \t\r\n") == std::string::npos) description = firstParagraph(body);
+    if (description.empty()) {
+        throw SkillValidationError(
+            skillFile + ": no 'description' and an empty body, so nothing says when to use "
+            "this skill. Add 'description: ...' to the frontmatter. See " + FORMAT_DOCS_URL +
+            "#adopted-base-agent-skills-standard");
+    }
+
+    Skill skill;
+    skill.name = name;
+    skill.description = description;
+    skill.body = stripNewlines(body);
+    if (at(frontmatter, "license").is_string()) skill.license = at(frontmatter, "license").get<std::string>();
+    if (at(frontmatter, "version").is_string() && isSemver(at(frontmatter, "version").get<std::string>()))
+        skill.version = at(frontmatter, "version").get<std::string>();
+
+    const SkillJson& rawMeta = at(frontmatter, "metadata");
+    const SkillJson metadata = rawMeta.is_object() ? rawMeta : SkillJson::object();
+    try {
+        skill.gaia = GaiaMetadata::fromJson(at(metadata, "gaia"), name);
+        for (const auto& permission : skill.gaia.permissions) validatePermission(permission, name);
+    } catch (const SkillValidationError& exc) {
+        std::cerr << skillFile << ": ignoring its metadata.gaia: " << exc.what() << "\n";
+        skill.gaia = GaiaMetadata();
+    }
+    for (const auto& entry : metadata.items()) {
+        if (entry.key() != "gaia") skill.otherMetadata[entry.key()] = entry.value();
+    }
+    static const std::set<std::string> kKnownTopLevel = {
+        "name", "description", "license", "version", "metadata"};
+    for (const auto& entry : frontmatter.items()) {
+        if (kKnownTopLevel.count(entry.key()) == 0) skill.extraFields[entry.key()] = entry.value();
+    }
+    skill.path = skillFile;
+    skill.root = root;
+    skill.readOnly = readOnly;
+    std::cerr << skillFile << " is not a valid GAIA skill (" << reason << "); loaded as Claude Code skill '"
+              << name << "'.\n";
+    return skill;
+}
+
+Skill parseProjectSkillMetadata(const std::string& path, const std::string& root, bool readOnly,
+                                bool checkDirectoryName) {
+    Skill skill = parseProjectSkillFile(resolveSkillFile(path), root, readOnly, checkDirectoryName);
+    skill.body.clear();
+    return skill;
+}
+
 // ---------------------------------------------------------------------------
 // Validation
 // ---------------------------------------------------------------------------
+
+namespace {
+
+bool isSemver(const std::string& version) {
+    // Official SemVer 2.0.0 pattern (semver.org). '0.0.0' passes and is the
+    // reserved way to say "unversioned" when a version must be present.
+    static const std::regex kSemver(
+        R"(^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*))"
+        R"((?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))"
+        R"((?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?)"
+        R"((?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$)");
+    // std::regex recurses once per character, so an absurdly long version is refused before it is matched.
+    return version.size() <= 256 && std::regex_match(version, kSemver);
+}
+
+}  // namespace
 
 void validateSkill(const Skill& skill, const std::string& source) {
     if (codePointLength(skill.name) > MAX_NAME_LENGTH) {
@@ -959,15 +1096,7 @@ void validateSkill(const Skill& skill, const std::string& source) {
             "#adopted-base-agent-skills-standard");
     }
 
-    // Official SemVer 2.0.0 pattern (semver.org). '0.0.0' passes and is the
-    // reserved way to say "unversioned" when a version must be present.
-    static const std::regex kSemver(
-        R"(^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*))"
-        R"((?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))"
-        R"((?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?)"
-        R"((?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$)");
-    // std::regex recurses once per character, so an absurdly long version is refused before it is matched.
-    if (skill.version && (skill.version->size() > 256 || !std::regex_match(*skill.version, kSemver))) {
+    if (skill.version && !isSemver(*skill.version)) {
         throw SkillValidationError(
             source + ": version " + pyRepr(*skill.version) +
             " is not valid SemVer. Use MAJOR.MINOR.PATCH (e.g. '1.0.0'); omit the "
@@ -988,7 +1117,7 @@ void validateSkill(const Skill& skill, const std::string& source) {
     if (!duplicates.empty()) {
         throw SkillValidationError(
             source + ": metadata.gaia.tools declares " +
-            joinStrings(std::vector<std::string>(duplicates.begin(), duplicates.end()),
+            gaia::detail::join(std::vector<std::string>(duplicates.begin(), duplicates.end()),
                         ", ") +
             " more than once. Each tool name must be unique within a skill. See " +
             FORMAT_DOCS_URL + "#tool-registration");

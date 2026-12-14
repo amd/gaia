@@ -92,9 +92,30 @@ def test_a_final_tag_is_refused(artifacts, tmp_path):
 
 
 def test_stage_writes_the_installed_name(artifacts, tmp_path):
-    dest = assets.stage(artifacts, "win32-x64", tmp_path / "stage")
+    dest = assets.stage(artifacts, "win32-x64", tmp_path / "stage", "0.3.0")
     assert dest.name == "gaia-agent.exe"
     assert dest.read_bytes() == b"win32-x64"
+
+
+def test_stage_records_the_build_the_daemon_will_verify(artifacts, tmp_path):
+    from gaia.daemon.sidecars import fetch
+
+    dest = assets.stage(artifacts, "linux-x64", tmp_path / "stage", "0.3.0-rc.2")
+    record = json.loads((dest.parent / fetch.INSTALL_RECORD_NAME).read_text())
+    assert record == {
+        "id": "gaia",
+        "version": "0.3.0-rc.2",
+        "sha256": hashlib.sha256(b"linux-x64").hexdigest(),
+    }
+    assert assets.INSTALL_RECORD_NAME == fetch.INSTALL_RECORD_NAME
+
+
+def test_stage_records_nothing_for_a_build_that_fails_its_hash(tmp_path):
+    root = tmp_path / "artifacts"
+    _leg(root, "linux-x64", data=b"real", sha="0" * 64)
+    with pytest.raises(SystemExit):
+        assets.stage(root, "linux-x64", tmp_path / "stage", "0.3.0")
+    assert not (tmp_path / "stage" / assets.INSTALL_RECORD_NAME).exists()
 
 
 def test_packager_and_runtime_agree_on_the_contract():
@@ -152,12 +173,22 @@ def test_the_rc_real_engine_check_installs_this_runs_flagship():
 
 
 def test_every_rc_core_build_waits_for_and_gets_the_flagship():
-    desktop = _jobs("publish.yml")["build-desktop-installers"]
-    assert "rc-flagship" in desktop["needs"]
-    assert "needs.rc-flagship.result == 'success'" in desktop["if"]
-    assert desktop["with"]["flagship"].startswith(
+    publish = _jobs("publish.yml")
+    # The freeze needs no flagship; only its real-engine check installs one.
+    freeze, check = publish["core"], publish["core-check"]
+    assert freeze["needs"] == "validate"
+    assert freeze["with"]["stage"] == "freeze"
+    assert check["with"]["stage"] == "check"
+    assert set(check["needs"]) == {"validate", "core", "rc-flagship"}
+    assert "needs.core.result == 'success'" in check["if"]
+    assert "needs.rc-flagship.result == 'success'" in check["if"]
+    assert check["with"]["flagship"].startswith(
         "${{ needs.validate.outputs.is_rc == 'true' && 'artifact'"
     )
+    # Nothing packs a core before that check passed.
+    desktop = publish["build-desktop-installers"]
+    assert "core-check" in desktop["needs"]
+    assert "needs.core-check.result == 'success'" in desktop["if"]
     assert _jobs("build-installers.yml")["core"]["with"]["flagship"] == (
         "${{ inputs.flagship }}"
     )
@@ -165,9 +196,12 @@ def test_every_rc_core_build_waits_for_and_gets_the_flagship():
         assert _jobs(name)["core"]["with"]["flagship"] == (
             "${{ inputs.sidecar == 'artifact' && 'artifact' || '' }}"
         )
-    ui_rc = _jobs("release_train_dryrun.yml")["ui-rc"]
-    assert "sidecar" in ui_rc["needs"]
-    assert ui_rc["with"]["flagship"] == "artifact"
+    dry = _jobs("release_train_dryrun.yml")
+    assert "sidecar" in dry["core-rc-check"]["needs"]
+    assert "needs.sidecar.result == 'success'" in dry["core-rc-check"]["if"]
+    assert dry["core-rc-check"]["with"]["flagship"] == "artifact"
+    assert "core-rc-check" in dry["ui-rc"]["needs"]
+    assert "needs.core-rc-check.result == 'success'" in dry["ui-rc"]["if"]
 
 
 def test_flagship_releases_freeze_through_the_same_workflow():

@@ -272,7 +272,6 @@ func realCommands() []string {
 		"gaia daemon start-agent ",
 		"gaia daemon stop-agent ",
 		"gaia daemon agents",
-		"gaia hub install ",
 		"gaia init",
 		// Reached only when the machine cannot name Lemonade's launcher
 		// (lemonadeRestartRemedy, !l.Found) — so it fires on a runner with no
@@ -1788,5 +1787,42 @@ func TestCheckAcceptsASidecarRunningInTheRequestedMode(t *testing.T) {
 	if row.State != StateOK {
 		t.Fatalf("a matching explicit mode must pass, got %s (%s)\n%s",
 			row.State.Word(), row.Line, rep)
+	}
+}
+
+// #9200: the daemon reports a running gaiacpp as user mode, but dev mode does
+// not apply to gaiacpp, so a dev launch must attach rather than halt.
+func TestCheckDevRequestAttachesToRunningGaiacpp(t *testing.T) {
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "dev")
+	prev := daemon.SavedFlagshipHarness
+	daemon.SavedFlagshipHarness = func() (string, error) { return "gaiacpp", nil }
+	t.Cleanup(func() { daemon.SavedFlagshipHarness = prev })
+	f := newFake().with("GET /daemon/v1/agents", 200, agentsRunning)
+
+	rep := Check(context.Background(), f, testConfig())
+
+	row, _ := rep.Find(KeySidecar)
+	if row.State != StateOK {
+		t.Fatalf("a dev launch with gaiacpp chosen must attach to the running "+
+			"sidecar, got %s (%s)\n%s", row.State.Word(), row.Line, rep)
+	}
+}
+
+func TestCheckDevRequestStillConflictsForThePythonAgent(t *testing.T) {
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "dev")
+	prev := daemon.SavedFlagshipHarness
+	daemon.SavedFlagshipHarness = func() (string, error) { return "gaiapy", nil }
+	t.Cleanup(func() { daemon.SavedFlagshipHarness = prev })
+	f := newFake().with("GET /daemon/v1/agents", 200, agentsRunning)
+
+	rep := Check(context.Background(), f, testConfig())
+
+	row, _ := rep.Find(KeySidecar)
+	if row.State != StateFailed || row.Line != "running in user mode, dev requested" {
+		t.Fatalf("the Python agent in user mode must still halt a dev launch, "+
+			"got %s (%s)\n%s", row.State.Word(), row.Line, rep)
+	}
+	if blocker, has := rep.Blocker(); !has || blocker.Key != KeySidecar {
+		t.Fatalf("the sidecar row must block the launch:\n%s", rep)
 	}
 }

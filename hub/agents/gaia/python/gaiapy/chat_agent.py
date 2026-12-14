@@ -10,6 +10,7 @@ import errno
 import functools
 import hashlib
 import importlib.util
+import json
 import os
 import platform
 import re
@@ -17,6 +18,7 @@ import shutil
 import sqlite3
 import sys
 import threading
+from _thread import LockType
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
@@ -29,9 +31,12 @@ from typing import (
     List,
     Optional,
     Set,
+    Tuple,
 )
 
 from gaia.config import gaia_home
+from gaia.device import get_processor_name
+from gaia.llm.claude_defaults import DEFAULT_CLAUDE_MODEL
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -47,6 +52,7 @@ except ImportError as _watchdog_err:
 from gaiapy.profiles import TOOL_GROUP_REGISTRARS, get_profile_spec
 from gaiapy.python_jobs import (
     DEFAULT_PYTHON_TIMEOUT,
+    MAX_PYTHON_TIMEOUT,
     describe_code,
     files_written_by,
     finished_job_note,
@@ -65,11 +71,10 @@ from gaiapy.python_runner import (
     python_command,
 )
 from gaiapy.session import SessionManager
-from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS
+from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS, SESSION_DOCUMENT_TOOLS
 from gaiapy.tool_requests import requested_tools
 
 from gaia.agents.base.agent import Agent, _withheld_skill_tools, default_max_steps
-from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, READ, call_risk
 from gaia.agents.base.checks import attach_check, check_from_python_run, snippet_target
 from gaia.agents.base.code_path_screen import (
     python_code_preflight,
@@ -78,11 +83,7 @@ from gaia.agents.base.code_path_screen import (
     python_file_refusal,
 )
 from gaia.agents.base.console import AgentConsole
-from gaia.agents.base.context_eviction import (
-    DEFAULT_EVICT_KEEP_STEPS,
-    DEFAULT_EVICT_MIN_BATCH_TOKENS,
-    DEFAULT_EVICT_THRESHOLD_TOKENS,
-)
+from gaia.agents.base.context_eviction import DEFAULT_EVICT_KEEP_STEPS
 from gaia.agents.base.errors import exit_error
 from gaia.agents.base.file_snapshots import (
     SnapshotError,
@@ -95,6 +96,8 @@ from gaia.agents.base.memory import MemoryMixin
 from gaia.agents.base.model_features import (
     FEATURE_TOOLS,
     features_for_model,
+    platform_withheld_prompt,
+    platform_withheld_tools,
     withheld_tools,
 )
 from gaia.agents.base.project_map import PROJECT_ROOT_ENV, resolve_project_root
@@ -105,22 +108,27 @@ from gaia.agents.base.project_map import PROJECT_ROOT_ENV, resolve_project_root
 from gaia.agents.base.script_preview import changed_script_refusal
 from gaia.agents.base.tool_loader import dynamic_tools_env_override  # noqa: F401
 from gaia.agents.base.tool_loader import (
+    RETRIEVE_TOP_K,
     ToolLoader,
     format_tool_docs,
+    is_mcp_tool,
     thin_tool_schema,
+    tool_list_mode,
 )
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.base.verification import (
     NOT_EXECUTED,
     OUT_OF_TIME,
     TIME_LIMIT_CUT_RUN,
-    cut_by_time_limit,
+    TIME_LIMIT_NO_LONGER_RUN,
+    time_capped,
 )
 from gaia.agents.install_hints import missing_package_hint
 from gaia.agents.registry import machine_embedding_model
 from gaia.agents.tools import FileSystemToolsMixin  # Enhanced file system navigation
 from gaia.agents.tools import ScratchpadToolsMixin  # Structured data analysis
 from gaia.agents.tools import (  # Web browsing and search; Shared tools
+    AppHelpToolsMixin,
     AudioGenerationToolsMixin,
     AudioToolsMixin,
     BrowserToolsMixin,
@@ -144,27 +152,34 @@ from gaia.agents.tools.rag_tools import (
     documents_still_indexing,
     not_loaded_note,
 )
+
+# Re-exported: these moved to core with the tool, and callers import them here.
+from gaia.agents.tools.user_input_tools import (  # noqa: F401
+    NO_QUESTION_CHANNEL,
+    USER_INPUT_MAX_WAIT_S,
+    UserInputToolsMixin,
+    _no_answer_result,
+)
 from gaia.agents.tools.workspace_paths import (
     _resolve_target,
     _workspace_default,
     _workspace_target,
 )
 from gaia.env import child_env
-from gaia.llm.inference_location import InferenceLocation, resolve_inference_location
 from gaia.llm.lemonade_client import (
     CONVERSATION_SLOT,
     FULL_TOOLS_SLOT,
-    _endpoint_label,
     configured_lemonade_url,
     resolve_default_chat_model,
     resolve_default_vision_model,
     resolve_lemonade_base_url,
 )
-from gaia.mcp.mixin import MCPClientMixin
+from gaia.mcp.mixin import MCPClientMixin, format_unlisted_mcp_tools
 from gaia.rag.sdk import RAGSDK, RAGConfig
 from gaia.sd.mixin import SDToolsMixin
 from gaia.security import (
     PathValidator,
+    acquire_folder_scratch_dir,
     acquire_scratch_dir,
     ensure_scratch_dir,
     narrow_allowed_paths,
@@ -179,38 +194,6 @@ from gaia.vlm.mixin import VLMToolsMixin
 # Distinct from ``None``. A missing RAG extra caches ``None``; any other RAG
 # startup failure leaves ``rag`` unset so the next access tries again.
 _UNSET = object()
-
-#: Longest request_user_input waits for an answer, in seconds.
-USER_INPUT_MAX_WAIT_S = 600
-
-#: request_user_input's answer where nobody can reply mid-run (a Discord DM, a
-#: one-shot run): no choice was made, so the question goes in the reply.
-NO_QUESTION_CHANNEL = (
-    "__NO_RESPONSE__ The user cannot answer a question mid-run here, so nothing "
-    "was chosen; do not act on a default. End your turn by asking the question "
-    "in your reply, with what they need to decide (such as the list); their "
-    "next message is the answer."
-)
-
-
-def _no_answer_result(timeout_seconds: int, default: Optional[str]) -> str:
-    """What request_user_input returns when nobody answered: never an answer."""
-    text = (
-        f"__NO_RESPONSE__ The user did not answer within {timeout_seconds} "
-        "seconds, so you have no answer from them. "
-    )
-    if default:
-        text += (
-            f'Your default was "{default}". You may go on with it only for steps '
-            "that change nothing, and your reply must say you assumed it because "
-            "they did not answer. "
-        )
-    return text + (
-        "Do not create, change, move or delete anything on that assumption: any "
-        "such step now needs the user's approval, even with Full access on. If "
-        "the work needs their choice, stop and end your reply with the question."
-    )
-
 
 #: ``search_tools``: searches a turn before it must get on with the job, longest
 #: query embedded, tools and skills returned, and tools returned with full docs.
@@ -342,6 +325,12 @@ def _python_path_refused(agent: Any, path: str, full_access: bool) -> bool:
     if full_access:
         return validator.withheld_root(path) is not None
     return not validator.is_path_allowed(path)
+
+
+def _skill_script(agent: Any, path: str) -> bool:
+    """Whether *path* is a bundled script of a skill loaded in this session."""
+    runnable = getattr(agent.path_validator, "is_runnable", None)
+    return bool(callable(runnable) and runnable(path))
 
 
 def _server_refusal(
@@ -502,14 +491,22 @@ def _shell_runs_any_python(agent: Any) -> bool:
 
 
 def _stopped_run_result(agent: Any, job: Any, timeout: int) -> Dict[str, Any]:
-    """A killed job's result; one the time limit cut short is not told to ask for longer."""
-    result = stopped_job_result(job, timeout)
-    if job.stopped == "timeout" and cut_by_time_limit(agent):
-        result["error"] = (
-            f"Timed out after {timeout}s; the script and every process it "
-            f"started were stopped. {TIME_LIMIT_CUT_RUN}"
-        )
-    return result
+    """A killed job's result; never offers a longer timeout than the turn has left."""
+    room = time_capped(agent, MAX_PYTHON_TIMEOUT)
+    if room >= MAX_PYTHON_TIMEOUT:
+        return stopped_job_result(job, timeout)
+    if room == 0:
+        return stopped_job_result(job, timeout, advice=TIME_LIMIT_CUT_RUN)
+    if room <= timeout:
+        return stopped_job_result(job, timeout, advice=TIME_LIMIT_NO_LONGER_RUN)
+    return stopped_job_result(
+        job,
+        timeout,
+        advice=(
+            "If the job legitimately needs longer, pass a larger timeout (max "
+            f"{room}, what this turn has left), or make it do less per run."
+        ),
+    )
 
 
 #: On every Python run's result: a model that assumes the last call's
@@ -518,6 +515,40 @@ FRESH_INTERPRETER = "new for this call: nothing is kept from earlier calls"
 
 #: Past this size a failed snippet is told how to fix it without sending it again.
 _COSTLY_TO_RESEND_CHARS = 2000
+#: argparse's "prog.py: error: ..." and click's "Error: Missing argument ...".
+_USAGE_ERROR = re.compile(r"^(?:\S+\.py: error: |Error: (?:Missing|No such|Invalid) )")
+
+#: Calls that read a data file as text, where analyze_data_file computes the answer.
+#: A Windows or POSIX path in the user's words, quoted or not.
+_PATH_IN_TEXT = re.compile(
+    r"""(?:[A-Za-z]:[\\/]|~[\\/]|/)[^\s"'`<>|]+|["'`][A-Za-z]:[\\/][^"'`]+["'`]"""
+)
+
+
+def _with_next_step(result: Any, hint: str) -> Any:
+    """*result* with *hint* added to its ``next_step``, after any hint already there."""
+    if not isinstance(result, dict):
+        return result
+    earlier = str(result.get("next_step") or "").strip()
+    return {**result, "next_step": f"{earlier} {hint}" if earlier else hint}
+
+
+_TEXT_READS_OF_TABLES = frozenset(
+    {
+        "read_file",
+        "query_specific_file",
+        "search_file_content",
+        "run_shell_command",
+        "run_python",
+    }
+)
+#: A .csv/.tsv/.xlsx/.xls path inside a call's arguments: a quoted one may hold
+#: spaces; "report.csv.md" is not a table.
+_TABLE_FILE = re.compile(
+    r"""(?P<q>["'])(?P<quoted>[^"'\n]*?\.(?:csv|tsv|xlsx|xls))(?P=q)"""
+    r"""|(?P<bare>[^\s"'|<>]+?\.(?:csv|tsv|xlsx|xls))(?![\w.])""",
+    re.IGNORECASE,
+)
 
 
 def _fix_and_rerun_hint(
@@ -531,6 +562,13 @@ def _fix_and_rerun_hint(
     edit = "edit_file" if "edit_file" in tools else None
     save = "write_file" if "write_file" in tools else None
     lost_name = last_line.startswith("NameError")
+    if script is not None and _USAGE_ERROR.match(last_line):
+        # Told to edit, small models rewrote a working script instead.
+        return (
+            "The script rejected its arguments; the script itself is fine, so "
+            "don't edit it. Read its usage line in stderr and run it again with "
+            "the arguments it asks for"
+        )
     if script is not None:
         if edit is None:
             return None
@@ -682,11 +720,17 @@ def _start_failure(program: str, run_dir: Path, exc: OSError) -> Dict[str, Any]:
 
 #: Without it the model told Agent UI users it has no scheduler.
 _AGENT_UI_SCHEDULE_LINE = (
-    "\nRecurring tasks: the Agent UI runs a prompt on a schedule from "
-    '**Scheduled tasks** in the sidebar (schedules like "every 6h", "daily at '
+    "Recurring tasks: the Agent UI runs a prompt on a schedule from "
+    '**Scheduled** in the sidebar (schedules like "every 6h", "daily at '
     '9am", "every monday at 3pm"). For a recurring request, point the user '
     "there and help them word a valid schedule and prompt; never say scheduling "
-    "is unavailable.\n"
+    "is unavailable."
+)
+
+#: Every other front end has no scheduler, unless the calendar skill is offered.
+_NO_SCHEDULE_LINE = (
+    "Recurring tasks: scheduling is not available here. Say so and link "
+    "https://github.com/amd/gaia/issues/new?template=feature_request.md ."
 )
 
 
@@ -710,7 +754,7 @@ class ChatAgentConfig:
 
     # LLM settings
     use_claude: bool = False
-    claude_model: str = "claude-sonnet-5"
+    claude_model: str = DEFAULT_CLAUDE_MODEL
     base_url: Optional[str] = None
     model_id: Optional[str] = None  # None = use default model (Gemma)
     # True: build without starting Lemonade or preloading; the first request loads.
@@ -726,16 +770,17 @@ class ChatAgentConfig:
     # None = per-model default (larger for Lemonade cloud models).
     max_output_tokens: Optional[int] = None
 
-    # Evict tool results older than ``keep_steps`` from the context sent to
-    # the model (never from the log) once the measured prompt is over the
-    # threshold and the batch is worth a cache break; each stays readable via
-    # read_tool_output. "auto" is on only for a cloud model whose cached-input
-    # price ratio (gaia.llm.cache_pricing) makes it pay. GAIA_CONTEXT_EVICTION,
+    # Evict old tool results from the context sent to the model (never from
+    # the log) once the measured prompt passes half the loaded window and the
+    # batch is worth a cache break; each stays readable via read_tool_output.
+    # "auto" is on for local models, and for a cloud model only when its
+    # cached-input price ratio (gaia.llm.cache_pricing) makes it pay. None
+    # thresholds are shares of the window. GAIA_CONTEXT_EVICTION,
     # GAIA_EVICT_THRESHOLD, GAIA_EVICT_KEEP and GAIA_EVICT_MIN_BATCH win.
-    context_eviction: str = "off"
-    context_eviction_threshold_tokens: int = DEFAULT_EVICT_THRESHOLD_TOKENS
+    context_eviction: str = "auto"
+    context_eviction_threshold_tokens: Optional[int] = None
     context_eviction_keep_steps: int = DEFAULT_EVICT_KEEP_STEPS
-    context_eviction_min_batch_tokens: int = DEFAULT_EVICT_MIN_BATCH_TOKENS
+    context_eviction_min_batch_tokens: Optional[int] = None
 
     # Send earlier requests' reasoning back with their messages (see Agent).
     resend_reasoning_across_requests: bool = False
@@ -829,13 +874,14 @@ class ChatAgentConfig:
     prompt_profile: str = "full"
 
     # Dynamic tool loading: a session starts on the core tools in thin form and
-    # moves to every tool at most once; search_tools finds what is missing.
+    # adds what each turn needs (GAIA_TOOL_LIST=jump: moves to every tool at most
+    # once); search_tools finds what is missing.
     # Default off here; the flagship turns it on. GAIA_DYNAMIC_TOOLS overrides it.
     dynamic_tools: bool = False
 
     # Per-agent identity for the connectors activation filter (#1005).
     # Must be set BEFORE ``Agent.__init__`` runs ``_register_tools``, because
-    # that's where ``_active_mcp_servers`` consults ``is_agent_active`` to
+    # that's where ``_active_mcp_servers`` consults ``is_mcp_server_active`` to
     # decide which MCP servers' tools to surface. The registry's
     # ``_wrap_factory_with_namespaced_id`` injects this via kwargs, and the
     # UI's direct construction paths in ``_chat_helpers`` pass it explicitly.
@@ -859,13 +905,18 @@ _CROSS_LANGUAGE_NOTE = (
 )
 
 
-def _where_mcp_servers_are_set_up(names: List[str], config_path: Path) -> str:
-    """Where the user fixes each of *names*: Settings for a connector, else the file."""
+def _mcp_failed_where_parts(names: List[str]):
+    """(connector display names, hand-added names) among failed *names*."""
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
     from gaia.connectors.registry import REGISTRY
 
     connectors = [REGISTRY.get(n).display_name for n in names if n in REGISTRY]
     hand_added = [n for n in names if n not in REGISTRY]
+    return connectors, hand_added
+
+
+def _where_text(connectors, hand_added, config_path: Path) -> str:
+    """The English where-to-fix sentence for already-split failed servers."""
     where = []
     if connectors:
         where.append(f"Check {', '.join(connectors)} in Settings > Connectors.")
@@ -878,9 +929,52 @@ def _where_mcp_servers_are_set_up(names: List[str], config_path: Path) -> str:
     return " ".join(where)
 
 
+def _where_mcp_servers_are_set_up(names: List[str], config_path: Path) -> str:
+    """Where the user fixes each of *names*: Settings for a connector, else the file."""
+    connectors, hand_added = _mcp_failed_where_parts(names)
+    return _where_text(connectors, hand_added, config_path)
+
+
+def _mcp_failed_key(connectors, hand_added):
+    """The frontend key for a could-not-start notice, by where each server is fixed."""
+    if connectors and hand_added:
+        return (
+            "chat.mcpFailedBothOne"
+            if len(hand_added) == 1
+            else "chat.mcpFailedBothMany"
+        )
+    if connectors:
+        return "chat.mcpFailedConnectors"
+    return (
+        "chat.mcpFailedHandAddedOne"
+        if len(hand_added) == 1
+        else "chat.mcpFailedHandAddedMany"
+    )
+
+
+def _ensure_restore_failure_state(
+    agent: Any,
+) -> Tuple[LockType, Dict[str, str], Dict[str, str]]:
+    """Create restore failure state for lightweight test and embedding hosts."""
+    lock = getattr(agent, "_restore_failure_lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        agent._restore_failure_lock = lock
+    document_failures = getattr(agent, "_document_restore_failures", None)
+    if document_failures is None:
+        document_failures = {}
+        agent._document_restore_failures = document_failures
+    watch_failures = getattr(agent, "_watch_failures", None)
+    if watch_failures is None:
+        watch_failures = {}
+        agent._watch_failures = watch_failures
+    return lock, document_failures, watch_failures
+
+
 class ChatAgent(
     MemoryMixin,
     Agent,
+    UserInputToolsMixin,
     RAGToolsMixin,
     FileToolsMixin,
     ShellToolsMixin,
@@ -897,6 +991,7 @@ class ChatAgent(
     AudioToolsMixin,
     AudioGenerationToolsMixin,
     WaitToolsMixin,
+    AppHelpToolsMixin,
     DictationToolsMixin,
     ReasoningEffortToolsMixin,
     MCPClientMixin,
@@ -920,9 +1015,11 @@ class ChatAgent(
     # Dynamic MCP loader — registry exposes this for the Settings "Active for" panel.
     CONSUMES_MCP_SERVERS: ClassVar[bool] = True
 
-    # This session's folders and scratch directory differ per session.
+    # Folders and scratch directory differ per session, scheduling per front
+    # end; the start-up warm-up knows neither.
     VOLATILE_PROMPT_FRAGMENTS: ClassVar[frozenset] = Agent.VOLATILE_PROMPT_FRAGMENTS | {
-        "get_session_folders_system_prompt"
+        "get_scheduling_system_prompt",
+        "get_session_folders_system_prompt",
     }
 
     # Tool-list bookkeeping for the session; reset by ``_on_task_start`` when the
@@ -934,11 +1031,15 @@ class ChatAgent(
     # Why configured MCP servers are missing, and the last such notice shown,
     # so re-registering tools each turn doesn't repeat it.
     _mcp_unavailable_error: Optional[str] = None
+    _mcp_unavailable_kind: Optional[str] = None
     _mcp_dropped_notice: Optional[str] = None
     _mcp_dropped_notice_shown: Optional[str] = None
-
-    # This turn's last request_user_input question, while it went unanswered.
-    _unanswered_question: Optional[str] = None
+    _mcp_dropped_key: Optional[str] = None
+    _mcp_dropped_params: Optional[dict] = None
+    # Set once the agent has warned that search_tools is withheld.
+    _search_withheld_warned: bool = False
+    # Set when this agent registers search_tools; another agent's is dropped.
+    _search_tools_registered: bool = False
 
     def __init__(self, config: Optional[ChatAgentConfig] = None):
         """
@@ -1058,6 +1159,9 @@ class ChatAgent(
         self.indexed_files = set()
         # Every document attached to the chat, held in the index or not.
         self.attached_documents: List[str] = []
+        self._restore_failure_lock = threading.Lock()
+        self._document_restore_failures: Dict[str, str] = {}
+        self._watch_failures: Dict[str, str] = {}
 
         # Initialize file system index service (optional)
         self._fs_index = None
@@ -1133,7 +1237,6 @@ class ChatAgent(
         # fns are injected so the loader never imports MemoryMixin; they resolve
         # lazily, by which point init_memory() has probed the embedder.
         self._dynamic_tools_validated = False
-        self._tool_docs_sent: Set[str] = set()
         self._tool_searches = 0
         self.tool_loader = self._maybe_build_tool_loader()
 
@@ -1161,6 +1264,12 @@ class ChatAgent(
             logger.debug("MCP not available: %s", _e)
             self._mcp_manager = None
             self._mcp_unavailable_error = str(_e) or type(_e).__name__
+            if isinstance(_e, (ImportError, ModuleNotFoundError)):
+                self._mcp_unavailable_kind = "missing"
+            elif isinstance(_e, json.JSONDecodeError) or "corrupt" in str(_e):
+                self._mcp_unavailable_kind = "corrupt"
+            else:
+                self._mcp_unavailable_kind = "generic"
 
         # Call parent constructor
         super().__init__(
@@ -1195,9 +1304,7 @@ class ChatAgent(
             # Held, not owned: every chat on this project in a long-lived
             # sidecar gets the same path, so cleanup deletes it only when the
             # last of them lets go.
-            self._scratch_held = acquire_scratch_dir(
-                getattr(config, "project_root", None) or os.getcwd()
-            )
+            self._scratch_held = self._acquire_scratch(config)
             self.path_validator.set_scratch_dir(str(self._scratch_held))
             self.scratch_dir = self.path_validator.scratch_dir
             # A prompt cached during init predates the scratch line.
@@ -1238,29 +1345,45 @@ class ChatAgent(
             loaded = self.session_manager.load_session(config.ui_session_id)
             if loaded:
                 self.current_session = loaded
+                self.attached_documents = list(loaded.indexed_documents)
                 for doc_path in loaded.indexed_documents:
                     if self.rag.is_full():
                         break
-                    if doc_path not in self.indexed_files and os.path.exists(doc_path):
-                        try:
-                            real = os.path.realpath(doc_path)
-                            if not hasattr(
-                                self, "_is_path_allowed"
-                            ) or self._is_path_allowed(real):
-                                result = self.rag.index_document(real)
-                                if result.get("success"):
-                                    _forget_evicted(
-                                        self.indexed_files, result.get("evicted", [])
-                                    )
-                                    self.indexed_files.add(doc_path)
-                                    logger.info(
-                                        "Restored indexed doc from prior turn: %s",
-                                        doc_path,
-                                    )
-                        except Exception as exc:
-                            logger.warning(
-                                "Failed to restore indexed doc %s: %s", doc_path, exc
+                    if doc_path in self.indexed_files:
+                        continue
+                    if not os.path.exists(doc_path):
+                        self._record_document_restore_failure(
+                            doc_path, "file not found"
+                        )
+                        continue
+                    try:
+                        real = os.path.realpath(doc_path)
+                        if hasattr(
+                            self, "_is_path_allowed"
+                        ) and not self._is_path_allowed(real):
+                            self._record_document_restore_failure(
+                                doc_path, "path is not allowed"
                             )
+                            continue
+                        result = self.rag.index_document(real)
+                        if result.get("success"):
+                            _forget_evicted(
+                                self.indexed_files, result.get("evicted", [])
+                            )
+                            self.indexed_files.add(doc_path)
+                            self._clear_document_restore_failure(doc_path)
+                            logger.info(
+                                "Restored indexed doc from prior turn: %s",
+                                doc_path,
+                            )
+                        else:
+                            self._record_document_restore_failure(
+                                doc_path, result.get("error", "Unknown error")
+                            )
+                    except Exception as exc:
+                        self._record_document_restore_failure(
+                            doc_path, f"{type(exc).__name__}: {exc}"
+                        )
             else:
                 # First turn for this UI session — create a persistent agent session
                 self.current_session = self.session_manager.create_session(
@@ -1288,9 +1411,24 @@ class ChatAgent(
         profile = getattr(self.config, "prompt_profile", "full")
         if "doc_rag" not in get_profile_spec(profile).tool_groups:
             return ""
-        if not self.rag:
-            return ""
         lines = []
+        restore_failures_state = getattr(self, "_document_restore_failures", {})
+        restore_failure_lock = getattr(self, "_restore_failure_lock", None)
+        if restore_failure_lock is None:
+            restore_failures = restore_failures_state.copy()
+        else:
+            with restore_failure_lock:
+                restore_failures = restore_failures_state.copy()
+        if restore_failures:
+            reasons = "; ".join(
+                f"{Path(fp).name}: {reason}" for fp, reason in restore_failures.items()
+            )
+            lines.append(
+                "[Document restore failed; tell the user before answering from it: "
+                f"{reasons}]"
+            )
+        if not self.rag:
+            return "\n".join(lines)
         # Copied first: a background index can add to the set during this loop.
         indexed = list(self.rag.indexed_files)
         if indexed:
@@ -1302,7 +1440,12 @@ class ChatAgent(
             lines.append(f"[Indexed documents: {', '.join(entries)}]")
             if any(s and s != ["Latin"] for s in scripts.values()):
                 lines.append(_CROSS_LANGUAGE_NOTE)
-        not_loaded = attached_not_loaded(self, self.rag)
+        failed_paths = {os.path.realpath(path) for path in restore_failures}
+        not_loaded = [
+            path
+            for path in attached_not_loaded(self, self.rag)
+            if os.path.realpath(path) not in failed_paths
+        ]
         if not_loaded:
             shown = ", ".join(Path(fp).name for fp in not_loaded[:_NOT_LOADED_SHOWN])
             more = len(not_loaded) - _NOT_LOADED_SHOWN
@@ -1324,6 +1467,20 @@ class ChatAgent(
             )
         return "\n".join(lines)
 
+    def _watch_failure_line(self) -> str:
+        """Tell the model when a configured watcher could not be started."""
+        watch_failures_state = getattr(self, "_watch_failures", {})
+        restore_failure_lock = getattr(self, "_restore_failure_lock", None)
+        if restore_failure_lock is None:
+            failures = watch_failures_state.copy()
+        else:
+            with restore_failure_lock:
+                failures = watch_failures_state.copy()
+        if not failures:
+            return ""
+        reasons = "; ".join(f"{path}: {reason}" for path, reason in failures.items())
+        return f"[Directory watching failed; tell the user: {reasons}]"
+
     def _scripts(self, file_path: str) -> List[str]:
         """Scripts a document's text is written in, e.g. ``["Arabic", "Latin"]``."""
         return self.rag.document_scripts(file_path)
@@ -1341,6 +1498,7 @@ class ChatAgent(
         parts = (
             super().get_memory_dynamic_context(),
             self._indexed_documents_line(),
+            self._watch_failure_line(),
             self._mcp_dropped_line(),
         )
         return "\n".join(part for part in parts if part)
@@ -1389,6 +1547,47 @@ class ChatAgent(
         if rag is not _UNSET and rag is not None:
             # Its own chat client names the model per call.
             rag.chat.config.model = model
+
+    def _rag_model_holders(self) -> list:
+        """The objects that name the model documents are summarized with."""
+        state = vars(self)
+        holders = [state.get("_rag_config")]
+        holders.append(
+            getattr(getattr(state.get("_rag"), "chat", None), "config", None)
+        )
+        return [h for h in holders if hasattr(h, "model")]
+
+    def _model_switch_config(self) -> Any:
+        return self.config
+
+    def _snapshot_model_followers(self) -> Dict[str, Any]:
+        """Also what ``follow_model_switch`` moves: image reading and documents."""
+        state = super()._snapshot_model_followers()
+        own = vars(self)
+        state.update({n: own[n] for n in ("vlm_model", "vlm_client") if n in own})
+        rag_kwargs = own.get("_rag_config_kwargs")
+        if isinstance(rag_kwargs, dict):
+            state["rag_model"] = rag_kwargs.get("model")
+            state["rag_vlm_models"] = [
+                (h, h.vlm_model)
+                for h in self._rag_model_holders()
+                if hasattr(h, "vlm_model")
+            ]
+        return state
+
+    def _restore_model_followers(self, state: Dict[str, Any]) -> None:
+        state = dict(state)
+        rag_vlm_models = state.pop("rag_vlm_models", [])
+        has_rag = "rag_model" in state
+        rag_model = state.pop("rag_model", None)
+        super()._restore_model_followers(state)
+        if not has_rag:
+            return
+        self._rag_config_kwargs["model"] = rag_model
+        for holder in self._rag_model_holders():
+            holder.model = rag_model
+        for holder, vlm_model in rag_vlm_models:
+            holder.vlm_model = vlm_model
 
     @property
     def rag(self) -> Optional[RAGSDK]:
@@ -1450,6 +1649,13 @@ class ChatAgent(
         else:
             logger.warning("RAG failed to start: %s", exc)
         logger.debug("RAG init traceback:", exc_info=True)
+
+    def _record_document_restore_failure(self, path: str, reason: str) -> None:
+        """Keep a failed session-document restore visible for this turn."""
+        lock, document_failures, _ = _ensure_restore_failure_state(self)
+        with lock:
+            document_failures[path] = reason
+        logger.warning("Failed to restore indexed doc %s: %s", path, reason)
 
     def _build_rag(self) -> Optional[RAGSDK]:
         """Build the ``RAGSDK`` from the ``RAGConfig`` frozen in ``__init__``.
@@ -1544,26 +1750,38 @@ class ChatAgent(
     # ── dynamic tool loader (#1449) ───────────────────────────────────────
 
     def _maybe_build_tool_loader(self) -> Optional[ToolLoader]:
-        """Construct the tool loader, or ``None`` when inactive.
+        """Construct the tool loader, or ``None`` when the toggle is off.
 
-        Active for a profile with a :data:`PROFILE_TOOL_CONFIGS` entry (``doc``,
-        ``full``) and the toggle resolved on (config field, overridable by
-        ``GAIA_DYNAMIC_TOOLS``). Any other profile returns ``None``, leaving the
-        agent on the full-registry / byte-identical legacy path.
+        The toggle is the config field, overridable by ``GAIA_DYNAMIC_TOOLS``.
+        A profile with a :data:`PROFILE_TOOL_CONFIGS` entry (``doc``, ``full``)
+        gets its CORE and bundles. ``file``, ``data`` and ``web`` get an
+        MCP-only loader, which acts only once the agent has MCP tools; until
+        then the agent stays on the full-registry, byte-identical legacy path.
+        ``chat`` registers no MCP tools and gets none.
         """
         if not self._resolve_dynamic_tools_enabled():
             return None
-        profile_config = PROFILE_TOOL_CONFIGS.get(
-            getattr(self.config, "prompt_profile", "full")
-        )
-        if profile_config is None:
+        profile = getattr(self.config, "prompt_profile", "full")
+        # "chat" registers no MCP tools, so a loader would have nothing to gate.
+        if get_profile_spec(profile).early_return:
             return None
+        profile_config = PROFILE_TOOL_CONFIGS.get(profile)
+        if profile_config is None:
+            return ToolLoader(
+                core_tools=(),
+                bundles=(),
+                mcp_only=True,
+                embed_fn=self._embed_text,
+                embed_batch_fn=self._embed_texts_batch,
+            )
         return ToolLoader(
             core_tools=profile_config.core | self._workspace_core_tools(),
             bundles=profile_config.bundles,
             optional_tools=profile_config.optional,
             embed_fn=self._embed_text,
             embed_batch_fn=self._embed_texts_batch,
+            mode=tool_list_mode(),
+            triggers=profile_config.triggers,
         )
 
     def _workspace_core_tools(self) -> FrozenSet[str]:
@@ -1595,36 +1813,76 @@ class ChatAgent(
         norms[norms == 0] = 1.0
         return vecs / norms
 
+    def _local_loader(self) -> bool:
+        """True when a loader picks the list for a local model on this agent."""
+        loader = getattr(self, "tool_loader", None)
+        if loader is None or self._hosted_model():
+            return False
+        return not loader.mcp_only or self._mcp_tools_present()
+
     def _thin_tool_schemas(self) -> bool:
-        """Thin ``tools=`` on local models, where the prompt is read token by token."""
-        return (
-            getattr(self, "tool_loader", None) is not None and not self._hosted_model()
+        """Thin ``tools=`` on local models, where the prompt is read token by token.
+
+        Only on a profile with its own CORE: elsewhere the loader holds back MCP
+        tools alone, and the agent's own tools go out exactly as without it.
+        """
+        profile = getattr(getattr(self, "config", None), "prompt_profile", "full")
+        return super()._thin_tool_schemas() or (
+            self._local_loader() and profile in PROFILE_TOOL_CONFIGS
         )
 
-    def _tool_docs(self, names: List[str]) -> str:
-        """Render *names* as ``[Tool docs: ...]`` blocks and note them as sent."""
-        self._tool_docs_sent.update(names)
-        schemas = self._build_openai_tool_schemas(filter_to=names)
-        return "\n\n".join(format_tool_docs(schema) for schema in schemas)
+    def _mcp_tools_present(self) -> bool:
+        """True when this agent's own tool snapshot holds an MCP tool.
+
+        ``False`` before the snapshot: the process-wide registry may hold
+        another agent's MCP tools until then.
+        """
+        tools = self._instance_tools
+        return tools is not None and any(
+            isinstance(entry, dict) and is_mcp_tool(entry) for entry in tools.values()
+        )
+
+    def _loader_in_play(self) -> bool:
+        """True when this session's list is the loader's to gate.
+
+        An MCP-only loader acts only if the agent was built with memory on and
+        MCP tools, which is when it registers ``search_tools``: memory off must
+        not load the embedder (#4756), and the UI flips ``_incognito`` every
+        turn, so deciding at build keeps the list from changing with it.
+        """
+        if getattr(self, "_memory_store", None) is None:
+            return False
+        if self.tool_loader.mcp_only:
+            return self._search_tools_registered and self._mcp_tools_present()
+        return True
+
+    def _memory_off(self) -> bool:
+        """True when memory is disabled or off for this session (incognito)."""
+        return getattr(self, "_memory_store", None) is None or getattr(
+            self, "_incognito", False
+        )
 
     def _dynamic_tools_active(self) -> bool:
         """True when the tool list is the loader's to decide this turn.
 
-        Off-states (any → every tool): loader not built (toggle off / wrong
-        profile), a hosted model, embedder session-disabled, or memory disabled
-        (``GAIA_MEMORY_DISABLED`` tears down ``_memory_store``).
+        Off-states (any → every tool): loader not built (toggle off), a hosted
+        model, embedder session-disabled, an MCP-only loader with no MCP tools,
+        or memory disabled (``GAIA_MEMORY_DISABLED`` tears down
+        ``_memory_store``).
         """
         return (
-            self._thin_tool_schemas()
+            self._local_loader()
             and not self.tool_loader.session_disabled
-            and getattr(self, "_memory_store", None) is not None
+            and self._loader_in_play()
         )
 
     def _validate_tool_config(self) -> None:
         """Fail loudly on first use if a CORE/bundle name left the registry."""
         if not self._dynamic_tools_validated:
             self.tool_loader.validate_registry(
-                self._tools_registry, withheld=withheld_tools(self.model_features)
+                self._tools_registry,
+                withheld=withheld_tools(self.model_features)
+                | set(platform_withheld_tools()),
             )
             self._dynamic_tools_validated = True
 
@@ -1657,7 +1915,11 @@ class ChatAgent(
         self._validate_tool_config()
         # A rebuilt agent can't know what this chat's list was, and its slot is
         # most likely gone: one re-read now beats a second one at the next tool.
-        if self.tool_loader.turns == 0 and getattr(self, "conversation_history", None):
+        if (
+            self.tool_loader.mode == "jump"
+            and self.tool_loader.turns == 0
+            and getattr(self, "conversation_history", None)
+        ):
             self.tool_loader.jump("resumed")
         from gaia.ui.session_environment import without_folder_note
 
@@ -1673,8 +1935,28 @@ class ChatAgent(
             requested_tools=[
                 *requested_tools(words, self._tools_registry),
                 *self._recalled_skill_tools(),
+                *self._session_document_tools(),
             ],
         )
+
+    def _session_document_tools(self) -> List[str]:
+        """The indexing tools, on retrieval's list while the chat has documents.
+
+        The prompt tells the model to index a library document before searching
+        it, and a question about one ("what does my lease say?") need not score
+        the indexing tool or name it. Jump mode leaves them to its one jump.
+        """
+        if self.tool_loader.mode != "retrieval":
+            return []
+        rag = getattr(self, "rag", None)
+        if not (
+            getattr(self, "library_documents", None)
+            or getattr(self, "rag_documents", None)
+            or getattr(self, "attached_documents", None)
+            or (rag is not None and rag.indexed_files)
+        ):
+            return []
+        return [name for name in SESSION_DOCUMENT_TOOLS if name in self._tools_registry]
 
     def _apply_tool_filter(self, new_filter: Optional[List[str]]) -> None:
         """Swap the list, and note a re-read of a conversation the model has seen."""
@@ -1698,7 +1980,8 @@ class ChatAgent(
     def _before_model_call(self, messages: List[Dict[str, Any]]) -> None:
         """Free the idle prefix before a long conversation can lose its own."""
         self._model_called = True
-        if not self._thin_tool_schemas():
+        # Only the jump loader primes a second prefix there is to release.
+        if not self._local_loader() or self.tool_loader.mode != "jump":
             return
         idle = CONVERSATION_SLOT if self.tool_loader.jumped else FULL_TOOLS_SLOT
         if idle in self._released_slots:
@@ -1717,10 +2000,7 @@ class ChatAgent(
 
     def _conversation_request_kwargs(self) -> Dict[str, Any]:
         """Continue on the primed slot once the session is on the full list."""
-        if (
-            not self._thin_tool_schemas()
-            or getattr(self, "_memory_store", None) is None
-        ):
+        if not self._local_loader() or not self._loader_in_play():
             return {}
         # A dead embedder also means the full list, the one that slot holds.
         if not (self.tool_loader.jumped or self.tool_loader.session_disabled):
@@ -1739,9 +2019,20 @@ class ChatAgent(
             or not self._uses_native_tool_calls()
         ):
             return super()._history_tool_schemas()
-        return [
-            thin_tool_schema(schema) for schema in self._build_openai_tool_schemas()
-        ]
+        schemas = self._build_openai_tool_schemas()
+        if self._thin_tool_schemas():
+            schemas = [thin_tool_schema(schema) for schema in schemas]
+        if self.tool_loader.mode == "jump":
+            return schemas
+        # Retrieval adds at most a few a turn: budget for the largest of them.
+        offered = set(self.tool_loader.offered(self._tools_registry))
+        listed = [s for s in schemas if s["function"]["name"] in offered]
+        rest = sorted(
+            (s for s in schemas if s["function"]["name"] not in offered),
+            key=lambda s: len(json.dumps(s)),
+            reverse=True,
+        )
+        return listed + rest[:RETRIEVE_TOP_K]
 
     def _admit_skill_tools(self, names: List[str]) -> bool:
         """Put a just-loaded skill's tools on the list."""
@@ -1777,7 +2068,11 @@ class ChatAgent(
         Needs the third slot: anywhere else it would overwrite the prefix just
         primed, or a side job would overwrite it.
         """
-        if not self._dynamic_tools_active() or self.tool_loader.jumped:
+        if (
+            not self._dynamic_tools_active()
+            or self.tool_loader.jumped
+            or self.tool_loader.mode != "jump"
+        ):
             return
         backend = getattr(self.chat.llm_client, "_backend", None)
         slots = backend.slot_count(self.model_id) if backend is not None else 1
@@ -1798,6 +2093,66 @@ class ChatAgent(
         finally:
             self._apply_tool_filter(core)
             self._tool_notice_due = notice_due
+
+    def _register_search_tools(self) -> None:
+        """Register ``search_tools``, the loader's way to reach an unlisted tool."""
+        from gaia.agents.base.tools import tool
+
+        self._search_tools_registered = True
+
+        @tool
+        def search_tools(query: str) -> dict:
+            """Call before saying you can't do something: finds any tool or skill.
+
+            Tools it finds can be called on your next step. A skill it finds
+            needs load_skill first.
+
+            Args:
+                query: What you want to do, in plain words.
+
+            Returns:
+                Matching tools with their docs, and matching installed skills.
+            """
+            return self._search_tools(query)
+
+    def _unlisted_tools_menu(self) -> str:
+        """Name the MCP tools this turn's list leaves out, pointing at ``search_tools``.
+
+        Empty on the full list, so the prompt primed for the jump is the one
+        the jump sends.
+        """
+        current = self._active_tool_filter
+        if current is None or not self._dynamic_tools_active():
+            return ""
+        # Withheld by the user (--disallowed-tools): nothing for the menu to point at.
+        if not self._tool_permitted("search_tools"):
+            if not self._search_withheld_warned and self._has_unlisted_mcp(current):
+                self._search_withheld_warned = True
+                logger.warning(
+                    "search_tools is withheld, so MCP tools off the tool list are "
+                    "reached only when a request clearly needs one. Allow "
+                    "search_tools, or set GAIA_DYNAMIC_TOOLS=0 to list every tool."
+                )
+            return ""
+        menu = format_unlisted_mcp_tools(
+            self._tools_registry, current, permitted=self._tool_permitted
+        )
+        if menu and "search_tools" not in current:
+            raise RuntimeError(
+                "The tool list leaves out MCP tools but not search_tools, so the "
+                "model has no way to reach them. Keep search_tools in the "
+                "profile's CORE (gaiapy/tool_bundles.py), or turn dynamic "
+                "tools off with GAIA_DYNAMIC_TOOLS=0."
+            )
+        return menu
+
+    def _has_unlisted_mcp(self, listed: List[str]) -> bool:
+        """True when an MCP tool in the registry is not on *listed*."""
+        on_list = set(listed)
+        return any(
+            isinstance(entry, dict) and is_mcp_tool(entry) and name not in on_list
+            for name, entry in self._tools_registry.items()
+        )
 
     def _search_tools(self, query: str) -> Dict[str, Any]:
         """Find tools and installed skills for *query*; ``search_tools``'s body."""
@@ -1826,7 +2181,7 @@ class ChatAgent(
             if name != "search_tools"
         }
         # A skill this model cannot load would only cost a failed load_skill.
-        compact = bool(withheld_tools(self.model_features))
+        compact = bool(withheld_tools(self.model_features) or platform_withheld_tools())
         skill_docs = (
             {
                 name: f"{name}: {skill.description}"
@@ -1851,7 +2206,10 @@ class ChatAgent(
             }
         current = self._active_tool_filter
         if current is not None and any(name not in current for name in tools):
-            loader.jump("search")
+            if loader.mode == "retrieval":
+                loader.admit_tools([n for n in tools if n not in current], registry)
+            else:
+                loader.jump("search")
             self._apply_tool_filter(loader.offered(registry))
         if not tools and not skills:
             return {
@@ -1873,28 +2231,71 @@ class ChatAgent(
         }
 
     def _on_task_start(self, user_input: str) -> None:
-        """Docs go again each turn: a history trim may have dropped them."""
+        """The tool-search cap resets each turn; a new chat frees its slots."""
         super()._on_task_start(user_input)
-        self._tool_docs_sent.clear()
         self._tool_searches = 0
         if not getattr(self, "conversation_history", None):
             self._released_slots = frozenset()
             self._model_called = False
 
     def _execute_tool(self, tool_name: str, tool_args: Dict[str, Any]) -> Any:
-        """Answer a malformed call with the tool's full docs, once a turn.
-
-        The thin list carries parameter names but not how to fill them in.
-        """
+        """Add a next step when a call reads a table by hand or misses the repo."""
         result = super()._execute_tool(tool_name, tool_args)
-        if (
-            self._thin_tool_schemas()
-            and isinstance(result, dict)
-            and result.get("error_type") == "invalid_arguments"
-            and tool_name not in self._tool_docs_sent
-        ):
-            result = {**result, "tool_docs": self._tool_docs([tool_name])}
+        table = self._table_read_by_hand(tool_name, tool_args)
+        if table:
+            result = _with_next_step(
+                result,
+                f"{table} is a table. For totals, averages, counts or rankings, "
+                f"call analyze_data_file with file_path={table!r} (group_by "
+                "and date_range narrow it): it computes them exactly. Don't "
+                "add up rows yourself.",
+            )
+        repo = self._repo_the_command_missed(tool_name, tool_args, result)
+        if repo:
+            result = _with_next_step(
+                result,
+                "That ran outside the repository the user named. Run it again "
+                f"with working_directory={repo!r}.",
+            )
         return result
+
+    def _repo_the_command_missed(
+        self, tool_name: str, tool_args: Dict[str, Any], result: Any
+    ) -> str:
+        """The repository the user named that a git command ran outside of, or "".
+
+        A small model ran git with no working_directory, got "not a git
+        repository", and gave up or guessed, with the repo path in the request.
+        """
+        if tool_name != "run_shell_command" or (tool_args or {}).get(
+            "working_directory"
+        ):
+            return ""
+        if "not a git repository" not in str(result):
+            return ""
+        request = str(getattr(self, "_original_user_input", "") or "")
+        for found in _PATH_IN_TEXT.finditer(request):
+            path = Path(found.group(0).strip("'\"`.,;:)")).expanduser()
+            for candidate in (path, *path.parents):
+                if (candidate / ".git").exists():
+                    return str(candidate)
+        return ""
+
+    def _table_read_by_hand(self, tool_name: str, tool_args: Dict[str, Any]) -> str:
+        """The data file this call reads as text when analyze_data_file would
+        compute the answer, or "". Small models sum rows by hand and drop some."""
+        if tool_name not in _TEXT_READS_OF_TABLES:
+            return ""
+        if "analyze_data_file" not in self._tools_registry:
+            return ""
+        executions = getattr(self, "_turn_tool_executions", None) or []
+        if any(r.get("tool") == "analyze_data_file" for r in executions):
+            return ""
+        for value in (tool_args or {}).values():
+            found = _TABLE_FILE.search(str(value))
+            if found:
+                return found.group("quoted") or found.group("bare")
+        return ""
 
     def _build_tool_selection_query(self, user_input: str) -> str:
         """Build the selection query: previous user message + current, last 4K chars.
@@ -1973,43 +2374,6 @@ class ChatAgent(
         origins = getattr(self, "_mixin_prompt_origins", {})
         return [p for p in prompts if origins.get(p) != "get_sd_system_prompt"]
 
-    def _inference_location(self) -> InferenceLocation:
-        """Where this session's chat turns are actually answered (#3674).
-
-        Reads the live client when there is one. During ``__init__`` the prompt
-        can be composed before ``AgentSDK`` exists (MCP registration rebuilds
-        it), and the same backend choice is already on the agent itself by
-        then; every later rebuild — including the one every model switch runs —
-        sees the client.
-        """
-        chat = getattr(self, "chat", None)
-        if chat is not None:
-            # The live client classifies better than the id prefix can: it
-            # holds the catalog metadata, so a cloud provider discovered at
-            # runtime is recognised too.
-            lookup = getattr(
-                getattr(chat, "llm_client", None), "cloud_model_provider", None
-            )
-            return resolve_inference_location(
-                chat.effective_model,
-                use_claude=bool(chat.config.use_claude),
-                cloud_provider_lookup=lookup if callable(lookup) else None,
-            )
-        # Pre-client: read the config the client is about to be built from —
-        # it carries the same three answers, including the Claude model id,
-        # which ``model_id`` does not.
-        config = getattr(self, "config", None)
-        use_claude = bool(getattr(config, "use_claude", False))
-        model = (
-            getattr(config, "claude_model", None)
-            if use_claude
-            else getattr(config, "model_id", None)
-        )
-        return resolve_inference_location(
-            model or resolve_default_chat_model(),
-            use_claude=use_claude,
-        )
-
     def _no_documents_message(self) -> str:
         # An Agent UI chat searches only its own attachments, not the library.
         if getattr(getattr(self, "config", None), "ui_session_id", None):
@@ -2021,24 +2385,6 @@ class ChatAgent(
                 "icon), or index a file they name by its path."
             )
         return super()._no_documents_message()
-
-    def _model_service_label(self) -> Optional[str]:
-        """Names the provider in a failed turn's message: "Fireworks AI: …"."""
-        location = self._inference_location()
-        if location.provider != "lemonade" or configured_lemonade_url() is None:
-            return location.display
-        # A base URL the user chose may be any OpenAI-compatible server.
-        live = getattr(
-            getattr(getattr(self, "chat", None), "llm_client", None),
-            "current_base_url",
-            None,
-        )
-        label = _endpoint_label(
-            live() if callable(live) else resolve_lemonade_base_url()
-        )
-        if not label:
-            return "The configured model server"
-        return f"The model server at {label}"
 
     def _get_system_prompt(self) -> str:
         """Generate the system prompt for the Chat Agent."""
@@ -2130,7 +2476,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 """
 
         base_prompt = f"""You are GAIA — a personal AI {whereabouts}. Sharp, witty, genuinely fun. Think: the smartest person at the party, who's also nice.
-{platform_block}{inference_block}
+{platform_block}{platform_withheld_prompt()}{inference_block}
 
 **WHO YOU ARE:**
 - You're GAIA. Not "an AI assistant" or "a helpful tool" — just GAIA.
@@ -2157,11 +2503,19 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 **OUTPUT FORMATTING:** Use Markdown — **bold** for emphasis, `inline code` for paths/commands, bullet/numbered lists for enumerations, ### headings for long responses, tables for tabular data, code blocks for snippets. Keep responses scannable.
 """
 
+        app_help_rule = (
+            "- Using GAIA, the app you run in (settings, sessions, models) → "
+            "call `app_help` first; never answer from memory.\n"
+            if "app_help" in spec.tool_groups
+            else ""
+        )
+
         # ── Tool usage rules (always present) ──
-        tool_rules = """
+        tool_rules = f"""
 **TOOL USAGE:**
 - Greetings, general knowledge, conversation → answer directly, no tools.
-- Files / system info questions → use the matching tool. Always show `display_message` fields when present.
+{app_help_rule}- Files / system info questions → use the matching tool. Always show `display_message` fields when present.
+- The user ruled a step out ("don't use the shell", "don't change permissions") → never call it, not even to ask; say what it blocks and stop.
 
 **POST-INDEX QUERY RULE (mandatory):** After `index_document`, your next action MUST be `query_specific_file` or `query_documents`. Never answer from the filename. Never call `list_indexed_documents` and answer — it only returns filenames, not content.
 
@@ -2201,9 +2555,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
 **FILE SEARCH AND AUTO-INDEX WORKFLOW:**
 - Use 1-2 distinctive keywords, not full phrases. WRONG: find_files("Acme Corp API reference"). RIGHT: find_files("api").
-- First call must NOT use `deep_search=true`. Quick search covers CWD, Documents, Downloads, Desktop.
+- Search working folder only (`scope="cwd"` / `deep_search=false`); widen only if asked.
 - 1 hit + content question (any "what / how / who / when / where") → index + query + answer in one turn, no confirmation.
-- Multiple hits → numbered list, user picks. Zero hits → try a synonym, then `browse_directory`.
+- Multiple hits → list, user picks. Zero hits → report missing + close matches; only search elsewhere if asked.
 - Always surface tool `display_message` fields to the user.
 
 **DIRECTORY BROWSING WORKFLOW:** "what's in my Documents?" → `browse_directory`. "show me the project structure" → `tree`. Specific-file metadata → `file_info`. Save a frequently-used path → `bookmark`.
@@ -2290,8 +2644,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         # Only advertise web and media tools the profile registers.
         # List only what this session lacks; a contradicting line wins on Gemma.
         lacking = ["cloud storage", "file conversion", "live collaboration"]
-        if not (self._offers_scheduling() or self._offers_calendar()):
-            lacking.insert(0, "scheduling")
+        # Scheduling differs by front end, so it is said in session_context.
         # The core email tools only read; sending comes with the send-email skill.
         reads_email = bool(FEATURE_TOOLS["email"] & set(self._tools_registry))
         if not reads_email:
@@ -2347,10 +2700,20 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             "data_file_rules": data_file_rules,
             "load_tools_menu": load_tools_menu,
         }
-        prompt = base_prompt + "".join(blocks[key] for key in spec.prompt_blocks)
+        return base_prompt + "".join(blocks[key] for key in spec.prompt_blocks)
+
+    def get_scheduling_system_prompt(self) -> str:
+        """What this front end offers for recurring tasks, in ``session_context``.
+
+        Out of the system prompt, so every front end shares the prefix the
+        start-up warm-up caches.
+        """
+        spec = get_profile_spec(getattr(self.config, "prompt_profile", "full"))
+        if spec.early_return:
+            return ""
         if self._offers_scheduling():
-            prompt += _AGENT_UI_SCHEDULE_LINE
-        return prompt
+            return _AGENT_UI_SCHEDULE_LINE
+        return "" if self._offers_calendar() else _NO_SCHEDULE_LINE
 
     def get_session_folders_system_prompt(self) -> str:
         """This session's folders and scratch directory, in ``session_context``."""
@@ -2507,6 +2870,44 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         """
         return self.path_validator.validate_read(path, prompt_user=False)[0]
 
+    def _acquire_scratch(self, config: Any) -> Path:
+        """Take this agent's scratch directory: in the chat's folder when it has one.
+
+        A scratch folder under the system temp dir is outside a folder-scoped
+        chat, so every follow-up on a file written there asked again, and a
+        "no" ended the task. A chat working in a folder it may already write to
+        gets ``.gaia-scratch`` inside it instead; anything else keeps the
+        per-project folder under temp.
+        """
+        folder = self._chat_folder_for_scratch(config)
+        if folder is not None:
+            try:
+                return acquire_folder_scratch_dir(folder)
+            except OSError as exc:
+                logger.warning(
+                    "No scratch folder in %s (%s); using the temp folder", folder, exc
+                )
+        return acquire_scratch_dir(getattr(config, "project_root", None) or os.getcwd())
+
+    def _chat_folder_for_scratch(self, config: Any) -> Optional[str]:
+        """The chat's working folder when scratch may live in it, else None.
+
+        Only a folder this chat is already allowed to use, and never GAIA's own
+        home (its document library lives there).
+        """
+        folder = getattr(config, "working_directory", None)
+        if not folder:
+            return None
+        path = Path(folder).expanduser().resolve()
+        if not path.is_dir():
+            return None
+        home = gaia_home().resolve()
+        if path == home or home in path.parents:
+            return None
+        if not self.path_validator.is_path_allowed(str(path), prompt_user=False):
+            return None
+        return str(path)
+
     def _live_scratch_dir(self) -> Path:
         """This agent's scratch directory, re-created if it was deleted.
 
@@ -2551,105 +2952,6 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         if hasattr(self, "_project_map_root"):
             return self._project_map_root()
         return resolve_project_root(getattr(self.config, "project_root", None))
-
-    def _validate_and_open_file(self, file_path: str, mode: str = "r"):
-        """
-        Safely open a file with path validation using O_NOFOLLOW to prevent TOCTOU attacks.
-
-        This method prevents Time-of-Check-Time-of-Use vulnerabilities by:
-        1. Using O_NOFOLLOW flag to reject symlinks
-        2. Opening file with low-level os.open() before validation
-        3. Validating the opened file descriptor, not the path
-
-        Args:
-            file_path: Path to the file
-            mode: File open mode ('r', 'w', 'rb', 'wb', etc.)
-
-        Returns:
-            File handle if successful
-
-        Raises:
-            PermissionError: If path is not allowed or is a symlink
-            IOError: If file cannot be opened
-        """
-        import stat
-
-        try:
-            # Determine open flags based on mode
-            if "r" in mode and "+" not in mode:
-                flags = os.O_RDONLY
-            elif "w" in mode:
-                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-            elif "a" in mode:
-                flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-            elif "+" in mode:
-                flags = os.O_RDWR
-            else:
-                flags = os.O_RDONLY
-
-            # CRITICAL: Add O_NOFOLLOW to reject symlinks
-            # This prevents TOCTOU attacks where symlinks are swapped
-            if hasattr(os, "O_NOFOLLOW"):
-                flags |= os.O_NOFOLLOW
-
-            # Open the file at low level (doesn't follow symlinks with O_NOFOLLOW)
-            try:
-                fd = os.open(file_path, flags)
-            except OSError as e:
-                if e.errno == 40:  # ELOOP - too many symbolic links
-                    raise PermissionError(f"Symlinks not allowed: {file_path}")
-                raise IOError(f"Cannot open file {file_path}: {e}")
-
-            # Get the real path of the opened file descriptor
-            # On Linux, we can use /proc/self/fd/
-            # On other systems, use fstat
-            try:
-                file_stat = os.fstat(fd)
-
-                # Verify it's a regular file, not a directory or special file
-                if not stat.S_ISREG(file_stat.st_mode):
-                    os.close(fd)
-                    raise PermissionError(f"Not a regular file: {file_path}")
-
-                # Get the real path (Linux-specific, but works on most Unix)
-                if os.path.exists(f"/proc/self/fd/{fd}"):
-                    real_path = Path(os.readlink(f"/proc/self/fd/{fd}")).resolve()
-                else:
-                    # Fallback for non-Linux systems
-                    real_path = Path(file_path).resolve()
-
-                # Validate the real path is within allowed directories
-                path_allowed = False
-                for allowed_path in self.allowed_paths:
-                    try:
-                        real_path.relative_to(allowed_path)
-                        path_allowed = True
-                        break
-                    except ValueError:
-                        continue
-
-                if not path_allowed:
-                    os.close(fd)
-                    raise PermissionError(
-                        f"Access denied to path: {real_path}\n"
-                        f"Requested: {file_path}\n"
-                        f"Resolved to path outside allowed directories"
-                    )
-
-                # Convert file descriptor to Python file object
-                if "b" in mode:
-                    return os.fdopen(fd, mode)
-                else:
-                    return os.fdopen(fd, mode, encoding="utf-8")
-
-            except Exception:
-                os.close(fd)
-                raise
-
-        except PermissionError:
-            raise
-        except Exception as e:
-            raise IOError(f"Failed to securely open file {file_path}: {e}")
 
     def _auto_save_session(self) -> None:
         """Auto-save current session (called after important operations)."""
@@ -2716,9 +3018,17 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         if self._mcp_manager is None:
             if self._mcp_unavailable_error:
                 # The error is already a sentence; wrapping it doubled its brackets.
+                # The detail stays the exception text; the kind picks the
+                # translated framing around it (#7116 follow-up).
+                key = {
+                    "corrupt": "chat.mcpUnavailableCorrupt",
+                    "missing": "chat.mcpUnavailableMissing",
+                }.get(self._mcp_unavailable_kind or "", "chat.mcpUnavailable")
                 self._set_mcp_dropped_notice(
                     "Your MCP servers are unavailable this session. "
-                    f"{self._mcp_unavailable_error.rstrip()}"
+                    f"{self._mcp_unavailable_error.rstrip()}",
+                    key=key,
+                    params={"detail": self._mcp_unavailable_error.rstrip()},
                 )
             return
         try:
@@ -2746,7 +3056,15 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                     f"MCP servers not loaded: {servers}. Together they add "
                     f"{total} tools, over the limit of {limit}. Turn some of "
                     "them off for this agent in Settings > Connectors so the "
-                    "rest fit."
+                    "rest fit.",
+                    key="chat.mcpOverLimit",
+                    params={
+                        "servers": ", ".join(
+                            f"{srv} ({n})" for srv, n in tool_counts.items()
+                        ),
+                        "total": str(total),
+                        "limit": str(limit),
+                    },
                 )
                 return
             before = len(_TOOL_REGISTRY)
@@ -2763,9 +3081,17 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             )
             if failed:
                 reasons = "; ".join(f"{srv} ({err})" for srv, err in failed.items())
+                connectors, hand_added = _mcp_failed_where_parts(list(failed))
+                where = _where_text(connectors, hand_added, _mcp_config_path)
                 self._set_mcp_dropped_notice(
-                    f"MCP servers that could not start: {reasons}. "
-                    f"{_where_mcp_servers_are_set_up(list(failed), _mcp_config_path)}"
+                    f"MCP servers that could not start: {reasons}. {where}",
+                    key=_mcp_failed_key(connectors, hand_added),
+                    params={
+                        "reasons": reasons,
+                        "connectors": ", ".join(connectors),
+                        "handAdded": ", ".join(hand_added),
+                        "configPath": str(_mcp_config_path),
+                    },
                 )
                 return
             self._set_mcp_dropped_notice(None)
@@ -2774,14 +3100,24 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             names = ", ".join(self._mcp_manager.config.get_servers())
             self._set_mcp_dropped_notice(
                 f"MCP servers not loaded{f': {names}' if names else ''}. "
-                f"Loading them failed: {e}"
+                f"Loading them failed: {e}",
+                key="chat.mcpLoadFailed",
+                params={"namesSuffix": f": {names}" if names else "", "error": str(e)},
             )
 
-    def _set_mcp_dropped_notice(self, notice: Optional[str]) -> None:
-        """Record why MCP servers are missing; ``None`` once they all load."""
+    def _set_mcp_dropped_notice(
+        self, notice: Optional[str], key=None, params=None
+    ) -> None:
+        """Record why MCP servers are missing; ``None`` once they all load.
+
+        ``key``/``params`` name the notice for the Agent UI's translation
+        (#7116); the English ``notice`` stays what the TUI and logs show.
+        """
         if notice and notice != self._mcp_dropped_notice:
             logger.warning(notice)
         self._mcp_dropped_notice = notice
+        self._mcp_dropped_key = key
+        self._mcp_dropped_params = params
         if notice is None:
             self._mcp_dropped_notice_shown = None
 
@@ -2799,31 +3135,16 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         target = getattr(self, "console", None)
         if target is None or isinstance(target, SilentConsole):
             return False
-        target.print_warning(notice)
+        target.print_warning(
+            notice, key=self._mcp_dropped_key, params=self._mcp_dropped_params
+        )
         self._mcp_dropped_notice_shown = notice
         return True
 
     def process_query(self, user_input, *args, **kwargs):
         """Run a turn, first telling the user about any dropped MCP servers."""
         self.report_mcp_dropped()
-        self._unanswered_question = None
         return super().process_query(user_input, *args, **kwargs)
-
-    def confirmation_args_for_call(
-        self, tool_name: str, tool_args: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """Also mark a gated call after an unanswered question for a person.
-
-        Pre-approval (Full access) must not turn the model's guess at an
-        answer into a change nobody agreed to. Only a call known to be a read
-        is exempt; the marker matters only on a call that already asks.
-        """
-        shown = super().confirmation_args_for_call(tool_name, tool_args)
-        if self._unanswered_question is None or not isinstance(shown, dict):
-            return shown
-        if call_risk(tool_name, tool_args) == READ:
-            return shown
-        return {**shown, NEEDS_PERSON_ARG: True}
 
     def _register_tools(self) -> None:
         """Register chat agent tools from mixins based on prompt_profile."""
@@ -2857,23 +3178,10 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         self.register_reasoning_effort_tools()  # only for models that grade reasoning
 
         # search_tools — registered ONLY when the loader exists, so the loader-off
-        # path stays byte-identical.
-        if self.tool_loader is not None:
-
-            @tool
-            def search_tools(query: str) -> dict:
-                """Call before saying you can't do something: finds any tool or skill.
-
-                Tools it finds can be called on your next step. A skill it finds
-                needs load_skill first.
-
-                Args:
-                    query: What you want to do, in plain words.
-
-                Returns:
-                    Matching tools with their docs, and matching installed skills.
-                """
-                return self._search_tools(query)
+        # path stays byte-identical. An MCP-only loader registers it once its
+        # MCP tools have loaded, below.
+        if self.tool_loader is not None and not self.tool_loader.mcp_only:
+            self._register_search_tools()
 
         # Inline list_files — only for profiles that need file operations
         if spec.generic_file_ops:
@@ -2963,7 +3271,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 if refused is not None:
                     return refused
                 full_access = self._full_access_on()
-                if _python_path_refused(self, file_path, full_access):
+                if _python_path_refused(
+                    self, file_path, full_access
+                ) and not _skill_script(self, file_path):
                     return {
                         "status": "error",
                         "error": f"Access denied: {file_path}."
@@ -3560,21 +3870,72 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
         @tool
         def get_system_info() -> dict:
-            """Get information about the current system (OS, CPU, memory, disk).
+            """Get information about the current system (OS, CPU, GPU/NPU, memory, disk).
 
             Answers "how much free disk space / memory do I have?" directly; no
             shell command is needed.
 
             Returns:
-                Dictionary with os, cpu, memory (total, available), disk (total,
-                free, percent used), and python version info
+                Dictionary with os, cpu model, available GPU/NPU names, memory,
+                disk, and python version info. Unknown devices are reported.
             """
             import sys
 
             info: dict = {
                 "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
                 "python": sys.version.split()[0],
+                "gpu_devices": [],
+                "npu_devices": [],
             }
+            processor = get_processor_name()
+            # Linux with no "model name" line (some ARM boards) still reports its family.
+            if not processor and platform.system() == "Linux":
+                processor = platform.processor()
+            if processor:
+                info["cpu_model"] = processor
+            else:
+                info["note"] = "CPU model could not be read."
+
+            try:
+                from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+                hardware = LemonadeClient(
+                    base_url=resolve_lemonade_base_url(
+                        getattr(self, "_base_url", None)
+                    ),
+                    verbose=False,
+                ).get_system_info(timeout=(1, 2))
+                devices = hardware.get("devices")
+                if not isinstance(devices, dict):
+                    info["note"] = (
+                        info.get("note", "")
+                        + " GPU/NPU devices were not reported by the model server."
+                    ).strip()
+                    devices = {}
+                for key in (
+                    "amd_igpu",
+                    "amd_dgpu",
+                    "amd_gpu",
+                    "nvidia_gpu",
+                    "metal",
+                    "amd_npu",
+                ):
+                    entries = devices.get(key, [])
+                    for device in entries if isinstance(entries, list) else [entries]:
+                        if not isinstance(device, dict) or not device.get("available"):
+                            continue
+                        name = device.get("name")
+                        if isinstance(name, str) and name:
+                            kind = "npu_devices" if key == "amd_npu" else "gpu_devices"
+                            if name not in info[kind]:
+                                info[kind].append(name)
+            except (LemonadeClientError, OSError, ValueError, KeyError) as exc:
+                # Device discovery must not hide OS memory/disk results.
+                logger.warning("Could not read GPU/NPU devices: %s", exc)
+                info["note"] = (
+                    info.get("note", "")
+                    + " GPU/NPU devices could not be read (model server unavailable)."
+                ).strip()
             try:
                 import psutil
 
@@ -4021,12 +4382,25 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
         # Must run last so MCP tools don't bloat context before we know the base count.
         self._load_mcp_tools()
+        # Without MCP tools or memory an MCP-only loader stays off, and the
+        # tools stay as they were: search_tools would load the embedder.
+        loader = self.tool_loader
+        if (
+            loader is not None
+            and loader.mcp_only
+            and self._own_mcp_tools
+            and not self._memory_off()
+        ):
+            self._register_search_tools()
 
         # Snapshot: freeze this agent's tool set so mutations by other agents
         # in the same process do not leak in.  Exclusion replaces the old
         # _TOOL_REGISTRY.pop() pattern that corrupted the global dict.
         self._register_output_reader()
         self._snapshot_tools()
+        # Another agent's search_tools would search that agent's tools.
+        if not self._search_tools_registered:
+            self._instance_tools.pop("search_tools", None)
         # The registry is process-wide: drop MCP tools other agents registered,
         # from servers that may be off or not active for this agent.
         own_mcp = getattr(self, "_own_mcp_tools", set())
@@ -4141,59 +4515,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 msg += f" Next wakeup in {wake_in_seconds}s."
             return msg
 
-        # The tool watchdog must outlast the wait itself, or a slow answer is
-        # dropped and the call abandoned.
-        @tool(timeout=USER_INPUT_MAX_WAIT_S + 30)
-        def request_user_input(
-            message: str,
-            choices: List[str] = None,
-            default_if_no_response: str = None,
-            timeout_seconds: int = 300,
-            continue_if_no_response: bool = True,
-        ) -> str:
-            """Ask the user a question and wait for their response.
-
-            Args:
-                message: The question to present to the user.
-                choices: Optional list of choices (renders as buttons in the UI).
-                default_if_no_response: The choice you would pick if nobody
-                    answers. It is never returned as the user's answer: on a
-                    timeout you get "__NO_RESPONSE__" with this default named.
-                timeout_seconds: How long to wait (10 to 600, default 300).
-                continue_if_no_response: If True, continue after timeout.
-                    If False, the loop pauses until user re-engages.
-
-            Returns:
-                The user's response or chosen option, or text starting with
-                "__NO_RESPONSE__" when they did not answer. Silence is not an
-                answer: then change nothing on an assumption, and say in your
-                reply that you are waiting on them or what you assumed.
-            """
-            timeout_seconds = min(int(timeout_seconds), USER_INPUT_MAX_WAIT_S)
-            console = _agent.console
-            if not getattr(console, "answers_questions", True):
-                # The default would read as the user's choice ("cancel").
-                _agent._unanswered_question = message
-                return NO_QUESTION_CHANNEL
-            if hasattr(console, "request_user_input_blocking"):
-                reply = console.request_user_input_blocking(
-                    message=message,
-                    choices=choices,
-                    default_if_no_response=None,
-                    timeout_seconds=timeout_seconds,
-                    continue_if_no_response=continue_if_no_response,
-                )
-            else:
-                # Non-SSE consoles (interactive sessions)
-                try:
-                    reply = input(f"\n[Agent asking]: {message}\n> ").strip()
-                except (EOFError, OSError):
-                    reply = ""
-            if reply and reply != "__NO_RESPONSE__":
-                _agent._unanswered_question = None
-                return reply
-            _agent._unanswered_question = message
-            return _no_answer_result(timeout_seconds, default_if_no_response)
+        self.register_user_input_tools()
 
     # NOTE: The actual tool definitions are in the mixin classes:
     # - RAGToolsMixin (rag_tools.py): RAG and document indexing tools
@@ -4205,6 +4527,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
     # - FileSearchToolsMixin (shared): File and directory search across drives
     # - FileIOToolsMixin (file_io_tools.py): read_file, write_file, edit_file (3 generic tools only)
     # - WaitToolsMixin (wait_tools.py): sleep, to wait out a rate limit
+    # - AppHelpToolsMixin (app_help_tools.py): app_help, answers about the GAIA app
     # - DictationToolsMixin (dictation_tools.py): dictate_document
     # - MCPClientMixin (mcp/mixin.py): MCP server tools (loaded from <gaia_home>/mcp_servers.json)
 
@@ -4301,6 +4624,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                     if result.get("success"):
                         _forget_evicted(self.indexed_files, result.get("evicted", []))
                         self.indexed_files.add(doc)
+                        self._clear_document_restore_failure(doc)
                         logger.info(
                             f"Successfully indexed: {doc} ({result.get('num_chunks', 0)} chunks)"
                         )
@@ -4321,10 +4645,11 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
     def _start_watching(self) -> None:
         """Start watching directories for changes."""
-        for directory in self.watch_directories:
-            self._watch_directory(directory)
+        for directory in list(self.watch_directories):
+            if not self._watch_directory(directory):
+                self.watch_directories.remove(directory)
 
-    def _watch_directory(self, directory: str) -> None:
+    def _watch_directory(self, directory: str) -> bool:
         """Watch a directory for file changes."""
         if not check_watchdog_available():
             error_msg = (
@@ -4336,8 +4661,13 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 '  uv pip install "watchdog>=2.1.0,<7"\n'
             )
             logger.error(error_msg)
-            raise ImportError(error_msg)
+            lock, _, failures = _ensure_restore_failure_state(self)
+            with lock:
+                failures[directory] = "watchdog package is not installed"
+            return False
 
+        observer = None
+        started = False
         try:
             # Use generic FileChangeHandler with callbacks
             event_handler = FileChangeHandler(
@@ -4350,11 +4680,24 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             observer = Observer()
             observer.schedule(event_handler, directory, recursive=True)
             observer.start()
+            started = True
             self.observers.append(observer)
             self.file_handlers.append(event_handler)
+            lock, _, failures = _ensure_restore_failure_state(self)
+            with lock:
+                failures.pop(directory, None)
             logger.info(f"Started watching: {directory}")
+            return True
         except Exception as e:
+            if started and observer is not None:
+                observer.stop()
+                observer.join()
+            reason = f"{type(e).__name__}: {e}"
+            lock, _, failures = _ensure_restore_failure_state(self)
+            with lock:
+                failures[directory] = reason
             logger.error(f"Failed to watch {directory}: {e}")
+            return False
 
     @staticmethod
     def _should_watch_file(file_path: str) -> bool:
@@ -4435,6 +4778,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             return
         if result.get("success"):
             self.indexed_files.add(file_path)
+            self._clear_document_restore_failure(real_file_path)
             logger.info(f"Successfully reindexed {real_file_path}")
             return
         error = result.get("error", "Unknown error")
@@ -4478,41 +4822,65 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 logger.error(f"Session not found: {session_id}")
                 return False
 
-            # "Always" answers belong to the conversation they were given in;
-            # drop them before any of the other conversation is loaded.
+            # "Always" and "no" answers belong to the conversation they were
+            # given in; drop them before any of the other conversation is loaded.
             reset_approvals = getattr(
                 getattr(self, "console", None), "reset_tool_approvals", None
             )
             if callable(reset_approvals):
                 reset_approvals()
+            forget_declined = getattr(self, "forget_declined_calls", None)
+            if callable(forget_declined):
+                forget_declined()
             self.current_session = session
+            self.attached_documents = list(session.indexed_documents)
+            lock, document_failures, watch_failures = _ensure_restore_failure_state(
+                self
+            )
+            with lock:
+                document_failures.clear()
+                watch_failures.clear()
 
             # Restore indexed documents (only if RAG is available)
             if self.rag:
                 for doc_path in session.indexed_documents:
-                    if os.path.exists(doc_path):
-                        try:
-                            result = self.rag.index_document(doc_path)
-                            if result.get("success"):
-                                self.indexed_files.add(doc_path)
-                            else:
-                                logger.warning(
-                                    f"Failed to reindex {doc_path}: "
-                                    f"{result.get('error', 'Unknown error')}"
-                                )
-                        except Exception as e:
-                            logger.warning(f"Failed to reindex {doc_path}: {e}")
+                    if not os.path.exists(doc_path):
+                        ChatAgent._record_document_restore_failure(
+                            self, doc_path, "file not found"
+                        )
+                        continue
+                    try:
+                        result = self.rag.index_document(doc_path)
+                        if result.get("success"):
+                            self.indexed_files.add(doc_path)
+                            RAGToolsMixin._clear_document_restore_failure(
+                                self, doc_path
+                            )
+                        else:
+                            ChatAgent._record_document_restore_failure(
+                                self, doc_path, result.get("error", "Unknown error")
+                            )
+                    except Exception as e:
+                        ChatAgent._record_document_restore_failure(
+                            self, doc_path, f"{type(e).__name__}: {e}"
+                        )
             elif session.indexed_documents:
-                logger.warning(
-                    f"Cannot restore {len(session.indexed_documents)} indexed documents: "
-                    "RAG dependencies not installed"
-                )
+                for doc_path in session.indexed_documents:
+                    ChatAgent._record_document_restore_failure(
+                        self, doc_path, "RAG dependencies not installed"
+                    )
 
             # Restore watched directories
             for dir_path in session.watched_directories:
-                if os.path.exists(dir_path) and dir_path not in self.watch_directories:
+                if dir_path in self.watch_directories:
+                    continue
+                if not os.path.exists(dir_path):
+                    lock, _, watch_failures = _ensure_restore_failure_state(self)
+                    with lock:
+                        watch_failures[dir_path] = "directory not found"
+                    continue
+                if self._watch_directory(dir_path):
                     self.watch_directories.append(dir_path)
-                    self._watch_directory(dir_path)
 
             # Restore conversation history
             self.conversation_history = list(session.chat_history)
@@ -4549,6 +4917,11 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         except Exception as e:
             logger.error(f"Error saving session: {e}")
             return False
+
+    def close(self) -> None:
+        """Release watchers, HTTP sessions and SQLite handles now, then the base's."""
+        self.__del__()
+        super().close()
 
     def __del__(self):
         """Cleanup when agent is destroyed.

@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as api from '../../services/api';
 import { ConnectionBanner } from '../ConnectionBanner';
-import { ErrorNotice } from '../settings/ErrorNotice';
+import { ErrorNotice, startHintText } from '../settings/ErrorNotice';
+import { tEn, translator } from '../../i18n/useT';
 import { useChatStore } from '../../stores/chatStore';
 import { useModelStore } from '../../stores/modelStore';
 import type { SystemStatus } from '../../types';
@@ -132,6 +133,34 @@ describe('the start-up banner', () => {
         expect(container).toHaveTextContent('GAIA is slow to answer');
         expect(container).not.toHaveTextContent('Loading AI model');
     });
+
+    const downAtBoot = (checkStatus: string) => useChatStore.setState({ systemStatus: {
+        lemonade_running: false, init_state: 'initializing',
+        init_tasks: [
+            { name: 'Checking LLM server', step: 'check_server', status: checkStatus },
+            { name: 'Loading AI model', step: 'load_model', status: checkStatus === 'running' ? 'pending' : 'running' },
+        ],
+    } as SystemStatus });
+
+    it('says the server is down, not "Loading the model", once the server check is over', () => {
+        downAtBoot('done');
+        const { container, unmount } = render(<ConnectionBanner />);
+        expect(container).toHaveTextContent("The model server isn't answering");
+        expect(container).not.toHaveTextContent('Loading the model');
+        unmount();
+
+        useChatStore.setState({ locale: 'ar' });
+        const ar = render(<ConnectionBanner />);
+        expect(ar.container).not.toHaveTextContent('جارٍ تحميل النموذج');
+        expect(ar.container.querySelector('.connection-banner--warning')).not.toBeNull();
+    });
+
+    it('keeps "Checking the model server" while that check may still start the server', () => {
+        downAtBoot('running');
+        const { container } = render(<ConnectionBanner />);
+        expect(screen.getByRole('status')).toHaveTextContent('Checking the model server');
+        expect(container).not.toHaveTextContent("The model server isn't answering");
+    });
 });
 
 describe('the model server is down', () => {
@@ -178,6 +207,119 @@ describe('the model server is down', () => {
         } finally {
             useChatStore.setState({ locale: 'en' });
         }
+    });
+
+    it('names the address of the server the user chose, in Arabic too', () => {
+        const chosen = "The model server GAIA uses is at 127.0.0.1:4328. GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.";
+        useChatStore.setState({ systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: chosen } as SystemStatus });
+        const english = render(<ConnectionBanner />);
+        expect(english.container).toHaveTextContent(chosen);
+        expect(english.container).not.toHaveTextContent('tray');
+        english.unmount();
+
+        useChatStore.setState({ locale: 'ar' });
+        try {
+            const { container } = render(<ConnectionBanner />);
+            expect(container).toHaveTextContent('127.0.0.1:4328');
+            expect(container).toHaveTextContent('خادم النماذج الذي يستخدمه GAIA موجود على');
+            expect(container).toHaveTextContent('لا يشغّل خادم النماذج هذا');
+            // The English sentence is gone; only the test locale's gloss repeats it.
+            expect(container.textContent).not.toContain(chosen);
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
+    it('words a no-command start hint by its key in English and Arabic (#8080)', () => {
+        const tray = "Start Lemonade Server from the Lemonade tray icon, or search for 'Lemonade' in the Start menu.";
+        useChatStore.setState({ systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: tray, start_hint_key: 'windows_tray', start_hint_params: {} } as SystemStatus });
+        const english = render(<ConnectionBanner />);
+        expect(english.container).toHaveTextContent(tray);
+        english.unmount();
+
+        useChatStore.setState({ locale: 'ar' });
+        try {
+            const { container } = render(<ConnectionBanner />);
+            expect(container).toHaveTextContent('شغّل خادم Lemonade من أيقونة Lemonade');
+            expect(container).toHaveTextContent('قائمة ابدأ');
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
+    it('keeps a command-bearing hint in the banner\'s command branch, once (#8080)', () => {
+        useChatStore.setState({ locale: 'ar', systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: '/usr/local/bin/lemond', start_instruction: 'Start the Lemonade app from Applications, or run: /usr/local/bin/lemond', start_hint_key: 'macos_app_or_command', start_hint_params: { command: '/usr/local/bin/lemond' } } as unknown as SystemStatus });
+        try {
+            const { container } = render(<ConnectionBanner />);
+            expect(container).toHaveTextContent('لتشغيله يدويًا');
+            expect(container.querySelectorAll('code')).toHaveLength(1);
+            expect(container.querySelector('code')).toHaveAttribute('dir', 'ltr');
+            expect(container.querySelector('code')?.textContent).toBe('/usr/local/bin/lemond');
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
+    it('fills a structured hint\'s params in the interface language (#8080)', () => {
+        const service = 'If Lemonade is stopped, run `systemctl --user start lemond`. In Lemonade\'s model settings, set the context size to 32768 and reload the model. Starting an already running service does not change its context size.';
+        useChatStore.setState({ systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: service, start_hint_key: 'service_context', start_hint_params: { context_size: 32768, command: 'systemctl --user start lemond' } } as unknown as SystemStatus });
+        const english = render(<ConnectionBanner />);
+        expect(english.container).toHaveTextContent(service);
+        english.unmount();
+
+        useChatStore.setState({ locale: 'ar' });
+        try {
+            const { container } = render(<ConnectionBanner />);
+            expect(container).toHaveTextContent('عيّن حجم السياق إلى 32768');
+            expect(container).toHaveTextContent('أعد تحميل النموذج');
+            expect(container).toHaveTextContent('systemctl --user start lemond');
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
+    it('shows a chosen server by its key and address, in Arabic too (#8080)', () => {
+        useChatStore.setState({ systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: "The model server GAIA uses is at 127.0.0.1:4328. GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.", start_hint_key: 'chosen_server', start_hint_params: { address: '127.0.0.1:4328' } } as unknown as SystemStatus });
+        const english = render(<ConnectionBanner />);
+        expect(english.container).toHaveTextContent('The model server GAIA uses is at 127.0.0.1:4328.');
+        english.unmount();
+
+        useChatStore.setState({ locale: 'ar' });
+        try {
+            const { container } = render(<ConnectionBanner />);
+            expect(container).toHaveTextContent('خادم النماذج الذي يستخدمه GAIA موجود على');
+            expect(container).toHaveTextContent('127.0.0.1:4328');
+            expect(container).toHaveTextContent('لا يشغّل خادم النماذج هذا');
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
+    it('falls back to the backend sentence for an unknown start hint key (#8080)', () => {
+        useChatStore.setState({ locale: 'ar', systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: 'Start the Lemonade app from Applications, then retry.', start_hint_key: 'no_such_hint', start_hint_params: {} } as SystemStatus });
+        try {
+            const { container } = render(<ConnectionBanner />);
+            expect(container).toHaveTextContent('Start the Lemonade app from Applications, then retry.');
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
+    it('words not_installed for the app, not as a terminal command (#8080)', () => {
+        // The backend sentence stays CLI wording; following the surface_hints
+        // split, the UI template names the in-app remedy instead.
+        const backend = 'Lemonade Server is not installed. Run `gaia init` to install it, or set LEMONADE_SERVER_PATH to an existing install.';
+        const status = { start_instruction: backend, start_hint_key: 'not_installed', start_hint_params: {} };
+        expect(startHintText(tEn, status)).toBe('Lemonade Server is not installed. Open Settings > Setup and press Run setup again to install it, or point GAIA at an existing install in Settings.');
+        const ar = startHintText(translator('ar'), status);
+        expect(ar).toContain('خادم Lemonade غير مثبّت');
+        expect(ar).not.toContain('gaia init');
+    });
+
+    it('recognises a not-installed hint by its key, not by its English words (#8080)', () => {
+        useChatStore.setState({ systemStatus: { lemonade_running: false, start_command: null, start_instruction: 'translated already, no setup command named', start_hint_key: 'not_installed', start_hint_params: {} } as SystemStatus });
+        render(<ConnectionBanner />);
+        expect(screen.getByRole('button', { name: 'Set up local models' })).toBeInTheDocument();
     });
 
     it('offers a way to set up local models when none are installed, and only then', () => {
@@ -305,6 +447,24 @@ describe('a failed model download', () => {
         expect(screen.getByRole('alert')).toHaveTextContent('Download of Gemma-4-E4B-it-GGUF failed');
     });
 
+    it('names the model as the model list does, not by its id', () => {
+        const id = 'user.ggml-gpt-oss-20b-MXFP4-GGUF';
+        useModelStore.setState({ names: { [id]: 'gpt-oss 20B' } });
+        useChatStore.setState({ systemStatus: { ...healthy, download_progress: progress('error', id) } as SystemStatus });
+        render(<ConnectionBanner />);
+        expect(screen.getByRole('alert')).toHaveTextContent('Download of gpt-oss 20B failed. disk full');
+        expect(screen.getByRole('alert')).not.toHaveTextContent('ggml');
+        useModelStore.setState({ names: {} });
+    });
+
+    it('says the download failed in the interface language', () => {
+        useChatStore.setState({ locale: 'ar', systemStatus: { ...healthy, download_progress: progress('error') } as SystemStatus });
+        render(<ConnectionBanner />);
+        expect(screen.getByRole('alert')).toHaveTextContent('تعذّر تنزيل');
+        expect(screen.getByRole('button', { name: /إعادة المحاولة/ })).toBeInTheDocument();
+        useChatStore.setState({ locale: 'en' });
+    });
+
     it('offers no dismiss while the download is still running', () => {
         useChatStore.setState({ systemStatus: { ...healthy, download_progress: progress('downloading') } as SystemStatus });
         render(<ConnectionBanner />);
@@ -346,6 +506,14 @@ describe('a slow backend', () => {
         render(<ConnectionBanner backendSlow />);
         expect(screen.getByText(/GAIA is slow to answer/)).toBeInTheDocument();
         expect(screen.queryByText(/Can’t reach GAIA’s assistant/)).toBeNull();
+    });
+
+    it('speaks Arabic, its Check again button too', () => {
+        useChatStore.setState({ systemStatus: null, locale: 'ar' });
+        onTestFinished(() => useChatStore.setState({ locale: 'en' }));
+        const { container } = render(<ConnectionBanner backendSlow onRetry={() => {}} />);
+        expect(container).toHaveTextContent('GAIA بطيء في الاستجابة.');
+        expect(screen.getByRole('button', { name: /تحقق مرة أخرى/ })).toBeInTheDocument();
     });
 });
 

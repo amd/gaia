@@ -223,6 +223,15 @@ class TestWhichPCsSeeTheStep:
         assert words in result["hidden_reason"]
         assert result["method"] == gm.METHOD_UNSUPPORTED
 
+    def test_hidden_when_models_run_on_a_discrete_card_beside_the_igpu(self, box):
+        info = linux_igpu(64, 62.5)
+        info["devices"]["amd_gpu"].append(
+            {"available": True, "integrated": False, "name": "RX 7900", "vram_gb": 24}
+        )
+        result = gm.describe(info, LOCAL)
+        assert result["applies"] is False and result["show_in_setup"] is False
+        assert "discrete GPU (RX 7900)" in result["hidden_reason"]
+
     def test_hidden_for_a_remote_server(self, box):
         result = gm.describe(linux_igpu(128, 62.5), "http://10.0.0.5:13305/api/v1")
         assert result["applies"] is False
@@ -245,13 +254,28 @@ class TestWhichPCsSeeTheStep:
 
 
 class TestLinuxSplit:
-    @pytest.mark.parametrize("total,gtt", [(16, 7.75), (32, 15.5), (64, 31.5)])
+    @pytest.mark.parametrize("total,gtt", [(16, 7.75), (32, 15.5)])
     def test_small_and_mid_pcs_see_no_setup_step(self, box, total, gtt):
         box.info = linux_igpu(total, gtt)
         result = gm.describe(box.info, LOCAL)
         assert result["applies"] is True
         assert result["show_in_setup"] is False
         assert result["recommended_setting_gb"] is None
+
+    def test_a_64gb_pc_at_the_default_limit_needs_more_for_qwen4(self, box):
+        """Linux lets the GPU use half the RAM by default: ~32 GB, short of ~42."""
+        box.info = linux_igpu(64, 31.5)
+        result = gm.describe(box.info, LOCAL)
+        assert model(result, QWEN)["fits_now"] is False
+        assert model(result, QWEN)["fits_at_setting_gb"] == 45
+        assert result["show_in_setup"] is True
+        assert result["recommended_setting_gb"] == 48
+
+    def test_a_48gb_pc_cannot_give_qwen4_enough(self, box):
+        box.info = linux_igpu(48, 23.75)
+        result = gm.describe(box.info, LOCAL)
+        assert model(result, QWEN)["fits_at_setting_gb"] is None
+        assert result["show_in_setup"] is False
 
     def test_a_16gb_pc_has_nothing_to_give(self, box):
         result = gm.describe(linux_igpu(16, 7.75), LOCAL)
@@ -304,9 +328,9 @@ class TestLinuxSplit:
         result = gm.describe(box.info, LOCAL)
         assert model(result, QWEN)["fits_now"] is False
         assert result["show_in_setup"] is True
-        assert result["recommended_setting_gb"] == 32
+        assert result["recommended_setting_gb"] == 48
         assert QWEN in next(
-            p["unlocks"] for p in result["presets"] if p["setting_gb"] == 32
+            p["unlocks"] for p in result["presets"] if p["setting_gb"] == 48
         )
 
     def test_guided_steps_render_the_asked_value(self, box):
@@ -758,8 +782,8 @@ class TestUnitsRoundTrip:
     """Lemonade reports GiB; the API's decimal GB must survive apply and restart."""
 
     def test_applying_the_fit_point_makes_the_model_fit(self, box):
-        box.info = linux_igpu(48, 23.75)
-        box.set_module("ttm", pages=int(23.75 * 2**30 / 4096))
+        box.info = linux_igpu(64, 31.5)
+        box.set_module("ttm", pages=int(31.5 * 2**30 / 4096))
         before = model(gm.describe(box.info, LOCAL), QWEN)
         assert before["fits_now"] is False and before["fits_at_setting_gb"]
         at = before["fits_at_setting_gb"]

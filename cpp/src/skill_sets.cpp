@@ -11,6 +11,7 @@
 #include "gaia/skill_sets.h"
 
 #include "skill_yaml.h"
+#include "text_util.h"
 
 #include <yaml-cpp/yaml.h>
 
@@ -62,27 +63,10 @@ const std::set<std::string>& refKeys() {
     return keys;
 }
 
-std::string joinStrings(const std::vector<std::string>& items, const char* sep) {
-    std::string out;
-    for (size_t i = 0; i < items.size(); ++i) {
-        if (i) out += sep;
-        out += items[i];
-    }
-    return out;
-}
-
-std::string stripWhitespace(const std::string& text) {
-    const char* ws = " \t\r\n\f\v";
-    const size_t begin = text.find_first_not_of(ws);
-    if (begin == std::string::npos) return "";
-    const size_t end = text.find_last_not_of(ws);
-    return text.substr(begin, end - begin + 1);
-}
-
 /// Normalize an optional string the way sets.py does: blank means unset.
 std::optional<std::string> blankToNullopt(const std::optional<std::string>& value) {
     if (!value.has_value()) return std::nullopt;
-    const std::string trimmed = stripWhitespace(*value);
+    const std::string trimmed = gaia::detail::trimAllSpace(*value);
     if (trimmed.empty()) return std::nullopt;
     return trimmed;
 }
@@ -98,13 +82,13 @@ std::string seeDocs() { return std::string(" See ") + SETS_DOCS_URL + "."; }
 
 std::string validatedName(const SkillJson& value, const std::string& fieldName,
                           const std::string& where) {
-    if (!value.is_string() || stripWhitespace(value.get<std::string>()).empty()) {
+    if (!value.is_string() || gaia::detail::trimAllSpace(value.get<std::string>()).empty()) {
         throw SkillValidationError("'" + fieldName + "'" + where +
                                    " is missing a skill name. Every entry needs a "
                                    "non-empty 'name'." +
                                    seeDocs());
     }
-    const std::string name = stripWhitespace(value.get<std::string>());
+    const std::string name = gaia::detail::trimAllSpace(value.get<std::string>());
     if (!std::regex_match(name, skillNamePattern())) {
         throw SkillValidationError("'" + fieldName + "'" + where + " names skill " +
                                    pyRepr(name) +
@@ -145,8 +129,8 @@ SkillRef parseRef(const SkillJson& entry, const std::string& fieldName,
         std::sort(unknown.begin(), unknown.end());
         throw SkillValidationError(
             "'" + fieldName + "'" + where + " has unrecognized key(s): " +
-            joinStrings(unknown, ", ") + ". Valid keys: " +
-            joinStrings({"name", "required", "version"}, ", ") + "." + seeDocs());
+            gaia::detail::join(unknown, ", ") + ". Valid keys: " +
+            gaia::detail::join({"name", "required", "version"}, ", ") + "." + seeDocs());
     }
 
     SkillRef ref;
@@ -155,13 +139,13 @@ SkillRef parseRef(const SkillJson& entry, const std::string& fieldName,
     const SkillJson& version = at(entry, "version");
     if (!version.is_null()) {
         if (!version.is_string() ||
-            stripWhitespace(version.get<std::string>()).empty()) {
+            gaia::detail::trimAllSpace(version.get<std::string>()).empty()) {
             throw SkillValidationError("'" + fieldName + ".version'" + where +
                                        " must be a non-empty string (a version or "
                                        "range, e.g. '>=1.0.0'), got " +
                                        pyRepr(version) + "." + seeDocs());
         }
-        ref.version = stripWhitespace(version.get<std::string>());
+        ref.version = gaia::detail::trimAllSpace(version.get<std::string>());
     }
 
     // Python reads `entry.get("required", True)`, so a *present* `required:`
@@ -329,14 +313,14 @@ SkillSetResolution SkillSets::resolve(const std::optional<std::string>& requeste
     throw SkillSetError("No skill set could be resolved: nothing was requested, the "
                         "selector returned nothing, and no 'default_skill_set' is "
                         "declared. Declared sets: " +
-                        joinStrings(setNames(), ", ") + ". Set '" + DEFAULT_SET_KEY +
+                        gaia::detail::join(setNames(), ", ") + ". Set '" + DEFAULT_SET_KEY +
                         ":' in gaia-agent.yaml." + seeDocs());
 }
 
 std::string SkillSets::unknownSetMessage(const std::string& name,
                                          SkillSetSource source) const {
     const std::vector<std::string> names = setNames();
-    const std::string valid = names.empty() ? "(none)" : joinStrings(names, ", ");
+    const std::string valid = names.empty() ? "(none)" : gaia::detail::join(names, ", ");
     std::string origin;
     switch (source) {
         case SkillSetSource::Selector:
@@ -411,7 +395,7 @@ SkillSets parseSkillSets(const SkillJson& data, const std::string& where) {
                 throw SkillValidationError(
                     std::string("'") + SKILL_SETS_KEY + "." + setName + "'" + where +
                     " re-declares skill(s) already in the always-on '" + SKILLS_KEY +
-                    ":' list: " + joinStrings(clash, ", ") +
+                    ":' list: " + gaia::detail::join(clash, ", ") +
                     ". An always-on skill loads for every set — remove it from the "
                     "set, or from '" +
                     SKILLS_KEY + ":' if it is set-specific." + seeDocs());
@@ -438,7 +422,7 @@ SkillSets parseSkillSets(const SkillJson& data, const std::string& where) {
     if (!sets.empty() && !defaultSet.has_value()) {
         throw SkillValidationError(
             std::string("'") + SKILL_SETS_KEY + ":'" + where + " declares set(s) " +
-            joinStrings(declared, ", ") + " but no '" + DEFAULT_SET_KEY + ":'. Add '" +
+            gaia::detail::join(declared, ", ") + " but no '" + DEFAULT_SET_KEY + ":'. Add '" +
             DEFAULT_SET_KEY +
             ": <name>' so a launch that selects nothing still resolves a set "
             "explicitly." +
@@ -451,7 +435,7 @@ SkillSets parseSkillSets(const SkillJson& data, const std::string& where) {
         }
         if (!found) {
             const std::string valid =
-                declared.empty() ? "(none declared)" : joinStrings(declared, ", ");
+                declared.empty() ? "(none declared)" : gaia::detail::join(declared, ", ");
             throw SkillValidationError(std::string("'") + DEFAULT_SET_KEY + ": " +
                                        *defaultSet + "'" + where +
                                        " does not name a declared skill set. Valid "

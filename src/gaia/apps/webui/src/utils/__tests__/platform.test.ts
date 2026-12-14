@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { examplePath, formatShortcut, isMacPlatform } from '../platform';
+import { examplePath, formatShortcut, isMacPlatform, isWindowsPlatform } from '../platform';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -36,9 +36,22 @@ describe('formatShortcut', () => {
     });
 });
 
+describe('isWindowsPlatform', () => {
+    it('matches only Windows platforms', () => {
+        for (const win of ['Win32', 'Win64', 'Windows']) {
+            vi.spyOn(navigator, 'platform', 'get').mockReturnValue(win);
+            expect(isWindowsPlatform()).toBe(true);
+        }
+        for (const nonWin of ['MacIntel', 'Linux x86_64', 'Darwin', '']) {
+            vi.spyOn(navigator, 'platform', 'get').mockReturnValue(nonWin);
+            expect(isWindowsPlatform()).toBe(false);
+        }
+    });
+});
+
 describe('examplePath', () => {
     it('shows a path in the form this platform uses', () => {
-        expect(examplePath('MacIntel')).toBe('/Users/you/Documents/manual.pdf');
+        expect(examplePath('MacIntel')).toBe('/Users/you/Documents/a.pdf');
         expect(examplePath('Win32')).toBe('C:\\Users\\you\\Documents\\manual.pdf');
         expect(examplePath('Linux x86_64')).toBe('/home/you/Documents/manual.pdf');
     });

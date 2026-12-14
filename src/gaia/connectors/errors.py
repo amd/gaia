@@ -5,7 +5,7 @@ Exception hierarchy for ``gaia.connectors``.
 
 Every error names what failed, what the caller should do, and where to look —
 the three things CLAUDE.md "fail loudly" rule requires for actionable errors.
-The router in ``src/gaia/ui/routers/connections.py`` maps each type to a
+The router in ``src/gaia/ui/routers/connectors.py`` maps each type to a
 specific HTTP response; the CLI prints them to stderr; the SDK lets callers
 catch and react programmatically.
 
@@ -147,7 +147,7 @@ class AuthRequiredError(ConnectorsError):
                 f"No {prov} connection. Connect via Settings → Connectors in "
                 "AgentUI, or run `gaia connectors connect "
                 f"{pid}`. "
-                "See docs/sdk/infrastructure/connections.mdx."
+                "See docs/sdk/infrastructure/connectors.mdx."
             )
         if self.reason is AuthRequiredError.Reason.AGENT_NOT_GRANTED:
             agent = self.agent_id or "this agent"
@@ -171,7 +171,7 @@ class AuthRequiredError(ConnectorsError):
             return (
                 f"Agent '{agent}' has no grant for {prov}. Grant the required "
                 f"scopes in Settings → Connectors, or run {command}. "
-                "See docs/sdk/infrastructure/connections.mdx."
+                "See docs/sdk/infrastructure/connectors.mdx."
             )
         if self.reason is AuthRequiredError.Reason.CONNECTION_MISSING_SCOPES:
             scopes = ", ".join(self.missing_scopes) or "<unknown>"
@@ -192,7 +192,7 @@ class AuthRequiredError(ConnectorsError):
                 f"The {prov} connection lacks required scopes ({scopes}). "
                 "Reconnect with the missing scopes from Settings → Connectors, "
                 f"or run {command}. "
-                "See docs/sdk/infrastructure/connections.mdx."
+                "See docs/sdk/infrastructure/connectors.mdx."
             )
         if self.reason is AuthRequiredError.Reason.REAUTH_REQUIRED:
             return (
@@ -248,6 +248,24 @@ class ConnectionBusyError(ConnectorsError):
             "(in this process or another) right now, so it was left as is. "
             "Retry in a moment; if this keeps happening, look for a stuck "
             "`gaia daemon` or Agent UI process."
+        )
+
+
+class CredentialAlreadyExistsError(ConnectorsError):
+    """A connector already holds a minted credential; GAIA will not replace it.
+
+    Minting again would switch the account to a new owner and leave every
+    existing deployment under the old one unreachable. Disconnect first, which
+    says so, and then mint.
+    """
+
+    def __init__(self, connector_id: str, label: str):
+        self.connector_id = connector_id
+        super().__init__(
+            f"{label} already has a stored key. Disconnect it first "
+            "(Settings → Connectors → Disconnect) to replace it: minting a new "
+            "key would switch to a new owner and leave the deployments made "
+            "with the current one unreachable."
         )
 
 
@@ -344,40 +362,7 @@ class ScopeMismatchError(ConnectorsError):
             f"Connectors, or run `gaia connectors connect "
             f"{pid} --scopes "
             f"{' '.join(full_scopes) or '<none>'}`. "
-            "See docs/sdk/infrastructure/connections.mdx."
-        )
-
-
-class RateLimitedError(ConnectorsError):
-    """A provider rate-limited a request and every retry attempt was exhausted.
-
-    Core (not hub-local) so ``format_connector_error``'s ``isinstance``
-    dispatch can recognize it from any agent package. ``message_ids`` names
-    the items that never succeeded; ``partial_results`` carries whatever
-    DID succeed before the budget ran out, so a caller can degrade to a
-    partial result instead of discarding the whole request.
-    """
-
-    def __init__(
-        self,
-        provider: str,
-        *,
-        message_ids: Iterable[str] | None = None,
-        partial_results: dict | None = None,
-        message: str | None = None,
-    ):
-        self.provider = provider
-        self.message_ids = list(message_ids or [])
-        self.partial_results = dict(partial_results or {})
-        super().__init__(message or self._default_message())
-
-    def _default_message(self) -> str:
-        ids = ", ".join(self.message_ids) or "<unknown>"
-        return (
-            f"{self.provider} rate-limited the request for message(s) {ids} "
-            "after exhausting retries. This is a transient per-user "
-            "concurrency limit, not a permanent failure — try again in a "
-            "minute."
+            "See docs/sdk/infrastructure/connectors.mdx."
         )
 
 
@@ -503,12 +488,10 @@ class ScopeNotAllowedError(ConnectorsError):
 class GrantAfterConnectError(ConnectorsError):
     """A connection was persisted but the agent grant that should follow it failed.
 
-    Deliberately its own type — never merged into a generic ``ConnectorsError``
-    — so a caller that must not echo an arbitrary exception's text (it might
-    carry a credential) can still tell apart "the connection itself is fine,
-    only the grant write failed" from every other failure, and report that
-    honestly instead of a blanket "nothing was changed." See
-    ``onboarding_tools._setup_mailbox_access``.
+    Raised by ``flow._commit_grants_for_provider`` when the provider granted
+    none of an agent's scopes or the grant write failed. Its message says the
+    connection was saved and how to grant the agent by hand. No caller catches
+    this type specifically; ``ConnectorsError`` handlers report it.
     """
 
     def __init__(self, provider: str, agent_id: str, *, reason: str):

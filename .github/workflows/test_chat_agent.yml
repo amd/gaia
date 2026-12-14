@@ -61,6 +61,7 @@ on:
       - 'tests/unit/test_skill_loads_with.py'
       - 'tests/unit/test_skill_tools_same_turn.py'
       - 'tests/unit/test_tool_admission_order.py'
+      - 'tests/unit/test_shell_prompt_instead_of_refuse.py'
       - 'tests/unit/chat/test_session_prompt_context.py'
       - 'src/gaia/eval/retrieval/**'
       - 'tests/unit/rag/test_retrieval_bench_harness.py'
@@ -91,10 +92,12 @@ on:
       - 'hub/skills/inbox-triage/SKILL.md'
       - 'tests/unit/__init__.py'
       - 'tests/unit/agents/__init__.py'
+      - 'tests/unit/agents/conftest.py'
       - 'tests/unit/conftest.py'
       - 'tests/unit/skills_helpers.py'
       - 'tests/unit/test_indexed_docs_per_turn.py'
       - 'tests/unit/test_profilespec_characterization.py'
+      - 'tests/unit/test_ruled_out_step_prompt.py'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
@@ -149,6 +152,7 @@ on:
       - 'tests/unit/test_skill_loads_with.py'
       - 'tests/unit/test_skill_tools_same_turn.py'
       - 'tests/unit/test_tool_admission_order.py'
+      - 'tests/unit/test_shell_prompt_instead_of_refuse.py'
       - 'tests/unit/chat/test_session_prompt_context.py'
       - 'src/gaia/eval/retrieval/**'
       - 'tests/unit/rag/test_retrieval_bench_harness.py'
@@ -179,10 +183,12 @@ on:
       - 'hub/skills/inbox-triage/SKILL.md'
       - 'tests/unit/__init__.py'
       - 'tests/unit/agents/__init__.py'
+      - 'tests/unit/agents/conftest.py'
       - 'tests/unit/conftest.py'
       - 'tests/unit/skills_helpers.py'
       - 'tests/unit/test_indexed_docs_per_turn.py'
       - 'tests/unit/test_profilespec_characterization.py'
+      - 'tests/unit/test_ruled_out_step_prompt.py'
   merge_group:
   workflow_dispatch:
 
@@ -257,6 +263,7 @@ jobs:
             tests/unit/test_indexed_docs_per_turn.py \
             tests/unit/test_profilespec_characterization.py \
             tests/unit/test_prompt_size_budget.py \
+            tests/unit/test_ruled_out_step_prompt.py \
             tests/unit/test_sd_rule_gating.py \
             tests/unit/test_run_python_tool.py \
             tests/unit/test_run_python_timeouts.py \
@@ -279,6 +286,7 @@ jobs:
             tests/unit/test_skill_loads_with.py \
             tests/unit/test_skill_tools_same_turn.py \
             tests/unit/test_tool_admission_order.py \
+            tests/unit/test_shell_prompt_instead_of_refuse.py \
             tests/unit/chat/test_session_prompt_context.py \
             tests/unit/rag/test_retrieval_bench_harness.py \
             -v --tb=short

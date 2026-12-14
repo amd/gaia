@@ -121,7 +121,7 @@ export function SlidePreview({ sessionId }: { sessionId: string }) {
                     <button
                         type="button"
                         className="sp-action sd-open"
-                        onClick={() => api.openFileInApp(draft.path as string).catch((err) => setOpenError(t('sp.couldntOpen', { name, error: requestErrorParam(err) })))}
+                        onClick={() => api.openFileInApp(draft.path as string, sessionId).catch((err) => setOpenError(t('sp.couldntOpen', { name, error: requestErrorParam(err) })))}
                     >
                         <FileText size={12} aria-hidden="true" /> {t('slide.open', { name })}
                     </button>

@@ -20,6 +20,7 @@ Skips when GitHub is unreachable or ``GAIA_SKIP_NETWORK_TESTS`` is set.
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -56,6 +57,25 @@ def _github_reachable() -> bool:
         return False
 
 
+# GitHub's release CDN sometimes answers a signed redirect with HTTP 618
+# (jwt:expired); these tests are about lemond, not the CDN.
+_DOWNLOAD_FAILURES = ("Failed to download ", "Download of ")
+_DOWNLOAD_BACKOFF = (15, 30)
+
+
+def _retry_download(action):
+    """Run *action*, retrying only a failed artifact download, twice at most."""
+    for wait in _DOWNLOAD_BACKOFF:
+        try:
+            return action()
+        except EmbeddedLemonadeError as e:
+            if not str(e).startswith(_DOWNLOAD_FAILURES):
+                raise
+            print(f"warning: retrying in {wait}s after: {e}", file=sys.stderr)
+            time.sleep(wait)
+    return action()
+
+
 @pytest.fixture
 def running_instance(tmp_path):
     """A real embedded Lemonade, started in a temp home and always stopped."""
@@ -64,7 +84,7 @@ def running_instance(tmp_path):
 
     manager = EmbeddedLemonade(home=tmp_path)
     try:
-        manager.start(timeout=120.0)
+        _retry_download(lambda: manager.start(timeout=120.0))
     except UnsupportedPlatformError:
         pytest.skip("No embeddable artifact for this platform")
     try:
@@ -160,7 +180,7 @@ def test_install_is_reentrant_without_force(tmp_path):
 
     manager = EmbeddedLemonade(home=tmp_path)
     try:
-        first = manager.install()
+        first = _retry_download(manager.install)
     except UnsupportedPlatformError:
         pytest.skip("No embeddable artifact for this platform")
 

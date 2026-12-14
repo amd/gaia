@@ -3,22 +3,35 @@
 
 #include "stdio_server.h"
 
+#include "learning.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
-#include <random>
 #include <set>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include <gaia/console.h>
+#include <gaia/file_tools.h>
 #include <gaia/http_client.h>
+#include <gaia/json_event_handler.h>
+#include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
+#include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
 
+#include "cli_setup.h"
+#include "delegation.h"
 #include "gaia_agent.h"
+#include "gaia_setup.h"
+#include "wire_util.h"
 
 namespace fs = std::filesystem;
 
@@ -26,100 +39,14 @@ namespace gaia {
 
 namespace {
 
+using wire::dumps;
+
 const char* const kQueryKey = "gaia_query";
 const char* const kControlKey = "gaia_control";
 const std::string kClearQuery("\0gaia:clear_conversation\0", 25);
 const std::string kMemoryDumpQuery("\0gaia:memory_dump\0", 18);
 const std::string kWarmUpQuery("\0gaia:warm_up\0", 14);
-const char* const kLlmFailure = "Unable to complete task due to LLM error: ";
-// The TUI answers within its own 10 minutes; this only fires when nobody can.
-constexpr auto kOrphanedConfirmTimeout = std::chrono::minutes(15);
 constexpr int kStatusProbeSeconds = 3;
-constexpr auto kTokenBatch = std::chrono::milliseconds(30);
-constexpr size_t kMaxEventData = 20000;
-
-std::string dumps(const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
-
-std::string randomHex(size_t n) {
-    static thread_local std::mt19937_64 rng(std::random_device{}());
-    static const char* hex = "0123456789abcdef";
-    std::string s;
-    for (size_t i = 0; i < n; ++i) s.push_back(hex[rng() & 0xF]);
-    return s;
-}
-
-std::string lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
-std::string clip(const std::string& s, size_t n) {
-    if (s.size() <= n) return s;
-    size_t cut = n;
-    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
-    return s.substr(0, cut) + "…";
-}
-
-std::string argOf(const json& args, const char* key) {
-    if (args.is_object() && args.contains(key) && args[key].is_string()) return args[key].get<std::string>();
-    return "";
-}
-
-// One plain line on what a call is doing, for the TUI's activity log.
-std::string narrate(const std::string& tool, const json& args) {
-    if (tool == "file_read") return "Reading " + argOf(args, "path");
-    if (tool == "file_write") return "Writing " + argOf(args, "path");
-    if (tool == "file_edit") return "Editing " + argOf(args, "path");
-    if (tool == "file_search") return "Searching files";
-    if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
-    if (tool == "web_fetch") return "Reading " + argOf(args, "url");
-    if (tool == "remember") return "Saving to memory";
-    if (tool == "recall") return "Checking memory";
-    if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
-    if (tool == "query_documents") return "Searching the documents";
-    if (tool == "index_document") return "Indexing " + argOf(args, "path");
-    if (tool == "search_code") return "Searching the code";
-    if (tool == "delegate_task") {
-        const size_t n = args.is_object() && args.contains("tasks") && args["tasks"].is_array() ? args["tasks"].size() : 0;
-        return n > 0 ? "Handing " + std::to_string(n) + (n == 1 ? " task" : " tasks") + " to helpers"
-                     : "Handing work to helpers";
-    }
-    return "";
-}
-
-std::string previewOf(const json& result) {
-    if (result.is_string()) return clip(result.get<std::string>(), 200);
-    if (result.is_object()) {
-        // A delegation's "error" also carries advice meant for the model; its summary is the line for a person.
-        if (result.contains("helpers") && result["helpers"].is_array() && result.contains("summary") &&
-            result["summary"].is_string()) {
-            return clip(result["summary"].get<std::string>(), 200);
-        }
-        for (const char* key : {"error", "message", "output", "stdout", "content", "summary"}) {
-            if (result.contains(key) && result[key].is_string() && !result[key].get<std::string>().empty()) {
-                return clip(result[key].get<std::string>(), 200);
-            }
-        }
-    }
-    return clip(dumps(result), 200);
-}
-
-// Same as sidecar.cpp's toolRisk and grantLabel.
-std::string toolRisk(const std::string& tool) {
-    if (tool == "bash_execute") return "execute";
-    if (tool == "web_fetch" || tool == "take_screenshot") return "read";
-    return "write";
-}
-
-std::string grantLabel(const std::string& key) {
-    const std::string shell = "bash_execute:";
-    if (key.rfind(shell, 0) == 0) {
-        const std::string scope = key.substr(shell.size());
-        if (scope.rfind("cmd:", 0) == 0) return "Run " + scope.substr(4) + " commands";
-        if (scope.rfind("exact:", 0) == 0) return "Run `" + scope.substr(6) + "`";
-    }
-    return "Use " + key.substr(0, key.find(':'));
-}
 
 // The field as a string, "" when absent; a value of another type is a malformed message.
 std::string controlString(const json& message, const char* key) {
@@ -150,24 +77,18 @@ std::vector<std::string> splitList(const std::string& s, char sep) {
     return out;
 }
 
-#ifdef _WIN32
-constexpr char kPathListSep = ';';
-#else
-constexpr char kPathListSep = ':';
-#endif
-
-// Path as a comparable key: the filesystem's own spelling, case-folded on Windows.
-std::string pathKey(const fs::path& p) {
-    std::error_code ec;
-    fs::path real = fs::weakly_canonical(p, ec);
-    if (ec) real = p.lexically_normal();
-    std::string key = real.generic_u8string();
-    while (key.size() > 1 && key.back() == '/' && key[key.size() - 2] != ':') key.pop_back();
-#ifdef _WIN32
-    key = lower(key);
-#endif
-    return key;
+// The field, which must be there and a string.
+std::string requiredString(const json& message, const char* key) {
+    if (!message.contains(key)) throw std::invalid_argument(std::string("'") + key + "' is missing");
+    if (!message[key].is_string()) {
+        throw std::invalid_argument(std::string("'") + key + "' must be a string, got " + message[key].type_name());
+    }
+    return message[key].get<std::string>();
 }
+
+// Set while this thread is inside a post, so its "waiting" notice follows the acknowledgement.
+thread_local bool tPosting = false;
+thread_local bool tWaitingSeen = false;
 
 bool isHidden(const std::string& part) { return part.size() > 1 && part[0] == '.' && part != ".."; }
 
@@ -181,141 +102,20 @@ bool tooBroad(const fs::path& root) {
     return !home.empty() && pathKey(real) == pathKey(fs::u8path(home));
 }
 
-// Writing here can change what runs with no approval.
-bool landsWhereCodeRuns(const fs::path& resolved) {
-    for (const auto& part : resolved) {
-        if (lower(part.u8string()) == ".git") return true;
-    }
-    const std::string parent = pathKey(resolved.parent_path());
-    const std::vector<std::string> pathDirs = splitList(getEnvVar("PATH"), kPathListSep);
-    for (const auto& dir : pathDirs) {
-        if (pathKey(fs::u8path(dir)) == parent) return true;
-    }
-#ifdef _WIN32
-    // cmd.exe runs a git.bat in the current folder before the real git.
-    const std::string ext = lower(resolved.extension().u8string());
-    const std::vector<std::string> exts = splitList(lower(getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD")), ';');
-    if (!ext.empty() && std::find(exts.begin(), exts.end(), ext) != exts.end()) {
-        const std::string stem = resolved.stem().u8string();
-        for (const auto& dir : pathDirs) {
-            for (const auto& e : exts) {
-                std::error_code ec;
-                if (fs::exists(fs::u8path(dir) / fs::u8path(stem + e), ec)) return true;
-            }
-        }
-    }
-#endif
-    return false;
-}
-
-// Agent activity -> canonical events. Tool args and results arrive through
-// prettyPrintJson with their titles, the way the agent loop reports them.
-class CanonicalEmitter : public OutputHandler {
+// The library's stdio events, plus the step lines --dev adds.
+class StdioEvents : public JsonEventOutputHandler {
 public:
-    explicit CanonicalEmitter(StdioServer& server) : server_(server) {}
+    StdioEvents(JsonEventOptions options, bool dev) : JsonEventOutputHandler(std::move(options)), dev_(dev) {}
 
-    void printProcessingStart(const std::string&, int, const std::string&) override {
-        resetStream();
-        status("Thinking");
-    }
     void printStepHeader(int step, int limit) override {
-        if (server_.dev()) status("Step " + std::to_string(step) + " of " + std::to_string(limit));
+        if (dev_) printInfo("Step " + std::to_string(step) + " of " + std::to_string(limit));
     }
     void printStateInfo(const std::string& m) override {
-        if (server_.dev()) status(m);
-    }
-    void printThought(const std::string&) override {}
-    void printGoal(const std::string&) override {}
-    void printPlan(const json&, int) override {}
-    void printToolUsage(const std::string& toolName) override {
-        flushTokens();
-        tool_ = toolName;
-    }
-    void printToolComplete() override {}
-    void prettyPrintJson(const json& data, const std::string& title) override {
-        if (title == "Tool Args") {
-            json event = {{"type", "tool_call"}, {"tool", tool_}, {"args", data.is_object() ? data : json::object()}};
-            const std::string narration = narrate(tool_, data);
-            if (!narration.empty()) event["narration"] = narration;
-            server_.write(event);
-        } else if (title == "Tool Result") {
-            json shown = data;
-            const std::string dumped = dumps(data);
-            if (dumped.size() > kMaxEventData) shown = {{"truncated", true}, {"text", clip(dumped, kMaxEventData)}};
-            server_.write({{"type", "tool_result"}, {"tool", tool_}, {"data", shown}, {"preview", previewOf(data)}});
-        }
-    }
-    void printError(const std::string& m) override { status(m); }
-    void printWarning(const std::string& m) override { status(m); }
-    void printInfo(const std::string& m) override { status(m); }
-    void printToolProgress(const std::string& phase, const std::string& m) override {
-        server_.write({{"type", "status"}, {"message", m}, {"phase", phase}});
-    }
-    void startProgress(const std::string&) override {}
-    void stopProgress() override {}
-    void printFinalAnswer(const std::string&, const UsageStats&) override {}
-    void printCompletion(int, int) override {}
-    void printStreamEnd() override {
-        if (!inThink_) pending_ += held_;
-        flushTokens();
-        resetStream();
-    }
-    void printStreamToken(const std::string& token) override {
-        // Reasoning stays out of the answer. A tag may be split across tokens,
-        // so a possible tag prefix is held back.
-        std::string text = held_ + token;
-        held_.clear();
-        std::string visible;
-        size_t i = 0;
-        while (i < text.size()) {
-            const std::string marker = inThink_ ? "</think>" : "<think>";
-            const size_t at = text.find(marker, i);
-            if (at == std::string::npos) {
-                size_t keep = 0;
-                for (size_t k = std::min(marker.size() - 1, text.size() - i); k > 0; --k) {
-                    if (text.compare(text.size() - k, k, marker, 0, k) == 0) {
-                        keep = k;
-                        break;
-                    }
-                }
-                if (!inThink_) visible += text.substr(i, text.size() - i - keep);
-                held_ = text.substr(text.size() - keep);
-                break;
-            }
-            if (!inThink_) visible += text.substr(i, at - i);
-            inThink_ = !inThink_;
-            i = at + marker.size();
-        }
-        // A fast model writes hundreds of tokens a second. One event each fills
-        // the pipe faster than a UI draws them, and a cancel then waits behind
-        // that backlog, so tokens are sent in small batches.
-        pending_ += visible;
-        if (std::chrono::steady_clock::now() - lastTokens_ >= kTokenBatch) flushTokens();
+        if (dev_) printInfo(m);
     }
 
 private:
-    void status(const std::string& message) {
-        flushTokens();
-        if (!message.empty()) server_.write({{"type", "status"}, {"message", message}});
-    }
-    void flushTokens() {
-        if (pending_.empty()) return;
-        server_.write({{"type", "token"}, {"delta", pending_}});
-        pending_.clear();
-        lastTokens_ = std::chrono::steady_clock::now();
-    }
-    void resetStream() {
-        inThink_ = false;
-        held_.clear();
-        pending_.clear();
-    }
-
-    StdioServer& server_;
-    std::string tool_;
-    bool inThink_ = false;
-    std::string held_;
-    std::string pending_;
-    std::chrono::steady_clock::time_point lastTokens_{};
+    const bool dev_;
 };
 
 }  // namespace
@@ -327,10 +127,14 @@ std::string cloudProviderOf(const std::string& modelId) {
     return provider == "fireworks" || provider == "amd" ? provider : "";
 }
 
-void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode) {
+void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud) {
     cfg.modelId = modelId;
     // Cloud models behind Lemonade speak native tool calls.
-    cfg.nativeToolCalls = modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : launchMode;
+    if (modelId.rfind("fireworks.", 0) == 0 || (cloud && launchMode != NativeToolCalls::Never)) {
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+    } else {
+        cfg.nativeToolCalls = launchMode;
+    }
     // A prompt-JSON model streams its tool calls as text, which is not an answer.
     cfg.streaming = cfg.useNativeToolCalls();
 }
@@ -361,6 +165,12 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
     return false;
 }
 
+bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots) {
+    if (tool != "file_write" && tool != "file_edit") return false;
+    if (!args.is_object() || !args.contains("path") || !args["path"].is_string()) return false;
+    return editIsInside(args["path"].get<std::string>(), roots);
+}
+
 const std::vector<std::string>& StdioServer::eventTypes() {
     static const std::vector<std::string> types = {"status", "token", "tool_call", "tool_result",
                                                    "needs_confirmation", "final", "error"};
@@ -368,8 +178,13 @@ const std::vector<std::string>& StdioServer::eventTypes() {
 }
 
 const std::vector<std::string>& StdioServer::controlVerbs() {
-    static const std::vector<std::string> verbs = {"tool_decision", "full_access", "accept_edits", "cancel",
-                                                   "clear_history"};
+    static const std::vector<std::string> verbs = {"tool_decision", "full_access", "accept_edits", "workspace",
+                                                   "cancel", "clear_history"};
+    return verbs;
+}
+
+const std::vector<std::string>& StdioServer::hostVerbs() {
+    static const std::vector<std::string> verbs = {"post_event", "process_events"};
     return verbs;
 }
 
@@ -387,6 +202,14 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       fullAccess_(options_.fullAccess),
       acceptEdits_(options_.acceptEdits) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
+    if (options_.confirmTimeout.count() <= 0) {
+        throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
+                                    std::to_string(options_.confirmTimeout.count()));
+    }
+    // The terminal UI starts this program itself, so its user has no --max-tokens to pass.
+    AgentConfig cfg = agent_.config();
+    cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
+    agent_.setConfig(cfg);
 }
 
 StdioServer::~StdioServer() {
@@ -452,7 +275,12 @@ void StdioServer::watchHost() {
 json StdioServer::statusEvent() {
     const AgentConfig cfg = agent_.config();
     const std::string provider = cloudProviderOf(cfg.modelId);
-    const std::string base = LemonadeClient(LemonadeClientConfig{cfg.baseUrl}).baseUrl();
+    const LemonadeClient lc(LemonadeClientConfig{cfg.baseUrl});
+    const std::string base = lc.displayUrl();
+    json skillCommands = json::array();
+    for (const auto& [name, description] : agent_.availableSkillCommands()) {
+        skillCommands.push_back({{"name", name}, {"description", description}});
+    }
     json event = {{"type", "status"},
                   {"message", ""},
                   {"model_id", cfg.modelId},
@@ -463,20 +291,30 @@ json StdioServer::statusEvent() {
                   {"lemonade_base_url", base},
                   {"agent_version", options_.agentVersion},
                   {"gaia_version", options_.agentVersion},
-                  // What typing /<name> can run. Empty: gaiacpp doesn't start a skill that way yet, and a
-                  // listed name would promise it does.
-                  {"skills", json::array()}};
+                  {"skills", std::move(skillCommands)},
+                  // No sandbox here, so workspace is never offered (applyControl says so if sent anyway);
+                  // commands_ask stays null because there are no sandboxed commands to explain.
+                  {"permission_modes", json::array({"ask", "accept_edits", "full_access"})},
+                  {"commands_ask", nullptr}};
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
-        hc.baseUrl = base;
+        hc.baseUrl = lc.baseUrl();
         hc.timeoutSec = kStatusProbeSeconds;
         hc.connectTimeoutSec = kStatusProbeSeconds;
-        if (!cfg.apiKey.empty()) hc.defaultHeaders["Authorization"] = "Bearer " + cfg.apiKey;
+        if (!cfg.apiKey.empty()) hc.defaultHeaders.insert(apiKeyHeaderFor(cfg.apiKey, cfg.apiKeyHeader));
+        hc.urlSignIn = cfg.apiKey.empty() || cfg.apiKeyHeader.empty();
         HttpClient http(hc);
         const bool lemonade = base.size() >= 7 && base.compare(base.size() - 7, 7, "/api/v1") == 0;
-        const json health = json::parse(http.get(lemonade ? "/health" : "/models").body, nullptr, false);
+        const json health = parseBoundedJsonOrDiscarded(http.get(lemonade ? "/health" : "/models").body);
         event["lemonade_reachable"] = true;
+        if (provider.empty()) {
+            const std::string resolved = agent_.resolveCloudProvider(cfg);
+            if (!resolved.empty()) {
+                event["model_backend"] = resolved;
+                event["model_remote"] = true;
+            }
+        }
         if (health.is_object() && health.contains("version") && health["version"].is_string()) {
             event["lemonade_version"] = health["version"];
         }
@@ -491,13 +329,60 @@ void StdioServer::cancelInFlightLocked(const std::string& why) {
     if (!inFlight_) return;
     cancelled_ = true;
     agent_.requestCancel();
-    decisionCv_.notify_all();
+    refuseOpenApprovals();
     std::lock_guard<std::mutex> lock(logMutex_);
     log() << "[gaiacpp] stopping the running turn: " << why << std::endl;
 }
 
+// Nobody will answer: an open card ends as unanswered, which is not the user's no.
+void StdioServer::refuseOpenApprovals() { events_->answerConfirmation("", "timeout"); }
+
+json StdioServer::inboxStatus(const std::string& state, const std::string& message) {
+    return {{"type", "status"}, {"message", message}, {"event_inbox", state}};
+}
+
+void StdioServer::eventsWaiting() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Said after the terminal event, and only if the turn left them waiting.
+        if (inFlight_) {
+            waitingOwed_ = true;
+            return;
+        }
+    }
+    write(inboxStatus("waiting", "Events are waiting and no turn is running. Send {\"gaia_control\": "
+                                 "\"process_events\"} to run a turn on them, or they go with the next query."));
+}
+
+void StdioServer::postEvent(const json& message) {
+    json ack;
+    tWaitingSeen = false;
+    {
+        struct Posting {
+            Posting() { tPosting = true; }
+            ~Posting() { tPosting = false; }
+        } posting;
+        try {
+            const std::string source = requiredString(message, "source");
+            if (agent_.postEvent(source, requiredString(message, "payload"))) {
+                ack = inboxStatus("queued", "Event from " + source + " queued.");
+            } else {
+                ack = inboxStatus("refused",
+                                  "Event from " + source + " refused: " + std::to_string(EventInbox::kMaxPending) +
+                                      " events are already waiting. Send it again once a turn has taken them.");
+            }
+        } catch (const std::invalid_argument& e) {
+            ack = inboxStatus("refused", std::string("Event refused: ") + e.what());
+        }
+    }
+    write(ack);
+    if (tWaitingSeen) eventsWaiting();
+}
+
 void StdioServer::applyControl(const json& message) {
     const std::string verb = controlString(message, kControlKey);
+    // Off the lock: the ready callback runs inside the post and writes to stdout.
+    if (verb == "post_event") return postEvent(message);
     std::unique_lock<std::mutex> lock(mutex_);
     auto note = [this](const std::string& line) {
         std::lock_guard<std::mutex> logLock(logMutex_);
@@ -509,6 +394,13 @@ void StdioServer::applyControl(const json& message) {
     } else if (verb == "accept_edits") {
         acceptEdits_ = controlFlag(message, "enabled");
         note(std::string("accept edits ") + (acceptEdits_ ? "ENABLED" : "disabled"));
+    } else if (verb == "workspace") {
+        // The Python agent's mode (commands in an OS sandbox). gaiacpp has no
+        // sandbox, so it never offers the mode and keeps asking: a host that
+        // sends it anyway changes nothing here, and the log says so.
+        if (controlFlag(message, "enabled")) {
+            note("workspace mode is not available in gaiacpp yet: nothing changed, gated tools still ask");
+        }
     } else if (verb == "cancel") {
         // A query read but not started yet is the one the host means.
         auto queued = std::find_if(queue_.begin(), queue_.end(),
@@ -524,6 +416,18 @@ void StdioServer::applyControl(const json& message) {
     } else if (verb == "clear_history") {
         queue_.push_back({Item::Clear, ""});
         queueCv_.notify_all();
+    } else if (verb == "process_events") {
+        const bool queued = std::any_of(queue_.begin(), queue_.end(), [](const Item& i) {
+            return i.kind == Item::Query || i.kind == Item::Events;
+        });
+        if (inFlight_ || queued) {
+            lock.unlock();
+            write(inboxStatus("busy", "A turn is running or about to start, so none was started for the waiting "
+                                      "events. A running turn takes them at its next step."));
+        } else {
+            queue_.push_back({Item::Events, ""});
+            queueCv_.notify_all();
+        }
     } else if (verb == "tool_decision") {
         std::string decision, id;
         try {
@@ -531,10 +435,7 @@ void StdioServer::applyControl(const json& message) {
             id = controlString(message, "confirm_id");
         } catch (const std::invalid_argument&) {
             // An unreadable answer is not consent: the open approval is denied.
-            if (!pendingConfirmId_.empty()) {
-                decision_ = "deny";
-                decisionCv_.notify_all();
-            }
+            events_->answerConfirmation("", "deny");
             throw;
         }
         const auto& known = decisions();
@@ -542,17 +443,15 @@ void StdioServer::applyControl(const json& message) {
             note("unknown tool decision '" + decision + "', denying");
             decision = "deny";
         }
-        if (pendingConfirmId_.empty()) {
-            note("dropped a '" + decision + "' decision: nothing is waiting for one");
-        } else if (!id.empty() && id != pendingConfirmId_) {
-            note("dropped a '" + decision + "' decision for " + id + ": the open approval is " + pendingConfirmId_);
-        } else if (id.empty() && decision != "deny" && decision != "timeout") {
-            // A late yes for an approval that already closed must not approve the next one.
-            note("dropped a '" + decision + "' decision with no confirm_id: approving needs the id of " +
-                 pendingConfirmId_);
+        // A yes needs the card's id (a late one must not approve the next card), and the first answer stands.
+        std::string why;
+        if (events_->answerConfirmation(id, decision, &why)) {
+            answered_ = decision;
         } else {
-            decision_ = decision;
-            decisionCv_.notify_all();
+            const bool refusal = decision == "deny" || decision == "timeout";
+            note("dropped a '" + decision + "' decision" +
+                 (!id.empty() ? " for " + id : refusal ? "" : " with no confirm_id") + ": " +
+                 (openCards_ == 0 ? "nothing is waiting for one" : why.substr(why.rfind(": ") + 2)));
         }
     } else {
         note("ignored unknown control verb '" + verb + "'");
@@ -565,13 +464,18 @@ void StdioServer::pumpStdin() {
         if (first == std::string::npos) continue;
         line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
         if (line.front() == '{') {
-            const json msg = json::parse(line, nullptr, false);
+            const json msg = parseBoundedJsonOrDiscarded(line);
             if (msg.is_discarded()) {
                 // Likely a cut-off message; queued so its error lands in turn order.
+                const bool deep = jsonNestingDepth(line) > kMaxWireJsonDepth;
                 std::lock_guard<std::mutex> lock(mutex_);
-                queue_.push_back({Item::Reject, "A line starting with '{' was not valid JSON, so it was not "
-                                                "sent to the model. Send one complete JSON object per line, "
-                                                "or plain text that does not start with '{'."});
+                queue_.push_back({Item::Reject,
+                                  deep ? "A line nested more than " + std::to_string(kMaxWireJsonDepth) +
+                                             " levels deep was not read, so nothing was sent to the model and no "
+                                             "control was applied. Send a flatter JSON object."
+                                       : std::string("A line starting with '{' was not valid JSON, so it was not "
+                                                     "sent to the model. Send one complete JSON object per line, "
+                                                     "or plain text that does not start with '{'.")});
                 queueCv_.notify_all();
                 continue;
             }
@@ -598,72 +502,83 @@ void StdioServer::pumpStdin() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         inputClosed_ = true;
-        decisionCv_.notify_all();
+        refuseOpenApprovals();
         queue_.push_back({Item::Stop, ""});
         queueCv_.notify_all();
     }
     watchHost();
 }
 
-ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args) {
-    const bool shell = tool == "bash_execute";
-    // "Always" is only offered where the grant is narrower than the tool: a
-    // write to one file must not approve every later write.
-    const ToolInfo* info = agent_.tools().findTool(tool);
-    const std::string key = info && info->grantScope ? tool + ":" + info->grantScope(args) : "";
-    const bool edit = tool == "file_write" || tool == "file_edit";
+bool StdioServer::askForPath(const std::string& path) {
+    // One prompt per place per turn: a no is not asked again for what is inside it.
+    for (const auto& d : declinedPaths_) {
+        if (path.rfind(d, 0) == 0 &&
+            (path.size() == d.size() || path[d.size()] == '/' || path[d.size()] == '\\')) {
+            return false;
+        }
+    }
+    json args = {{"path", path}};
+    std::error_code ec;
+    if (fs::is_directory(fs::u8path(path), ec)) args["kind"] = "folder";
+    else if (fs::is_regular_file(fs::u8path(path), ec)) args["kind"] = "file";
+    // Asked inside a turn, so the turn's stop or time limit ends the wait.
+    const bool granted = events_->requestConfirmation(kPathAccessPrompt, args, [this] {
+        return agent_.isCancelled();
+    }) == ToolConfirmResult::ALLOW_ONCE;
+    if (!granted) declinedPaths_.insert(path);
+    return granted;
+}
+
+// gaiacpp's policy around a card: what runs unasked, and when nobody is left to ask.
+ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
+                                      const std::function<ToolConfirmResult()>& ask) {
+    const bool pathAccess = tool == kPathAccessPrompt;
     // Judged off the lock: it reads the filesystem and PATH.
-    const bool acceptable = edit && editIsInside(argOf(args, "path"), options_.editRoots);
+    const bool acceptable = acceptsEdit(tool, args, options_.editRoots);
+    // Read off the lock: it looks at the files the command names.
+    const bool shell = isShellTool(tool);
+    const std::string command =
+        shell && args.is_object() && args.contains("command") && args["command"].is_string()
+            ? args["command"].get<std::string>()
+            : "";
+    const std::string unchecked = shell ? agent_.shellApprovalNote(command) : "";
     auto note = [this](const std::string& line) {
         std::lock_guard<std::mutex> logLock(logMutex_);
         log() << "[gaiacpp] " << line << std::endl;
     };
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (fullAccess_) return ToolConfirmResult::ALLOW_ONCE;
-    if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
-    if (cancelled_ || inputClosed_ || hostGone_) {
-        note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
-        return ToolConfirmResult::DENY;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
+        // can't check could reach one, so its card still shows.
+        if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty()) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        }
+        if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
+        if (cancelled_ || inputClosed_ || hostGone_) {
+            note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
+            return ToolConfirmResult::UNATTENDED;
+        }
+        ++openCards_;
+        answered_.clear();
     }
-    const std::string confirmId = randomHex(16);
-    const std::string summary = shell                  ? "Run: " + argOf(args, "command")
-                                : tool == "file_write" ? "Write " + argOf(args, "path")
-                                : tool == "file_edit"  ? "Edit " + argOf(args, "path")
-                                : tool == "web_fetch"  ? "Fetch " + argOf(args, "url")
-                                                       : "Use " + tool + " " + clip(dumps(args), 300);
-    json event = {{"type", "needs_confirmation"},
-                  {"run_id", runId_},
-                  {"action", tool},
-                  {"summary", summary},
-                  {"confirm_id", confirmId},
-                  {"risk", toolRisk(tool)}};
-    if (!key.empty()) event["always_scope"] = grantLabel(key);
-    pendingConfirmId_ = confirmId;
-    decision_.clear();
-    lock.unlock();
-    agent_.releaseNpu();
-    write(event);
-    lock.lock();
-    const bool answered = decisionCv_.wait_for(lock, kOrphanedConfirmTimeout, [this] {
-        return !decision_.empty() || cancelled_ || inputClosed_ || hostGone_;
-    });
-    const std::string decision = decision_;
-    pendingConfirmId_.clear();
-    decision_.clear();
-    if (decision == "allow") return ToolConfirmResult::ALLOW_ONCE;
-    if (decision == "always") {
-        if (!key.empty()) return ToolConfirmResult::ALWAYS_ALLOW;
+    // The library gives up the NPU for a tool's card; the folder prompt is this server's own.
+    if (pathAccess) agent_.releaseNpu();
+    const ToolConfirmResult result = ask();
+    std::lock_guard<std::mutex> lock(mutex_);
+    --openCards_;
+    if (result == ToolConfirmResult::ALLOW_ONCE && answered_ == "always" && !pathAccess) {
         note("'always' was not offered for " + tool + ": allowed this one call");
-        return ToolConfirmResult::ALLOW_ONCE;
-    }
-    if (decision.empty()) {
+    } else if (result == ToolConfirmResult::UNATTENDED) {
+        // The turn's own stop (its time or token limit) ends the wait too, and is not a timeout.
+        const std::string stopped = agent_.stopReason();
         note("denied " + tool + ": " +
-             (!answered ? "no answer to the approval request in 15 minutes"
-                        : cancelled_ ? "the turn was cancelled" : "the host left before answering"));
-    } else if (decision == "timeout") {
-        note("denied " + tool + ": the host's approval prompt timed out");
+             (answered_ == "timeout" ? "the host's approval prompt timed out"
+              : cancelled_ ? "the turn was cancelled"
+              : inputClosed_ || hostGone_ ? "the host left before answering"
+              : !stopped.empty() ? "the turn stopped (" + stopped + ")"
+              : "no answer to the approval request in " + wire::waitWords(options_.confirmTimeout)));
     }
-    return ToolConfirmResult::DENY;
+    return result;
 }
 
 json StdioServer::switchableModels() {
@@ -702,7 +617,8 @@ json StdioServer::runModelCommand(const std::string& arg) {
     try {
         models = switchableModels();
     } catch (const std::exception& e) {
-        listError = "The model server at " + current.baseUrl + " did not list its models (" + e.what() + ").";
+        listError = "The model server at " + redactUrlCredentials(current.baseUrl) + " did not list its models (" +
+                    e.what() + ").";
     }
     if (arg.empty()) {
         std::string text;
@@ -722,12 +638,20 @@ json StdioServer::runModelCommand(const std::string& arg) {
     if (!listError.empty()) {
         return {{"type", "error"}, {"detail", "Could not switch to " + arg + ". " + listError + " The model was not changed."}};
     }
+    std::string wanted = arg;
+    if (isHybridModel(arg)) {
+        try {
+            wanted = resolveHybridModel(arg);
+        } catch (const std::exception& e) {
+            return {{"type", "error"}, {"detail", e.what()}};
+        }
+    }
     std::string target;
     for (const auto& id : models) {
         const std::string name = id.get<std::string>();
         // The server's own spelling: it lists a registered user.X as X, or the other way round.
-        if (name == arg) target = name;
-        else if (target.empty() && ("user." + name == arg || name == "user." + arg)) target = name;
+        if (name == wanted) target = name;
+        else if (target.empty() && ("user." + name == wanted || name == "user." + wanted)) target = name;
     }
     if (target.empty()) {
         std::string names;
@@ -736,20 +660,41 @@ json StdioServer::runModelCommand(const std::string& arg) {
                 {"detail", "Unknown model '" + arg + "'. Models this server can run now: " +
                                (names.empty() ? std::string("(none downloaded)") : names) + "."}};
     }
+    std::string nextEffort = options_.launchEffort;
+    if (nextEffort.empty()) {
+        try {
+            nextEffort = savedThinkingLevel(target);
+        } catch (const std::exception& e) {
+            return {{"type", "error"}, {"detail", e.what()}};
+        }
+    }
     AgentConfig cfg = current;
-    applyStdioModel(cfg, target, options_.nativeTools);
+    cfg.modelId = target;
+    cfg.reasoningEffort = nextEffort;
+    const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
+                                                                  : agent_.resolveCloudProvider(cfg);
+    applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
+    resizeUnsetWindow(cfg, !provider.empty());
     agent_.setConfig(cfg);
     agent_.rebuildSystemPrompt();
     write(statusEvent());
-    const std::string provider = cloudProviderOf(target);
     return {{"type", "final"},
             {"answer", "Switched to **" + target + "** " +
                            (provider.empty() ? "(runs on this PC)." : "(cloud: chat is sent to " + provider + ").")}};
 }
 
+void StdioServer::resizeUnsetWindow(AgentConfig& cfg, bool cloud) const {
+    if (options_.unsetWindow <= 0) return;
+    cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, options_.unsetWindow, cloud,
+                                     [&] { return agent_.hostedContextWindow(cfg); });
+    if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
+}
+
 json StdioServer::warmUp() {
     const AgentConfig cfg = agent_.config();
-    if (!cloudProviderOf(cfg.modelId).empty()) return {{"type", "final"}, {"answer", "warm_up_skipped"}};
+    const std::string provider = !cloudProviderOf(cfg.modelId).empty() ? cloudProviderOf(cfg.modelId)
+                                                                       : agent_.resolveCloudProvider(cfg);
+    if (!provider.empty()) return {{"type", "final"}, {"answer", "warm_up_skipped"}};
     try {
         write({{"type", "status"}, {"message", "Getting " + cfg.modelId + " ready"}});
         agent_.lemonade().ensureModelLoaded();
@@ -776,7 +721,7 @@ json StdioServer::memoryDump() {
     int sensitive = 0;
     std::set<std::string> entities;
     for (const auto& e : entries) {
-        const std::string ctx = e.domain.empty() ? "global" : e.domain;
+        const std::string& ctx = e.context;
         json item = {{"id", e.id}, {"category", e.category}, {"content", e.content}, {"context", ctx},
                      {"sensitive", e.sensitive}, {"created_at", e.createdAt}, {"updated_at", e.updatedAt}};
         if (!e.entity.empty()) {
@@ -797,46 +742,21 @@ json StdioServer::memoryDump() {
             {"contexts", contexts}, {"shown", items.size()}, {"total", total}, {"items", items}};
 }
 
-json StdioServer::runTurn(const std::string& query) {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        runId_ = "run-" + std::to_string(++turnCounter_);
-    }
-    const json result = agent_.processQuery(query);
-    const std::string answer = result.value("result", "");
-    const std::string status = result.value("status", "success");
-    if (status == "cancelled") return {{"type", "final"}, {"answer", ""}};
-    if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
-        return {{"type", "error"},
-                {"detail", "The model server at " + agent_.config().baseUrl + " did not answer: " +
-                               answer.substr(std::string(kLlmFailure).size())}};
-    }
-    json terminal = {{"type", "final"}, {"answer", answer}};
-    json usage = json::object();
-    if (result.value("steps_taken", 0) > 0) usage["steps"] = result["steps_taken"];
-    if (result.contains("usage") && result["usage"].is_object()) {
-        const json& u = result["usage"];
-        if (u.value("prompt_tokens", 0) > 0) {
-            usage["input_tokens"] = u["prompt_tokens"];
-            usage["cached_tokens"] = u.value("cached_tokens", 0);
-        }
-        if (u.value("completion_tokens", 0) > 0) usage["tokens"] = u["completion_tokens"];
-    }
-    if (result.value("tool_calls", 0) > 0) usage["tools_used"] = result["tool_calls"];
-    if (!usage.empty()) terminal["usage"] = usage;
-    return terminal;
-}
-
 // A fresh conversation starts with nothing pre-approved: the "always" answers went with the old one.
 void StdioServer::clearConversation() {
     agent_.clearHistory();
     grants_->clearAll();
 }
 
-void StdioServer::runQuery(const std::string& query) {
+void StdioServer::runQuery(const std::string& query, bool events) {
     json terminal;
+    std::optional<json> turn;  // an agent turn's result: the library writes its terminal event
     try {
-        if (cancelled_) {
+        if (events) {
+            declinedPaths_.clear();
+            turn = agent_.processEvents();
+            if (!turn) terminal = inboxStatus("empty", "No events are waiting, so no turn was started.");
+        } else if (cancelled_) {
             terminal = {{"type", "final"}, {"answer", ""}};
         } else if (query == kClearQuery) {
             clearConversation();
@@ -853,7 +773,24 @@ void StdioServer::runQuery(const std::string& query) {
                 const size_t at = trimmed.find_first_not_of(' ', 6);
                 terminal = runModelCommand(at == std::string::npos ? "" : trimmed.substr(at));
             } else {
-                terminal = runTurn(query);
+                declinedPaths_.clear();
+                // One turn's level never carries into the next: with none at launch, the level
+                // saved for this model in Settings.
+                if (options_.launchEffort.empty()) {
+                    AgentConfig cfg = agent_.config();
+                    const std::string saved = savedThinkingLevel(cfg.modelId);
+                    if (cfg.reasoningEffort != saved) {
+                        cfg.reasoningEffort = saved;
+                        agent_.setConfig(cfg);
+                    }
+                }
+                // The apps' Summarize long chats switch takes effect on the next message.
+                if (AgentConfig cfg = agent_.config(); cfg.historyCompaction != historyCompactionEnabled()) {
+                    cfg.historyCompaction = !cfg.historyCompaction;
+                    agent_.setConfig(cfg);
+                }
+                const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
+                turn = agent_.processQuery(query);
             }
         }
     } catch (const std::exception& e) {
@@ -862,30 +799,66 @@ void StdioServer::runQuery(const std::string& query) {
         // Anything else would end the process and the session with it.
         terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}};
     }
+    bool waiting;
     {
         // Over before its terminal event goes out: a cancel from here on is for a later query.
         std::lock_guard<std::mutex> lock(mutex_);
         inFlight_ = false;
         cancelled_ = false;
+        waiting = waitingOwed_;
+        waitingOwed_ = false;
     }
-    write(terminal);
+    if (turn) events_->emitRunResult(*turn);
+    else write(terminal);
+    if (waiting && agent_.eventInbox()->hasPending()) eventsWaiting();
 }
 
 int StdioServer::run() {
     int code = 0;
     std::string failure;
     try {
-        agent_.setOutputHandler(std::make_unique<CanonicalEmitter>(*this));
+        // The events and the approval wait are the library's; this server adds gaiacpp's policy.
+        JsonEventOptions wire;
+        wire.schema = JsonEventSchema::Stdio;
+        wire.confirmTimeout = options_.confirmTimeout;
+        wire.sink = [this](const json& event) { write(event); };
+        wire.shellNote = [this](const std::string& command) { return agent_.shellApprovalNote(command); };
+        wire.toolNote = [this](const std::string& tool) { return agent_.automationDeliveryWarning(tool); };
+        wire.confirmPolicy = [this](const std::string& tool, const json& args,
+                                    const std::function<ToolConfirmResult()>& ask) { return decide(tool, args, ask); };
+        auto events = std::make_unique<StdioEvents>(std::move(wire), options_.dev);
+        events_ = events.get();
+        events_->attach(agent_);
+        agent_.setOutputHandler(std::move(events));
         agent_.setAllowedToolsStore(grants_);
-        agent_.setToolConfirmCallback(
-            [this](const std::string& tool, const json& args) { return confirm(tool, args); });
+        agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
+        if (options_.preApproveTools) {
+            agent_.setPreApproval([this] {
+                std::lock_guard<std::mutex> lock(mutex_);
+                return !fullAccess_;
+            });
+        }
         // A cancel that lands before the agent resets its own flag still holds.
         agent_.setCancelCheck([this] { return cancelled_.load(); });
+        // Never starts a turn: it only tells the host that events wait.
+        agent_.setEventReadyCallback([this] {
+            if (tPosting) tWaitingSeen = true;
+            else eventsWaiting();
+        });
         if (options_.fullAccess) {
             std::lock_guard<std::mutex> lock(logMutex_);
             log() << "[gaiacpp] full access ENABLED at launch: approval prompts are off" << std::endl;
         }
-        write(statusEvent());
+        const json status = statusEvent();
+        if (status.value("model_remote", false)) {
+            AgentConfig cfg = agent_.config();
+            const bool autoTools = cfg.nativeToolCalls == NativeToolCalls::Auto;
+            if (autoTools) applyStdioModel(cfg, cfg.modelId, options_.nativeTools, /*cloud=*/true);
+            const int launchWindow = cfg.contextSize;
+            resizeUnsetWindow(cfg, /*cloud=*/true);
+            if (autoTools || cfg.contextSize != launchWindow) agent_.setConfig(cfg);
+        }
+        write(status);
         reader_ = std::thread([this] { pumpStdin(); });
         for (;;) {
             Item item;
@@ -895,7 +868,7 @@ int StdioServer::run() {
                 item = queue_.front();
                 queue_.pop_front();
                 // In the same step as leaving the queue, so a cancel always finds the query.
-                if (item.kind == Item::Query) {
+                if (item.kind == Item::Query || item.kind == Item::Events) {
                     inFlight_ = true;
                     cancelled_ = item.cancelled;
                 }
@@ -909,7 +882,7 @@ int StdioServer::run() {
                 write({{"type", "error"}, {"detail", item.text}});
                 continue;
             }
-            runQuery(item.text);
+            runQuery(item.text, item.kind == Item::Events);
         }
     } catch (const std::exception& e) {
         failure = e.what();

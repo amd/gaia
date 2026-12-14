@@ -38,6 +38,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -45,8 +46,25 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from eval_gaia_home import env_for, write_default_model  # noqa: E402
+from eval_gaia_home import (  # noqa: E402
+    env_for,
+    write_config_keys,
+    write_default_model,
+)
 from eval_lane_matrix import REPO_ROOT, lane_env  # noqa: E402
+
+
+def _load_agent_corpus():
+    # By path: importing the gaia package here would load its agents and .env.
+    path = REPO_ROOT / "src" / "gaia" / "eval" / "agent_corpus.py"
+    spec = importlib.util.spec_from_file_location("gaia_eval_agent_corpus", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+agent_corpus = _load_agent_corpus()
+agent_corpus_dir = agent_corpus.corpus_dir
 
 LANES_FILE = REPO_ROOT / "eval" / "ci_lanes.json"
 BASELINE_META = (
@@ -77,6 +95,8 @@ STAGE_TIMEOUT_S = 1800
 MCP_STUB = "tests/fixtures/gaia/mcp_stub/stage_mcp_stub.py"
 #: Modules whose origin proves which checkout the backend and eval run.
 ANCHOR_MODULES = ("gaia", "gaiapy")
+#: The gaia CLI of the interpreter checked above, not whichever ``gaia`` is on PATH.
+GAIA_CLI = (sys.executable, "-m", "gaia.cli")
 _ORIGINS_SCRIPT = """
 import importlib, json, sys
 out = {}
@@ -143,24 +163,29 @@ def lane_categories(lane: str) -> list[str]:
     raise SystemExit(f"No lane named {lane!r} in {LANES_FILE}. Lanes: {known}")
 
 
-def plan(categories: list[str], stage_home: Path, port: int) -> dict:
+def plan(categories: list[str], stage_home: Path, port: int, agent_root: Path) -> dict:
     """Environment, working directory and extra eval args CI would use.
 
     *stage_home* is where ``stage_eval_env.py --home`` stages this run's
     fixtures; :func:`fixture_server_env` adds the server's port once it is bound.
+    *agent_root* is where ``agent_corpus.stage`` copies the corpus documents,
+    the agent's working folder outside the gaia_* lanes.
     """
     flags = lane_env(categories)
+    corpus = str(agent_corpus_dir(agent_root))
     env = {
         "GAIA_MEMORY_DISABLED": flags["memory_disabled"],
         "GAIA_MEMORY_ADMIN": flags["memory_admin"],
         "GAIA_MEMORY_MCP_ALWAYS": flags["memory_mcp"],
         "GAIA_EVAL_SCRIPTED_USER": "1",
-        "GAIA_DOCUMENT_ROOTS": str(REPO_ROOT / "eval" / "corpus"),
+        "GAIA_DOCUMENT_ROOTS": corpus,
+        "GAIA_EVAL_CORPUS_DIR": corpus,
         "NO_PROXY": "localhost,127.0.0.1",
         "PYTHONIOENCODING": "utf-8",
         "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
     }
-    cwd = REPO_ROOT
+    # Never the checkout: its eval/scenarios and corpus manifest hold the answers.
+    cwd = agent_root
     extra_args: list[str] = []
     fixtures = flags["gaia_fixtures"] == "1"
     if fixtures:
@@ -251,6 +276,16 @@ def stage_fixtures(stage_home: Path, staged_home: Path, env: dict) -> None:
     )
 
 
+def stage_agent_corpus(agent_root: Path) -> Path:
+    """Copy the corpus documents, without their manifests, into *agent_root*."""
+    try:
+        corpus = agent_corpus.stage(agent_root, REPO_ROOT)
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"Could not stage the agent's corpus: {e}") from e
+    print(f"agent works in {agent_root} (corpus documents only)", flush=True)
+    return corpus
+
+
 def _clear_readonly(func, path, _exc):
     # git writes its objects read-only, which rmtree cannot delete on Windows.
     os.chmod(path, stat.S_IWRITE)
@@ -272,12 +307,28 @@ def _get(url: str) -> bool:
         return False
 
 
-def _enable_memory(backend: str) -> None:
+def _ui_headers(env: dict) -> dict:
+    """The CSRF header and the API token the backend started with *env* wrote."""
+    override = env.get("GAIA_UI_TOKEN_FILE", "").strip()
+    path = Path(override) if override else Path(env["GAIA_HOME"]) / "agent-ui-token"
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError as e:
+        raise SystemExit(
+            f"Cannot read the Agent UI API token at {path} ({e}); the backend "
+            "writes it on startup, so check its log."
+        ) from e
+    if not token:
+        raise SystemExit(f"The Agent UI API token file {path} is empty.")
+    return {"X-Gaia-UI": "1", "Authorization": f"Bearer {token}"}
+
+
+def _enable_memory(backend: str, env: dict) -> None:
     req = urllib.request.Request(
         f"{backend}/api/memory/settings",
         data=b'{"memory_enabled": true}',
         method="PUT",
-        headers={"X-Gaia-UI": "1", "Content-Type": "application/json"},
+        headers={**_ui_headers(env), "Content-Type": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         body = json.loads(resp.read())
@@ -305,6 +356,19 @@ def main() -> int:
         "category's GAIA home). Default: what a fresh home resolves, as in CI.",
     )
     parser.add_argument(
+        "--harness",
+        default="gaiapy",
+        help="Program that answers as GAIA (written as flagship_agent in each "
+        "category's GAIA home): gaiapy (the default, as in CI's baselines), "
+        "gaiacpp, or a harness this version doesn't offer yet, which also sets "
+        "GAIA_UNPROVEN_HARNESS.",
+    )
+    parser.add_argument(
+        "--harness-binary",
+        type=Path,
+        help="The native harness's program; required with a native --harness.",
+    )
+    parser.add_argument(
         "--scenario",
         action="append",
         default=[],
@@ -314,6 +378,7 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "eval-out")
     args = parser.parse_args()
     args.judge_model = args.judge_model or baseline_eval_model()
+    harness_env = harness_setup(args.harness, args.harness_binary)
 
     categories = lane_categories(args.lane) if args.lane else args.category
     args.scenarios_by_category = scenarios_by_category(categories, args.scenario)
@@ -322,7 +387,9 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     # Absolute: the backend's cwd and the scenario paths are built from it.
     stage_home = (args.out / "eval-root").resolve()
-    p = plan(categories, stage_home, args.port)
+    # In the system temp folder: --out defaults to a folder inside the checkout.
+    agent_root = Path(tempfile.mkdtemp(prefix="gaia-eval-agent-")).resolve()
+    p = plan(categories, stage_home, args.port, agent_root)
 
     if _get(f"{p['backend']}/api/health"):
         raise SystemExit(
@@ -337,11 +404,11 @@ def main() -> int:
     if homes.exists():
         shutil.rmtree(homes)
     staged_home = homes / "_staged"
-    if p["fixtures"]:
-        stage_fixtures(stage_home, staged_home, env)
     server = None
     try:
+        stage_agent_corpus(agent_root)
         if p["fixtures"]:
+            stage_fixtures(stage_home, staged_home, env)
             server = start_fixture_server(stage_home / "fixture-hub")
             fixture_port = server.server_address[1]
             env.update(fixture_server_env(fixture_port))
@@ -352,9 +419,19 @@ def main() -> int:
             )
         failed = []
         for category in categories:
-            cat_env = {**env, **category_home(homes / category, staged_home)}
+            cat_env = {
+                **env,
+                **category_home(homes / category, staged_home),
+                **harness_env,
+            }
+            # Score the whole agent, as the baselines did, whatever this PC's RAM.
+            write_config_keys(Path(cat_env["GAIA_HOME"]), harness_mode="full")
             if args.agent_model:
                 write_agent_model(Path(cat_env["GAIA_HOME"]), args.agent_model)
+            if args.harness:
+                write_config_keys(
+                    Path(cat_env["GAIA_HOME"]), flagship_agent=args.harness
+                )
             code = _run_category(category, cat_env, p, args)
             if code != 0:
                 failed.append(category)
@@ -367,6 +444,7 @@ def main() -> int:
             server.shutdown()
             server.server_close()
         shutil.rmtree(homes, ignore_errors=True)
+        shutil.rmtree(agent_root, ignore_errors=True)
 
 
 def scenarios_by_category(categories: list[str], wanted: list[str]) -> dict:
@@ -376,7 +454,9 @@ def scenarios_by_category(categories: list[str], wanted: list[str]) -> dict:
     ids = [i.strip() for value in wanted for i in value.split(",") if i.strip()]
     found = {c: [] for c in categories}
     for category in categories:
-        for path in sorted((REPO_ROOT / "eval" / "scenarios" / category).glob("*.yaml")):
+        for path in sorted(
+            (REPO_ROOT / "eval" / "scenarios" / category).glob("*.yaml")
+        ):
             sid = yaml.safe_load(path.read_text(encoding="utf-8")).get("id")
             if sid in ids:
                 found[category].append(sid)
@@ -400,6 +480,46 @@ def category_home(cat_home: Path, staged_home: Path) -> dict[str, str]:
     if (staged_home / "skills").is_dir():
         shutil.copytree(staged_home / "skills", cat_home / "skills")
     return env_for(cat_home)
+
+
+#: The variable each native harness's daemon lookup reads its program from.
+HARNESS_PATH_ENV = {"gaiacpp": "GAIA_GAIACPP_PATH"}
+
+
+def harness_setup(name: str | None, binary: Path | None) -> dict[str, str]:
+    """The environment every category's backend needs to run harness *name*."""
+    if not name:
+        if binary is not None:
+            raise SystemExit("--harness-binary needs --harness naming its harness.")
+        return {}
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+    from gaia.harnesses import HARNESSES, UNPROVEN_HARNESS_ENV, harness
+
+    known = harness(name)
+    if known is None:
+        raise SystemExit(
+            f"--harness {name!r} is not a harness; choose one of "
+            f"{', '.join(h.name for h in HARNESSES)}."
+        )
+    env: dict[str, str] = {}
+    if not known.runnable:
+        env[UNPROVEN_HARNESS_ENV] = name
+    if not known.native:
+        if binary is not None:
+            raise SystemExit(f"{name} is not a native harness; drop --harness-binary.")
+        return env
+    if name not in HARNESS_PATH_ENV:
+        raise SystemExit(
+            f"This checkout can't start {name} yet: the daemon has no way to find its "
+            "program. That comes with the routing for it."
+        )
+    if binary is None or not binary.is_file():
+        raise SystemExit(
+            f"--harness {name} needs --harness-binary pointing at its program"
+            + (f" ({binary} is not a file)." if binary is not None else ".")
+        )
+    env[HARNESS_PATH_ENV[name]] = str(binary.resolve())
+    return env
 
 
 def write_agent_model(cat_home: Path, model: str) -> None:
@@ -459,14 +579,14 @@ def _run_category(category: str, env: dict, p: dict, args) -> int:
                 raise SystemExit(f"Backend not healthy in 10 min; see {log_path}")
             time.sleep(3)
         if p["memory"]:
-            _enable_memory(p["backend"])
-        _require_empty_memory(p["backend"], Path(env["GAIA_MEMORY_DB"]), category)
+            _enable_memory(p["backend"], env)
+        _require_empty_memory(p["backend"], Path(env["GAIA_MEMORY_DB"]), category, env)
 
         print(f"=== {category}  (GAIA_HOME={cat_home})", flush=True)
         with open(args.out / f"{category}.log", "w", encoding="utf-8") as log:
             code = subprocess.run(
                 [
-                    "gaia",
+                    *GAIA_CLI,
                     "eval",
                     "agent",
                     "--category",
@@ -482,7 +602,11 @@ def _run_category(category: str, env: dict, p: dict, args) -> int:
                     ),
                     *(
                         ["--scenario", ",".join(ids)]
-                        if (ids := getattr(args, "scenarios_by_category", {}).get(category))
+                        if (
+                            ids := getattr(args, "scenarios_by_category", {}).get(
+                                category
+                            )
+                        )
                         else []
                     ),
                     *p["extra_args"],
@@ -508,7 +632,7 @@ def _run_category(category: str, env: dict, p: dict, args) -> int:
             )
         # The daemon the backend spawned lives in this home; stop it there.
         subprocess.run(
-            ["gaia", "daemon", "stop"],
+            [*GAIA_CLI, "daemon", "stop"],
             cwd=REPO_ROOT,
             env=env,
             check=False,
@@ -558,10 +682,12 @@ def _keep_home(cat_home: Path, dest: Path) -> Path:
     return dest
 
 
-def _require_empty_memory(backend: str, memory_db: Path, category: str) -> None:
+def _require_empty_memory(
+    backend: str, memory_db: Path, category: str, env: dict
+) -> None:
     """Refuse to run *category* unless the backend's own memory store is empty."""
     req = urllib.request.Request(
-        f"{backend}/api/memory/stats", headers={"X-Gaia-UI": "1"}
+        f"{backend}/api/memory/stats", headers=_ui_headers(env)
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         stats = json.loads(resp.read())

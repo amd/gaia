@@ -7,6 +7,7 @@
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const { runInSandbox } = require("./_helpers/vm-module.cjs");
 const { EventEmitter } = require("events");
 
 const installerPath = path.resolve(__dirname, "../../src/gaia/apps/webui/services/backend-installer.cjs");
@@ -66,6 +67,7 @@ function load({ shipsCore = true, flagship = false, env = {}, files: given = {} 
     process: { platform: "linux", arch: "x64", env, resourcesPath: "/app/resources" },
     setTimeout, clearTimeout, queueMicrotask, URL,
     require: (n) => {
+      if (n === "./gaia-home.cjs") return runInSandbox(path.join(path.dirname(installerPath), n), context);
       if (n === "fs") return fakeFs;
       if (n === "path") return path.posix;
       if (n === "os") return { ...require("os"), homedir: () => "/fixture" };

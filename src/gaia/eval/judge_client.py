@@ -36,14 +36,11 @@ from dataclasses import dataclass
 from gaia.env import load_env
 from gaia.eval.claude_credential import (  # noqa: F401  # pylint: disable=unused-import
     API_KEY_VAR,
-    MISSING_CREDENTIAL_ERROR,
-    TOKEN_WITHOUT_CLI_ERROR,
     announce,
-    credential_present,
     resolve_claude_credential,
 )
 from gaia.eval.claude_usage import TOKEN_FIELDS, usage_from_cli
-from gaia.eval.config import DEFAULT_CLAUDE_MODEL, claude_pricing
+from gaia.eval.config import DEFAULT_EVAL_MODEL, claude_pricing
 from gaia.llm.local_only import assert_provider_permitted
 from gaia.logger import get_logger
 
@@ -68,16 +65,6 @@ _JUDGE_SYSTEM_PROMPT = (
 _DISALLOWED_TOOLS = (
     "Bash,Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit"
 )
-
-
-def judge_credential_present() -> bool:
-    """True when some credential could drive the judge.
-
-    The eval report scripts guard on this before spending Lemonade time. It
-    deliberately does not say whether the credential will be *accepted* — for
-    that, probe it (see :func:`probe_judge_credential`).
-    """
-    return credential_present()
 
 
 @dataclass(frozen=True)
@@ -105,7 +92,7 @@ class ClaudeCliClient:
                 "See src/gaia/eval/judge_client.py for how the transport is "
                 "selected."
             )
-        self.model = model or DEFAULT_CLAUDE_MODEL
+        self.model = model or DEFAULT_EVAL_MODEL
         claude_pricing(self.model)
         self.timeout = timeout
         # An empty cwd is what keeps the repo's CLAUDE.md out of the judge's
@@ -320,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--model",
         default=None,
-        help=f"Judge model id (default: {DEFAULT_CLAUDE_MODEL}).",
+        help=f"Judge model id (default: {DEFAULT_EVAL_MODEL}).",
     )
     args = parser.parse_args(argv)
 

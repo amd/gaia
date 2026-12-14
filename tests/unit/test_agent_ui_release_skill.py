@@ -329,3 +329,16 @@ def _prompt(question: str, target: str) -> str:
 )
 def test_benchmark_driver_allows_only_the_task_folder(question, target, allowed):
     assert evals.approve(_prompt(question, target), TASK) is allowed
+
+
+def test_benchmark_driver_does_not_take_the_permissions_button_for_a_prompt():
+    """The composer's button is on every chat screen; a prompt is not."""
+    components = Path(__file__).parents[2] / "src/gaia/apps/webui/src/components"
+    chips = [
+        p
+        for p in components.glob("*.tsx")
+        if "composer-chip-permission" in p.read_text(encoding="utf-8")
+    ]
+    assert chips, "the composer's Permissions button changed its class"
+    assert ":not(.composer-chip)" in evals.PROMPT_SELECTOR
+    assert "[role=alertdialog]" in evals.PROMPT_SELECTOR

@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/amd/gaia/tui/internal/textutil"
 	"github.com/amd/gaia/tui/internal/ui/theme"
 )
 
@@ -136,6 +137,31 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"remove_skill":        RiskWrite,
 	// Erases every memory and past conversation; nothing brings them back.
 	"forget_everything": RiskDestructive,
+	// Private data on screen or clipboard, or a page in the user's own browser.
+	"read_clipboard":       RiskRead,
+	"list_windows":         RiskRead,
+	"write_clipboard":      RiskWrite,
+	"open_url":             RiskWrite,
+	"search_documentation": RiskExecute,
+	// gaiacpp's names for its gated tools.
+	"bash_execute":      RiskDestructive,
+	"file_write":        RiskWrite,
+	"file_edit":         RiskWrite,
+	"generate_image":    RiskWrite,
+	"take_screenshot":   RiskWrite,
+	"web_fetch":         RiskWrite,
+	"forget":            RiskDestructive,
+	"update_memory":     RiskWrite,
+	"remember":          RiskWrite,
+	"git_status":        RiskExecute,
+	"git_diff":          RiskExecute,
+	"git_log":           RiskExecute,
+	"git_show":          RiskExecute,
+	"create_automation": RiskWrite,
+	"edit_automation":   RiskWrite,
+	"pause_automation":  RiskWrite,
+	"resume_automation": RiskWrite,
+	"remove_automation": RiskDestructive,
 	// Not a tool: PathValidator asking to widen this session's scope by one path (reads and changes).
 	"allow_path_access": RiskAccess,
 	// Not a tool: the agent asking whether to read this folder's CLAUDE.md, AGENTS.md and skills.
@@ -160,8 +186,14 @@ var actionTitles = map[string]string{
 	"replace_function":     "Edit this file?",
 	"update_gaia_md":       "Update GAIA.md?",
 	"install_skill":        "Install this skill?",
+	"install_cli":          "Install this command line tool?",
 	"remove_skill":         "Remove this skill?",
 	"forget_everything":    "Erase all of GAIA's memory?",
+	"read_clipboard":       "Read your clipboard?",
+	"write_clipboard":      "Replace your clipboard?",
+	"list_windows":         "List your open windows?",
+	"open_url":             "Open this page in your browser?",
+	"search_documentation": "Search documentation online?",
 	"allow_path_access":    "Allow access to this location?",
 	"trust_project_folder": "Trust this folder's instructions and skills?",
 	"continue_long_turn":   "Keep going?",
@@ -171,6 +203,26 @@ var actionTitles = map[string]string{
 	"forward_message":      "Forward this email?",
 	"discard_draft":        "Delete this draft?",
 	"update_draft":         "Change this draft?",
+
+	// gaiacpp's names for its gated tools.
+	"bash_execute":      "Run this command?",
+	"file_write":        "Write this file?",
+	"file_edit":         "Edit this file?",
+	"take_screenshot":   "Take a screenshot?",
+	"generate_image":    "Create this image?",
+	"forget":            "Forget this memory?",
+	"update_memory":     "Change this memory?",
+	"remember":          "Save this to memory?",
+	"git_status":        "Run git in this repository?",
+	"git_diff":          "Run git in this repository?",
+	"git_log":           "Run git in this repository?",
+	"git_show":          "Run git in this repository?",
+	"web_fetch":         "Open this web page?",
+	"create_automation": "Create this automation?",
+	"edit_automation":   "Change this automation?",
+	"pause_automation":  "Pause this automation?",
+	"resume_automation": "Resume this automation?",
+	"remove_automation": "Remove this automation?",
 
 	"send-email/send_now":         "Send this email?",
 	"send-email/send_draft":       "Send this email?",
@@ -191,7 +243,11 @@ func ActionTitle(action string) string {
 	if title, ok := actionTitles[action]; ok {
 		return title
 	}
-	return "Allow " + action + "?"
+	// A connector's tools are named at runtime; the body shows the call.
+	if strings.HasPrefix(action, "mcp_") {
+		return "Use this connector tool?"
+	}
+	return "Allow " + strings.ReplaceAll(action, "_", " ") + "?"
 }
 
 // unboundedRiskActions are tiered Destructive because their name does not bound
@@ -200,6 +256,7 @@ func ActionTitle(action string) string {
 // or as code decides which text on screen the warning points at.
 var unboundedRiskActions = map[string]string{
 	"run_shell_command":   "command",
+	"bash_execute":        "command",
 	"wait_for_condition":  "command",
 	"run_python":          "code",
 	"execute_python_file": "code",
@@ -406,6 +463,9 @@ type ConfirmationModel struct {
 	action    string
 	summary   string
 	confirmID string
+	// fullSummary is the call uncut, when the agent's summary cut part of it.
+	// Shown in its place, and read to the end before y counts.
+	fullSummary string
 	// confirmURL is the resume-model seam (spec §5); deliverable is the
 	// live-channel one (the stdio control channel). Either makes the decision
 	// real; neither makes the modal a record of intent.
@@ -421,6 +481,9 @@ type ConfirmationModel struct {
 	// riskFromAgent is set when tier came from the agent reading the call,
 	// rather than this client guessing from the tool name.
 	riskFromAgent bool
+	// rerunQuestion says this call repeats an effect the user declined earlier
+	// in the turn (#9855). Empty on an ordinary prompt.
+	rerunQuestion string
 	// modeHint is the line naming the permission mode and the key that changes
 	// it. The chat view owns the mode, so it supplies the words.
 	modeHint string
@@ -476,6 +539,36 @@ func (m ConfirmationModel) WithRisk(risk string) ConfirmationModel {
 	return m
 }
 
+// WithRerunQuestion says on the card that this call repeats an effect the user
+// declined earlier in the turn. It is answered once or not at all: no scope is
+// on offer, whatever arrived, so "always" stays off the prompt.
+func (m ConfirmationModel) WithRerunQuestion(question string) ConfirmationModel {
+	m.rerunQuestion = strings.TrimSpace(question)
+	m.alwaysScope = ""
+	return m
+}
+
+// WithFullSummary takes the uncut text of a call whose summary hid part of it.
+// The card shows it instead and, when it doesn't fit, scrolls and holds y until
+// the end has been on screen, as an email does. Full access never shows a card,
+// so this costs it nothing.
+func (m ConfirmationModel) WithFullSummary(full string) ConfirmationModel {
+	if strings.TrimSpace(full) != "" && full != m.summary {
+		m.fullSummary = full
+	}
+	return m
+}
+
+// body is the text the card shows: the uncut call when there is one, never
+// carrying a terminal control from the agent.
+func (m ConfirmationModel) body() string {
+	text := m.summary
+	if m.fullSummary != "" {
+		text = m.fullSummary
+	}
+	return textutil.SanitizeTerminal(strings.TrimSpace(text))
+}
+
 // SetModeHint sets the line that names the permission mode on this prompt.
 func (m *ConfirmationModel) SetModeHint(hint string) { m.modeHint = hint }
 
@@ -521,8 +614,8 @@ func (m *ConfirmationModel) SetWidth(w int) {
 	m.markSeen()
 }
 
-// SetMaxRows tells the prompt how many rows it may use. A prompt that must be
-// read whole scrolls inside them; any other is left to the caller to clip.
+// SetMaxRows tells the prompt how many rows it may use. A prompt taller than
+// that scrolls inside them, so all of what is being approved can be read.
 func (m *ConfirmationModel) SetMaxRows(rows int) {
 	if rows < 1 {
 		rows = 1
@@ -532,7 +625,7 @@ func (m *ConfirmationModel) SetMaxRows(rows int) {
 }
 
 func (m ConfirmationModel) textLines() []string {
-	return strings.Split(WrapText(strings.TrimSpace(m.summary), m.innerWidth()), "\n")
+	return strings.Split(WrapText(m.body(), m.innerWidth()), "\n")
 }
 
 func (m ConfirmationModel) innerWidth() int {
@@ -544,14 +637,34 @@ func (m ConfirmationModel) innerWidth() int {
 
 // scrolls reports whether this prompt is shown as a window over its text.
 func (m ConfirmationModel) scrolls() bool {
-	return m.state == ConfirmationPending && wholeTextActions[m.action] &&
+	return m.state == ConfirmationPending &&
 		m.maxRows > 0 && lipgloss.Height(m.fullView()) > m.maxRows
 }
 
-// unread reports whether part of the text has not been on screen yet, which is
-// what keeps y from approving.
+// unread reports whether part of a text that must be read whole (an email, or
+// a call the agent's summary cut) has not been on screen yet, which is what
+// keeps y from approving.
 func (m ConfirmationModel) unread() bool {
-	return m.scrolls() && m.seen < len(m.textLines())
+	return m.mustReadWhole() && m.scrolls() && m.seen < len(m.textLines())
+}
+
+// mustReadWhole reports whether y waits until every line has been on screen.
+func (m ConfirmationModel) mustReadWhole() bool {
+	return wholeTextActions[m.action] || m.fullSummary != ""
+}
+
+// windowWarning is the risk sentence a scrolling prompt keeps under its text.
+func (m ConfirmationModel) windowWarning() string {
+	if m.tier != RiskDestructive {
+		return ""
+	}
+	inner := m.innerWidth()
+	warning := WrapText(destructiveWarning(m.action, m.riskFromAgent), inner)
+	// The warning yields before the text does.
+	if m.maxRows-lipgloss.Height(WrapText(m.styledKeyHint(), inner))-lipgloss.Height(warning) < 4 {
+		return ""
+	}
+	return warning
 }
 
 // windowLayout is the pieces of a scrolling prompt that fit in maxRows: the rows
@@ -560,6 +673,9 @@ func (m ConfirmationModel) unread() bool {
 func (m ConfirmationModel) windowLayout() (rows int, title, position bool) {
 	inner := m.innerWidth()
 	rows = m.maxRows - lipgloss.Height(WrapText(m.styledKeyHint(), inner))
+	if w := m.windowWarning(); w != "" {
+		rows -= lipgloss.Height(w)
+	}
 	title, position = true, true
 	titleRows := lipgloss.Height(WrapText(m.titleLine(), inner))
 	if rows-titleRows-1 >= 1 {
@@ -801,6 +917,9 @@ func (m ConfirmationModel) windowView() string {
 	if position {
 		lines = append(lines, confirmationHintStyle.Render(ansi.Truncate(m.positionLine(rows, len(text)), inner, "…")))
 	}
+	if w := m.windowWarning(); w != "" {
+		lines = append(lines, confirmationWarnStyle.Render(w))
+	}
 	lines = append(lines, lipgloss.PlaceVertical(
 		lipgloss.Height(WrapText(m.styledKeyHint(), inner)), lipgloss.Bottom,
 		WrapText(m.windowKeyHint(), inner)))
@@ -813,8 +932,11 @@ func (m ConfirmationModel) positionLine(rows, total int) string {
 		end = total
 	}
 	where := "lines " + strconv.Itoa(m.scroll+1) + "-" + strconv.Itoa(end) + " of " + strconv.Itoa(total)
-	if m.unread() {
+	if end < total || m.unread() {
 		return where + " · ↓ to read the rest"
+	}
+	if !m.mustReadWhole() && m.scroll > 0 {
+		return where + " · ↑ to go back"
 	}
 	return where + " · read to the end"
 }
@@ -837,9 +959,13 @@ func (m ConfirmationModel) fullView() string {
 	if m.calendarAccount != "" {
 		lines = append(lines, confirmationBodyStyle.Render(WrapText("Calendar: "+m.calendarAccount, inner)))
 	}
+	if said := m.rerunSaid(); said != "" {
+		// Said first: why this call is unusual, before what it would run.
+		lines = append(lines, "", confirmationBodyStyle.Render(WrapText(said, inner)))
+	}
 
 	// The call itself, once. The title already says what kind of action it is.
-	summary := strings.TrimSpace(m.summary)
+	summary := m.body()
 	if m.action == "continue_long_turn" {
 		summary = longTurnSummary(summary)
 	}
@@ -862,6 +988,17 @@ func (m ConfirmationModel) fullView() string {
 	lines = append(lines, m.resultOrHint(inner))
 
 	return confirmationPanelStyle.Width(m.width - confirmationBorderCols).Render(strings.Join(lines, "\n"))
+}
+
+// rerunSaid is the re-run question without its middle paragraph. The agent sets
+// the call off by blank lines, and the call is the card's own line — shown
+// twice it would read as two things to approve.
+func (m ConfirmationModel) rerunSaid() string {
+	paragraphs := strings.Split(strings.TrimSpace(m.rerunQuestion), "\n\n")
+	if len(paragraphs) <= 2 {
+		return textutil.SanitizeTerminal(strings.TrimSpace(m.rerunQuestion))
+	}
+	return textutil.SanitizeTerminal(strings.TrimSpace(paragraphs[0] + "\n\n" + paragraphs[len(paragraphs)-1]))
 }
 
 // longTurnSummary words the agent's every-N-steps check-in, whose arguments

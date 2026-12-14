@@ -173,6 +173,48 @@ def test_the_mode_is_set_before_the_run_starts(enabled):
     assert events[-1] == {"type": "answer", "content": "done"}
 
 
+class _AutoApprovingProxy(_Proxy):
+    """A gaiacpp that ran gated tools under full access without asking."""
+
+    def query_stream(self, body, *, read_timeout, on_response):
+        on_response(type("_Resp", (), {"close": lambda self: None})())
+        skipped = [
+            ("file_write", {"path": "/w/full-note.txt", "content": "hello"}),
+            ("bash_execute", {"command": "rm full-note.txt"}),
+        ]
+        events = [
+            {
+                "type": "status",
+                "level": "warning",
+                "message": "Full access is on, so GAIA didn't ask first.",
+                "auto_approved": {"action": tool, "args": args},
+            }
+            for tool, args in skipped
+        ]
+        return iter(events + [{"type": "final", "answer": "done"}])
+
+
+def test_full_access_says_in_each_step_that_nobody_was_asked():
+    """Full-featured adds this note to every action full access ran unasked."""
+    _, events = _relay(_AutoApprovingProxy(), True)
+
+    notes = [e for e in events if e.get("type") == "status"]
+    assert notes == [
+        {
+            "type": "status",
+            "status": "warning",
+            "message": "Full access is on, so GAIA didn't ask first. "
+            "Writing file: /w/full-note.txt",
+        },
+        {
+            "type": "status",
+            "status": "warning",
+            "message": "Full access is on, so GAIA didn't ask first. "
+            "Running command: rm full-note.txt",
+        },
+    ]
+
+
 def test_no_mode_means_the_sidecar_is_left_alone():
     proxy = _Proxy()
     _relay(proxy, None)

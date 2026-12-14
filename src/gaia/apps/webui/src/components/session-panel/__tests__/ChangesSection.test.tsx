@@ -272,6 +272,23 @@ describe('ChangesSection git', () => {
         expect(screen.getByText(/Switch to a new branch/)).toBeInTheDocument();
     });
 
+    it('says why it did not check a repo whose config names programs, and still offers the commit', async () => {
+        const why = "This repository's git settings name programs that `git status` would run, so GAIA didn't check which of these files are committed.";
+        mocked.getSessionGit.mockResolvedValue({
+            available: true,
+            repos: [{ ...REPO, uncommitted: [], status_unchecked: why }],
+        });
+        renderSection();
+        const commit = await screen.findByRole('button', { name: /Commit…/ });
+        expect(screen.getByText(why)).toBeInTheDocument();
+        expect(screen.queryByText(/· committed/)).not.toBeInTheDocument();
+        expect(commit).toBeEnabled();
+        fireEvent.click(commit);
+        const dialog = screen.getByRole('dialog', { name: 'Commit this chat’s changes' });
+        expect(within(dialog).getByRole('button', { name: 'Commit 3 files' })).toBeInTheDocument();
+        expect(mocked.commitChanges).not.toHaveBeenCalled();
+    });
+
     it('shows a refused commit in the dialog and keeps it open', async () => {
         mocked.commitChanges.mockRejectedValue(new Error('`git commit -F` failed: pre-commit hook failed'));
         renderSection();

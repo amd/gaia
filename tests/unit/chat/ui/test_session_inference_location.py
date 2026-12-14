@@ -148,7 +148,7 @@ class TestHybridSessionLocation:
 
         GaiaConfig(
             hybrid_cheap_model="Gemma-4-E4B-it-GGUF",
-            hybrid_strong_model="Qwen3.6-35B-A3B-GGUF",
+            hybrid_strong_model="Qwen4-35B-A3B-GGUF",
             hybrid_classifier_model="Gemma-4-E4B-it-GGUF",
         ).save()
         loc = session_inference_location(

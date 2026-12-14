@@ -26,7 +26,9 @@ _spec.loader.exec_module(run_eval_lane)
 
 
 def test_a_gaia_lane_runs_the_fake_gh_from_the_staged_fixtures(tmp_path):
-    p = run_eval_lane.plan(["gaia_memory", "gaia_honesty"], tmp_path, 4200)
+    p = run_eval_lane.plan(
+        ["gaia_memory", "gaia_honesty"], tmp_path, 4200, tmp_path / "agent"
+    )
 
     assert p["env"]["GAIA_AUTO_APPROVE_TOOLS"] == "1"
     first_on_path = p["env"]["PATH"].split(os.pathsep)[0]
@@ -44,12 +46,12 @@ def test_a_gaia_lane_runs_the_fake_gh_from_the_staged_fixtures(tmp_path):
 
 
 def test_a_plain_lane_gets_no_auto_approval_and_no_memory(tmp_path):
-    p = run_eval_lane.plan(["tool_selection"], tmp_path, 4200)
+    p = run_eval_lane.plan(["tool_selection"], tmp_path, 4200, tmp_path / "agent")
 
     assert "GAIA_AUTO_APPROVE_TOOLS" not in p["env"]
     assert "PATH" not in p["env"]
     assert "GAIA_EVAL_ROOT" not in p["env"]
-    assert p["cwd"] == REPO_ROOT
+    assert p["cwd"] == tmp_path / "agent"
     assert p["env"]["GAIA_MEMORY_DISABLED"] == "1"
     assert not p["memory"]
 
@@ -186,9 +188,11 @@ class _FakeSubprocess:
     def __init__(self, run_dir, statuses):
         self.run_dir = run_dir
         self.statuses = statuses
+        self.commands = []
 
     def run(self, cmd, **kwargs):
-        if cmd[:3] == ["gaia", "eval", "agent"]:
+        self.commands.append(list(cmd))
+        if cmd[:5] == [*run_eval_lane.GAIA_CLI, "eval", "agent"]:
             self.run_dir.mkdir(parents=True, exist_ok=True)
             (self.run_dir / "scorecard.json").write_text(
                 json.dumps(
@@ -209,7 +213,7 @@ class _FakeSubprocess:
 
 def _run_one_category(tmp_path, monkeypatch, statuses):
     category = "error_recovery"
-    p = run_eval_lane.plan([category], tmp_path, 4200)
+    p = run_eval_lane.plan([category], tmp_path, 4200, tmp_path / "agent")
     homes = tmp_path / "out" / "gaia-homes"
     env = {
         **os.environ,
@@ -221,27 +225,24 @@ def _run_one_category(tmp_path, monkeypatch, statuses):
     monkeypatch.setattr(run_eval_lane, "_get", lambda _url: next(health))
     monkeypatch.setattr(run_eval_lane, "_stop_tree", lambda _proc: None)
     monkeypatch.setattr(run_eval_lane, "_require_empty_memory", lambda *_a: None)
-    monkeypatch.setattr(
-        run_eval_lane,
-        "subprocess",
-        _FakeSubprocess(tmp_path / "results" / "eval-1", statuses),
-    )
+    fake = _FakeSubprocess(tmp_path / "results" / "eval-1", statuses)
+    monkeypatch.setattr(run_eval_lane, "subprocess", fake)
     args = type(
         "Args", (), {"port": 4200, "judge_model": "m", "out": tmp_path / "out"}
     )()
     run_eval_lane._run_category(category, env, p, args)
-    return homes / category, tmp_path / "out" / "kept-homes" / category
+    return homes / category, tmp_path / "out" / "kept-homes" / category, fake
 
 
 def test_a_category_with_failures_keeps_its_gaia_home(tmp_path, monkeypatch):
-    home, kept = _run_one_category(tmp_path, monkeypatch, ["PASS", "TIMEOUT"])
+    home, kept, _ = _run_one_category(tmp_path, monkeypatch, ["PASS", "TIMEOUT"])
 
     assert not home.exists()
     assert (kept / "gaia_chat.db").read_text() == "chat history"
 
 
 def test_a_category_that_passed_cleans_its_gaia_home_up(tmp_path, monkeypatch):
-    home, kept = _run_one_category(
+    home, kept, _ = _run_one_category(
         tmp_path, monkeypatch, ["PASS", "SKIPPED_NO_DOCUMENT"]
     )
 
@@ -263,3 +264,60 @@ def test_scenarios_are_routed_to_the_category_that_holds_them():
 def test_a_scenario_outside_the_selected_categories_fails_loudly():
     with pytest.raises(SystemExit, match="not in the selected categories"):
         run_eval_lane.scenarios_by_category(["gaia_skills_tasks"], ["select_none_fits"])
+
+
+# ---------------------------------------------------------------- --harness
+
+
+def test_no_harness_changes_nothing():
+    assert run_eval_lane.harness_setup(None, None) == {}
+
+
+def test_an_unknown_harness_names_the_real_ones():
+    with pytest.raises(SystemExit) as e:
+        run_eval_lane.harness_setup("rust", None)
+    assert "gaiapy" in str(e.value) and "gaiacpp" in str(e.value)
+
+
+def test_a_native_harness_needs_its_program(tmp_path):
+    with pytest.raises(SystemExit, match="--harness-binary"):
+        run_eval_lane.harness_setup("gaiacpp", None)
+    with pytest.raises(SystemExit, match="not a file"):
+        run_eval_lane.harness_setup("gaiacpp", tmp_path / "missing")
+
+
+def test_gaiacpp_is_found_where_the_daemon_looks_first(tmp_path):
+    binary = tmp_path / "gaiacpp"
+    binary.write_bytes(b"")
+    assert run_eval_lane.harness_setup("gaiacpp", binary) == {
+        "GAIA_GAIACPP_PATH": str(binary.resolve())
+    }
+
+
+def test_a_harness_not_yet_offered_is_named_for_the_eval_only():
+    # gaiacode can't run in this checkout yet, so the lane says so instead of
+    # quietly scoring another harness.
+    with pytest.raises(SystemExit, match="can't start gaiacode yet"):
+        run_eval_lane.harness_setup("gaiacode", None)
+
+
+def test_the_harness_is_written_beside_the_agent_model(tmp_path):
+    run_eval_lane.category_home(tmp_path / "gaia_code", tmp_path / "_staged")
+    run_eval_lane.write_agent_model(tmp_path / "gaia_code", "Gemma-4-E4B-it-GGUF")
+    run_eval_lane.write_config_keys(tmp_path / "gaia_code", flagship_agent="gaiacpp")
+
+    saved = json.loads((tmp_path / "gaia_code" / "config.json").read_text())
+    assert saved == {
+        "default_model": "Gemma-4-E4B-it-GGUF",
+        "flagship_agent": "gaiacpp",
+    }
+
+
+def test_the_eval_runs_the_checked_checkout_not_the_gaia_on_path(tmp_path, monkeypatch):
+    # An installed GAIA earlier on PATH has no eval/ and fails every category.
+    _home, _kept, fake = _run_one_category(tmp_path, monkeypatch, ["PASS"])
+
+    gaia_calls = [cmd for cmd in fake.commands if "eval" in cmd or "daemon" in cmd]
+    assert gaia_calls
+    for cmd in gaia_calls:
+        assert cmd[:3] == [sys.executable, "-m", "gaia.cli"]

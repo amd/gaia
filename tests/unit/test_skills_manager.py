@@ -10,6 +10,7 @@ Every test runs from a cold state: roots live under ``tmp_path`` and the real
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,15 +37,6 @@ from gaia.skills.manager import (
 from tests.unit.skills_helpers import copy_fixture, isolated_manager, write_skill_dir
 
 pytestmark = pytest.mark.usefixtures("user_terminal")
-
-
-@pytest.fixture(autouse=True)
-def _clean_tool_registry():
-    """Restore ``_TOOL_REGISTRY`` after any test that registers skill tools."""
-    before = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(before)
 
 
 @pytest.fixture
@@ -232,6 +224,267 @@ def test_invalid_claude_import_warns_once_and_is_tagged_as_import(roots):
     assert list(manager.import_discovery_errors) == [str(roots["claude"] / "theirs")]
     assert log.warning.call_count == 1  # the import, once across rescans
     assert log.error.call_count == 3  # the user's own skill, every rescan
+
+
+# ----------------------------------------------------------------------
+# Claude Code plugins' skills
+# ----------------------------------------------------------------------
+
+
+def _skill_text(name: str, description: str, body: str = "Steps.") -> str:
+    return f"---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"
+
+
+@pytest.fixture
+def claude_home(tmp_path, monkeypatch):
+    """A HOME whose Claude Code has one enabled and one disabled plugin."""
+    home = tmp_path / "home"
+    cache = home / ".claude" / "plugins" / "cache" / "market"
+    garden = cache / "garden-kit" / "1.0.0"
+    write_skill_dir(
+        garden / "skills",
+        "plant-care",
+        _skill_text("plant-care", "Care for a houseplant.", "PLANT-CARE-BODY"),
+    )
+    old = cache / "old-tools" / "0.1.0"
+    write_skill_dir(old / "skills", "legacy", _skill_text("legacy", "Old reports."))
+    # A plugin whose manifest points at a root SKILL.md, as humanizer's does.
+    solo = cache / "solo" / "2.0.0"
+    write_skill_dir(solo.parent, "2.0.0", _skill_text("solo", "One skill."))
+    (solo / ".claude-plugin").mkdir()
+    (solo / ".claude-plugin" / "plugin.json").write_text(
+        '{"name": "solo", "skills": ["./"]}', encoding="utf-8"
+    )
+    registry = home / ".claude" / "plugins" / "installed_plugins.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "plugins": {
+                    f"{name}@market": [{"scope": "user", "installPath": str(path)}]
+                    for name, path in (
+                        ("garden-kit", garden),
+                        ("old-tools", old),
+                        ("solo", solo),
+                    )
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (home / ".claude" / "settings.json").write_text(
+        json.dumps(
+            {"enabledPlugins": {"garden-kit@market": True, "old-tools@market": False}}
+        ),
+        encoding="utf-8",
+    )
+    write_skill_dir(
+        home / ".claude" / "skills", "notes", _skill_text("notes", "Take notes.")
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.chdir(tmp_path)
+    return home
+
+
+def default_manager(tmp_path):
+    return SkillManager(user_skills_root=tmp_path / "gaia-home" / "skills")
+
+
+def test_enabled_plugins_skills_are_named_as_claude_code_names_them(
+    claude_home, tmp_path
+):
+    manager = default_manager(tmp_path)
+
+    skills = {s.name: s for s in manager.list_skills()}
+    assert sorted(skills) == ["garden-kit:plant-care", "notes", "solo:solo"]
+    plant = skills["garden-kit:plant-care"]
+    assert (plant.root, plant.read_only) == (ROOT_CLAUDE_IMPORT, True)
+    loaded = manager.load("garden-kit:plant-care")
+    assert loaded.name == "garden-kit:plant-care"
+    assert "PLANT-CARE-BODY" in loaded.body
+
+
+def test_a_one_skill_plugin_in_its_version_folder_logs_no_warning(
+    claude_home, tmp_path
+):
+    with patch("gaia.skills.format.log") as log:
+        skills = {s.name: s for s in default_manager(tmp_path).list_skills()}
+
+    assert skills["solo:solo"].description == "One skill."
+    log.warning.assert_not_called()
+
+
+def test_a_projects_settings_turn_plugins_on_and_off_over_the_users(
+    claude_home, tmp_path
+):
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps(
+            {"enabledPlugins": {"garden-kit@market": False, "old-tools@market": True}}
+        ),
+        encoding="utf-8",
+    )
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills", project_dir=project
+    )
+    assert "garden-kit:plant-care" not in {s.name for s in manager.list_skills()}
+    assert "old-tools:legacy" in {s.name for s in manager.list_skills()}
+
+    (project / ".claude" / "settings.local.json").write_text(
+        json.dumps({"enabledPlugins": {"garden-kit@market": True}}), encoding="utf-8"
+    )
+    names = {s.name for s in manager.reload().values()}
+    assert {"garden-kit:plant-care", "old-tools:legacy"} <= names
+
+    (project / ".claude" / "settings.local.json").write_text("[", encoding="utf-8")
+    with patch("gaia.skills.manager._WARNED_IMPORT_ERRORS", set()):
+        names = {s.name for s in manager.reload().values()}
+    assert not any(":" in name for name in names)
+
+
+def test_an_untrusted_project_adds_no_skills_and_no_plugin_settings(
+    claude_home, tmp_path
+):
+    project = tmp_path / "project"
+    write_skill_dir(project / ".claude" / "skills", "demo", _skill_text("demo", "D."))
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"old-tools@market": True}}), encoding="utf-8"
+    )
+    trusted = {"value": False}
+    asked = []
+
+    def project_trusted(folder):
+        asked.append(folder)
+        return trusted["value"]
+
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills",
+        project_dir=project,
+        project_trusted=project_trusted,
+    )
+    names = {s.name for s in manager.list_skills()}
+    assert "demo" not in names and "old-tools:legacy" not in names
+    assert {"notes", "garden-kit:plant-care"} <= names
+    assert asked[0] == project
+    assert manager.withheld_project_folder() == project
+    assert manager.withheld_project_skills() == ["demo"]
+    with pytest.raises(SkillNotFoundError) as exc:
+        manager.load("demo")
+    assert str(project) in str(exc.value) and "gaia trust add" in str(exc.value)
+    with pytest.raises(SkillNotFoundError, match="gaia skill create"):
+        manager.load("nothing-like-it")
+
+    trusted["value"] = True
+    names = {s.name for s in manager.reload().values()}
+    assert {"demo", "old-tools:legacy"} <= names
+    assert manager.withheld_project_skills() == []
+
+
+def _settings_only_project(tmp_path, filename):
+    """A project whose only Claude Code file turns the disabled plugin on."""
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / filename).write_text(
+        json.dumps({"enabledPlugins": {"old-tools@market": True}}), encoding="utf-8"
+    )
+    return project
+
+
+@pytest.mark.parametrize("filename", ["settings.json", "settings.local.json"])
+def test_an_untrusted_project_with_only_settings_turns_no_plugin_on(
+    claude_home, tmp_path, filename
+):
+    project = _settings_only_project(tmp_path, filename)
+    trusted = {"value": False}
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills",
+        project_dir=project,
+        project_trusted=lambda folder: trusted["value"],
+    )
+
+    names = {s.name for s in manager.list_skills()}
+    assert "old-tools:legacy" not in names
+    assert {"notes", "garden-kit:plant-care"} <= names
+    assert manager.withheld_project_folder() == project
+    assert manager.withheld_project_skills() == []
+    with pytest.raises(SkillNotFoundError, match="gaia skill create"):
+        manager.load("old-tools:legacy")
+
+    trusted["value"] = True
+    assert "old-tools:legacy" in {s.name for s in manager.reload().values()}
+    assert manager.withheld_project_folder() is None
+
+
+def test_a_trusted_project_with_only_settings_turns_its_plugins_on(
+    claude_home, tmp_path
+):
+    project = _settings_only_project(tmp_path, "settings.json")
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills",
+        project_dir=project,
+        project_trusted=lambda folder: True,
+    )
+
+    assert "old-tools:legacy" in {s.name for s in manager.list_skills()}
+    assert manager.withheld_project_folder() is None
+
+
+def test_a_project_with_no_claude_files_is_never_asked_about(claude_home, tmp_path):
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "agents.json").write_text("{}", encoding="utf-8")
+    asked = []
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills",
+        project_dir=project,
+        project_trusted=lambda folder: asked.append(folder) or False,
+    )
+
+    assert manager.withheld_project_folder() is None
+    assert {"notes", "garden-kit:plant-care"} <= {s.name for s in manager.list_skills()}
+    assert asked == []
+
+
+def test_the_home_folder_is_never_withheld_even_untrusted(claude_home, tmp_path):
+    asked = []
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills",
+        project_dir=claude_home,
+        project_trusted=lambda folder: asked.append(folder) or False,
+    )
+
+    assert manager.withheld_project_folder() is None
+    names = {s.name for s in manager.list_skills()}
+    assert {"notes", "garden-kit:plant-care"} <= names
+    assert asked == []
+
+
+def test_no_plugin_registry_means_no_plugin_skills(claude_home, tmp_path):
+    (claude_home / ".claude" / "plugins" / "installed_plugins.json").unlink()
+
+    with patch("gaia.skills.manager.log") as log:
+        names = [s.name for s in default_manager(tmp_path).list_skills()]
+
+    assert names == ["notes"]
+    log.warning.assert_not_called()
+
+
+def test_a_broken_plugin_registry_is_named_and_the_rest_still_list(
+    claude_home, tmp_path
+):
+    registry = claude_home / ".claude" / "plugins" / "installed_plugins.json"
+    registry.write_text("{not json", encoding="utf-8")
+
+    with (
+        patch("gaia.skills.manager.log") as log,
+        patch("gaia.skills.manager._WARNED_IMPORT_ERRORS", set()),
+    ):
+        names = [s.name for s in default_manager(tmp_path).list_skills()]
+
+    assert names == ["notes"]
+    assert log.warning.call_count == 1
+    assert str(registry) in log.warning.call_args.args[1]
 
 
 def test_reload_picks_up_a_new_skill(roots):
@@ -598,6 +851,7 @@ class _StubAgent:
     _active_skill_filter = None
 
     skill_manager = Agent.skill_manager
+    _project_skills_trusted = Agent._project_skills_trusted
     loaded_skills = Agent.loaded_skills
     granted_binaries = Agent.granted_binaries
     _tools_registry = Agent._tools_registry
@@ -854,3 +1108,40 @@ def _wait_for(predicate, timeout: float = 10.0) -> None:
             return
         time.sleep(0.1)
     raise AssertionError("Condition not met before the timeout")
+
+
+def test_a_tool_another_agent_registers_during_a_skill_load_is_kept(roots):
+    """Agents build without the loader's lock, so a skill load must not drop
+    a tool another thread registered while the skill's module was importing."""
+    import threading
+
+    from gaia.agents.base.tools import tool, tool_build
+    from gaia.skills import loader
+
+    copy_fixture("web-search", roots["user"])
+    skill = make_manager(roots).load("web-search")
+    real_import = loader._import_tools_module
+
+    def other_agent_build():
+        with tool_build():
+
+            @tool
+            def other_agents_tool() -> str:
+                """Another agent's tool."""
+                return "mine"
+
+    def import_while_another_agent_builds(*args):
+        module = real_import(*args)
+        builder = threading.Thread(target=other_agent_build)
+        builder.start()
+        builder.join()
+        return module
+
+    with patch.object(
+        loader, "_import_tools_module", import_while_another_agent_builds
+    ):
+        registered = register_skill_tools(skill)
+
+    assert set(registered) == {"web-search/search_web"}
+    assert _TOOL_REGISTRY["other_agents_tool"]["function"]() == "mine"
+    assert "search_web" not in _TOOL_REGISTRY
