@@ -592,4 +592,3 @@ class DeviceAccess:
                 if not was_waiting or e.code != "no_home_network":
                     raise
                 self._wait_for_home()
-

@@ -176,7 +176,9 @@ def test_a_device_closing_pairing_or_unpairing_another_is_listed(paired):
     """Each is audited and listed under the device that did it; the PC's own isn't."""
     app, _, clients, phone, tablet = paired
     ui = {"X-Gaia-UI": "1"}
-    assert clients["phone"].delete("/api/devices/pairing", headers=ui).status_code == 200
+    assert (
+        clients["phone"].delete("/api/devices/pairing", headers=ui).status_code == 200
+    )
     removed = clients["phone"].delete(f"/api/devices/{tablet}", headers=ui)
     assert removed.status_code == 200, removed.text
     assert clients["pc"].delete("/api/devices/pairing", headers=ui).status_code == 200
