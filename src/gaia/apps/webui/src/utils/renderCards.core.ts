@@ -42,6 +42,13 @@ export function truncationLabel(total: number): string {
     return `+${overflowCount(total)} more (truncated)`;
 }
 
+/** A diff line's class, from its fixed +/- prefix only: the line's text is untrusted. */
+export function lineClass(line: string): string {
+    if (line.startsWith('+')) return 'render-diff__line render-diff__line--added';
+    if (line.startsWith('-')) return 'render-diff__line render-diff__line--removed';
+    return 'render-diff__line';
+}
+
 export interface TablePayload {
     title?: string;
     columns: string[];
@@ -108,9 +115,9 @@ export function cardsFromSteps(steps: AgentStep[] | undefined): RenderCardData[]
 
 /** The cards a running turn has drawn so far: each `tool_result` with a non-empty render key. */
 export function cardsFromEvents(events: readonly StreamEvent[]): RenderCardData[] {
-    let cards: RenderCardData[] = [];
+    const cards: RenderCardData[] = [];
     for (const e of events) {
-        if (e.type === 'tool_result' && typeof e.render === 'string' && e.render.length > 0) cards = addCard(cards, { render: e.render, data: e.data });
+        if (e.type === 'tool_result' && typeof e.render === 'string' && e.render.length > 0) cards.push({ render: e.render, data: e.data });
     }
     return cards;
 }

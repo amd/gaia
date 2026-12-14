@@ -126,7 +126,7 @@
     font-size: 13px;
     font-family: var(--font-mono);
     background: var(--bg-secondary);
-    border: 1px solid var(--border-light);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-md);
     color: var(--text-primary);
     outline: none;
@@ -134,6 +134,8 @@
 }
 .model-input:focus {
     border-color: var(--accent);
+    outline: none;
+    box-shadow: 0 0 0 2px var(--accent);
 }
 .model-input::placeholder {
     color: var(--text-muted);
@@ -289,7 +291,7 @@
 .toggle-track {
     position: absolute;
     inset: 0;
-    background: var(--border);
+    background: var(--border-control);
     border-radius: 999px;
     transition: background var(--duration) var(--ease);
     cursor: pointer;

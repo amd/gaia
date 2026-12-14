@@ -305,7 +305,7 @@ describe('the pieces on this PC failing', () => {
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(2));
         expect(mockedApi.startSetup.mock.calls[1][0]).toBe(true);
         await screen.findByRole('button', { name: 'Start chatting' });
-        expect(screen.getByText(/Memory and document search won't work yet: they need graphics support and a small model on this PC\. Add the Documents and memory model in Settings → Agent & model/)).toBeInTheDocument();
+        expect(screen.getByText(/Memory and document search won't work yet: they need graphics support and a small model on this PC\. Add the Documents and memory model in Settings › Agent & model/)).toBeInTheDocument();
         // One line says where to add it; the extras' line would send the user to another pane.
         expect(screen.queryByText(/Not downloaded:/)).toBeNull();
     });

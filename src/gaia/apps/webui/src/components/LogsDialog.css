@@ -201,7 +201,7 @@
 .log-viewer-file select {
     max-inline-size: 100%;
     padding: 4px 8px;
-    border: 1px solid var(--border-light);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--bg-input);
     color: var(--text-primary);

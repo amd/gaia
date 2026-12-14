@@ -758,7 +758,7 @@ export function MemoryDashboard() {
             content: entry.content,
             category: entry.category,
             domain: entry.domain || '',
-            context: entry.context,
+            context: entry.context ?? '',
             entity: entry.entity || '',
             sensitive: entry.sensitive,
             due_at: entry.due_at || '',
@@ -1583,7 +1583,7 @@ export function MemoryDashboard() {
                                             <label>{t('mem.col.context')}</label>
                                             <input type="text" value={formData.context}
                                                 onChange={e => setFormData(prev => ({ ...prev, context: e.target.value }))}
-                                                placeholder="global" />
+                                                placeholder={t('mem.context.global')} />
                                         </div>
                                         <div className="mem-inline-form-row">
                                             <label>{t('mem.detail.domain')}</label>
@@ -1718,7 +1718,7 @@ export function MemoryDashboard() {
                                                                 </div>
                                                             </td>
                                                             <td>
-                                                                <span className="mem-date-cell"><Code value={entry.context} keys={CONTEXT_KEYS} /></span>
+                                                                <span className="mem-date-cell"><Code value={entry.context ?? ''} keys={CONTEXT_KEYS} /></span>
                                                             </td>
                                                             <td>
                                                                 {entry.entity ? (

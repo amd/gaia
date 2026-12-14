@@ -3,13 +3,15 @@
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+// Before api: api reaches chatStore through useT, so loading api first leaves the store the real one.
+import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
 import { ConnectionBanner } from '../ConnectionBanner';
 import { ErrorNotice, startHintText } from '../settings/ErrorNotice';
 import { tEn, translator } from '../../i18n/useT';
-import { useChatStore } from '../../stores/chatStore';
-import { useModelStore } from '../../stores/modelStore';
+import { resetModelRetryForTests, useModelStore } from '../../stores/modelStore';
 import type { SystemStatus } from '../../types';
+import { stripIsolates } from '../../i18n/registry';
 
 vi.mock('../../services/api', async (importOriginal) => {
     const real = await importOriginal<typeof api>();
@@ -213,7 +215,7 @@ describe('the model server is down', () => {
         const chosen = "The model server GAIA uses is at 127.0.0.1:4328. GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.";
         useChatStore.setState({ systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: chosen } as SystemStatus });
         const english = render(<ConnectionBanner />);
-        expect(english.container).toHaveTextContent(chosen);
+        expect(stripIsolates(english.container.textContent ?? '')).toContain(chosen);
         expect(english.container).not.toHaveTextContent('tray');
         english.unmount();
 
@@ -264,7 +266,7 @@ describe('the model server is down', () => {
         const service = 'If Lemonade is stopped, run `systemctl --user start lemond`. In Lemonade\'s model settings, set the context size to 32768 and reload the model. Starting an already running service does not change its context size.';
         useChatStore.setState({ systemStatus: { lemonade_running: false, lemonade_probe: 'down', start_command: null, start_instruction: service, start_hint_key: 'service_context', start_hint_params: { context_size: 32768, command: 'systemctl --user start lemond' } } as unknown as SystemStatus });
         const english = render(<ConnectionBanner />);
-        expect(english.container).toHaveTextContent(service);
+        expect(stripIsolates(english.container.textContent ?? '')).toContain(service);
         english.unmount();
 
         useChatStore.setState({ locale: 'ar' });
@@ -391,7 +393,7 @@ describe('context window too small', () => {
         } as SystemStatus });
         const { container } = render(<ConnectionBanner />);
         expect(screen.getByText(/LLM context window is too small/)).toBeInTheDocument();
-        expect(screen.getByText(/Settings → Advanced/)).toBeInTheDocument();
+        expect(screen.getByText(/Settings › Advanced/)).toBeInTheDocument();
         expect(container.querySelector('code')).toBeNull();
     });
 });
@@ -452,15 +454,42 @@ describe('a failed model download', () => {
         useModelStore.setState({ names: { [id]: 'gpt-oss 20B' } });
         useChatStore.setState({ systemStatus: { ...healthy, download_progress: progress('error', id) } as SystemStatus });
         render(<ConnectionBanner />);
-        expect(screen.getByRole('alert')).toHaveTextContent('Download of gpt-oss 20B failed. disk full');
+        expect(screen.getByRole('alert')).toHaveTextContent('Download of gpt-oss 20B failed.');
+        expect(screen.getByRole('alert')).toHaveTextContent('disk full');
         expect(screen.getByRole('alert')).not.toHaveTextContent('ggml');
         useModelStore.setState({ names: {} });
+    });
+
+    it('reads the model names itself, so a failed download shows the display name, not the id', async () => {
+        const id = 'Qwen3.6-35B-A3B-GGUF';
+        resetModelRetryForTests();
+        useModelStore.setState({ names: {} });
+        mocked.listProviderModels.mockResolvedValue({
+            provider: 'local', models: [{ id, display_name: 'Qwen 3.6 35B A3B' }],
+        } as never);
+        useChatStore.setState({ systemStatus: { ...healthy, download_progress: progress('error', id) } as SystemStatus });
+        render(<ConnectionBanner />);
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Download of Qwen 3.6 35B A3B failed.'));
+        expect(screen.getByRole('alert')).not.toHaveTextContent(id);
+        useModelStore.setState({ names: {} });
+    });
+
+    it('puts the server text on its own line, apart from the failure sentence', () => {
+        const text = 'Lemonade /pull returned 404: model not found';
+        useChatStore.setState({
+            systemStatus: { ...healthy, download_progress: { ...progress('error'), message: text } } as SystemStatus,
+        });
+        render(<ConnectionBanner />);
+        const detail = screen.getByText(text);
+        expect(detail).toHaveClass('connection-banner__detail');
+        expect(detail.parentElement).toHaveTextContent('Download of Gemma-4-E4B-it-GGUF failed.');
+        expect(detail.textContent).toBe(text);
     });
 
     it('says the download failed in the interface language', () => {
         useChatStore.setState({ locale: 'ar', systemStatus: { ...healthy, download_progress: progress('error') } as SystemStatus });
         render(<ConnectionBanner />);
-        expect(screen.getByRole('alert')).toHaveTextContent('تعذّر تنزيل');
+        expect(screen.getByRole('alert')).toHaveTextContent('فشل تنزيل');
         expect(screen.getByRole('button', { name: /إعادة المحاولة/ })).toBeInTheDocument();
         useChatStore.setState({ locale: 'en' });
     });

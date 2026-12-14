@@ -45,9 +45,8 @@
     transition: margin-inline-end var(--duration-slow) var(--ease);
 }
 
-/* Queued messages drop in, and their state change (queued → sending) eases. */
+/* Queued messages come and go through Presence; their state change (queued → sending) eases. */
 .queued-message {
-    animation: queueIn var(--duration) var(--ease);
     transition: border-color var(--duration) var(--ease), background var(--duration) var(--ease);
 }
 

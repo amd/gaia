@@ -3,7 +3,7 @@
 
 /** A message typed while GAIA answers is shown, offered to the running reply, and otherwise answered next. */
 
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView, QUEUE_BUSY_WAIT_MS } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
@@ -120,7 +120,7 @@ describe('messages typed during a reply', () => {
         expect(streams).toHaveLength(3);
         const answers = useChatStore.getState().messages.filter((m) => m.role === 'assistant').map((m) => m.content);
         expect(answers).toEqual(['ONE', 'TWO', 'THREE']);
-        expect(screen.queryByLabelText('Messages waiting to send')).toBeNull();
+        await waitFor(() => expect(screen.queryByLabelText('Messages waiting to send')).toBeNull());
     });
 
     it('go to the running reply only when the user asks, and show once it reads them', async () => {
@@ -141,7 +141,7 @@ describe('messages typed during a reply', () => {
             current().onAgentEvent({ type: 'followup_taken', text: 'also check the totals' } as StreamEvent);
         });
         expect(userBubbles()).toEqual(['first question', 'also check the totals']);
-        expect(screen.queryByLabelText('Messages waiting to send')).toBeNull();
+        await waitFor(() => expect(screen.queryByLabelText('Messages waiting to send')).toBeNull());
         expect(streams).toHaveLength(1);
     });
 
@@ -154,7 +154,7 @@ describe('messages typed during a reply', () => {
             fireEvent.click(screen.getByText('Add to this reply'));
         });
         expect(screen.getByText("Can't add to this reply; it will send when the reply ends.")).toBeTruthy();
-        expect(screen.queryByText('Queued. Sends when this reply ends.')).toBeNull();
+        await waitFor(() => expect(screen.queryByText('Queued. Sends when this reply ends.')).toBeNull());
 
         await act(async () => {
             current().onDone({ type: 'done', content: 'answer one', message_id: 2 } as StreamEvent);
@@ -170,7 +170,7 @@ describe('messages typed during a reply', () => {
         await type('second');
 
         expect(screen.getByText('Queued. Sends when this reply ends.')).toBeTruthy();
-        expect(screen.queryByText('Add to this reply')).toBeNull();
+        await waitFor(() => expect(screen.queryByText('Add to this reply')).toBeNull());
 
         // The next reply starts fresh and may take them.
         await act(async () => {
@@ -207,7 +207,7 @@ describe('messages typed during a reply', () => {
         });
         expect(streams).toHaveLength(1);
         expect(screen.getByLabelText('Message')).toHaveProperty('value', 'never mind this');
-        expect(screen.queryByLabelText('Messages waiting to send')).toBeNull();
+        await waitFor(() => expect(screen.queryByLabelText('Messages waiting to send')).toBeNull());
     });
 
     it('wait and try again when the chat is still busy, instead of turning into an error', async () => {

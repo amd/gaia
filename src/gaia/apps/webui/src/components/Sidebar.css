@@ -182,14 +182,16 @@
     min-height: 34px;
     margin: 0 0 4px;
     padding: 0 8px;
-    border: 1px solid var(--border-light);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-md);
     background: var(--bg-primary);
     color: var(--text-muted);
 }
 
 .sb-search:focus-within {
-    border-color: var(--accent-light);
+    border-color: var(--accent);
+    outline: none;
+    box-shadow: 0 0 0 2px var(--accent);
 }
 
 .sb-search input {
@@ -435,6 +437,11 @@
     color: var(--danger);
 }
 
+/* Muted text falls under 4.5:1 on the selected row's fill. */
+.sb-row.is-active .sb-row-queue:not(.is-failed) {
+    color: var(--text-secondary);
+}
+
 /* The gloss's own muting drops the already-muted note below 4.5:1 on a selected row. */
 .sb-row-queue .i18n-gloss.i18n-gloss {
     color: var(--text-secondary);
@@ -665,14 +672,28 @@ html[dir='rtl'] .sb-row-menu-id {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 4px;
     padding: 8px;
     border-top: 1px solid var(--border-light);
+    container-type: inline-size;
+}
+
+/* 234px content = 250px sidebar less padding; the name starts to cut at ~246px. */
+@container (max-inline-size: 234px) {
+    .sb-bottom .sb-location-wrap {
+        flex-basis: 100%;
+    }
+
+    .sb-bottom .sb-bottom-actions {
+        margin-inline-start: auto;
+    }
 }
 
 /* Collapsed hides the chat list, so nothing else pushes the footer down. */
 .sb.is-collapsed .sb-bottom {
     flex-direction: column;
+    flex-wrap: nowrap;
     margin-top: auto;
 }
 

@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { ChevronRight, ShieldQuestion } from 'lucide-react';
 import {
     useNotificationStore,
@@ -24,14 +24,25 @@ import {
 } from './CalendarApproval';
 import { cmdReading, decodedPowerShell } from './shownText';
 import {
+    APPROVAL_ARM_MS,
+    argsText,
+    CODE_TOOLS,
     COMMAND_SUMMARY_TOOLS,
     EXACT_SUMMARY_TOOLS,
+    MAIL_ADDRESS_FIELDS,
+    MAIL_FIELDS,
     PROMPT_CODE_PREVIEW_LINES,
-    SCOPE_COMMAND_CHARS,
+    SCRIPT_UNREADABLE,
     formatCountdown,
+    shortCommand,
+    shortPath,
     shortScope,
+    shownField,
+    shownScript,
     splitCommandSummary,
-    summarize,
+    splitMailHeader,
+    summarizeField,
+    type MailHeader,
 } from '../utils/permissionPrompts.core';
 import { pluralKey, type MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
@@ -39,6 +50,7 @@ import { automationArgsPhrase } from '../utils/automationSchedule';
 import { MarkedText, markLtr } from './MarkedText';
 import { ChangePreview, fileChange } from './PermissionChangePreview';
 import { isForwardedNote, riskNoteText } from './riskNote';
+import { Presence } from './motion';
 import './PermissionPrompt.css';
 
 /** Auto's fixed reasons, shown in the user's language; the model's own is shown as written. */
@@ -49,86 +61,6 @@ const AUTO_REASONS: Record<string, MessageKey> = {
     check_failed: 'prompt.autoWhy.checkFailed',
     flagged_blank: 'prompt.autoWhy.flagged',
 };
-
-/** A command keeps its layout, a search query reads as prose, and anything else is a name. */
-function shownField(key: string, text: string): { shown: string; coded: boolean } {
-    if (COMMAND_ARG.test(key)) return { shown: visibleCommand(text), coded: unseenCommand(text) };
-    if (key === 'query') return { shown: visibleText(text, true), coded: unseen(text) };
-    return { shown: visibleStrict(text), coded: unseenStrict(text) };
-}
-
-/** Keys that hold a command, read with the command rule wherever they show. */
-const COMMAND_ARG = /^(command|cmd|argv)$/;
-
-/**
- * Keys read as a name or a command: `summarize`'s list less `query` (prose), plus any key
- * shaped like a path, folder, file, URL, name, id or move end, so a tool's `output_path`
- * or an MCP server's `destination` gets the name rule without being listed by hand.
- */
-const NAME_LIKE_ARG = new RegExp(
-    '^(command|cmd|argv|_site|to|from|href)$'
-    + '|(^|_)(files?|urls?|uris?|ids?|guids?|uuids?|cwds?|src|dest|source|destination|target|location|branch|repo)$'
-    + '|(paths?|dirs?|director(y|ies)|folders?|names?)(_hint)?$',
-);
-
-/** Whether a key, snake_case or camelCase (`baseURI`, `HTTPUrl`, `path2`), names a thing rather than holding prose. */
-function nameLikeArg(key: string): boolean {
-    const snake = key
-        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-        .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
-        .toLowerCase()
-        .replace(/\d+$/, '');
-    return NAME_LIKE_ARG.test(snake);
-}
-
-/** Nesting past this depth is printed without further indent, so the text stays as long as the payload. */
-const ARGS_INDENT_DEPTH = 64;
-
-/**
- * The arguments as `JSON.stringify(args, null, 2)` prints them, with each name-like string,
- * alone or in a list, marked with the main field's rule, so the expanded view reads like the
- * card above it. The rest — code, prose, the approved-exact text — stay as written for the
- * prose pass. Built with a stack, not recursion: no nesting depth can overflow it.
- */
-function argsText(args: Record<string, unknown>): string {
-    type Step = { text: string } | { key: string; value: unknown; indent: string; depth: number };
-    const out: string[] = [];
-    const steps: Step[] = [{ key: '', value: args, indent: '', depth: 0 }];
-    while (steps.length) {
-        const step = steps.pop()!;
-        if ('text' in step) {
-            out.push(step.text);
-            continue;
-        }
-        const { key, value, indent, depth } = step;
-        if (typeof value === 'string') {
-            out.push(JSON.stringify(nameLikeArg(key) ? shownField(key, value).shown : value));
-            continue;
-        }
-        if (value === null || typeof value !== 'object') {
-            out.push(JSON.stringify(value) ?? 'null');
-            continue;
-        }
-        const list = Array.isArray(value);
-        // A list's items keep its key's rule; an object's values take their own keys'.
-        const items: Array<[string, unknown]> = list
-            ? (value as unknown[]).map((item) => [key, item])
-            : Object.entries(value).filter(([, v]) => v !== undefined && typeof v !== 'function');
-        if (!items.length) {
-            out.push(list ? '[]' : '{}');
-            continue;
-        }
-        const inner = depth < ARGS_INDENT_DEPTH ? `${indent}  ` : indent;
-        const next: Step[] = [{ text: list ? '[' : '{' }];
-        items.forEach(([k, v], i) => {
-            next.push({ text: `${i ? ',' : ''}\n${inner}${list ? '' : `${JSON.stringify(k)}: `}` });
-            next.push({ key: k, value: v, indent: inner, depth: depth + 1 });
-        });
-        next.push({ text: `\n${indent}${list ? ']' : '}'}` });
-        for (let i = next.length - 1; i >= 0; i--) steps.push(next[i]);
-    }
-    return out.join('');
-}
 
 /** Automation write tools whose cadence, days, and action must stay visible instead of collapsing to `args.name`. */
 const AUTOMATION_WRITE_TOOLS = new Set(['create_automation', 'edit_automation']);
@@ -189,56 +121,6 @@ function AutomationFacts({ tool, args }: { tool: string; args: Record<string, un
     );
 }
 
-/** Tools that run code GAIA hands over whole (`CODE_SUMMARY_TOOLS` in sse_translation.py). */
-const CODE_TOOLS = new Set(['run_python', 'execute_python_file']);
-
-// The header lines `render_preview` in outgoing.py writes, longest label first so the regex picks it.
-const MAIL_FIELDS: ReadonlyArray<[string, MessageKey]> = [
-    ['Attachments left out, not sent', 'permission.mail.leftOut'],
-    ['Attachments', 'permission.mail.attachments'],
-    ['Subject', 'permission.mail.subject'],
-    ['Format', 'permission.mail.format'],
-    ['From', 'permission.mail.from'],
-    ['Bcc', 'permission.mail.bcc'],
-    ['Cc', 'permission.mail.cc'],
-    ['To', 'permission.mail.to'],
-];
-const MAIL_FIELD = new RegExp(`^(${MAIL_FIELDS.map(([label]) => label).join('|')}): (.*)$`);
-const MAIL_ADDRESS_FIELDS = new Set(['From', 'To', 'Cc', 'Bcc']);
-
-export interface MailHeader {
-    /** Text above the header, such as a note about hidden characters. */
-    before: string;
-    fields: Array<[label: string, value: string]>;
-    body: string;
-}
-
-/**
- * An email being approved, split into its header lines and its body so the
- * labels can be translated. Every value stays exactly as it will be sent.
- * `null` when the text is not a header GAIA wrote, which then shows whole.
- */
-export function splitMailHeader(text: string): MailHeader | null {
-    const lines = text.split('\n');
-    const opens = (line: string | undefined) => !!line && /^(From|To): /.test(line);
-    // Notes come first, each its own paragraph; the header is the first paragraph that opens like one.
-    let start = 0;
-    while (!opens(lines[start])) {
-        const gap = lines.indexOf('', start);
-        if (gap < 0) return null;
-        start = gap + 1;
-    }
-    const fields: MailHeader['fields'] = [];
-    let at = start;
-    for (; at < lines.length && lines[at] !== ''; at++) {
-        const match = MAIL_FIELD.exec(lines[at]);
-        if (!match) return null;
-        fields.push([match[1], match[2]]);
-    }
-    if (!fields.some(([label]) => label === 'To')) return null;
-    return { before: lines.slice(0, Math.max(0, start - 1)).join('\n'), fields, body: lines.slice(at + 1).join('\n') };
-}
-
 function MailFacts({ header }: { header: MailHeader }) {
     const t = useT();
     const key = new Map(MAIL_FIELDS);
@@ -254,49 +136,6 @@ function MailFacts({ header }: { header: MailHeader }) {
             ))}
         </dl>
     );
-}
-
-/** The tool whose prompt carries the file it runs (`SCRIPT_TOOL` in script_preview.py). */
-const SCRIPT_TOOL = 'execute_python_file';
-
-/** Why a script is not on its card (`unreadable` in script_preview.py), as message keys. */
-const SCRIPT_UNREADABLE = {
-    missing: 'prompt.scriptUnreadable.missing',
-    not_text: 'prompt.scriptUnreadable.not_text',
-    too_large: 'prompt.scriptUnreadable.too_large',
-    unreadable: 'prompt.scriptUnreadable.unreadable',
-} as const;
-
-/**
- * The script a file-running call runs, as GAIA read it when it built the prompt
- * (`SCRIPT_ARG` in call_risk.py): its text and the lines past the cap, or why there is none.
- */
-export function shownScript(tool: string | undefined, args: Record<string, unknown>): {
-    text: string | null;
-    hiddenLines: number;
-    unreadable: keyof typeof SCRIPT_UNREADABLE | null;
-} | null {
-    const script = args._script;
-    if (tool !== SCRIPT_TOOL || typeof script !== 'object' || script === null) return null;
-    const { text, hidden_lines: hidden, unreadable } = script as Record<string, unknown>;
-    if (typeof text === 'string') {
-        return { text, hiddenLines: typeof hidden === 'number' && hidden > 0 ? hidden : 0, unreadable: null };
-    }
-    const reason = typeof unreadable === 'string' && unreadable in SCRIPT_UNREADABLE
-        ? unreadable as keyof typeof SCRIPT_UNREADABLE
-        : 'unreadable';
-    return { text: null, hiddenLines: 0, unreadable: reason };
-}
-
-function shortCommand(cmd: string): string {
-    if (cmd.length <= SCOPE_COMMAND_CHARS) return cmd;
-    return `${cmd.slice(0, SCOPE_COMMAND_CHARS - 20)} … ${cmd.slice(-16)}`;
-}
-
-/** A grant's folder by its name alone, for a button; the full path stays in its tooltip. */
-function shortPath(path: string): string {
-    if (!/^(?:[A-Za-z]:)?[\\/]/.test(path)) return path;
-    return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
 /** Whether "Always allow" keeps the grant for every chat; the person's last choice, unticked at first. */
@@ -323,7 +162,7 @@ function saveEverywhere(on: boolean): void {
 /** Lines of code a prompt shows before "Show all". */
 export const CODE_PREVIEW_LINES = PROMPT_CODE_PREVIEW_LINES;
 
-export { formatCountdown, shortScope, splitCommandSummary };
+export { formatCountdown, shortScope, shownScript, splitCommandSummary, splitMailHeader, type MailHeader };
 
 /** Long text, collapsed past `previewLines` lines (the code a gated call runs, a tool's output). */
 export function CodeBlock({ code, previewLines = CODE_PREVIEW_LINES, testId = 'perm-code', exact = false, isolateRuns = false }: {
@@ -366,6 +205,8 @@ export function CodeBlock({ code, previewLines = CODE_PREVIEW_LINES, testId = 'p
  *
  * Enter never answers it: focus moves to the card, not a button, so a keystroke
  * meant for the composer can't approve. Esc denies; Tab reaches the buttons.
+ * A mouse or touch click counts only once the card has been still for APPROVAL_ARM_MS,
+ * since it appears where the transcript was; a keyboard or screen reader click counts at once.
  */
 export function PermissionPrompt({ sessionId }: { sessionId: string }) {
     const selector = useMemo(() => selectSessionPermissionPrompt(sessionId), [sessionId]);
@@ -418,7 +259,10 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
         ?? scopeText;
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
     const suggestAlways = !!scope && repeats > 0;
-    const [everywhere, setEverywhere] = useState(readEverywhere);
+    const [everywhereOn, setEverywhere] = useState(readEverywhere);
+    // The backend refuses "every chat" for a prompt it can't name, so one without an id isn't offered it.
+    const offerEverywhere = !!scope && !!notification.confirmId;
+    const everywhere = everywhereOn && offerEverywhere;
     const onEverywhere = (on: boolean) => {
         setEverywhere(on);
         saveEverywhere(on);
@@ -427,7 +271,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const args = notification.toolArgs ?? {};
     const hasArgs = Object.keys(args).length > 0;
     const showAutomationFacts = automation && hasAutomationFacts(args);
-    const field = automation ? { key: '', text: '' } : summarize(notification);
+    const field = automation ? { key: '', text: '' } : summarizeField(notification);
     const detail = field.text;
     // A call GAIA's own checks don't cover is approved on its exact text, once:
     // show that text unwrapped, the folder it runs in, and its risk note.
@@ -481,6 +325,32 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     // Take focus from the composer so its Enter can't land on a button here.
     useEffect(() => { cardRef.current?.focus({ preventScroll: true }); }, []);
 
+    // A ref for the check, so a click in the same frame as a resize reads it disarmed; state only marks the card.
+    const ready = useRef(false);
+    const [armed, setArmed] = useState(false);
+    useEffect(() => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const rearm = () => {
+            ready.current = false;
+            setArmed(false);
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+                ready.current = true;
+                setArmed(true);
+            }, APPROVAL_ARM_MS);
+        };
+        rearm();
+        // The composer pins the card from below, so the card or anything in its column (the composer, a notice, a
+        // queued message) changing size moves the buttons.
+        const card = cardRef.current;
+        const resized = card && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(rearm) : null;
+        for (const el of [card, card?.parentElement]) if (el) resized?.observe(el);
+        return () => {
+            clearTimeout(timer);
+            resized?.disconnect();
+        };
+    }, []);
+
     // The backend denies on its own when the wait runs out; this only shows it.
     useEffect(() => {
         if (deadline.current === null) return;
@@ -517,6 +387,12 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
         return () => window.removeEventListener('keydown', onKey, true);
     }, [answer, busy, remaining]);
 
+    // `detail` is 0 for a click from the keyboard or a screen reader, which is aimed by focus, not by position.
+    const clicked = (decision: PermissionDecision) => (e: ReactMouseEvent) => {
+        if (e.detail > 0 && !ready.current) return;
+        void answer(decision);
+    };
+
     const expired = remaining !== null && remaining <= 0;
     return (
         <section
@@ -525,6 +401,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
             className="perm-card"
             role="alertdialog"
             aria-labelledby={`perm-${notification.id}`}
+            data-armed={armed || undefined}
         >
             <div className="perm-card-head">
                 <ShieldQuestion size={16} className="perm-card-icon" aria-hidden="true" />
@@ -589,7 +466,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     <ChangePreview args={args} />
                 </div>
                 {remaining !== null && !expired && (
-                    <span className="perm-card-timer" title={t('prompt.timer')}>{formatCountdown(remaining)}</span>
+                    <span className="perm-card-timer" title={t('prompt.timer')}><MarkedText text={t('countdown.left', { time: markLtr(formatCountdown(remaining)) })} /></span>
                 )}
             </div>
             {hasArgs && !exactText && (
@@ -606,14 +483,14 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {showArgs && <pre dir="ltr" className="perm-card-pre"><IsolatedRuns text={visibleText(argsText(detailArgs), true)} /></pre>}
                 </div>
             )}
-            {suggestAlways && !expired && (
+            <Presence show={suggestAlways && !expired} kind="height">
                 <p className="perm-card-hint">
                     <MarkedText
                         text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say(everywhere ? 'prompt.alwaysHintEverywhere' : 'prompt.alwaysHint', { scope: alwaysHintScope })}`)}
                     />
                 </p>
-            )}
-            {scope && !expired && (
+            </Presence>
+            <Presence show={offerEverywhere && !expired} kind="height">
                 <label className="perm-card-everywhere">
                     <input
                         type="checkbox"
@@ -624,12 +501,12 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     />
                     <span>{t('prompt.everywhere')}</span>
                 </label>
-            )}
+            </Presence>
             {expired ? (
                 <p className="perm-card-detail">{t('prompt.expired')}</p>
             ) : (
                 <div className="perm-card-actions">
-                    <button type="button" className="perm-btn is-primary" onClick={() => answer('allow')} disabled={busy}>
+                    <button type="button" className="perm-btn is-primary" onClick={clicked('allow')} disabled={busy}>
                         {/* Granting a path lasts for the chat, as the question says. */}
                         {t(notification.tool === PROJECT_TRUST_TOOL ? 'prompt.trust.allow' : isPath ? 'prompt.allowForChat' : 'prompt.allowOnce')}
                     </button>
@@ -637,7 +514,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <button
                             type="button"
                             className={`perm-btn is-lasting${suggestAlways ? ' is-suggested' : ''}`}
-                            onClick={() => answer(everywhere ? 'always_everywhere' : 'always')}
+                            onClick={clicked(everywhere ? 'always_everywhere' : 'always')}
                             disabled={busy}
                             title={scopeText}
                             data-testid="perm-always"
@@ -645,12 +522,14 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             <span className="perm-btn-label"><MarkedText text={t(everywhere ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: alwaysButtonScope })} /></span>
                         </button>
                     )}
-                    <button type="button" className="perm-btn" onClick={() => answer('deny')} disabled={busy}>
+                    <button type="button" className="perm-btn" onClick={clicked('deny')} disabled={busy}>
                         {t('prompt.deny')}
                     </button>
                 </div>
             )}
-            {error && <p className="perm-card-error" role="alert">{error}</p>}
+            <Presence show={!!error} kind="height">
+                {error ? <p className="perm-card-error" role="alert">{error}</p> : null}
+            </Presence>
         </section>
     );
 }

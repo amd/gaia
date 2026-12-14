@@ -14,6 +14,9 @@ import { resetUiLocale, setUiLocale } from '../../test/dates';
 
 vi.mock('../../services/api');
 
+/** The library's attach notice; it is announced through the live region rather than a status role. */
+const targetNotice = () => document.querySelector('.doc-target-notice') as HTMLElement;
+
 const mockedApi = vi.mocked(api);
 
 const FRUIT: Document = {
@@ -49,10 +52,10 @@ describe('adding a copy of a file already in the library', () => {
 
         add('/tmp/pantry list 2.csv');
 
-        await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(
+        await waitFor(() => expect(targetNotice()).toHaveTextContent(
             'pantry list 2.csv has the same contents as fruit.csv, which is already in your library.',
         ));
-        expect(screen.getByRole('status')).toHaveTextContent('fruit.csv will be added to your next new chat.');
+        expect(targetNotice()).toHaveTextContent('fruit.csv will be added to your next new chat.');
     });
 
     it('keeps the plain notice when the same file is added again', async () => {
@@ -61,8 +64,8 @@ describe('adding a copy of a file already in the library', () => {
 
         add('/tmp/fruit.csv');
 
-        await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('fruit.csv will be added to your next new chat.'));
-        expect(screen.getByRole('status')).not.toHaveTextContent('same contents');
+        await waitFor(() => expect(targetNotice()).toHaveTextContent('fruit.csv will be added to your next new chat.'));
+        expect(targetNotice()).not.toHaveTextContent('same contents');
     });
 
     it('says it in Arabic too', async () => {
@@ -72,6 +75,6 @@ describe('adding a copy of a file already in the library', () => {
 
         add('/tmp/pantry list 2.csv');
 
-        await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/pantry list 2\.csv.*نفس محتوى.*fruit\.csv/s));
+        await waitFor(() => expect(targetNotice().textContent).toMatch(/pantry list 2\.csv.*نفس محتوى.*fruit\.csv/s));
     });
 });

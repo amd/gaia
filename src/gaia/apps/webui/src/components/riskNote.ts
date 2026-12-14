@@ -8,6 +8,7 @@ import type { Translate } from '../i18n/useT';
 const UNCHECKED = /^GAIA can't check where this command reads or writes: (.+)\. It can reach files outside the folders this chat may use(, and GAIA can't tell whether it goes online)?\.$/s;
 
 /** Fast and light's note on a reminder nothing can deliver yet (cpp `kUndeliveredNote`). */
+// english: matched against the agent's English note, never shown
 const UNDELIVERED = "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
 
 /** Its note on a web read that hands another address to a site (cpp `forwardingNote`). */

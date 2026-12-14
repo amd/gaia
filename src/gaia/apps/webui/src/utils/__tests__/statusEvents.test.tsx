@@ -39,6 +39,23 @@ it('does not write a warning over the progress row before it', () => {
     expect(screen.getByText(notice)).toBeVisible();
 });
 
+it('says an unanswered approval in the user language and keeps the raw line under Details', () => {
+    const ids = { current: 0 };
+    const raw = "Confirmation for 'write_file' timed out (600 s). Execution denied.";
+    applyStatusEvent({
+        type: 'status', status: 'warning', message: raw,
+        phase: 'confirm_timeout', tool: 'write_file', timeout_s: 600,
+    } as StreamEvent, ids);
+
+    const [step] = useChatStore.getState().agentSteps;
+    expect(step.label).toBe("You didn't answer in time, so GAIA didn't do this step.");
+    expect(step.detail).toBe(raw);
+    expect(step.success).toBe(false);
+    render(<AgentActivity steps={useChatStore.getState().agentSteps} isActive />);
+    expect(screen.getByText(step.label)).toBeVisible();
+    expect(screen.getByText(raw)).toBeInTheDocument();
+});
+
 const downloading = 'Downloading the speech model, one time — 37% of 1.6 GB';
 
 function runningTranscription(ids: { current: number }) {
@@ -147,6 +164,22 @@ it('translates gaiacpp reasoning progress and uses singular for 1 word', () => {
         .toBe('جارٍ الاستدلال — الكلمات حتى الآن: 1,234 (Reasoning — 1,234 words so far)');
 });
 
+it('says the queued-for-the-GPU line in the chosen language, from the position', () => {
+    const queued = { type: 'status', status: 'working', phase: 'queued', queue_position: 2, message: 'Waiting for the GPU — 2nd in line' } as StreamEvent;
+    applyStatusEvent(queued, { current: 0 });
+    expect(stripIsolates(useChatStore.getState().liveStatus ?? '')).toBe('Waiting for the GPU, #2 in line');
+
+    useChatStore.getState().resetStreaming();
+    useChatStore.getState().setLocale('ar');
+    applyStatusEvent(queued, { current: 0 });
+    expect(stripIsolates(useChatStore.getState().liveStatus ?? '')).toContain('في انتظار معالج الرسومات، رقم 2 في الدور');
+    useChatStore.getState().setLocale('en');
+});
+
+it('keeps the server message for a queued line without a position', () => {
+    applyStatusEvent({ type: 'status', status: 'working', phase: 'queued', message: 'Waiting for the GPU' } as StreamEvent, { current: 0 });
+    expect(useChatStore.getState().liveStatus).toBe('Waiting for the GPU');
+});
 
 describe('structured warning statuses (#7116)', () => {
     const warning = {

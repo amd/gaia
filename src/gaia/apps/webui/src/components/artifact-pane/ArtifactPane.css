@@ -148,14 +148,19 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    width: 18px;
-    height: 18px;
-    margin-inline-end: 4px;
-    border-radius: 4px;
+    box-sizing: border-box;
+    width: 24px;
+    height: 24px;
+    margin-block: -3px;
+    margin-inline: -3px 1px;
+    padding: 3px;
+    background-clip: content-box;
+    border-radius: 7px;
     color: var(--text-muted);
 }
 
-.dp-tab-close:hover { background: var(--bg-active); color: var(--text-primary); }
+
+.dp-tab-close:hover { background-color: var(--bg-active); color: var(--text-primary); }
 
 /* ── Bar: status, view switch, actions ──────────────────────────────── */
 

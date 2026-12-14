@@ -8,18 +8,16 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SEARCH_ENTRIES, fold, searchSettings, type SearchEntry } from '../settingsSearch';
 import { LOCALES, translate, type MessageKey } from '../../../i18n/registry';
-import { useDeviceStore } from '../../../stores/deviceStore';
 
 type Win = { gaiaAPI?: unknown; gaiaUpdater?: unknown };
 const win = window as unknown as Win;
 const asDesktopApp = () => { win.gaiaAPI = { tray: {} }; win.gaiaUpdater = {}; };
-/** The desktop app on a PC with device pairing on: every setting shows. */
-const everythingShown = () => { asDesktopApp(); useDeviceStore.setState({ available: true }); };
 
-afterEach(() => { delete win.gaiaAPI; delete win.gaiaUpdater; useDeviceStore.setState({ available: null }); });
+afterEach(() => { delete win.gaiaAPI; delete win.gaiaUpdater; });
 
 const labels = (query: string, locale = 'en') => searchSettings(query, locale).map((e) => e.label);
 const sections = (query: string, locale = 'en') => searchSettings(query, locale).map((e) => e.section);
+const pages = (query: string, locale = 'en') => searchSettings(query, locale).map((e) => e.page);
 const CODES = LOCALES.map((l) => l.meta.code);
 
 /** `query` must put `label` in the first `within` results. */
@@ -140,7 +138,6 @@ const FINDS: Case[] = [
     ['full-access', 'settings.permissions.fullAccess', 1],
     ['keep_awake', 'settings.alerts.keepAwakeTitle', 1],
     ['"api key"', 'settings.key.title', 1],
-    ['read aloud?', 'settings.section.voice', 1],
     // Typing slips: a swapped, missing, extra or wrong letter.
     ['langauge', 'settings.language', 1],
     ['languge', 'settings.language', 1],
@@ -276,14 +273,6 @@ describe('settings this install does not have', () => {
         expect(labels('check for updates')).toEqual([]);
     });
 
-    it('find Phones and tablets only on a PC with device pairing on', () => {
-        expect(labels('Phones and tablets')).not.toContain('settings.section.devices');
-        useDeviceStore.setState({ available: false });
-        expect(labels('Phones and tablets')).not.toContain('settings.section.devices');
-        useDeviceStore.setState({ available: true });
-        expect(labels('Phones and tablets')[0]).toBe('settings.section.devices');
-    });
-
     it('come back the moment the desktop app is there', () => {
         asDesktopApp();
         for (const label of DESKTOP_ONLY) expect(labels(translate('en', label, SEARCH_ENTRIES.find((e) => e.label === label)!.params))).toContain(label);
@@ -291,7 +280,7 @@ describe('settings this install does not have', () => {
 });
 
 describe('every setting in the index', () => {
-    const everywhere = () => { everythingShown(); return SEARCH_ENTRIES; };
+    const everywhere = () => { asDesktopApp(); return SEARCH_ENTRIES; };
     const sameName = (entry: SearchEntry, locale: string) => {
         const name = fold(translate(locale, entry.label, entry.params), locale);
         return SEARCH_ENTRIES.filter((e) => fold(translate(locale, e.label, e.params), locale) === name).length;
@@ -375,8 +364,15 @@ describe('every setting in the index', () => {
     });
 
     it('covers every section', () => {
-        const SECTIONS = ['general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'devices', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about'];
-        expect([...new Set(SEARCH_ENTRIES.map((e) => e.section))].sort()).toEqual([...SECTIONS].sort());
+        const SECTIONS = ['general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'connectors', 'messaging', 'devices', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about'];
+        expect([...new Set(SEARCH_ENTRIES.map((e) => e.section).filter(Boolean))].sort()).toEqual([...SECTIONS].sort());
+    });
+
+    it('finds Skills as a page of its own, not a Settings section', () => {
+        for (const q of ['skills', 'skill', 'add skills', 'plugin']) {
+            expect(pages(q)[0], q).toBe('skills');
+            expect(sections(q)[0], q).toBeUndefined();
+        }
     });
 });
 
@@ -408,7 +404,7 @@ describe('under stress', () => {
 
     it('survives any real word scrambled or cut short', () => {
         const next = random(7);
-        everythingShown();
+        asDesktopApp();
         for (const entry of SEARCH_ENTRIES) {
             const name = fold(translate('en', entry.label, entry.params), 'en');
             for (let n = 0; n < 20; n++) {

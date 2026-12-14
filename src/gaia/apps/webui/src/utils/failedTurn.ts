@@ -23,6 +23,7 @@ const NAMED_SETTINGS: Array<{ re: RegExp; section: SettingsSection; target: stri
     { re: /Settings\s*(?:>|›|→)\s*Advanced\s*(?:>|›|→)\s*Custom model ID/i, section: 'advanced', target: '[data-settings-target="custom-model"]' },
 ];
 
+// english: the backend's own prefix, matched against saved error text
 const START_PREFIX = 'Failed to start the query run:';
 const RAW_RE = /^(?:[A-Za-z_.]*(?:Error|Exception):|Failed to (?:preload|load|auto-download)\b)|Traceback \(most recent/;
 const RAW_MAX_CHARS = 1500;
@@ -36,11 +37,11 @@ const CONTEXT_RE = /context (?:window|size|length|limit)|exceeds the available c
 
 // Every tab by the English label it shows; Voice is shown as "Read aloud".
 const SECTION_LABELS: Record<string, SettingsSection> = {
-    general: 'general', setup: 'setup', 'agent & model': 'model', model: 'model', permissions: 'permissions', skills: 'skills',
+    general: 'general', setup: 'setup', 'agent & model': 'model', model: 'model', permissions: 'permissions',
     connectors: 'connectors', messaging: 'messaging', automations: 'automations', memory: 'memory',
     privacy: 'privacy', notifications: 'notifications', 'read aloud': 'voice', advanced: 'advanced', developer: 'developer', about: 'about',
 };
-const SECTION_RE = /Settings\s*(?:>|›|→)\s*(General|Setup|Agent & model|Model|Permissions|Skills|Connectors|Messaging|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
+const SECTION_RE = /Settings\s*(?:>|›|→)\s*(General|Setup|Agent & model|Model|Permissions|Connectors|Messaging|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
 
 function kindOf(text: string): FailedTurnKind {
     if (MODEL_UNAVAILABLE_RE.test(text)) return 'modelUnavailable';
@@ -69,10 +70,10 @@ export function describeFailedTurn(content: string): FailedTurn {
 
 /** The backend's outage sentences (`relay.py`, `surface_hints.py`), each with its key; a test pins the English. */
 export const SERVER_SENTENCES: ReadonlyArray<readonly [string, MessageKey]> = [
-    ["The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.", 'server.engineStartFailed'],
-    ["The model server isn't answering, so GAIA couldn't reply.", 'server.serverDown'],
-    ["Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.", 'server.serverDownHint'],
-    ["GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.", 'server.otherServerDownHint'],
+    ["The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.", 'server.engineStartFailed'], // english: matched against the backend's text
+    ["The model server isn't answering, so GAIA couldn't reply.", 'server.serverDown'], // english: matched against the backend's text
+    ["Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.", 'server.serverDownHint'], // english: matched against the backend's text
+    ["GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.", 'server.otherServerDownHint'], // english: matched against the backend's text
 ];
 
 /** *text* in the app's language when it is only the backend's outage sentences, else as written. */
@@ -100,6 +101,11 @@ const WONT_HELP_RE = /trying again won't help|resending it is refused again/i;
 export function retryWontHelp(content: string): boolean {
     const text = failedTurnDetails(content);
     return kindOf(text) === 'modelUnavailable' || WONT_HELP_RE.test(text);
+}
+
+/** The catalog key for a failed card's lead: an unclassified failure that cannot be retried must not say "try again". */
+export function failedTurnBodyKey(kind: FailedTurnKind, retryable: boolean): MessageKey {
+    return kind === 'unknown' && !retryable ? 'failedTurn.unknown.noRetryBody' : (`failedTurn.${kind}.body` as MessageKey);
 }
 
 /** The server's own words for Details, without the wrapper the app adds. */

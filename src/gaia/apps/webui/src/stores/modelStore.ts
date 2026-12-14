@@ -4,27 +4,17 @@
 /** The model new turns run on, and where it runs (this PC or a cloud provider). */
 
 import { forgetModelChecks } from './modelNeededStore';
+import { useEffect } from 'react';
 import { create } from 'zustand';
 import * as api from '../services/api';
 import { useChatStore } from './chatStore';
 import { log } from '../utils/logger';
-import { distinctLabels, sameModelId, shortModelName } from '../utils/modelList.core';
+import { distinctLabels, isPickWarmUp, sameModelId, shortModelName, type PickLoad, type PickLoadError } from '../utils/modelList.core';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import type { ActiveModel, Session, WarmUpStatus } from '../types';
 import type { RestoreFailure } from '../utils/restoreNotice';
 
-/** Why a pick's load failed: the backend's own reason, or a translated one when GAIA lost track. */
-export interface PickLoadError {
-    key?: 'banner.pickLoad.noReason' | 'banner.pickLoad.lostTrack' | 'banner.pickLoad.startFailed';
-    reason: string;
-}
-
-/** A local model picked from the list, loading in the background; `error` once that load failed. */
-export interface PickLoad {
-    model: string;
-    seconds: number;
-    error: PickLoadError | null;
-}
+export type { PickLoad, PickLoadError };
 
 interface ModelState {
     active: ActiveModel | null;
@@ -33,8 +23,8 @@ interface ModelState {
     restoreNotice: ({ ok: boolean } & RestoreFailure) | null;
     /** A model picked while a reply was running; applied when that reply ends. */
     queued: string | null;
-    /** Why applying the queued model failed, shown on the chip. */
-    queueError: string | null;
+    /** The queued model that could not be applied, and the server's reason, shown on the chip. */
+    queueError: { model: string; reason: string } | null;
     /** Friendly names the backend gave, by model id. */
     names: Record<string, string>;
     pickLoad: PickLoad | null;
@@ -85,11 +75,6 @@ export function resetModelRetryForTests(): void {
     dismissedRestore = null;
     namesRequested = false;
     pickLoadWatch += 1;
-}
-
-/** The pick's own warm-up: one on another model is still finishing, and the pick's runs next. */
-function isPickWarmUp(w: WarmUpStatus, model: string): boolean {
-    return !w.model || sameModelId(w.model, model);
 }
 
 /** Follow the backend's load of a picked local model until it is ready or has failed. */
@@ -218,7 +203,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
         } catch (err) {
             set({
                 queued: null,
-                queueError: `Couldn't switch to ${displayModelName(model)}: ${err instanceof Error ? err.message : String(err)}`,
+                queueError: { model, reason: err instanceof Error ? err.message : String(err) },
             });
         }
     },
@@ -283,6 +268,17 @@ export function useModelNames(): Record<string, string> {
     return useModelStore((s) => s.names);
 }
 
+/** useModelNames, plus a one-time read of the local names for a surface that can open before the model chip. */
+export function useLocalModelNames(): Record<string, string> {
+    const names = useModelNames();
+    useEffect(() => {
+        if (namesRequested) return;
+        namesRequested = true;
+        void loadLocalNames(useModelStore.getState().rememberNames);
+    }, []);
+    return names;
+}
+
 /** The friendly name the backend gave a model, else its short id. */
 export function displayModelName(model: string): string {
     const state = useModelStore.getState();
@@ -342,14 +338,14 @@ export function inferencePlace(
     if (active?.remote && !(pickIsStale && location?.inference_remote !== undefined)) {
         return {
             remote: true,
-            label: active.provider_name || 'a cloud provider',
+            label: active.provider_name || t.bare('mobileApp.settings.privacy.cloudProvider'),
             description: null,
         };
     }
     if (location?.inference_remote === true) {
         return {
             remote: true,
-            label: location.inference_provider_name || 'a cloud provider',
+            label: location.inference_provider_name || t.bare('mobileApp.settings.privacy.cloudProvider'),
             description: location.inference_description ?? null,
         };
     }
@@ -362,9 +358,6 @@ export function inferencePlace(
     }
     return null;
 }
-
-export const UNKNOWN_PLACE_TITLE =
-    "GAIA can't tell whether this chat is answered on this PC or by a cloud provider, so it isn't claiming either.";
 
 /** Place of inference for the open chat, from the backend's session location and the picked model. */
 export function useInferencePlace(): InferencePlace | null {

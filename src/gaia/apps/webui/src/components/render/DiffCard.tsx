@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { UnsupportedCard } from './UnsupportedCard';
-import { DIFF_HUNK_GAP, diffBodyLines, isDiffPayload, diffTitle } from '../../utils/renderCards.core';
-import { lineClass } from './primitiveShared';
+import { DIFF_HUNK_GAP, diffBodyLines, isDiffPayload, diffTitle, lineClass } from '../../utils/renderCards.core';
 import { visibleName } from '../CalendarApproval';
 
 /** *path* with a break opportunity after each separator, so it wraps between folders. */

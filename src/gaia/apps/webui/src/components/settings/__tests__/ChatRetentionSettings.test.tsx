@@ -58,6 +58,7 @@ describe('ChatRetentionSettings', () => {
         expect(days.value).toBe('30');
         fireEvent.change(days, { target: { value: '14' } });
         fireEvent.click(save);
+        fireEvent.click(screen.getByRole('button', { name: 'Delete old chats' }));
 
         await screen.findByText('Saved. No chat was older than 14 days, so none were deleted.');
         expect(api.updateChatRetention).toHaveBeenCalledWith(14);
@@ -90,6 +91,7 @@ describe('ChatRetentionSettings', () => {
         const { toggle, days, save } = await renderLoaded();
         fireEvent.click(toggle);
         fireEvent.click(save);
+        fireEvent.click(screen.getByRole('button', { name: 'Delete old chats' }));
 
         await waitFor(() => expect(screen.getByText(DAYS_ERROR)).toBeInTheDocument());
         expect(days).toHaveAttribute('aria-invalid', 'true');
@@ -109,6 +111,7 @@ describe('ChatRetentionSettings', () => {
         const { toggle, save } = await renderLoaded();
         fireEvent.click(toggle);
         fireEvent.click(save);
+        fireEvent.click(screen.getByRole('button', { name: 'Delete old chats' }));
 
         expect(await screen.findByRole('status')).toHaveTextContent(message);
         expect(api.updateChatRetention).toHaveBeenCalledWith(30);
@@ -133,5 +136,76 @@ describe('ChatRetentionSettings', () => {
         render(<ChatRetentionSettings />);
         expect(await screen.findByRole('alert')).toHaveTextContent('Could not read the old-chat setting: offline');
         expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    });
+
+    describe('asking before a save that can delete', () => {
+        const confirmYes = () => screen.getByRole('button', { name: 'Delete old chats' });
+
+        it('turning on asks; Cancel sends nothing, Confirm sends one PUT', async () => {
+            vi.mocked(api.updateChatRetention).mockResolvedValue({ days: 30, deleted: 0 });
+            const { toggle, save } = await renderLoaded();
+            fireEvent.click(toggle);
+            fireEvent.click(save);
+
+            expect(screen.getByRole('alertdialog')).toHaveTextContent(/Delete chats older than .*30.* days\?/);
+            fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+            expect(screen.queryByRole('alertdialog')).toBeNull();
+            expect(api.updateChatRetention).not.toHaveBeenCalled();
+
+            fireEvent.click(save);
+            fireEvent.click(confirmYes());
+            await waitFor(() => expect(api.updateChatRetention).toHaveBeenCalledTimes(1));
+            expect(api.updateChatRetention).toHaveBeenCalledWith(30);
+        });
+
+        it('Escape cancels without sending', async () => {
+            const { toggle, save } = await renderLoaded();
+            fireEvent.click(toggle);
+            fireEvent.click(save);
+            fireEvent.keyDown(document, { key: 'Escape' });
+            await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+            expect(api.updateChatRetention).not.toHaveBeenCalled();
+        });
+
+        it('lowering the days asks', async () => {
+            vi.mocked(api.getChatRetention).mockResolvedValue({ days: 90 });
+            vi.mocked(api.updateChatRetention).mockResolvedValue({ days: 30, deleted: 0 });
+            const { days, save } = await renderLoaded();
+            fireEvent.change(days, { target: { value: '30' } });
+            fireEvent.click(save);
+            expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+            expect(api.updateChatRetention).not.toHaveBeenCalled();
+            fireEvent.click(confirmYes());
+            await waitFor(() => expect(api.updateChatRetention).toHaveBeenCalledWith(30));
+        });
+
+        it('raising the days saves without asking', async () => {
+            vi.mocked(api.getChatRetention).mockResolvedValue({ days: 30 });
+            vi.mocked(api.updateChatRetention).mockResolvedValue({ days: 90, deleted: 0 });
+            const { days, save } = await renderLoaded();
+            fireEvent.change(days, { target: { value: '90' } });
+            fireEvent.click(save);
+            expect(screen.queryByRole('alertdialog')).toBeNull();
+            await waitFor(() => expect(api.updateChatRetention).toHaveBeenCalledWith(90));
+        });
+
+        it('turning off saves without asking', async () => {
+            vi.mocked(api.getChatRetention).mockResolvedValue({ days: 30 });
+            vi.mocked(api.updateChatRetention).mockResolvedValue({ days: 0, deleted: 0 });
+            const { toggle, save } = await renderLoaded();
+            fireEvent.click(toggle);
+            fireEvent.click(save);
+            expect(screen.queryByRole('alertdialog')).toBeNull();
+            await waitFor(() => expect(api.updateChatRetention).toHaveBeenCalledWith(0));
+        });
+
+        it('no change leaves Save disabled, so nothing asks or sends', async () => {
+            vi.mocked(api.getChatRetention).mockResolvedValue({ days: 30 });
+            const { save } = await renderLoaded();
+            expect(save).toBeDisabled();
+            fireEvent.click(save);
+            expect(screen.queryByRole('alertdialog')).toBeNull();
+            expect(api.updateChatRetention).not.toHaveBeenCalled();
+        });
     });
 });

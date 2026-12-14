@@ -11,14 +11,13 @@ import { getApiBase } from '../utils/apiBase';
 import { log } from '../utils/logger';
 import { noteBackendAnswer } from '../stores/uiAuthStore';
 import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
-import { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
+import { getT, type Translate } from '../i18n/useT';
+import { ApiError, isBareInternalError, parseErrorBody, parseErrorDetail, parseErrorFields, parseErrorStatus, StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
 
-// -- Helpers -------------------------------------------------------------------
+export { ApiError, parseErrorDetail, parseErrorFields, parseErrorStatus, StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
 
-export { parseErrorDetail, parseErrorStatus, parseErrorFields, ApiError, getFriendlyError, UI_HEADER, redactSecrets, apiFetch } from './apiFetch';
-import { parseErrorDetail, parseErrorStatus, parseErrorBody, isBareInternalError, ApiError, getFriendlyError, UI_HEADER, apiFetch } from './apiFetch';
-
-export { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
+export { getFriendlyError, UI_HEADER, redactSecrets, apiFetch } from './apiFetch';
+import { getFriendlyError, UI_HEADER, apiFetch } from './apiFetch';
 
 // -- System --------------------------------------------------------------------
 
@@ -98,9 +97,7 @@ export async function loadModelAskingFirst(
         return true;
     } catch (err) {
         if (!(err instanceof ApiError) || err.httpStatus !== 409) throw err;
-        if (!confirmLoad(`${err.detail}
-
-Load ${modelName} anyway?`)) return false;
+        if (!confirmLoad(`${err.detail}\n\n${getT()('settings.server.loadAnyway', { name: modelName })}`)) return false;
         await loadModel(modelName, ctxSize, true);
         return true;
     }
@@ -296,8 +293,9 @@ export async function updateSession(id: string, data: { title?: string; title_is
     return apiFetch('PUT', `/sessions/${id}`, data);
 }
 
-export async function deleteSession(id: string): Promise<void> {
-    await apiFetch('DELETE', `/sessions/${id}`);
+/** `keepalive` lets the request finish while the page is being closed. */
+export async function deleteSession(id: string, options?: { keepalive?: boolean }): Promise<void> {
+    await apiFetch('DELETE', `/sessions/${id}`, undefined, undefined, undefined, options?.keepalive);
     // Unsent text must not outlive the chat it was typed into.
     clearSavedDraft(chatDraftKey(id));
 }
@@ -483,6 +481,7 @@ export const QUEUED_IDLE_MS = 10 * 60_000;
 export const SEND_HEADER_TIMEOUT_MS = 90_000;
 /** When a send not yet started by the backend begins showing as waiting. */
 export const SEND_WAITING_NOTICE_MS = 3_000;
+// english: wire text that liveStatus.ts matches whole and shows in the chosen language
 export const SEND_WAITING_NOTICE_TEXT = 'Waiting for GAIA to start this answer…';
 /** An attach replays at once; a slower answer means the backend is stuck or unreachable. */
 export const ATTACH_HEADER_TIMEOUT_MS = 30_000;
@@ -847,7 +846,7 @@ export async function detachDocument(sessionId: string, documentId: string): Pro
 
 // -- File Browser -----------------------------------------------------------------
 
-/** On a paired device, file reads name the chat and see only its folders. */
+/** Away from the PC (mobile access, a paired device) file reads name the chat and see only its folders. */
 function withChat(params: URLSearchParams, sessionId?: string | null): URLSearchParams {
     if (sessionId) params.set('session_id', sessionId);
     return params;
@@ -926,6 +925,7 @@ export function uploadMedia(file: File, onProgress: (percent: number) => void, s
             if (event.lengthComputable) onProgress(Math.floor((event.loaded / event.total) * 100));
         };
         request.onerror = () => reject(new ApiError(getFriendlyError(0, 'network error'), 0, 'network error', null));
+        // english: callers match the AbortError name; this message is never shown
         request.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'));
         signal?.addEventListener('abort', () => request.abort());
         request.onload = () => {

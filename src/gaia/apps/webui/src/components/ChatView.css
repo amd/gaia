@@ -121,7 +121,7 @@
     font-weight: 500;
     font-family: var(--font-sans);
     padding: 4px 10px;
-    border: 1px solid var(--accent-solid);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-md);
     outline: none;
     width: 280px;
@@ -130,7 +130,8 @@
 }
 
 .title-edit:focus {
-    box-shadow: 0 0 0 3px var(--accent-ring);
+    outline: none;
+    box-shadow: 0 0 0 2px var(--accent);
 }
 
 /* ── Indexed documents context bar ───────────────────────────────── */

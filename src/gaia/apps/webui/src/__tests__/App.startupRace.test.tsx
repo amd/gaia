@@ -132,7 +132,7 @@ describe('startup before the backend listens', () => {
         );
         render(<App />);
         await advance(500);
-        expect(text()).toMatch(/Could not check whether GAIA is set up: Server error/);
+        expect(text()).toMatch(/Could not check whether GAIA is set up\.[\s\S]*Server error/);
     });
 
     it('says how long it has been waiting once the start runs past 10 s', async () => {

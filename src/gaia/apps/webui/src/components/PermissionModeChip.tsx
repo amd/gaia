@@ -1,16 +1,17 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, FolderLock, ShieldAlert, ShieldCheck, ShieldHalf } from 'lucide-react';
 import { Popover } from './Popover';
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
-import type { CommandsAskReason, PermissionMode, SessionPermissions } from '../types';
+import type { CommandsAskReason, PermissionMode } from '../types';
 import { ref, type MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
+import { commandsAskNote, permissionChipView } from '../utils/permissionChip.core';
 import { announcePermissionMode, usePermissionModeEvents } from '../utils/permissionModeEvents';
 
 export const MODES: Array<{ mode: PermissionMode; label: MessageKey; note: MessageKey }> = [
@@ -25,18 +26,6 @@ export function pendingNoteKey(mode: PermissionMode | null): MessageKey | null {
     if (mode === 'full_access') return 'perm.fullPendingNote';
     if (mode === 'auto') return 'perm.autoPendingNote';
     return null;
-}
-
-/** Why commands still ask in Workspace mode, in the person's words. */
-export const COMMANDS_ASK: Record<CommandsAskReason, MessageKey> = {
-    unsupported_os: 'perm.commandsAsk.unsupportedOs',
-    not_installed: 'perm.commandsAsk.notInstalled',
-    blocked: 'perm.commandsAsk.blocked',
-};
-
-/** The note a Workspace chat shows when its commands still ask; null when they don't. */
-export function commandsAskNote(p: Pick<SessionPermissions, 'mode' | 'commands_ask'>): MessageKey | null {
-    return p.mode === 'workspace' && p.commands_ask ? COMMANDS_ASK[p.commands_ask] ?? null : null;
 }
 
 /**
@@ -115,40 +104,33 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
         }
     }, [confirming, promptWaiting, sessionId, setDraftMode, t]);
 
-    const full = mode === 'full_access';
-    const auto = mode === 'auto';
-    const workspace = mode === 'workspace';
-    const unread = mode === null;
-    const Icon = full || (unread && error) ? ShieldAlert : auto ? ShieldHalf : workspace ? FolderLock : ShieldCheck;
-    const chipLabel = full
-        ? t('perm.full')
-        : auto
-            ? t('env.auto')
-            : workspace
-                ? t('perm.workspace')
-                : unread ? t(error ? 'perm.unknown' : 'perm.checking') : t('env.ask');
-    const modeLower: MessageKey = full ? 'perm.fullLower' : auto ? 'perm.autoLower' : workspace ? 'perm.workspaceLower' : 'perm.askLower';
+    const view = permissionChipView(mode, !!error);
+    const auto = view.state === 'auto';
+    const workspace = view.state === 'workspace';
+    const unread = view.unread;
+    const Icon = view.warning ? ShieldAlert : auto ? ShieldHalf : workspace ? FolderLock : ShieldCheck;
+    const chipLabel = t(view.labelKey);
     const pendingNote = pendingNoteKey(mode);
     return (
         <div className="composer-chip-wrap">
             <button
                 ref={anchor}
                 type="button"
-                className={`composer-chip composer-chip-permission${full || (unread && error) ? ' is-warning' : ''}`}
+                className={`composer-chip composer-chip-permission${view.warning ? ' is-warning' : ''}`}
                 onClick={() => { setConfirming(false); setOpen((v) => !v); }}
                 disabled={disabled}
                 aria-haspopup="dialog"
                 aria-expanded={open}
-                aria-label={unread ? t('perm.chipAriaUnread', { state: chipLabel }) : t('perm.chipAria', { mode: ref(modeLower) })}
+                aria-label={unread ? t('perm.chipAriaUnread', { state: chipLabel }) : t('perm.chipAria', { mode: ref(view.modeKey) })}
             >
                 <Icon size={13} aria-hidden="true" />
                 <span className="composer-chip-label" dir="auto">{chipLabel}</span>
                 <ChevronDown size={12} aria-hidden="true" />
             </button>
-            <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} label={t('env.permission')}>
+            <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} label={t('env.permission')} className="permission-menu">
                 {MODES.map((m) => (
+                    <Fragment key={m.mode}>
                     <button
-                        key={m.mode}
                         type="button"
                         className="popover-item"
                         onClick={() => apply(m.mode)}
@@ -157,9 +139,13 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                         <span className="popover-item-check" aria-hidden="true">{mode === m.mode && <Check size={13} />}</span>
                         <span className="popover-item-body">
                             <span className="popover-item-title">{t(m.label)}</span>
-                            <span className="popover-item-note">{t(m.note)}</span>
+                            <span className="popover-item-note">{t.bare(m.note)}</span>
                         </span>
                     </button>
+                    {m.mode === 'workspace' && workspace && commandsAsk && !confirming && (
+                        <div className="popover-message" role="status">{t.bare(commandsAsk)}</div>
+                    )}
+                    </Fragment>
                 ))}
                 {confirming && (
                     <div className="popover-message" role="alert">
@@ -168,10 +154,7 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                     </div>
                 )}
                 {pendingNote && promptWaiting && !confirming && (
-                    <div className="popover-message" role="status">{t(pendingNote)}</div>
-                )}
-                {workspace && commandsAsk && !confirming && (
-                    <div className="popover-message" role="status">{t(commandsAsk)}</div>
+                    <div className="popover-message" role="status">{t.bare(pendingNote)}</div>
                 )}
                 {error && <div className="popover-message is-error" role="alert">{error}</div>}
             </Popover>

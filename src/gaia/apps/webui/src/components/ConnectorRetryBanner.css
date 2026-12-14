@@ -12,17 +12,19 @@
     background: color-mix(in srgb, var(--accent-green) 8%, transparent);
     border: 1px solid color-mix(in srgb, var(--accent-green) 30%, transparent);
     font-size: 12px;
+    line-height: 1.4;
     color: var(--text-primary);
 }
 
 .connector-retry-banner__icon {
     flex-shrink: 0;
+    align-self: flex-start;
+    margin-block-start: calc((1lh - 14px) / 2);
     color: var(--accent-green);
 }
 
 .connector-retry-banner__text {
     flex: 1;
-    line-height: 1.4;
 }
 
 .connector-retry-banner__btn {
@@ -44,19 +46,25 @@
     opacity: 0.88;
 }
 
+/* A 24px target drawn as 20px: the padding takes the tap, the margin keeps the row's spacing. */
 .connector-retry-banner__dismiss {
     flex-shrink: 0;
-    width: 20px;
-    height: 20px;
+    box-sizing: border-box;
+    width: 24px;
+    height: 24px;
+    margin: -2px;
+    padding: 2px;
     line-height: 1;
     border: none;
     background: transparent;
+    background-clip: content-box;
     color: var(--text-muted);
     font-size: 16px;
     cursor: pointer;
-    border-radius: var(--radius-sm);
+    border-radius: calc(var(--radius-sm) + 2px);
 }
+
 .connector-retry-banner__dismiss:hover {
     color: var(--text-primary);
-    background: var(--bg-hover);
+    background-color: var(--bg-hover);
 }

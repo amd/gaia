@@ -3,110 +3,81 @@
 
 /** Which files the library can take, and what to tell the person when an upload fails; no DOM. */
 
-import type { Translate } from '../i18n/translator';
-import type { MessageKey } from '../i18n/types';
+import { isolate, type MessageKey } from '../i18n/registry';
+import { tEn, type Translate } from '../i18n/translator';
 import { failureHint } from './documentLibrary.core';
-import { serverFailureText, serverNotAddedText } from './documentFailure';
 import { DOCUMENTS_OFF } from './requestErrors.core';
+import { serverFailureText, serverNotAddedText } from './documentFailure';
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from './mediaFiles';
 
 export interface FileTypeCategory {
     label: string;
     extensions: Set<string>;
+    /** English, as the backend words it; an upload error carries it to `describeUploadError`. */
     message: string;
+    /** What a person reads: the category's title and `message`, translated. */
     titleKey: MessageKey;
-    messageKey: MessageKey;
-    alternatives: string[];
+    detailKey: MessageKey;
     /** Null when the file already works another way, so there is nothing to request. */
     featureTitle: string | null;
 }
 
 const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     {
-        label: 'Image',
-        titleKey: 'docs.uploadError.image',
-        messageKey: 'docs.uploadError.imageDetail',
+        label: 'Image', // english: category id, never shown
+        titleKey: 'docs.unsupported.image',
+        detailKey: 'docs.unsupported.imageDetail',
         extensions: new Set(['.ico', '.heic', '.heif']),
-        message: 'This image format cannot be indexed.',
-        alternatives: [
-            'Convert it to PNG or JPEG — GAIA reads the text in those images',
-        ],
-        featureTitle: 'Support HEIC and ICO image indexing',
+        message: tEn('docs.unsupported.imageDetail'),
+        featureTitle: 'Support HEIC and ICO image indexing', // english: GitHub issue title, filed in English
     },
     {
-        label: 'Video',
-        titleKey: 'docs.uploadError.video',
-        messageKey: 'docs.uploadError.videoDetail',
+        label: 'Video', // english: category id, never shown
+        titleKey: 'docs.unsupported.video',
+        detailKey: 'docs.unsupported.videoDetail',
         extensions: VIDEO_EXTENSIONS,
-        message: 'Video files can\'t go in the document library.',
-        alternatives: [
-            'Attach the video to a chat, and GAIA will transcribe it',
-        ],
+        message: tEn('docs.unsupported.videoDetail'),
         featureTitle: null,
     },
     {
-        label: 'Audio',
-        titleKey: 'docs.uploadError.audio',
-        messageKey: 'docs.uploadError.audioDetail',
+        label: 'Audio', // english: category id, never shown
+        titleKey: 'docs.unsupported.audio',
+        detailKey: 'docs.unsupported.audioDetail',
         extensions: AUDIO_EXTENSIONS,
-        message: 'Audio files can\'t go in the document library.',
-        alternatives: [
-            'Attach the recording to a chat, and GAIA will transcribe it',
-        ],
+        message: tEn('docs.unsupported.audioDetail'),
         featureTitle: null,
     },
     {
-        label: 'Archive',
-        titleKey: 'docs.uploadError.archive',
-        messageKey: 'docs.uploadError.archiveDetail',
+        label: 'Archive', // english: category id, never shown
+        titleKey: 'docs.unsupported.archive',
+        detailKey: 'docs.unsupported.archiveDetail',
         extensions: new Set(['.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz', '.tgz']),
-        message: 'Archive files must be extracted before indexing.',
-        alternatives: [
-            'Extract the archive contents to a folder',
-            'Then index the folder or individual files from the Document Library',
-        ],
-        featureTitle: 'Support automatic archive extraction for indexing',
+        message: tEn('docs.unsupported.archiveDetail'),
+        featureTitle: 'Support automatic archive extraction for indexing', // english: GitHub issue title, filed in English
     },
     {
-        label: 'Executable',
-        titleKey: 'docs.uploadError.executable',
-        messageKey: 'docs.uploadError.executableDetail',
+        label: 'Executable', // english: category id, never shown
+        titleKey: 'docs.unsupported.executable',
+        detailKey: 'docs.unsupported.executableDetail',
         extensions: new Set(['.exe', '.msi', '.dll', '.so', '.app', '.dmg', '.bin', '.com']),
-        message: 'Executable and binary files cannot be indexed.',
-        alternatives: [
-            'Index source code files (.py, .js, .ts, .java, etc.) instead',
-            'Index documentation or README files from the project',
-        ],
-        featureTitle: 'Support binary file analysis',
+        message: tEn('docs.unsupported.executableDetail'),
+        featureTitle: 'Support binary file analysis', // english: GitHub issue title, filed in English
     },
     {
-        label: 'Database',
-        titleKey: 'docs.uploadError.database',
-        messageKey: 'docs.uploadError.databaseDetail',
+        label: 'Database', // english: category id, never shown
+        titleKey: 'docs.unsupported.database',
+        detailKey: 'docs.unsupported.databaseDetail',
         extensions: new Set(['.sqlite', '.db', '.mdb', '.accdb', '.dbf']),
-        message: 'Database files are not supported for direct indexing.',
-        alternatives: [
-            'Export data to CSV or JSON format, then index those files',
-            'Use SQL queries to extract relevant data to a text file',
-        ],
-        featureTitle: 'Support database file indexing',
+        message: tEn('docs.unsupported.databaseDetail'),
+        featureTitle: 'Support database file indexing', // english: GitHub issue title, filed in English
     },
     {
         label: 'Microsoft Office',
-        titleKey: 'docs.uploadError.office',
-        messageKey: 'docs.uploadError.officeDetail',
+        titleKey: 'docs.unsupported.office',
+        detailKey: 'docs.unsupported.officeDetail',
         extensions: new Set(['.doc', '.ppt', '.xls']),
-        message:
-            'Legacy Office formats (.doc, legacy PowerPoint .ppt, legacy Excel ' +
-            '.xls) are not supported — GAIA reads only the modern XML-based ' +
-            'formats. Modern Word (.docx), PowerPoint (.pptx), and Excel (.xlsx) ' +
-            'are supported.',
-        alternatives: [
-            'Re-save as .docx — GAIA indexes modern Word documents directly',
-            'Save modern PowerPoint as .pptx — GAIA indexes .pptx directly',
-            'Re-save legacy .xls workbooks as .xlsx — GAIA supports modern Excel files',
-        ],
-        featureTitle: 'Support legacy Microsoft Office (doc, ppt, xls) indexing',
+        message: tEn('docs.unsupported.officeDetail'),
+        featureTitle: 'Support legacy Microsoft Office (doc, ppt, xls) indexing', // english: GitHub issue title, filed in English
     },
 ];
 
@@ -150,8 +121,6 @@ export function isExtensionSupported(extension: string): boolean {
 }
 
 
-
-
 /** The extension of a file name with its dot, lower-cased; empty when it has none. */
 export function fileExtension(filename: string): string {
     return filename.includes('.') ? '.' + filename.split('.').pop()?.toLowerCase() : '';
@@ -161,7 +130,7 @@ export function fileExtension(filename: string): string {
 export function unsupportedTypeMessage(filename: string): string | null {
     const ext = fileExtension(filename);
     if (!ext || isExtensionSupported(ext)) return null;
-    return getUnsupportedCategory(ext)?.message ?? `The file type "${ext}" is not supported for indexing.`;
+    return getUnsupportedCategory(ext)?.message ?? `The file type "${ext}" is not supported for indexing.`; // english: matched against the backend's error text
 }
 
 export interface UploadErrorInput {
@@ -172,6 +141,8 @@ export interface UploadErrorInput {
     status?: number;
     /** The backend's error kind (`detail.status`), e.g. `corrupted`. */
     kind?: string | null;
+    /** The person can drop a file into the window (the desktop, not the phone). */
+    canDrop?: boolean;
 }
 
 export interface UploadErrorView {
@@ -184,7 +155,7 @@ export interface UploadErrorView {
 }
 
 /** The title, help and report link for a failed upload, by what went wrong. */
-export function describeUploadError(t: Translate, { filename, error, status, kind }: UploadErrorInput): UploadErrorView {
+export function describeUploadError(t: Translate, { filename, error, status, kind, canDrop }: UploadErrorInput): UploadErrorView {
     const ext = fileExtension(filename);
     const category = ext ? getUnsupportedCategory(ext) : null;
     const isFileTypeError = error.toLowerCase().includes('unsupported file type') ||
@@ -202,7 +173,7 @@ export function describeUploadError(t: Translate, { filename, error, status, kin
     }
     // A wrong path, a file outside the readable folders or a damaged file is the user's to fix, not a bug to report.
     if (permanentHint) {
-        return { title: t('docs.cantBeRead', { name: filename }), detail: permanentHint, icon: 'warning', report: null };
+        return { title: t('docs.cantReadFile', { name: filename }), detail: permanentHint, icon: 'warning', report: null };
     }
     const serverReason = serverFailureText(kind, t);
     if (serverReason) {
@@ -217,8 +188,8 @@ export function describeUploadError(t: Translate, { filename, error, status, kin
     }
     if (status === 403) {
         return {
-            title: t('docs.uploadError.forbidden'),
-            detail: `${error} ${t('docs.uploadError.forbiddenDrop')}`,
+            title: t('docs.locationRefused'),
+            detail: canDrop ? `${error} ${t('docs.dropInstead')}` : error,
             icon: 'warning',
             report: null,
         };
@@ -226,39 +197,39 @@ export function describeUploadError(t: Translate, { filename, error, status, kin
     if (isFileTypeError && category) {
         return {
             title: t(category.titleKey),
-            detail: t(category.messageKey),
+            detail: t(category.detailKey),
             icon: 'warning',
             report: category.featureTitle ? { kind: 'feature', title: category.featureTitle } : null,
         };
     }
     if (isFileTypeError && !ext) {
         return {
-            title: t('docs.uploadError.noExtension', { name: filename }),
-            detail: t('docs.uploadError.noExtensionDetail'),
+            title: t('docs.noExtension', { name: filename }),
+            detail: t('docs.noExtensionDetail'),
             icon: 'warning',
             report: null,
         };
     }
     if (isFileTypeError) {
         return {
-            title: t('docs.uploadError.unsupportedType', { ext }),
-            detail: t('docs.uploadError.unsupportedTypeDetail'),
+            title: t('docs.fileTypeUnsupported', { ext: isolate(ext, 'ltr') }),
+            detail: t('docs.fileTypeUnsupportedDetail'),
             icon: 'warning',
-            report: { kind: 'feature', title: `Support ${ext} file indexing` },
+            report: { kind: 'feature', title: `Support ${ext} file indexing` }, // english: GitHub issue title, filed in English
         };
     }
     if (isConnectionError) {
         return {
-            title: t('docs.uploadError.connection'),
-            detail: t('docs.uploadError.connectionDetail'),
+            title: t('docs.connectionError'),
+            detail: t('docs.connectionErrorDetail'),
             icon: 'alert',
-            report: { kind: 'bug', title: `Upload connection error for ${filename}` },
+            report: { kind: 'bug', title: `Upload connection error for ${filename}` }, // english: GitHub issue title, filed in English
         };
     }
     return {
-        title: t('docs.uploadError.failed', { name: filename }),
-        detail: error || t('docs.uploadError.failedDetail'),
+        title: t('docs.indexFailed', { name: filename }),
+        detail: error || t('docs.indexFailedDetail'),
         icon: 'bug',
-        report: { kind: 'bug', title: `Indexing error: ${error.slice(0, 80)}` },
+        report: { kind: 'bug', title: `Indexing error: ${error.slice(0, 80)}` }, // english: GitHub issue title, filed in English
     };
 }
