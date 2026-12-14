@@ -46,7 +46,6 @@ from gaia.mcp.ports import (
     TELEGRAM_HEALTH_PORT,
     TUI_MCP_PORT,
 )
-from gaia.perf_analysis import run_perf_visualization
 from gaia.ports import (
     AGENT_UI_PORT,
     API_SERVER_PORT,
@@ -7211,6 +7210,8 @@ def handle_api_command(args):
 
 def handle_perf_vis_command(args):
     """Generate llama.cpp performance plots from one or more log files."""
+    from gaia.perf_analysis import run_perf_visualization
+
     try:
         exit_code = run_perf_visualization(args.log_paths, show=args.show)
     except Exception as exc:
