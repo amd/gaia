@@ -373,7 +373,7 @@ ToolInfo DocumentSummary::tool(DocumentIndex& index, Host host) {
         if (!host.ask) return {{"status", "error"}, {"error", "No model is available to write the summary."}};
         std::vector<std::pair<int, std::string>> pages;
         try {
-            pages = DocumentIndex::extractPages(matches[0]);
+            pages = index.readPages(matches[0]);
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", std::string("Failed to extract text from document: ") + e.what()}};
         }

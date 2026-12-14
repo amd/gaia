@@ -1731,3 +1731,175 @@ TEST(DocumentEmbedderChoiceTest, WithoutAnEmbedderSearchIsKeywordOnlyAndSaysWhy)
     DocumentIndex plain;
     EXPECT_EQ(plain.retrievalMode(), "keyword only (no embedding model configured)");
 }
+
+namespace {
+
+const fs::path kScannedInvoice =
+    fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "scanned_invoice.pdf";
+
+// A PDF whose pages are given as (page text, picture filter): "" text draws nothing, and a
+// filter of "" stores a plain gray picture, "none" no picture, anything else that codec.
+std::string scanPdf(const std::vector<std::pair<std::string, std::string>>& pages) {
+    std::vector<std::string> objects = {"<< /Type /Catalog /Pages 2 0 R >>", ""};
+    std::string kids;
+    const auto stream = [](const std::string& data, const std::string& dict) {
+        return "<< /Length " + std::to_string(data.size()) + dict + " >>\nstream\n" + data + "\nendstream";
+    };
+    objects.push_back("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    for (const auto& [text, filter] : pages) {
+        const size_t page = objects.size() + 1, content = page + 1, picture = page + 2;
+        kids += std::to_string(page) + " 0 R ";
+        std::string resources = "/Font << /F1 3 0 R >>";
+        if (filter != "none") resources += " /XObject << /Im0 " + std::to_string(picture) + " 0 R >>";
+        objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << " + resources +
+                          " >> /Contents " + std::to_string(content) + " 0 R >>");
+        // Sixty characters a line, so a long text stays on the page.
+        std::string drawn = text.empty() ? "" : "BT /F1 10 Tf 14 TL 40 700 Td ";
+        for (size_t at = 0; at < text.size(); at += 60) drawn += "(" + text.substr(at, 60) + ") Tj T* ";
+        objects.push_back(stream(text.empty() ? "" : drawn + "ET", ""));
+        objects.push_back(stream(std::string(80 * 80, '\xEE'),
+                                 " /Type /XObject /Subtype /Image /Width 80 /Height 80 /ColorSpace /DeviceGray "
+                                 "/BitsPerComponent 8" + (filter.empty() || filter == "none" ? "" : " /Filter /" + filter)));
+    }
+    objects[1] = "<< /Type /Pages /Kids [" + kids + "] /Count " + std::to_string(pages.size()) + " >>";
+    std::string pdf = "%PDF-1.4\n";
+    std::vector<size_t> offsets;
+    for (size_t i = 0; i < objects.size(); ++i) {
+        offsets.push_back(pdf.size());
+        pdf += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const size_t xref = pdf.size();
+    pdf += "xref\n0 " + std::to_string(objects.size() + 1) + "\n0000000000 65535 f \n";
+    for (size_t off : offsets) {
+        char line[24];
+        std::snprintf(line, sizeof line, "%010zu 00000 n \n", off);
+        pdf += line;
+    }
+    return pdf + "trailer\n<< /Size " + std::to_string(objects.size() + 1) + " /Root 1 0 R >>\nstartxref\n" +
+           std::to_string(xref) + "\n%%EOF\n";
+}
+
+std::string writeBytes(const TempDir& d, const std::string& name, const std::string& bytes) {
+    const fs::path p = d.path / name;
+    std::ofstream(p, std::ios::binary) << bytes;
+    return p.string();
+}
+
+}  // namespace
+
+TEST(DocumentScanTest, AScannedPdfIsRefusedWithoutAReaderAndIndexedWithOne) {
+    DocumentIndex plain;
+    try {
+        plain.indexFile(kScannedInvoice.string());
+        FAIL() << "a scan has nothing to index without a reader";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("no text layer"), std::string::npos) << e.what();
+    }
+
+    DocumentIndex idx;
+    std::vector<DocumentIndex::PagePicture> seen;
+    idx.setPageReader([&seen](const DocumentIndex::PagePicture& picture) {
+        seen.push_back(picture);
+        return std::string("INVOICE 4471\n\nTotal due: 1,250.00 to Northwind Traders");
+    });
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const json r = reg.executeTool("index_document", {{"path", kScannedInvoice.string()}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    ASSERT_EQ(seen.size(), 1u);
+    EXPECT_EQ(seen[0].mime, "image/png");
+    EXPECT_EQ(seen[0].bytes.compare(0, 4, "\x89PNG"), 0);
+    EXPECT_EQ(seen[0].file, "scanned_invoice.pdf");
+    EXPECT_EQ(seen[0].page, 1);
+    EXPECT_EQ(r["indexed"][0]["pages_read_from_pictures"], json::array({1})) << r.dump();
+    EXPECT_FALSE(r["indexed"][0].contains("pages_not_read"));
+    const auto hits = idx.query("total due Northwind", 3);
+    ASSERT_FALSE(hits.empty());
+    EXPECT_EQ(hits[0].chunk.page, 1);
+    EXPECT_NE(hits[0].chunk.text.find("1,250.00"), std::string::npos);
+
+    // One model call a page: reading it again for an export or a summary reuses the text.
+    const auto again = idx.readPages(kScannedInvoice.string());
+    ASSERT_EQ(again.size(), 1u);
+    EXPECT_NE(again[0].second.find("INVOICE 4471"), std::string::npos);
+    EXPECT_EQ(seen.size(), 1u);
+}
+
+TEST(DocumentScanTest, AScanThatCannotBeReadSaysWhy) {
+    const auto whyFor = [](DocumentIndex::PageReader reader) -> std::string {
+        DocumentIndex idx;
+        idx.setPageReader(std::move(reader));
+        try {
+            idx.indexFile(kScannedInvoice.string());
+        } catch (const std::runtime_error& e) {
+            return e.what();
+        }
+        return "";
+    };
+    const std::string failed = whyFor([](const DocumentIndex::PagePicture&) -> std::string {
+        throw std::runtime_error("The model tiny-text can't read images.");
+    });
+    EXPECT_NE(failed.find("could not be read as pictures: The model tiny-text can't read images."), std::string::npos)
+        << failed;
+    const std::string silent = whyFor([](const DocumentIndex::PagePicture&) { return std::string("  \n"); });
+    EXPECT_NE(silent.find("the vision model found no text on it"), std::string::npos) << silent;
+}
+
+TEST(DocumentScanTest, OnlyPicturePagesAreReadAndUnreadPagesAreReported) {
+    TempDir d;
+    const std::string body(260, 'a');
+    // Page 1 has its own text, 2 and 4 are scans, 3 is a scan in a codec GAIA can't decode, 5 is blank.
+    const std::string file = writeBytes(
+        d, "mixed.pdf", scanPdf({{"Minutes " + body, ""}, {"", ""}, {"", "JBIG2Decode"}, {"", ""}, {"", "none"}}));
+    DocumentIndex idx;
+    std::vector<int> asked;
+    idx.setPageReader([&asked](const DocumentIndex::PagePicture& picture) {
+        asked.push_back(picture.page);
+        return "Scanned words of page " + std::to_string(picture.page);
+    });
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const json r = reg.executeTool("index_document", {{"path", file}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(asked, (std::vector<int>{2, 4})) << "a page with its own text is not sent to the model";
+    const json& entry = r["indexed"][0];
+    EXPECT_EQ(entry["pages_read_from_pictures"], json::array({2, 4})) << r.dump();
+    EXPECT_EQ(entry["pages_not_read"], json::array({3})) << r.dump();
+    EXPECT_NE(entry.value("pages_not_read_why", "").find("JBIG2Decode"), std::string::npos) << r.dump();
+    const auto pages = idx.readPages(file);
+    ASSERT_EQ(pages.size(), 3u);
+    EXPECT_EQ(pages[1].first, 2);
+    EXPECT_EQ(pages[2].second, "Scanned words of page 4");
+}
+
+TEST(DocumentScanTest, AModelThatKeepsFailingIsNotAskedForEveryPageAndAStopIsAStop) {
+    TempDir d;
+    const std::string body(260, 'a');
+    const std::string file =
+        writeBytes(d, "long.pdf", scanPdf({{"Cover " + body, ""}, {"", ""}, {"", ""}, {"", ""}, {"", ""}}));
+    DocumentIndex idx;
+    int calls = 0;
+    idx.setPageReader([&calls](const DocumentIndex::PagePicture&) -> std::string {
+        ++calls;
+        throw std::runtime_error("Image analysis with vision-x failed: HTTP 500.");
+    });
+    EXPECT_EQ(idx.indexFile(file), 1u) << "the page with text is still indexed";
+    EXPECT_EQ(calls, 2) << "two failures with nothing read end the attempts";
+    const auto report = idx.pageReadReport(file);
+    EXPECT_EQ(report.unreadPages, (std::vector<int>{2, 3, 4, 5}));
+    EXPECT_NE(report.why.find("HTTP 500"), std::string::npos) << report.why;
+
+    DocumentIndex stopped;
+    bool stop = false;
+    int read = 0;
+    stopped.setPageReader(
+        [&](const DocumentIndex::PagePicture&) {
+            ++read;
+            stop = true;
+            return std::string("words");
+        },
+        [&stop] { return stop; });
+    EXPECT_THROW(stopped.indexFile(file), std::runtime_error);
+    EXPECT_EQ(read, 1);
+    EXPECT_TRUE(stopped.files().empty());
+}

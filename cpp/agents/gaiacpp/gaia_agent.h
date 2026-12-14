@@ -676,6 +676,9 @@ private:
     HelperTotals helperTotals_;
 
     void registerVisionTool(std::shared_ptr<const Workspace> ws);
+    /// One look at an image by the vision model: {"status":"success","model","answer"} or
+    /// {"status":"error","error"}. `forTheModel` adds what the agent's model should do next.
+    json askVisionModel(const Image& img, const std::string& question, bool forTheModel);
 };
 
 } // namespace gaia

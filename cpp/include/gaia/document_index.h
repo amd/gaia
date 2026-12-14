@@ -93,6 +93,34 @@ public:
     /// Index (or re-index) a file. Returns the number of chunks added.
     size_t indexFile(const std::string& path);
 
+    /// A picture of one page, for a reader that turns it into text.
+    struct PagePicture {
+        std::string mime;   // image/png or image/jpeg
+        std::string bytes;  // the encoded picture
+        std::string file;   // the document's file name
+        int page = 0;
+    };
+    /// Reads the text off a page picture (a vision model). Throws std::runtime_error saying why
+    /// it can't; an empty answer means it found no text.
+    using PageReader = std::function<std::string(const PagePicture&)>;
+
+    /// Read PDF pages that are pictures (a scan) through `reader`: a page with almost no text
+    /// of its own has its pictures read and the result indexed with the page. Without a reader
+    /// such a PDF is refused as having no text layer. `cancelled` stops a long read.
+    void setPageReader(PageReader reader, std::function<bool()> cancelled = {});
+
+    /// What reading a document's picture pages came to, the last time it was read.
+    struct PageReadReport {
+        std::vector<int> readPages;    // read through the page reader
+        std::vector<int> unreadPages;  // pictures that could not be read: not in the index
+        std::string why;               // why, for unreadPages
+    };
+    PageReadReport pageReadReport(const std::string& file) const;
+
+    /// extractPages, plus the text the page reader gets from a PDF's picture pages. Throws as
+    /// extractPages does, and when no page of a scan could be read.
+    std::vector<std::pair<int, std::string>> readPages(const std::string& path);
+
     /// Remove a file's chunks and vectors from the index.
     void removeFile(const std::string& path);
 
@@ -207,6 +235,16 @@ private:
         std::function<std::string(const std::string&)> check;
     };
     void syncWatched(WatchedFolder& folder, WatchChange& change);
+    struct PictureRead {
+        std::pair<std::filesystem::file_time_type, std::uintmax_t> stamp;
+        std::vector<std::pair<int, std::string>> pages;
+        PageReadReport report;
+    };
+    mutable std::mutex pageMutex_;
+    PageReader pageReader_;
+    std::function<bool()> pageReadCancelled_;
+    std::map<std::string, PictureRead> pictureReads_;
+
     void settleEmbedder();
     mutable std::mutex embedderMutex_;
     std::function<EmbedderChoice()> chooseEmbedder_;

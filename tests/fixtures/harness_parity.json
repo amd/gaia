@@ -823,8 +823,12 @@
       "batch": "D"
     },
     "reading scanned PDF pages with the vision model": {
-      "outcome": "port",
-      "batch": "D"
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/src/document_index.cpp",
+        "text": "DocumentIndex::readPages"
+      },
+      "note": "A page with under 200 characters of its own text has its pictures read, at most 50 pages a document. Pictures stored as fax (CCITT), JBIG2 or JPEG 2000 are not decoded: those pages are listed as not read. Tables on a text page are not re-read by the vision model."
     },
     "auto-loading the matching skill": {
       "outcome": "port",

@@ -538,6 +538,53 @@ TEST(GaiaAgentTest, TheAutoEmbedderIsUsedOnlyWhereItIsAlreadyDownloaded) {
     }
 }
 
+TEST(GaiaAgentTest, AScannedPdfIsReadByTheVisionModelWhenIndexed) {
+    Workdir w;
+    const fs::path scan = w.path / "scanned_invoice.pdf";
+    fs::copy_file(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "scanned_invoice.pdf", scan);
+    {
+        bench::MockLlmServer mock;
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        auto& reg = agent.toolRegistry();
+        const int before = mock.requestCount();
+        mock.pushResponse(answer("INVOICE 4471\nTotal due: 1,250.00"));
+        const json r = reg.executeTool("index_document", {{"path", scan.u8string()}});
+        ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_EQ(r["indexed"][0]["pages_read_from_pictures"], json::array({1})) << r.dump();
+        ASSERT_EQ(mock.requestCount(), before + 1) << "one model call for the one page";
+        const json sent = json::parse(mock.receivedBodies().back());
+        EXPECT_FALSE(sent.contains("tools"));
+        ASSERT_EQ(sent["messages"].size(), 1u);
+        const std::string content = sent["messages"][0]["content"].dump();
+        EXPECT_NE(content.find("data:image/png;base64,"), std::string::npos);
+        EXPECT_NE(content.find("Extract ALL visible text"), std::string::npos);
+        const json found = reg.executeTool("query_documents", {{"query", "total due"}});
+        ASSERT_EQ(found["results"].size(), 1u) << found.dump();
+        EXPECT_NE(found["results"][0].dump().find("1,250.00"), std::string::npos) << found.dump();
+
+        // A model that can't take images: the file is refused with that reason, and no advice
+        // written for the image tool leaks into it.
+        fs::copy_file(scan, w.path / "second.pdf");
+        mock.pushResponse(R"({"error":{"message":"image input is not supported by this model"}})", 400);
+        const json refused = reg.executeTool("index_document", {{"path", (w.path / "second.pdf").u8string()}});
+        EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+        EXPECT_NE(refused.value("error", "").find("can't read images"), std::string::npos) << refused.dump();
+        EXPECT_EQ(refused.dump().find("analyze_image"), std::string::npos) << refused.dump();
+    }
+    {
+        // Image reading switched off: no call is made and the scan is refused as before.
+        bench::MockLlmServer mock;
+        GaiaAgent::Options o = optionsFor(w);
+        o.visionOff = true;
+        GaiaAgent agent(cfgFor(mock), o);
+        const int before = mock.requestCount();
+        const json r = agent.toolRegistry().executeTool("index_document", {{"path", scan.u8string()}});
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_NE(r.value("error", "").find("no text layer"), std::string::npos) << r.dump();
+        EXPECT_EQ(mock.requestCount(), before);
+    }
+}
+
 TEST(GaiaAgentTest, ADocumentSummaryAsksTheModelOutsideTheConversation) {
     Workdir w;
     bench::MockLlmServer mock;

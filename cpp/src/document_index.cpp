@@ -1511,12 +1511,16 @@ DocumentIndex::DocumentIndex(EmbedFunction embed, std::string embeddingModel,
     }
 }
 
-std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path) {
-    std::error_code ec;
-    if (!fs::is_regular_file(path, ec)) throw std::runtime_error("No such file: " + path);
-    const std::string ext = lowerExt(path);
-    std::vector<std::pair<int, std::string>> pages;
-    if (ext == ".pdf") {
+namespace {
+
+// A page with less text than this is read from its pictures too: a scan, or a slide saved as an image.
+constexpr size_t kPicturePageTextLimit = 200;
+// Each picture page is one model call, so a long scan is read up to here and the rest is reported.
+constexpr size_t kMaxPicturePages = 50;
+
+// The text of each page of a PDF, blank pages included (page n is entry n - 1).
+std::vector<std::string> pdfPageTexts(const std::string& path) {
+    {
         const ShellSafePath safe(path);
 #ifdef _WIN32
         // By full path: cmd.exe would run a pdftotext.bat in the working folder first.
@@ -1560,22 +1564,39 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
             throw std::runtime_error("Can't read PDF " + path + ": " + reader +
                                      " failed: " + r.stderr_output.substr(0, 300));
         }
-        size_t start = 0;
-        int page = 1;
-        const std::string t = tidyPdfText(r.stdout_output);
-        while (start <= t.size()) {
-            size_t ff = t.find('\f', start);
-            const std::string body = t.substr(start, ff == std::string::npos ? std::string::npos : ff - start);
-            if (body.find_first_not_of(" \t\r\n") != std::string::npos) pages.emplace_back(page, body);
+        std::vector<std::string> pages;
+        const std::string t = DocumentIndex::tidyPdfText(r.stdout_output);
+        for (size_t start = 0; start <= t.size();) {
+            const size_t ff = t.find('\f', start);
+            pages.push_back(t.substr(start, ff == std::string::npos ? std::string::npos : ff - start));
             if (ff == std::string::npos) break;
             start = ff + 1;
-            ++page;
         }
-        if (pages.empty()) {
-            throw std::runtime_error("PDF " + path +
-                                     " has no text layer (scanned pages?). Read it with an OCR "
-                                     "or vision tool instead.");
+        return pages;
+    }
+}
+
+bool blankText(const std::string& text) { return text.find_first_not_of(" \t\r\n") == std::string::npos; }
+
+[[noreturn]] void throwNoTextLayer(const std::string& path, const std::string& why) {
+    throw std::runtime_error("PDF " + path + " has no text layer (scanned pages?)" +
+                             (why.empty() ? ". Read it with an OCR or vision tool instead."
+                                          : " and its pages could not be read as pictures: " + why));
+}
+
+}  // namespace
+
+std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path) {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) throw std::runtime_error("No such file: " + path);
+    const std::string ext = lowerExt(path);
+    std::vector<std::pair<int, std::string>> pages;
+    if (ext == ".pdf") {
+        const std::vector<std::string> texts = pdfPageTexts(path);
+        for (size_t n = 0; n < texts.size(); ++n) {
+            if (!blankText(texts[n])) pages.emplace_back(static_cast<int>(n + 1), texts[n]);
         }
+        if (pages.empty()) throwNoTextLayer(path, "");
         return pages;
     }
     if (ext == ".docx") {
@@ -1818,11 +1839,120 @@ void DocumentIndex::settleEmbedder() {
     vectors_ = std::make_unique<VectorIndex>(o);
 }
 
+void DocumentIndex::setPageReader(PageReader reader, std::function<bool()> cancelled) {
+    std::lock_guard<std::mutex> lock(pageMutex_);
+    pageReader_ = std::move(reader);
+    pageReadCancelled_ = std::move(cancelled);
+}
+
+DocumentIndex::PageReadReport DocumentIndex::pageReadReport(const std::string& file) const {
+    std::lock_guard<std::mutex> lock(pageMutex_);
+    const auto it = pictureReads_.find(fs::absolute(fs::u8path(file)).lexically_normal().u8string());
+    return it == pictureReads_.end() ? PageReadReport{} : it->second.report;
+}
+
+std::vector<std::pair<int, std::string>> DocumentIndex::readPages(const std::string& path) {
+    PageReader reader;
+    std::function<bool()> cancelled;
+    {
+        std::lock_guard<std::mutex> lock(pageMutex_);
+        reader = pageReader_;
+        cancelled = pageReadCancelled_;
+    }
+    std::error_code ec;
+    if (!reader || lowerExt(path) != ".pdf" || !fs::is_regular_file(fs::u8path(path), ec)) return extractPages(path);
+
+    const std::string key = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
+    const auto stamp = std::make_pair(fs::last_write_time(fs::u8path(path), ec), fs::file_size(fs::u8path(path), ec));
+    {
+        // One model call a page: a summary or an export after indexing reuses what was read.
+        std::lock_guard<std::mutex> lock(pageMutex_);
+        const auto it = pictureReads_.find(key);
+        if (it != pictureReads_.end() && it->second.stamp == stamp) return it->second.pages;
+    }
+
+    std::vector<std::string> texts = pdfPageTexts(path);
+    std::vector<size_t> thin;
+    for (size_t n = 0; n < texts.size(); ++n) {
+        if (detail::trim(texts[n]).size() < kPicturePageTextLimit) thin.push_back(n);
+    }
+    PageReadReport report;
+    if (!thin.empty()) {
+        std::vector<detail::PdfPageImages> pictures;
+        try {
+            std::ifstream in(fs::u8path(path), std::ios::binary);
+            std::ostringstream bytes;
+            bytes << in.rdbuf();
+            pictures = detail::pdfPageImages(bytes.str(), thin);
+        } catch (const std::runtime_error& e) {
+            report.why = std::string("the pictures in it can't be taken out (") + e.what() + ")";
+        }
+        const std::string name = fs::u8path(path).filename().u8string();
+        size_t reads = 0, failures = 0, tried = 0;
+        for (size_t n : thin) {
+            if (n >= pictures.size()) break;
+            const detail::PdfPageImages& found = pictures[n];
+            const int page = static_cast<int>(n + 1);
+            if (found.images.empty()) {
+                if (found.unreadable == 0) continue;  // a blank page, or one with a few words and no picture
+                report.unreadPages.push_back(page);
+                report.why = "its pictures are stored as " + found.codec + ", which GAIA cannot decode";
+                continue;
+            }
+            if (tried >= kMaxPicturePages) {
+                report.unreadPages.push_back(page);
+                report.why = "only the first " + std::to_string(kMaxPicturePages) + " picture pages of a document are read";
+                continue;
+            }
+            // A model that failed twice and read nothing would fail on every page after.
+            if (reads == 0 && failures >= 2) {
+                report.unreadPages.push_back(page);
+                continue;
+            }
+            if (cancelled && cancelled()) throw std::runtime_error("Stopped before " + path + " was read.");
+            ++tried;
+            std::string got;
+            try {
+                for (const detail::PdfImage& image : found.images) {
+                    const std::string text = detail::trim(reader({image.mime, image.bytes, name, page}));
+                    if (!text.empty()) got += (got.empty() ? "" : "\n\n") + text;
+                }
+            } catch (const std::runtime_error& e) {
+                report.why = e.what();
+            }
+            if (got.empty()) {
+                if (cancelled && cancelled()) throw std::runtime_error("Stopped before " + path + " was read.");
+                report.unreadPages.push_back(page);
+                if (report.why.empty()) report.why = "the vision model found no text on it";
+                ++failures;
+                continue;
+            }
+            ++reads;
+            report.readPages.push_back(page);
+            const std::string own = detail::trim(texts[n]);
+            texts[n] = own.empty() ? got : own + "\n\n" + got;
+        }
+    }
+    std::vector<std::pair<int, std::string>> pages;
+    for (size_t n = 0; n < texts.size(); ++n) {
+        if (!blankText(texts[n])) pages.emplace_back(static_cast<int>(n + 1), texts[n]);
+    }
+    if (pages.empty()) throwNoTextLayer(path, report.why);
+    if (report.unreadPages.empty()) report.why.clear();
+    std::lock_guard<std::mutex> lock(pageMutex_);
+    if (report.readPages.empty() && report.unreadPages.empty()) {
+        pictureReads_.erase(key);
+    } else {
+        pictureReads_[key] = PictureRead{stamp, pages, report};
+    }
+    return pages;
+}
+
 size_t DocumentIndex::indexFile(const std::string& path) {
     settleEmbedder();
     const std::string file = fs::absolute(path).lexically_normal().string();
     std::vector<DocumentChunk> fresh;
-    for (const auto& [page, text] : extractPages(file)) {
+    for (const auto& [page, text] : readPages(file)) {
         auto pieces = splitTextIntoChunks(text, chunking_);
         // A row cut off from its column names can't be found by them.
         const std::string heading = pieces.size() > 1 ? tableHeading(text) : "";
@@ -2157,7 +2287,17 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             try {
                 const size_t n = indexFile(t);
                 total += n;
-                done.push_back({{"file", t}, {"chunks", n}});
+                json entry = {{"file", t}, {"chunks", n}};
+                // Scanned pages: which were read by the vision model, and which the index is missing.
+                const PageReadReport pictures = pageReadReport(t);
+                if (!pictures.readPages.empty()) entry["pages_read_from_pictures"] = pictures.readPages;
+                if (!pictures.unreadPages.empty()) {
+                    entry["pages_not_read"] = pictures.unreadPages;
+                    entry["pages_not_read_why"] = pictures.why;
+                    entry["note"] = "Those pages are pictures and are NOT in the index: tell the user which pages "
+                                    "could not be read and why.";
+                }
+                done.push_back(std::move(entry));
             } catch (const MissingDocumentReader& e) {
                 failed.push_back({{"file", t}, {"error", e.what()}, {"missing_program", e.program}});
             } catch (const std::exception& e) {
@@ -2437,7 +2577,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         }
         std::vector<std::pair<int, std::string>> pages;
         try {
-            pages = extractPages(file);
+            pages = readPages(file);
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", std::string("Could not read ") + file + ": " + e.what()}};
         }
