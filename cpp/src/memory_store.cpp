@@ -1656,10 +1656,6 @@ MemoryClearCounts MemoryStore::clearAll() {
         cleared.knowledge = countRows("knowledge");
         db_->prepare("DELETE FROM knowledge").execute();
         db_->prepare("DELETE FROM knowledge_fts").execute();
-        db_->prepare(
-               "INSERT INTO knowledge_fts (rowid, content, domain, category) "
-               "SELECT rowid, content, COALESCE(domain, ''), category FROM knowledge")
-            .execute();
         cleared.toolHistory = countRows("tool_history");
         db_->prepare("DELETE FROM tool_history").execute();
         cleared.conversations = countRows("conversations");

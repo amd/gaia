@@ -344,7 +344,7 @@ A default run on a full-tier model offers 43 tools (`GET /health` from `gaiacpp 
 | Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |
 | Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | Not with `--no-documents`, `--bare`, or on the compact tier |
 | Memory | `remember`, `recall`, `search_past_conversations` | Free | Not with `--no-memory`, `--bare` |
-| Memory | `update_memory`, `forget`, `forget_everything` | Free | Not with `--no-memory`, `--bare`, or on the compact tier |
+| Memory | `update_memory`, `forget`, `forget_everything` | Ask, unless your own message asked for the change | Not with `--no-memory`, `--bare`, or on the compact tier |
 | Automations | `list_automations` | Free | Always |
 | Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
 | Skills | `list_skills`, `load_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
