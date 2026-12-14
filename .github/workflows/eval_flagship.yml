@@ -2633,13 +2633,14 @@ jobs:
         env:
           TIER: ${{ needs.lanes.outputs.tier }}
           AGENT_MODEL: ${{ needs.lanes.outputs.agent_model }}
+          HARNESS: ${{ needs.lanes.outputs.harness }}
           LANES_RESULT: ${{ needs.agent-eval.result }}
           OUTCOMES_RESULT: ${{ needs.flagship-tasks.result }}
         run: |
           mkdir -p tier
-          jq -n --arg tier "$TIER" --arg model "$AGENT_MODEL" --arg sha "$GITHUB_SHA" \
+          jq -n --arg tier "$TIER" --arg model "$AGENT_MODEL" --arg harness "$HARNESS" --arg sha "$GITHUB_SHA" \
             --arg ref "$GITHUB_REF" --arg lanes "$LANES_RESULT" --arg outcomes "$OUTCOMES_RESULT" \
-            '{tier: $tier, agent_model: $model, sha: $sha, ref: $ref, lanes: $lanes, outcomes: $outcomes}' \
+            '{tier: $tier, agent_model: $model, harness: $harness, sha: $sha, ref: $ref, lanes: $lanes, outcomes: $outcomes}' \
             > tier/tier.json
           cat tier/tier.json
       - name: Upload the tier marker
@@ -2711,6 +2712,7 @@ jobs:
         env:
           PREVIOUS: ${{ steps.previous.outputs.path }}
           AGENT_MODEL: ${{ needs.lanes.outputs.agent_model }}
+          HARNESS: ${{ needs.lanes.outputs.harness }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -2719,7 +2721,7 @@ jobs:
           python util/eval_backlog_trend.py --artifacts-dir lane-artifacts \
             "${previous[@]}" --out trend/trend.json --run-url "${RUN_URL}" \
             --sha "${GITHUB_SHA}" --date "$(date -u +%F)" --model "${AGENT_MODEL}" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            --harness "${HARNESS}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the trend
         if: always() && hashFiles('trend/trend.json') != ''
