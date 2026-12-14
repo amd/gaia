@@ -154,23 +154,9 @@ std::string withGpuTokenEmbd(const std::string& args) {
                         : args + " " + LEMONADE_GPU_TOKEN_EMBD_ARGS;
 }
 
-std::string withLazyTables(const std::string& args) {
-    std::istringstream in(args);
-    for (std::string flag; in >> flag;) {
-        if (flag == "--lazy-mode" || flag == "-lzm") return args;
-    }
-    return args.empty() ? std::string(LEMONADE_LAZY_TABLE_ARGS)
-                        : args + " " + LEMONADE_LAZY_TABLE_ARGS;
-}
-
 bool isEmbedderModel(const std::string& modelName) {
     const std::string id = normalizeModelId(modelName);
     return id == "embeddinggemma-300m-gguf" || id == "embed-gemma-300m-flm";
-}
-
-// Models whose per-layer token table exceeds one Vulkan buffer (Qwen4's is 11.5 GB).
-bool isCpuTokenEmbdModel(const std::string& modelName) {
-    return normalizeModelId(modelName) == "qwen4-35b-a3b-gguf";
 }
 
 // Mirrors _GAIA_SAVED_CHAT_ARGS + users_llamacpp_args() in src/gaia/llm/lemonade_client.py:
@@ -189,11 +175,17 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
         LEMONADE_COMPACT_LLAMACPP_ARGS,
         withGpuTokenEmbd(LEMONADE_CHAT_LLAMACPP_ARGS),
         withGpuTokenEmbd(LEMONADE_COMPACT_LLAMACPP_ARGS),
-        withLazyTables(LEMONADE_CHAT_LLAMACPP_ARGS),
-        withLazyTables(LEMONADE_COMPACT_LLAMACPP_ARGS),
+        // Before per-layer tables were read on demand, with the unanchored placement.
+        "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 --ctx-checkpoints 16 "
+        "--no-warmup --cache-type-k q8_0 --cache-type-v q8_0",
+        "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 --ctx-checkpoints 16 "
+        "--no-warmup --cache-type-k q8_0 --cache-type-v q8_0 --override-tensor token_embd=Vulkan0",
+        "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 -ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0",
+        "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 -ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0 "
+        "--override-tensor token_embd=Vulkan0",
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 --ctx-checkpoints 16",
-        withGpuTokenEmbd(
-            "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 --ctx-checkpoints 16"),
+        "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 --ctx-checkpoints 16 "
+        "--override-tensor token_embd=Vulkan0",
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 1",
@@ -1061,16 +1053,11 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
         }
     }
 
-    // Qwen4's 11.5 GB table can't go to the GPU: read it on demand (0.9 GB of RAM, not 11.9).
-    if (gaiaChatArgs && savedUserArgs.empty() && isCpuTokenEmbdModel(modelName)) {
-        llamacppArgs = withLazyTables(llamacppArgs);
-    }
-
     // Place token-embedding tables on Vulkan GPU only when Vulkan + GPU are active
-    // and the model is not in CPU_TOKEN_EMBD_MODELS (matches Python _token_tables_go_on_gpu).
+    // (matches Python _token_tables_go_on_gpu).
     // Vulkan0 must name the one GPU there is, on a server GAIA runs here, or llama-server won't start.
     if (gaiaChatArgs && savedUserArgs.empty() &&
-        (chosenBackend.empty() || chosenBackend == "vulkan") && !isCpuTokenEmbdModel(modelName) &&
+        (chosenBackend.empty() || chosenBackend == "vulkan") &&
         !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg) && isLocalServerUrl(baseUrl_)) {
         try {
             const json info = getSystemInfo();

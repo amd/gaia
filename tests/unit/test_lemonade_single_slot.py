@@ -18,7 +18,6 @@ from gaia.llm.lemonade_client import (
     CHAT_LLAMACPP_ARGS,
     LemonadeAuthError,
     LemonadeClient,
-    with_lazy_tables,
 )
 
 BASE = "http://localhost:13305/api/v1"
@@ -45,7 +44,7 @@ def _sent_load(client, model, **kwargs):
 
 def test_a_llamacpp_chat_load_names_its_slot_count(client):
     sent = _sent_load(client, "Qwen4-35B-A3B-GGUF", ctx_size=262144)
-    assert sent["llamacpp_args"] == with_lazy_tables(CHAT_LLAMACPP_ARGS)
+    assert sent["llamacpp_args"] == CHAT_LLAMACPP_ARGS
     assert "--parallel 3" in sent["llamacpp_args"]
     assert sent["ctx_size"] == 262144
 
