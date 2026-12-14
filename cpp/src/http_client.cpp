@@ -524,6 +524,8 @@ struct HttpClient::Impl {
     }
 
     HttpResponse doGet(const std::string& path, const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec);
+    HttpResponse doGetStreaming(const std::string& path, HttpChunkCallback onChunk, const HttpHeaders& headers,
+                                int timeoutSec, int connectTimeoutSec);
     HttpResponse doPost(const std::string& path, const std::string& body, const HttpHeaders& headers,
                         int timeoutSec, int connectTimeoutSec, const HttpReplyLimits& limits = {});
     HttpResponse doPostMultipart(const std::string& path, const std::vector<HttpMultipartPart>& parts,
@@ -717,6 +719,87 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
     return finish("POST", t, result, connectSec, readSec, elapsedSec());
 }
 
+HttpResponse HttpClient::Impl::doGetStreaming(const std::string& path, HttpChunkCallback onChunk,
+                                              const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec) {
+    const Target t = resolve(path);
+    if (!onChunk) {
+        throw HttpError("getStreaming from " + t.url + " requires a chunk callback (got an empty std::function).",
+                        t.url);
+    }
+    const int readSec    = readTimeout(timeoutSec);
+    const int connectSec = connectTimeout(connectTimeoutSec);
+    const httplib::Headers hdrs = mergeHeaders(headers, t, nullptr);
+    logRequest("GET (stream)", t);
+
+    int         status      = 0;
+    bool        stoppedByCb = false;
+    bool        errorRead   = false;  // enough of an error answer is kept; the rest is not waited for
+    std::string errorBody;  // buffered only for answers that aren't the content
+    HttpHeaders responseHeaders;
+    const auto content = [&status] { return status >= 200 && status < 300; };
+
+    Lease lease(*this, t);
+    httplib::ClientImpl& cli = lease.client();
+    applyTimeouts(cli, connectSec, readSec);
+    cli.set_follow_location(config.followRedirects);
+    const auto started = std::chrono::steady_clock::now();
+    httplib::Result result = cli.Get(
+        t.path, hdrs,
+        [&](const httplib::Response& res) {
+            status          = res.status;
+            responseHeaders = convertHeaders(res.headers);
+            errorBody.clear();  // each redirect hop answers afresh
+            errorRead = false;
+            return true;
+        },
+        [&](const char* data, size_t len) {
+            if (!content()) {
+                errorBody.append(data, std::min(len, kMaxErrorBodyChars - errorBody.size()));
+                // A redirect httplib follows itself is read to its end, or the next hop never starts.
+                const bool followed = status >= 300 && status < 400 && config.followRedirects;
+                errorRead = !followed && errorBody.size() >= kMaxErrorBodyChars;
+                return !errorRead;
+            }
+            CancelState* cancel = tlsCancel;
+            if (cancel == nullptr) {
+                const bool keepGoing = onChunk(data, len);
+                if (!keepGoing) stoppedByCb = true;
+                return keepGoing;
+            }
+            // Held across the call, so the caller can't leave while its callback is running.
+            std::lock_guard<std::mutex> lock(cancel->mu);
+            if (cancel->abandoned) return false;
+            const bool keepGoing = onChunk(data, len);
+            if (!keepGoing) stoppedByCb = true;
+            return keepGoing;
+        });
+    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const bool canceledByUs =
+        !result && result.error() == httplib::Error::Canceled && (stoppedByCb || errorRead);
+    if (!result && !canceledByUs) {
+        const char* tail = isTlsError(result.error())
+                               ? "."
+                               : ". Check that the service is running and that the URL is correct.";
+        throw HttpError("GET " + t.url + " streaming failed: " +
+                            describeError(result.error(), connectSec, readSec, elapsed, true) + tail,
+                        t.url, 0, "", isCertificateRejection(result.error()));
+    }
+    const bool redirect = status >= 300 && status < 400;
+    if (!content() && !(redirect && config.returnRedirects)) {
+        std::string retryAfter;
+        if (const auto it = findHeader(responseHeaders, "Retry-After"); it != responseHeaders.end()) {
+            retryAfter = it->second;
+        }
+        throw HttpError("GET " + t.url + " returned HTTP " + std::to_string(status) +
+                            (errorBody.empty() ? std::string(" with an empty body") : ": " + truncateForError(errorBody)),
+                        t.url, status, errorBody, false, retryAfter);
+    }
+    HttpResponse response;
+    response.status  = status;
+    response.headers = std::move(responseHeaders);
+    return response;  // the body went to the callback
+}
+
 HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
                                        const std::vector<HttpMultipartPart>& parts,
                                        const HttpHeaders& headers, int timeoutSec,
@@ -900,6 +983,13 @@ HttpResponse HttpClient::get(const std::string& path, const HttpHeaders& headers
                              int timeoutSec, int connectTimeoutSec) {
     return Impl::cancellable(impl_, "GET", path, [=](Impl& impl) {
         return impl.doGet(path, headers, timeoutSec, connectTimeoutSec);
+    });
+}
+
+HttpResponse HttpClient::getStreaming(const std::string& path, HttpChunkCallback onChunk, const HttpHeaders& headers,
+                                      int timeoutSec, int connectTimeoutSec) {
+    return Impl::cancellable(impl_, "GET", path, [=](Impl& impl) {
+        return impl.doGetStreaming(path, onChunk, headers, timeoutSec, connectTimeoutSec);
     });
 }
 

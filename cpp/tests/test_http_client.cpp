@@ -1374,3 +1374,69 @@ TEST(HttpClientTlsTest, DisabledVerificationAllowsSelfSignedServer) {
     EXPECT_EQ(res.body, "tls-ok");
 }
 #endif // CPPHTTPLIB_OPENSSL_SUPPORT
+
+TEST(HttpClientTest, GetStreamingHandsOverTheBodyAndStopsReadingALongErrorAnswer) {
+    httplib::Server srv;
+    const std::string payload(2 * 1024 * 1024 + 3, 'p');
+    srv.Get("/file", [&payload](const httplib::Request&, httplib::Response& res) {
+        res.set_content(payload, "application/octet-stream");
+    });
+    srv.Get("/moved", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 302;
+        res.set_header("Location", "/file");
+    });
+    // An error answer that never ends: the client keeps the start and stops reading.
+    srv.Get("/endless-error", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 503;
+        res.set_chunked_content_provider("text/plain", [](size_t, httplib::DataSink& sink) {
+            const std::string line(4096, 'e');
+            return sink.write(line.data(), line.size());
+        });
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    std::thread thread([&srv] { srv.listen_after_bind(); });
+    srv.wait_until_ready();
+    const std::string base = "http://127.0.0.1:" + std::to_string(port);
+
+    HttpClient http(base);
+    std::string got;
+    const HttpResponse r = http.getStreaming("/file", [&got](const char* d, std::size_t n) {
+        got.append(d, n);
+        return true;
+    });
+    EXPECT_EQ(r.status, 200);
+    EXPECT_TRUE(r.body.empty());
+    EXPECT_EQ(got, payload);
+
+    std::string head;
+    http.getStreaming("/file", [&head](const char* d, std::size_t n) {
+        head.append(d, n);
+        return false;
+    });
+    EXPECT_FALSE(head.empty()) << "a callback that stops the read ends it normally";
+
+    HttpClientConfig cfg;
+    cfg.baseUrl = base;
+    cfg.returnRedirects = true;
+    HttpClient vetting(cfg);
+    bool called = false;
+    const HttpResponse moved = vetting.getStreaming("/moved", [&called](const char*, std::size_t) {
+        called = true;
+        return true;
+    });
+    EXPECT_EQ(moved.status, 302);
+    EXPECT_EQ(moved.header("Location"), "/file");
+    EXPECT_FALSE(called) << "a redirect's body is not handed over as the content";
+
+    const auto started = std::chrono::steady_clock::now();
+    try {
+        http.getStreaming("/endless-error", [](const char*, std::size_t) { return true; });
+        FAIL() << "expected HttpError";
+    } catch (const HttpError& e) {
+        EXPECT_EQ(e.status(), 503);
+        EXPECT_FALSE(e.body().empty());
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(10));
+    srv.stop();
+    thread.join();
+}

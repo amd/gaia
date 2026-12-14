@@ -35,6 +35,8 @@
 #include "gaia/transcript.h"
 #include "gaia/transcript_analysis.h"
 #include "gaia/types.h"
+#include "gaia/web_tools.h"
+#include "settings.h"
 #include "shell_quote.h"
 #include "text_util.h"
 
@@ -1458,6 +1460,17 @@ struct TranscribeStopped {};
 
 fs::path transcriptsDir() { return fs::u8path(gaiaHome()) / "transcripts"; }
 
+}  // namespace
+
+bool isMediaLink(const std::string& text) {
+    static const std::regex scheme(R"(^[a-zA-Z][a-zA-Z0-9+.-]{0,30}://)");
+    static const std::regex bare(R"(^(?:[\w-]{1,63}\.)?(?:youtube\.com|youtu\.be)/)", std::regex::icase);
+    const std::string t = detail::trim(text);
+    return std::regex_search(t, scheme) || std::regex_search(t, bare);
+}
+
+namespace {
+
 // A new folder only this user can read: decoded meeting audio sits in it.
 fs::path privateScratchDir() {
     const fs::path base = fs::temp_directory_path();
@@ -1729,35 +1742,368 @@ std::string manualFfmpegHint() {
 }
 
 // ffmpeg's path, installed with the platform's package manager when it is missing, as gaiapy does.
-std::string ensureFfmpeg(const MediaToolsOptions& o) {
-    if (std::string found = findMediaProgram("ffmpeg"); !found.empty()) return found;
+// A command line for ProcessRunner. cmd /c drops the first and last quote of a line that
+// starts with one, so on Windows such a line gets an extra pair.
+std::string commandLine(const std::string& line) {
+#ifdef _WIN32
+    // cmd.exe expands %NAME% even inside quotes.
+    if (line.find('%') != std::string::npos) {
+        throw std::runtime_error("A path in this command contains %, which Windows' command line would change: " + line +
+                                 ". Move ffmpeg or the temp folder to a path without %.");
+    }
+    if (!line.empty() && line.front() == '"') return "\"" + line + "\"";
+#endif
+    return line;
+}
+
+// A media program's path, installed with the platform's package manager when it is missing,
+// as gaiapy installs ffmpeg and yt-dlp.
+std::string ensureMediaProgram(const MediaToolsOptions& o, const std::string& program, const std::string& purpose,
+                               const std::string& wingetId, const std::string& manualHint) {
+    if (std::string found = findMediaProgram(program); !found.empty()) return found;
     std::string install;
 #ifdef _WIN32
     if (!findProgramOnPath("winget").empty()) {
-        install = "winget install --id Gyan.FFmpeg --exact --source winget --accept-package-agreements "
-                  "--accept-source-agreements";
+        install = "winget install --id " + wingetId +
+                  " --exact --source winget --accept-package-agreements --accept-source-agreements";
     }
 #elif defined(__APPLE__)
-    if (const std::string brew = findMediaProgram("brew"); !brew.empty()) install = detail::shellQuote(brew) + " install ffmpeg";
+    if (const std::string brew = findMediaProgram("brew"); !brew.empty()) {
+        install = detail::shellQuote(brew) + " install " + program;
+    }
+#else
+    (void)wingetId;
 #endif
     if (install.empty()) {
-        throw std::runtime_error("ffmpeg is required to decode audio and video but is not installed. " +
-                                 manualFfmpegHint() + " Then run this again.");
+        throw std::runtime_error(program + " is required to " + purpose + " but is not installed. " + manualHint +
+                                 " Then run this again.");
     }
-    if (o.progress) o.progress("Installing ffmpeg, one time");
+    if (o.progress) o.progress("Installing " + program + ", one time");
     const ProcessResult r = ProcessRunner::run(install, 900000);
-    if (r.timedOut) throw std::runtime_error("ffmpeg install timed out after 900s. " + manualFfmpegHint());
+    if (r.cancelled) throw TranscribeStopped{};
+    if (r.timedOut) throw std::runtime_error(program + " install timed out after 900s. " + manualHint);
     if (r.exitCode != 0) {
-        throw std::runtime_error("ffmpeg install failed (exit " + std::to_string(r.exitCode) + "): " +
-                                 trim(r.stderr_output.empty() ? r.stdout_output : r.stderr_output).substr(0, 500) + "\n" +
-                                 manualFfmpegHint());
+        throw std::runtime_error(program + " install failed (exit " + std::to_string(r.exitCode) + "): " +
+                                 trim(r.stderr_output.empty() ? r.stdout_output : r.stderr_output).substr(0, 500) +
+                                 "\n" + manualHint);
     }
-    std::string found = findMediaProgram("ffmpeg");
+    std::string found = findMediaProgram(program);
     if (found.empty()) {
-        throw std::runtime_error("ffmpeg install reported success but the program is still not found. Restart GAIA so "
-                                 "it sees the new PATH. " + manualFfmpegHint());
+        throw std::runtime_error(program + " install reported success but the program is still not found. Restart "
+                                 "GAIA so it sees the new PATH. " + manualHint);
     }
     return found;
+}
+
+std::string ensureFfmpeg(const MediaToolsOptions& o) {
+    return ensureMediaProgram(o, "ffmpeg", "decode audio and video", "Gyan.FFmpeg", manualFfmpegHint());
+}
+
+std::string manualYtDlpHint() {
+#ifdef _WIN32
+    return "Install it with: winget install yt-dlp.yt-dlp";
+#elif defined(__APPLE__)
+    return "Install it with: brew install yt-dlp";
+#else
+    return "Install it with: sudo dnf install yt-dlp or sudo apt-get install yt-dlp or pipx install yt-dlp";
+#endif
+}
+
+constexpr uint64_t kMaxMediaDownloadBytes = 8ULL * 1024 * 1024 * 1024;  // about 150 hours of podcast audio
+constexpr int kMediaDownloadSeconds = 6 * 3600;
+constexpr int kStoppedByFilter = 101;  // yt-dlp's exit code once --break-match-filters fires
+constexpr int kDownloadStallSeconds = 300;  // a downloader that writes nothing this long is stuck
+constexpr const char* kTranscriptionDocs = "https://amd-gaia.ai/docs/guides/transcription";
+constexpr const char* kFinishedMarker = "download.json";
+
+// `text` with https:// added to a video link pasted without it.
+std::string withScheme(const std::string& text) {
+    static const std::regex bare(R"(^(?:[\w-]{1,63}\.)?(?:youtube\.com|youtu\.be)/)", std::regex::icase);
+    const std::string t = trim(text);
+    return std::regex_search(t, bare) ? "https://" + t : t;
+}
+
+bool hasMediaExtension(const std::string& path) {
+    static const std::set<std::string> kMedia = {
+        ".3g2", ".3gp", ".asf", ".avi", ".divx", ".f4v", ".flv", ".m2ts", ".m2v", ".m4v", ".mkv", ".mov",
+        ".mp4", ".mpeg", ".mpg", ".mts", ".mxf", ".ogv", ".rm", ".rmvb", ".vob", ".webm", ".wmv", ".aac",
+        ".ac3", ".aif", ".aiff", ".amr", ".ape", ".au", ".caf", ".dts", ".eac3", ".flac", ".m4a", ".m4b",
+        ".mka", ".mp2", ".mp3", ".oga", ".ogg", ".opus", ".spx", ".wav", ".wma", ".wv"};
+    return kMedia.count(detail::lowerAscii(fs::u8path(path).extension().u8string())) > 0;
+}
+
+// The path part of an http(s) URL, without query or fragment.
+std::string urlPath(const std::string& url) {
+    const size_t scheme = url.find("://");
+    if (scheme == std::string::npos) return "";
+    const size_t slash = url.find('/', scheme + 3);
+    if (slash == std::string::npos) return "";
+    return url.substr(slash, url.find_first_of("?#", slash) - slash);
+}
+
+// Refuses a link that is not public http(s): this PC, its network, or another scheme.
+std::string screenedLink(const std::string& given) {
+    const std::string url = withScheme(given);
+    // yt-dlp reads its link file a line at a time, so a line break would smuggle in a second, unchecked link.
+    for (const unsigned char c : url) {
+        if (c <= 0x20 || c == 0x7F) {
+            throw std::runtime_error("Cannot fetch " + given.substr(0, 200) + ": a link has no spaces, line breaks "
+                                     "or control characters. Give one link to one video, or a path to a file on "
+                                     "this machine.");
+        }
+    }
+    static const std::regex form(R"(^https?://([^/?#@\s]{1,253})(?:[/?#]|$))", std::regex::icase);
+    std::smatch m;
+    const auto refuse = [&given](const std::string& why) {
+        return std::runtime_error("Cannot fetch " + given + ": " + why + " Give a public http or https link to the "
+                                  "video, or a path to a file on this machine. See " + kTranscriptionDocs);
+    };
+    if (!std::regex_search(url, m, form)) throw refuse("only public http and https links without a sign-in part work.");
+    std::string host = m[1].str();
+    if (!host.empty() && host.front() == '[') {
+        host = host.substr(1, host.find(']') - 1);
+    } else if (const size_t colon = host.rfind(':'); colon != std::string::npos) {
+        host.erase(colon);
+    }
+    if (gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1") return url;
+    const WebTools::HostCheck c = WebTools::checkHost(host, [] { return CommandCancelScope::requested(); });
+    if (!c.resolved) throw refuse("could not look up " + host + ". Check the address and the network connection.");
+    if (!c.blocked.empty()) throw refuse(host + " is on this PC or its local network (" + c.blocked + ").");
+    return url;
+}
+
+struct FetchedMedia {
+    fs::path path;
+    std::string url;
+    bool reused = false;
+};
+
+std::optional<fs::path> finishedDownload(const fs::path& dir) {
+    std::error_code ec;
+    const fs::path marker = dir / kFinishedMarker;
+    if (!fs::is_regular_file(marker, ec)) return std::nullopt;
+    std::ifstream in(marker, std::ios::binary);
+    const json record = parseBoundedJsonOrDiscarded(in);
+    if (!record.is_object() || !record.contains("file") || !record["file"].is_string()) return std::nullopt;
+    const fs::path file = dir / fs::u8path(record["file"].get<std::string>());
+    if (file.parent_path() != dir || !fs::is_regular_file(file, ec)) return std::nullopt;
+    return file;
+}
+
+uintmax_t folderBytes(const fs::path& dir) {
+    uintmax_t total = 0;
+    std::error_code ec;
+    for (auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        std::error_code sizeEc;
+        if (it->is_regular_file(sizeEc)) {
+            const uintmax_t size = it->file_size(sizeEc);
+            if (!sizeEc) total += size;
+        }
+    }
+    return total;
+}
+
+// A piece a stopped yt-dlp leaves: X.part, X.part-Frag3, X.ytdl, X.temp.m4a. Matched at the end only,
+// since the video's title is part of every name ("Friday.party [id].m4a" is a real download).
+bool isDownloadLeftover(const std::string& name) {
+    static const std::regex leftover(R"((\.part(-Frag\d+)?|\.ytdl|\.temp(\.[^.]+)?)$)", std::regex::icase);
+    return std::regex_search(name, leftover);
+}
+
+// A request's own download folder that a crash or a kill left behind, past the longest a download may run.
+void removeAbandonedFetches(const fs::path& dir) {
+    std::error_code ec;
+    const auto oldest = fs::file_time_type::clock::now() - std::chrono::seconds(kMediaDownloadSeconds);
+    for (auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        std::error_code entryEc;
+        if (it->path().filename().u8string().rfind(".fetch-", 0) != 0 || !it->is_directory(entryEc)) continue;
+        if (it->last_write_time(entryEc) < oldest && !entryEc) fs::remove_all(it->path(), entryEc);
+    }
+}
+
+void runYtDlp(const MediaToolsOptions& o, const std::string& url, const fs::path& dir) {
+    const std::string ytdlp = ensureMediaProgram(o, "yt-dlp", "fetch a video or podcast link", "yt-dlp.yt-dlp",
+                                                 manualYtDlpHint());
+    // The template and the link go in files: cmd.exe would change a % in them on the command line.
+    const fs::path config = dir / "yt-dlp.conf";
+    const fs::path links = dir / "link.txt";
+    // A user's yt-dlp config can run commands and rewrite the output path, so only this one is read.
+    const std::string command = commandLine(detail::shellQuote(ytdlp) + " --ignore-config --config-locations " +
+                                            detail::shellQuote(config.u8string()) + " -P " +
+                                            detail::shellQuote(dir.u8string()) + " -a " +
+                                            detail::shellQuote(links.u8string()));
+    {
+        std::ofstream c(config, std::ios::binary | std::ios::trunc);
+        c << "--no-playlist\n"
+             // The catch-all extractor follows links GAIA has not checked; direct files use GAIA's downloader.
+             "--ies default,-generic\n"
+             "--no-warnings\n"
+             "--match-filter !is_live\n"
+             "--max-filesize " << kMaxMediaDownloadBytes << "\n"
+             // Audio alone is enough, and far smaller than the video.
+             "-f bestaudio/best\n"
+             "--windows-filenames\n"
+             // --no-playlist only covers a video link; a playlist link has no one video.
+             "--break-match-filters !playlist_id\n"
+             "-o \"%(title).80B [%(id)s].%(ext)s\"\n";
+        std::ofstream l(links, std::ios::binary | std::ios::trunc);
+        l << url << "\n";
+        c.close();
+        l.close();
+        if (c.fail() || l.fail()) throw std::runtime_error("Could not write the downloader's settings in " + dir.u8string());
+    }
+    // --max-filesize holds only when the site states a size, so the folder is watched while it runs.
+    enum class Ended { No, TooLarge, Stalled };
+    Ended ended = Ended::No;
+    uintmax_t lastSize = 0;
+    auto lastLook = std::chrono::steady_clock::now();
+    auto lastGrowth = lastLook;
+    const auto stallLimit = std::chrono::seconds(kDownloadStallSeconds);
+    ProcessResult r;
+    {
+        // The innermost scope is the one checked, so it carries Stop too.
+        const CommandCancelScope watch([&] {
+            if (o.cancelled && o.cancelled()) return true;
+            const auto now = std::chrono::steady_clock::now();
+            if (now - lastLook < std::chrono::seconds(2)) return false;
+            lastLook = now;
+            const uintmax_t size = folderBytes(dir);
+            if (size > kMaxMediaDownloadBytes) {
+                ended = Ended::TooLarge;
+            } else if (size != lastSize) {
+                lastSize = size;
+                lastGrowth = now;
+            } else if (now - lastGrowth >= stallLimit) {
+                ended = Ended::Stalled;
+            }
+            return ended != Ended::No;
+        });
+        r = ProcessRunner::run(command, kMediaDownloadSeconds * 1000, "", {}, 16384, 16384);
+    }
+    std::error_code ec;
+    fs::remove(config, ec);
+    fs::remove(links, ec);
+    if (ended == Ended::TooLarge) {
+        throw std::runtime_error("The download of " + url + " passed the 8 GB limit, so it was stopped. Download it "
+                                 "yourself and give GAIA the file.");
+    }
+    if (ended == Ended::Stalled) {
+        throw std::runtime_error("The download of " + url + " received nothing for " +
+                                 std::to_string(kDownloadStallSeconds / 60) +
+                                 " minutes, so it was stopped. Check the connection and try again, or download it "
+                                 "yourself and give GAIA the file.");
+    }
+    if (r.cancelled) throw TranscribeStopped{};
+    if (r.timedOut) {
+        throw std::runtime_error("The download of " + url + " was still running after " +
+                                 std::to_string(kMediaDownloadSeconds / 3600) +
+                                 " hours, so it was stopped. Check the connection, or download it yourself and give "
+                                 "GAIA the file.");
+    }
+    if (r.exitCode == kStoppedByFilter) {
+        throw std::runtime_error(url + " is a playlist, channel or search page, not one video, so nothing was "
+                                 "downloaded. Use the link to the video you want. See " + kTranscriptionDocs);
+    }
+    if (r.exitCode != 0) {
+        const std::string output = r.stdoutText() + "\n" + r.stderrText();
+        std::string reason;
+        std::istringstream lines(output);
+        for (std::string line; std::getline(lines, line);) {
+            if (line.rfind("ERROR", 0) == 0) reason += (reason.empty() ? "" : " ") + trim(line);
+        }
+        if (reason.empty()) reason = trim(output).substr(trim(output).size() > 300 ? trim(output).size() - 300 : 0);
+        throw std::runtime_error("Could not download " + url + " (exit " + std::to_string(r.exitCode) + "): " +
+                                 reason.substr(0, 500) +
+                                 "\nIf the video is private, age-restricted or needs a login, download it yourself "
+                                 "and give GAIA the file. If it plays fine in a browser, the downloader may need "
+                                 "updating. See " + std::string(kTranscriptionDocs));
+    }
+}
+
+// Records `file` (already in `dir`) as the finished download of `dir`, written whole or not at all.
+void recordFinished(const fs::path& dir, const fs::path& file) {
+    const fs::path pending = dir / (std::string(kFinishedMarker) + "." + secureRandomHex(6));
+    std::ofstream marker(pending, std::ios::binary | std::ios::trunc);
+    marker << json{{"file", file.filename().u8string()}}.dump();
+    marker.close();
+    std::error_code ec;
+    if (!marker.fail()) fs::rename(pending, dir / kFinishedMarker, ec);
+    if (marker.fail() || ec) {
+        fs::remove(pending, ec);
+        throw std::runtime_error("Could not record the finished download in " + dir.u8string());
+    }
+}
+
+// The audio of a link, downloaded under GAIA's transcript folder or reused from an earlier request.
+FetchedMedia fetchMediaLink(const MediaToolsOptions& o, const std::string& given) {
+    const std::string url = screenedLink(given);
+    char name[20];
+    std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(fnv64(trim(url))));
+    const fs::path dir = transcriptsDir() / ".downloads" / name;
+    if (const auto done = finishedDownload(dir)) return {*done, url, true};
+    removeAbandonedFetches(dir);
+    // Each request downloads into a folder of its own, so two at once never write the same file.
+    const fs::path work = dir / (".fetch-" + secureRandomHex(6));
+    std::error_code ec;
+    fs::create_directories(work, ec);
+    if (ec) throw std::runtime_error("Could not make a folder for the download at " + work.u8string() + ": " + ec.message());
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() {
+            std::error_code ignored;
+            fs::remove_all(path, ignored);
+        }
+    } cleanup{work};
+    if (o.progress) o.progress("Downloading " + url);
+    fs::path saved;
+    if (hasMediaExtension(urlPath(url))) {
+        saved = work / fs::u8path(WebTools::safeFileName(fs::u8path(urlPath(url)).filename().u8string()));
+        uint64_t shown = 0;
+        try {
+            WebTools::downloadPublicFile(url, saved.u8string(), kMaxMediaDownloadBytes, kMediaDownloadSeconds,
+                                         [&o, &shown](uint64_t bytes) {
+                                             if (bytes - shown < 50ULL * 1024 * 1024 || !o.progress) return;
+                                             shown = bytes;
+                                             o.progress("Downloading — " + std::to_string(bytes / (1024 * 1024)) + " MB");
+                                         });
+        } catch (const std::exception& e) {
+            if (o.cancelled && o.cancelled()) throw TranscribeStopped{};
+            throw std::runtime_error(std::string("Could not download ") + url + ": " + e.what() +
+                                     " Check that the link opens in a browser, or download the file yourself and "
+                                     "give GAIA the file. See " + kTranscriptionDocs);
+        }
+    } else {
+        runYtDlp(o, url, work);
+        uintmax_t biggest = 0;
+        for (auto it = fs::directory_iterator(work, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+            std::error_code sizeEc;
+            if (!it->is_regular_file(sizeEc) || isDownloadLeftover(it->path().filename().u8string())) continue;
+            const uintmax_t size = it->file_size(sizeEc);
+            if (!sizeEc && size >= biggest) {
+                biggest = size;
+                saved = it->path();
+            }
+        }
+        if (saved.empty()) {
+            throw std::runtime_error("The download of " + url + " produced no file. A playlist, a channel, a live "
+                                     "stream, or a page with no video on it does this: use the link to one video. "
+                                     "See " + std::string(kTranscriptionDocs));
+        }
+        if (biggest > kMaxMediaDownloadBytes) {
+            throw std::runtime_error("The download of " + url + " passed the 8 GB limit, so it was removed. Download "
+                                     "it yourself and give GAIA the file.");
+        }
+    }
+    // Another request for the same link may have finished first; its copy is the one kept.
+    if (const auto done = finishedDownload(dir)) return {*done, url, true};
+    const fs::path kept = dir / saved.filename();
+    fs::rename(saved, kept, ec);
+    if (ec) {
+        if (const auto done = finishedDownload(dir)) return {*done, url, true};
+        throw std::runtime_error("Could not move the download into " + dir.u8string() + ": " + ec.message());
+    }
+    recordFinished(dir, kept);
+    return {kept, url, false};
 }
 
 // cmd.exe expands %NAME% even inside quotes; a source whose path holds one is read through a link or copy.
@@ -1792,19 +2138,6 @@ private:
     fs::path path_, copy_;
 };
 
-// A command line for ProcessRunner. cmd /c drops the first and last quote of a line that
-// starts with one, so on Windows such a line gets an extra pair.
-std::string commandLine(const std::string& line) {
-#ifdef _WIN32
-    // cmd.exe expands %NAME% even inside quotes.
-    if (line.find('%') != std::string::npos) {
-        throw std::runtime_error("A path in this command contains %, which Windows' command line would change: " + line +
-                                 ". Move ffmpeg or the temp folder to a path without %.");
-    }
-    if (!line.empty() && line.front() == '"') return "\"" + line + "\"";
-#endif
-    return line;
-}
 
 double probeDuration(const std::string& ffmpeg, const std::string& source) {
     fs::path ffprobe = fs::u8path(ffmpeg).parent_path() / fs::u8path(std::string("ffprobe") + fs::u8path(ffmpeg).extension().u8string());
@@ -1979,16 +2312,30 @@ json transcribeMedia(const MediaToolsOptions& o, const json& a) {
         if (o.progress) o.progress(line);
     };
     pruneOlderThan(transcriptsDir() / ".partial", kMediaCacheDays, say);
+    pruneOlderThan(transcriptsDir() / ".downloads", kMediaCacheDays, say);
     const std::string given = str("file_path");
     if (given.empty()) return {{"status", "error"}, {"error", "file_path names no recording."}};
-    static const std::regex kScheme(R"(^[a-zA-Z][a-zA-Z0-9+.-]{0,30}://)");
-    if (std::regex_search(given, kScheme)) {
-        return {{"status", "error"},
-                {"error", "gaiacpp can't transcribe a link yet, only a file on this PC: " + given +
-                              ". Save the recording first and pass its path."}};
-    }
     std::error_code ec;
-    const fs::path source = fs::absolute(expandUserPath(given), ec);
+    std::string sourceUrl;
+    fs::path source;
+    if (isMediaLink(given)) {
+        const CommandCancelScope fetchStop([&o] { return o.cancelled && o.cancelled(); });
+        try {
+            const FetchedMedia fetched = fetchMediaLink(o, given);
+            source = fetched.path;
+            sourceUrl = fetched.url;
+            say("Downloaded");
+        } catch (const TranscribeStopped&) {
+            return {{"status", "cancelled"}, {"message", "The download was stopped before it finished."}};
+        } catch (const std::exception& e) {
+            if (o.cancelled && o.cancelled()) {
+                return {{"status", "cancelled"}, {"message", "The download was stopped before it finished."}};
+            }
+            return {{"status", "error"}, {"error", e.what()}};
+        }
+    } else {
+        source = fs::absolute(expandUserPath(given), ec);
+    }
     if (const std::string refused = transcriptAccess(o, source, false); !refused.empty()) {
         return {{"status", "error"}, {"error", refused}};
     }
@@ -2118,6 +2465,7 @@ json transcribeMedia(const MediaToolsOptions& o, const json& a) {
                        {"next_step", transcriptNextStep(destination, charCount(full))},
                        {"low_confidence_spans", low},
                        {"low_confidence_span_count", lowCount}};
+        if (!sourceUrl.empty()) result["source_url"] = sourceUrl;
         if (!voices.empty()) result["speaker_identification"] = voices;
         if (const std::string w = speechWarning(full, seconds); !w.empty()) result["speech_warning"] = w;
         if (!t.unclearSpans.empty()) {
@@ -2152,10 +2500,13 @@ void registerTranscribeMediaTool(ToolRegistry& registry, const std::shared_ptr<M
     ToolInfo t;
     t.name = "transcribe_media";
     t.description =
-        "Transcribe an audio or video file (any format ffmpeg decodes, any length) and SAVE it to a text file. "
+        "Transcribe an audio or video file (any format ffmpeg decodes, any length), or a link to a video or podcast, "
+        "and SAVE it to a text file. "
         "Returns a path and a 1200-character preview, never the transcript: next call refine_transcript on that path.";
     t.parameters = {
-        {"file_path", ToolParamType::STRING, true, "Path to the audio or video file."},
+        {"file_path", ToolParamType::STRING, true,
+         "Path to the audio or video file, or a public link to one video or podcast episode (YouTube and many other "
+         "sites)."},
         {"language", ToolParamType::STRING, false,
          "ISO 639-1 code such as \"en\". Leave empty unless the user said what language the recording is in."},
         {"model", ToolParamType::STRING, false, "Lemonade transcription model. Empty uses the default."},

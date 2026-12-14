@@ -2077,7 +2077,9 @@ struct PublicGet {
     json error;       // null unless the request failed
 };
 
-PublicGet getPublic(std::string url, const CallClock& clock, size_t maxBytes, const char* accept) {
+// With `sink`, the body of the final answer goes there as it arrives instead of into memory.
+PublicGet getPublic(std::string url, const CallClock& clock, size_t maxBytes, const char* accept,
+                    const HttpChunkCallback& sink = {}) {
     PublicGet out;
     const auto failed = [&out, &url](json error) {
         out.error = std::move(error);
@@ -2133,7 +2135,7 @@ PublicGet getPublic(std::string url, const CallClock& clock, size_t maxBytes, co
                               {"Accept", accept}};
         try {
             HttpClient client(cfg);
-            out.resp = client.get(path);
+            out.resp = sink ? client.getStreaming(path, sink) : client.get(path);
         } catch (const HttpError& e) {
             if (const std::string ended = clock.whyEnded(url); !ended.empty()) {
                 return failed({{"status", "error"}, {"url", url}, {"error", ended}});
@@ -2301,6 +2303,42 @@ json WebTools::doDownloadFile(const json& args) {
             {"url", got.url},
             {"message", "Downloaded " + name + " (" + sizeWords(got.resp.body.size()) + ") to " + target.u8string() +
                             ". Read it with file_read, or index_document to search it."}};
+}
+
+std::string WebTools::safeFileName(const std::string& raw) { return safeDownloadName(raw); }
+
+std::string WebTools::downloadPublicFile(const std::string& url, const std::string& destFile, uint64_t maxBytes,
+                                         int timeLimitSec, const std::function<void(uint64_t)>& progress) {
+    CallClock clock;
+    clock.limit = std::chrono::seconds(timeLimitSec);
+    clock.deadline = std::chrono::steady_clock::now() + clock.limit;
+    std::ofstream out(std::filesystem::u8path(destFile), std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("Could not create " + destFile + " to save the download in.");
+    uint64_t written = 0;
+    bool tooLarge = false;
+    const HttpChunkCallback sink = [&](const char* data, std::size_t len) {
+        if (written + len > maxBytes) {
+            tooLarge = true;
+            return false;
+        }
+        out.write(data, static_cast<std::streamsize>(len));
+        if (!out) return false;
+        written += len;
+        if (progress) progress(written);
+        return true;
+    };
+    const PublicGet got = getPublic(url, clock, 0, "*/*", sink);
+    out.close();
+    const auto fail = [&destFile](const std::string& why) {
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::u8path(destFile), ec);
+        throw std::runtime_error(why);
+    };
+    if (!got.error.is_null()) fail(got.error.value("error", "The download failed."));
+    if (tooLarge) fail("The file at " + got.url + " is larger than " + sizeWords(static_cast<size_t>(maxBytes)) + ", so it was not kept.");
+    if (out.fail()) fail("Could not write the download to " + destFile + ". Check the free disk space.");
+    if (const std::string ended = clock.whyEnded(got.url); !ended.empty()) fail(ended);
+    return got.url;
 }
 
 ToolInfo WebTools::downloadFile() {

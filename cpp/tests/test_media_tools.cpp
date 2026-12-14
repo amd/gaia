@@ -6,6 +6,7 @@
 #include <gaia/media_tools.h>
 #include <gaia/transcript.h>
 #include <gaia/transcript_analysis.h>
+#include <gaia/security.h>
 #include <gaia/tool_registry.h>
 
 #include <atomic>
@@ -1324,8 +1325,8 @@ TEST(MediaToolsTest, TranscribeMediaDownloadsTheSpeechModelOnceSavesTheTranscrip
     ASSERT_TRUE(reg.hasTool("transcribe_media"));
 
     EXPECT_EQ(reg.executeTool("transcribe_media", {{"file_path", video.u8string()}, {"speakers", -1}})["status"], "error");
-    const json link = reg.executeTool("transcribe_media", {{"file_path", "https://example.com/talk.mp4"}});
-    EXPECT_EQ(link["status"], "error");
+    const json link = reg.executeTool("transcribe_media", {{"file_path", "http://127.0.0.1:9/talk.mp4"}});
+    EXPECT_EQ(link["status"], "error") << link.dump();
     for (const json& bad : {json(1.5), json(-1), json(4294967297.0)}) {
         EXPECT_EQ(reg.executeTool("transcribe_media", {{"file_path", video.u8string()}, {"speakers", bad}})["status"], "error")
             << bad.dump();
@@ -1406,4 +1407,143 @@ TEST(MediaToolsTest, TranscribeMediaSaysWhenTheModelGaveNoWordConfidence) {
     EXPECT_NE(r["error"].get<std::string>().find("no word-level confidence"), std::string::npos) << r.dump();
     ASSERT_TRUE(r.contains("transcript_path")) << "the transcript was saved before the check, so its path is given";
     EXPECT_EQ(readAll(fs::u8path(r["transcript_path"].get<std::string>())), "Words without confidence.");
+}
+
+namespace {
+
+// A stand-in yt-dlp: copies GAIA_TEST_WAV into the -P folder, or exits 101 for a playlist link.
+void fakeYtDlp(const fs::path& bin) {
+    fs::create_directories(bin);
+#ifdef _WIN32
+    std::ofstream(bin / "yt-dlp.bat")
+        << "@echo off\r\nset dest=\r\nset links=\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\n"
+           "if \"%~1\"==\"-P\" set \"dest=%~2\"\r\nif \"%~1\"==\"-a\" set \"links=%~2\"\r\nshift\r\ngoto loop\r\n"
+           ":done\r\nfindstr /c:\"playlist\" \"%links%\" >nul && exit /b 101\r\n"
+           "copy /y \"%GAIA_TEST_WAV%\" \"%dest%\\Friday.party talk [abc123].m4a\" >nul\r\n"
+           "copy /y /b \"%GAIA_TEST_WAV%\"+\"%GAIA_TEST_WAV%\" \"%dest%\\Friday.party talk [abc123].m4a.part-Frag2\" >nul\r\n";
+#else
+    std::ofstream(bin / "yt-dlp")
+        << "#!/bin/sh\ndest=\nlinks=\nwhile [ $# -gt 0 ]; do case \"$1\" in -P) dest=$2;; -a) links=$2;; esac; shift; done\n"
+           "grep -q playlist \"$links\" && exit 101\ncp \"$GAIA_TEST_WAV\" \"$dest/Friday.party talk [abc123].m4a\"\n"
+           "cat \"$GAIA_TEST_WAV\" \"$GAIA_TEST_WAV\" > \"$dest/Friday.party talk [abc123].m4a.part-Frag2\"\n";
+    fs::permissions(bin / "yt-dlp", fs::perms::owner_all);
+#endif
+}
+
+}  // namespace
+
+TEST(MediaToolsTest, LinksAreToldApartFromPaths) {
+    EXPECT_TRUE(isMediaLink("https://www.youtube.com/watch?v=abc"));
+    EXPECT_TRUE(isMediaLink("  youtu.be/abc"));
+    EXPECT_TRUE(isMediaLink("www.youtube.com/watch?v=abc"));
+    EXPECT_TRUE(isMediaLink("ftp://example.com/a.mp3"));
+    EXPECT_FALSE(isMediaLink("C:\\Users\\me\\talk.mp4"));
+    EXPECT_FALSE(isMediaLink("recordings/youtube.com/talk.mp4"));
+    EXPECT_FALSE(isMediaLink("/home/me/talk.mp4"));
+}
+
+TEST(MediaToolsTest, TranscribeMediaFetchesALinkOnceAndRefusesPrivateAddressesAndPlaylists) {
+    SpeechServer s;
+    s.downloaded = true;
+    Dir d;
+    testsupport::EnvGuard home{"GAIA_HOME"}, path{"PATH"}, wavVar{"GAIA_TEST_WAV"}, priv{"GAIA_WEB_FETCH_ALLOW_PRIVATE"};
+    testsupport::setEnv("GAIA_HOME", (d.path / "home").u8string());
+    testsupport::unsetEnv("GAIA_WEB_FETCH_ALLOW_PRIVATE");
+    fakeFfmpeg(d.path / "bin");
+    fakeYtDlp(d.path / "bin");
+    const char* oldPath = std::getenv("PATH");
+#ifdef _WIN32
+    const char sep = ';';
+#else
+    const char sep = ':';
+#endif
+    testsupport::setEnv("PATH", (d.path / "bin").u8string() + sep + (oldPath ? oldPath : ""));
+    writeSilentWav(d.path / "decoded.wav", 3.0);
+    testsupport::setEnv("GAIA_TEST_WAV", (d.path / "decoded.wav").u8string());
+
+    // A file server on this PC: one hop of redirect, then the recording in pieces.
+    httplib::Server files;
+    std::atomic<int> served{0};
+    const std::string body(3 * 1024 * 1024 + 17, 'r');
+    files.Get("/go/talk.mp3", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 302;
+        res.set_header("Location", "/media/talk%20one.mp3");
+    });
+    files.Get("/media/talk one.mp3", [&served, &body](const httplib::Request&, httplib::Response& res) {
+        ++served;
+        res.set_content(body, "audio/mpeg");
+    });
+    const int filePort = files.bind_to_any_port("127.0.0.1");
+    std::thread filesThread([&files] { files.listen_after_bind(); });
+    ASSERT_TRUE(testsupport::waitListening(files));
+    const std::string direct = "http://127.0.0.1:" + std::to_string(filePort) + "/go/talk.mp3";
+
+    ToolRegistry reg;
+    MediaToolsOptions o;
+    o.enableTranscripts = true;
+    o.chatEndpoint = [&s] { return MediaEndpoint{s.url(), ""}; };
+    o.checkPath = [&d](const std::string& p) { return p.rfind(d.path.u8string(), 0) == 0 ? "" : std::string("Refused"); };
+    o.checkRead = o.checkPath;
+    MediaTools::registerAll(reg, o);
+
+    const json local = reg.executeTool("transcribe_media", {{"file_path", direct}});
+    ASSERT_EQ(local["status"], "error") << local.dump();
+    EXPECT_NE(local["error"].get<std::string>().find("local network"), std::string::npos) << local.dump();
+    EXPECT_EQ(served, 0);
+
+    for (const std::string& smuggled : std::vector<std::string>{direct + "\npeertube:10.0.0.5:abc", "https://youtu.be/x\rhttp://10.0.0.5/a",
+                                        "https://youtu.be/x y"}) {
+        const json refused = reg.executeTool("transcribe_media", {{"file_path", smuggled}});
+        ASSERT_EQ(refused["status"], "error") << refused.dump();
+        EXPECT_NE(refused["error"].get<std::string>().find("line breaks"), std::string::npos) << refused.dump();
+    }
+    EXPECT_EQ(served, 0);
+
+    testsupport::setEnv("GAIA_WEB_FETCH_ALLOW_PRIVATE", "1");
+    const json r = reg.executeTool("transcribe_media", {{"file_path", direct}, {"speakers", 1}});
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(r["source_url"], direct);
+    EXPECT_EQ(served, 1);
+    bool kept = false;
+    for (const auto& e : fs::recursive_directory_iterator(d.path / "home" / "transcripts" / ".downloads")) {
+        if (e.path().filename() == "talk.mp3") kept = fs::file_size(e.path()) == body.size();
+    }
+    EXPECT_TRUE(kept) << "the whole file was streamed to disk under GAIA's transcript folder";
+    for (const auto& e : fs::recursive_directory_iterator(d.path / "home" / "transcripts" / ".downloads")) {
+        EXPECT_EQ(e.path().filename().u8string().rfind(".fetch-", 0), std::string::npos)
+            << "a request's own download folder is removed: " << e.path().u8string();
+    }
+    const json again = reg.executeTool("transcribe_media", {{"file_path", direct}, {"speakers", 1}});
+    ASSERT_EQ(again["status"], "success") << again.dump();
+    EXPECT_EQ(served, 1) << "a second request reuses the download";
+
+    const json page = reg.executeTool("transcribe_media", {{"file_path", "youtu.be/abc123"}, {"speakers", 1}});
+    if (page["status"] == "error" &&
+        page["error"].get<std::string>().find("could not look up") != std::string::npos) {
+        GTEST_LOG_(INFO) << "no DNS on this machine; the page-link half is not checked";
+    } else {
+        ASSERT_EQ(page["status"], "success") << page.dump();
+        EXPECT_EQ(page["source_url"], "https://youtu.be/abc123");
+        // The title holds ".party"; the larger fragment beside it is a leftover and is not what is transcribed.
+        const std::string transcribed = page["transcript_path"].get<std::string>();
+        EXPECT_NE(transcribed.find("party"), std::string::npos) << page.dump();
+        EXPECT_NE(transcribed.find("abc123"), std::string::npos) << page.dump();
+        EXPECT_EQ(transcribed.find("Frag"), std::string::npos) << page.dump();
+        const json list = reg.executeTool("transcribe_media", {{"file_path", "https://www.youtube.com/playlist?list=PL1"}});
+        ASSERT_EQ(list["status"], "error") << list.dump();
+        EXPECT_NE(list["error"].get<std::string>().find("playlist"), std::string::npos) << list.dump();
+    }
+    files.stop();
+    filesThread.join();
+}
+
+TEST(MediaToolsTest, ALinkIsNotFetchedWhileTheInternetIsOff) {
+    ToolInfo t;
+    t.name = "transcribe_media";
+    EXPECT_FALSE(internetRefusal(t, {{"file_path", "https://youtu.be/abc"}}, {}, "").empty());
+    EXPECT_FALSE(webFetchRefusal(t, {{"file_path", "youtu.be/abc"}}, {}, "").empty());
+    EXPECT_TRUE(internetRefusal(t, {{"file_path", "C:/talks/a.mp4"}}, {}, "").empty());
+    EXPECT_TRUE(webFetchRefusal(t, {{"file_path", "/home/me/a.mp4"}}, {}, "").empty());
+    EXPECT_TRUE(internetRefusal(t, {{"file_path", 7}}, {}, "").empty());
+    EXPECT_TRUE(webFetchRefusal(t, {{"file_path", nullptr}}, {}, "").empty());
 }

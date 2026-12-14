@@ -33,6 +33,10 @@ struct GAIA_API ImageSettings {
     int steps = 0;      // optional 1..100, 0 = model default
 };
 
+/// Whether transcribe_media reads `text` as a link (a URL, or a YouTube link pasted without
+/// https://) rather than a path on this PC.
+GAIA_API bool isMediaLink(const std::string& text);
+
 /// No embedding model is set up for this run, as opposed to one that failed. Thrown by
 /// MediaToolsOptions::embed; analysis then cuts sections at pauses and says so.
 class EmbedderMissing : public std::runtime_error {

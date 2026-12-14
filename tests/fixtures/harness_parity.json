@@ -395,7 +395,7 @@
     "transcribe_media": {
       "outcome": "ported",
       "batch": "F",
-      "note": "Local files: decode with ffmpeg, the speech model downloaded once, 40-minute chunks kept on disk, repeated lines re-decoded. Still owed: links to videos and podcasts, and separating voices (a transcript has speaker labels only when the user says one person speaks)."
+      "note": "Files and links: decode with ffmpeg, the speech model downloaded once, 40-minute chunks kept on disk, repeated lines re-decoded; a video page through yt-dlp, a direct media link through the screened downloader, kept 14 days. Still owed: separating voices (a transcript has speaker labels only when the user says one person speaks)."
     },
     "tree": {
       "outcome": "ported"

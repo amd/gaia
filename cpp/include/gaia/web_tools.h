@@ -124,6 +124,18 @@ public:
     /// holds no folder part. Never replaces a file; asks every time; on demand. The caller
     /// confines `save_to` (Workspace::confine) where writes are confined.
     static ToolInfo downloadFile();
+    /// `raw` made safe to save a file under: no folder part, control character or leading dot,
+    /// not a Windows device name, at most 120 bytes, never empty.
+    static std::string safeFileName(const std::string& raw);
+
+    /// Save the file at a public http(s) URL to `destFile` as it arrives, with download_file's
+    /// screen on every redirect. Stops past `maxBytes` or `timeLimitSec` seconds, or on Stop (a
+    /// CommandCancelScope on the calling thread), and then removes the partial file. `progress`
+    /// gets the bytes written so far. Returns the URL the last redirect landed on.
+    /// @throws std::runtime_error with a reason a person can act on
+    static std::string downloadPublicFile(const std::string& url, const std::string& destFile, uint64_t maxBytes,
+                                          int timeLimitSec, const std::function<void(uint64_t)>& progress = {});
+
     /// The largest file download_file saves.
     static constexpr size_t kMaxDownloadBytes = 100u * 1024u * 1024u;
     /// How long one download may take, redirects included.

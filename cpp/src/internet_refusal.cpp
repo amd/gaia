@@ -4,6 +4,7 @@
 // Apart from security.cpp so a static link pulls in the shell parser and its patterns only for a
 // program that calls internetRefusal or webFetchRefusal (gaiacpp), not for every user of validatePath.
 
+#include "gaia/media_tools.h"
 #include "gaia/security.h"
 #include "gaia/shell_guard.h"
 #include "gaia/skill_library.h"
@@ -1396,6 +1397,15 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
         return "Web access is off for this run, so GAIA didn't reach the skill hub. The skills already installed "
                "still work: list_skills shows them.";
     }
+    if (tool.name == "transcribe_media") {
+        const auto given = args.is_object() ? args.find("file_path") : args.end();
+        const std::string link = given != args.end() && given->is_string() ? given->get<std::string>() : "";
+        if (isMediaLink(link) && !urlIsLocal(link)) {
+            return "Web access is off for this run, so GAIA didn't download " + link.substr(0, 120) +
+                   ". Transcribe a file on this PC instead, or say what you could not read.";
+        }
+        return "";
+    }
     if (tool.name == "web_fetch" || tool.name == "download_file") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {
@@ -1446,6 +1456,14 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
             return "The internet is off for this chat, so GAIA didn't open that web page. Turn the internet on to read web pages.";
         }
         return "";
+    }
+    if (name == "transcribe_media" && args.is_object()) {
+        const auto given = args.find("file_path");
+        const std::string link = given != args.end() && given->is_string() ? given->get<std::string>() : "";
+        if (isMediaLink(link) && !urlIsLocal(link)) {
+            return "The internet is off for this chat, so GAIA didn't download that recording. Turn the internet on "
+                   "to transcribe a link.";
+        }
     }
     if (name == "download_file" && !urlIsLocal(args.value("url", ""))) {
         return "The internet is off for this chat, so GAIA didn't download that file. Turn the internet on to download files.";
