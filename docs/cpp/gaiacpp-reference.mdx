@@ -349,6 +349,7 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Automations | `list_automations` | Free | Always |
 | Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
 | Skills | `list_skills`, `load_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
+| Desktop | `read_clipboard`, `write_clipboard` (text only; a read is cut at 100,000 bytes) | Ask | Always, on demand |
 | Images | `analyze_image` | Free | Not with `--no-vision`, `--bare` |
 | Images | `take_screenshot` | Ask | Only with `--screenshots` |
 | Images | `generate_image` | Ask | Only with `--image-model` |

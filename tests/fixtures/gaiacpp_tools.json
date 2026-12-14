@@ -38,6 +38,7 @@
     "open_url",
     "pause_automation",
     "query_documents",
+    "read_clipboard",
     "read_mcp_resource",
     "read_tool_output",
     "recall",
@@ -55,7 +56,8 @@
     "update_memory",
     "wait_for_condition",
     "web_fetch",
-    "web_search"
+    "web_search",
+    "write_clipboard"
   ],
   "gated": [
     "bash_execute",
@@ -73,12 +75,14 @@
     "install_cli",
     "open_url",
     "pause_automation",
+    "read_clipboard",
     "remember",
     "remove_automation",
     "resume_automation",
     "take_screenshot",
     "update_memory",
     "wait_for_condition",
-    "web_fetch"
+    "web_fetch",
+    "write_clipboard"
   ]
 }

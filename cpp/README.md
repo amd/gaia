@@ -318,6 +318,7 @@ The public headers, and which ones are stable:
 | `gaia/automation_store.h` | Experimental | AutomationStore: scheduled reminders, summaries, alerts and triggers stored in $GAIA_HOME/automations/automations.json |
 | `gaia/chunking.h` | Experimental | Text extraction and semantic chunking for GAIA retrieval |
 | `gaia/clean_console.h` | Experimental | Clean console output handler for agent examples |
+| `gaia/clipboard_tools.h` | Experimental | read_clipboard and write_clipboard: the text on the system clipboard |
 | `gaia/console.h` | Stable | Console output system for agent display |
 | `gaia/context_eviction.h` | Experimental | Evict stale tool results from the request sent to the model, before the window fills |
 | `gaia/context_load.h` | Experimental | What a model call put on the model server, as Lemonade counted it |

@@ -22,6 +22,7 @@
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
 #include <gaia/json_utils.h>
+#include <gaia/clipboard_tools.h>
 #include <gaia/media_tools.h>
 #include <gaia/model_registry.h>
 #include <gaia/planted_instructions.h>
@@ -624,6 +625,7 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     toolRegistry().registerTool(sleepTool([this] { return isCancelled(); }));
+    registerClipboardTools(toolRegistry());
     workspace_ = ws;
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());

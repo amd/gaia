@@ -285,8 +285,7 @@
       "batch": "D"
     },
     "read_clipboard": {
-      "outcome": "port",
-      "batch": "A"
+      "outcome": "ported"
     },
     "read_email": {
       "outcome": "port",
@@ -426,8 +425,7 @@
       "outcome": "ported"
     },
     "write_clipboard": {
-      "outcome": "port",
-      "batch": "A"
+      "outcome": "ported"
     },
     "write_file": {
       "outcome": "twin",

@@ -545,6 +545,7 @@ class TestEveryGaiacppToolHasWords:
         reads = {
             "web_fetch",
             "take_screenshot",
+            "read_clipboard",
             "open_url",
             "git_status",
             "git_diff",

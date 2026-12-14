@@ -326,6 +326,7 @@ add_library(gaia_core
     src/automation_store.cpp
     src/replace_file.cpp
     src/media_tools.cpp
+    src/clipboard_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
     src/secrets.cpp
@@ -415,7 +416,7 @@ if(UNIX)
     target_link_libraries(gaia_core PRIVATE ${CMAKE_DL_LIBS})
 endif()
 if(WIN32)
-    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32 bcrypt shell32)
+    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32 bcrypt shell32 user32)
 endif()
 
 # FTXUI (TUI console — optional)
@@ -712,6 +713,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_signing.cpp
         tests/test_embedded_skills.cpp
         tests/test_media_tools.cpp
+        tests/test_clipboard_tools.cpp
         tests/test_text_util.cpp
         tests/test_settings.cpp
         tests/test_narrowed_catches.cpp

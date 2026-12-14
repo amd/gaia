@@ -129,6 +129,8 @@ var toolPhrases = map[string]toolPhrase{
 	"search_past_conversations": {With: "Searching past chats for %s", Without: "Searching past chats", Arg: "query"},
 	"set_loop_state":            {Without: "Tracking progress"},
 	"take_screenshot":           {Without: "Taking a screenshot"},
+	"read_clipboard":            {Without: "Reading the clipboard"},
+	"write_clipboard":           {Without: "Copying to the clipboard"},
 	"app_help":                  {With: "Checking the app guide for %s", Without: "Checking the app guide", Arg: "topic"},
 	"generate_image":            {With: "Creating an image of %s", Without: "Creating an image", Arg: "prompt"},
 	"list_sd_models":            {Without: "Listing image models"},
