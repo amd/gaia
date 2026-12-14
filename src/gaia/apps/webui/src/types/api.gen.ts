@@ -1726,6 +1726,7 @@ export interface EmbedderBody {
 }
 export interface EvalMailboxRequest {
   attached: boolean;
+  multi_account?: boolean;
 }
 /**
  * Turn the Experimental backends switch on or off.

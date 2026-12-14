@@ -304,6 +304,7 @@ class TestAgentEvalRunner:
             "local_blocked_win_shim",
             "requires_asr",
             "requires_vlm",
+            "multi_account",
             "requires_sd",
             "requires_music",
             "requires_full_tier",
