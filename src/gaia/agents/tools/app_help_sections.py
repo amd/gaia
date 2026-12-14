@@ -513,7 +513,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Type while GAIA works › How the queue behaves",
-        "You can keep typing while a reply runs. Press Enter and the message waits in a\nqueue above the message box, then goes out as its own turn as soon as the reply\nends, in the order you typed. To add a detail to the work already running, press\n**Add to this reply** on a queued message: GAIA reads it at its next step\nwithout starting over, though it may not answer it separately. If the reply\nends before reading it, it goes back in the queue. If the reply can't take it,\nthe message says so and waits to go out when the reply ends. Press **Stop** and\nanything still queued goes back into that chat's message box, even if you switch\nchats before the reply finishes.\n\nEach chat keeps its own queue. Switch to another chat and the queued messages\nstill go out when their chat's reply ends, and the chat list shows how many are\nwaiting. They survive a reload of the app too. A message that can't be sent\nstays in the queue marked **Not sent**, with the reason and **Send again**, and\nthe messages after it wait so the order holds. Deleting a chat deletes its\nqueued messages; the delete button says how many first.",
+        "You can keep typing while a reply runs. Press Enter and the message waits in a\nqueue above the message box, then goes out as its own turn as soon as the reply\nends, in the order you typed. To add a detail to the work already running, press\n**Add to this reply** on a queued message: GAIA reads it at its next step\nwithout starting over, though it may not answer it separately. If the reply\nends before reading it, it goes back in the queue. If the reply can't take it,\nthe message says so and waits to go out when the reply ends. Press **Stop** and\nanything still queued goes back into that chat's message box, even if you switch\nchats before the reply finishes.\n\nEach chat keeps its own queue. Switch to another chat and the queued messages\nstill go out when their chat's reply ends, and the chat list shows how many are\nwaiting. They survive a reload of the app too. A message that can't be sent\nstays in the queue marked **Not sent**, with the reason and **Send again**, and\nthe messages after it wait so the order holds. Deleting a chat deletes its\nqueued messages when the delete commits; they stay queued through the\n10 second Undo window.",
     ),
     (
         "agent_ui",
@@ -823,7 +823,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats › The sidebar",
-        "- **Sidebar:** search, New chat, **Memory**, **Scheduled**, **Connectors**,\n  **Documents** and **Skills**, then your chats. Memory opens as a page;\n  Scheduled and Documents open as dialogs over your chat; Connectors and\n  Skills open their tabs in Settings.\n  **Needs you** at the top holds chats waiting on a permission or a question;\n  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n  and older. A dot on each chat says whether it is running, waiting for you, done\n  or failed; a finished chat keeps its dot until you open it. Eval and\n  scheduled runs are hidden behind **Show background runs** at the end of\n  the list. To rename a chat, double-click it or click the pencil on its row;\n  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n  menu with **Rename**, **Pin**, **Copy session ID**, **Copy title** and\n  **Delete** (Delete asks for a second click). On a phone, each chat has one\n  **⋯** button instead of the pencil, pin and delete icons; it opens the same\n  menu, and Delete asks for a second tap. At the bottom: where answers are generated\n  right now (the place, such as Local or Fireworks AI, above the model's name;\n  hover for the full text),\n  notifications, mobile access and Settings. Collapse it with `Ctrl+B` (`⌘B` on macOS).",
+        "- **Sidebar:** search, New chat, **Memory**, **Scheduled**, **Connectors**,\n  **Documents** and **Skills**, then your chats. Memory opens as a page;\n  Scheduled and Documents open as dialogs over your chat; Connectors and\n  Skills open their tabs in Settings.\n  **Needs you** at the top holds chats waiting on a permission or a question;\n  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n  and older. A dot on each chat says whether it is running, waiting for you, done\n  or failed; a finished chat keeps its dot until you open it. Eval and\n  scheduled runs are hidden behind **Show background runs** at the end of\n  the list. To rename a chat, double-click it or click the pencil on its row;\n  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n  menu with **Rename**, **Pin**, **Copy session ID**, **Copy title** and\n  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**\n  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n  **⋯** button instead of the pencil, pin and delete icons; it opens the same\n  menu, and Delete acts at once the same way. At the bottom: where answers are generated\n  right now (the place, such as Local or Fireworks AI, above the model's name;\n  hover for the full text),\n  notifications, mobile access and Settings. Collapse it with `Ctrl+B` (`⌘B` on macOS).",
     ),
     (
         "agent_ui",
@@ -848,12 +848,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats › Delete a chat",
-        "Deleting a chat removes its queued messages too; the delete button says how many first.",
+        "Deleting a chat removes its queued messages too. They stay queued while the\nUndo toast is up, and go when the delete commits after 10 seconds, or when you\nclose the app inside that window.",
     ),
     (
         "agent_ui",
         "Documents, files and history › Your chats › Delete a chat › What stays in Memory",
-        "Deleting a chat, one at a time or with **Settings → Privacy → Delete all chats**,\nalso removes its conversation and tool calls from Memory. What GAIA learned about\nyou from it stays under **About you** in Memory; the delete confirmation says so.",
+        "Deleting a chat, one at a time or with **Settings → Privacy → Delete all chats**,\nalso removes its conversation and tool calls from Memory. What GAIA learned about\nyou from it stays under **About you** in Memory. The chat menus and the\n**Delete all chats** dialog say so.",
     ),
     (
         "agent_ui",
