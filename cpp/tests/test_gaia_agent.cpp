@@ -1896,6 +1896,17 @@ TEST(GaiaAgentTest, AWriteThatWouldHaveHappenedNamesNoFile) {
     }
 }
 
+// A glob names files the answer read, not one it wrote: no piece of it is a claimed file.
+TEST(GaiaAgentTest, AGlobInTheAnswerIsNotAClaimedFile) {
+    using Files = std::vector<std::string>;
+    EXPECT_TRUE(GaiaAgent::claimedFiles("`vendors.csv` is written in the folder, one row per `*_notes.md` vendor file.")
+                    == Files{})
+        << "vendors.csv comes before the verb as a subject, and *_notes.md is a pattern";
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I wrote one summary for each *_notes.md file.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("Saved a row for every report?.csv and [ab]_log.txt.").empty());
+    EXPECT_EQ(GaiaAgent::claimedFiles("I wrote out.csv from every *_notes.md file."), Files{"out.csv"});
+}
+
 TEST(GaiaAgentTest, AFileNamedBeforeItsVerbIsFoundWhereverItSits) {
     using Files = std::vector<std::string>;
     EXPECT_EQ(GaiaAgent::claimedFiles("out/report.csv was saved."), Files{"out/report.csv"});
