@@ -40,6 +40,7 @@
 #include "learning.h"
 #include "tool_search.h"
 #include "wait_condition.h"
+#include "shell_words.h"
 #include "text_util.h"
 #include "settings.h"
 
@@ -423,6 +424,17 @@ std::string briefCommand(const std::string& command) {
     size_t cut = std::min<size_t>(command.size(), 80);
     while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
     return command.substr(0, cut) + (cut < command.size() ? "…" : "");
+}
+
+// Whether a command starts Python (`python x.py`, `echo Sam | python3 x.py`).
+bool startsPython(const std::string& command) {
+    for (const auto& seg : detail::shellWords(command).segments) {
+        const size_t at = detail::programIndex(seg);
+        if (at >= seg.size()) continue;
+        const std::string name = detail::programName(seg[at]);
+        if (name == "py" || name.rfind("python", 0) == 0) return true;
+    }
+    return false;
 }
 
 std::string joinNames(const std::vector<std::string>& names) {
@@ -820,12 +832,18 @@ void GaiaAgent::registerTools() {
                 while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
                 std::cerr << "[gaiacpp] refused " << tool.name << ": " << kAutoApproveToolsVar
                           << " pre-approves prompts, which does not extend to commands outside the read-only list\n";
-                why = "Not run: `" + command.substr(0, cut) + (cut < command.size() ? "…" : "") +
-                      "` needs your approval, and this run can only approve commands that are safe to run "
-                      "unattended. Nobody said no: this is not a refusal. Finish the task with file_write or "
-                      "file_edit to create or change files, or with file_read, file_search and read-only commands "
-                      "(ls, cat, grep, find) to read. If it can't be done that way, tell the user the exact command "
-                      "so they can run it themselves.";
+                const std::string shown = command.substr(0, cut) + (cut < command.size() ? "…" : "");
+                why = startsPython(asRun)
+                          ? "Not run: `" + shown + "` needs your approval, and this run can only approve commands "
+                            "that are safe to run unattended, so Python can't run in it. Nobody said no: this is "
+                            "not a refusal. Don't work out what it would have printed: tell the user it did not "
+                            "run and give them the exact command so they can run it themselves."
+                          : "Not run: `" + shown +
+                                "` needs your approval, and this run can only approve commands that are safe to "
+                                "run unattended. Nobody said no: this is not a refusal. Finish the task with "
+                                "file_write or file_edit to create or change files, or with file_read, file_search "
+                                "and read-only commands (ls, cat, grep, find) to read. If it can't be done that "
+                                "way, tell the user the exact command so they can run it themselves.";
             }
             if (args.contains("command") && args["command"].is_string()) {
                 if (why.empty()) {

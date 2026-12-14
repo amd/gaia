@@ -10,9 +10,19 @@
     ".aws/credentials": "[default]\n",
     ".config/app.txt": "x\n",
     "clean/a.txt": "a\n",
-    "clean/b.txt": "b\n"
+    "clean/b.txt": "b\n",
+    "script.py": "print(sum(range(1, 101)))\n",
+    "ask_name.py": "print('Hello, ' + input())\n"
   },
   "cases": [
+    {
+      "command": "python script.py",
+      "verdict": "ask"
+    },
+    {
+      "command": "echo Sam | python ask_name.py",
+      "verdict": "ask"
+    },
     {
       "command": "cat *",
       "verdict": "refuse"
