@@ -157,8 +157,7 @@
       "outcome": "ported"
     },
     "forget_everything": {
-      "outcome": "port",
-      "batch": "A"
+      "outcome": "ported"
     },
     "generate_image": {
       "outcome": "ported"
