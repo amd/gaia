@@ -43,12 +43,12 @@ describe('a prompt Auto mode raised', () => {
 
     it('shows a fixed reason from its code, in the chosen language', () => {
         show({ autoReason: 'Auto mode always asks before this.', autoReasonCode: 'always_asked' });
-        expect(screen.getByTestId('perm-auto-reason')).toHaveTextContent('Auto mode always asks before this.');
+        expect(screen.getByTestId('perm-auto-reason')).toHaveTextContent('Auto mode stopped to ask: It always asks before this.');
     });
 
     it('keeps what went wrong when a check could not run', () => {
         show({ autoReason: 'x', autoReasonCode: 'check_failed', autoReasonDetail: 'timed out' });
-        expect(screen.getByTestId('perm-auto-reason')).toHaveTextContent("Auto mode couldn't check this action (timed out).");
+        expect(screen.getByTestId('perm-auto-reason')).toHaveTextContent("Auto mode stopped to ask: It couldn't check this action (timed out).");
     });
 
     it('shows the reason the model wrote, as it wrote it', () => {

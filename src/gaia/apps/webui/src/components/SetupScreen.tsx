@@ -16,19 +16,22 @@ import { ModelsStep, ReadySummary } from './SetupSteps';
 import { StartCards } from './StartCards';
 import { useGatewayNetwork } from '../hooks/useGatewayNetwork';
 import { useT, type Translate } from '../i18n/useT';
-import { isMessageKey, type MessageKey } from '../i18n/registry';
+import { isMessageKey, type MessageKey, type Say } from '../i18n/registry';
 import { ConfirmSheet } from './setup/ConfirmSheet';
 import { DownloadContents } from './setup/DownloadContents';
 import { FIREWORKS_KEYS_URL, GATEWAY_GUIDE_URL } from './setup/keyLinks';
 import { DownloadProgress, downloadsActive } from './setup/DownloadProgress';
 import { RunActivity } from './setup/RunActivity';
-import { formatFitGb, formatMemorySize, formatSize, totalMemory } from './setup/format';
+import { formatFitGb, formatMemorySize, formatSize, ltrIn, totalMemory } from './setup/format';
 import { GpuMemoryPanel } from './setup/GpuMemoryPanel';
 import { tooBigText } from './setup/ModelChecklist';
 import { StageLogs } from './setup/StageLogs';
 import { SetupFooter, SetupFooterSlot } from './setup/SetupFooter';
 import { LanguagePicker } from './setup/LanguagePicker';
-import { AgentChoice, type AgentPick } from './setup/AgentChoice';
+import { AgentChoice } from './setup/AgentChoice';
+import { planAgentLabel } from './setup/jobModels.core';
+import { extrasLeft as extrasLeftIds, extrasStillFetching, modelOnDisk } from './setup/setupExtras.core';
+import { AGENT_PICK_KEY, type AgentPick } from './setup/agentPrograms';
 import { agentName, AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
 import { BackendChoice, applyTestedBackend } from './setup/BackendChoice';
 import { ExperimentalBackendsSwitch } from './ExperimentalBackendsSwitch';
@@ -434,7 +437,6 @@ interface HeldRun {
     acknowledgeLowDisk: boolean;
 }
 
-const AGENT_PICK_KEY = 'gaia.setup.agentPick';
 const AGENT_HEADING = 'setup-agent-title';
 const HELD_RUN_KEY = 'gaia.setup.heldRun';
 /** Extras added on the Download step, kept across a quit until they are handed to the download. */
@@ -1246,7 +1248,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const stepFailed = (run?.state === 'failed') || (run?.models ?? []).some((m) => m.state === 'failed') || !!startError || !!planError || !!hardwareError || !!lostContact || !!actionError;
     // A first run has no earlier chat to pick up, so "Check in" waits for one.
     const readyTasks = again ? firstTasks : firstTasks.filter((c) => c.skill !== 'check-in');
-    const onDisk = (m: SetupModelProgress) => m.state === 'ready' || m.state === 'skipped' || m.state === 'verifying' || m.state === 'unchecked';
+    const onDisk = modelOnDisk;
     const downloadDone = fullRun && (fullRun.state === 'failed' || fullRun.state === 'cancelled')
         && (fullRun.models ?? []).length > 0
         && (fullRun.models ?? []).every(onDisk)
@@ -1254,10 +1256,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const isExtra = (id: string) => !!lastRun.current.options.extraModels?.includes(id)
         || !!plan?.catalog?.some((e) => e.id === id && isOptional(e));
     // Every model setup needs is here; only extras the user added are left.
-    const extrasLeft = fullRun && runFailed && !moving && !downloadDone
-        && (fullRun.models ?? []).every((m) => onDisk(m) || isExtra(m.id))
-        ? (fullRun.models ?? []).filter((m) => !onDisk(m)).map((m) => m.id)
-        : [];
+    const extrasLeft = extrasLeftIds(fullRun, moving, isExtra);
     // Its row in the download list says why and offers Retry, so nothing below repeats it.
     const componentFailed = !!fullRun && runFailed && !fullRun.problem
         && Object.values(fullRun.components ?? {}).includes('failed');
@@ -1275,12 +1274,13 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const modelsOnPc = selection ? catalog.filter((e) => selection.ticked.has(e.id) && e.downloaded).length : 0;
     // Settings > Setup counts every downloaded model, so step 1 must not say none are here.
     const othersOnPc = catalog.some((e) => e.downloaded);
-    const checkLede = !checksDone ? 'setup.check.lede'
-        : modelsOnPc === 0 ? (othersOnPc ? 'setup.check.ledeOthersOnPc' : 'setup.check.ledeDone')
-            : pending.length === 0 ? 'setup.check.ledeAllOnPc' : 'setup.check.ledeSomeOnPc';
-    const chatEntry = catalog.find((e) => e.id === selection?.defaultChat);
     // Memory and privacy lines describe the PC the model runs on, which may be another one.
     const remoteServer = !!plan?.lemonade.remote;
+    const checkLede = !checksDone ? 'setup.check.lede'
+        : modelsOnPc === 0 ? (othersOnPc ? (remoteServer ? 'setup.check.ledeOthersOnServer' : 'setup.check.ledeOthersOnPc') : 'setup.check.ledeDone')
+            : pending.length === 0 ? (remoteServer ? 'setup.check.ledeAllOnServer' : 'setup.check.ledeAllOnPc')
+                : remoteServer ? 'setup.check.ledeSomeOnServer' : 'setup.check.ledeSomeOnPc';
+    const chatEntry = catalog.find((e) => e.id === selection?.defaultChat);
 
     const blocked = !!hardware && !hardware.compatible && hardware.blockers.length > 0;
 
@@ -1320,12 +1320,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             .catch((err: unknown) => console.warn('[SetupScreen] could not read the agents; the plan leaves out the agent line', err));
         return () => { live = false; };
     }, [stage]);
-    const cppProgram = agents?.programs.find((p) => p.id === 'gaiacpp');
-    const agentShown = agentPick?.id ?? agents?.current;
-    const agentLabel: MessageKey | null = !cppProgram || !(cppProgram.installed || cppProgram.can_download) ? null
-        : agentShown === 'gaiapy' ? 'setup.agent.gaiapy'
-            : agentShown === 'gaiacpp' ? 'setup.agent.gaiacpp'
-                : null;
+    const agentLabel = planAgentLabel(agents ?? undefined, agentPick?.id);
     // One flat line of steps; Customize, the cloud key and GPU memory are screens of the step they open from.
     const trail: Array<{ id: Stage; label: string; key: MessageKey }> = [
         { id: 'check', label: t('setup.check.title'), key: 'setup.check.title' },
@@ -1343,36 +1338,47 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const runStep = (id: Stage) => id === 'download' || id === 'test' || id === 'ready';
     // What the checks did before any run printed a line, so the Checks log is never empty.
     const checkNotes: string[] = [];
+    // One compose per line: its values are isolated islands and the English gloss comes once, after the whole line.
+    const note = (build: (say: Say, place: (text: string) => string) => string) => t.compose((say, code) => build(say, (text) => ltrIn(code, text)));
     if (hardware) {
-        const memory = [
-            plan?.system?.physical_memory ? `${totalMemory(plan.system.physical_memory, null)} installed` : null,
-            hardware.ram_gb != null ? `${formatMemorySize(hardware.ram_gb)} the OS can use` : null,
-        ].filter(Boolean).join(', ');
-        const disk = hardware.disk_free_gb != null ? `${Math.round(hardware.disk_free_gb)} GB free on disk` : null;
-        // The GPU and NPU come from the model server; without one they weren't read.
-        const devices = !hardware.lemonade_running
-            ? `GPU and NPU not read (${hardware.lemonade_error ?? 'no model server answered'})`
-            : [...gpuNames(hardware), hardware.npu_detected ? 'NPU' : null].filter(Boolean).join(', ') || 'no GPU reported';
-        checkNotes.push(`This PC: ${devices}`
-            + [memory, disk].filter(Boolean).map((part) => `; ${part}`).join(''));
+        checkNotes.push(note((say, place) => {
+            const parts = [
+                plan?.system?.physical_memory ? say('setup.checks.log.installed', { size: place(totalMemory(plan.system.physical_memory, null) ?? '') }) : null,
+                hardware.ram_gb != null ? say('setup.checks.log.osCanUse', { size: place(formatMemorySize(hardware.ram_gb)) }) : null,
+                hardware.disk_free_gb != null ? say('setup.checks.log.diskFree', { size: place(`${Math.round(hardware.disk_free_gb)} GB`) }) : null,
+            ].filter((x): x is string => !!x);
+            // The GPU and NPU come from the model server; without one they weren't read.
+            const devices = !hardware.lemonade_running
+                ? say('setup.checks.log.devicesNotRead', {
+                    reason: hardware.lemonade_error ? place(hardware.lemonade_error) : say('setup.checks.log.noServerAnswered'),
+                })
+                : [...gpuNames(hardware).map((name) => place(name)), hardware.npu_detected ? place('NPU') : null].filter(Boolean).join(say('mem.listSeparator'))
+                    || say('setup.checks.log.noGpu');
+            return say('setup.checks.log.pc', {
+                hardware: devices,
+                more: parts.map((part) => `${say('setup.checks.log.sep')}${part}`).join(''),
+            });
+        }));
     } else if (hardwareError) {
-        checkNotes.push(`Couldn't read this PC: ${hardwareError}`);
+        checkNotes.push(note((say, place) => say('setup.checks.log.pcFailed', { reason: place(hardwareError) })));
     }
     // Also when theirs answered only after GAIA's own came up: its own Continue is the one on screen.
     const choosingServer = !!lemonadeFound && (!lemonadeSettled || (lemonadeFound.status !== 'too_old' && !lemonadeChoice));
     if (lemonadeFound) {
-        checkNotes.push(`Found your Lemonade${lemonadeFound.version ? ` ${lemonadeFound.version}` : ''} at ${lemonadeFound.url}`);
-        checkNotes.push(lemonadeChoice === 'external' ? 'You chose your own Lemonade'
-            : lemonadeChoice === 'gaia' ? "You chose GAIA's own Lemonade"
-                : 'Waiting for you to choose which Lemonade GAIA uses');
+        checkNotes.push(note((say, place) => lemonadeFound.version
+            ? say('setup.checks.log.foundLemonadeVersion', { version: place(lemonadeFound.version), url: place(lemonadeFound.url) })
+            : say('setup.checks.log.foundLemonade', { url: place(lemonadeFound.url) })));
+        checkNotes.push(note((say) => say(lemonadeChoice === 'external' ? 'setup.checks.log.choseOwn'
+            : lemonadeChoice === 'gaia' ? 'setup.checks.log.choseGaia'
+                : 'setup.checks.log.waitingChoice')));
     }
     // Until the user picks a server, GAIA has none of its own to report on.
     if (plan && !(lemonadeFound && !lemonadeChoice)) {
-        checkNotes.push(plan.lemonade.reachable
-            ? `Model server answering at ${plan.lemonade.url ?? 'its address'}`
-            : 'No model server answering yet');
+        checkNotes.push(note((say, place) => (plan.lemonade.reachable
+            ? say('setup.checks.log.serverUp', { url: plan.lemonade.url ? place(plan.lemonade.url) : say('setup.checks.log.itsAddress') })
+            : say('setup.checks.log.serverDown'))));
     } else if (planError) {
-        checkNotes.push(`Couldn't read the model list: ${planError}`);
+        checkNotes.push(note((say, place) => say('setup.checks.log.listFailed', { reason: place(planError) })));
     }
     const reachable = (id: Stage, i: number) => i <= at || (visited.has(id) && !runStep(id));
     const railSteps: RailStep[] = trail.map((s, i) => ({
@@ -1483,7 +1489,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     // An extra already in the download list above has its own row there, with Retry or Cancel.
     const fetching = (fullRun?.models ?? []).filter((m) => m.state !== 'skipped').map((m) => m.id);
     // Extras handed off once setup was ready; chat needn't wait for them.
-    const stillFetching = installed ? (fullRun?.models ?? []).filter((m) => m.state === 'downloading' || m.state === 'queued').map((m) => m.id) : [];
+    const stillFetching = extrasStillFetching(fullRun);
     // A handed-off extra whose download failed after Ready must not just drop off the line above.
     const notDownloaded = [...new Set([...notFetched, ...(installed ? (fullRun?.models ?? []).filter((m) => m.state === 'failed').map((m) => m.id) : [])])];
     // Left out of a cloud setup: its own line says what waits for it and where to add it.
@@ -2071,7 +2077,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                     onConfirm={() => { setConfirm(null); setNoFitAcked(true); void commit(ackDisk, true); }}
                     onCancel={() => setConfirm(null)}
                 >
-                    {confirm.models.map((e) => <p key={e.id}><bdi>{e.name}</bdi>: {tooBigText(e, t)}</p>)}
+                    {onlyTight(confirm.models)
+                        ? <p>{t('setup.confirm.tightBody')}</p>
+                        : confirm.models.map((e) => <p key={e.id}><bdi>{e.name}</bdi>: {tooBigText(e, t)}</p>)}
                 </ConfirmSheet>
             )}
             {confirm?.kind === 'low_disk' && short && (

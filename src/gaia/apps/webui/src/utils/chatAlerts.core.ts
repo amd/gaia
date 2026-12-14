@@ -46,20 +46,20 @@ export function chatAlertEvents(prev: ChatPhases, next: ChatPhases): ChatAlert[]
 }
 
 const EVENT_TITLE: Record<AlertEvent, MessageKey> = {
-    needs_approval: 'alerts.needsApproval',
-    question: 'alerts.question',
-    finished: 'alerts.finished',
+    needs_approval: 'chatAlert.needsApproval',
+    question: 'chatAlert.question',
+    finished: 'chatAlert.finished',
 };
 
 /** For `finished`, `session` must be fresh: its `last_run_status` is that turn's outcome. */
 export function alertText(event: AlertEvent, session: Session | undefined, t: Translate): { title: string; body: string } {
-    const chat = session?.title || t('alerts.untitledChat');
+    const chat = session?.title || t('chatAlert.untitled');
     if (event !== 'finished') return { title: t(EVENT_TITLE[event]), body: chat };
     switch (session?.last_run_status) {
         case 'done': return { title: t(EVENT_TITLE.finished), body: chat };
-        case 'failed': return { title: t('alerts.failed'), body: chat };
-        case 'stopped': return { title: t('alerts.stopped'), body: chat };
-        default: return { title: t('alerts.stoppedUnknown'), body: chat };
+        case 'failed': return { title: t('chatAlert.failed'), body: chat };
+        case 'stopped': return { title: t('chatAlert.stopped'), body: chat };
+        default: return { title: t('chatAlert.ended'), body: chat };
     }
 }
 

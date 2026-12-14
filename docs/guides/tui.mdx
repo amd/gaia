@@ -650,6 +650,7 @@ log.
 | `Ctrl+Y` | Copy the whole answer |
 | `Ctrl+B` | Copy the last code block in the answer |
 | `Ctrl+O` | Show every step in full — each call's command or code, its timing, its full outcome, the turn's metrics — or fold it back to one bullet per step |
+| `Ctrl+R` | Dictate: speak, and what you said lands in the composer at the cursor. `Ctrl+R`, `Esc` or `Enter` stops — see [Talking to GAIA](#talking-to-gaia) |
 | `Ctrl+F` | Open the newest file a turn created: a document (spreadsheets, documents, decks, PDFs, text, images) or a generated image or audio file. Unavailable over SSH; use the displayed path on the remote machine instead |
 | `Ctrl+G` | Reveal the newest generated image or audio file in its folder. Like `Ctrl+F`, this is unavailable over SSH |
 
@@ -798,7 +799,7 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/memory` | See what the agent has stored about you — read-only, `Esc` to dismiss |
 | `/mode` | Switch where chat runs: `/mode local` or `/mode cloud`. Each mode remembers its own chat model, and switching runs that model through `/model`. Bare `/mode` lists both modes and the model each uses. Cloud moves chat only; reading images, speech, image creation and documents stay on this PC. The Agent UI's Local/Cloud switch saves the same choice, so the two stay in step. See [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) |
 | `/model` | Switch the flagship agent's live model. Bare `/model` lists what you can switch to |
-| `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first) (`--allow-code` to include skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills` lists the skills the chat can run and cannot add one yet: add it in the Agent UI under Settings › Skills, then type `/skills` again to see it |
+| `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first) (`--allow-code` to include skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills` lists the skills the chat can run and cannot add one yet: add it in the Agent UI on the Skills page, then type `/skills` again to see it |
 | `/research <topic>` | Research a topic: GAIA searches the web, reads the sources and writes a report that cites each page it read. `/research-report <topic>` does the same. Bare `/research` switches research mode on, so every message is researched until you type `/research` again or `/clear` (a `/<skill>` command for an installed skill still runs that skill); the header shows `research` while it is on. A message you type while GAIA is still answering steers that answer and is not researched on its own. See [Deep research](/guides/gaia#deep-research) |
 | `/provider` | Choose where chat runs — Local, Fireworks AI, or the AMD LLM Gateway — and set its key. Under Local, **Ctrl+A** adds a model from a Hugging Face link. With [Local only](/reference/cli#local-only) on, connecting a cloud provider is refused. See [AI providers](/guides/ai-providers) |
 | `/gateway` | Connect the AMD LLM Gateway and pick which of its models GAIA uses. See [LLM gateway](/guides/llm-gateway) |
@@ -832,6 +833,8 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/features` | Show how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode, `/features off web` (or `on`) switches one part, `/features reset` goes back to the mode as shipped, and `/features auto` lets GAIA choose for this PC: Light with 16 GB of memory or less, Balanced up to 32 GB and Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below Balanced while chat runs on a cloud model. When an earlier launch ran Full and Automatic now picks Light or Balanced, the chat shows a one-time notice and names what is off. A first launch on Light or Balanced has no notice; `/features` shows which parts are off. Any `/features` change also counts as seen. With image reading off, a chat model that has a text-only build runs it (about 1 GB less memory), including one you pick with `/model`; any other model keeps its build and only stops reading images. A change restarts the agent, or, when the GAIA daemon runs it, takes effect after `gaia daemon restart`. `/features full` also repairs saved features that cannot be read. Shared with the Agent UI's Settings › Features — see [Features](/guides/features) |
 | `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1–3650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings › Privacy and `gaia config set chat_retention_days` |
 | `/agents` | List agents installed on this machine and switch to one, without quitting |
+| `/dictate` | Same as `Ctrl+R`: speak into the composer |
+| `/talk` | Voice mode: talk with GAIA and hear a short spoken answer — see [Talking to GAIA](#talking-to-gaia) |
 | `/developer` | Developer settings: turn developer mode on or off (space), read what it does, choose who does a fix (GAIA or Claude Code) and whether small models get every tool (↑↓ to move, space to change), and see whether this launch has diagnostics, a trace or the control API. Developer mode runs only on DeepSeek on Fireworks with `gaiapy`, and a change applies when GAIA is restarted — see [Improve GAIA while using it](/guides/harness-engineering) |
 | `/update` | Check for a newer GAIA. `/update now` installs the newest, `/update v0.25.1` installs and pins that exact one, `/update back` returns to the version before the last update, `/update auto on` installs new releases when you quit (off by default), `/update rc on` offers release candidates too. See [Updating GAIA](/guides/install#updating-gaia) |
 | `/sessions` | Reopen a past session — see [Reopening a session](#reopening-a-session) |
@@ -925,6 +928,42 @@ options are the same: `↑`/`↓` (or `Tab`) to move between them, a number key 
 one directly, `Enter` to answer, and the mouse works identically to the palette above.
 `Esc` cancels the turn rather than the question, since abandoning it is the only way
 out once it is up.
+
+### Talking to GAIA
+
+GAIA can listen and speak. The GAIA background service records this PC's
+microphone and plays speech through its speakers, and speech recognition and
+the voice run on your local Lemonade Server, so audio never leaves the machine.
+Over SSH the microphone is the remote machine's, not yours.
+
+**Dictation** (`Ctrl+R` or `/dictate`) types for you. While it records, the line
+above the composer reads `● Listening — Ctrl+R or Esc to stop`, with the words
+it has heard so far. Pauses don't end it. Stopping puts the text at the cursor;
+nothing is sent until you press `Enter`.
+
+**Voice mode** (`/talk`) is a full screen on the same conversation. Say
+something, pause, and GAIA answers: it says one or two sentences out loud while
+the full answer, and every step it took, is on screen. Before each step it
+says what it is about to do. Each spoken turn is an ordinary turn in the chat,
+so `Esc` returns to the conversation with your voice turns in it, the spoken
+summary shown in bold above each answer.
+
+| Key, in voice mode | What it does |
+|---|---|
+| Any key while GAIA speaks | Stops it, and it listens again |
+| `p` | Pause listening, and `p` again to resume |
+| `c` | Show or hide captions: what you said and what GAIA said |
+| `Space` | Talk, then `Space` again to send, when Settings › Voice › Turn-taking is push-to-talk |
+| `Esc` | Back to the chat. A turn still running carries on there |
+
+The microphone pauses while GAIA speaks, since the service has no echo
+cancellation; that is why a key, not your voice, interrupts it. Spoken replies
+are English-only for now: with another voice language GAIA answers on screen.
+The first time, voice mode asks to download the speech models it needs
+(`d` downloads them). Voice mode needs a GAIA agent new enough to give spoken
+replies, and says so if yours is older. The voice and speed are `/voice`'s;
+the other settings are the `voice_*` keys in [Configuration](/reference/cli#configuration),
+shared with the Agent UI.
 
 ### When the agent asks first
 

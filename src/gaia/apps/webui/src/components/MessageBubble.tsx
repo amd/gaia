@@ -26,17 +26,19 @@ import { namesASkill } from '../utils/skillCommand';
 import { SkillMention } from './SkillMention';
 import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
-import { AgentActivity, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
+import { AgentActivity, timelineShowsFinalGlyph } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
+import { ApiError } from '../services/apiErrors';
+import { requestErrorParam } from '../utils/requestErrors';
 import { log } from '../utils/logger';
 import { plainAnswerText } from '../utils/plainText';
 import { AnswerStats } from './AnswerStats';
 import { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog } from '../utils/answerErrors.core';
-import { SERVER_CANCELLED_TEXT, splitCutOff, turnEnding } from '../utils/turnEnding.core';
+import { SERVER_CANCELLED_TEXT, formatCutOffTools, splitCutOff, turnEnding } from '../utils/turnEnding.core';
 
-export { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog, splitCutOff, turnEnding };
+export { dropErrorsEchoedInAnswer, isErrorContent, splitCutOff, turnEnding };
 import { displayModelName, useInferencePlace, useModelNames } from '../stores/modelStore';
 import { MODEL_WAIT_HINT_S, isModelWaitLabel } from '../utils/modelWait';
 import { localizeLiveStatus } from '../utils/liveStatus';
@@ -57,7 +59,7 @@ import { useLogsStore } from '../stores/logsStore';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
-import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
+import { describeFailedTurn, failedTurnBodyKey, failedTurnDetails, retryWontHelp, serverMessageText } from '../utils/failedTurn';
 import { localizeServerDownReply } from '../utils/serverDownReply';
 import { splitUploadedImages } from '../utils/messageImages';
 import { ImageThumbs } from './ImageThumbs';
@@ -65,11 +67,16 @@ import {
     buildCitationIndex, docForToken, findCitations, findPages,
     type CitationIndex, type CitedDoc, type FoundPage,
 } from '../utils/citations';
-import { WIN_PATH_ONLY_RE, findFilePaths } from '../utils/windowsPaths';
+import { filePathOfCodeSpan } from '../utils/codeSpanPath';
+import { findFilePaths } from '../utils/windowsPaths';
 import { cleanToolCallContent } from '../utils/toolCallContent';
 export { cleanToolCallContent, escapeBareNumberLines } from '../utils/toolCallContent';
+import { parseScheduleRunMarker } from '../utils/scheduleRun.core';
+import { leadLine } from '../voice/spoken';
+import { dominantDirection } from '../i18n/textDirection.core';
 import './MessageBubble.css';
 import { visibleName, markStrayDirection } from './CalendarApproval';
+import { Presence } from './motion';
 
 interface MessageBubbleProps {
     message: Message;
@@ -301,20 +308,6 @@ function MessageEditor({ original, draft, onDraft, onSend, onCancel, confirming 
     );
 }
 
-const SCHEDULE_RUN_MARKER = /^\[schedule-run\] Run #(\d+) \u00b7 (.+)$/;
-
-/** Map comma-separated internal tool IDs from restart_recovery into localized action labels. */
-function formatCutOffTools(
-    rawTools: string,
-    say: (key: MessageKey, params?: MessageRef['params']) => string,
-): string {
-    const labels = rawTools
-        .split(',')
-        .map((name) => toolActionLabel(name, say))
-        .filter(Boolean);
-    return Array.from(new Set(labels)).join(', ');
-}
-
 export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser }: MessageBubbleProps) {
     const t = useT();
     useModelNames();
@@ -392,6 +385,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     );
     const summaryFiles = message.turnSummary?.files;
     const writtenFiles = useMemo(() => summaryFiles?.map((f) => f.path) ?? [], [summaryFiles]);
+    // A voice turn's answer opens with its spoken summary: shown as a lead line, never as tags.
+    const { lead, body } = useMemo(
+        () => (message.role === 'assistant' ? leadLine(cleanedContent) : { lead: '', body: cleanedContent }),
+        [cleanedContent, message.role],
+    );
+    const readText = lead ? `${lead}\n\n${body}`.trim() : cleanedContent;
     const readAloudId = `${message.session_id}:${message.id}`;
     const [copyState, copy] = useCopyFeedback();
     const [confirmDelete, setConfirmDelete] = useState(false);
@@ -421,8 +420,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     }, []);
 
     const handleCopy = useCallback(() => {
-        copy(message.role === 'assistant' ? plainAnswerText(hasAnswerText ? cleanedContent : stoppedNotes) : message.content);
-    }, [copy, cleanedContent, hasAnswerText, stoppedNotes, message.content, message.role]);
+        copy(message.role === 'assistant' ? plainAnswerText(hasAnswerText ? readText : stoppedNotes) : message.content);
+    }, [copy, readText, hasAnswerText, stoppedNotes, message.content, message.role]);
 
     const handleDelete = useCallback(() => {
         if (!confirmDelete) {
@@ -455,9 +454,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         ? t(message.role === 'user' ? 'msg.sent' : 'msg.replied', { time: formatFullTimestamp(message.created_at, t) })
         : undefined;
 
-    const runMarker = message.role === 'system' ? SCHEDULE_RUN_MARKER.exec(message.content) : null;
+    const runMarker = message.role === 'system' ? parseScheduleRunMarker(message.content) : null;
     if (runMarker) {
-        return <div className="msg-run-divider" role="separator">{t('msg.scheduledRun', { n: runMarker[1], time: runMarker[2] })}</div>;
+        return <div className="msg-run-divider" role="separator">{t('msg.scheduledRun', runMarker)}</div>;
     }
 
     return (
@@ -505,7 +504,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             )}
                             {extraActions}
                             {message.role === 'assistant' && !isError && hasAnswerText && (
-                                <ReadAloudButton messageId={readAloudId} content={cleanedContent} />
+                                <ReadAloudButton messageId={readAloudId} content={readText} />
                             )}
                             {(hasAnswerText || stoppedNotes) && (
                                 <button
@@ -606,14 +605,17 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         </>
                     ) : failedTurn?.raw ? (
                         <>
-                            <p className="msg-failed-lead">{t(`failedTurn.${failedTurn.kind}.body`)}</p>
+                            <p className="msg-failed-lead">{t(failedTurnBodyKey(failedTurn.kind, message.retryable ?? !retryWontHelp(message.content)))}</p>
                             <details className="msg-failed-details">
                                 <summary>{t('failedTurn.details')}</summary>
                                 <RenderedContent content={failedTurnDetails(cleanedContent)} />
                             </details>
                         </>
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
-                        <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, cleanedContent) : cleanedContent} sessionId={message.session_id} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
+                        <>
+                            {lead && <p className="msg-spoken-lead" dir={dominantDirection(lead)}>{lead}</p>}
+                            <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, body) : body} sessionId={message.session_id} showCursor={isStreaming && !!(lead || body) && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
+                        </>
                     )}
                     {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
@@ -645,8 +647,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     {cutOff && (
                         <p className="msg-cut-off" role="note">
                             {t.compose((say) => [
-                                cutOff.tools ? say('msg.cutOff.toolsRan', { tools: formatCutOffTools(cutOff.tools, say) }) : '',
                                 say(cutOff.notice),
+                                cutOff.tools ? say('msg.cutOff.toolsRan', { tools: formatCutOffTools(cutOff.tools, say) }) : '',
                                 // It names the buttons, so only beside them.
                                 cutOff.ranCommands && onContinue ? say('msg.cutOff.ranCommands') : '',
                             ].filter(Boolean).join(' '))}
@@ -765,7 +767,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
         // Code reads left to right even inside an Arabic answer.
         <div className={`code-block${collapsed ? ' is-collapsed' : ''}`} dir="ltr">
             <div className="code-header">
-                <span className="code-lang">{lang || 'code'}</span>
+                <span className="code-lang">{lang || t('code.lang')}</span>
                 <div className="code-actions">
                     <button
                         className={`code-copy ${copyState === 'idle' ? '' : copyState}`}
@@ -825,20 +827,31 @@ function writtenFileFor(files: readonly string[], children: React.ReactNode): st
 }
 
 function inlineCodePath(children: React.ReactNode): string | null {
-    if (typeof children !== 'string') return null;
-    const text = children.trim();
-    return WIN_PATH_ONLY_RE.test(text) ? text : null;
+    return typeof children === 'string' ? filePathOfCodeSpan(children) : null;
+}
+
+// The open route's own 403 for a path outside the home folder; its other 403s carry their own sentence.
+const OUTSIDE_HOME_DETAIL = /under user home directory/i;
+
+function openPathError(err: unknown, path: string, t: Translate): string {
+    if (err instanceof ApiError && err.httpStatus === 403 && OUTSIDE_HOME_DETAIL.test(err.detail)) return t('msg.openPathOutsideHome', { path });
+    if (err instanceof ApiError && err.httpStatus === 404) return t('msg.openPathGone', { path });
+    return t('sp.couldntOpen', { name: path, error: requestErrorParam(err) });
 }
 
 function FilePathLink({ path, label }: { path: string; label?: string }) {
     const t = useT();
+    const [error, setError] = useState<string | null>(null);
     const handleClick = (e: React.MouseEvent) => {
         e.preventDefault();
+        setError(null);
         api.openFileOrFolder(path).catch((err) => {
             log.ui.error('Failed to open path', err);
+            setError(openPathError(err, path, t));
         });
     };
     return (
+        <>
         <span
             className="file-path-link"
             dir="ltr"
@@ -851,6 +864,8 @@ function FilePathLink({ path, label }: { path: string; label?: string }) {
             <FolderOpen size={12} className="file-path-icon" />
             {visibleName(label ?? path)}
         </span>
+        {error && <span className="file-path-error" role="alert" dir="auto">{error}</span>}
+        </>
     );
 }
 
@@ -1055,7 +1070,7 @@ function InlineCode({ className, children, node: _node, ...props }: React.Compon
     const doc = inlineCodeDoc(index, children);
     if (doc) return <CitationLink doc={doc} t={t} />;
     const path = inlineCodePath(children);
-    if (path) return <FilePathLink path={path} />;
+    if (path) return <FilePathLink path={path} label={String(children).trim()} />;
     const written = writtenFileFor(writtenFiles, children);
     if (written) return <FilePathLink path={written} label={String(children).trim()} />;
     return (
@@ -1223,7 +1238,6 @@ function parseMarkdown(options: MarkdownOptions, cacheKey: string | null): React
 
 export function RenderedContent({ content, sessionId = null, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = false, keepIndent = false }: {
     content: string;
-    /** The chat the content belongs to, so a file link it holds opens with that chat's grants. */
     sessionId?: string | null;
     showCursor?: boolean;
     isStreaming?: boolean;

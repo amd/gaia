@@ -245,7 +245,7 @@ describe('Composer', () => {
         fireEvent.change(input, { target: { files: [new File(['x'], 'a.txt')] } });
 
         fireEvent.click(await screen.findByRole('button', { name: 'Remove a.txt' }));
-        expect(screen.queryByRole('list', { name: 'Attached files' })).not.toBeInTheDocument();
+        await waitFor(() => expect(screen.queryByRole('list', { name: 'Attached files' })).not.toBeInTheDocument());
     });
 });
 

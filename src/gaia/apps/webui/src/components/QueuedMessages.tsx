@@ -3,9 +3,10 @@
 
 import { AlertCircle, Clock, CornerDownRight, Image as ImageIcon, RotateCw, X } from 'lucide-react';
 import type { QueueError, QueuedMessage } from '../utils/messageQueue';
-import type { MessageKey } from '../i18n/registry';
+import { isolate, type MessageKey } from '../i18n/registry';
 import { useT, type Translate } from '../i18n/useT';
 import { splitUploadedImages } from '../utils/messageImages';
+import { AnimatedRows } from './motion';
 import './QueuedMessages.css';
 
 const STATE_LABEL: Record<'sending' | 'delivered' | 'queued', MessageKey> = {
@@ -33,6 +34,11 @@ export function queuedLabel(replying: boolean, busyRetry: boolean, t: Translate)
     return t(busyRetry ? 'queue.busy' : 'queue.next');
 }
 
+/** The raw error under GAIA's own reason, shown as written on its own line. */
+function errorDetail(error: QueueError | undefined): string | undefined {
+    return error && typeof error !== 'string' ? error.detail : undefined;
+}
+
 /** "Not sent." and why, as one line, with GAIA's own reasons in the chosen language. */
 export function notSentText(error: QueueError | undefined, t: Translate): string {
     if (!error) return t('queue.notSentBare');
@@ -46,14 +52,22 @@ export function QueuedMessages({ items, onRemove, onSteer, onRetry, replying = t
     const t = useT();
     // A message going out right now already shows in the chat.
     const shown = items.filter((m) => m.state !== 'starting');
-    if (shown.length === 0) return null;
     return (
-        <ul className="queued-messages" aria-label={t('queue.listAria')} aria-live="polite">
-            {shown.map((item) => {
+        <AnimatedRows
+            as="ul"
+            rowAs="li"
+            kind="height"
+            className="queued-messages"
+            containerProps={{ 'aria-label': t('queue.listAria'), 'aria-live': 'polite' }}
+            items={shown}
+            getKey={(item) => item.id}
+            render={(item) => {
+                const detail = item.state === 'failed' ? errorDetail(item.error) : undefined;
+                const notSent = item.state === 'failed' ? notSentText(item.error, t) : undefined;
                 const { text, images } = splitUploadedImages(item.text);
                 const label = text || images.map((img) => img.name).join(', ');
                 return (
-                <li key={item.id} className={`queued-message is-${item.state}`}>
+                <div className={`queued-message is-${item.state}`}>
                     {item.state === 'failed'
                         ? <AlertCircle size={12} aria-hidden="true" />
                         : item.state === 'queued'
@@ -66,9 +80,9 @@ export function QueuedMessages({ items, onRemove, onSteer, onRetry, replying = t
                             <span className="queued-message-chip-name" dir="auto">{img.name}</span>
                         </span>
                     ))}
-                    <span className="queued-message-state" title={item.state === 'failed' ? notSentText(item.error, t) : undefined}>
+                    <span className="queued-message-state" title={notSent ? [notSent, detail && isolate(detail, 'ltr')].filter(Boolean).join('\n') : undefined}>
                         {item.state === 'failed'
-                            ? notSentText(item.error, t)
+                            ? <>{notSent}{detail && <bdi dir="ltr" className="queued-message-detail">{detail}</bdi>}</>
                             : item.state === 'queued'
                                 ? (replying && item.note ? t(item.note) : '') || queuedLabel(replying, busyRetry, t)
                                 : t(STATE_LABEL[item.state as keyof typeof STATE_LABEL])}
@@ -104,9 +118,9 @@ export function QueuedMessages({ items, onRemove, onSteer, onRetry, replying = t
                             <X size={12} />
                         </button>
                     )}
-                </li>
+                </div>
                 );
-            })}
-        </ul>
+            }}
+        />
     );
 }

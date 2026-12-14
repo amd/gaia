@@ -161,6 +161,9 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     const always = (decision === 'always' || decision === 'always_everywhere') && !requiresFreshConsent(notification.tool);
     const everywhere = always && decision === 'always_everywhere';
     const electronApi = window.gaiaAPI;
+    if (everywhere && !notification.confirmId) {
+      throw new Error("This prompt can't be allowed in every chat. Allow it for this chat or once.");
+    }
     if (notification.sessionId) {
       await confirmTool(notification.sessionId, allow, { always, confirmId: notification.confirmId, ...(everywhere ? { everywhere } : {}) });
     } else if (everywhere) {

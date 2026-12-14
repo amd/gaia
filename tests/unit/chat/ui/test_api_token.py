@@ -98,6 +98,26 @@ def test_token_also_covers_streams_and_uploads(app):
     assert _client(app).get("/api/files/uploads/nothing.png").status_code == 404
 
 
+def test_websockets_need_the_token_too(app):
+    """The voice socket sits behind the same token as every other route."""
+    from starlette.websockets import WebSocketDisconnect
+
+    def refusal(client):
+        with pytest.raises(WebSocketDisconnect) as refused:
+            with client.websocket_connect("/api/voice/session"):
+                pass
+        return refused.value.code
+
+    assert refusal(_client(app, token=False)) == 1008
+    # With the token, or the sign-in cookie, the socket reaches the router.
+    with _client(app).websocket_connect("/api/voice/session"):
+        pass
+    browser = _client(app, token=False)
+    browser.cookies.set(api_token.COOKIE_NAME, app.state.ui_api_token)
+    with browser.websocket_connect("/api/voice/session"):
+        pass
+
+
 def test_health_is_exempt_and_reveals_nothing(app):
     resp = _client(app, token=False).get("/api/health")
     assert resp.status_code == 200

@@ -158,6 +158,8 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'GET /api/system/work-in-progress': 'not_on_listener',
     'GET /api/tunnel/status': 'not_on_listener',
     'GET /api/usage': 'not_on_listener',
+    'GET /api/voice/settings': 'pc',
+    'GET /api/voice/status': 'pc',
     'GET /api/whats-new': 'not_on_listener',
     'GET /v1/connections': 'not_on_listener',
     'GET /v1/connections/': 'not_on_listener',
@@ -273,6 +275,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'POST /api/system/window-visibility': 'pc',
     'POST /api/tunnel/start': 'not_on_listener',
     'POST /api/tunnel/stop': 'not_on_listener',
+    'POST /api/voice/models/download': 'pc',
     'POST /api/whats-new/shown': 'not_on_listener',
     'POST /v1/connections/{provider}': 'not_on_listener',
     'PUT /api/chat/permissions': 'pc',
@@ -307,4 +310,5 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'PUT /api/spending/limit': 'not_on_listener',
     'PUT /api/system/model-server/backend': 'not_on_listener',
     'PUT /api/system/model-server/experimental': 'not_on_listener',
+    'PUT /api/voice/settings': 'pc',
 };

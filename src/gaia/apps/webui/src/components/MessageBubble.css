@@ -318,7 +318,7 @@
 
 .error-banner {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
     padding: 6px 12px;
     margin-bottom: 8px;
@@ -460,12 +460,12 @@
 /* ── Links ────────────────────────────────────────────────────── */
 .md-link {
     color: var(--accent);
-    text-decoration: none;
-    border-bottom: 1px solid transparent;
-    transition: border-color var(--duration) var(--ease);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    text-decoration-thickness: 1px;
 }
 .md-link:hover {
-    border-bottom-color: var(--accent);
+    text-decoration-thickness: 2px;
 }
 .md-remote-image svg {
     vertical-align: -2px;
@@ -505,6 +505,13 @@
 }
 .file-path-link:hover .file-path-icon {
     opacity: 1;
+}
+.file-path-error {
+    display: block;
+    margin-block: 4px;
+    color: var(--danger);
+    font-size: 12px;
+    overflow-wrap: anywhere;
 }
 
 /* ── Blockquotes ──────────────────────────────────────────────── */
@@ -703,7 +710,7 @@
 }
 
 .code-lang {
-    font-size: 10px;
+    font-size: 11px;
     font-family: var(--font-mono);
     color: var(--text-code-dim);
     text-transform: lowercase;
@@ -924,4 +931,13 @@
     content: '';
     flex: 1;
     border-block-start: 1px solid var(--border);
+}
+
+/* A voice turn's spoken summary: what GAIA said, above the detail. */
+.msg-spoken-lead {
+    margin: 0 0 6px;
+    color: var(--text-primary);
+    font-size: var(--fs-prose);
+    font-weight: 600;
+    line-height: 1.5;
 }

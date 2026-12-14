@@ -285,15 +285,19 @@ button.setup-rail-step:hover {
 
 .setup-result {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
+    grid-template-columns: auto minmax(min-content, max-content) minmax(0, 1fr);
+    align-items: start;
     gap: 2px 8px;
     color: var(--text-secondary);
     font-size: 13px;
 }
 
+.setup-result > svg {
+    margin-block-start: calc((1lh - 13px) / 2);
+}
+
 .setup-result:not(:has(> svg)) {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(min-content, max-content) minmax(0, 1fr);
 }
 
 .setup-result.is-done svg,
@@ -313,7 +317,7 @@ button.setup-rail-step:hover {
 
 .setup-result-label {
     color: var(--text-primary);
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
 }
 
 .setup-result-model {
@@ -324,6 +328,9 @@ button.setup-rail-step:hover {
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    justify-self: end;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
 }
 
 .setup-result-error {
@@ -767,6 +774,11 @@ label.setup-choice {
     white-space: pre-wrap;
 }
 
+.follow-log-line {
+    min-height: 1.2em;
+    text-align: start;
+}
+
 .setup-done {
     display: flex;
     flex-direction: column;
@@ -1034,7 +1046,7 @@ label.setup-choice {
 
 .setup-language select {
     padding: 3px 6px;
-    border: 1px solid var(--border-light);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     background: var(--bg-primary);
     color: var(--text-primary);

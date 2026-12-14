@@ -195,14 +195,21 @@ def contrast(a, b):
     return (la + 0.05) / (lb + 0.05)
 
 
-def ensure(fg, bgs, target, toward):
+def ensure(fg, bgs, target, toward, step=0.02):
     """Move fg toward `toward` until it clears target on every bg."""
     t = 0.0
     out = fg
     while min(contrast(out, b) for b in bgs) < target and t < 1:
-        t += 0.02
+        t += step
         out = mix(fg, toward, t)
     return out
+
+
+# Status washes from index.css (success, warning, info, danger), as (color, alpha).
+STATUS_WASHES = {
+    False: [("#296D32", 0.08), ("#845600", 0.08), ("#1A5DBA", 0.08), ("#B4292E", 0.08)],
+    True: [("#5CC96E", 0.14), ("#E5B567", 0.14), ("#6FB4FF", 0.14), ("#F2787C", 0.14)],
+}
 
 
 def rgba(h, a):
@@ -222,10 +229,20 @@ def tokens(p, dark):
     recessed = mix(bg, side, 0.8) if not dark else mix(bg, "#000000", 0.15)
     surfaces = [bg, side, card, hover, secondary, tertiary, recessed]
     far = "#000000" if not dark else "#FFFFFF"
-    muted = ensure(p["muted"], surfaces + [active], 4.6, far)
-    border = mix(bg, text, 0.26 if not dark else 0.24)
-    border = ensure(border, [bg, card, side], 1.6, far)
     solid = ensure(p["solid"], [bg], 3.0, far)
+    muted = ensure(p["muted"], surfaces + [active], 4.6, far)
+    # Notices and the selected row paint a wash over the canvas or a card.
+    washes = [
+        mix(under, c, a)
+        for under in (bg, card)
+        for c, a in STATUS_WASHES[dark] + [(solid, 0.16)]
+    ]
+    muted = ensure(muted, washes + [active, tertiary], 4.5, text, 0.005)
+    border = mix(bg, text, 0.26 if not dark else 0.24)
+    border_control = ensure(
+        ensure(border, [bg, card, side], 1.6, far), [bg, card], 3.0, text, 0.005
+    )
+    border = ensure(border, [bg, card, side], 1.6, far)
     atext = ensure(p["atext"], [bg, card, side], 4.6, far)
     fill = mix(card, solid, 0.14 if not dark else 0.22)
     fill_hover = mix(card, solid, 0.22 if not dark else 0.30)
@@ -248,6 +265,7 @@ def tokens(p, dark):
         "--border": border,
         "--border-light": border,
         "--border-recessed": border,
+        "--border-control": border_control,
         "--accent": atext,
         "--accent-light": accent_light,
         "--accent-solid": solid,

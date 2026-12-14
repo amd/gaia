@@ -1,10 +1,11 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '../Sidebar';
 import { useChatStore } from '../../stores/chatStore';
+import { flushUndo, resetUndo } from '../../stores/undoStore';
 import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import type { Session } from '../../types';
@@ -30,6 +31,7 @@ const rowButton = (title: string) => screen.getByRole('button', { name: new RegE
 let writeText: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+    resetUndo();
     vi.clearAllMocks();
     writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
@@ -60,7 +62,7 @@ describe('Sidebar desktop context menu', () => {
         fireEvent.contextMenu(btn, { clientX: 120, clientY: 200 });
 
         expect(useChatStore.getState().currentSessionId).toBeNull();
-        expect(btn.closest('li')).toHaveClass('is-menu-open');
+        expect(btn.closest('.sb-row')).toHaveClass('is-menu-open');
         const m = menu();
         expect(within(m).getByRole('menuitem', { name: 'Rename' })).toHaveFocus();
         expect(within(m).getByRole('menuitem', { name: 'Pin' })).toBeInTheDocument();
@@ -160,6 +162,7 @@ describe('Sidebar desktop context menu', () => {
 
         fireEvent.click(within(menu()).getByRole('menuitem', { name: 'Delete' }));
         fireEvent.click(within(menu()).getByRole('menuitem', { name: 'Delete? Click again' }));
+        act(() => flushUndo());
         await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith(ID_B));
         expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     });

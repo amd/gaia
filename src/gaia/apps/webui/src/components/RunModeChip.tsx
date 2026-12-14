@@ -10,15 +10,17 @@ import * as api from '../services/api';
 import { requestErrorText } from '../utils/requestErrors';
 import { useChatStore } from '../stores/chatStore';
 import {
-    useModelStore, useInferencePlace, selectChipModel, displayModelName, distinctModelLabels, sameModelId, UNKNOWN_PLACE_TITLE,
+    useModelStore, useInferencePlace, selectChipModel, displayModelName, distinctModelLabels, sameModelId,
 } from '../stores/modelStore';
-import { RECOMMENDED_NOTES, STATE_LABELS, isDownloading, modelState, placementText, sameListedModel } from './modelMeta';
+import { RECOMMENDED_NOTES, isDownloading, modelState, placementText, sameListedModel } from './modelMeta';
 import { InfoBubble } from './InfoBubble';
 import { SupportTag } from './SupportTag';
 import { UntestedBackendTag } from './UntestedBackendTag';
 import { formatPrice } from './settings/cloudPrice';
 import { useT, type Translate } from '../i18n/useT';
+import { isolate, keepTogether } from '../i18n/registry';
 import { providerName, providerNotice } from '../utils/providerText';
+import { needsCloudConsent } from '../utils/cloudConsent.core';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { MarkedText, markLtr } from './MarkedText';
 import type { ProviderInfo, ProviderModel, RunModeId, RunModesView } from '../types';
@@ -108,7 +110,7 @@ function StateMark({ m, onDownload, busy }: { m: ProviderModel; onDownload: () =
                 onClick={(e) => { e.stopPropagation(); onDownload(); }}
                 disabled={busy}
                 aria-label={t('modelMenu.downloadModel', { name: m.display_name ?? m.id })}
-                title={m.size_gb ? `${STATE_LABELS.not_downloaded} (${m.size_gb} GB)` : STATE_LABELS.not_downloaded}
+                title={m.size_gb ? t.hint(t('settings.model.notDownloaded'), `${m.size_gb} GB`) : t('settings.model.notDownloaded')}
                 // Picking the row downloads it too, so the list keeps one Tab stop.
                 tabIndex={-1}
             >
@@ -117,9 +119,9 @@ function StateMark({ m, onDownload, busy }: { m: ProviderModel; onDownload: () =
         );
     }
     if (state === 'loaded') {
-        return <span className="model-state is-loaded" role="img" aria-label={STATE_LABELS.loaded} title={STATE_LABELS.loaded} />;
+        return <span className="model-state is-loaded" role="img" aria-label={t('settings.model.loaded')} title={t('settings.model.loaded')} />;
     }
-    return <span className="model-state is-ready" title={STATE_LABELS.downloaded}>{t('modelMenu.ready')}</span>;
+    return <span className="model-state is-ready" title={t('modelMenu.downloadedReady')}>{t('modelMenu.ready')}</span>;
 }
 
 const MODES: RunModeId[] = ['local', 'cloud'];
@@ -337,7 +339,7 @@ export function RunModeChip() {
 
     /** Switch to *model*; returns why it failed, or null. */
     const choose = useCallback(async (model: string, provider: ProviderInfo): Promise<string | null> => {
-        if (provider.remote && !active?.remote && pendingCloud?.model !== model) {
+        if (needsCloudConsent(provider, active, model, pendingCloud?.model)) {
             setPendingCloud({ model, provider });
             return null;
         }
@@ -525,7 +527,7 @@ export function RunModeChip() {
     const title = autoSwitchError
         ? autoSwitchError
         : queueError
-        ? queueError
+        ? `${t('modelMenu.queueSwitchFailed', { model: keepTogether(displayModelName(queueError.model)) })}\n${isolate(queueError.reason, 'ltr')}`
         : queued
             ? t('modelChip.queuedTitle', { model: displayModelName(queued) })
             : active?.config_error
@@ -533,7 +535,7 @@ export function RunModeChip() {
                 : notDownloaded
                     ? t('modelChip.notDownloadedTitle', { name })
                     : !place
-                        ? UNKNOWN_PLACE_TITLE
+                        ? t('modelStatus.unknownPlace')
                         // The server writes the model name as Markdown code; a tooltip shows backticks literally.
                         : place.description?.replace(/`/g, '')
                             ?? `${name} · ${place.remote ? t('modelStatus.runsRemote', { name: place.label }) : t('modelStatus.runsHere')}`;
@@ -582,7 +584,12 @@ export function RunModeChip() {
                     </div>
                 )}
                 {autoSwitchError && <div className="popover-message is-error" role="alert">{autoSwitchError}</div>}
-                {queueError && <div className="popover-message is-error" role="alert">{queueError}</div>}
+                {queueError && (
+                    <div className="popover-message is-error" role="alert">
+                        {t('modelMenu.queueSwitchFailed', { model: keepTogether(displayModelName(queueError.model)) })}
+                        <div dir="ltr">{queueError.reason}</div>
+                    </div>
+                )}
                 {error && <div className="popover-message is-error" role="alert">{error}</div>}
                 {!groups && !error && (
                     <div className="popover-message"><Loader2 size={13} className="spin" /> {t('modelMenu.loading')}</div>
@@ -611,7 +618,7 @@ export function RunModeChip() {
                                 <span className="popover-item-title run-mode-name">
                                     <ModeIcon size={13} aria-hidden="true" /> {modeName}
                                 </span>
-                                <span className="popover-item-note">{t(`runMode.${mode}Note`)}</span>
+                                <span className="popover-item-note">{t.bare(`runMode.${mode}Note`)}</span>
                                 {state && (
                                     <span className={`popover-item-note run-mode-state${state.warning ? ' is-warning' : ''}`}>
                                         {state.text}
@@ -653,7 +660,7 @@ export function RunModeChip() {
                                 <span className="popover-item-check"><KeyRound size={13} aria-hidden="true" /></span>
                                 <span className="popover-item-body">
                                     <span className="popover-item-title">{t('settings.key.unlockAgain')}</span>
-                                    <span className="popover-item-note">{t('settings.key.storeLocked')}</span>
+                                    <span className="popover-item-note">{t.bare('settings.key.storeLocked')}</span>
                                 </span>
                             </button>
                         ) : provider.remote && !provider.models_discovered && (
@@ -820,7 +827,7 @@ export function RunModeChip() {
                     <span className="popover-item-check"><SlidersHorizontal size={13} aria-hidden="true" /></span>
                     <span className="popover-item-body">
                         <span className="popover-item-title">{t('runMode.customizeMenu')}</span>
-                        <span className="popover-item-note">{t('runMode.customizeNote')}</span>
+                        <span className="popover-item-note">{t.bare('runMode.customizeNote')}</span>
                     </span>
                 </button>
             </Popover>

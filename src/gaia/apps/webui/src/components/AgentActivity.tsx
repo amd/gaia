@@ -52,10 +52,10 @@ import { StepResult } from './LongContent';
 import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey } from '../i18n/registry';
 import {
-    FILTER_MIN_TOOL_ROWS, matchesStepFilter, MCP_OUTPUT_PREVIEW_LINES, SKILL_USE_TOOLS, consolidateSteps, failureText, foldThoughts, thoughtLabel,
-    formatElapsed, formatToolLatency, compactNarration, argRows, argsAreRows, getToolLabels, isKept, isTurnError, isWarning, shownWhenDone, stepsSummary, thoughtDurations,
-    toTimeline, toolRowText, AUTO_APPROVAL, allCallsFailed, autoApprovalMode, bareToolName, finalGlyphSpot,
-    type ActivityRow, type PlanItemStatus, type ToolLabels,
+    durationWordsFor, FILTER_MIN_TOOL_ROWS, matchesStepFilter, MCP_OUTPUT_PREVIEW_LINES, SKILL_USE_TOOLS, consolidateSteps, failureText, foldThoughts, thoughtLabel,
+    formatElapsed, formatToolLatency, compactNarration, allCallsFailed, argRows, getToolLabels, isKept, isTurnError, isWarning, say, shownWhenDone, stepsSummary, thoughtDurations,
+    finalGlyphSpot, toTimeline, toolRowText, autoApprovalMode, AUTO_APPROVAL,
+    type ActivityRow, type PlanItemStatus, type TimelineItem, type ToolLabels,
 } from '../utils/agentActivity.core';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
@@ -167,15 +167,16 @@ for (const name of Object.keys(TOOL_ICON)) {
 }
 
 function getToolMeta(toolName?: string, mcp?: Pick<AgentStep, 'mcpServerLabel' | 'mcpTool'>): ToolMeta {
-    const bare = toolName ? bareToolName(toolName) : undefined;
+    // A skill's tool is "skill/tool"; its icon is the tool's own.
+    const bare = toolName?.slice(toolName.lastIndexOf('/') + 1);
     const icon = toolName?.startsWith('mcp_') ? Globe
         : bare && Object.prototype.hasOwnProperty.call(TOOL_ICON, bare) ? TOOL_ICON[bare] : Wrench;
     return { ...getToolLabels(toolName, mcp), icon };
 }
 
 export {
-    argRows, autoApprovalMode, timelineShowsFinalGlyph, toolActionLabel, compactNarration, formatToolLatency, readableListValue, thoughtLabel, consolidateSteps, failureText, foldThoughts, formatElapsed, planStatuses, stepsSummary,
-    thoughtDurations, toTimeline, toolRowText,
+    argRows, autoApprovalMode, compactNarration, formatToolLatency, readableListValue, thoughtLabel, consolidateSteps, failureText, foldThoughts, finalGlyphSpot, formatElapsed, planStatuses, stepsSummary,
+    thoughtDurations, timelineShowsFinalGlyph, toTimeline, toolActionLabel, toolRowText,
 } from '../utils/agentActivity.core';
 export type { ActivityRow, PlanItemStatus, TimelineItem } from '../utils/agentActivity.core';
 
@@ -491,6 +492,12 @@ function FlowWarning({ step }: { step: AgentStep }) {
         <div className="flow-warning" role="status">
             <AlertCircle size={13} />
             <span>{text}</span>
+            {step.detail && (
+                <details className="flow-warning-details">
+                    <summary>{t('failedTurn.details')}</summary>
+                    <div>{step.detail}</div>
+                </details>
+            )}
         </div>
     );
 }
@@ -541,7 +548,7 @@ function FlowThought({ step, live, durationMs, now, host = false, settled = 'bra
                 aria-expanded={open}
             >
                 <StepGlyph live={live} phase="think" settled={settled} host={host} />
-                <span>{thoughtLabel(live, live ? now - step.timestamp : durationMs, t)}</span>
+                <span>{thoughtLabel(live, live ? now - step.timestamp : durationMs, t, durationWordsFor(t))}</span>
                 <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
             </button>
             {open && <div className="flow-thought-hacker">{text}</div>}
@@ -580,7 +587,7 @@ export function linkifyPaths(text: string, t: Translate = tEn): React.ReactNode 
                 title={t('activity.openPath', { path: visibleName(filePath) })}
                 role="button"
                 tabIndex={0}
-                onKeyDown={(e) => { if (e.key === 'Enter') handleClick(); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick(); } }}
             >
                 <FolderOpen size={10} style={{ flexShrink: 0, opacity: 0.7 }} />
                 {visibleName(filePath)}
@@ -742,13 +749,13 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                 <div className="flow-tool-detail">
                     {step.thought?.detail && (
                         <div className="flow-tool-thought">
-                            <span className="detail-section-label">{thoughtLabel(false, thoughtMs, t)}</span>
+                            <span className="detail-section-label">{thoughtLabel(false, thoughtMs, t, durationWordsFor(t))}</span>
                             <div className="flow-thought-hacker">{step.thought.detail.trim()}</div>
                         </div>
                     )}
                     <div className="flow-tool-raw">
                         <span className="detail-section-label">{t('activity.detail.tool')}</span>
-                        <code className="flow-tool-badge">{step.tool || 'unknown'}</code>
+                        <code className="flow-tool-badge">{step.tool || t('modelStatus.unknown')}</code>
                         {step.mcpServer && (
                             <span className="flow-tool-mcp-server">{t('activity.detail.via', { server: step.mcpServer })}</span>
                         )}
@@ -879,7 +886,7 @@ function FlowPolicyAlert({ step }: { step: AgentStep }) {
             <div className="flow-policy-alert-body">
                 <div className="flow-policy-alert-line">
                     <span>{t('activity.policy.tool')}</span>
-                    <code>{step.tool || 'unknown tool'}</code>
+                    <code>{step.tool || t('activity.policy.unknownTool')}</code>
                 </div>
                 <div className="flow-policy-alert-reason">{step.reason || step.detail}</div>
                 {step.ruleIds && step.ruleIds.length > 0 && (
@@ -1024,7 +1031,7 @@ function CommandOutputView({ output }: { output: CommandOutput }) {
 /** `47031` -> "47.0s", `312.4` -> "312ms", `0.3` -> "<1ms". */
 export function formatArgsDisplay(detail: string): React.ReactNode {
     const rows = argRows(detail);
-    if (!argsAreRows(detail, rows)) {
+    if (rows.length <= 1 && !(detail.includes('\n') && rows[0]?.key)) {
         return <span className="arg-value">{markStrayDirection(detail)}</span>;
     }
 

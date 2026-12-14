@@ -134,23 +134,6 @@ describe('a turn that failed because the model server is down', () => {
         expect(container.textContent?.split("isn't answering").length).toBe(2);
     });
 
-    it('words a model-server-down reply in the UI language, address and note kept', () => {
-        const reply = 'The model call failed at step 1, so this request is unfinished. '
-            + "The local model server at 127.0.0.1:13305 isn't answering, so the message never reached Fireworks AI."
-            + '\n\nNothing had run yet.\n\nStart the model server, then send the message again.'
-            + '\n\nA problem report for this was saved on this PC as GF-123; nothing was sent anywhere.';
-        useChatStore.setState({ locale: 'ar' });
-        const { container } = render(
-            <MessageBubble message={{ ...baseMessage, content: reply, failed: true, failure: 'model_server_down' }} />,
-        );
-        const text = stripIsolates(container.textContent ?? '');
-        expect(text).toContain('فشل استدعاء النموذج عند الخطوة 1، لذلك هذا الطلب غير مكتمل.');
-        expect(text).toContain('خادم النماذج المحلي على 127.0.0.1:13305 لا يستجيب');
-        expect(container.textContent).toContain('\u2068127.0.0.1:13305\u2069');
-        expect(text).toContain('لم يعمل شيء بعد.');
-        expect(text).toContain('A problem report for this was saved on this PC as GF-123; nothing was sent anywhere.');
-    });
-
     it('keeps the backend reply word for word in English', () => {
         const reply = "The local model server at 127.0.0.1:13305 isn't answering. "
             + 'Start the model server, then send the message again.';
@@ -169,6 +152,29 @@ describe('a turn that failed because the model server is down', () => {
         );
         expect(container.textContent).not.toContain('خادم النماذج المحلي على');
         expect(container.textContent).toContain(reply);
+    });
+});
+
+describe('an unclassified failed reply', () => {
+    const leadOf = (container: HTMLElement) => container.querySelector('.msg-failed-lead')?.textContent;
+
+    it("says asking again won't help, rather than 'Try again', when its text says so", () => {
+        const { container } = renderFailed("Failed to start the query run: Error: upstream broke. Trying again won't help.");
+        expect(leadOf(container)).toBe("GAIA couldn't answer this message, and asking again won't help. Details has what was reported.");
+        expect(leadOf(container)).not.toMatch(/try again/i);
+    });
+
+    it('says the same when the server marked the turn not retryable', () => {
+        const content = 'Failed to start the query run: Error: upstream reset';
+        const { container } = render(
+            <MessageBubble message={{ ...baseMessage, content, failed: true, retryable: false }} agentSteps={[errorStep(content)]} />,
+        );
+        expect(leadOf(container)).toContain("asking again won't help");
+    });
+
+    it('keeps the ordinary body, which says to try again, when retrying can work', () => {
+        const { container } = renderFailed('Failed to start the query run: Error: upstream reset');
+        expect(leadOf(container)).toBe("GAIA couldn't answer this message. Try again; Details has what was reported.");
     });
 });
 

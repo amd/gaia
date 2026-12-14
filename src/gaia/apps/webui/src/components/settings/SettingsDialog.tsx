@@ -13,11 +13,10 @@ import { ImageSettings } from './ImageSettings';
 import { RunModeSettings } from './RunModeSettings';
 import { FeatureSettings } from './FeatureSettings';
 import { PermissionsSettings } from './PermissionsSettings';
-import { SkillsSettings } from './SkillsSettings';
 import { MemorySettings } from './MemorySettings';
 import { PrivacySettings } from './PrivacySettings';
 import { NotificationSettings } from './NotificationSettings';
-import { ReadAloudSettings } from './ReadAloudSettings';
+import { VoiceSettings } from './VoiceSettings';
 import '../SettingsModal.css';
 import './SettingsDialog.css';
 import { useT } from '../../i18n/useT';
@@ -36,7 +35,7 @@ const DevicesPane = lazy(() => import('./DevicesSettings').then((m) => ({ defaul
 const DeveloperPane = lazy(() => import('./DeveloperSettings').then((m) => ({ default: m.DeveloperSettings })));
 
 /** One settings window with a section list on the left. */
-export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => void }) {
+export function SettingsDialog() {
     const t = useT();
     const section = useChatStore((s) => s.settingsSection);
     const open = useChatStore((s) => s.openSettings);
@@ -46,6 +45,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const devicesAvailable = useDeviceStore((s) => s.available === true);
     const sections = devicesAvailable ? SECTIONS : SECTIONS.filter((id) => id !== 'devices');
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
+    const setShowSkills = useChatStore((s) => s.setShowSkills);
     const [query, setQuery] = useState('');
     const panel = useRef<HTMLDivElement>(null);
     const scroller = useRef<HTMLDivElement>(null);
@@ -114,9 +114,14 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const backTo = jump && jump.section === section ? jump.from : undefined;
 
     const searching = query.trim() !== '';
-    const hits = searching ? searchSettings(query, t.locale) : [];
+    const hits = searching ? searchSettings(query, t.locale).filter((hit) => !hit.section || sections.includes(hit.section)) : [];
     const pick = (hit: SearchEntry) => {
         setQuery('');
+        if (!hit.section) {
+            close();
+            if (hit.page === 'skills') setShowSkills(true);
+            return;
+        }
         jumpToSetting({ section: hit.section, target: hit.target ?? '.settings-pane-title' }, hit.provider);
     };
 
@@ -144,14 +149,13 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             case 'features': return <FeatureSettings />;
             case 'images': return <ImageSettings />;
             case 'permissions': return <PermissionsSettings />;
-            case 'skills': return <SkillsSettings onUseSkill={(name) => { close(); onUseSkill(name); }} />;
             case 'connectors': return <ConnectorsPane />;
             case 'messaging': return <MessagingPane />;
             case 'devices': return devicesAvailable ? <DevicesPane /> : null;
             case 'automations': return <AutomationsPane />;
             case 'memory': return <MemorySettings />;
             case 'notifications': return <NotificationSettings />;
-            case 'voice': return <ReadAloudSettings />;
+            case 'voice': return <VoiceSettings />;
             case 'privacy': return <PrivacySettings />;
             case 'advanced': return <AdvancedPane />;
             case 'developer': return <DeveloperPane />;
@@ -176,14 +180,17 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
                     />
                     {searching && hits.map((hit) => (
                         <button
-                            key={`${hit.section}:${hit.label}`}
+                            key={`${hit.section ?? hit.page}:${hit.label}`}
                             type="button"
                             className="settings-nav-item settings-nav-hit"
                             onClick={() => pick(hit)}
                         >
                             {t(hit.label, hit.params)}
-                            {hit.label !== `settings.section.${hit.section}` && (
+                            {hit.section && hit.label !== `settings.section.${hit.section}` && (
                                 <span className="settings-nav-hit-section">{t(`settings.section.${hit.section}`)}</span>
+                            )}
+                            {hit.page && hit.label !== `settings.section.${hit.page}` && (
+                                <span className="settings-nav-hit-section">{t(`settings.section.${hit.page}`)}</span>
                             )}
                         </button>
                     ))}

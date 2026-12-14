@@ -68,7 +68,7 @@ function authHeaders(reader = defaultReader) {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-/** True when `url` is on the backend this app spawned, and nowhere else. */
+/** True when `url` is on the backend this app spawned, and nowhere else; its websockets too. */
 function isBackendUrl(url, port) {
   if (!port) return false;
   let parsed;
@@ -78,7 +78,7 @@ function isBackendUrl(url, port) {
     return false;
   }
   return (
-    parsed.protocol === "http:" &&
+    (parsed.protocol === "http:" || parsed.protocol === "ws:") &&
     (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") &&
     parsed.port === String(port)
   );

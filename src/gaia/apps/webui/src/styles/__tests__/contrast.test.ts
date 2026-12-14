@@ -125,7 +125,7 @@ function resolve(theme: 'light' | 'dark', token: string, over?: RGB): RGB {
 
 // ── The floors ──────────────────────────────────────────────────────────────
 
-const FLOOR = { text: 4.5, recessive: 3.0, chrome: 1.5, onFill: 4.5 } as const;
+const FLOOR = { text: 4.5, recessive: 3.0, chrome: 1.5, control: 3.0, onFill: 4.5 } as const;
 
 /** [foreground, background, floor] — the background is the surface it sits on. */
 type Case = [string, string, keyof typeof FLOOR];
@@ -182,7 +182,11 @@ const CASES: Case[] = [
     ['--border', '--bg-primary', 'chrome'],
     ['--border-light', '--bg-card', 'chrome'],
     ['--border-recessed', '--bg-recessed', 'chrome'],
-    ['--switch-knob', '--border', 'chrome'],
+    ['--switch-knob', '--border-control', 'chrome'],
+    // A form control's edge is the only thing that marks it, so it owes 3:1.
+    ['--border-control', '--bg-input', 'control'],
+    ['--border-control', '--bg-primary', 'control'],
+    ['--border-control', '--bg-card', 'control'],
     // Raw brass marks carry no text (an on switch track, a native checkbox),
     // so they owe the chrome floor on the surfaces they sit on, and the knob
     // owes it against the track.
@@ -249,6 +253,69 @@ describe.each(['light', 'dark'] as const)('%s theme tint chips', (theme) => {
     });
 });
 
+// ── Every palette: control edges and muted text ─────────────────────────────
+
+const PALETTES_CSS = Object.values(
+    import.meta.glob('/src/styles/palettes.css', { query: '?raw', import: 'default', eager: true }),
+)[0] as string;
+
+function declarations(css: string, selector: string): Record<string, string> {
+    const at = css.indexOf(`${selector} {`);
+    if (at < 0) throw new Error(`no "${selector}" block`);
+    const body = css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at));
+    return Object.fromEntries([...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+}
+
+const PALETTE_IDS = [...PALETTES_CSS.matchAll(/^:root\[data-palette="([\w-]+)"\] \{/gm)].map((m) => m[1]);
+
+/** The tokens a palette paints in one theme: index.css, then the palette's own overrides. */
+function paletteTokens(id: string, theme: 'light' | 'dark'): Record<string, string> {
+    const own = declarations(PALETTES_CSS, `:root[data-palette="${id}"]`);
+    if (theme === 'light') return { ...LIGHT, ...own };
+    return { ...LIGHT, ...DARK, ...own, ...declarations(PALETTES_CSS, `:root[data-palette="${id}"][data-theme="dark"]`) };
+}
+
+function colorOf(t: Record<string, string>, token: string, over?: RGB): RGB {
+    const raw = t[token];
+    const rgba = raw.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/);
+    if (rgba) {
+        const base: RGB = [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])];
+        return rgba[4] === undefined || !over ? base : blend(base, Number(rgba[4]), over);
+    }
+    return hexToRgb(raw);
+}
+
+/** Every surface muted text lands on beyond the plain fills: the washes, and the selected row. */
+const WASHES = ['--accent-green-dim', '--accent-yellow-dim', '--accent-blue-dim', '--danger-dim', '--accent-dim'];
+
+describe.each(['default', ...PALETTE_IDS])('%s palette: control edges and muted text', (id) => {
+    describe.each(['light', 'dark'] as const)('%s', (theme) => {
+        const t = id === 'default' ? (theme === 'dark' ? { ...LIGHT, ...DARK } : LIGHT) : paletteTokens(id, theme);
+
+        it('draws a control edge at 3:1 on the input, canvas and card', () => {
+            for (const bg of ['--bg-input', '--bg-primary', '--bg-card']) {
+                const ratio = contrast(colorOf(t, '--border-control'), colorOf(t, bg));
+                expect(ratio, `${id} ${theme}: --border-control on ${bg} is ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(FLOOR.control);
+            }
+        });
+
+        it('keeps muted text at 4.5:1 on the active, tertiary, wash and selected surfaces', () => {
+            const surfaces: Array<[string, RGB]> = [
+                ['--bg-active', colorOf(t, '--bg-active')],
+                ['--bg-tertiary', colorOf(t, '--bg-tertiary')],
+                ...['--bg-primary', '--bg-card'].flatMap<[string, RGB]>((under) =>
+                    WASHES.map<[string, RGB]>((w) => [`${w} over ${under}`, colorOf(t, w, colorOf(t, under))]),
+                ),
+            ];
+            const muted = colorOf(t, '--text-muted');
+            for (const [name, back] of surfaces) {
+                const ratio = contrast(muted, back);
+                expect(ratio, `${id} ${theme}: --text-muted on ${name} is ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(FLOOR.text);
+            }
+        });
+    });
+});
+
 // ── Structural guards ───────────────────────────────────────────────────────
 
 /** Shared on purpose: the surface they paint does not change with the theme. */
@@ -271,6 +338,9 @@ const SHARED_WITH_LIGHT = new Set([
     '--slide-rule',
 ]);
 
+/** Declared here for both apps: the phone reads them from its generated tokens, so no stylesheet consumes them yet. */
+const READ_BY_PHONE = new Set(['--undo-hold']);
+
 describe('token declarations', () => {
     it('declares every colour role in both themes', () => {
         const colourish = (v: string) => /^#|^rgba?\(/.test(v);
@@ -289,7 +359,7 @@ describe('token declarations', () => {
             for (const m of text.matchAll(/var\(\s*(--[A-Za-z0-9-]+)/g)) used.add(m[1]);
 
         const dead = [...new Set([...Object.keys(LIGHT), ...Object.keys(DARK)])].filter(
-            (t) => !used.has(t),
+            (t) => !used.has(t) && !READ_BY_PHONE.has(t),
         );
         expect(dead, 'declared but never consumed').toEqual([]);
     });

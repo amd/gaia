@@ -47,6 +47,21 @@ describe('fit unknown in Settings', () => {
     });
 });
 
+describe('where a downloaded model lives', () => {
+    it('says "On your model server", not "On this PC", when the server is another PC', () => {
+        const p = plan([{ ...GEMMA, downloaded: true, size_gb: 0 }]);
+        const remote = { ...p, lemonade: { ...p.lemonade, remote: true } };
+        render(
+            <>
+                <h2 id="h">Models</h2>
+                <ModelChecklist plan={remote} selection={initialSelection(remote)} onToggle={vi.fn()} onDefaultChat={vi.fn()} labelledBy="h" place="settings" />
+            </>,
+        );
+        expect(screen.getAllByText('On your model server').length).toBeGreaterThan(0);
+        expect(screen.queryByText('On this PC')).not.toBeInTheDocument();
+    });
+});
+
 describe('a model whose files are on this PC but not yet registered', () => {
     it('says it is here and will be checked, not that it downloads', () => {
         renderSettings([{ ...GEMMA, downloaded: false, size_gb: 0, partial: false }]);

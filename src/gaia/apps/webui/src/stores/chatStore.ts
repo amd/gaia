@@ -25,7 +25,6 @@ export type SettingsSection =
     | 'features'
     | 'images'
     | 'permissions'
-    | 'skills'
     | 'connectors'
     | 'messaging'
     | 'devices'
@@ -358,6 +357,7 @@ interface ChatState {
     showMemoryDashboard: boolean;
     showUsageDashboard: boolean;
     showSchedules: boolean;
+    showSkills: boolean;
     /** Permission mode picked on the new-chat screen, applied when the chat is created. */
     draftPermissionMode: PermissionMode;
     /** The user picked the draft mode on the chip; the configured default no longer moves it. */
@@ -410,6 +410,7 @@ interface ChatState {
     setShowMemoryDashboard: (show: boolean) => void;
     setShowUsageDashboard: (show: boolean) => void;
     setShowSchedules: (show: boolean) => void;
+    setShowSkills: (show: boolean) => void;
     /** The user's pick on the new-chat chip. */
     setDraftPermissionMode: (mode: PermissionMode) => void;
     /** Adopt the configured default; an untouched draft follows it. */
@@ -444,8 +445,8 @@ export function onSessionRemoved(listener: (id: string) => void): () => void {
     return () => removedListeners.delete(listener);
 }
 
-/** The sidebar's Memory, Usage, Scheduled tasks and Documents: opening one closes the others. */
-const NO_DESTINATION = { showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false, showDocLibrary: false };
+/** The sidebar's Memory, Usage, Scheduled tasks, Skills and Documents: opening one closes the others. */
+const NO_DESTINATION = { showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false, showSkills: false, showDocLibrary: false };
 
 /** The key in `research` for the new-chat screen, which has no session yet. */
 export const NEW_CHAT_RESEARCH = '';
@@ -547,7 +548,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         })),
     // Opening a chat leaves Memory and closes Scheduled tasks.
     setCurrentSession: (id) => set(id
-        ? { currentSessionId: id, showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false }
+        ? { currentSessionId: id, showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false, showSkills: false }
         : { currentSessionId: id }),
     addSession: (session) =>
         set((state) => ({ sessions: [session, ...state.sessions] })),
@@ -771,6 +772,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     showMemoryDashboard: false,
     showUsageDashboard: false,
     showSchedules: false,
+    showSkills: false,
     draftPermissionMode: 'ask',
     draftPermissionModeChosen: false,
     defaultPermissionMode: 'ask',
@@ -857,6 +859,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set(show ? { ...NO_DESTINATION, showUsageDashboard: true } : { showUsageDashboard: false }),
     setShowSchedules: (show) =>
         set(show ? { ...NO_DESTINATION, showSchedules: true } : { showSchedules: false }),
+    setShowSkills: (show) =>
+        set(show ? { ...NO_DESTINATION, showSkills: true } : { showSkills: false }),
     setDraftPermissionMode: (mode) => set({ draftPermissionMode: mode, draftPermissionModeChosen: true }),
     setDefaultPermissionMode: (mode) =>
         set((state) => ({

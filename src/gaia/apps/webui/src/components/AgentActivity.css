@@ -115,6 +115,17 @@
     flex-shrink: 0;
     color: var(--accent-yellow);
 }
+.flow-warning {
+    flex-wrap: wrap;
+}
+.flow-warning-details {
+    flex-basis: 100%;
+    margin-inline-start: 20px;
+    font-size: 12px;
+}
+.flow-warning-details summary {
+    cursor: pointer;
+}
 
 .flow-done {
     display: flex;
@@ -378,7 +389,7 @@
     font-family: var(--font-mono);
     font-size: 12px;
     padding: 3px 8px;
-    border: 1px solid var(--border-light);
+    border: 1px solid var(--border-control);
     border-radius: 3px;
     background: var(--bg-primary);
     color: var(--text-primary);
@@ -387,13 +398,15 @@
 
 .activity-filter-input:focus {
     border-color: var(--accent);
+    outline: none;
+    box-shadow: 0 0 0 2px var(--accent);
 }
 
 .activity-filter-select {
     font-family: var(--font-mono);
     font-size: 12px;
     padding: 3px 6px;
-    border: 1px solid var(--border-light);
+    border: 1px solid var(--border-control);
     border-radius: 3px;
     background: var(--bg-primary);
     color: var(--text-primary);
@@ -403,6 +416,8 @@
 
 .activity-filter-select:focus-visible {
     border-color: var(--accent);
+    outline: none;
+    box-shadow: 0 0 0 2px var(--accent);
 }
 
 /* MCP server badge */

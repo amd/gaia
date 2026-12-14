@@ -58,6 +58,8 @@ var paletteCommands = []paletteCommand{
 	{"/voice", "Pick the read-aloud voice and speed, or read every reply"},
 	{agentCommand, "See or switch the agent program: gaiacpp, or gaiapy"},
 	{featuresCommand, "Choose which parts of the agent run to save memory: Light, Balanced or Full"},
+	{"/dictate", "Speak into the composer; Ctrl+R does the same"},
+	{"/talk", "Voice mode: talk with GAIA and hear the answer"},
 	{retentionCommand, "Delete chats older than a number of days: /retention 30, /retention off"},
 	{"/agents", "List installed agents and switch this session to one"},
 	{developerCommand, "Developer settings: turn developer mode on or off, and see this launch's diagnostics"},

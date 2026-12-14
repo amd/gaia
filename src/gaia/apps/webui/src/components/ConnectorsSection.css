@@ -83,6 +83,15 @@
     cursor: default;
 }
 
+.connector-tile--held .connector-tile-header {
+    flex-wrap: wrap;
+}
+.connector-tile-held {
+    flex-basis: 100%;
+    font-size: var(--fs-caption);
+    color: var(--text-muted);
+}
+
 .connector-tile-name {
     font-size: 13px;
     font-weight: 500;
@@ -152,7 +161,7 @@
 
 .configure-error {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
     font-size: 12px;
     color: var(--danger);
@@ -213,7 +222,7 @@
 
 .oauth-setup-input {
     padding: 6px 8px;
-    border: 1px solid var(--border-light);
+    border: 1px solid var(--border-control);
     border-radius: 4px;
     background: var(--bg-primary);
     color: var(--text-primary);
@@ -224,6 +233,7 @@
 .oauth-setup-input:focus {
     outline: none;
     border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent);
 }
 
 .oauth-setup-help {
@@ -297,13 +307,13 @@
     font-size: 13px;
     font-family: var(--font-mono);
     background: var(--bg-primary);
-    border: 1px solid var(--border-light);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-md);
     color: var(--text-primary);
     outline: none;
     transition: border-color var(--duration) var(--ease);
 }
-.mcp-key-input:focus { border-color: var(--accent); }
+.mcp-key-input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px var(--accent); }
 .mcp-key-help {
     color: var(--text-secondary);
     font-size: 12px;
@@ -397,7 +407,7 @@
 
 .grant-scope-warning {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 5px;
     margin-top: 7px;
     font-size: 11px;
@@ -405,6 +415,9 @@
     color: var(--text-muted);
 }
 .grant-scope-warning--error { color: var(--danger); }
+.grant-scope-warning > svg { flex: none; margin-block-start: calc((1lh - 11px) / 2); }
+.configure-error > svg { flex: none; margin-block-start: calc((1lh - 12px) / 2); }
+.error-banner > svg { flex: none; margin-block-start: calc((1lh - 14px) / 2); }
 
 /* .spin / @keyframes spin are defined globally in src/styles/index.css */
 
@@ -412,7 +425,7 @@
 
 .error-banner {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
     background: color-mix(in srgb, var(--danger) 8%, transparent);
     color: var(--danger);
@@ -760,7 +773,8 @@
     font-size: 12px;
     color: var(--text-secondary);
 }
-p.connector-check { flex-direction: row; align-items: center; gap: 6px; }
+p.connector-check { flex-direction: row; align-items: flex-start; gap: 6px; }
+p.connector-check > svg { flex: none; margin-block-start: calc((1lh - 12px) / 2); }
 .connector-check p { margin: 0; }
 .connector-check--ok { color: var(--accent-green); }
 .connector-check--failed { color: var(--danger); }

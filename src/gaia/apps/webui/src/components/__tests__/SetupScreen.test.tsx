@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useChatStore } from '../../stores/chatStore';
 import { INITIAL_STATE as INITIAL_UPDATE_STATE } from '../../hooks/useUpdateStatus';
 import { SetupScreen } from '../SetupScreen';
+import { tEn } from '../../i18n/translator';
 import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import type { AgentDownload, LemonadeFound, LemonadeTarget, PreflightReport, SetupPlan, SetupRunStatus, SetupStep, SetupTest, StartScreen } from '../../types';
@@ -593,6 +594,19 @@ describe('SetupScreen: the recommendation', () => {
         expect(screen.queryByText(/No models have downloaded yet/)).not.toBeInTheDocument();
     });
 
+    it('says the models are on the model server, not this PC, when the server is remote', async () => {
+        const on = (e: typeof QWEN) => ({ ...e, downloaded: true, size_gb: 0 });
+        const remote = (p: SetupPlan): SetupPlan => ({ ...p, lemonade: { ...p.lemonade, remote: true } });
+        mockedApi.getSetupPlan.mockResolvedValue(remote(plan([on(QWEN), on(GEMMA), on(EMBED)])));
+        renderSetup();
+        expect(await screen.findByText(/Your models are already on your model server\./)).toBeInTheDocument();
+        cleanup();
+        mockedApi.getSetupPlan.mockResolvedValue(remote(plan([{ ...QWEN, downloaded: true, size_gb: 0 }, GEMMA, EMBED])));
+        renderSetup();
+        expect(await screen.findByText(/Some of your models are already on your model server\./)).toBeInTheDocument();
+        expect(screen.queryByText(/on this PC\./)).not.toBeInTheDocument();
+    });
+
     it('says no models have downloaded when nothing is on this PC', async () => {
         mockedApi.getSetupPlan.mockResolvedValue(plan([QWEN, GEMMA, EMBED]));
         renderSetup();
@@ -885,6 +899,18 @@ describe('SetupScreen: warnings and confirmations', () => {
         expect(mockedApi.startSetup).not.toHaveBeenCalled();
         fireEvent.click(within(sheet).getByRole('button', { name: 'Download anyway' }));
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
+    });
+
+    it('says the tight-model warning once, in the sheet body, when every model fits but is tight', async () => {
+        const tight = { ...QWEN, fits: true as const, tight: true, need_gb: 14, capacity_gb: 16 };
+        mockedApi.getSetupPlan.mockResolvedValue(plan([tight, GEMMA, EMBED]));
+        await open();
+        clickStart();
+        const sheet = await screen.findByRole('alertdialog', { name: /Qwen3\.6-35B-A3B/ });
+        const lines = within(sheet).getAllByText(/slow down|Tight|tight/i);
+        expect(sheet).toHaveTextContent('Your PC may slow down while it runs. A smaller model keeps it quick.');
+        expect(lines).toHaveLength(1);
+        expect(sheet).not.toHaveTextContent('Qwen3.6-35B-A3B:');
     });
 
     // `gaia init --profile npu` saved an NPU model this PC can't run (#6632): no confirm can make it work.
@@ -1637,7 +1663,7 @@ describe('SetupScreen: testing', () => {
         await startLocal();
         expect(await screen.findByRole('heading', { name: 'Testing everything' })).toBeInTheDocument();
         expect(screen.getByText('Chat: loads and answers').closest('li')).toHaveTextContent('Running');
-        expect(screen.getByText('Reading images: names a test image\'s colour').closest('li')).toHaveTextContent('Waiting');
+        expect(screen.getByText(tEn('setup.test.job.vision')).closest('li')).toHaveTextContent('Waiting');
         expect(screen.getByText('A real chat with GAIA').closest('li')).toHaveTextContent('Waiting');
         expect(railStep('Test')).toHaveClass('is-active');
         expect(railStep('Download')).toHaveClass('is-done');
@@ -1753,7 +1779,7 @@ describe('SetupScreen: cloud', () => {
         } as unknown as Awaited<ReturnType<typeof api.listProviders>>);
         await open();
         await toKey();
-        await waitFor(() => expect(screen.getByLabelText('Fireworks AI API key')).toHaveAttribute('placeholder', 'Paste your API key (leave blank to use one you saved before)'));
+        await waitFor(() => expect(screen.getByLabelText('Fireworks AI API key')).toHaveAttribute('placeholder', 'Leave blank to use your saved key'));
     });
 
     it('lists the models as a choice with the default picked, and connects the one picked', async () => {
@@ -2055,11 +2081,11 @@ describe('SetupScreen: a Lemonade the user already runs', () => {
         await screen.findByRole('form', { name: FORM });
         fireEvent.click(screen.getByRole('button', { name: 'Having trouble?' }));
         fireEvent.click(screen.getByRole('button', { name: 'Checks log' }));
-        await screen.findByText(/Waiting for you to choose which Lemonade GAIA uses/);
+        await screen.findByText(tEn('setup.checks.log.waitingChoice'), { exact: false });
         const text = document.querySelector('.setup-log-pre')?.textContent ?? '';
-        expect(text).toMatch(/^This PC: AMD Radeon 8060S/);
+        expect(text.startsWith(tEn('setup.checks.log.pc', { hardware: 'AMD Radeon 8060S', more: '' }).trimEnd())).toBe(true);
         expect(text).not.toMatch(/\?/);
-        expect(text).not.toMatch(/No model server answering yet/);
+        expect(text).not.toContain(tEn('setup.checks.log.serverDown'));
     });
 
     it('reads the device and the models again from their server', async () => {
@@ -2146,7 +2172,7 @@ describe('SetupScreen: a Lemonade the user already runs', () => {
     it('says plainly that the key was rejected, without naming a setting, and reveals the key field', async () => {
         await offer(FOUND);
         const message = 'The Lemonade Server at http://localhost:13305/api/v1 rejected the API key. Check the key it was started with (its LEMONADE_API_KEY).';
-        mockedApi.setLemonadeTarget.mockRejectedValue(Object.assign(new Error(message), { reason: 'bad_key' }));
+        mockedApi.setLemonadeTarget.mockRejectedValue(Object.assign(new Error(message), { body: { code: 'server_needs_key' } }));
         await screen.findByRole('form', { name: FORM });
         useMine();
         expect(await screen.findByRole('alert')).toHaveTextContent("That key wasn't accepted.");

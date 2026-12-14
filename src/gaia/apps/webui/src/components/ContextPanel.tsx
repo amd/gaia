@@ -5,14 +5,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import * as api from '../services/api';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { contextReason, type ContextUnavailable } from '../utils/contextReason';
+import { contextReason, type ContextUnavailable } from '../utils/contextReason.core';
 import { log } from '../utils/logger';
 import type { ChatPerformance, ContextUsage, TurnPerformance } from '../types';
 import { ref } from '../i18n/registry';
 import { useT, type Translate } from '../i18n/useT';
-import { formatWindow } from './modelMeta';
 import { exact, hitRate, latestTurn, MIN_TOKENS_TO_RATE, pct, pctLabel, placement, secondsShort, tokensShort } from '../utils/contextPanel.core';
+import { formatWindow } from './modelMeta';
 import './ContextPanel.css';
 
 /** "1.2K", with the exact count on hover; a *window* reads as Settings lists it ("64K"). */
@@ -425,14 +426,11 @@ export function ContextPanel({ sessionId, busy, onClose, onUsage }: ContextPanel
     const onCloseRef = useRef(onClose);
     onCloseRef.current = onClose;
 
-    // Mount only: re-running on each parent render would pull focus back to Close.
-    useEffect(() => {
-        closeRef.current?.focus();
-    }, []);
     const close = useCallback(() => onCloseRef.current(), []);
     useEscapeToClose(true, close);
     const sheetRef = useRef<HTMLElement>(null);
     useFocusTrap(sheetRef, true);
+    useDialogFocus(sheetRef, true, () => closeRef.current);
 
     return (
         <div className="cp-overlay" onClick={onClose}>

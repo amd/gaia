@@ -25,6 +25,7 @@ from gaia.config import GaiaConfigError, gaia_agents_dir
 from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
+from gaia.voice.spoken import without_tags
 
 from .. import answer_retry, followups
 from .. import permissions as session_permissions

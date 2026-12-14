@@ -53,7 +53,6 @@ SETTINGS_TABS: Dict[str, str] = {
     "features": "Features",
     "images": "Image creation",
     "permissions": "Permissions",
-    "skills": "Skills",
     "connectors": "Connectors",
     "messaging": "Messaging",
     "devices": "Phones and tablets",
@@ -61,7 +60,7 @@ SETTINGS_TABS: Dict[str, str] = {
     "memory": "Memory",
     "privacy": "Privacy",
     "notifications": "Notifications",
-    "voice": "Read aloud",
+    "voice": "Voice",
     "advanced": "Advanced",
     "developer": "Developer",
     "about": "About",
@@ -181,7 +180,6 @@ PLACES: Dict[str, Place] = {
     ),
     "settings.images": _tab("images", "image creation", "image size", "picture"),
     "settings.permissions": _tab("permissions", "permission"),
-    "settings.skills": _tab("skills", "skill"),
     "settings.connectors": _tab(
         "connectors",
         "connector",
@@ -201,7 +199,9 @@ PLACES: Dict[str, Place] = {
     "settings.notifications": _tab(
         "notifications", "notification", "banner", "badge", "keep awake"
     ),
-    "settings.voice": _tab("voice", "read aloud", "voice", "speak"),
+    "settings.voice": _tab(
+        "voice", "read aloud", "voice", "speak", "microphone", "dictation"
+    ),
     "settings.advanced": _tab("advanced", "mcp", "log", "beta", "roll back"),
     "settings.developer": _tab("developer", "developer mode", "developer screen"),
     "settings.about": _tab("about", "version", "what's new"),
@@ -219,6 +219,11 @@ PLACES: Dict[str, Place] = {
         "Scheduled",
         ("schedule", "scheduled task", "every morning"),
         "sidebar.schedules",
+    ),
+    "page.skills": Place(
+        "Skills",
+        ("skill", "skills page", "installed skills"),
+        "settings.section.skills",
     ),
 }
 

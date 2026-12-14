@@ -723,6 +723,8 @@ class ChatRequest(BaseModel):
     page_elements: Optional[List[PageElement]] = Field(
         None, max_length=_MAX_PAGE_ELEMENTS
     )
+    #: "voice" asks for a spoken summary first; see docs/plans/voice.mdx.
+    reply_style: Literal["text", "voice"] = "text"
 
 
 class SourceInfo(BaseModel):

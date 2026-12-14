@@ -21,11 +21,70 @@ import * as api from '../services/api';
 import { log } from '../utils/logger';
 import type { ConnectorListEntry } from '../types';
 import { useT } from '../i18n/useT';
+import { signInFixed } from '../utils/connectorAccounts';
 import { useConnectorPoll } from '../hooks/useConnectorPoll';
-import { connectedProviderLabel, referencedProviderConnected } from '../utils/connectorRetry.core';
+import { detectProvider } from './email/EmailConnectCta';
+import { Presence } from './motion';
 import './ConnectorRetryBanner.css';
 
-export { connectedProviderLabel, referencedProviderConnected };
+/**
+ * Given the error message and the current connector rows, decide whether the
+ * provider the message referenced is now connected. Pure + exported for tests.
+ *
+ * ``detectProvider`` returns 'google' | 'microsoft' | 'all' (ambiguous). For
+ * an ambiguous message, either one connecting is enough to retry.
+ */
+export function referencedProviderConnected(
+    content: string,
+    connectors: ConnectorListEntry[],
+    providers: string[] = [],
+    before: ConnectorListEntry[] = [],
+    accounts: Record<string, string> = {},
+): boolean {
+    const isFixed = fixedIn(connectors, before, accounts);
+    // A Connect card names its connectors outright; no wording to read.
+    if (providers.length > 0) return providers.some(isFixed);
+    const provider = detectProvider(content);
+    if (provider === 'google') return isFixed('google');
+    if (provider === 'microsoft') return isFixed('microsoft');
+    return isFixed('google') || isFixed('microsoft');
+}
+
+/** Whether each provider's sign-in has happened since `before`; `accounts` names the account a card offered. */
+function fixedIn(connectors: ConnectorListEntry[], before: ConnectorListEntry[], accounts: Record<string, string>) {
+    return (id: string) => signInFixed(
+        connectors.find((c) => c.id === id),
+        before.find((c) => c.id === id),
+        accounts[id],
+    );
+}
+
+/**
+ * Human label for the connected provider, for the banner copy. An ambiguous
+ * message resolves to whichever provider is actually configured, preferring
+ * Google, then Microsoft (the connectors' canonical
+ * display order).
+ */
+export function connectedProviderLabel(
+    content: string,
+    connectors: ConnectorListEntry[],
+    providers: string[] = [],
+    before: ConnectorListEntry[] = [],
+    accounts: Record<string, string> = {},
+): string {
+    const isFixed = fixedIn(connectors, before, accounts);
+    const named = providers.find(isFixed);
+    if (named) {
+        const row = connectors.find((c) => c.id === named && !('error' in c));
+        return row && !('error' in row) ? row.display_name : named;
+    }
+    const provider = detectProvider(content);
+    if (provider === 'google') return 'Google';
+    if (provider === 'microsoft') return 'Microsoft';
+    if (isFixed('google')) return 'Google';
+    if (isFixed('microsoft')) return 'Microsoft';
+    return 'Google';
+}
 
 export function ConnectorRetryBanner({
     content,
@@ -70,11 +129,10 @@ export function ConnectorRetryBanner({
 
     useConnectorPoll(!connected, refresh);
 
-    if (!connected || dismissed) return null;
-
     const label = connectedProviderLabel(content, connectors, providers, before ?? [], accounts);
 
     return (
+        <Presence show={connected && !dismissed} kind="height">
         <div className="connector-retry-banner" role="status">
             <CheckCircle2 size={14} className="connector-retry-banner__icon" />
             <span className="connector-retry-banner__text">
@@ -97,5 +155,6 @@ export function ConnectorRetryBanner({
                 ×
             </button>
         </div>
+        </Presence>
     );
 }

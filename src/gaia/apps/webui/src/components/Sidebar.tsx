@@ -4,7 +4,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
     BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
-    Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, X,
+    Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, Trash2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
@@ -15,13 +15,13 @@ import { useDeviceStore } from '../stores/deviceStore';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import {
-    groupSessionsForList, hiddenAutomatedCount, sessionRowStatus, type ListGroup, type LiveRuns, type RowStatus,
+    groupSessionsForList, hiddenAutomatedCount, sessionRowStatus, type LiveRuns, type RowStatus,
 } from '../utils/sessionGrouping';
 import { placeInLine } from '../utils/chatAlerts';
 import { formatShortcut } from '../utils/platform';
 import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
 import { APP_NAME, MAX_SESSION_TITLE_CHARS, MOBILE_MAX_PX } from '../utils/constants';
-import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
+import { requestErrorParam } from '../utils/requestErrors';
 import { shownTitle as shownChatTitle } from '../utils/sessionTitle';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -32,10 +32,13 @@ import { SessionContextMenu, SessionRowMenuItems } from './SessionRowMenu';
 import gaiaRobot from '../assets/gaia-robot.png';
 import { useSidebarWidth } from './SidebarResizer';
 import type { Session } from '../types';
-import type { MessageKey } from '../i18n/registry';
+import { pluralKey, ref, type MessageKey } from '../i18n/registry';
 import { getT, useT } from '../i18n/useT';
+import { requestErrorText } from '../utils/requestErrors';
 import type { SessionSearchResult } from '../types/api.gen';
 import { foldText, splitMatch, type MatchParts } from '../utils/chatSearch';
+import { Presence } from './motion';
+import { holdUndo } from '../stores/undoStore';
 import './Sidebar.css';
 import { markStrayDirection } from './CalendarApproval';
 
@@ -51,16 +54,6 @@ const STATUS_LABEL: Record<RowStatus, MessageKey> = {
     waiting: 'row.status.waiting',
     done: 'row.status.done',
     failed: 'row.status.failed',
-};
-
-const GROUP_LABEL: Record<ListGroup['label'], MessageKey> = {
-    'Needs you': 'sidebar.group.needsYou',
-    Pinned: 'sidebar.group.pinned',
-    Today: 'sidebar.group.today',
-    Yesterday: 'sidebar.group.yesterday',
-    'Previous 7 days': 'sidebar.group.prev7',
-    'Previous 30 days': 'sidebar.group.prev30',
-    Older: 'sidebar.group.older',
 };
 
 const SHOW_AUTOMATED_KEY = 'gaia-show-automated-runs';
@@ -157,7 +150,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     useEffect(() => {
         if (focusPin) pinRef.current?.focus();
     }, [focusPin]);
-    const rowRef = useRef<HTMLLIElement>(null);
+    const rowRef = useRef<HTMLDivElement>(null);
     useEffect(() => {
         if (moved) rowRef.current?.scrollIntoView?.({ block: 'nearest' });
     }, [moved]);
@@ -176,7 +169,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     const title = <span className="sb-row-title" dir="auto">{titleMatch ? <Highlight parts={titleMatch} /> : shownTitle}</span>;
 
     return (
-        <li
+        <div
             ref={rowRef}
             className={`sb-row${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}${contextOpen ? ' is-menu-open' : ''}`}
             data-status={dot ?? undefined}
@@ -336,7 +329,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                     </button>
                 </span>
             )}
-        </li>
+        </div>
     );
 });
 
@@ -344,6 +337,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     // Shown whenever paired devices can reach this PC, so the open port is never a secret.
     const devicesListening = useDeviceStore((s) => s.available === true && s.status?.listening === true);
     const t = useT();
+    const phoneLabel = tunnelActive && devicesListening ? t('sidebar.mobileAccessAndDevicesOn')
+        : tunnelActive ? t('sidebar.mobileAccessOn')
+        : devicesListening ? t('sidebar.devicesOn')
+        : t('sidebar.mobileAccess');
     const sessions = useChatStore((s) => s.sessions);
     const currentSessionId = useChatStore((s) => s.currentSessionId);
     const runningSessionIds = useChatStore((s) => s.runningSessionIds);
@@ -362,7 +359,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const addPendingDelete = useChatStore((s) => s.addPendingDelete);
     const removePendingDelete = useChatStore((s) => s.removePendingDelete);
     const openSettings = useChatStore((s) => s.openSettings);
-    const skillsOpen = useChatStore((s) => s.settingsSection === 'skills');
+    const skillsOpen = useChatStore((s) => s.showSkills);
+    const setShowSkills = useChatStore((s) => s.setShowSkills);
     const setShowMemoryDashboard = useChatStore((s) => s.setShowMemoryDashboard);
     const setShowUsageDashboard = useChatStore((s) => s.setShowUsageDashboard);
     const setShowSchedules = useChatStore((s) => s.setShowSchedules);
@@ -378,7 +376,9 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const [hits, setHits] = useState<{ query: string; results: SessionSearchResult[]; truncated: boolean } | null>(null);
     const [searchError, setSearchError] = useState<string | null>(null);
     const [activeIdx, setActiveIdx] = useState(-1);
-    const [deleteError, setDeleteError] = useState<string | null>(null);
+    // Chats deleted but still in their 5 s Undo hold: faded out, not yet removed on the server.
+    const [held, setHeld] = useState<string[]>([]);
+    const [deleteFailure, setDeleteFailure] = useState<{ id: string; reason: string } | null>(null);
     const [rowError, setRowError] = useState<string | null>(null);
     const [copyNotice, setCopyNotice] = useState<string | null>(null);
     const copyNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -464,7 +464,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
             : sessions;
         return groupSessionsForList(list, live, { showAutomated, now: today });
     }, [sessions, q, contentHits, live, showAutomated, today]);
-    const results = useMemo(() => (q ? groups.flatMap((g) => g.sessions) : []), [q, groups]);
+    const results = useMemo(() => (q ? groups.flatMap((g) => g.sessions).filter((s) => !held.includes(s.id)) : []), [q, groups, held]);
     const picked = activeIdx >= 0 && results.length > 0 ? results[Math.min(activeIdx, results.length - 1)] : undefined;
 
     useEffect(() => {
@@ -621,19 +621,49 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
 
     const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
-    const remove = useCallback(async (id: string) => {
-        setDeleteError(null);
+    const release = useCallback((id: string) => setHeld((h) => h.filter((x) => x !== id)), []);
+    const finishDelete = useCallback(async (id: string, keepalive: boolean) => {
         addPendingDelete(id);
         try {
-            await api.deleteSession(id);
+            await (keepalive ? api.deleteSession(id, { keepalive: true }) : api.deleteSession(id));
             removeSession(id);
-        } catch (err) {
-            log.chat.error(`Delete failed for session ${id}`, err);
-            setDeleteError(err instanceof Error ? err.message : getT()('sidebar.deleteFailed'));
+            release(id);
         } finally {
             removePendingDelete(id);
         }
-    }, [addPendingDelete, removePendingDelete, removeSession]);
+    }, [addPendingDelete, removePendingDelete, removeSession, release]);
+    const failDelete = useCallback((id: string, err: unknown) => {
+        log.chat.error(`Delete failed for session ${id}`, err);
+        release(id);
+        setDeleteFailure({ id, reason: err instanceof Error ? err.message : getT()('sidebar.deleteFailed') });
+    }, [release]);
+
+    // The row fades out and the server delete waits for the Undo hold to end (or the page to go away).
+    const remove = useCallback((id: string) => {
+        setDeleteFailure(null);
+        const state = useChatStore.getState();
+        const wasOpen = state.currentSessionId === id;
+        holdUndo({
+            message: { key: 'undo.chatDeleted' },
+            onUndo: () => {
+                release(id);
+                const now = useChatStore.getState();
+                if (wasOpen && now.currentSessionId === null) now.setCurrentSession(id);
+            },
+            onCommit: (reason) => finishDelete(id, reason === 'hidden'),
+            onCommitFailed: (err) => failDelete(id, err),
+        });
+        setHeld((h) => (h.includes(id) ? h : [...h, id]));
+        if (wasOpen) {
+            state.setCurrentSession(null);
+            state.setMessages([]);
+        }
+    }, [finishDelete, failDelete, release]);
+    const retryDelete = useCallback((id: string) => {
+        setDeleteFailure(null);
+        setHeld((h) => (h.includes(id) ? h : [...h, id]));
+        finishDelete(id, false).catch((err) => failDelete(id, err));
+    }, [finishDelete, failDelete]);
 
     const isCollapsed = collapsed && !phone;
     const contextSession = contextMenu && !phone && !isCollapsed
@@ -650,7 +680,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         { key: 'schedules', label: t('sidebar.schedules'), icon: Clock, on: showSchedules, onClick: () => { setShowSchedules(true); closeOnMobile(); } },
         { key: 'connectors', label: t('settings.section.connectors'), icon: Plug, on: false, onClick: () => { openSettings('connectors'); closeOnMobile(); } },
         { key: 'documents', label: t('sidebar.documents'), icon: FileText, on: false, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
-        { key: 'skills', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
+        { key: 'skills', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { setShowSkills(true); closeOnMobile(); } },
     ];
 
     return (
@@ -736,12 +766,12 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         <p className="sb-empty">{q ? (pending ? t('sidebar.searching') : t('sidebar.noMatch')) : t('sidebar.empty')}</p>
                     )}
                     {groups.map((g) => (
-                        <section key={g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}`}>
-                            <h2 className="sb-group-label">{t(GROUP_LABEL[g.label])}</h2>
+                        <section key={g.label} className={`sb-group${g.label === 'sidebar.group.needsYou' ? ' is-needs-you' : ''}`}>
+                            <h2 className="sb-group-label">{t(g.label)}</h2>
                             <ul>
                                 {g.sessions.map((s) => (
+                                    <Presence key={s.id} as="li" kind="height" appear={false} show={!held.includes(s.id)}>
                                     <SessionRow
-                                        key={s.id}
                                         session={s}
                                         // Memory and Usage replace the chat on screen, so their row is the one selected.
                                         active={s.id === currentSessionId && !showMemory && !showUsage}
@@ -766,6 +796,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         titleMatch={q ? splitMatch(s.title, q) : null}
                                         snippet={contentHits.get(s.id)?.field === 'message' ? contentHits.get(s.id)!.snippet : null}
                                     />
+                                    </Presence>
                                 ))}
                             </ul>
                         </section>
@@ -785,9 +816,20 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     {q && hits?.query === q && hits.truncated && (
                         <p className="sb-empty">{t('sidebar.searchCapped', { n: hits.results.length })}</p>
                     )}
-                    {searchError && <p className="sb-error" role="alert">{searchError}</p>}
-                    {deleteError && <p className="sb-error" role="alert">{deleteError}</p>}
-                    {rowError && <p className="sb-error" role="alert">{rowError}</p>}
+                    <Presence show={!!searchError} kind="height">
+                        {searchError ? <p className="sb-error" role="alert">{searchError}</p> : null}
+                    </Presence>
+                    <Presence show={!!deleteFailure} kind="height">
+                        {deleteFailure ? (
+                            <p className="sb-error" role="alert">
+                                {t('undo.deleteFailed', { reason: deleteFailure.reason })}{' '}
+                                <button type="button" className="link-btn" onClick={() => retryDelete(deleteFailure.id)}>{t('msg.tryAgain')}</button>
+                            </p>
+                        ) : null}
+                    </Presence>
+                    <Presence show={!!rowError} kind="height">
+                        {rowError ? <p className="sb-error" role="alert">{rowError}</p> : null}
+                    </Presence>
                 </nav>
             )}
 
@@ -812,26 +854,15 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         <Bell size={16} />
                         {unread > 0 && <span className="sb-badge" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
                     </button>
-                    {onMobileAccess && (
+                    {(onMobileAccess || devicesListening) && (
                         <button
                             type="button"
-                            className={`sb-icon-btn${tunnelActive ? ' is-active' : ''}`}
-                            onClick={onMobileAccess}
-                            aria-label={tunnelActive ? t('sidebar.mobileAccessOn') : t('sidebar.mobileAccess')}
-                            title={t('sidebar.mobileAccess')}
+                            className={`sb-icon-btn${tunnelActive || devicesListening ? ' is-active' : ''}`}
+                            onClick={onMobileAccess ?? (() => openSettings('devices'))}
+                            aria-label={phoneLabel}
+                            title={phoneLabel}
                         >
                             <Smartphone size={16} />
-                        </button>
-                    )}
-                    {devicesListening && (
-                        <button
-                            type="button"
-                            className="sb-icon-btn is-active"
-                            onClick={() => openSettings('devices')}
-                            aria-label={t('sidebar.devicesOn')}
-                            title={t('sidebar.devicesOn')}
-                        >
-                            <TabletSmartphone size={16} />
                         </button>
                     )}
                     <button type="button" className="sb-icon-btn" onClick={() => openSettings()} aria-label={t('sidebar.settings')} title={t.hint(t('sidebar.settings'), formatShortcut('Mod+,'))}>

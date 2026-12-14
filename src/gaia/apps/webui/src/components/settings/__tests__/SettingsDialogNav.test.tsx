@@ -19,7 +19,7 @@ beforeEach(() => {
 
 describe('SettingsDialog nav', () => {
     it('moves focus to the tab you pick, so only one looks selected', () => {
-        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        render(<SettingsDialog />);
         const general = screen.getByRole('button', { name: 'General' });
         expect(general).toHaveFocus();
 
@@ -33,7 +33,7 @@ describe('SettingsDialog nav', () => {
     });
 
     it('opens every tab at its top, not where the last tab was scrolled to', () => {
-        const { container } = render(<SettingsDialog onUseSkill={vi.fn()} />);
+        const { container } = render(<SettingsDialog />);
         const pane = container.ownerDocument.querySelector('.settings-scroll') as HTMLElement;
         pane.scrollTop = 900;
 
@@ -43,7 +43,7 @@ describe('SettingsDialog nav', () => {
     });
 
     it('is one Tab stop, and the arrow keys move through it', () => {
-        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        render(<SettingsDialog />);
         const general = screen.getByRole('button', { name: 'General' });
         const setup = screen.getByRole('button', { name: 'Setup' });
         expect(general).toHaveAttribute('tabindex', '0');

@@ -14,14 +14,14 @@ import { requestErrorParam } from '../utils/requestErrors';
 import { formatSize } from '../utils/format';
 import { examplePath } from '../utils/platform';
 import { cleanPastedPath } from '../utils/pastedPath';
-import { INDEX_POLL_MS, REMOVE_UNDO_MS, countText, elapsed, failureHint, formatFullTimestamp, formatTimestamp, isIndexing, splitFailureReason } from '../utils/documentLibrary.core';
+import { FILTER_AFTER, INDEX_POLL_MS, REMOVE_UNDO_MS, countText, documentUsage, filterNeedle, matchesName, describeFolderResult, elapsed, failureHint, formatFullTimestamp, formatTimestamp, isIndexing, splitFailureReason } from '../utils/documentLibrary.core';
 
 export { INDEX_POLL_MS, REMOVE_UNDO_MS };
 import { UploadErrorToast } from './UnsupportedFeature';
 import { fileExtension, unsupportedTypeMessage } from '../utils/uploadErrors.core';
-import type { Document, IndexFolderResponse } from '../types';
-import { useT, type Translate } from '../i18n/useT';
-import { pluralKey, type MessageKey } from '../i18n/registry';
+import type { Document } from '../types';
+import { useT } from '../i18n/useT';
+import { useAnnounce } from './LiveAnnouncer';
 import { shownTitle } from '../utils/sessionTitle';
 import { IndexingProgress } from './IndexingProgress';
 import { describeSkippedFiles } from './folderIndexResult';
@@ -29,60 +29,6 @@ import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn
 import { setVisibleInterval } from '../utils/visibleInterval';
 import './DocumentLibrary.css';
 import { visibleName } from './CalendarApproval';
-
-/** A folder's first indexing error as one sentence: "empty.txt: File is empty." */
-function folderErrorSentence(error: string): string {
-    let line = error.split('\n')[0].replace(/RAG indexing failed for [^:]+:\s*/, '').trim();
-    const name = line.split(':')[0];
-    // "broken.pdf: Could not read PDF: broken.pdf" names the file once.
-    if (name !== line && line.endsWith(`: ${name}`)) line = line.slice(0, -(name.length + 2));
-    return /[.!?]$/.test(line) ? line : `${line}.`;
-}
-
-/** Folder-summary reasons for the backend's error kinds, so the reason reads in the UI's language. */
-const FOLDER_FAILURE_REASONS: Record<string, MessageKey> = {
-    corrupted: 'docs.folder.reason.corrupted',
-    encrypted: 'docs.folder.reason.encrypted',
-    empty: 'docs.folder.reason.empty',
-    empty_file: 'docs.folder.reason.emptyFile',
-    unsupported_workbook: 'docs.folder.reason.unsupportedWorkbook',
-    workbook_too_large: 'docs.folder.reason.workbookTooLarge',
-    model_server_down: 'docs.folder.reason.serverDown',
-    model_server_busy: 'docs.folder.reason.serverBusy',
-};
-
-/** One sentence on what folder indexing added, skipped and couldn't read. */
-function describeFolderResult(t: Translate, folderName: string, result: IndexFolderResponse): string {
-    const skipped = result.skipped ?? 0;
-    return t.compose((say) => {
-        const parts: string[] = [];
-        if (result.indexed > 0) {
-            parts.push(say(pluralKey('docs.folder.indexed', result.indexed), { n: result.indexed, name: folderName }));
-        } else if (result.failed === 0) {
-            parts.push(say('docs.folder.none', { name: folderName }));
-        }
-        if (skipped > 0) {
-            parts.push(say(pluralKey('docs.folder.skipped', skipped), { n: skipped }));
-        }
-        parts.push(...describeSkippedFiles(say, result));
-        const images = result.skipped_images ?? 0;
-        if (images > 0) {
-            parts.push(say(pluralKey('docs.folder.images', images), { n: images }));
-        }
-        if (result.failed > 0) {
-            parts.push(say(pluralKey('docs.folder.failed', result.failed), { n: result.failed }));
-            const first = result.failures?.[0];
-            const reasonKey = first?.kind ? FOLDER_FAILURE_REASONS[first.kind] : undefined;
-            if (first && reasonKey) parts.push(say(reasonKey, { name: first.file }));
-            else if (result.errors[0]) parts.push(folderErrorSentence(result.errors[0]));
-        }
-        parts.push(say('docs.folder.noSubfolders'));
-        return parts.join(' ');
-    });
-}
-
-/** A library longer than this gets a filter box. */
-const FILTER_AFTER = 5;
 
 interface PendingRemoval { id: string; name: string }
 
@@ -152,9 +98,10 @@ export function DocumentLibrary() {
     const targetSessionId = target === 'chat' ? currentSessionId : null;
     const targetChatName = `“${shownTitle(t, currentSession) || t('docs.untitledChat')}”`;
     const [notice, setNotice] = useState('');
+    useAnnounce(notice);
     const [filter, setFilter] = useState('');
-    const filterText = documents.length > FILTER_AFTER ? filter.trim().toLowerCase() : '';
-    const matchesFilter = (doc: Document) => !filterText || doc.filename.toLowerCase().includes(filterText);
+    const filterText = filterNeedle(filter, documents.length);
+    const matchesFilter = (doc: Document) => matchesName(doc.filename, filterText);
     /** The document the notice is about, so removing it takes the notice with it. */
     const noticeDocId = useRef<string | null>(null);
     const closeLibrary = useCallback(() => setShowDocLibrary(false), [setShowDocLibrary]);
@@ -175,6 +122,8 @@ export function DocumentLibrary() {
     const [actionError, setActionError] = useState<string | null>(null);
     // A removed document stays on the server until its Undo runs out
     const [pendingRemoval, setPendingRemoval] = useState<PendingRemoval | null>(null);
+    useAnnounce(pendingRemoval ? t('docs.removed', { name: pendingRemoval.name }) : null);
+    useAnnounce(folderNotice);
     const pendingRemovalRef = useRef<PendingRemoval | null>(null);
     const removalTimer = useRef<number | null>(null);
     // The library couldn't be listed: an empty list would look like the documents are gone
@@ -439,7 +388,7 @@ export function DocumentLibrary() {
                 ? t('docs.tooLargeDetail', { max: String(body?.max_mb) })
                 : serverFailureText(reason, t) ?? (httpStatus === 400 && unsupportedMessage
                     ? unsupportedMessage
-                    : err instanceof Error ? err.message : 'Upload failed');
+                    : err instanceof Error ? err.message : t('composer.uploadFailed'));
             setUploadError({ filename, error: errMsg, status: httpStatus, kind: reason });
             setUploadStatus('');
             return false;
@@ -462,7 +411,7 @@ export function DocumentLibrary() {
             return true;
         } catch (err) {
             log.doc.error(`Failed to index folder "${folder}"`, err);
-            const errMsg = err instanceof Error ? err.message : 'Folder indexing failed';
+            const errMsg = err instanceof Error ? err.message : t('docs.folderIndexFailed');
             const { httpStatus, reason } = (err ?? {}) as { httpStatus?: number; reason?: string | null };
             setUploadError({ filename: folderName, error: errMsg, status: httpStatus, kind: reason });
             return false;
@@ -635,7 +584,7 @@ export function DocumentLibrary() {
             log.doc.error(`Failed to attach ${name} to ${targetChatName}`, err);
             setUploadError({
                 filename: name,
-                error: `Not attached to ${targetChatName}: ${err instanceof Error ? err.message : err}`,
+                error: t('docs.notAttached', { chat: targetChatName, error: err instanceof Error ? err.message : String(err) }),
             });
         }
     }, [documents, attachToTarget, targetChatName]);
@@ -762,18 +711,12 @@ export function DocumentLibrary() {
 
     /** Which chats a readable document is in, from the open chat and the server's count. */
     const renderUsage = (doc: Document) => {
-        if (doc.indexing_status && doc.indexing_status !== 'complete') return null;
-        const inThisChat = !!currentSession?.document_ids?.includes(doc.id);
-        const others = Math.max((doc.sessions_using ?? 0) - (inThisChat ? 1 : 0), 0);
-        let label: string;
-        if (inThisChat) {
-            label = others > 0 ? t.plural('docs.usage.hereAndOthers', others) : t('docs.usage.here');
-        } else if (draftDocumentIds.includes(doc.id)) {
-            label = t('docs.usage.next');
-        } else {
-            label = others > 0 ? t.plural('docs.usage.chats', others) : t('docs.usage.none');
-        }
-        return <span className={`doc-usage${inThisChat ? ' is-here' : ''}`}>{label}</span>;
+        const usage = documentUsage(t, doc, {
+            inThisChat: !!currentSession?.document_ids?.includes(doc.id),
+            inNextChat: draftDocumentIds.includes(doc.id),
+        });
+        if (!usage) return null;
+        return <span className={`doc-usage${usage.here ? ' is-here' : ''}`}>{usage.label}</span>;
     };
 
     return (
@@ -880,7 +823,7 @@ export function DocumentLibrary() {
                     </form>
                     <p className="doc-path-hint">{t('docs.pathSubfolders')}</p>
 
-                    {notice && <p className="doc-target-notice" role="status">{notice}</p>}
+                    {notice && <p className="doc-target-notice">{notice}</p>}
 
                     {/* Upload error toast */}
                     {uploadError && (
@@ -914,7 +857,7 @@ export function DocumentLibrary() {
                     )}
 
                     {pendingRemoval && (
-                        <div key={pendingRemoval.id} className="doc-folder-notice doc-removed-notice" role="status">
+                        <div key={pendingRemoval.id} className="doc-folder-notice doc-removed-notice">
                             <Trash2 size={14} />
                             <span>{t('docs.removed', { name: pendingRemoval.name })}</span>
                             {/* The Remove button just left with its row; keep keyboard focus in the dialog. */}
@@ -925,7 +868,7 @@ export function DocumentLibrary() {
                     )}
 
                     {folderNotice && (
-                        <div className="doc-folder-notice" role="status">
+                        <div className="doc-folder-notice">
                             <CheckCircle size={14} />
                             <span>{folderNotice}</span>
                             <button className="btn-icon-sm" onClick={() => setFolderNotice(null)} aria-label={t('docs.dismissFolder')}>

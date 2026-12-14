@@ -18,11 +18,11 @@ import { wakeActiveRunsPoll } from './activeRuns';
 import { isStarting } from './statusPoll';
 import { useChatStore } from '../stores/chatStore';
 import * as messageQueue from '../utils/messageQueue';
-import { describeStreamError, isStreamInterrupted } from '../utils/streamErrors';
+import { describeStreamError, isStreamInterrupted, streamErrorDetail, withDetail } from '../utils/streamErrors';
 import { log } from '../utils/logger';
+import { getT } from '../i18n/useT';
 
-/** How long a queued message waits after finding its chat busy before it is sent again. */
-export const QUEUE_BUSY_WAIT_MS = 3_000;
+export { QUEUE_BUSY_WAIT_MS } from '../utils/messageQueue';
 
 export type SendOutcome =
     | { kind: 'accepted' }
@@ -64,7 +64,10 @@ export function claimView(sessionId: string): () => void {
 }
 
 function errorText(err: unknown): string {
-    if (err instanceof Error) return describeStreamError(err) ?? (err.message || 'Unknown error');
+    if (err instanceof Error) {
+        const text = describeStreamError(err);
+        return text ? withDetail(text, streamErrorDetail(err)) : err.message || getT()('chat.unknownError');
+    }
     return String(err);
 }
 
@@ -89,7 +92,7 @@ function dropGone(sessionId: string): void {
 
 function hold(sessionId: string): void {
     useChatStore.getState().setQueueHold(sessionId, true);
-    setTimeout(() => useChatStore.getState().setQueueHold(sessionId, false), QUEUE_BUSY_WAIT_MS);
+    setTimeout(() => useChatStore.getState().setQueueHold(sessionId, false), messageQueue.QUEUE_BUSY_WAIT_MS);
 }
 
 /**
@@ -137,7 +140,7 @@ export async function dispatchNext(sessionId: string, send: QueuedSend, canSend:
                 }
                 log.chat.error(`Could not learn what chat ${sessionId}'s last reply did with the messages added to it`, err);
                 store().updateQueue(sessionId, (q) => messageQueue.failDelivered(
-                    q, `GAIA could not say whether it read this message: ${errorText(err)}`,
+                    q, messageQueue.unreadError(errorText(err)),
                 ));
                 return;
             }

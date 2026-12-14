@@ -69,8 +69,8 @@ export function PrivateChip({ disabled }: { disabled?: boolean }) {
         setOpen(false);
     };
     const options = [
-        { priv: false, Icon: Eye, label: t('composer.remember'), note: readFailed ? t('composer.memoryUnknownTitle') : t('composer.rememberNote') },
-        { priv: true, Icon: EyeOff, label: t('composer.privateChat'), note: t('composer.privateChatNote') },
+        { priv: false, Icon: Eye, label: t('composer.remember'), note: readFailed ? t.bare('composer.memoryUnknownTitle') : t.bare('composer.rememberNote') },
+        { priv: true, Icon: EyeOff, label: t('composer.privateChat'), note: t.bare('composer.privateChatNote') },
     ];
     return (
         <div className="composer-chip-wrap">

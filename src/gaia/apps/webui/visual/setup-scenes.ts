@@ -82,6 +82,8 @@ const PLAN_PRESENT = {
     catalog: CATALOG.map((e) => (e.planned ? { ...e, downloaded: true, size_gb: 0 } : e)),
 };
 const PLAN_SHORT = { ...PLAN, disk: { ...PLAN.disk, free_gb: 2.1 } };
+// A Mac or Linux model cache: the summary names no folder, only "Free".
+const PLAN_MAC_DISK = { ...PLAN, disk: { ...PLAN.disk, path: '/Users/you/.cache/huggingface/hub' } };
 // The chat model is here; the document model's file is too, but the model server hasn't registered it.
 const PLAN_FILE_FOUND = {
     ...PLAN,
@@ -117,6 +119,10 @@ const PLAN_TOO_BIG = {
     ...PLAN,
     chat_model: { id: QWEN_ID, user_set: true, size_gb: 23.3, downloaded: false },
     catalog: CATALOG.map((e) => (e.id === QWEN_ID ? { ...e, planned: true, selected: true, setup_offer: true } : e)),
+};
+const PLAN_TIGHT = {
+    ...PLAN,
+    catalog: CATALOG.map((e) => (e.id === GEMMA_ID ? { ...e, tight: true } : e)),
 };
 // Lemonade sees the NPU, but FastFlowLM can't run on this PC (#6632).
 const NPU_UNUSABLE = { fits: false, fit_code: 'npu', fit_reason: 'needs an AMD Ryzen AI NPU and its driver' };
@@ -568,6 +574,15 @@ export const SETUP_SCENES: SetupScene[] = [
         },
     },
     {
+        name: 'plan-tight-confirm',
+        answers: { plan: PLAN_TIGHT },
+        reach: async (page) => {
+            await toPlan(page);
+            await page.locator('.setup-footer .btn-primary').click();
+            await expect(page.getByRole('alertdialog')).toBeVisible();
+        },
+    },
+    {
         name: 'plan-long',
         answers: { plan: PLAN_LONG },
         reach: async (page) => {
@@ -655,6 +670,14 @@ export const SETUP_SCENES: SetupScene[] = [
             await toModels(page);
             await expect(page.locator('.setup-backend [role="radio"]')).toHaveCount(1);
             await expect(page.locator('.setup-backend .setup-hint')).toBeVisible();
+        },
+    },
+    {
+        name: 'models-mac-disk',
+        answers: { plan: PLAN_MAC_DISK },
+        reach: async (page) => {
+            await toModels(page);
+            await expect(page.locator('.mc-stat-label').first()).toBeVisible();
         },
     },
     {

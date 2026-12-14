@@ -66,7 +66,7 @@ beforeEach(() => {
 
 describe('SettingsDialog jump from Setup', () => {
     it('opens the closed section, scrolls to the setting, focuses it, and offers a way back', async () => {
-        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        render(<SettingsDialog />);
         act(() => useChatStore.getState().jumpToSetting({ section: 'model', target: '#ctx-size', from: 'setup' }));
         await act(async () => { await vi.advanceTimersByTimeAsync(100); });
 
@@ -86,14 +86,14 @@ describe('SettingsDialog jump from Setup', () => {
     });
 
     it('keeps the way back outside the scrolling pane, clear of the tab title (#7699)', async () => {
-        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        render(<SettingsDialog />);
         act(() => useChatStore.getState().jumpToSetting({ section: 'model', target: '#ctx-size', from: 'setup' }));
         await act(async () => { await vi.advanceTimersByTimeAsync(100); });
         expect(screen.getByRole('button', { name: 'Back to Setup' }).closest('.settings-scroll')).toBeNull();
     });
 
     it('holds the setting in view while rows above it load, until the user scrolls (#7700)', async () => {
-        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        render(<SettingsDialog />);
         act(() => useChatStore.getState().jumpToSetting({ section: 'model', target: '#ctx-size', from: 'setup' }));
         await act(async () => { await vi.advanceTimersByTimeAsync(100); });
         const scrolls = vi.mocked(HTMLElement.prototype.scrollIntoView);
@@ -108,7 +108,7 @@ describe('SettingsDialog jump from Setup', () => {
     });
 
     it('keeps holding the setting when rows above it arrive after five seconds', async () => {
-        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        render(<SettingsDialog />);
         act(() => useChatStore.getState().jumpToSetting({ section: 'model', target: '#gpu-title', from: 'setup' }));
         await act(async () => { await vi.advanceTimersByTimeAsync(100); });
         const scrolls = vi.mocked(HTMLElement.prototype.scrollIntoView);
@@ -120,7 +120,7 @@ describe('SettingsDialog jump from Setup', () => {
     });
 
     it('waits for a switch to be enabled, then focuses it', async () => {
-        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        render(<SettingsDialog />);
         act(() => useChatStore.getState().jumpToSetting({ section: 'general', target: '#desktop-startOnLogin', from: 'setup' }));
         await act(async () => { await vi.advanceTimersByTimeAsync(50); });
         expect(screen.getByRole('button', { name: 'General' })).toHaveFocus();
@@ -130,7 +130,7 @@ describe('SettingsDialog jump from Setup', () => {
     });
 
     it('moves focus to the tab it opened when the setting is not there', async () => {
-        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        render(<SettingsDialog />);
         act(() => screen.getByRole('button', { name: 'Setup' }).focus());
         act(() => useChatStore.getState().jumpToSetting({ section: 'model', target: '#no-such-setting', from: 'setup' }));
         await act(async () => { await vi.advanceTimersByTimeAsync(100); });
@@ -138,14 +138,14 @@ describe('SettingsDialog jump from Setup', () => {
     });
 
     it('focuses the heading\'s own summary when a row points at a section title', async () => {
-        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        render(<SettingsDialog />);
         act(() => useChatStore.getState().jumpToSetting({ section: 'model', target: '#gpu-title', from: 'setup' }));
         await act(async () => { await vi.advanceTimersByTimeAsync(100); });
         expect(screen.getByText('GPU memory').closest('summary')).toHaveFocus();
     });
 
     it('shows no way back when the section was picked from the list', () => {
-        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        render(<SettingsDialog />);
         fireEvent.click(screen.getByRole('button', { name: 'Agent & model' }));
         expect(screen.queryByRole('button', { name: /Back to/ })).not.toBeInTheDocument();
     });

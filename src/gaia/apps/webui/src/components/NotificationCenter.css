@@ -12,18 +12,6 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
-  animation: notifSlideIn var(--duration) var(--ease);
-}
-
-@keyframes notifSlideIn {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 /* ── Header ──────────────────────────────────────────────────────────── */
@@ -297,6 +285,10 @@
   border-inline-start: 2px solid color-mix(in srgb, var(--accent-yellow) 45%, transparent);
   color: var(--text-secondary);
   line-height: 1.45;
+}
+
+.notification-policy-reason-label {
+  display: block;
 }
 
 .notification-policy-details {

@@ -457,7 +457,7 @@
 
 .render-needs-input__free-text-input {
     flex: 1;
-    border: 1px solid var(--border-light);
+    border: 1px solid var(--border-control);
     border-radius: 6px;
     padding: 5px 8px;
     font-size: 12px;

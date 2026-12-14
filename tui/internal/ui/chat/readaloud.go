@@ -235,8 +235,9 @@ func (m *ChatModel) StopReadAloud() {
 
 // autoReadAloud reads a reply that has just finished, when auto-read is on.
 func (m ChatModel) autoReadAloud(reply string) (ChatModel, tea.Cmd) {
-	// Where read-aloud isn't offered, launch already said so once.
-	if !m.readAloudAuto || readAloudDeps.unproven() != "" {
+	// Where read-aloud isn't offered, launch already said so once. Voice mode
+	// speaks its own summary; reading the whole reply too would talk over it.
+	if !m.readAloudAuto || readAloudDeps.unproven() != "" || m.voice != nil {
 		return m, nil
 	}
 	pieces := speech.Pieces(reply, speech.MaxPieceChars)

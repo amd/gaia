@@ -252,8 +252,6 @@ export const KNOWLEDGE_PAGE_SIZE = 15;
 
 /** One memory with everything the browser's detail shows. */
 export interface KnowledgeEntry extends AboutYouItem {
-    source: string;
-    context: string;
     confidence: number;
     metadata: Record<string, unknown> | string | null;
     use_count: number;

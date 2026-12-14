@@ -5,6 +5,8 @@ import { useEffect, useState } from 'react';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
 import { useT } from '../../i18n/useT';
+import { isolate } from '../../i18n/registry';
+import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { log } from '../../utils/logger';
 import '../TurnChanges.css';
 
@@ -27,6 +29,7 @@ export function ChatRetentionSettings() {
     const [rejected, setRejected] = useState(false);
     const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
     const [saving, setSaving] = useState(false);
+    const [asking, setAsking] = useState(false);
 
     useEffect(() => {
         api.getChatRetention().then(
@@ -51,8 +54,16 @@ export function ChatRetentionSettings() {
         for (const s of shown) if (!kept.has(s.id)) removeSession(s.id);
     };
 
+    // Only a save that can delete chats asks first: turning on, or fewer days.
+    const submit = () => {
+        if (daysInvalid || saved === null) return;
+        if (wanted > 0 && (saved === 0 || wanted < saved)) setAsking(true);
+        else void save();
+    };
+
     const save = async () => {
         if (daysInvalid) return;
+        setAsking(false);
         setSaving(true);
         setResult(null);
         try {
@@ -117,10 +128,22 @@ export function ChatRetentionSettings() {
                         </span>
                     </div>
                     {daysInvalid && <p id="retention-days-error" className="settings-error">{t('settings.retention.daysError')}</p>}
-                    <button type="button" className="btn-primary" onClick={() => void save()} disabled={!dirty || saving}>
+                    <button type="button" className="btn-primary" onClick={submit} disabled={!dirty || saving}>
                         {saving ? t('settings.models.applying') : t('settings.advanced.save')}
                     </button>
                 </>
+            )}
+            {asking && (
+                <ConfirmSheet
+                    title={t('settings.retention.confirmTitle', { days: isolate(String(wanted), 'ltr') })}
+                    confirmLabel={t('settings.retention.confirmYes')}
+                    cancelLabel={t('settings.privacy.deleteCancel')}
+                    onConfirm={() => void save()}
+                    onCancel={() => setAsking(false)}
+                    danger
+                >
+                    <p>{t('settings.retention.confirmBody', { days: isolate(String(wanted), 'ltr') })}</p>
+                </ConfirmSheet>
             )}
             {result && <p className={result.ok ? 'settings-ok' : 'settings-error'} role={result.ok ? 'status' : 'alert'}>{result.text}</p>}
         </div>
