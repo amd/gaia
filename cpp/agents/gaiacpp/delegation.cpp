@@ -469,8 +469,9 @@ ToolInfo GaiaAgent::delegateTaskTool() {
     tasks.type = ToolParamType::ARRAY;
     tasks.required = true;
     tasks.description = "1 to " + std::to_string(kMaxHelperTasks) +
-                        " items, each {\"task\": \"<complete brief and answer format>\", "
-                        "\"paths\": [\"<file or folder to read>\"]}.";
+                        " items, one per different brief, each {\"task\": \"<complete brief and answer "
+                        "format>\", \"paths\": [\"<file or folder to read>\", ...]}. Files that share a brief "
+                        "go in one item, however many: the tool gives each helper its share.";
     tasks.schema = {
         {"type", "array"},
         {"minItems", 1},
@@ -480,7 +481,9 @@ ToolInfo GaiaAgent::delegateTaskTool() {
           {"properties",
            {{"task", {{"type", "string"}, {"description", "Complete brief: what to find and the answer format."}}},
             {"paths",
-             {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Files or folders to read."}}}}},
+             {{"type", "array"},
+              {"items", {{"type", "string"}}},
+              {"description", "Files or folders to read; list every file this brief applies to."}}}}},
           {"required", json::array({"task"})}}}};
     info.parameters = {tasks};
     info.callback = [this](const json& args) { return delegateTasks(args); };
