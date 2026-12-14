@@ -5041,9 +5041,7 @@ def _preflight_load(
             _refuse_unrunnable_model(model_id)
         logger.info("Pre-flight load: %s → loading %s", reason, model_id)
         if sse_handler is not None:
-            sse_handler._emit(
-                {"type": "status", "status": "info", "message": "Loading LLM model..."}
-            )
+            sse_handler.report_phase("loading_model", f"Loading {model_id} into memory")
 
         from gaia.daemon.broker_client import model_lease
         from gaia.llm.lemonade_client import LemonadeClient
@@ -5172,6 +5170,26 @@ def _preflight_load(
             f"Could not load {model_id} before answering: {exc}. Send the "
             f"message again. {APP_RESTART_HINT}"
         ) from exc
+
+
+def _load_for_sidecar_turn(model_id: Optional[str], sse_handler, cancel_event) -> None:
+    """Load a local model the sidecar turn needs, showing the load in the chat.
+
+    The sidecar would load it silently; loading here first says what the wait
+    is. A model already loaded is left at its window: that is the sidecar's.
+    """
+    from gaia.llm.hybrid import is_hybrid_model
+    from gaia.llm.lemonade_client import LemonadeClient
+
+    # Hybrid picks its model per turn inside the sidecar.
+    if not model_id or _ui_cloud_provider(model_id) or is_hybrid_model(model_id):
+        return
+    client = LemonadeClient(verbose=False)
+    status = client.get_status(include_catalog=False)
+    # pylint: disable=protected-access
+    if status.running and client._find_loaded_entry(status, model_id):
+        return
+    _maybe_load_expected_model(model_id, sse_handler, cancel_event)
 
 
 def _maybe_load_expected_model(
@@ -5873,6 +5891,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         agent_type,
                         session_id[:8],
                     )
+                    _load_for_sidecar_turn(model_id, sse_handler, cancel_event)
+                    if sse_handler.cancelled.is_set() or cancel_event.is_set():
+                        return
                     relayed_env = load_environment(db, session_id)
                     _dispatch_sidecar_query(
                         sse_handler,
