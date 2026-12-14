@@ -2909,12 +2909,9 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
            "saying it isn't there.";
 }
 
-std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& request,
-                                                       const std::string& answer,
-                                                       const std::vector<CallSeen>& calls,
-                                                       bool canSearch) {
+GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const std::vector<CallSeen>& calls) {
     // Pasted material or a named file is the source, not the web.
-    if (request.size() > 600 || asksForNoAction(request)) return std::nullopt;
+    if (request.size() > 600 || asksForNoAction(request)) return LiveLookup::NotLive;
     const std::string text = plainPunctuation(request, "-");
     static const std::regex alwaysLive(R"(\b(?:weather|forecast|news|headlines?)\b)", std::regex::icase);
     static const std::regex changing(
@@ -2926,7 +2923,7 @@ std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& reques
         R"(|this\s+(?:week|weekend|morning|afternoon|evening))\b)",
         std::regex::icase);
     if (!std::regex_search(text, alwaysLive) && !(std::regex_search(text, changing) && std::regex_search(text, now))) {
-        return std::nullopt;
+        return LiveLookup::NotLive;
     }
     // Writing, building or explaining something about the topic needs no lookup.
     static const std::regex notALookup(
@@ -2936,7 +2933,7 @@ std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& reques
     static const std::regex localSource(
         R"(\.[A-Za-z][A-Za-z0-9]{1,4}\b|\b(?:files?|folders?|documents?|spreadsheets?|attached|pasted|this\s+(?:page|article|text|email))\b)",
         std::regex::icase);
-    if (std::regex_search(text, notALookup) || std::regex_search(text, localSource)) return std::nullopt;
+    if (std::regex_search(text, notALookup) || std::regex_search(text, localSource)) return LiveLookup::NotLive;
 
     static const std::regex fetchCommand(R"(https?://|\b(?:curl|wget|invoke-webrequest|invoke-restmethod)\b)",
                                          std::regex::icase);
@@ -2949,10 +2946,32 @@ std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& reques
         return c.name == "bash_execute" && std::regex_search(c.args.dump(), fetchCommand);
     };
     if (std::any_of(calls.begin(), calls.end(), [&](const CallSeen& c) { return isLookup(c) && c.succeeded; })) {
-        return std::nullopt;
+        return LiveLookup::Looked;
     }
     // Searched and was turned away (rate limit, no network): searching again now won't help.
-    const bool lookupFailed = std::any_of(calls.begin(), calls.end(), isLookup);
+    return std::any_of(calls.begin(), calls.end(), isLookup) ? LiveLookup::Failed : LiveLookup::None;
+}
+
+namespace {
+
+// A current figure: a price, a temperature, a percentage, a rate or a large count.
+bool statesLiveFigure(const std::string& reply) {
+    static const std::regex figure(
+        R"((?:\$|\xE2\x82\xAC|\xC2\xA3|\xC2\xA5)\s?\d|\d\s?(?:\xC2\xB0|%|degrees?\b|km/h|mph|usd\b|jpy\b|yen\b))"
+        R"(|\d\s?(?:dollars?|euros?)\b|\d{1,3}(?:,\d{3})+)",
+        std::regex::icase);
+    return std::regex_search(reply, figure);
+}
+
+}  // namespace
+
+std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& request,
+                                                       const std::string& answer,
+                                                       const std::vector<CallSeen>& calls,
+                                                       bool canSearch) {
+    const LiveLookup lookup = liveLookup(request, calls);
+    if (lookup == LiveLookup::NotLive || lookup == LiveLookup::Looked) return std::nullopt;
+    const bool lookupFailed = lookup == LiveLookup::Failed;
 
     const std::string reply = plainPunctuation(answer, "-");
     // A short question back ("Which city?") is not an answer from memory.
@@ -2970,13 +2989,23 @@ std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& reques
         R"(|don't\s+have\s+(?:access|a\s+way|internet|web)|no\s+(?:internet|web)\s+access)"
         R"(|(?:internet|web)\s+access\s+is\s+off|without\s+(?:internet|web)\s+access)\b)",
         std::regex::icase);
-    if (std::regex_search(reply, admits)) return std::nullopt;
+    // "I can't check, but it's about 14,650 yen" still gives a figure from memory.
+    if (std::regex_search(reply, admits) && !statesLiveFigure(reply)) return std::nullopt;
     if (lookupFailed) {
         return "The user asked for live information (weather, news, a price or a score), and your lookup failed, "
                "so you have no current figures. Say the lookup failed, and give no figures from memory.";
     }
     return "The user asked for live information (weather, news, a price or a score), and web access is off in "
            "this chat, so you cannot check it. Say so in one sentence, and give no current figures from memory.";
+}
+
+std::optional<std::string> GaiaAgent::unlookedLiveFiguresNote(const std::string& request,
+                                                              const std::string& answer,
+                                                              const std::vector<CallSeen>& calls) {
+    const LiveLookup lookup = liveLookup(request, calls);
+    if (lookup == LiveLookup::NotLive || lookup == LiveLookup::Looked) return std::nullopt;
+    if (!statesLiveFigure(plainPunctuation(answer, "-"))) return std::nullopt;
+    return std::string("the current figures here were not looked up online, so they may be wrong or out of date");
 }
 
 std::optional<std::string> GaiaAgent::handBackNote(const std::string& answer, const std::vector<CallSeen>& calls) {
@@ -5613,6 +5642,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         gaps.push_back(*run);
     }
     if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
+    if (auto live = unlookedLiveFiguresNote(turnRequest(), reviewed, seen)) gaps.push_back(*live);
     if (gaps.empty()) return std::nullopt;
     std::string out = "I couldn't confirm all of this:\n";
     for (std::string why : gaps) {

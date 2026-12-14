@@ -2672,6 +2672,35 @@ TEST(GaiaAgentTest, AFailedSearchFollowedByFiguresFromMemoryIsSentBack) {
                                              limited, true));
 }
 
+TEST(GaiaAgentTest, AdmittingNoLookupButGivingAFigureAnywayIsSentBack) {
+    const std::vector<GaiaAgent::CallSeen> limited = {
+        {"web_search", {{"query", "usd jpy"}}, "{\"error\":\"TLS\"}", false}};
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("how many yen is 100 US dollars today?",
+                                            "I can't reach the web, but $100 USD is approximately 14,650 JPY today.",
+                                            limited, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("check the weather in seattle",
+                                            "I can't check live data. Seattle is usually around 8\xC2\xB0""C now.", {},
+                                            false));
+}
+
+TEST(GaiaAgentTest, LiveFiguresNobodyLookedUpGetACaveat) {
+    const std::vector<GaiaAgent::CallSeen> limited = {
+        {"web_search", {{"query", "btc"}}, "{\"error\":\"rate-limited\"}", false}};
+    auto gap = GaiaAgent::unlookedLiveFiguresNote("what's the price of bitcoin right now?", "It is $94,231.", limited);
+    ASSERT_TRUE(gap.has_value());
+    EXPECT_NE(gap->find("not looked up"), std::string::npos) << *gap;
+    EXPECT_TRUE(GaiaAgent::unlookedLiveFiguresNote("how many yen is 100 US dollars today?", "About 15,000 yen.", {}));
+    // No figure, a figure that was looked up, or a question that isn't live: no caveat.
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("what's the price of bitcoin right now?",
+                                                    "I couldn't look it up: search is rate-limited.", limited));
+    const std::vector<GaiaAgent::CallSeen> searched = {{"web_search", {{"query", "btc"}}, "BTC $94,231", true}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("what's the price of bitcoin right now?", "It is $94,231.",
+                                                    searched));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("what is 17 times 23?", "391.", {}));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("which region had the highest revenue in sales.csv?",
+                                                    "South, with $4,840.", {}));
+}
+
 TEST(GaiaAgentTest, WithNoWebALiveFigureFromMemoryIsSentBack) {
     auto note = GaiaAgent::unlookedLiveNote("check the weather in seattle", "It is 8 degrees C and cloudy.", {}, false);
     ASSERT_TRUE(note.has_value());
