@@ -46,6 +46,7 @@ from gaia.daemon.sidecars.errors import (
     BinaryNotFoundError,
     IntegrityError,
     PlatformError,
+    SidecarError,
 )
 from gaia.logger import get_logger
 
@@ -237,6 +238,52 @@ def chosen_flagship() -> str:
     from gaia.harnesses import require_runnable
 
     return require_runnable(saved_flagship())
+
+
+def _flagship_pin_path() -> Path:
+    from gaia.daemon import paths
+
+    return paths.host_dir() / "flagship_program.json"
+
+
+def pinned_flagship() -> Optional[str]:
+    """The program a terminal session moved the GAIA agent onto, while it still applies; else ``None``.
+
+    The pin outlives a stop, a crash and a daemon restart, so the agent comes
+    back on that program. It lapses once ``flagship_agent`` changes, and an
+    explicit switch (:func:`pin_flagship`) replaces it.
+    """
+    path = _flagship_pin_path()
+    try:
+        pin = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise SidecarError(
+            f"Cannot read which program the GAIA agent was moved onto ({path}): {e}. "
+            "Delete that file; the agent then starts on the saved choice."
+        ) from e
+    program, over = (
+        (pin.get("program"), pin.get("over")) if isinstance(pin, dict) else (None, None)
+    )
+    if program not in (PYTHON_FLAGSHIP, NATIVE_FLAGSHIP) or not isinstance(over, str):
+        raise SidecarError(
+            f"{path} does not name a GAIA agent program. Delete that file; the "
+            "agent then starts on the saved choice."
+        )
+    return program if over == saved_flagship() else None
+
+
+def pin_flagship(program: str) -> None:
+    """Start the GAIA agent on *program* from now on, until ``flagship_agent`` changes."""
+    from gaia.daemon import paths
+
+    saved = saved_flagship()
+    if program == saved:
+        _flagship_pin_path().unlink(missing_ok=True)
+        return
+    paths.ensure_host_dir()
+    paths.atomic_write_json(_flagship_pin_path(), {"program": program, "over": saved})
 
 
 def native_flagship_executable_name() -> str:

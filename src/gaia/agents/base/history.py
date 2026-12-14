@@ -735,16 +735,18 @@ def fit_agent_turns(
     on_cut: Optional[Callable[[Any], None]] = None,
     reporter: Optional[CutReporter] = None,
     cancel: Optional[threading.Event] = None,
+    defer: bool = False,
 ) -> list[list[dict[str, Any]]]:
     """``fit_turns`` over a chat's whole transcript, summarizing when that is on.
 
     Only a caller holding every turn, first turn first, may use this; a
     re-fit of a view already chosen uses ``pin_turns``. *cancel* is this
-    turn's Stop, which ends a summary the turn is waiting for.
+    turn's Stop, which ends a summary the turn is waiting for. *defer* moves
+    a due summary to the background, for a re-fit after the answer.
     """
     from gaia.agents.base.history_compaction import compact_turns
 
-    return compact_turns(agent, turns, budget, on_cut, reporter, cancel)
+    return compact_turns(agent, turns, budget, on_cut, reporter, cancel, defer)
 
 
 def pushed_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -891,8 +893,21 @@ def with_session_context(
     return [*messages[:first_user], framed, *messages[first_user + 1 :]]
 
 
+#: Opens the note GAIA puts before a huge message (``_with_long_message_file``).
+LONG_MESSAGE_NOTE_HEAD = "[GAIA: the user's message is "
+#: Ends it; the user's words follow after a blank line.
+LONG_MESSAGE_NOTE_TAIL = "never copy the message into a tool call.]"
+_LONG_MESSAGE_BREAK = LONG_MESSAGE_NOTE_TAIL + "\n\n"
+
+
 def user_text_of(content: str) -> str:
-    """The user's own words in a message ``frame_user_message`` built."""
+    """The user's own words in a message GAIA framed.
+
+    Drops the note GAIA puts before a huge message, then the per-turn memory
+    block ``frame_user_message`` adds.
+    """
+    if content.startswith(LONG_MESSAGE_NOTE_HEAD) and _LONG_MESSAGE_BREAK in content:
+        content = content.partition(_LONG_MESSAGE_BREAK)[2]
     if content.startswith(MEMORY_CONTEXT_HEADER) and _FOOTER_BREAK in content:
         return content.partition(_FOOTER_BREAK)[2]
     return content
@@ -1359,8 +1374,14 @@ class SessionHistory(list):
         agent: Any,
         query: str,
         on_cut: Optional[Callable[[HistoryCut], None]] = None,
+        defer: bool = False,
     ) -> None:
-        """Rebuild the bounded view for the currently selected model."""
+        """Rebuild the bounded view for the currently selected model.
+
+        *defer* is for a rebuild nobody watches (after the answer, or when a
+        session opens): a due summary is written in the background and the
+        next turn's rebuild announces it.
+        """
         turns = self.turns(agent)
         agent._history_scope = self.scope
         # Only a reporting rebuild moves the baseline; the others tell nobody.
@@ -1372,6 +1393,7 @@ class SessionHistory(list):
                 history_budget(agent, query),
                 on_cut,
                 self._cuts if on_cut is not None else None,
+                defer=defer,
             )
             for message in turn
         ]

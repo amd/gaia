@@ -28,6 +28,7 @@ PYTHON_PRINT_HINT = "`gaiapy -p` or `gaia -p --harness gaiapy`"
 #: The gaiacpp switches ``gaia -p`` hands over as typed, and whether each takes
 #: a value. A switch gaia's own parser defines is gaia's and is not listed.
 GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
+    "--accept-edits": False,
     "--allow-dir": True,
     "--api-key-header": True,
     "--bare": False,
@@ -62,7 +63,6 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
 GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--mcp": "another way to run gaiacpp",
     "--stdio": "another way to run gaiacpp",
-    "--accept-edits": "goes with --stdio",
     "--dev": "goes with --stdio",
     "--host": "goes with serve",
     "--port": "goes with serve",
@@ -274,13 +274,40 @@ def saved_hybrid_setting(args) -> Optional[str]:
     return setting if is_hybrid_model(getattr(config, setting)) else None
 
 
-def print_argv(binary: Path, args) -> List[str]:
+def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:
+    """``--vision-model`` naming the model GAIA reads pictures with, when that
+    isn't the chat model gaiacpp would send them to.
+
+    gaiacpp has no model rules of its own, so the pick is Python's
+    (:func:`~gaia.llm.lemonade_client.vision_reader`), as the Agent UI and the
+    daemon send it per turn. Nothing is added when the run names its own
+    reader, or its server or settings file isn't GAIA's.
+    """
+    if args.print_config or getattr(args, "print_other_server", False):
+        return []
+    if {"--vision-model", "--no-vision", "--bare"} & set(passed_switch_names(args)):
+        return []
+    from gaia.config import GaiaConfig
+    from gaia.llm.lemonade_client import (
+        LemonadeClient,
+        resolve_default_chat_model,
+        vision_reader,
+    )
+
+    chat = args.print_model or os.environ.get("GAIA_MODEL_ID", "").strip() or None
+    reader, _why = vision_reader(chat, LemonadeClient(base_url=base_url, verbose=False))
+    current = chat or GaiaConfig.load().last_model or resolve_default_chat_model()
+    return ["--vision-model", reader] if reader and reader != current else []
+
+
+def print_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
     """``gaiacpp -p`` with the ``gaia -p`` flags it honors, the prompt last."""
     from gaia.print_mode import READ_STDIN
 
     argv = [str(binary), "-p"]
     if args.print_model:
         argv += ["--model", args.print_model]
+    argv += list(vision)
     if args.base_url:
         argv += ["--base-url", args.base_url]
     if args.print_api_key_env:
@@ -455,9 +482,11 @@ def run_print(args, harness: str) -> int:
         require_cli_harness(harness)
         binary = resolve_gaiacpp()
         # gaiacpp only reaches the model server; gaia -p starts GAIA's own.
+        vision: List[str] = []
         if not getattr(args, "print_other_server", False):
-            _start_server(args.print_model, args.base_url, preload=False)
-        return run_program(print_argv(binary, args))
+            reached = _start_server(args.print_model, args.base_url, preload=False)
+            vision = vision_reader_switch(args, reached or args.base_url)
+        return run_program(print_argv(binary, args, vision))
     except KeyboardInterrupt:
         return _emit_failure(output_format, "interrupted", code=130)
     except (HarnessLaunchError, PrintModeError, ValueError) as e:

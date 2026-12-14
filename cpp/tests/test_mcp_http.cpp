@@ -262,7 +262,7 @@ void expectGoldenPath(MockMcpHttpServer& server) {
 
     json result = client.callTool("get_weather", {{"city", "Austin"}});
     ASSERT_TRUE(result.contains("content")) << result.dump();
-    EXPECT_EQ(result["content"][0]["text"], "Sunny in Austin");
+    EXPECT_EQ(result["content"], "Sunny in Austin") << "content[] text reaches the model as plain text";
 }
 
 } // namespace
@@ -450,8 +450,7 @@ TEST(MCPHttpTransportTest, ExpiredSession404AsksToReconnect) {
 
     // A fresh handshake gets a new session and works again.
     ASSERT_TRUE(client.connect()) << client.lastError();
-    EXPECT_EQ(client.callTool("get_weather", {{"city", "Oslo"}})["content"][0]["text"],
-              "Sunny in Oslo");
+    EXPECT_EQ(client.callTool("get_weather", {{"city", "Oslo"}})["content"], "Sunny in Oslo");
 }
 
 TEST(MCPHttpTransportTest, MalformedJsonBodyFailsConnect) {
@@ -498,6 +497,41 @@ std::string withSignIn(const std::string& url) {
     return "http://alice:" + kSignInSecret + "@" + url.substr(std::string("http://").size());
 }
 }  // namespace
+
+// --debug writes each request and reply to stderr, which the TUI's --dev keeps in its log.
+TEST(MCPHttpDebugTest, DebugOutputMasksCredentialsInTheUrlArgumentsAndReply) {
+    const std::string token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const std::string urlKey = "glpat-AbCdEfGhIjKlMnOpQrSt";
+    const std::string keyBody = "b3BlbnNzaC1rZXktdjEAAAAA";
+    MockMcpHttpServer server;
+    MCPClient client =
+        MCPClient::fromConfig("weather", httpConfig(server.url("/mcp?access_token=" + urlKey)), 10, true);
+
+    ::testing::internal::CaptureStderr();
+    const bool connected = client.connect();
+    json result;
+    if (connected) {
+        result = client.callTool("get_weather",
+                                 {{"city", token},
+                                  {"remote", "https://alice:s3cr3t-Pa55@example.com/repo.git"},
+                                  {"key", "-----BEGIN OPENSSH PRIVATE KEY-----\n" + keyBody +
+                                              "\n-----END OPENSSH PRIVATE KEY-----"}});
+    }
+    const std::string printed = ::testing::internal::GetCapturedStderr();
+
+    ASSERT_TRUE(connected) << client.lastError();
+    // The server got, and returned, the real values: only what is printed is masked.
+    EXPECT_EQ(result["content"], "Sunny in " + token);
+    EXPECT_TRUE(contains(printed, "[MCP] Arguments:"));
+    EXPECT_TRUE(contains(printed, "[MCP] Received:"));
+    EXPECT_TRUE(contains(printed, "Sunny in "));
+    EXPECT_TRUE(contains(printed, "[redacted]"));
+    EXPECT_TRUE(contains(printed, "[redacted private key]"));
+    EXPECT_FALSE(contains(printed, token));
+    EXPECT_FALSE(contains(printed, urlKey));
+    EXPECT_FALSE(contains(printed, "s3cr3t-Pa55"));
+    EXPECT_FALSE(contains(printed, keyBody));
+}
 
 TEST(MCPHttpSignInTest, SignInIsSentAndNeverShown) {
     MockMcpHttpServer server;

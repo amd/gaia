@@ -100,7 +100,7 @@ describe('models by job: support labels', () => {
     it("warns with real numbers when a chat model won't fit", () => {
         const big = { ...QWEN_READS, fits: false as const, need_gb: 27.1, capacity_gb: 16 };
         render(<Harness plan={plan([big, GEMMA_CHAT, EMBED])} />);
-        expect(chat(/Qwen3\.6-35B-A3B/).closest('li')).toHaveTextContent('Needs about 27.1 GB; this PC has 16.0 GB. It may be very slow or fail to load.');
+        expect(chat(/Qwen3\.6-35B-A3B/).closest('li')).toHaveTextContent('Needs about 25.2 GB; this PC has 14.9 GB. It may be very slow or fail to load.');
     });
 
     it("says an NPU model can't run here, rather than calling it too big, and can't be picked", () => {

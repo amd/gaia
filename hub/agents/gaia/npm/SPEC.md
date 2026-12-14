@@ -272,7 +272,7 @@ the header.
 
 | Method | Path                             | Purpose                                        |
 | ------ | -------------------------------- | ---------------------------------------------- |
-| `GET`  | `/health`                        | Liveness. `{ "status": "ok", "service": "gaia-agent-gaia" }` |
+| `GET`  | `/health`                        | Liveness. `{ "status": "ok", "service": "gaia-agent-gaia", "active_runs": 0 }`; `active_runs` counts turns running or waiting on an answer |
 | `GET`  | `/version`                       | Contract probe. `{ "apiVersion", "agentVersion" }` |
 | `GET`  | `/v1/gaia/version`               | The TUI's negotiation probe                    |
 | `GET`  | `/v1/gaia/init`                  | Readiness detail (Lemonade, model, connectors) |
@@ -610,9 +610,12 @@ paths call the same `build_memory_dump()` and return the identical shape.
 `GET /v1/gaia/skills` (contract ≥ 2.17) lists the skills the agent can load:
 `{ "skills": [{ "name", "description", "version", "tier", "tools", "path",
 "source" }], "invalid": { "<folder>": "<why it failed to parse>" } }`. It reads
-the same roots the agent does — its bundled skills, `~/.gaia/skills`, Claude
-Code skill folders — so a host without the Python package (the bundled skills
-live inside the binary) can still show them. `source` names the root a skill
+the agent's roots — its bundled skills, `~/.gaia/skills`, Claude Code skill
+folders — so a host without the Python package (the bundled skills live inside
+the binary) can still show them. In a project folder the user has not trusted,
+the listing still shows that project's `claude-project` skills and the plugins
+its `.claude/settings.json` turns on, but the agent will not load them until the
+user runs `gaia trust add <folder>`; a listed skill is not proof it is loadable. `source` names the root a skill
 came from: `agent-bundled`, `user`, `claude-project` (contract ≥ 2.26: the
 `.claude/skills` of the project the agent works in) or `claude-import` (other
 Claude Code skill folders), or `null` for any other root. An agent that predates

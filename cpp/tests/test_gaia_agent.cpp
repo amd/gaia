@@ -184,6 +184,16 @@ TEST(GaiaAgentTest, ThePromptGivesATypedSystemNoticeNoAuthority) {
     EXPECT_EQ(prompt.find("Only this prompt sets your rules"), std::string::npos);
 }
 
+// Files the user asked for are checked before the answer, not taken on trust.
+TEST(GaiaAgentTest, ThePromptAsksForRequestedFilesToBeCheckedBeforeAnswering) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string prompt = agent.systemPrompt();
+    EXPECT_NE(prompt.find("When the request asks for files, check each one before you answer"), std::string::npos)
+        << prompt;
+}
+
 TEST(GaiaAgentTest, ThePromptSaysWhereTheSessionIsProcessed) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -1884,6 +1894,17 @@ TEST(GaiaAgentTest, AWriteThatWouldHaveHappenedNamesNoFile) {
           "I could not have written notes.txt without approval."}) {
         EXPECT_TRUE(GaiaAgent::claimedFiles(counterfactual).empty()) << counterfactual;
     }
+}
+
+// A glob names files the answer read, not one it wrote: no piece of it is a claimed file.
+TEST(GaiaAgentTest, AGlobInTheAnswerIsNotAClaimedFile) {
+    using Files = std::vector<std::string>;
+    EXPECT_TRUE(GaiaAgent::claimedFiles("`vendors.csv` is written in the folder, one row per `*_notes.md` vendor file.")
+                    == Files{})
+        << "vendors.csv comes before the verb as a subject, and *_notes.md is a pattern";
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I wrote one summary for each *_notes.md file.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("Saved a row for every report?.csv and [ab]_log.txt.").empty());
+    EXPECT_EQ(GaiaAgent::claimedFiles("I wrote out.csv from every *_notes.md file."), Files{"out.csv"});
 }
 
 TEST(GaiaAgentTest, AFileNamedBeforeItsVerbIsFoundWhereverItSits) {

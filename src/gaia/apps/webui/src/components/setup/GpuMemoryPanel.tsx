@@ -10,7 +10,7 @@ import type { GpuMemoryPreset, GpuMemoryStatus } from '../../types';
 import { RadioGroup } from '../RadioGroup';
 import { ConfirmSheet } from './ConfirmSheet';
 import { SetupFooter } from './SetupFooter';
-import { formatSize } from './format';
+import { formatBinarySize, formatMemorySize } from './format';
 import { copyableCommand, gpuGbAtSetting, osName, restartLine, splitFigures } from './gpuMemory';
 
 export { copyableCommand, gpuGbAtSetting, restartLine };
@@ -40,7 +40,7 @@ function errorMessage(err: unknown): string {
 function SplitBar({ status, targetGpuGb }: { status: GpuMemoryStatus; targetGpuGb: number | null }) {
     const t = useT();
     const { total, gpu, extra, cpu, target } = splitFigures(status, targetGpuGb);
-    const gb = (n: number) => formatSize(n / 10);
+    const gb = (n: number) => formatBinarySize(n / 10);
     const share = (n: number) => (total > 0 ? Math.min(100, (n / total) * 100) : 0);
     const highlight = status.pending?.state === 'took_effect';
     return (
@@ -94,7 +94,7 @@ function PresetPicker({ presets, value, onChange, recommended, max, keepGb, disa
                     disabled={disabled}
                     onClick={() => onChange(null)}
                 >
-                    <bdi>{t('gpu.presets.keep', { gb: formatSize(keepGb) })}</bdi>
+                    <bdi>{t('gpu.presets.keep', { gb: formatMemorySize(keepGb) })}</bdi>
                 </button>
             )}
             {presets.map((p) => (
@@ -107,7 +107,7 @@ function PresetPicker({ presets, value, onChange, recommended, max, keepGb, disa
                     disabled={disabled}
                     onClick={() => onChange(p.setting_gb)}
                 >
-                    <bdi>{t('gpu.presets.gpu', { gb: formatSize(p.gpu_gb) })}</bdi>
+                    <bdi>{t('gpu.presets.gpu', { gb: formatMemorySize(p.gpu_gb) })}</bdi>
                     {p.setting_gb === recommended && <>{' '}<span className="gpu-tag is-recommended">{t('gpu.presets.recommended')}</span></>}
                     {p.setting_gb === max && <>{' '}<span className="gpu-tag is-max">{t('gpu.presets.max')}</span></>}
                 </button>
@@ -265,14 +265,14 @@ export function GpuMemoryPanel({ status, onStatus, mode, names, onSkip, onContin
     return (
         <div className="gpu">
             <p className="setup-hint">
-                {t('gpu.body', { total: formatSize(status.total_gb ?? 0), gpu: formatSize(status.gpu_gb ?? 0) })}
+                {t('gpu.body', { total: formatMemorySize(status.total_gb ?? 0), gpu: formatMemorySize(status.gpu_gb ?? 0) })}
             </p>
             <SplitBar status={status} targetGpuGb={!restartPending && !guided ? preset?.gpu_gb ?? null : null} />
 
             {pending?.state === 'took_effect' && (
                 <div className="gpu-notice is-ok" role="status">
                     <Check size={14} aria-hidden="true" />
-                    <span>{t('gpu.pending.tookEffect', { gb: formatSize(status.gpu_gb ?? 0) })}</span>
+                    <span>{t('gpu.pending.tookEffect', { gb: formatMemorySize(status.gpu_gb ?? 0) })}</span>
                     <button type="button" className="btn-secondary" onClick={() => void keepCurrent()} disabled={busy !== null}>{t('gpu.ok')}</button>
                 </div>
             )}
@@ -288,7 +288,7 @@ export function GpuMemoryPanel({ status, onStatus, mode, names, onSkip, onContin
                     </span>
                     {pending.source === 'guided' && (
                         <button type="button" className="btn-secondary" onClick={() => void keepCurrent()} disabled={busy !== null}>
-                            {t('gpu.keep', { gb: formatSize(status.gpu_gb ?? 0) })}
+                            {t('gpu.keep', { gb: formatMemorySize(status.gpu_gb ?? 0) })}
                         </button>
                     )}
                 </div>
@@ -296,8 +296,8 @@ export function GpuMemoryPanel({ status, onStatus, mode, names, onSkip, onContin
             {pending?.state === 'not_applied' && (
                 <div className="gpu-notice is-warn" role="status">
                     <AlertTriangle size={14} aria-hidden="true" />
-                    <span>{t('gpu.pending.notApplied', { gb: formatSize(status.gpu_gb ?? 0) })}</span>
-                    <button type="button" className="btn-secondary" onClick={() => void keepCurrent()} disabled={busy !== null}>{t('gpu.keep', { gb: formatSize(status.gpu_gb ?? 0) })}</button>
+                    <span>{t('gpu.pending.notApplied', { gb: formatMemorySize(status.gpu_gb ?? 0) })}</span>
+                    <button type="button" className="btn-secondary" onClick={() => void keepCurrent()} disabled={busy !== null}>{t('gpu.keep', { gb: formatMemorySize(status.gpu_gb ?? 0) })}</button>
                 </div>
             )}
 
@@ -312,17 +312,17 @@ export function GpuMemoryPanel({ status, onStatus, mode, names, onSkip, onContin
                     {preset && (
                         <p className="gpu-unlock">
                             {unlocks.length > 0
-                                ? t(unlocks.length > 1 ? 'gpu.unlock.two' : 'gpu.unlock.one', { gb: formatSize(preset.gpu_gb), a: unlocks[0], b: unlocks[1] ?? '' })
-                                : t('gpu.unlock.none', { gb: formatSize(preset.gpu_gb) })}
+                                ? t(unlocks.length > 1 ? 'gpu.unlock.two' : 'gpu.unlock.one', { gb: formatMemorySize(preset.gpu_gb), a: unlocks[0], b: unlocks[1] ?? '' })
+                                : t('gpu.unlock.none', { gb: formatMemorySize(preset.gpu_gb) })}
                         </p>
                     )}
                     {preset && preset.setting_gb === max && cpuLeft != null && (
                         <p className="gpu-unlock is-warn" role="note">
-                            <AlertTriangle size={13} aria-hidden="true" /> {t('gpu.maxWarn', { cpu: formatSize(cpuLeft), os: osName(status.os) })}
+                            <AlertTriangle size={13} aria-hidden="true" /> {t('gpu.maxWarn', { cpu: formatMemorySize(cpuLeft), os: osName(status.os) })}
                         </p>
                     )}
                     <p className="setup-hint">
-                        {t.compose((say) => `${say('gpu.reserve', { gb: formatSize(status.reserve_gb ?? 16), os: osName(status.os) })} ${say('gpu.needs')}`)}
+                        {t.compose((say) => `${say('gpu.reserve', { gb: formatMemorySize(status.reserve_gb ?? 16), os: osName(status.os) })} ${say('gpu.needs')}`)}
                     </p>
                     {!canApply && status.method_reason && <p className="setup-hint"><bdi dir="ltr">{status.method_reason}</bdi></p>}
                 </>
@@ -333,7 +333,7 @@ export function GpuMemoryPanel({ status, onStatus, mode, names, onSkip, onContin
 
             {guided && (
                 <div className="gpu-guided">
-                    {preset && <p className="setup-hint" id={stepsId}>{t('gpu.guided.lede', { gb: formatSize(preset.gpu_gb) })}</p>}
+                    {preset && <p className="setup-hint" id={stepsId}>{t('gpu.guided.lede', { gb: formatMemorySize(preset.gpu_gb) })}</p>}
                     {guidedSteps === null ? (
                         <p className="setup-hint" role="status"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('gpu.guided.loading')}</p>
                     ) : guidedValue === null ? (
@@ -420,14 +420,14 @@ export function GpuMemoryPanel({ status, onStatus, mode, names, onSkip, onContin
 
             {sheet === 'apply' && target != null && (
                 <ConfirmSheet
-                    title={preset ? t('gpu.consent.title', { gb: formatSize(preset.gpu_gb) }) : t('gpu.consent.titleAny')}
+                    title={preset ? t('gpu.consent.title', { gb: formatMemorySize(preset.gpu_gb) }) : t('gpu.consent.titleAny')}
                     confirmLabel={t('setup.continue')}
                     cancelLabel={t('setup.cancel')}
                     onConfirm={() => void apply()}
                     onCancel={() => setSheet(null)}
                 >
-                    <p>{preset ? t('gpu.consent.body', { name: status.setting?.name ?? '', gb: formatSize(preset.gpu_gb) }) : t('gpu.consent.bodyAny', { name: status.setting?.name ?? '' })}</p>
-                    <p className="confirm-note">{t('gpu.consent.saved', { gb: formatSize(status.gpu_gb ?? 0) })}</p>
+                    <p>{preset ? t('gpu.consent.body', { name: status.setting?.name ?? '', gb: formatMemorySize(preset.gpu_gb) }) : t('gpu.consent.bodyAny', { name: status.setting?.name ?? '' })}</p>
+                    <p className="confirm-note">{t('gpu.consent.saved', { gb: formatMemorySize(status.gpu_gb ?? 0) })}</p>
                 </ConfirmSheet>
             )}
             {sheet === 'revert' && (

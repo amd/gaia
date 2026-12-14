@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -513,6 +514,75 @@ int loadedContextSize(const json& entry) {
     return 0;
 }
 
+int catalogContextWindow(const json& entry) {
+    if (!entry.is_object()) return 0;
+    const auto field = [&](const char* key) {
+        const auto it = entry.find(key);
+        if (it == entry.end() || !it->is_number_integer()) return 0;
+        const long long v = it->get<long long>();
+        return v > 0 && v <= (std::numeric_limits<int>::max)() ? static_cast<int>(v) : 0;
+    };
+    const auto text = [&](const char* key) {
+        const auto it = entry.find(key);
+        return it != entry.end() && it->is_string() ? it->get<std::string>() : std::string();
+    };
+    const bool cloud = text("recipe") == "cloud" || !text("cloud_provider").empty();
+    return field(cloud ? "max_context_window" : "context_length");
+}
+
+int savedContextCap() {
+    const json cfg = readGaiaConfig();
+    const auto it = cfg.find("max_context_tokens");
+    if (it == cfg.end() || it->is_null()) return 0;
+    constexpr long long kMin = 8192, kMax = 16777216;
+    const long long v = it->is_number_integer() ? it->get<long long>() : -1;
+    if (v == 0) return 0;
+    if (v < kMin || v > kMax) {
+        throw std::runtime_error("max_context_tokens in " + gaiaConfigPath().u8string() +
+                                 " must be 0 (no cap) or a whole number of tokens from 8,192 to 16,777,216, "
+                                 "but it is " + it->dump() +
+                                 ". Run `gaia config set max_context_tokens 0` to use each model's full window.");
+    }
+    return static_cast<int>(v);
+}
+
+int hostedWindowFor(int listed, int cap) {
+    const int window = listed > 0 ? listed : kHostedDefaultWindow;
+    return cap > 0 ? (std::min)(window, cap) : window;
+}
+
+std::optional<json> catalogEntry(LemonadeClient& client, const std::string& modelId, const std::string& logTag) {
+    // One model's entry first: the server builds the whole catalog one request at a time,
+    // which many agents starting together would queue on.
+    try {
+        const json model = client.getModelDetails(modelId);
+        if (model.is_object() && model.value("id", "") == modelId) return model;
+    } catch (const std::exception& e) {
+        // No such route on this server, or an id it cannot take in a path: the catalog answers instead.
+        if (client.debug()) {
+            std::cerr << logTag << " no model details at " << client.displayUrl() << ": " << e.what() << "\n";
+        }
+    }
+    try {
+        const json catalog = client.listModels(true);
+        if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) return std::nullopt;
+        for (const auto& model : catalog["data"]) {
+            if (model.is_object() && model.value("id", "") == modelId) return model;
+        }
+        return json();
+    } catch (const std::exception& e) {
+        if (client.debug()) {
+            std::cerr << logTag << " no model catalog at " << client.displayUrl() << ": " << e.what() << "\n";
+        }
+    }
+    return std::nullopt;
+}
+
+int hostedContextWindow(LemonadeClient& client, const std::string& modelId) {
+    const std::optional<json> entry = catalogEntry(client, modelId);
+    return hostedWindowFor(entry ? catalogContextWindow(*entry) : 0, savedContextCap());
+}
+
 LemonadeHealth LemonadeClient::healthCheck() {
     LemonadeHealth h;
     try {
@@ -609,6 +679,12 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
         }
         cap.slots = slotsInFlags(launch);
         if (cap.slots <= 0) cap.slots = slotsInFlags(args);
+        cap.contextSize = loadedContextSize(*entry);
+        for (const auto* flags : {&launch, &args}) {
+            for (const auto& flag : *flags) {
+                if (flag == "--kv-unified" || flag == "-kvu") cap.sharedWindow = true;
+            }
+        }
         // llama.cpp serves one request at a time unless told otherwise.
         if (cap.slots <= 0 && cap.recipe == "llamacpp") cap.slots = 1;
         if (cap.slots <= 0) cap.unknown = "the server reports no slot count for " + modelId;

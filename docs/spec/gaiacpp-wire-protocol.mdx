@@ -14,7 +14,7 @@ A program can drive `gaiacpp`, GAIA's native agent, five ways besides a person a
 | [OpenAI-compatible](#serve-openai-compatible-http) | `gaiacpp serve` | HTTP | Any OpenAI client |
 | [MCP server](#mcp-server-mcp) | `gaiacpp --mcp` | JSON-RPC 2.0 on stdin and stdout | Another agent calling gaiacpp's tools with its own model |
 
-In every mode stdout carries only the protocol; logs and progress go to stderr. That stderr text is coloured only when stderr is a terminal and `NO_COLOR` is unset or empty, so a reader that captures it gets no escape codes.
+In every mode stdout carries only the protocol; logs and progress go to stderr. That stderr text is coloured only when stderr is a terminal and `NO_COLOR` is unset or empty (and, for `-p`, only when stdout is a terminal too and the output format is `text`), so a reader that captures it gets no escape codes.
 
 ## How a turn ends
 
@@ -27,7 +27,7 @@ Every surface reports the same result of `Agent::processQuery`. A **turn** is on
 | `error` | No usable answer: the model server failed, or the turn stopped with no closing answer |
 | `cancelled` | Someone stopped it |
 
-When the turn stopped short, `stop_reason` says why: `step_limit`, `loop`, `empty` (the model kept answering with nothing), `error`, `reply_limit`, `token_limit_reached` or `time_limit_reached`. A cancelled turn has none. The library's result object holds `result`, `status`, `stop_reason`, `steps_taken`, `steps_limit`, `tool_calls`, `tool_errors`, `llm_calls`, `usage` and `telemetry`; each surface below passes on part of it.
+When the turn stopped short, `stop_reason` says why: `step_limit`, `loop`, `empty` (the model kept answering with nothing), `error`, `reply_limit`, `token_limit_reached` or `time_limit_reached`. A cancelled turn has none. The library's result object holds `result`, `status`, `stop_reason`, `steps_taken`, `steps_limit`, `tool_calls`, `tool_errors`, `llm_calls`, `cleared_tool_results`, `cleared_tool_tokens`, `usage` and `telemetry`; each surface below passes on part of it.
 
 ## Headless (`-p`)
 
@@ -38,9 +38,11 @@ gaiacpp -p "How many CSV files are in this folder?" --output-format json
 With `--output-format text` (the default), stdout is the answer. With `json` it is one line:
 
 ```json
-{"status":"success","is_error":false,"result":"There is one CSV file: data.csv.","model":"…",
+{"status":"success","is_error":false,"error_kind":null,"result":"There is one CSV file: data.csv.","model":"…",
  "steps":2,"num_steps":2,"num_llm_calls":2,"num_tool_calls":1,"tool_errors":0,"error_count":0,
  "input_tokens":200,"cached_tokens":0,"output_tokens":20,"peak_context_tokens":110,
+ "cleared_tool_results":0,"cleared_tool_tokens":0,
+ "tool_calls":[{"step":1,"name":"file_search","args":"{\"pattern\":\"*.csv\"}","wall_s":0.002,"ok":true,"refused":false}],
  "duration_s":0.1,"cpu_s":0.06,"peak_rss_mb":10.2,"max_steps":1000,"step_limit_reached":false,
  "usage":{"prompt_tokens":200,"completion_tokens":20,"total_tokens":220,"cached_tokens":0,"peak_context_tokens":110}}
 ```
@@ -48,6 +50,7 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 | Field | Meaning |
 |---|---|
 | `status`, `is_error` | The turn's [status](#how-a-turn-ends); `is_error` is true for anything but `success` |
+| `error_kind` | Why the run failed, for a caller to branch on instead of matching `result`: `model_unreachable`, `model_missing`, `auth`, `refused`, `limit`, `cancelled`, `setup` or `task_failed` ([what each means](/cpp/gaia-agent#headless-runs)); `null` when `is_error` is false |
 | `result` | The answer, or the reason it failed |
 | `model` | The model id the run used |
 | `steps`, `num_steps` | Steps of the agent loop |
@@ -56,6 +59,8 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 | `tool_errors`, `error_count` | Tool calls that failed |
 | `input_tokens`, `cached_tokens`, `output_tokens` | Summed over every request, helpers' included; 0 when the server reports none |
 | `peak_context_tokens` | The largest single request, prompt plus reply |
+| `cleared_tool_results`, `cleared_tool_tokens` | Older tool results cleared from the request at the head of a step, before the window filled, and the tokens that freed (estimated); 0 when none. Results shortened after an overflow, and earlier turns' results stubbed at the end of a turn, are not counted |
+| `tool_calls` | Every tool call the agent made, in order: `step`, `name`, `args` (a JSON string, credentials masked, cut at 2,000 characters), `wall_s`, `ok`, and `refused` (true when it never ran: turned down by a person or a check, the tool off, or its arguments turned away). A helper's calls are not listed |
 | `duration_s`, `cpu_s`, `peak_rss_mb` | Wall time, CPU time and peak memory of the gaiacpp process alone |
 | `max_steps`, `step_limit_reached` | The step limit (`null` for none) and whether it ended the turn |
 | `stop_reason` | Only when something ended the turn early, such as `time_limit_reached` or `token_limit_reached` (see [How a turn ends](#how-a-turn-ends)) |
@@ -133,7 +138,7 @@ Only these event types are written, one JSON object per line:
 | `tool_call` | `tool`, `args`, and `narration` when there is one |
 | `tool_result` | `tool`, `data` (over 20,000 bytes it becomes `{"truncated": true, "text": …}`), `preview` |
 | `needs_confirmation` | `run_id` (`run-1`, `run-2`, …, counting only queries whose turn started), `action` (the tool; hidden, reordering and control characters written as `[U+XXXX]`, as in `summary`), `summary`, `confirm_id`, `risk` (`read`, `write`, `execute`; absent on a folder prompt), and `always_scope` only when "always" is on offer |
-| `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used`; a zero count is left out |
+| `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used`, and `cleared_tool_results` / `cleared_tool_tokens` when old tool results were cleared; a zero count is left out |
 | `error` | `detail` |
 
 **Every query ends with exactly one `final` or `error`,** and nothing else is written for it after that. A turn the model server couldn't answer ends in `error`. A cancelled turn ends in a `final` with an empty answer, and answer text not yet sent as `token` events is dropped with it. Any other ending, `incomplete` included, is a `final` whose answer says what happened; the status itself is not sent.
@@ -189,7 +194,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 
 | Route | What it does |
 |---|---|
-| `GET /health` | `{"status": "ok", "service": "gaia-agent-gaia"}`. No token |
+| `GET /health` | `{"status": "ok", "service": "gaia-agent-gaia", "active_runs": 0}`; `active_runs` counts turns running or waiting on an answer. No token |
 | `GET /version`, `GET /v1/gaia/version` | `apiVersion` (`2.27`), the agent version, `capabilities` (with `one_shot_fields`, and `turns_complete: true`) and `harness_settings`: `memory`, `web`, `skills`, `documents`, `vision`, `max_helpers`, `ctx_size`. No token |
 | `GET /v1/gaia/init` | Whether the model server answers and the model is there: 200 when ready, 503 with a `hint` otherwise |
 | `POST /v1/gaia/query` | Runs a turn; the reply is an SSE stream (below) |
@@ -247,7 +252,7 @@ The request carries the whole conversation; the server keeps nothing between req
 
 A successful reply has `finish_reason: "stop"` and a `gaia` object with `status`, `steps_taken` and `steps_limit`. **A turn that doesn't succeed is never a `stop`:** it is HTTP 500 with `type` `agent_error`, `code` the turn's status, and the agent's summary as `message`.
 
-With `stream: true`, content chunks carry the answer. Steps and tool activity arrive as chunks with an empty `delta` and a `gaia` field (`step`, `state`, `thought`, `goal`, `plan`, `tool_start`, `tool_end`, `error`, `warning`). The stream ends with a `finish_reason: "stop"` chunk, a usage chunk when `stream_options.include_usage` is set, and `data: [DONE]`. A failed turn sends one error frame and no `[DONE]`. A client that disconnects cancels the run.
+With `stream: true`, content chunks carry the answer. Steps and tool activity arrive as chunks with an empty `delta` and a `gaia` field (`step`, `state`, `thought`, `goal`, `plan`, `tool_start`, `tool_end`, `answer_check`, `error`, `warning`). When the agent checks answers before accepting them (the flagship always does, and an unattended run does once), a reply's text is held until a tool starts or the turn ends, and only the accepted answer is sent: a draft the check sends back never reaches the client, and `answer_check` says only that a check runs, never what it found. The stream ends with a `finish_reason: "stop"` chunk, a usage chunk when `stream_options.include_usage` is set, and `data: [DONE]`. A failed turn sends one error frame and no `[DONE]`. A client that disconnects cancels the run.
 
 SIGTERM or Ctrl+C stops the server and cancels a run in flight; on Linux and macOS it exits 10 seconds later if it hasn't stopped.
 

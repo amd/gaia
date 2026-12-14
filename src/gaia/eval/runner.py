@@ -34,6 +34,7 @@ from typing import Optional
 import requests
 import yaml
 
+from gaia.eval.agent_corpus import from_env as agent_corpus_from_env
 from gaia.eval.claude_credential import announce, resolve_claude_credential
 from gaia.eval.claude_outage import (
     CREDENTIAL,
@@ -793,14 +794,19 @@ MUSIC_MODEL = "ACE-Step-Music"
 REQUIRES_TIER_TAGS = {"requires_full_tier": "full", "requires_compact_tier": "compact"}
 
 
-def _required_models(scenario_data: dict) -> list:
-    """Return ``(tag, model_id)`` for each ``requires_*`` tag the scenario carries."""
+def _required_models(scenario_data: dict, agent_model=None) -> list:
+    """Return ``(tag, model_id)`` for each ``requires_*`` tag the scenario carries.
+
+    The image model is the one GAIA reads images with for *agent_model*: a
+    chat model that reads images itself (Qwen3.5-2B on an 8 GB PC) needs no
+    Gemma. ``None`` when reading images is off for it (chat on the NPU).
+    """
     from gaia.audio.lemonade_asr import DEFAULT_ASR_MODEL
-    from gaia.vlm.mixin import DEFAULT_VLM_MODEL
+    from gaia.llm.lemonade_client import resolve_default_vision_model
 
     by_tag = {
         REQUIRES_ASR_TAG: DEFAULT_ASR_MODEL,
-        REQUIRES_VLM_TAG: DEFAULT_VLM_MODEL,
+        REQUIRES_VLM_TAG: resolve_default_vision_model(agent_model),
         REQUIRES_SD_TAG: SD_MODEL,
         REQUIRES_MUSIC_TAG: MUSIC_MODEL,
     }
@@ -831,14 +837,20 @@ def _tier_mismatch(scenario_data: dict, agent_model) -> list:
     ]
 
 
-def _missing_requirements(scenario_data: dict, downloaded_models: set) -> list:
+def _missing_requirements(
+    scenario_data: dict, downloaded_models: set, agent_model=None
+) -> list:
     """Return why this machine cannot run the scenario; empty means it can."""
     from gaia.audio.media import find_ffmpeg
 
     missing = [
-        f"{model} is not downloaded on the Lemonade server (tag {tag})"
-        for tag, model in _required_models(scenario_data)
-        if model not in downloaded_models
+        (
+            f"reading images is off for {agent_model} (tag {tag})"
+            if model is None
+            else f"{model} is not downloaded on the Lemonade server (tag {tag})"
+        )
+        for tag, model in _required_models(scenario_data, agent_model)
+        if model is None or model not in downloaded_models
     ]
     # transcribe_media would otherwise try a package-manager install mid-run.
     if REQUIRES_ASR_TAG in (scenario_data.get("tags") or []) and not find_ffmpeg():
@@ -1162,9 +1174,11 @@ def build_scenario_prompt(
     scenario_yaml = scenario_yaml.replace("{{eval_today}}", eval_today.isoformat())
     manifest_json = json.dumps(manifest_data, indent=2)
 
-    corpus_root = str(CORPUS_DIR / "documents").replace("\\", "/")
-    adversarial_root = str(CORPUS_DIR / "adversarial").replace("\\", "/")
-    real_world_root = str(REAL_WORLD_CORPUS_DIR).replace("\\", "/")
+    # The agent may read only the staged copy; the checkout's holds the answers.
+    corpus_dir = agent_corpus_from_env() or CORPUS_DIR
+    corpus_root = str(corpus_dir / "documents").replace("\\", "/")
+    adversarial_root = str(corpus_dir / "adversarial").replace("\\", "/")
+    real_world_root = str(corpus_dir / "real_world").replace("\\", "/")
     # Inline all three prompt files so the full rubric is always available — the claude
     # subprocess runs with ``--tools ""`` and cannot read these paths from disk.
     # JSON examples below use {{ and }} as f-string escaped literal braces.
@@ -3134,13 +3148,17 @@ def fixture_provenance() -> dict:
     """Which fixtures a run measured and where it served them from.
 
     Raises:
-        ValueError: ``GAIA_EVAL_ROOT`` or ``GAIA_EVAL_FIXTURE_PORT`` is malformed.
+        ValueError: ``GAIA_EVAL_ROOT`` or ``GAIA_EVAL_FIXTURE_PORT`` is malformed,
+            or ``GAIA_EVAL_CORPUS_DIR`` exposes the expected answers.
     """
     root, port = fixture_env_from_env()
+    corpus = agent_corpus_from_env()
     return {
         "fingerprint": fixture_fingerprint(REPO_ROOT),
         "root": str(root) if root is not None else SCENARIO_ROOT,
         "port": port if port is not None else SCENARIO_PORT,
+        # None: the agent was given the checkout's corpus, manifest included.
+        "agent_corpus": str(corpus) if corpus is not None else None,
     }
 
 
@@ -4000,7 +4018,7 @@ class AgentEvalRunner:
                 continue
 
             missing = _missing_requirements(
-                scenario_data, downloaded_models
+                scenario_data, downloaded_models, self.agent_model
             ) + _tier_mismatch(scenario_data, self.agent_model)
             if missing:
                 self._record_skip(

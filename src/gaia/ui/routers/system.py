@@ -1293,13 +1293,16 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
     """Save the agent choice and stop the running agent so the next message starts the new one."""
     from gaia.config import GaiaConfig
     from gaia.daemon.sidecars import fetch
-    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.daemon.sidecars.errors import ProgramBusyError, SidecarError
     from gaia.harnesses import default_harness
+    from gaia.ui.routers.agent_programs import running_program
     from gaia.ui.security import FLAGSHIP_AGENT_ID
     from gaia.ui.sidecar import daemon_client
 
     saved = GaiaConfig.load().flagship_agent
-    if choice == saved:
+    # A terminal session may have moved the agent onto the other program.
+    other_runs = running_program() not in (None, choice)
+    if choice == saved and not other_runs:
         return
     if choice == fetch.NATIVE_FLAGSHIP and fetch.native_flagship() is None:
         looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
@@ -1313,7 +1316,7 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
                 ),
             },
         )
-    if saved is None and choice == default_harness():
+    if saved is None and choice == default_harness() and not other_runs:
         # Already what runs here; saving it makes the terminal UI use it too.
         GaiaConfig.save_key("flagship_agent", choice)
         return
@@ -1342,11 +1345,16 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
                 "chats": chats,
             },
         )
-    GaiaConfig.save_key("flagship_agent", choice)
-    logger.info("Flagship agent set: %s", choice)
     try:
-        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
+        # The daemon also sees a terminal's answer, which _busy_chats can't.
+        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID, switch_to=choice)
+    except ProgramBusyError as e:
+        raise HTTPException(
+            status_code=409,
+            detail={"status": "agent_switch_terminal_busy", "message": str(e)},
+        ) from e
     except SidecarError as e:
+        _save_flagship_choice(choice)
         raise HTTPException(
             status_code=500,
             detail={
@@ -1359,6 +1367,17 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
                 ),
             },
         ) from e
+    _save_flagship_choice(choice)
+
+
+def _save_flagship_choice(choice: str) -> None:
+    from gaia.config import GaiaConfig
+    from gaia.daemon.sidecars import fetch
+
+    GaiaConfig.save_key("flagship_agent", choice)
+    # Drops a terminal's pin, even one the daemon (not running now) could not.
+    fetch.pin_flagship(choice)
+    logger.info("Flagship agent set: %s", choice)
 
 
 def _developer_mode_fields(db: ChatDatabase, flagship_agent: str) -> Dict[str, Any]:

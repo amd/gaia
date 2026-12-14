@@ -11,10 +11,12 @@ on:
       - '.github/actions/setup-venv/**'
       - 'setup.py'
       - 'pyproject.toml'
-      # Runs no GAIA Python: it pins Lemonade, starts it and calls its REST API,
-      # so only the pin and the start scripts can change the result.
+      # Pins Lemonade and starts it, and the parity step imports
+      # resolve_lemonade(), so the pin, the start scripts and the Python
+      # contract can each change the result.
       - '.github/actions/install-lemonade/**'
       - 'installer/scripts/*lemonade*.ps1'
+      - 'src/gaia/llm/lemonade_launcher.py'
       - 'src/gaia/version.py'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
@@ -24,10 +26,12 @@ on:
       - '.github/actions/setup-venv/**'
       - 'setup.py'
       - 'pyproject.toml'
-      # Runs no GAIA Python: it pins Lemonade, starts it and calls its REST API,
-      # so only the pin and the start scripts can change the result.
+      # Pins Lemonade and starts it, and the parity step imports
+      # resolve_lemonade(), so the pin, the start scripts and the Python
+      # contract can each change the result.
       - '.github/actions/install-lemonade/**'
       - 'installer/scripts/*lemonade*.ps1'
+      - 'src/gaia/llm/lemonade_launcher.py'
       - 'src/gaia/version.py'
   merge_group:
   workflow_dispatch:
@@ -56,7 +60,51 @@ jobs:
           install-package: '.'
 
       - name: Install Lemonade Server
+        id: install-lemonade
         uses: ./.github/actions/install-lemonade
+
+      - name: Verify Lemonade resolution parity with Python
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          # The action exports LEMONADE_SERVER_PATH for later steps and
+          # resolve_lemonade() uses that override verbatim, so the Python
+          # result with the env present must equal the action output.
+          # Mirrors resolve_lemonade() in src/gaia/llm/lemonade_launcher.py: env override first, then the modern canonical path.
+          # This workflow never sets LEMONADE_SERVER_PATH before the
+          # action, so the no-env probe below is an independent check.
+          $actionPath = "${{ steps.install-lemonade.outputs.lemonade-path }}"
+          if (-not $actionPath) { throw "install-lemonade produced no lemonade-path output" }
+          # Python stderr stays unredirected so a traceback reaches the
+          # log: merging it into stdout trips PowerShell 5.1
+          # NativeCommandError handling (see Get-LemonadeVersion in the
+          # action). Stdout is captured and read with Select-Object below.
+          $withLines = & python -c "from gaia.llm.lemonade_launcher import resolve_lemonade; t = resolve_lemonade(); print(t.server_launcher or 'NOT_FOUND')"
+          if ($LASTEXITCODE -ne 0) { throw "python resolve_lemonade() with LEMONADE_SERVER_PATH failed (exit $LASTEXITCODE); stderr is in the log above" }
+          $withEnv = "$($withLines | Select-Object -Last 1)".Trim()
+          if ($withEnv -ne $actionPath) { throw "Python resolve_lemonade() with LEMONADE_SERVER_PATH gave '$withEnv' but install-lemonade resolved '$actionPath'" }
+          Write-Host "[OK] With LEMONADE_SERVER_PATH, Python and the action agree: $actionPath"
+          # Without the env override, Python probes only the modern
+          # canonical path. If it finds one, the action must have resolved
+          # the same binary (modern beats MSI, SYSTEM-profile and legacy
+          # layouts). If it finds none, the action resolved via a
+          # documented PowerShell extra layout, which Python deliberately
+          # does not probe.
+          $savedPath = $env:LEMONADE_SERVER_PATH
+          Remove-Item Env:LEMONADE_SERVER_PATH -ErrorAction SilentlyContinue
+          try {
+              $withoutLines = & python -c "from gaia.llm.lemonade_launcher import resolve_lemonade; t = resolve_lemonade(); print(t.server_launcher or 'NOT_FOUND')"
+              if ($LASTEXITCODE -ne 0) { throw "python resolve_lemonade() without LEMONADE_SERVER_PATH failed (exit $LASTEXITCODE); stderr is in the log above" }
+              $withoutEnv = "$($withoutLines | Select-Object -Last 1)".Trim()
+          } finally {
+              if ($savedPath) { $env:LEMONADE_SERVER_PATH = $savedPath }
+          }
+          if ($withoutEnv -ne "NOT_FOUND") {
+              if ($withoutEnv -ne $actionPath) { throw "Python resolve_lemonade() without LEMONADE_SERVER_PATH gave '$withoutEnv' but install-lemonade resolved '$actionPath': the modern canonical install must win" }
+              Write-Host "[OK] Without LEMONADE_SERVER_PATH, Python and the action agree on the modern canonical install: $actionPath"
+          } else {
+              Write-Host "[OK] Python found no canonical install without the env override; the action resolved via a documented PowerShell extra layout: $actionPath"
+          }
 
       - name: Start Lemonade Server, Load Model, and Test
         shell: powershell

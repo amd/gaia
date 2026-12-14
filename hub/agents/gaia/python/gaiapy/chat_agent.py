@@ -518,6 +518,38 @@ _COSTLY_TO_RESEND_CHARS = 2000
 #: argparse's "prog.py: error: ..." and click's "Error: Missing argument ...".
 _USAGE_ERROR = re.compile(r"^(?:\S+\.py: error: |Error: (?:Missing|No such|Invalid) )")
 
+#: Calls that read a data file as text, where analyze_data_file computes the answer.
+#: A Windows or POSIX path in the user's words, quoted or not.
+_PATH_IN_TEXT = re.compile(
+    r"""(?:[A-Za-z]:[\\/]|~[\\/]|/)[^\s"'`<>|]+|["'`][A-Za-z]:[\\/][^"'`]+["'`]"""
+)
+
+
+def _with_next_step(result: Any, hint: str) -> Any:
+    """*result* with *hint* added to its ``next_step``, after any hint already there."""
+    if not isinstance(result, dict):
+        return result
+    earlier = str(result.get("next_step") or "").strip()
+    return {**result, "next_step": f"{earlier} {hint}" if earlier else hint}
+
+
+_TEXT_READS_OF_TABLES = frozenset(
+    {
+        "read_file",
+        "query_specific_file",
+        "search_file_content",
+        "run_shell_command",
+        "run_python",
+    }
+)
+#: A .csv/.tsv/.xlsx/.xls path inside a call's arguments: a quoted one may hold
+#: spaces; "report.csv.md" is not a table.
+_TABLE_FILE = re.compile(
+    r"""(?P<q>["'])(?P<quoted>[^"'\n]*?\.(?:csv|tsv|xlsx|xls))(?P=q)"""
+    r"""|(?P<bare>[^\s"'|<>]+?\.(?:csv|tsv|xlsx|xls))(?![\w.])""",
+    re.IGNORECASE,
+)
+
 
 def _fix_and_rerun_hint(
     last_line: str, script: Optional[str], snippet_chars: int, tools: Collection[str]
@@ -2206,6 +2238,65 @@ class ChatAgent(
             self._released_slots = frozenset()
             self._model_called = False
 
+    def _execute_tool(self, tool_name: str, tool_args: Dict[str, Any]) -> Any:
+        """Add a next step when a call reads a table by hand or misses the repo."""
+        result = super()._execute_tool(tool_name, tool_args)
+        table = self._table_read_by_hand(tool_name, tool_args)
+        if table:
+            result = _with_next_step(
+                result,
+                f"{table} is a table. For totals, averages, counts or rankings, "
+                f"call analyze_data_file with file_path={table!r} (group_by "
+                "and date_range narrow it): it computes them exactly. Don't "
+                "add up rows yourself.",
+            )
+        repo = self._repo_the_command_missed(tool_name, tool_args, result)
+        if repo:
+            result = _with_next_step(
+                result,
+                "That ran outside the repository the user named. Run it again "
+                f"with working_directory={repo!r}.",
+            )
+        return result
+
+    def _repo_the_command_missed(
+        self, tool_name: str, tool_args: Dict[str, Any], result: Any
+    ) -> str:
+        """The repository the user named that a git command ran outside of, or "".
+
+        A small model ran git with no working_directory, got "not a git
+        repository", and gave up or guessed, with the repo path in the request.
+        """
+        if tool_name != "run_shell_command" or (tool_args or {}).get(
+            "working_directory"
+        ):
+            return ""
+        if "not a git repository" not in str(result):
+            return ""
+        request = str(getattr(self, "_original_user_input", "") or "")
+        for found in _PATH_IN_TEXT.finditer(request):
+            path = Path(found.group(0).strip("'\"`.,;:)")).expanduser()
+            for candidate in (path, *path.parents):
+                if (candidate / ".git").exists():
+                    return str(candidate)
+        return ""
+
+    def _table_read_by_hand(self, tool_name: str, tool_args: Dict[str, Any]) -> str:
+        """The data file this call reads as text when analyze_data_file would
+        compute the answer, or "". Small models sum rows by hand and drop some."""
+        if tool_name not in _TEXT_READS_OF_TABLES:
+            return ""
+        if "analyze_data_file" not in self._tools_registry:
+            return ""
+        executions = getattr(self, "_turn_tool_executions", None) or []
+        if any(r.get("tool") == "analyze_data_file" for r in executions):
+            return ""
+        for value in (tool_args or {}).values():
+            found = _TABLE_FILE.search(str(value))
+            if found:
+                return found.group("quoted") or found.group("bare")
+        return ""
+
     def _build_tool_selection_query(self, user_input: str) -> str:
         """Build the selection query: previous user message + current, last 4K chars.
 
@@ -2861,105 +2952,6 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         if hasattr(self, "_project_map_root"):
             return self._project_map_root()
         return resolve_project_root(getattr(self.config, "project_root", None))
-
-    def _validate_and_open_file(self, file_path: str, mode: str = "r"):
-        """
-        Safely open a file with path validation using O_NOFOLLOW to prevent TOCTOU attacks.
-
-        This method prevents Time-of-Check-Time-of-Use vulnerabilities by:
-        1. Using O_NOFOLLOW flag to reject symlinks
-        2. Opening file with low-level os.open() before validation
-        3. Validating the opened file descriptor, not the path
-
-        Args:
-            file_path: Path to the file
-            mode: File open mode ('r', 'w', 'rb', 'wb', etc.)
-
-        Returns:
-            File handle if successful
-
-        Raises:
-            PermissionError: If path is not allowed or is a symlink
-            IOError: If file cannot be opened
-        """
-        import stat
-
-        try:
-            # Determine open flags based on mode
-            if "r" in mode and "+" not in mode:
-                flags = os.O_RDONLY
-            elif "w" in mode:
-                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-            elif "a" in mode:
-                flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-            elif "+" in mode:
-                flags = os.O_RDWR
-            else:
-                flags = os.O_RDONLY
-
-            # CRITICAL: Add O_NOFOLLOW to reject symlinks
-            # This prevents TOCTOU attacks where symlinks are swapped
-            if hasattr(os, "O_NOFOLLOW"):
-                flags |= os.O_NOFOLLOW
-
-            # Open the file at low level (doesn't follow symlinks with O_NOFOLLOW)
-            try:
-                fd = os.open(file_path, flags)
-            except OSError as e:
-                if e.errno == 40:  # ELOOP - too many symbolic links
-                    raise PermissionError(f"Symlinks not allowed: {file_path}")
-                raise IOError(f"Cannot open file {file_path}: {e}")
-
-            # Get the real path of the opened file descriptor
-            # On Linux, we can use /proc/self/fd/
-            # On other systems, use fstat
-            try:
-                file_stat = os.fstat(fd)
-
-                # Verify it's a regular file, not a directory or special file
-                if not stat.S_ISREG(file_stat.st_mode):
-                    os.close(fd)
-                    raise PermissionError(f"Not a regular file: {file_path}")
-
-                # Get the real path (Linux-specific, but works on most Unix)
-                if os.path.exists(f"/proc/self/fd/{fd}"):
-                    real_path = Path(os.readlink(f"/proc/self/fd/{fd}")).resolve()
-                else:
-                    # Fallback for non-Linux systems
-                    real_path = Path(file_path).resolve()
-
-                # Validate the real path is within allowed directories
-                path_allowed = False
-                for allowed_path in self.allowed_paths:
-                    try:
-                        real_path.relative_to(allowed_path)
-                        path_allowed = True
-                        break
-                    except ValueError:
-                        continue
-
-                if not path_allowed:
-                    os.close(fd)
-                    raise PermissionError(
-                        f"Access denied to path: {real_path}\n"
-                        f"Requested: {file_path}\n"
-                        f"Resolved to path outside allowed directories"
-                    )
-
-                # Convert file descriptor to Python file object
-                if "b" in mode:
-                    return os.fdopen(fd, mode)
-                else:
-                    return os.fdopen(fd, mode, encoding="utf-8")
-
-            except Exception:
-                os.close(fd)
-                raise
-
-        except PermissionError:
-            raise
-        except Exception as e:
-            raise IOError(f"Failed to securely open file {file_path}: {e}")
 
     def _auto_save_session(self) -> None:
         """Auto-save current session (called after important operations)."""

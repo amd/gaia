@@ -233,6 +233,12 @@ export interface ConnectorRow {
     oauth_setup_fields: ConnectorConfigField[];
     /** Label, example and help for each ``mcp_env_keys`` entry. */
     config_fields?: ConnectorConfigField[];
+    /**
+     * GAIA can create this connector's credential itself (mint on Connect),
+     * so the tile offers **Generate** beside the paste field. Only connectors
+     * whose service exposes a key-creation endpoint set this.
+     */
+    can_generate?: boolean;
     /** The service's page that creates what the user pastes back (a pre-filled Slack app). */
     setup_url?: string | null;
     /**
@@ -531,7 +537,7 @@ export interface Message {
     stalled?: boolean;
     /** Client-side: the raw error, to recognize the server's saved copy of this failure. */
     failureText?: string;
-    /** Client-side: the cause a failed turn named (`done.failure`), for its fix. */
+    /** The cause a failed turn named, saved by the server or carried on `done`, for its fix. */
     failure?: string;
     /** Client-side: `gaiacpp` when the failed turn ran on the native agent (`done.agent_program`). */
     agentProgram?: string;
@@ -638,6 +644,8 @@ export interface AgentProgram {
 export interface AgentPrograms {
     /** The saved choice as written; may name a harness this version can't run (none of `programs`). */
     current: string;
+    /** The program the GAIA agent runs on right now; null when it isn't running. Can differ from `current`. */
+    running?: string | null;
     programs: AgentProgram[];
     download: AgentDownload;
 }

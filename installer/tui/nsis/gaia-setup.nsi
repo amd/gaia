@@ -111,7 +111,9 @@ Unicode true
 !define UI_GUID           "071ff68a-44b8-5d94-b099-f93e99d1c3f3"
 !define UI_INSTALL_KEY    "Software\${UI_GUID}"
 !define UI_UNINST_KEY     "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UI_GUID}"
-!define UI_EXE            "gaia-desktop.exe"
+!define UI_EXE            "gaia-ui.exe"
+; The exe before it became gaia-ui: an upgrade can find that one running.
+!define LEGACY_UI_EXE     "gaia-desktop.exe"
 !define UI_SETUP_NAME     "gaia-agent-ui-setup.exe"
 
 ; The developer build (installer/nsis/gaia.nsi) puts its own gaia-cli on PATH
@@ -179,6 +181,8 @@ Var LaunchExe
 Var LaunchArgs
 ; Where the desktop app landed, read back from electron-builder's own key.
 Var UiDir
+; Its exe: the published app a PR's setup embeds can still be the legacy name.
+Var UiExe
 ; 1 once a chosen component failed, so the exit code says so after the rest ran.
 Var Failed
 ; The folder an earlier setup installed the terminal to under the legacy ids,
@@ -430,8 +434,13 @@ Section "GAIA Agent UI (desktop app)" SecUI
   Delete "$PLUGINSDIR\${UI_SETUP_NAME}"
 
   ReadRegStr $UiDir HKCU "${UI_INSTALL_KEY}" "InstallLocation"
+  StrCpy $UiExe "${UI_EXE}"
+  ${IfNot} ${FileExists} "$UiDir\${UI_EXE}"
+  ${AndIf} ${FileExists} "$UiDir\${LEGACY_UI_EXE}"
+    StrCpy $UiExe "${LEGACY_UI_EXE}"
+  ${EndIf}
   ${If} $0 == 0
-  ${AndIf} ${FileExists} "$UiDir\${UI_EXE}"
+  ${AndIf} ${FileExists} "$UiDir\$UiExe"
     DetailPrint "Installed the GAIA desktop app to $UiDir."
     Return
   ${EndIf}
@@ -736,7 +745,7 @@ FunctionEnd
 
 Function LaunchDesktopApp
   ${If} $UiDir != ""
-    Exec '"$UiDir\${UI_EXE}"'
+    Exec '"$UiDir\$UiExe"'
   ${EndIf}
 FunctionEnd
 
@@ -1076,6 +1085,8 @@ Function Preflight
     ReadRegStr $R7 HKCU "${UI_INSTALL_KEY}" "InstallLocation"
     ${If} $R7 != ""
       StrCpy $R8 "${UI_EXE}"
+      Call AbortIfRunning
+      StrCpy $R8 "${LEGACY_UI_EXE}"
       Call AbortIfRunning
     ${EndIf}
   ${EndIf}

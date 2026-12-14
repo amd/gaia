@@ -478,6 +478,22 @@ std::string stripHtmlTags(const std::string& html) {
     return clean;
 }
 
+// A URL as a browser sends it: spaces, control and non-ASCII bytes percent-encoded, the rest as written.
+std::string encodeUnsafeUrlBytes(const std::string& url) {
+    std::string out;
+    out.reserve(url.size());
+    for (unsigned char c : url) {
+        if (c <= 0x20 || c >= 0x7F) {
+            char buf[4];
+            std::snprintf(buf, sizeof buf, "%%%02X", c);
+            out.append(buf, 3);
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
 std::string urlEncode(const std::string& s) {
     std::string out;
     out.reserve(s.size() * 3 / 2);
@@ -949,6 +965,10 @@ std::optional<json> searchKeyedProviders(const std::string& query, int numResult
                 notes.push_back(p.label + " answered HTTP " + std::to_string(resp.status));
                 continue;
             }
+            if (resp.truncated || resp.body.size() > kMaxBodyBytes) {
+                notes.push_back(p.label + " sent a reply over 8 MB, cut off before it could be read");
+                continue;
+            }
             const json body = json::parse(resp.body, nullptr, false);
             const std::optional<json> items = body.is_discarded()
                                                   ? std::optional<json>{}
@@ -992,8 +1012,8 @@ std::string withCommas(size_t n) {
 }
 
 // The part of a page the call asked for: from offset, or the passages around `find`.
-json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, const std::string& find,
-                bool kept) {
+json pageWindowOfText(const WebPageCache::Page& page, size_t offset, size_t maxChars, const std::string& find,
+                      bool kept) {
     const std::string& text = page.text;
     const size_t total = text.size();
     const std::string again =
@@ -1138,6 +1158,20 @@ json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, 
                       ". Call web_fetch with the same url and offset=" + std::to_string(end) +
                       " for the next part, or find='<word>' to jump to a detail." + again;
     }
+    return out;
+}
+
+json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, const std::string& find,
+                bool kept) {
+    json out = pageWindowOfText(page, offset, maxChars, find, kept);
+    if (!page.cut) return out;
+    const std::string cut = "The download was cut at 8 MB, so the rest of the page was not read.";
+    if (out.value("status", "") == "error") {
+        out["error"] = out.value("error", "") + " " + cut;
+        return out;
+    }
+    out["truncated"] = true;
+    out["note"] = out.contains("note") ? out.value("note", "") + " " + cut : cut;
     return out;
 }
 
@@ -1618,7 +1652,8 @@ json WebTools::doWebSearch(const json& args) {
                     {"error", "DuckDuckGo answered HTTP " + std::to_string(resp.status) +
                                   ", so no results were read. Try again later."}};
         }
-        if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
+        const bool cut = resp.body.size() > kMaxBodyBytes;
+        if (cut) resp.body.resize(kMaxBodyBytes);
         if (isDuckDuckGoChallenge(resp.body)) {
             lastBlockReason = "a bot-check page (HTTP 200)";
             lastBlockStatus = 200;
@@ -1633,6 +1668,10 @@ json WebTools::doWebSearch(const json& args) {
             items.push_back({{"title", h.title}, {"url", h.url}, {"snippet", h.snippet}});
         }
         json out = searchSuccess(query, "duckduckgo", std::move(items));
+        if (cut) {
+            out["truncated"] = true;
+            out["note"] = out.value("note", "") + " DuckDuckGo's reply was cut at 8 MB, so later results may be missing.";
+        }
         rememberSearch(cacheKey, out);
         return out;
     }
@@ -1932,7 +1971,7 @@ std::string WebTools::forwardedUrl(const std::string& url) {
 }
 
 json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache) {
-    std::string url = args.value("url", "");
+    std::string url = encodeUnsafeUrlBytes(detail::trim(args.value("url", "")));
     const size_t maxChars =
         static_cast<size_t>(std::max<long long>(1000, args.value("max_chars", kDefaultMaxChars)));
     const long long offsetArg = args.value("offset", 0LL);
@@ -2016,12 +2055,14 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
             return {{"status", "error"}, {"url", url},
                     {"error", "HTTP " + std::to_string(resp.status) + " redirect with no Location."}};
         }
-        url = resolveLocation(origin, path, location);
+        url = encodeUnsafeUrlBytes(resolveLocation(origin, path, location));
     }
+    const bool cut = resp.truncated || resp.body.size() > kMaxBodyBytes;
     if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
 
     const std::string type = detail::lowerAscii(resp.header("Content-Type"));
-    WebPageCache::Page page{url, type, type.find("html") != std::string::npos ? htmlToText(resp.body) : resp.body};
+    WebPageCache::Page page{url, type, type.find("html") != std::string::npos ? htmlToText(resp.body) : resp.body,
+                            cut};
     json out = pageWindow(page, offset, maxChars, find, cache != nullptr);
     if (cache) {
         if (url != requested) cache->put(url, page);

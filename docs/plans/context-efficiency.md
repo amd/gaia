@@ -383,8 +383,8 @@ each is fixed.
 
 **Review (round 4, merge readiness).** Rebased onto the cloud-window budgets
 (#9907) and reviewed again; each finding is fixed and has a test.
-- **Defaults:** the switch became a setting, on by default and off in Light mode
-  (above). The floor moved from a 16K to a 4K history budget, so a capped or small
+- **Defaults:** the switch became a setting, on by default in every mode,
+  Light included (above). The floor moved from a 16K to a 4K history budget, so a capped or small
   window still summarizes.
 - **Defects:**
   - A lone surrogate in a pasted message crashed the turn while hashing it; turns
@@ -541,7 +541,7 @@ agent, ~10× faster). Calendar items that don't shrink are listed separately.
 | 4 Large items | `ResultExtractor` for results and pastes, side-slot + pool check, `extract_document_items` to side slot, sub-tasks | No extraction of code/diffs/configs; quotes verified; no parent eviction in HW tier | 3.5 wk | 2 d |
 | 5 Loud stop | `ContextExhausted`, code-written state note, atomic write, resume as new run, ≤2 rollovers, delete `_shrink_messages_for_overflow`, `/query` SSE schema bump, plugin, docs | 16K variant ends loud with state; kill-mid-tool resume asks before re-run | 2.5 wk | 1.5 d |
 | 6 Decide + cloud | Three-arm harness, arm (c) prototype, E4B gates; Claude rolling breakpoint; Fireworks affinity | Arm results reported; (b) passes E4B gates; cloud cached-token share recorded | 2.5 wk | 1.5 d |
-| 7 Conversation compaction (§6) | `history_compaction.py`, all four transports, idle-time event, UI notice and `summarized` field, off by default; long-chat recall scenario | Unit and real-model tiers pass; long-chat recall beats eviction on E4B before the default flips | 2 wk | 1 d |
+| 7 Conversation compaction (§6) | `history_compaction.py`, all four transports, idle-time event, UI notice and `summarized` field, on by default with a Settings switch; long-chat recall scenario | Unit and real-model tiers pass; a long-chat recall scenario shows it beats eviction on E4B | 2 wk | 1 d |
 | **Total** | | | **~24.5 wk** | **~13 d** |
 
 Conditional: productionising arm (c) if it wins, ~2 wk / ~1 d, not in the total. Each
@@ -588,8 +588,8 @@ phase updates the docs it touches: gaia npm README/SPEC/SKILL/CHANGELOG +
    >   retrievable handles, and at each rollover (at most 2 per run) and at exhaustion
    >   write one bounded, code-written state note. Across turns of a chat, older turns
    >   are folded into one summary in rare batches (each user request quoted in the
-   >   user's own words, trimmed; the rest model-written), off by default until a
-   >   long-chat eval shows it beats dropping them.
+   >   user's own words, trimmed; the rest model-written), on by default with a
+   >   switch under Settings › Memory.
 
    Rejecting it drops rollover and goes straight from reduction to `context_exhausted`.
 4. **Replace the reactive shrink** with `context_exhausted` plus resume as a new run,

@@ -689,9 +689,14 @@ std::string AutomationStore::parseDays(const std::string& raw) {
 
 namespace {
 
-std::string clipCheckOutput(const std::string& text) {
+// What a check keeps of each stream; the rest is read and dropped.
+constexpr size_t kCheckCaptureBytes = 65536;
+
+// `captured` is the stream before trimming: at the capture limit, how much more there was is unknown.
+std::string clipCheckOutput(const std::string& text, const std::string& captured) {
     if (text.size() <= AutomationStore::kMaxCheckOutputChars) return text;
     return text.substr(0, AutomationStore::kMaxCheckOutputChars) + "\n... (" +
+           (captured.size() >= kCheckCaptureBytes ? "at least " : "") +
            std::to_string(text.size() - AutomationStore::kMaxCheckOutputChars) + " more chars)";
 }
 
@@ -961,9 +966,8 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     ResumeThread(pi.hThread);
 
     std::string outBuf, errBuf;
-    constexpr size_t kCap = 65536;
-    std::thread tOut([&]() { outBuf = readWinPipe(outR, kCap); });
-    std::thread tErr([&]() { errBuf = readWinPipe(errR, kCap); });
+    std::thread tOut([&]() { outBuf = readWinPipe(outR, kCheckCaptureBytes); });
+    std::thread tErr([&]() { errBuf = readWinPipe(errR, kCheckCaptureBytes); });
 
     const DWORD waitRes = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(timeout.count()));
     bool timedOut = false;
@@ -993,7 +997,7 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
         const std::string detail = gaia::detail::trim(errBuf).substr(0, 500);
         return {false, "`" + command + "` exited with " + std::to_string(exitCode) + ": " + detail};
     }
-    return {true, clipCheckOutput(output)};
+    return {true, clipCheckOutput(output, outBuf)};
 }
 
 #else
@@ -1079,7 +1083,6 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     ::fcntl(outPipe[0], F_SETFL, O_NONBLOCK);
     ::fcntl(errPipe[0], F_SETFL, O_NONBLOCK);
 
-    constexpr size_t kCap = 65536;
     std::string outBuf, errBuf;
     std::array<char, 4096> buf{};
     auto drain = [&](int fd, std::string& dst) {
@@ -1088,8 +1091,8 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
             const ssize_t n = ::read(fd, buf.data(), buf.size());
             if (n > 0) {
                 any = true;
-                if (dst.size() < kCap) {
-                    dst.append(buf.data(), std::min(static_cast<size_t>(n), kCap - dst.size()));
+                if (dst.size() < kCheckCaptureBytes) {
+                    dst.append(buf.data(), std::min(static_cast<size_t>(n), kCheckCaptureBytes - dst.size()));
                 }
             } else {
                 break;
@@ -1134,7 +1137,7 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
         const std::string detail = gaia::detail::trim(errBuf).substr(0, 500);
         return {false, "`" + command + "` exited with " + std::to_string(exitCode) + ": " + detail};
     }
-    return {true, clipCheckOutput(output)};
+    return {true, clipCheckOutput(output, outBuf)};
 }
 
 #endif
@@ -1710,6 +1713,24 @@ json AutomationStore::describe(const Automation& item) {
 }
 
 void AutomationStore::registerTools(ToolRegistry& registry) {
+    // A ref that names no automation fails before the user is asked to approve it.
+    const auto knownRef = [this](const std::vector<ToolParameter>& params) -> ToolValidateCallback {
+        return [this, params](const std::string&, const json& args) -> json {
+            json checked = ToolRegistry::coerceArgsToSchema(params, args);
+            const std::string invalid = ToolRegistry::validateArgsAgainstSchema(params, checked);
+            if (!invalid.empty()) throw std::invalid_argument(invalid);
+            const std::string ref = checked.value("ref", std::string());
+            std::vector<Automation> items;
+            try {
+                items = this->list();
+            } catch (const std::exception& e) {
+                throw std::invalid_argument(std::string("The automations could not be read: ") + e.what());
+            }
+            if (findIndex(items, ref) < 0) throw missingError(ref, items);
+            return checked;
+        };
+    };
+
     ToolInfo listTool;
     listTool.name = "list_automations";
     listTool.description =
@@ -1786,7 +1807,8 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     ToolInfo editTool;
     editTool.name = "edit_automation";
     editTool.description =
-        "Edit an existing automation or reminder by its id or exact name. Pass only the fields to change.";
+        "Edit an existing automation or reminder by its id or exact name. Pass only the fields to change. "
+        "It changes automations only, never a file: edit files with the file tools.";
     editTool.parameters = {
         {"ref", ToolParamType::STRING, true, "The automation's id or exact name."},
         {"name", ToolParamType::STRING, false, "New name."},
@@ -1826,6 +1848,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
+    editTool.validateArgs = knownRef(editTool.parameters);
     registry.registerTool(std::move(editTool));
 
     ToolInfo pauseTool;
@@ -1846,6 +1869,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
+    pauseTool.validateArgs = knownRef(pauseTool.parameters);
     registry.registerTool(std::move(pauseTool));
 
     ToolInfo resumeTool;
@@ -1866,6 +1890,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
+    resumeTool.validateArgs = knownRef(resumeTool.parameters);
     registry.registerTool(std::move(resumeTool));
 
     ToolInfo removeTool;
@@ -1889,6 +1914,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
+    // No knownRef here: a reminder that already ran is out of the list, yet its waiting message is removed by name.
     registry.registerTool(std::move(removeTool));
 }
 

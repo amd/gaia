@@ -65,6 +65,7 @@ from gaia.ui import scripted_user
 from gaia.ui.event_narration import (
     DEBUG_CHANNEL,
     derive_narration,
+    forget_result_narration,
     format_count,
     grant_phrase,
     is_private_memory_write,
@@ -1137,6 +1138,10 @@ class SSEOutputHandler(OutputHandler):
             "summary": summary,
             "success": success,
         }
+        # The row names the memory forget removed, which its arguments only identify.
+        finished = forget_result_narration(self._last_tool_name, data)
+        if finished:
+            event["narration"] = finished
         # A relayed result is reduced to this event, and a "skipped" save
         # must not reach the chat's Outputs as made.
         if isinstance(data, dict) and isinstance(data.get("status"), str):
@@ -1590,6 +1595,7 @@ class SSEOutputHandler(OutputHandler):
         tok_per_s: Optional[float] = None,
         input_tokens: Optional[int] = None,
         cached_tokens: Optional[int] = None,
+        steps_taken: Optional[int] = None,
     ):
         if answer:
             # A native tool-call envelope is a control frame, never the
@@ -1614,6 +1620,14 @@ class SSEOutputHandler(OutputHandler):
             answer = answer.strip()
             if answer and scope_line:
                 answer = f"{answer}\n\n{scope_line}"
+        # The header count drops a closing call made past the last header;
+        # the agent's own count includes it, so the footer never goes below it.
+        if (
+            isinstance(steps_taken, int)
+            and not isinstance(steps_taken, bool)
+            and steps_taken > self._step_count
+        ):
+            self._step_count = steps_taken
         event: Dict[str, Any] = {
             "type": "answer",
             "content": _fix_double_escaped(answer) if answer else answer,
@@ -1683,25 +1697,6 @@ class SSEOutputHandler(OutputHandler):
                 "elapsed": self._elapsed(),
             }
         )
-
-    def print_step_paused(self, description: str):
-        pass  # Not relevant for web UI
-
-    def print_command_executing(self, command: str):
-        self._emit(
-            {
-                "type": "tool_start",
-                "tool": "run_shell_command",
-                "detail": command,
-                "narration": derive_narration(
-                    "run_shell_command", {"command": command}
-                ),
-            }
-        )
-
-    def print_agent_created(self, agent_id: str) -> None:
-        """Notify the frontend that a new agent is available in the registry."""
-        self._emit({"type": "agent_created", "agent_id": agent_id})
 
     # === Optional Methods (with SSE-friendly implementations) ===
 
@@ -1802,7 +1797,10 @@ class SSEOutputHandler(OutputHandler):
                     content = envelope.get("content")
                     answer = content if isinstance(content, str) else None
             if isinstance(answer, str) and answer.strip():
-                self._emit({"type": "answer", "content": answer})
+                # Mid-turn text, not the printed answer: streamed so the
+                # canonical translator folds it to a token instead of ending
+                # the turn here without the printed answer's usage.
+                self._emit({"type": "answer", "content": answer, "streamed": True})
             logger.debug("Filtered response envelope: %s", self._stream_buffer[:100])
             rest = self._stream_buffer[consumed:].lstrip()
             self._stream_buffer = ""

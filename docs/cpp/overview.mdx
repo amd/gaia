@@ -273,7 +273,7 @@ config.debug = true;
 | `maxTurnTokens` | `long long` | `0` | Stop a turn once its model calls have used this many tokens, input plus output (0 = no limit). Reported as `stop_reason: "token_limit_reached"` |
 | `maxTurnSeconds` | `double` | `0` | Stop a turn this many seconds after it starts, ending a model call or command in flight (0 = no limit). Reported as `stop_reason: "time_limit_reached"` |
 | `maxPlanIterations` | `int` | `3` | Maximum plan/replan cycles before forcing completion |
-| `maxConsecutiveRepeats` | `int` | `4` | Back-to-back repeats of one tool call, or of a cycle of two or three calls, before loop-detection triggers |
+| `maxConsecutiveRepeats` | `int` | `4` | Back-to-back repeats of one tool call, or of a cycle of two or three calls (or of a whole batch of up to 16), before loop-detection triggers |
 | `maxHistoryMessages` | `int` | `40` | Max messages kept between queries (0 = unlimited). Whatever it is, the oldest whole turns are dropped once the conversation outgrows the model's loaded context window (unless `historyCompaction` summarizes them), and the output handler gets one `printWarning` per conversation when turns are dropped |
 | `historyCompaction` | `bool` | `false` | Fold the oldest turns into one summary instead of dropping them; see [Long Conversations](#long-conversations). Set in code only: there is no settings-file key |
 | `contextSize` | `int` | `16384` | LLM context window size in tokens (`n_ctx`) |

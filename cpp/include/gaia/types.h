@@ -472,6 +472,9 @@ struct AgentConfig {
     /// hands the agent the whole chat each turn, or keeps its history.
     bool historyCompaction = false;
     int contextSize = 16384;    // LLM context window size in tokens (n_ctx)
+    /// Someone chose contextSize (a flag, setting or the turn), so a hosted model keeps it
+    /// instead of the window its provider lists (Agent::hostedContextWindow).
+    bool contextSizeChosen = false;
     int maxTokens = 4096;       // Max tokens in LLM response
     /// Size maxTokens each turn from the window the model is loaded with
     /// (localMaxOutputTokens) instead of using the fixed value.

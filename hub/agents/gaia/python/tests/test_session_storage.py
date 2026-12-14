@@ -161,17 +161,6 @@ def test_existing_path_permissions_file_is_left_alone(gaia_home):
     assert legacy.read_text(encoding="utf-8") == '{"/docs": {"allowed": true}}'
 
 
-@pytest.fixture
-def isolated_tool_registry():
-    from gaia.agents.base.tools import _TOOL_REGISTRY
-
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
-@pytest.mark.usefixtures("isolated_tool_registry")
 def test_agent_refuses_to_replace_corrupt_ui_session(gaia_home, work_cwd, monkeypatch):
     from unittest.mock import patch
 
