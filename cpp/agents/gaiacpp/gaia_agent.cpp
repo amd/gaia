@@ -703,15 +703,51 @@ void GaiaAgent::registerTools() {
             }
         }
         if (!ws) return std::nullopt;
+        // Canonical/normalized spelling for comparing refused paths (follows symlinks, strips trailing slash).
+        const auto normalizeRefusedPath = [](const std::string& path) -> std::string {
+            if (path.empty()) return "";
+            const std::string resolved = resolveWriteTarget(path);
+            fs::path p = resolved.empty() ? fs::u8path(path).lexically_normal() : fs::u8path(resolved);
+            std::string s = p.generic_u8string();
+#ifdef _WIN32
+            s = detail::lowerAscii(std::move(s));
+#endif
+            while (s.size() > 1 && s.back() == '/') s.pop_back();
+            return s;
+        };
+        const auto isSameOrUnder = [](const std::string& path, const std::string& refused) -> bool {
+            if (path.empty() || refused.empty()) return false;
+            if (path == refused) return true;
+            if (refused == "/") return true;
+            return path.size() > refused.size() && path.compare(0, refused.size(), refused) == 0 &&
+                   path[refused.size()] == '/';
+        };
         // Asks the user about each outside place the call names; "" once it may run.
-        const auto openOutside = [this, &ws](const std::function<Workspace::Outside()>& judge) -> std::string {
+        const auto openOutside = [this, &ws, normalizeRefusedPath, isSameOrUnder](
+                                     const std::function<Workspace::Outside()>& judge) -> std::string {
             std::string asked;
             for (;;) {
                 const Workspace::Outside out = judge();
                 if (out.refusal.empty()) return "";
                 if (!askPathAccess_ || out.askPath.empty() || out.askPath == asked) return out.refusal;
                 asked = out.askPath;
+                const std::string norm = normalizeRefusedPath(asked);
+                {
+                    std::lock_guard<std::mutex> lock(turnListingMu_);
+                    for (const auto& refused : turnRefusedPaths_) {
+                        if (isSameOrUnder(norm, refused)) {
+                            return "Refused: the user did not allow GAIA to use " + asked +
+                                   " (already refused this turn). Don't ask again or reach it another way this turn. "
+                                   "Tell the user what you could not do without it. That no is for this turn only: "
+                                   "if the user asks for it again in a later message, try again so they can be asked.";
+                        }
+                    }
+                }
                 if (!askPathAccess_(asked)) {
+                    if (!norm.empty()) {
+                        std::lock_guard<std::mutex> lock(turnListingMu_);
+                        turnRefusedPaths_.insert(norm);
+                    }
                     return "Refused: the user did not allow GAIA to use " + asked +
                            ". Don't ask again or reach it another way this turn. Tell the user what you "
                            "could not do without it. That no is for this turn only: if the user asks for it "
@@ -1155,6 +1191,16 @@ std::string GaiaAgent::getSystemPrompt() const {
     const std::string documentStep = options_.documentsOff
         ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. )" + checkLibs
         : R"(3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (legacy .xls/.ppt, images, archives), or when you need to compute across a spreadsheet or edit a file, run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
+    const bool hasFileAndShell =
+        tools().hasTool("bash_execute") && tools().isEnabled("bash_execute") &&
+        tools().hasTool("file_read") && tools().isEnabled("file_read") &&
+        tools().hasTool("file_search") && tools().isEnabled("file_search");
+    const std::string fileToolsOverShell =
+        hasFileAndShell
+            ? (options_.documentsOff
+                   ? " Read, list, search and count files with file_read and file_search — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`); keep bash_execute for running programs."
+                   : " Read, list, search and count files with file_read, file_search and the document tools — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`); keep bash_execute for running programs.")
+            : std::string();
     const AgentConfig cfg = config();
     const std::string cloudProvider = cachedCloudProvider(cfg);
     const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl) || !cloudProvider.empty();
@@ -1169,7 +1215,7 @@ std::string GaiaAgent::getSystemPrompt() const {
 Answer any question about your provider, model, or whether you are local or cloud from this section. Never read config files or run commands to find out.
 
 ## How to work
-1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.
+1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.)" + fileToolsOverShell + R"(
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
 )" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
 5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
@@ -1716,6 +1762,7 @@ void GaiaAgent::onTurnStart() {
     turnHostileNames_ = std::move(hostile);
     turnTablesPointedAt_.clear();
     turnIndexedDocsPointedAt_.clear();
+    turnRefusedPaths_.clear();
 }
 
 std::tm GaiaAgent::turnLocalTime() const {

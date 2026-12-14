@@ -5850,3 +5850,147 @@ TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAsking) {
     EXPECT_EQ(r.value("exit_code", -1), 0) << r.dump();
 }
 #endif
+
+TEST(GaiaAgentTest, SystemPromptSteersFileOperationsToFileToolsOverShell) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const std::string prompt = agent.systemPrompt();
+        EXPECT_NE(prompt.find("file_read, file_search and the document tools"), std::string::npos) << prompt;
+        EXPECT_NE(prompt.find("keep bash_execute for running programs"), std::string::npos) << prompt;
+    }
+    {
+        GaiaAgent::Options o = optionsFor(w);
+        o.documentsOff = true;
+        GaiaAgent agent(cfgFor(mock), o);
+        const std::string prompt = agent.systemPrompt();
+        EXPECT_NE(prompt.find("file_read and file_search"), std::string::npos) << prompt;
+        EXPECT_NE(prompt.find("keep bash_execute for running programs"), std::string::npos) << prompt;
+        EXPECT_EQ(prompt.find("file_read, file_search and the document tools"), std::string::npos) << prompt;
+    }
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.toolRegistry().withholdTools({"bash_execute"});
+        agent.rebuildSystemPrompt();
+        const std::string prompt = agent.systemPrompt();
+        EXPECT_EQ(prompt.find("keep bash_execute for running programs"), std::string::npos) << prompt;
+    }
+}
+
+TEST(GaiaAgentTest, RefusedFolderIsRememberedForRestOfTurnAcrossFileAndShellTools) {
+    Workdir w;
+    Workdir refused;
+    Workdir unrelated;
+    fs::create_directories(refused.path / "sub");
+    writeText(refused.path / "sub" / "secret.txt", "TOP_SECRET");
+    writeText(unrelated.path / "other.txt", "OTHER");
+
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asks;
+    agent.setPathAccessPrompt([&asks](const std::string& path) {
+        asks.push_back(path);
+        return false;
+    });
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+
+    // First ask on the refused folder prompts the user once and records the refusal.
+    json r = agent.toolRegistry().executeTool("file_search", json{{"pattern", "*"}, {"path", refused.path.u8string()}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    ASSERT_EQ(asks.size(), 1u);
+
+    // Repeating the same folder (with a trailing slash) does not re-prompt.
+    r = agent.toolRegistry().executeTool("file_search",
+                                         json{{"pattern", "*"}, {"path", refused.path.u8string() + "/"}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("error", "").find("already refused this turn"), std::string::npos) << r.dump();
+    EXPECT_EQ(asks.size(), 1u);
+
+    // A file inside the refused folder via file_read does not re-prompt.
+    r = agent.toolRegistry().executeTool("file_read", json{{"path", (refused.path / "sub" / "secret.txt").u8string()}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("error", "").find("already refused this turn"), std::string::npos) << r.dump();
+    EXPECT_EQ(asks.size(), 1u);
+
+#ifndef _WIN32
+    // Shell commands targeting the refused folder or a file/subfolder inside it do not re-prompt.
+    r = agent.toolRegistry().executeTool("bash_execute",
+                                         json{{"command", "ls \"" + (refused.path / "sub").generic_u8string() + "\""}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("error", "").find("already refused this turn"), std::string::npos) << r.dump();
+    EXPECT_EQ(asks.size(), 1u);
+
+    r = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", "cat \"" + (refused.path / "sub" / "secret.txt").generic_u8string() + "\""}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("error", "").find("already refused this turn"), std::string::npos) << r.dump();
+    EXPECT_EQ(asks.size(), 1u);
+
+    // A symlink pointing into the refused folder canonicalizes to the same refused tree and does not re-prompt.
+    fs::create_symlink(refused.path, w.path / "alias_out");
+    r = agent.toolRegistry().executeTool("file_read",
+                                         json{{"path", (w.path / "alias_out" / "sub" / "secret.txt").u8string()}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("error", "").find("already refused this turn"), std::string::npos) << r.dump();
+    EXPECT_EQ(asks.size(), 1u);
+#endif
+
+    // Refusing folder A must not block an unrelated folder B.
+    r = agent.toolRegistry().executeTool("file_read", json{{"path", (unrelated.path / "other.txt").u8string()}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(asks.size(), 2u);
+
+    // Refusing folder A must not block a parent folder of A.
+    r = agent.toolRegistry().executeTool("file_search",
+                                         json{{"pattern", "*"}, {"path", refused.path.parent_path().u8string()}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(asks.size(), 3u);
+}
+
+TEST(GaiaAgentTest, RefusedFolderMemoryClearsOnNewTurn) {
+    Workdir w;
+    Workdir refused;
+    writeText(refused.path / "notes.txt", "HELLO_NOTES");
+
+    auto toolReply = [](const std::string& id, const std::string& name, const json& args) {
+        return json{{"choices",
+                     json::array({{{"message",
+                                    {{"role", "assistant"},
+                                     {"content", nullptr},
+                                     {"tool_calls",
+                                      json::array({{{"id", id},
+                                                    {"type", "function"},
+                                                    {"function", {{"name", name}, {"arguments", args.dump()}}}}})}}}}})}}
+            .dump();
+    };
+
+    bench::MockLlmServer mock;
+    // Turn 1: model tries file_search on refused folder, then retries via bash_execute, then answers.
+    mock.pushResponse(toolReply("c1", "file_search", json{{"pattern", "*"}, {"path", refused.path.u8string()}}));
+    mock.pushResponse(
+        toolReply("c2", "bash_execute", json{{"command", "ls \"" + refused.path.generic_u8string() + "\""}}));
+    mock.pushResponse(answer("I could not access that folder."));
+    // Turn 2: model tries file_search on the same folder again; user is asked again and now approves.
+    mock.pushResponse(toolReply("c3", "file_search", json{{"pattern", "*"}, {"path", refused.path.u8string()}}));
+    mock.pushResponse(answer("Found notes.txt."));
+
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asks = 0;
+    bool allow = false;
+    agent.setPathAccessPrompt([&asks, &allow](const std::string&) {
+        ++asks;
+        return allow;
+    });
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+
+    agent.processQuery("Check the folder.");
+    EXPECT_EQ(asks, 1) << "second call in the same turn must not re-prompt";
+
+    allow = true;
+    const json turn2 = agent.processQuery("Okay, try the folder again now.");
+    EXPECT_EQ(asks, 2) << "a new user turn clears refused-folder memory";
+    EXPECT_NE(turn2.value("result", "").find("notes.txt"), std::string::npos) << turn2.dump();
+}
