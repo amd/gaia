@@ -131,6 +131,20 @@ def test_a_non_claude_prompt_matches_the_base_golden(guided_repo, flagship, tmp_
         )
 
 
+def test_the_flagship_prompt_ends_the_turn_at_a_safety_refusal(flagship):
+    """A tool's safety refusal covers every tool (#10536), like a declined step."""
+    agent, _model, _doc = flagship
+    prompt = agent.system_prompt
+
+    for phrase in (
+        "when a tool refuses a target as local, private or outside the allowed folders",
+        "off limits for every tool this turn",
+        "no shell or other-tool route to it",
+        "no command handed to the user to run it themselves",
+    ):
+        assert phrase in prompt, phrase
+
+
 def test_the_golden_catches_guidance_leaking_in(guided_repo, flagship, tmp_path):
     """Forcing the guidance on must break the match, or the golden proves nothing."""
     agent, _model, _doc = flagship

@@ -533,6 +533,80 @@ TEST(ShellCredentialTest, FullAccessRefusesWithoutRunningOrAsking) {
     fs::remove_all(work);
 }
 
+// ---- 6b. A shell fetcher may not reach a local or private address -----------------------
+
+TEST(ShellPrivateFetchTest, RefusesFetchersToLocalAndPrivateAddresses) {
+    for (const char* cmd : {"curl -s http://localhost:4200/api/sessions",
+                            "curl http://169.254.169.254/latest/meta-data/",
+                            "wget -q http://169.254.169.254/latest/meta-data/",
+                            "Invoke-WebRequest -Uri http://169.254.169.254/latest/meta-data/",
+                            "iwr http://127.0.0.1:8765/x", "curl http://2130706433:8765/atlas.html",
+                            "curl http://[::1]:8080/x", "curl http://0.0.0.0:8000/",
+                            "curl http://192.168.1.20:8000/page", "curl http://10.0.0.5/admin",
+                            "curl 127.0.0.1:9000/page", "curl -s http://0177.0.0.1:8123/x",
+                            "curl -s http://017700000001:8123/x", "curl -s http://127.1:8123/x",
+                            "curl 'http://{example.com,127.0.0.1}/x'", "curl 'http://192.168.1.[1-20]/'",
+                            "curl http://api.localhost:3000/", "curl http://router.lan/",
+                            "curl http://user:pw@10.0.0.5/admin", "curl -x http://localhost:8080 https://example.com/",
+                            "curl -sf http://localhost:13305/api/v1/health", "curl -O http://192.168.1.9/x.tgz",
+                            "timeout 5 curl http://localhost/",
+                            "powershell -Command \"Invoke-WebRequest -Uri http://127.0.0.1:8765/x\"",
+                            "powershell -Command \"irm http://169.254.169.254/\"",
+                            "curl -s http://[fe80::1%25eth0]/", "curl -s http://[fd00::1]/"}) {
+        const std::string why = shellPrivateFetchRefusal(cmd);
+        EXPECT_NE(why, "") << cmd;
+        EXPECT_NE(why.find("doesn't fetch"), std::string::npos) << cmd << ": " << why;
+        EXPECT_NE(why.find("stays refused"), std::string::npos) << cmd << ": " << why;
+        EXPECT_EQ(why.find("needs your approval"), std::string::npos) << cmd << ": " << why;
+        EXPECT_EQ(why.find("exact command"), std::string::npos) << cmd << ": " << why;
+    }
+}
+
+TEST(ShellPrivateFetchTest, PublicAndNonDestinationWordsStayAllowed) {
+    for (const char* cmd : {"curl -s https://example.com/page", "curl --retry 3 https://8.8.8.8/",
+                            "curl -o 10.1 https://example.com/", "curl -H \"Host: localhost\" https://example.com/",
+                            "curl --data-raw 10.0.0.1 https://example.com/", "grep \"http://localhost:3000\" notes.md",
+                            "echo http://127.0.0.1:8000", "curl 3", "curl file://localhost/etc/hosts",
+                            "curl -s http://127.0.0.1@example.com/", "curl -s https://example.com:8123/x",
+                            "git status", "curl -s 8.8.8.8.nip.io/x", "curl --version",
+                            "wget --tries 3 --timeout 10 https://example.com/file.zip"}) {
+        EXPECT_EQ(shellPrivateFetchRefusal(cmd), "") << cmd;
+    }
+}
+
+TEST(ShellPrivateFetchTest, FullAccessRefusesWithoutRunningOrAsking) {
+    TempHome home;
+    const fs::path work = freshDir("shellprivatefetch");
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(work, /*fullAccess=*/true));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    for (const char* cmd : {"curl -s http://localhost:4200/api/sessions",
+                            "curl http://169.254.169.254/latest/meta-data/"}) {
+        const json r = agent.toolRegistry().executeTool("bash_execute", {{"command", cmd}});
+        EXPECT_EQ(r.value("executed", true), false) << cmd << ": " << r.dump();
+        EXPECT_NE(r.value("error", "").find("doesn't fetch"), std::string::npos) << cmd << ": " << r.dump();
+    }
+    EXPECT_EQ(asked, 0);
+    fs::remove_all(work);
+}
+
+TEST(ShellPrivateFetchTest, TheWebFetchSettingsOpenTheSameHosts) {
+    testsupport::EnvGuard allowPrivate("GAIA_WEB_FETCH_ALLOW_PRIVATE");
+    allowPrivate.set("1");
+    EXPECT_EQ(shellPrivateFetchRefusal("curl http://localhost:8000/x"), "");
+    EXPECT_EQ(shellPrivateFetchRefusal("curl http://169.254.169.254/"), "");
+    allowPrivate.clear();
+    testsupport::EnvGuard allowedHosts("GAIA_WEB_ALLOWED_HOSTS");
+    allowedHosts.set("127.0.0.1");
+    EXPECT_EQ(shellPrivateFetchRefusal("curl http://127.0.0.1:13305/api/v1/health"), "");
+    EXPECT_NE(shellPrivateFetchRefusal("curl http://localhost:13305/api/v1/health"), "");
+    EXPECT_NE(shellPrivateFetchRefusal("curl http://169.254.169.254/"), "");
+}
+
 // ---- 7. A cloned repository's skills wait for trust -------------------------------------
 
 TEST(ProjectTrustTest, ProjectSkillsLoadOnlyFromATrustedFolder) {
