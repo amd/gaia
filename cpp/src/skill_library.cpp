@@ -13,6 +13,7 @@
 #include <sstream>
 #include <vector>
 
+#include "gaia/context_eviction.h"
 #include "gaia/http_client.h"
 #include "gaia/json_utils.h"
 #include "gaia/process.h"
@@ -703,7 +704,7 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
     return s;
 }
 
-void SkillLibrary::registerTools(ToolRegistry& registry) {
+void SkillLibrary::registerTools(ToolRegistry& registry, std::function<void()> onUnloaded) {
     ToolInfo list;
     list.name = "list_skills";
     list.description =
@@ -762,6 +763,96 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         return out;
     };
     registry.registerTool(std::move(load));
+
+    ToolInfo unload;
+    unload.name = "unload_skill";
+    unload.description =
+        "Stop using a loaded skill: its instructions leave the prompt. The skill stays installed, "
+        "and load_skill brings it back.";
+    unload.parameters = {{"name", ToolParamType::STRING, true, "Skill name, as shown by skill_status."}};
+    unload.policy = ToolPolicy::ALLOW;
+    unload.onDemand = true;
+    unload.callback = [this, onUnloaded](const json& args) -> json {
+        const auto given = args.find("name");
+        const std::string name = given != args.end() && given->is_string() ? given->get<std::string>() : "";
+        if (!unloadEverywhere(name)) {
+            const std::vector<std::string> loaded = loadedNames();
+            std::string list;
+            for (const auto& n : loaded) list += (list.empty() ? "" : ", ") + n;
+            return json{{"status", "error"},
+                        {"error", "Skill '" + name + "' is not loaded, so there is nothing to unload. Currently "
+                                  "loaded: " + (list.empty() ? std::string("(none)") : list) +
+                                  ". Call skill_status to see the loaded skills, or list_skills to see what "
+                                  "is installed."}};
+        }
+        if (onUnloaded) onUnloaded();
+        return json{{"status", "success"},
+                    {"name", name},
+                    {"loaded_skills", loadedNames()},
+                    {"prompt_tokens_estimate", estimateTokens(renderPrompt())}};
+    };
+    registry.registerTool(std::move(unload));
+
+    ToolInfo status;
+    status.name = "skill_status";
+    status.description =
+        "Report which skills are loaded right now and what their instructions cost in prompt tokens. Use it "
+        "to decide whether to unload one before loading more.";
+    status.policy = ToolPolicy::ALLOW;
+    status.onDemand = true;
+    status.callback = [this](const json&) -> json {
+        json loaded = json::array();
+        std::set<std::string> held;
+        {
+            std::lock_guard<std::mutex> lock(loadedMutex_);
+            for (const auto& [name, skill] : loaded_) {
+                held.insert(name);
+                loaded.push_back({{"name", name},
+                                  {"description", skill.description},
+                                  {"security_tier", skill.securityTier()},
+                                  {"in_prompt", true},
+                                  {"prompt_tokens_estimate", estimateTokens(learnedBody(skill, nullptr))}});
+            }
+            for (const auto& [name, skill] : skills_) {
+                if (held.count(name) || !opened_.count(skill.directory())) continue;
+                held.insert(name);
+                // Opened with load_skill: its text is in the chat, not in every request's prompt.
+                loaded.push_back({{"name", name},
+                                  {"description", skill.description},
+                                  {"security_tier", skill.securityTier()},
+                                  {"in_prompt", false},
+                                  {"prompt_tokens_estimate", 0}});
+            }
+        }
+        json rest = json::array();
+        for (const auto& [name, skill] : skills_) {
+            if (!held.count(name)) rest.push_back(name);
+        }
+        return json{{"status", "success"},
+                    {"loaded_count", loaded.size()},
+                    {"loaded", loaded},
+                    {"total_prompt_tokens_estimate", estimateTokens(renderPrompt())},
+                    {"installed_not_loaded", rest}};
+    };
+    registry.registerTool(std::move(status));
+}
+
+std::vector<std::string> SkillLibrary::loadedNames() const {
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    std::set<std::string> names;
+    for (const auto& [name, skill] : loaded_) names.insert(name);
+    for (const auto& [name, skill] : skills_) {
+        if (opened_.count(skill.directory())) names.insert(name);
+    }
+    return {names.begin(), names.end()};
+}
+
+bool SkillLibrary::unloadEverywhere(const std::string& name) {
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    bool any = loaded_.erase(name) > 0;
+    const auto it = skills_.find(name);
+    if (it != skills_.end()) any = opened_.erase(it->second.directory()) > 0 || any;
+    return any;
 }
 
 std::string SkillLibrary::userRoot() {

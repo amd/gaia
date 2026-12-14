@@ -124,8 +124,13 @@ public:
     /// `applied` receives how many changes took effect.
     Skill loadEffective(const std::string& name, size_t* applied = nullptr) const;
 
-    /// list_skills and load_skill.
-    void registerTools(ToolRegistry& registry);
+    /// list_skills and load_skill, plus unload_skill and skill_status on demand.
+    /// `onUnloaded` runs after a skill leaves the prompt, so the caller can rebuild it.
+    void registerTools(ToolRegistry& registry, std::function<void()> onUnloaded = {});
+
+    /// Drop `name` from the prompt and from the folders opened with load_skill. The skill
+    /// stays installed. False when it was neither loaded nor opened.
+    bool unloadEverywhere(const std::string& name);
 
     /// The user root (~/.gaia/skills, or $GAIA_HOME/skills).
     static std::string userRoot();
@@ -176,6 +181,9 @@ public:
     bool unloadSkill(const std::string& name) override;
     bool isLoaded(const std::string& name) const override;
     std::string loadedVersion(const std::string& name) const override;
+
+    /// Names of the skills loaded into requests or opened with load_skill, sorted.
+    std::vector<std::string> loadedNames() const;
 
     /// The folder of each skill loaded into requests or opened with load_skill, that came from disk.
     std::vector<std::string> loadedDirectories() const;

@@ -636,7 +636,7 @@ void GaiaAgent::registerTools() {
                                                 : std::function<std::string(const std::string&)>());
     }
     if (skills_ && !skills_->skills().empty()) {
-        skills_->registerTools(toolRegistry());
+        skills_->registerTools(toolRegistry(), [this] { rebuildSystemPrompt(); });
         skillToolsRegistered_ = true;
     }
     if (memory_) {
@@ -1820,10 +1820,10 @@ void GaiaAgent::onTurnStart() {
         // With skills off the library holds only the configured set: no skill tools to offer.
         const bool hasSkills = options_.skills && !skills_->skills().empty();
         if (hasSkills && !skillToolsRegistered_) {
-            skills_->registerTools(toolRegistry());
+            skills_->registerTools(toolRegistry(), [this] { rebuildSystemPrompt(); });
             skillToolsRegistered_ = true;
         }
-        for (const char* name : {"list_skills", "load_skill"}) {
+        for (const char* name : {"list_skills", "load_skill", "unload_skill", "skill_status"}) {
             if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != hasSkills) {
                 toolRegistry().setEnabled(name, hasSkills);
             }

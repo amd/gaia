@@ -388,8 +388,7 @@
       "batch": "A"
     },
     "skill_status": {
-      "outcome": "port",
-      "batch": "A"
+      "outcome": "ported"
     },
     "sleep": {
       "outcome": "ported"
@@ -415,8 +414,7 @@
       "batch": "C"
     },
     "unload_skill": {
-      "outcome": "port",
-      "batch": "A"
+      "outcome": "ported"
     },
     "update_memory": {
       "outcome": "ported"

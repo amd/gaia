@@ -654,3 +654,66 @@ TEST(SkillLibraryTest, ParseSkillCommandReadsTheSharedCasesAsPythonDoes) {
     EXPECT_GT(checked, 30);
     EXPECT_EQ(differed, unicodeSpaces) << "gaiacpp now reads a listed case as Python does: take it off the list";
 }
+
+TEST(SkillLibraryTest, UnloadSkillTakesASkillOutOfThePromptAndStatusShowsIt) {
+    TempTree t;
+    t.skill("user", "data-explore", "Explore a dataset", "Step one: look at the columns.");
+    t.skill("user", "tidy-notes", "Tidy notes", "Sort the notes by date.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    int rebuilt = 0;
+    lib.registerTools(reg, [&rebuilt] { ++rebuilt; });
+    for (const char* name : {"unload_skill", "skill_status"}) {
+        ASSERT_TRUE(reg.hasTool(name)) << name;
+        EXPECT_FALSE(reg.isListed(name)) << name << " is on demand";
+    }
+
+    ASSERT_TRUE(lib.loadSkill("data-explore"));
+    ASSERT_EQ(reg.executeTool("load_skill", json{{"name", "tidy-notes"}}).value("status", ""), "success");
+    ASSERT_NE(lib.renderPrompt().find("look at the columns"), std::string::npos);
+
+    json status = reg.executeTool("skill_status", json::object());
+    ASSERT_EQ(status.value("status", ""), "success") << status.dump();
+    EXPECT_EQ(status.value("loaded_count", 0), 2);
+    EXPECT_TRUE(status["installed_not_loaded"].empty());
+    for (const auto& row : status["loaded"]) {
+        const bool inPrompt = row.value("name", "") == "data-explore";
+        EXPECT_EQ(row.value("in_prompt", !inPrompt), inPrompt) << row.dump();
+        EXPECT_EQ(row.value("prompt_tokens_estimate", 0) > 0, inPrompt) << row.dump();
+    }
+
+    json gone = reg.executeTool("unload_skill", json{{"name", "data-explore"}});
+    EXPECT_EQ(gone.value("status", ""), "success") << gone.dump();
+    EXPECT_EQ(gone["loaded_skills"], json::array({"tidy-notes"}));
+    EXPECT_EQ(rebuilt, 1) << "the prompt is rebuilt once the skill leaves it";
+    EXPECT_EQ(lib.renderPrompt().find("look at the columns"), std::string::npos);
+    EXPECT_FALSE(lib.isLoaded("data-explore"));
+    EXPECT_TRUE(lib.skills().count("data-explore")) << "still installed";
+
+    // A skill opened with load_skill gives up its folder too.
+    EXPECT_EQ(lib.loadedDirectories().size(), 1u);
+    EXPECT_EQ(reg.executeTool("unload_skill", json{{"name", "tidy-notes"}}).value("status", ""), "success");
+    EXPECT_TRUE(lib.loadedDirectories().empty());
+
+    status = reg.executeTool("skill_status", json::object());
+    EXPECT_EQ(status.value("loaded_count", -1), 0);
+    EXPECT_EQ(status["installed_not_loaded"], json::array({"data-explore", "tidy-notes"}));
+}
+
+TEST(SkillLibraryTest, UnloadingASkillThatIsNotLoadedSaysWhatIs) {
+    TempTree t;
+    t.skill("user", "data-explore", "Explore a dataset", "Body.");
+    t.skill("user", "tidy-notes", "Tidy notes", "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    int rebuilt = 0;
+    lib.registerTools(reg, [&rebuilt] { ++rebuilt; });
+    ASSERT_TRUE(lib.loadSkill("tidy-notes"));
+    for (const json& args : {json{{"name", "data-explore"}}, json{{"name", "nope"}}}) {
+        const json r = reg.executeTool("unload_skill", args);
+        EXPECT_EQ(r.value("status", ""), "error") << args.dump();
+        EXPECT_NE(r.value("error", "").find("Currently loaded: tidy-notes"), std::string::npos) << r.dump();
+    }
+    EXPECT_EQ(rebuilt, 0);
+    EXPECT_TRUE(lib.isLoaded("tidy-notes"));
+}
