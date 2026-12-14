@@ -501,10 +501,13 @@ python -m gaia.ui.server --port 4200 --host 127.0.0.1
 gaia eval agent --category rag_quality
 # → prints an ABSOLUTE path, e.g.  Output: /…/gaia/eval/results/<run-id>/   ← use it as printed, + /scorecard.json
 
-# Compare to the committed baseline (same agent, same EVAL_MODEL). `--compare`
-# only DIFFS scorecards (BASELINE CURRENT) — it does NOT run an eval.
+# Compare to the committed baseline of the model you ran (same agent, same
+# EVAL_MODEL). `--compare` only DIFFS scorecards (BASELINE CURRENT) — it does NOT
+# run an eval. A local Qwen4 run uses gaia-flagship-qwen/; that baseline is empty
+# until a full sweep fills it, so until then a local Qwen4 run has nothing to compare
+# against. gaia-flagship/ is for a Gemma-4-E4B run only.
 gaia eval agent --compare \
-  tests/fixtures/eval_baselines/gaia-flagship/scorecard_rag_quality.json \
+  tests/fixtures/eval_baselines/gaia-flagship-qwen/scorecard_rag_quality.json \
   <printed-output-path>/scorecard.json
 ```
 
