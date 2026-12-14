@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
+import { flushSync } from 'react-dom';
 import { Activity, Edit3, Download, Upload, ArrowDown, FolderSearch, Clock } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
@@ -9,7 +10,7 @@ import { toolRowText } from './AgentActivity';
 import { agentEventToStep } from '../utils/streamSteps';
 import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
-import { TOOL_CALL_JSON_SAFETY_RE, carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, stripStreamingEnvelope } from '../utils/chatStream';
+import { carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, stripStreamingEnvelope } from '../utils/chatStream';
 import { useChatStore } from '../stores/chatStore';
 import { replyMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
@@ -81,6 +82,7 @@ import { followSlideEvent, settleSlideDraft, SLIDE_PREVIEW_ENABLED } from '../st
 import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn } from '../stores/artifactStore';
 import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
 import { chatDraftKey, clearSavedDraft, writeSavedDraft } from '../utils/savedDraft';
+import { stripToolCallJson } from '../utils/toolCallJson';
 import { useOpeningMessage } from '../hooks/useOpeningMessage';
 import { getT, useT } from '../i18n/useT';
 import { STOP_GRACE_MS } from '../utils/turnEnding.core';
@@ -122,6 +124,18 @@ interface SendOptions {
     reconnect?: number;
     /** Opens the chat, so it goes ahead of anything queued. */
     opening?: boolean;
+}
+
+/** Rows a long chat draws in its first frame; the older ones follow in the next task. */
+const FIRST_ROWS = 24;
+
+/** Run `fn` in a task of its own, after pending input; returns a cancel. A timer would do
+ *  the same, but Chromium slows timers to once a second in a hidden window. */
+function nextTask(fn: () => void): () => void {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => fn();
+    channel.port2.postMessage(null);
+    return () => { channel.port1.onmessage = null; channel.port1.close(); };
 }
 
 /** How long the note about the closed resource strip stays up. */
@@ -364,6 +378,19 @@ export function ChatView({ sessionId }: ChatViewProps) {
         sessionId, pendingPrompt, messages, messageCount: session?.message_count ?? 0,
         isLoadingMessages, initializing, mountedRef, send: sendMessageRef,
     });
+    // Opening a long chat draws its end first, so the reply the user came for paints at once;
+    // older turns follow in one render on the next task. Each commit costs in proportion
+    // to the whole transcript, so drawing them in batches takes far longer overall.
+    const [shownCount, setShownCount] = useState(FIRST_ROWS);
+    const allRows = shownCount >= rows.length;
+    const allRowsRef = useRef(allRows);
+    allRowsRef.current = allRows;
+    useEffect(() => {
+        if (allRows) return;
+        return nextTask(() => setShownCount(Number.MAX_SAFE_INTEGER));
+    }, [allRows, shownCount]);
+    const firstShown = Math.max(0, rows.length - shownCount);
+    const shownRows = firstShown ? rows.slice(firstShown) : rows;
 
     // Auto-scroll (throttled) — scrolls at most once per 100ms while
     // streaming, and also schedules a trailing scroll so the final chunk
@@ -389,7 +416,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // Always schedule a trailing scroll so the very last update is caught
         if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
         scrollTimerRef.current = setTimeout(doScroll, THROTTLE_MS);
-    }, [messages, streamingContent, agentSteps, isStreaming]);
+    }, [messages, streamingContent, agentSteps, isStreaming, allRows]);
 
     // Focus input
     useEffect(() => { inputRef.current?.focus(); }, [sessionId]);
@@ -484,7 +511,14 @@ export function ChatView({ sessionId }: ChatViewProps) {
         return () => window.clearTimeout(timer);
     }, [resourcesClosedNote, showResources]);
 
-    const jumpToMessage = useJumpToMessage(messagesScrollRef, isNearBottomRef);
+    const jumpToLoaded = useJumpToMessage(messagesScrollRef, isNearBottomRef);
+    const jumpToMessage = useCallback((messageId: number): boolean => {
+        if (jumpToLoaded(messageId)) return true;
+        if (allRowsRef.current) return false;
+        // An older turn not drawn yet: draw the rest now, then jump.
+        flushSync(() => setShownCount(Number.MAX_SAFE_INTEGER));
+        return jumpToLoaded(messageId);
+    }, [jumpToLoaded]);
 
     const scrollToBottom = useCallback(() => {
         isNearBottomRef.current = true;
@@ -805,8 +839,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         }
                     }
                     // Safety net: strip any tool-call JSON that leaked past the
-                    // backend SSE filter (see sse_handler.py _TOOL_CALL_JSON_RE).
-                    let cleaned = fullContent.replace(TOOL_CALL_JSON_SAFETY_RE, '').trim();
+                    // backend SSE filter (see sse_handler.py _TOOL_CALL_JSON_SUB_RE).
+                    let cleaned = stripToolCallJson(fullContent).trim();
                     // Strip LLM JSON envelope ({"thought":"...", "answer":"..."} format).
                     // This handles the case where the entire response is wrapped in JSON.
                     cleaned = stripStreamingEnvelope(cleaned);
@@ -1130,6 +1164,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         failed: event.failed ? true : undefined,
                         failure: event.failed ? event.failure : undefined,
                         agentProgram: event.failed ? event.agent_program : undefined,
+                        retryable: event.failed && typeof event.retryable === 'boolean' ? event.retryable : undefined,
                     };
                     if (historyNotice) historyNotices.set(assistantMsg.id, historyNotice);
                     settledIdsRef.current.add(assistantMsg.id);
@@ -1175,6 +1210,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                     failed: m.failed ?? prevMsgs.find((p) => p.id === m.id)?.failed,
                                     failure: m.failure ?? prevMsgs.find((p) => p.id === m.id)?.failure,
                                     agentProgram: m.agentProgram ?? prevMsgs.find((p) => p.id === m.id)?.agentProgram,
+                                    retryable: m.retryable ?? prevMsgs.find((p) => p.id === m.id)?.retryable,
                                 };
                             });
                             carryMessageKeys(prevMsgs, msgs, messageKeysRef.current);
@@ -1846,7 +1882,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         </div>
                     )}
 
-                    {rows.map((msg, idx) => {
+                    {shownRows.map((msg, shownIdx) => {
+                        const idx = shownIdx + firstShown;
                         const rowKey = messageKeysRef.current.get(msg.id) ?? msg.id;
                         const unsent = isUnsent(msg);
                         return (

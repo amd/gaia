@@ -208,6 +208,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_CONTEXT_SIZE` | library, gaiacpp | gaiacpp `32768`, library `16384` | Context window in tokens, as `--ctx-size` |
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
 | `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
+| `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_EVICT_KEEP` | library | `3` | Steps back whose tool results stay whole while they fit a quarter of the window |
 | `GAIA_EVICT_MIN_BATCH` | library | 15% of the window | Tokens the evictable results must add up to before they go, in one batch |
@@ -249,7 +250,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `LEMONADE_API_KEY` | library, gaiacpp | - | Endpoint key after `GAIA_API_KEY`; sent only to a loopback address or the server `LEMONADE_BASE_URL` names |
 | `LEMONADE_BASE_URL` | library, gaiacpp | `http://localhost:13305/api/v1` | Endpoint when nothing else names one, unless `GAIA_LEMONADE_EMBEDDED` is `1` |
 | `LEMONADE_MODEL` | library | - | `LemonadeClient`'s model when its config names none |
-| `NO_COLOR` | library | - | When set and not empty, the console's progress, errors and approval prompts carry no colour codes ([no-color.org](https://no-color.org)). Unset, they are coloured only on a terminal, never into a pipe or a file. The full-screen terminal UI keeps its own colours |
+| `NO_COLOR` | library | - | When set and not empty, the console's progress, errors and approval prompts carry no colour codes ([no-color.org](https://no-color.org)). Unset, they are coloured only on a terminal, never into a pipe or a file, and never in a `-p` run whose stdout is not a terminal or that has `--output-format json`. The full-screen terminal UI keeps its own colours |
 <!-- END cpp-env-vars -->
 
 **Example — enable streaming for a single run:**
@@ -300,6 +301,7 @@ cpp/
 ├── benchmarks/        # Performance benchmarks
 ├── packaging/         # Packages agent binaries and the Lemonade release archive
 ├── cmake/             # Package config, version (read from src/gaia/version.py), skill embedding
+├── prebuilt/          # Checksum pins for the prebuilt static OpenSSL
 ├── third_party/sqlite/  # Vendored SQLite amalgamation (see its README)
 └── triplets/          # vcpkg triplets
 ```

@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -67,21 +68,25 @@ struct GAIA_API LemonadeHealth {
 /// How many requests a loaded model serves at once.
 struct GAIA_API ModelCapacity {
     int slots = 0;        // llama.cpp slots; 0 when the server did not say
+    int contextSize = 0;  // the window the model was loaded with; 0 when not reported
+    bool sharedWindow = false;  // --kv-unified: every slot draws on the one window
     std::string recipe;   // "llamacpp", "flm", "cloud"; empty when not reported
     std::string unknown;  // why slots is 0 (empty when it is known)
 };
 
 // ---- Composite status ----
 
-/// Composite status from health + models endpoints.
+/// The server's status, read from /health.
 /// Mirrors Python LemonadeStatus dataclass.
 struct GAIA_API LemonadeStatus {
     bool running = false;
     std::string url;
     int contextSize = 0;
+    /// The models in memory: /health's all_models_loaded entries, each with its
+    /// model_name (else its checkpoint) repeated as "id". Downloaded models are listModels().
     std::vector<json> loadedModels;
     json healthData;
-    std::string error;
+    std::string error;  // why the server could not be reached (empty when it answered)
 };
 
 // ---- Model download ----
@@ -105,6 +110,23 @@ using PullProgressCallback = std::function<void(const PullProgress&)>;
 /// (Loom) the entry's max_context_window. Mirrors Python entry_ctx_size.
 GAIA_API int loadedContextSize(const json& entry);
 
+/// The window a hosted model gets when its catalogue entry lists none. Mirrors Python CLOUD_DEFAULT_CTX.
+inline constexpr int kHostedDefaultWindow = 131072;
+
+/// The window one /models catalogue entry is shown with, or 0 when it lists none: a cloud
+/// entry's max_context_window (its context_length is the window Lemonade last "loaded" it
+/// at), else its context_length. Only a positive whole number counts. Mirrors Python
+/// catalog_context_window.
+GAIA_API int catalogContextWindow(const json& entry);
+
+/// The user's max_context_tokens from GAIA's config.json, or 0 when windows are not capped.
+/// @throws std::runtime_error when it is neither 0 nor a whole number from 8,192 to 16,777,216
+GAIA_API int savedContextCap();
+
+/// A hosted model's window from what its catalogue lists (`listed`, 0 = none, then
+/// kHostedDefaultWindow), limited to `cap` when above 0.
+GAIA_API int hostedWindowFor(int listed, int cap);
+
 /// True when two Lemonade model ids name the same model: case, surrounding
 /// spaces and a leading "user." are ignored, and an empty id matches nothing.
 /// Mirrors Python _model_ids_match.
@@ -116,11 +138,11 @@ GAIA_API bool modelIdsMatch(const std::string& a, const std::string& b);
 ///   - isServerRunning()        → quick reachability check
 ///   - ready()                  → server running with status "ok"
 ///   - healthCheck()            → full status including loaded model + ctx size
-///   - getStatus()              → composite health + models status
+///   - getStatus()              → health plus the models in memory
 ///   - listModels()             → GET /models
 ///   - getModelDetails()        → GET /models/{id}
 ///   - unloadModel()            → POST /unload
-///   - checkModelLoaded()       → case-insensitive model search in listModels
+///   - checkModelLoaded()       → whether /health lists the model as in memory
 ///   - getStats()               → GET /stats
 ///   - getSystemInfo()          → GET /system-info
 ///   - setParams()              → POST /params
@@ -161,7 +183,9 @@ public:
     /// Fetch full health status (model id, context size, …).
     LemonadeHealth healthCheck();
 
-    /// Composite status from health + models endpoints.
+    /// Whether the server answers and which models it holds in memory, from /health.
+    /// Never throws: a server that cannot be reached is `running == false`, with
+    /// `error` saying why.
     /// Mirrors Python get_status().
     LemonadeStatus getStatus();
 
@@ -178,13 +202,12 @@ public:
 
     // ---- Model management ----
 
-    /// List models available on the server.
-    /// @param showAll  Also include models not currently loaded
+    /// List the models on the server: the downloaded ones, in memory or not.
+    /// @param showAll  Also include the catalog models that are not downloaded
     /// Mirrors Python list_models().
     json listModels(bool showAll = false);
 
-    /// Get details for a specific model by ID.
-    /// Mirrors Python get_model_details().
+    /// Get details for a specific model by ID (GET /models/{id}).
     json getModelDetails(const std::string& modelId);
 
     /// Unload a specific model (when modelName is non-empty) or all loaded models.
@@ -193,7 +216,10 @@ public:
     /// Mirrors Python unload_model().
     void unloadModel(const std::string& modelName = "", bool ignoreIfNotLoaded = false);
 
-    /// Return true if the given model is currently loaded (case-insensitive match).
+    /// True when /health lists the model as in memory, not merely downloaded. Names
+    /// are compared without case and without a leading "user.".
+    /// @throws HttpError when the server cannot be reached or answers with an error,
+    ///         std::runtime_error when its answer is not a JSON object.
     /// Mirrors Python check_model_loaded().
     bool checkModelLoaded(const std::string& modelId);
 
@@ -402,5 +428,16 @@ private:
     std::function<void(const ToolCall&)> toolCallCallback_;
     HttpClient http_;
 };
+
+/// modelId's entry in `client`'s catalogue: GET /models/{id}, else the whole catalogue. A json
+/// null when the server answered without one, nullopt when neither request was answered.
+/// With client.debug(), each failed request is printed to stderr after `logTag`.
+GAIA_API std::optional<json> catalogEntry(LemonadeClient& client, const std::string& modelId,
+                                          const std::string& logTag = "[Lemonade]");
+
+/// The window modelId gets when a hosted provider serves it and nobody chose one:
+/// hostedWindowFor(its catalogue window, savedContextCap()). Asks the server on every call;
+/// Agent::hostedContextWindow asks once per model.
+GAIA_API int hostedContextWindow(LemonadeClient& client, const std::string& modelId);
 
 } // namespace gaia

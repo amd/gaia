@@ -72,8 +72,7 @@ EvictionLimits evictionLimits(int window, long thresholdTokens, long minBatchTok
     }
     EvictionLimits limits;
     limits.threshold = thresholdTokens > 0 ? thresholdTokens : static_cast<long>(window * kEvictThresholdFraction);
-    const double share = window <= kEvictSmallWindow ? kEvictSmallWindowMinBatchFraction : kEvictMinBatchFraction;
-    limits.minBatch = minBatchTokens > 0 ? minBatchTokens : static_cast<long>(window * share);
+    limits.minBatch = minBatchTokens > 0 ? minBatchTokens : static_cast<long>(window * kEvictMinBatchFraction);
     limits.keepBudget = static_cast<long>(limits.threshold * kEvictKeepBudgetOfThreshold);
     return limits;
 }

@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -58,6 +59,13 @@ GAIA_API std::string stripReasoning(const std::string& text);
 /// `maxRun`. A backtracking pattern costs the square of such a run, so the checks
 /// never see one. Cuts fall on UTF-8 character boundaries.
 GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
+
+/// What kind of failure a model call's exception is, as `gaiacpp -p` reports it in
+/// `error_kind`: "model_unreachable" (no answer from the server), "model_missing"
+/// (the server lists no such model), "auth" (HTTP 401 or 403), "refused" (Local only
+/// blocked a cloud model), "limit" (the reply or time limit, or HTTP 429), or "" when
+/// it is none of those. Read from the exception's type and HTTP status, never its text.
+GAIA_API std::string errorKindOf(const std::exception& e);
 
 /// A result the final answer reports that the turn's record doesn't show.
 struct ClaimGap {
@@ -205,6 +213,7 @@ public:
     void clearHistory() {
         conversationHistory_.clear();
         toldHistoryDropped_ = false;
+        toldNoteNotPlaced_ = false;
         foldedPrefix_.reset();
         failedPrefix_.reset();
         summaryBackoff_ = false;
@@ -349,6 +358,11 @@ public:
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
     std::string cachedCloudProvider(const AgentConfig& cfg) const;
 
+    /// The window cfg's model gets on a hosted provider when nobody chose one: the window
+    /// the server's catalogue lists for it, else kHostedDefaultWindow, capped by the user's
+    /// max_context_tokens. The catalogue is asked once per model (gaia::hostedContextWindow).
+    int hostedContextWindow(const AgentConfig& cfg);
+
     // ---- Skill sets ----
 
     /// This agent's parsed `skills:` / `skill_sets:` declarations.
@@ -431,6 +445,11 @@ public:
 
     /// Get a copy of the current config (thread-safe snapshot).
     AgentConfig config() const;
+
+    /// Whether a final answer may be sent back to the model before it is accepted, so a
+    /// transport that can't take back streamed text holds the answer until the turn ends.
+    /// True for an unattended run's final check; an agent that reviews answers says so too.
+    virtual bool reviewsAnswers() const;
 
     /// Replace the entire config. Validates before applying; propagates to LemonadeClient.
     /// Throws std::invalid_argument if the config is invalid.
@@ -701,9 +720,9 @@ private:
     /// Whether `cfg.modelId` runs on a hosted provider rather than a local server.
     bool runsOnHostedProvider(const AgentConfig& cfg) const;
 
-    /// The window, in tokens, a turn on `cfg` is sized against: the loaded one, or a
-    /// hosted provider's.
-    int turnWindow(const AgentConfig& cfg, bool hosted) const;
+    /// The window, in tokens, a turn on `cfg` is sized against: the loaded one, or for a
+    /// hosted model whose window nobody chose, its provider's (hostedContextWindow).
+    int turnWindow(const AgentConfig& cfg, bool hosted);
 
     // ---- Execution Helpers ----
 
@@ -822,6 +841,7 @@ private:
         bool propsChecked = false;
         bool cloud = false;
         std::string cloudProvider;
+        int contextWindow = 0;  // catalogContextWindow of the entry, 0 = none listed
     };
     std::optional<ServerModelInfo> lookupServerModel(const AgentConfig& cfg);
 
@@ -831,6 +851,7 @@ private:
     mutable std::mutex serverModelInfoMutex_;
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
+    std::map<std::string, int> hostedWindows_;  // base URL + model id -> catalogue window (0 = none); same mutex
     int turnStep_ = 0;
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;
@@ -872,6 +893,8 @@ private:
     std::atomic<int> readPageChars_{1 << 30};  // a read_tool_output page's most JSON characters
     // Said once per conversation: the oldest turns no longer reach the model.
     bool toldHistoryDropped_ = false;
+    // Said once per conversation: turns were dropped with no user message left to carry the note.
+    bool toldNoteNotPlaced_ = false;
     // Said once: the window is too small for a summary, so old turns are dropped.
     bool toldSummaryFloor_ = false;
     // The history messages a summary stands for, so a host that sends the whole chat

@@ -11,6 +11,7 @@ import { ChatAgentRecovery } from './ChatAgentRecovery';
 import { NativeAgentFailedNotice } from './NativeAgentFailedNotice';
 import type { Comparison } from '../hooks/useAnswerComparison';
 import type { Message } from '../types';
+import { retryWontHelp } from '../utils/failedTurn';
 
 export interface TranscriptRowProps {
     message: Message;
@@ -60,7 +61,11 @@ export const TranscriptRow = memo(function TranscriptRow({
     const cutOff = msg.role === 'assistant' && turnEnding(msg.content, msg.stopState) === 'interrupted';
     const cutOffAfterTools = cutOff && !!splitCutOff(msg.content)?.tools;
     const stopped = msg.role === 'assistant' && msg.stopState === 'stopped' && !msg.stopError;
-    const canTryAgain = (msg.failed === true || cutOff || stopped) && !busy && !readOnly && isLast;
+    // A failed turn that cannot succeed on asking again offers no Try again (#7981):
+    // the server's classification when it saved one, else what its text says.
+    const failedRetryable = msg.failed === true
+        && (msg.retryable ?? !retryWontHelp(msg.content));
+    const canTryAgain = (failedRetryable || cutOff || stopped) && !busy && !readOnly && isLast;
     const canRetry = !canTryAgain && !busy && !comparing && !readOnly
         && msg.role === 'assistant' && isLast
         && !msg.stopState && !msg.failed && !isErrorContent(msg.content);

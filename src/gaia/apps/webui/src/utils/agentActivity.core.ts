@@ -117,6 +117,9 @@ function nameOnlyNarration(step: AgentStep): { detail?: string } | null {
 
 const MEMORY_WRITE_ROWS = new Set(['remember', 'update_memory', 'forget']);
 
+/** PRIVATE_MEMORY_PLACEHOLDER in event_narration.py: the server never sends a sensitive memory's text. */
+const PRIVATE_MEMORY_PLACEHOLDER = '[private]';
+
 /** "Saving to memory: <fact>" once the save succeeded: "Saved to memory: <fact>". Null for any other row. */
 function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Translate): string | null {
     if (step.active || step.success !== true || !step.narration || !bare || !MEMORY_WRITE_ROWS.has(bare)) return null;
@@ -124,7 +127,9 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     const doneKey = `tool.${bare}.done` as MessageKey;
     const prefix = `${tEn(activeKey)}: `;
     if (!step.narration.startsWith(prefix)) return null;
-    return t.bare('live.toolAction', { action: t(doneKey), detail: step.narration.slice(prefix.length) });
+    const detail = step.narration.slice(prefix.length);
+    if (bare === 'forget' && detail === PRIVATE_MEMORY_PLACEHOLDER) return t('tool.forget.doneSensitive');
+    return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
 /** The one plain line a tool row shows by default, and the live line while it runs. */
@@ -562,7 +567,11 @@ export function thoughtDurations(steps: AgentStep[]): Map<number, number> {
     let run: AgentStep[] = [];
     const close = (end?: number) => {
         const last = run[run.length - 1];
-        const span = end != null ? end - run[0].timestamp : last?.latencyMs;
+        // A saved step with no timestamp (0, from before stamps were kept)
+        // has no known start: fall back to a saved latency, else no duration
+        // at all rather than a span measured from zero.
+        const start = run[0].timestamp;
+        const span = end != null && start > 0 && end > 0 ? end - start : last?.latencyMs;
         if (span != null && span >= 0) for (const piece of run) out.set(piece.id, span);
         run = [];
     };

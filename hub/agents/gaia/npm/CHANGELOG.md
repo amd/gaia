@@ -8,6 +8,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`GET /health` reports `active_runs`.** The number of turns running or
+  waiting on an answer, so GAIA's background service never restarts the agent
+  on another program in the middle of someone's answer.
 - **Workspace access: a chat's folders without asking** (contract 2.35).
   `POST /v1/gaia/sessions/{session_id}/workspace` and `/query`'s
   `workspace_folders` turn it on for the given folders: file edits there, and
@@ -25,6 +28,25 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the folder the session was opened in, and the status ping lists the modes the
   agent offers in `permission_modes`.
 Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
+
+### Changed
+
+- **A project's Claude Code skills load only in a folder you trust.** In an
+  untrusted folder the agent leaves out its `.claude/skills` and ignores the
+  plugins its `.claude/settings.json` or `settings.local.json` turns on, and
+  names the fix: `gaia trust add <folder>`. `GET /v1/gaia/skills` still lists
+  those skills.
+- **Clearing old tool results starts sooner on 16K windows.** gaiacpp now clears in
+  batches of 15% of the window at every size, as gaiapy does, so a long turn with a
+  small model's full tool list no longer overflows before the first batch forms.
+
+### Fixed
+
+- **gaiacpp gives a hosted model its provider's context window.** A cloud model
+  (`fireworks.…`, `amd.…`, or one Lemonade routes to a provider) now runs at the
+  window Lemonade's catalogue lists for it, so a 200K model gets 200K and a 32K
+  model gets 32K instead of a flat 131,072. 131,072 is used only when the catalogue
+  lists none, and `max_context_tokens` caps it. A window you set still wins.
 
 ## [0.3.13]
 

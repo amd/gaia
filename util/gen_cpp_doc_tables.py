@@ -140,6 +140,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "-", "", replaced_by="GAIA_BASE_URL", note="Prints a warning"
     ),
     "GAIA_CPP_CTX_SIZE": EnvVar("-", "", replaced_by="GAIA_CONTEXT_SIZE"),
+    "GAIA_DAEMON_HOME": EnvVar(
+        "`$GAIA_HOME/host`",
+        "The GAIA daemon's folder, read to ask a running daemon to start a stopped "
+        "model server",
+    ),
     "GAIA_ENGINEERING_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_EVICT_KEEP": EnvVar(
         "`3`",
@@ -279,8 +284,9 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "When set and not empty, the console's progress, errors and approval prompts "
         "carry no colour codes ([no-color.org](https://no-color.org)). Unset, they are "
-        "coloured only on a terminal, never into a pipe or a file. The full-screen "
-        "terminal UI keeps its own colours",
+        "coloured only on a terminal, never into a pipe or a file, and never in a "
+        "`-p` run whose stdout is not a terminal or that has `--output-format json`. "
+        "The full-screen terminal UI keeps its own colours",
     ),
 }
 

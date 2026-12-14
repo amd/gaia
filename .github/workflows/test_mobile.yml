@@ -74,3 +74,15 @@ jobs:
       - name: Test
         working-directory: src/gaia/apps/mobile
         run: npm test
+
+  test-ios-transport:
+    name: iOS Transport XCTest
+    runs-on: macos-latest
+    timeout-minutes: 15
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test native iOS transport code
+        run: swift test --package-path src/gaia/apps/mobile/modules/gaia-transport

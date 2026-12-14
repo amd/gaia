@@ -10,7 +10,9 @@
 #include <filesystem>
 #include <iosfwd>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gaia/lemonade_client.h"
@@ -85,6 +87,19 @@ GaiaServer runningGaiaServer();
 /// server, GAIA's running server, GAIA's stopped server on its last port, then
 /// Lemonade's standard port. Throws when GAIA's config.json can't be read.
 GaiaServer resolveGaiaServer();
+
+/// `s` itself unless it is GaiaStopped. Then GAIA's running daemon (found in
+/// GAIA_DAEMON_HOME, else <GAIA_HOME>/host) is asked to start the server, as
+/// the TUI and gaiapy ask it, and the server it started is returned
+/// (GaiaRunning). With no daemon running, `s` is returned unchanged; a running
+/// daemon that can't start it throws, saying why and where its log is.
+/// Only for a run or a message that needs the model now: a probe never starts it.
+GaiaServer startStoppedGaiaServer(GaiaServer s);
+
+/// A running GAIA daemon couldn't start GAIA's stopped server.
+struct GaiaServerStartFailed : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 /// True when `url` is on the user's own server: lemonade_mode "external" picks the server
 /// (no LEMONADE_BASE_URL overrides it) and `url` (a bare origin gains /api/v1) has its scheme,
@@ -167,12 +182,19 @@ struct DownloadPrompt {
 /// The process's own terminal.
 DownloadPrompt terminalPrompt();
 
+/// A check before the run failed; `kind` is the `-p` record's `error_kind` for it.
+struct SetupError : std::runtime_error {
+    SetupError(std::string kind, const std::string& what) : std::runtime_error(what), kind(std::move(kind)) {}
+    std::string kind;
+};
+
 /// Before a run: the server answers as Lemonade does, and `model` is on disk.
 /// A server that replies with an error or something else is reported as that
 /// (its status, the key or address to fix), never as a server that is down. A
 /// model that is not downloaded is downloaded only after a yes (`yes`, or the
 /// question answered y); otherwise this throws and nothing is downloaded.
 /// Endpoints that are not Lemonade, and cloud models, are left to the server.
+/// Throws SetupError: "model_unreachable", "auth", "limit" (HTTP 429) or "model_missing".
 void checkServerAndModel(LemonadeClient& client, const std::string& model, const ServerOrigin& origin,
                          bool yes, const DownloadPrompt& prompt);
 

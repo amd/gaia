@@ -14,14 +14,6 @@ from gaia.agents.tools.rag_tools import SUMMARY_TYPES, RAGToolsMixin
 DOC = "/docs/handbook.pdf"
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 class _RagHost(RAGToolsMixin):
     def __init__(self):
         self.rag = MagicMock()

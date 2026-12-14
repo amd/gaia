@@ -233,6 +233,12 @@ export interface ConnectorRow {
     oauth_setup_fields: ConnectorConfigField[];
     /** Label, example and help for each ``mcp_env_keys`` entry. */
     config_fields?: ConnectorConfigField[];
+    /**
+     * GAIA can create this connector's credential itself (mint on Connect),
+     * so the tile offers **Generate** beside the paste field. Only connectors
+     * whose service exposes a key-creation endpoint set this.
+     */
+    can_generate?: boolean;
     /** The service's page that creates what the user pastes back (a pre-filled Slack app). */
     setup_url?: string | null;
     /**
@@ -473,7 +479,7 @@ export interface RetryResult {
 /** GET /api/chat/context: the meter's numbers, or why there are none yet. */
 export type ContextUsageResult =
     | ({ available: true } & ContextUsage)
-    | { available: false; reason: string; reason_code?: string };
+    | { available: false; reason: string; reason_code?: string; reason_detail?: string };
 
 /** POST /api/chat/retry-with/choose: which answer the chat now continues from. */
 export type RetryChoice = { kept: 'original' } | {
@@ -509,10 +515,12 @@ export interface Message {
     stalled?: boolean;
     /** Client-side: the raw error, to recognize the server's saved copy of this failure. */
     failureText?: string;
-    /** Client-side: the cause a failed turn named (`done.failure`), for its fix. */
+    /** The cause a failed turn named, saved by the server or carried on `done`, for its fix. */
     failure?: string;
     /** Client-side: `gaiacpp` when the failed turn ran on the native agent (`done.agent_program`). */
     agentProgram?: string;
+    /** Server-saved or on `done`: whether asking again could succeed. Absent is unknown, and Try again stays. */
+    retryable?: boolean;
     /** Set when this turn pushed older turns out of the model's view. */
     historyNotice?: string;
     /** Sources, files and data flow of the turn, for the side rail (#5222). */
@@ -614,6 +622,8 @@ export interface AgentProgram {
 export interface AgentPrograms {
     /** The saved choice as written; may name a harness this version can't run (none of `programs`). */
     current: string;
+    /** The program the GAIA agent runs on right now; null when it isn't running. Can differ from `current`. */
+    running?: string | null;
     programs: AgentProgram[];
     download: AgentDownload;
 }
@@ -710,6 +720,10 @@ export interface SystemStatus {
     start_instruction?: string | null;
     /** Shell command, or null on hosts started from a GUI (tray / app). */
     start_command?: string | null;
+    /** Structured start hint: a stable code, words it in the UI language. */
+    start_hint_key?: string | null;
+    /** Parts of the hint above (address, commands, context size). */
+    start_hint_params?: Record<string, string | number>;
     model_loaded: string | null;
     embedding_model_loaded: boolean;
     disk_space_gb: number;
@@ -921,6 +935,10 @@ export interface AgentStep {
     label: string;
     /** Detailed content shown when expanded. */
     detail?: string;
+    /** A structured warning's locale key (#7116); rendered over `label` when known. */
+    key?: string;
+    /** Interpolation params for `key`, as the backend sent them. */
+    params?: Record<string, string>;
     /** Tool name (for type='tool'). */
     tool?: string;
     /** Governance decision (for type='policy_alert'). */

@@ -68,6 +68,10 @@ public:
     /// This workspace with the read-only roots added as roots, for judging a read and never a write.
     std::shared_ptr<const Workspace> forReading() const;
 
+    /// True when `real` (as locate() resolves it) lies only in a read-only root of a forReading()
+    /// view: it may be read there, never made or changed.
+    bool readOnlyAt(const std::string& real) const;
+
     /// checkPath(), with the location to ask the user about.
     Outside judgePath(const std::string& path) const;
 
@@ -145,11 +149,13 @@ public:
 
     /// Wrap a shell tool so its command argument must pass checkCommand(), unless
     /// `provenInside` says the call only reads what the roots hold. `shellCwd` names where
-    /// the shell stands, for a relative `cd`; unset means the process's folder.
-    static ToolInfo confineShell(ToolInfo tool, std::shared_ptr<const Workspace> ws,
-                                 std::string commandArg = "command", bool posixShell = true,
-                                 std::function<bool(const json&)> provenInside = nullptr,
-                                 std::function<std::string()> shellCwd = nullptr);
+    /// the shell stands, for a relative `cd`; unset means the process's folder. `scopeFor`, when
+    /// set, names the workspace a command is checked against (a read view); unset means `ws`.
+    static ToolInfo confineShell(
+        ToolInfo tool, std::shared_ptr<const Workspace> ws, std::string commandArg = "command",
+        bool posixShell = true, std::function<bool(const json&)> provenInside = nullptr,
+        std::function<std::string()> shellCwd = nullptr,
+        std::function<std::shared_ptr<const Workspace>(const std::string& command)> scopeFor = nullptr);
 
 private:
     std::string refusal(const std::string& path) const;
@@ -158,10 +164,11 @@ private:
 
     std::optional<std::vector<std::string>> ceiling_;  // GAIA_ALLOWED_PATHS, spelled; set once
 
-    mutable std::mutex mu_;  // guards roots_, remedy_ and readOnly_
+    mutable std::mutex mu_;  // guards roots_, remedy_, readOnly_ and readOnlyRoots_
     std::vector<std::string> roots_;
     std::string remedy_;
     std::function<std::vector<std::string>()> readOnly_;
+    std::vector<std::string> readOnlyRoots_;  // the roots of a forReading() view that are read-only
 };
 
 } // namespace gaia

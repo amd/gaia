@@ -29,8 +29,13 @@ function toolAction(text: string): MessageKey | undefined {
 export function splitToolAction(t: Translate, line: string): [string, string] | null {
     const m = /^(.+?): (.+)$/s.exec(line);
     if (!m) return null;
+    const action = stripIsolates(m[1]);
     for (const key of toolActionMap().values()) {
-        if (stripIsolates(t(key)) === stripIsolates(m[1])) return [m[1], m[2]];
+        // A finished row opens with the past tense ("Deleted from memory").
+        const done = key.replace(/\.active$/, '.done') as MessageKey;
+        if (stripIsolates(t(key)) === action || (done in enMessages && stripIsolates(t(done)) === action)) {
+            return [m[1], m[2]];
+        }
     }
     return null;
 }

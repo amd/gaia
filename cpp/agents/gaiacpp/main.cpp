@@ -45,6 +45,7 @@
 #include <gaia/session.h>
 
 #include "auto_approve.h"
+#include "delegation.h"
 #include "embedded_skills.h"
 #include "gaia/security.h"
 #include "gaia_agent.h"
@@ -285,7 +286,7 @@ void printUsage() {
         "                            of the ones connected in GAIA\n"
         "  --vision-model ID         Model analyze_image uses (default: the main model)\n"
         "  --transcribe-model ID     Whisper model for transcribe_audio (e.g. Whisper-Base on Lemonade)\n"
-        "  --image-model ID          Image model for generate_image (e.g. SDXL-Turbo on Lemonade)\n"
+        "  --image-model ID          Override the image model (default: image_model in config.json, else SDXL-Turbo); also enables image tools on compact models\n"
         "  --embedding-model ID      Embedding model for document search (default with\n"
         "                            --provider fireworks; otherwise keyword search)\n"
         "  --config FILE             Settings file (default $GAIACPP_CONFIG, else\n"
@@ -325,6 +326,9 @@ void printUsage() {
         "                            Run gated tools (shell, writes, web) without asking.\n"
         "                            Without it, headless runs deny them. A shell command\n"
         "                            GAIA can't check still needs --full-access.\n"
+        "  --accept-edits            With -p or --stdio: file edits inside the working\n"
+        "                            directory run without asking. Every other gated tool\n"
+        "                            still asks (with --stdio) or is refused (with -p)\n"
         "  --yolo                    --full-access and --dangerously-skip-permissions:\n"
         "                            nothing asks and nothing is confined (with --stdio:\n"
         "                            only a command GAIA can't check asks; the tools stay\n"
@@ -346,8 +350,6 @@ void printUsage() {
         "  --full-access             With --stdio: approval prompts off. The tools stay\n"
         "                            inside the working directory and --allow-dir, and a\n"
         "                            shell command GAIA can't check still asks\n"
-        "  --accept-edits            File edits inside the working directory run\n"
-        "                            without asking; everything else still asks\n"
         "  --dev                     Step-by-step status events, debug lines on stderr\n"
         "Other:\n"
         "  --debug, -v/--version, -h/--help\n\n"
@@ -669,9 +671,10 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
         usageError("--output-format must be text or json");
     }
-    if (cli.mode != Cli::Mode::Stdio && (cli.acceptEdits || cli.dev)) {
-        usageError("--accept-edits and --dev go with --stdio");
+    if (cli.acceptEdits && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Print) {
+        usageError("--accept-edits goes with --stdio or -p");
     }
+    if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
     return cli;
 }
 
@@ -697,7 +700,6 @@ void applyProvider(gaia::json& merged, const std::string& provider, const std::s
         merged["baseUrl"] = kFireworksUrl;
         merged["apiKeyEnv"] = "FIREWORKS_API_KEY";
         merged["nativeToolCalls"] = "always";
-        merged["contextSize"] = 131072;
         merged["embeddingModel"] = "nomic-ai/nomic-embed-text-v1.5";
     } else if (provider != "lemonade") {
         throw std::runtime_error(where + ": provider must be lemonade or fireworks, got '" +
@@ -953,12 +955,16 @@ struct Settings {
     // Effort chosen explicitly by --effort, GAIA_REASONING_EFFORT, or gaiacpp's settings file.
     std::string launchEffort;
     std::string appendSystemPrompt;  // the settings file's "appendSystemPrompt" (-p only)
+    bool windowSet = false;  // --ctx-size, GAIA_CONTEXT_SIZE or the settings file chose the window
 };
+
+// The window a model starts from when nobody set one, before its own floor.
+constexpr int kUnsetWindow = 32768;
 
 Settings buildSettings(const Cli& cli) {
     // The model and server default to what GAIA set up, resolved below only when nothing names them.
     gaia::ServerOrigin server;
-    gaia::json merged = {{"contextSize", 32768},
+    gaia::json merged = {{"contextSize", kUnsetWindow},
                          // No message-count cap: history is fitted to the loaded window instead.
                          {"maxHistoryMessages", 0},
                          {"temperature", 0.2},
@@ -997,7 +1003,7 @@ Settings buildSettings(const Cli& cli) {
             mcpConfig = m.string();
             j.erase("mcpConfig");
         }
-        fileSetsWindow = j.contains("contextSize") || j.contains("provider");
+        fileSetsWindow = j.contains("contextSize");
         if (j.contains("provider")) {
             provider = j["provider"].get<std::string>();
             applyProvider(merged, provider, "Settings file " + file.string());
@@ -1088,8 +1094,7 @@ Settings buildSettings(const Cli& cli) {
     // --mcp contacts no model, so it reads nothing of GAIA's.
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
     const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
-    const bool windowGiven = fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0 ||
-                             !cli.provider.empty();
+    const bool windowGiven = fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0;
     // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
     const bool appChild = cli.mode == Cli::Mode::Stdio;
     const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;
@@ -1129,7 +1134,7 @@ Settings buildSettings(const Cli& cli) {
     gaia::GaiaServer gaiaServer = reachesModel ? gaia::runningGaiaServer() : gaia::GaiaServer{};
     if (!reachesModel && !merged.contains("baseUrl")) merged["baseUrl"] = gaia::defaultBaseUrl();
     if (!merged.contains("baseUrl")) {
-        gaiaServer = resolvedServer ? *resolvedServer : gaia::resolveGaiaServer();
+        gaiaServer = gaia::startStoppedGaiaServer(resolvedServer ? *resolvedServer : gaia::resolveGaiaServer());
         merged["baseUrl"] = gaiaServer.baseUrl;
         server = gaiaServer.origin;
     }
@@ -1145,16 +1150,19 @@ Settings buildSettings(const Cli& cli) {
         const std::string saved = gaia::savedThinkingLevel(model);
         if (!saved.empty()) merged["reasoningEffort"] = saved;
     }
-    if (!windowGiven && (model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0)) {
-        merged["contextSize"] = 131072;
-    } else if (!windowGiven) {
-        // A model GAIA lists is never loaded below the window GAIA guarantees it. This is the
-        // launch model; the sidecar applies the same floor to each turn's model. A --stdio
-        // /model switch keeps this launch window and is not floored again.
-        merged["contextSize"] = (std::max)(merged["contextSize"].get<int>(), gaia::knownMinContext(model));
+    // A hosted model gets its provider's window, read off its server's catalogue once the key is
+    // known; a model GAIA lists is never loaded below the window GAIA guarantees it. The sidecar
+    // and a --stdio /model switch size the same way.
+    const bool hostedUnset = !windowGiven && reachesModel &&
+                             (provider == "fireworks" || gaia::isHostedModel(model, merged.value("baseUrl", "")));
+    if (!windowGiven && !hostedUnset) {
+        const int base = merged["contextSize"].get<int>();
+        merged["contextSize"] =
+            gaia::unsetWindowFor(model, merged.value("baseUrl", ""), base, false, [base] { return base; });
     }
 
     Settings s;
+    s.windowSet = windowGiven;
     if (merged.contains("appendSystemPrompt")) {
         // Read by -p only; every other mode ignores the key with a note, blank or not.
         if (cli.mode == Cli::Mode::Print) {
@@ -1255,6 +1263,14 @@ Settings buildSettings(const Cli& cli) {
     }
     // Without a model, --mcp reports a missing key only from a tool that needs one.
     if (reachesModel) (void)gaia::resolveApiKey(s.cfg);
+    s.cfg.contextSizeChosen = windowGiven;
+    if (hostedUnset) {
+        gaia::LemonadeClient catalogue(
+            gaia::LemonadeClientConfig{s.cfg.baseUrl, s.cfg.modelId, s.cfg.contextSize, s.cfg.debug});
+        catalogue.setApiKey(gaia::resolveApiKey(s.cfg), s.cfg.apiKeyHeader);
+        s.cfg.contextSize = gaia::hostedContextWindow(catalogue, s.cfg.modelId);
+        if (s.cfg.maxTokensFromWindow) s.cfg.maxTokens = gaia::localMaxOutputTokens(s.cfg.contextSize);
+    }
     gaia::noteKeySource(s.server, s.cfg, gaiaKey);
     return s;
 }
@@ -1501,6 +1517,7 @@ int runStdio(const Cli& cli) {
         so.memory = options.memory;
         so.nativeTools = launchMode;
         so.launchEffort = settings.launchEffort;
+        so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
         gaia::StdioServer server(agent, std::cin, wire, so);
@@ -1702,7 +1719,22 @@ std::string unattendedRefusal(const std::string& tool) {
            "nobody to ask. " + remedy;
 }
 
+// The -p record's error_kind: why the run failed, in words a caller can branch on; null when it didn't.
+gaia::json printErrorKind(bool isError, const std::string& status, bool refused, const gaia::json& result) {
+    if (refused) return "refused";
+    if (!isError) return nullptr;
+    if (status == "cancelled") return "cancelled";
+    if (result.contains("error_kind") && result["error_kind"].is_string()) return result["error_kind"];
+    const gaia::json stop = result.value("stop_reason", gaia::json());
+    for (const char* limit : {"step_limit", "time", "reply_limit", "time_limit_reached", "token_limit_reached"}) {
+        if (stop == limit) return "limit";
+    }
+    return "task_failed";
+}
+
 int runPrint(const Cli& cli) {
+    // Another program reads this run's output: colour codes would only be noise in it.
+    gaia::ansi::setColourOff(cli.outputFormat == "json" || !gaia::ReplRunner::isInteractiveTerminal());
     std::string prompt;
     if (cli.prompt) prompt = *cli.prompt;
     else if (!cli.promptFile.empty()) {
@@ -1756,8 +1788,10 @@ int runPrint(const Cli& cli) {
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
     std::string refusedTool;
-    agent.setToolConfirmCallback([skip = cli.skipPermissions, &refusedTool](const std::string& tool, const gaia::json&) {
+    agent.setToolConfirmCallback([skip = cli.skipPermissions, acceptEdits = cli.acceptEdits, folder,
+                                  &refusedTool](const std::string& tool, const gaia::json& args) {
         if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
+        if (acceptEdits && gaia::acceptsEdit(tool, args, {folder})) return gaia::ToolConfirmResult::ALLOW_ONCE;
         std::cerr << "[gaiacpp] denied " << tool
                   << " (headless run; pass --dangerously-skip-permissions to allow)\n";
         if (refusedTool.empty()) refusedTool = tool;
@@ -1880,7 +1914,9 @@ int runPrint(const Cli& cli) {
                       {"input_tokens", usage.value("prompt_tokens", 0)},
                       {"cached_tokens", usage.value("cached_tokens", 0)},
                       {"output_tokens", usage.value("completion_tokens", 0)},
-                      {"peak_context_tokens", usage.value("peak_context_tokens", 0)}};
+                      {"peak_context_tokens", usage.value("peak_context_tokens", 0)},
+                      {"cleared_tool_results", result.value("cleared_tool_results", 0)},
+                      {"cleared_tool_tokens", result.value("cleared_tool_tokens", 0L)}};
     // The limit the turn ran under (null: none), and whether it is what ended the turn.
     if (result.contains("steps_limit") && result["steps_limit"].is_number_integer()) {
         const int stepsLimit = result["steps_limit"].get<int>();
@@ -1889,6 +1925,7 @@ int runPrint(const Cli& cli) {
     }
     // What ended an incomplete turn early, such as time_limit_reached; absent when nothing did.
     if (result.contains("stop_reason") && result["stop_reason"].is_string()) out["stop_reason"] = result["stop_reason"];
+    out["error_kind"] = printErrorKind(out["is_error"].get<bool>(), status, !refusal.empty(), result);
     if (!cli.noSessionPersistence) {
         if (sessionSaveError.empty()) {
             out["session_id"] = session.id;
@@ -1901,6 +1938,9 @@ int runPrint(const Cli& cli) {
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
     if (result.value("caveats_only", false)) out["caveats_only"] = true;
     if (!schemaErrors.empty()) out["schema_errors"] = schemaErrors;
+    // Each call with its masked arguments, so a run can be audited from stdout alone.
+    out["tool_calls"] = result.contains("telemetry") ? result["telemetry"].value("tool_calls", gaia::json::array())
+                                                     : gaia::json::array();
     if (turnLog.is_open()) {
         gaia::json line = out;
         line["schema"] = "gaiacpp.turn/1";
@@ -2278,7 +2318,11 @@ int main(int argc, char** argv) {
                 } catch (const std::exception& e) {
                     // A JSON reader parses stdout whether or not the run got as far as an answer.
                     if (cli.outputFormat == "json") {
+                        const auto* setup = dynamic_cast<const gaia::SetupError*>(&e);
+                        std::string kind = setup ? setup->kind : gaia::errorKindOf(e);
+                        if (kind.empty()) kind = "setup";
                         const gaia::json out = {{"status", "error"}, {"is_error", true},
+                                                {"error_kind", kind},
                                                 {"result", std::string(e.what())},
                                                 {"steps", 0}, {"num_steps", 0}, {"num_llm_calls", 0},
                                                 {"num_tool_calls", 0}, {"error_count", 0},
