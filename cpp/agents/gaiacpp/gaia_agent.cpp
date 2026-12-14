@@ -4367,7 +4367,8 @@ bool hasTestOrCodeContext(const std::string& answer, const std::vector<GaiaAgent
 }
 
 // Which tests a command asked its runner for: the paths after the runner (`tests/a.py::t`), and
-// whether it narrowed the run another way (`-k`, `-m`, `--lf`).
+// whether it narrowed the run another way (`-k`, `-m`, `--lf`). Only pytest's path and filter rules
+// are modelled; any other runner counts as narrowed (`go test ./pkg` skips ./pkg/sub, `-run` filters).
 struct RunScope {
     std::vector<std::string> paths;
     bool narrowed = false;
@@ -4376,7 +4377,8 @@ struct RunScope {
 RunScope runScope(const std::string& command) {
     RunScope scope;
     const std::optional<RunnerAt> runner = runnerAt(command);
-    if (!runner) {
+    static const std::regex pytest(R"(\b(?:pytest|py\.test)\b)", std::regex::icase);
+    if (!runner || !std::regex_search(command.substr(runner->at, runner->length), pytest)) {
         scope.narrowed = true;
         return scope;
     }
@@ -5217,8 +5219,8 @@ std::optional<std::string> GaiaAgent::unsavedFiguresNote(const std::string& answ
     if (std::regex_search(answer, removal)) return std::nullopt;
     // The answer says plainly that the file leaves the figures out: what the note asks for.
     static const std::regex leftOut(
-        R"(\b(?:does|do|did|wo|will)(?:n\S{1,3}t| not)\s+(?:contain|hold|include|have|write|add|put)\b[^.\n]{0,60})"
-        R"(\b(?:figures?|numbers?|them|those|these|file)\b)",
+        R"(\b(?:does|do|did|wo|will)(?:n\S{1,3}t| not)\s+(?:contain|hold|include|write|add|put)\b[^.\n]{0,60})"
+        R"(\b(?:figures?|numbers?|totals?|amounts?)\b)",
         std::regex::icase);
     if (std::regex_search(answer, leftOut)) return std::nullopt;
     // A file holding one bare value (a hash, an id, a version) was never a report of figures.

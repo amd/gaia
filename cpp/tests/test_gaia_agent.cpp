@@ -5868,6 +5868,15 @@ TEST(GaiaAgentSavedFigures, AnAnswerThatSaysTheFileLeavesTheFiguresOutIsNotSentB
     EXPECT_TRUE(GaiaAgent::unsavedFiguresNote(
         "I wrote summary.md. Travel came to $2,000 and Meals to $435. The tests don't cover refunds.",
         "Write summary.md", saved));
+    for (const char* other : {
+             "I did not have to create a new file.",
+             "I didn't add a chart to the file.",
+             "I didn't add tests for them.",
+             "It does not have those.",
+         }) {
+        const std::string answer = std::string(quoting) + " " + other;
+        EXPECT_TRUE(GaiaAgent::unsavedFiguresNote(answer, "Write summary.md", saved)) << other;
+    }
 }
 
 TEST(GaiaAgentTest, AFailureShownOnPurposeIsAnsweredByAWiderPassAfterIt) {
@@ -5926,5 +5935,35 @@ TEST(GaiaAgentTest, AFailureShownOnPurposeIsAnsweredByAWiderPassAfterIt) {
             shellRunIn(proj, "python -m pytest -q", 1, "..F....\n1 failed, 6 passed in 0.20s\n"),
             shellRunIn(proj, "python -m pytest tests/test_dates.py -q", 0, "...\n3 passed in 0.05s\n")};
         EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("All tests pass: 3 passed.", partOfIt).has_value());
+    }
+}
+
+TEST(GaiaAgentTest, AWiderPassAnswersAFailureOnlyForPytest) {
+    // Other runners' path and filter rules are not modelled: `go test ./pkg` does not run ./pkg/sub,
+    // and `-run`, `-t` and `--grep` filter by name.
+    const std::string proj = "/work/proj";
+    struct Case {
+        const char* narrow;
+        const char* failed;
+        const char* wide;
+        const char* passed;
+    };
+    const char* goFail = "--- FAIL: TestToCents (0.00s)\nFAIL\nFAIL\texample.com/proj/pkg/sub\t0.01s\nFAIL\n";
+    const char* goPass = "ok  \texample.com/proj/pkg\t0.01s\n";
+    const char* jsFail = "Tests:       1 failed, 1 total\n";
+    const char* jsPass = "Tests:       3 passed, 3 total\n";
+    for (const Case& c : {
+             Case{"go test ./pkg/sub", goFail, "go test ./pkg", goPass},
+             Case{"go test ./pkg/sub", goFail, "go test -run TestOther ./pkg/sub", goPass},
+             Case{"npx jest src/money.test.js", jsFail, "npx jest src -t dates", jsPass},
+             Case{"npx mocha test/money.spec.js", "0 passing\n1 failing\n", "npx mocha test --grep dates",
+                  "3 passing\n"},
+         }) {
+        const std::vector<GaiaAgent::CallSeen> calls = {edit("/work/proj/pkg/sub/money.go"),
+                                                        shellRunIn(proj, c.narrow, 1, c.failed),
+                                                        shellRunIn(proj, c.wide, 0, c.passed)};
+        const auto gap = GaiaAgent::unsupportedTestClaim("Verified: all tests pass.", calls);
+        ASSERT_TRUE(gap.has_value()) << c.wide;
+        EXPECT_NE(gap->reason.find("didn't pass when it last ran"), std::string::npos) << c.wide << ": " << gap->reason;
     }
 }
