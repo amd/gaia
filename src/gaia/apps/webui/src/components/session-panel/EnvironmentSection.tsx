@@ -17,7 +17,7 @@ import * as api from '../../services/api';
 import { expectShape } from '../../utils/responseShape';
 import { requestErrorText } from '../../utils/requestErrors';
 import { log } from '../../utils/logger';
-import { useInferencePlace, useModelStore, selectChipModel, displayModelName, UNKNOWN_PLACE_TITLE } from '../../stores/modelStore';
+import { useInferencePlace, useModelStore, selectChipModel, displayModelName } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useSessionPanelStore } from '../../stores/sessionPanelStore';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../../stores/notificationStore';
@@ -26,10 +26,12 @@ import { useSessionEnvironment } from '../../hooks/useSessionEnvironment';
 import { useTurnEnd } from '../../hooks/useTurnEnd';
 import { announcePermissionMode, usePermissionModeEvents } from '../../utils/permissionModeEvents';
 import { requestMobileAccess, useMobileAccessState } from '../../utils/mobileAccessEvents';
-import { MODES, pendingNoteKey, commandsAskNote } from '../PermissionModeChip';
+import { MODES, pendingNoteKey } from '../PermissionModeChip';
+import { commandsAskNote } from '../../utils/permissionChip.core';
 import { formatWindow } from '../modelMeta';
 import { LocalStatusError } from '../LocalStatusError';
 import { PanelSection } from './PanelSection';
+import { environmentOffline } from '../../utils/sessionPanelSummary.core';
 import { Switch } from './Switch';
 import { useAppear } from './appear';
 import type { CommandsAskReason, ContextUsage, LocalModelStatus, PermissionMode, TunnelStatus } from '../../types';
@@ -82,7 +84,7 @@ export function EnvironmentSection({ sessionId, busy, usage, hideDocuments = fal
     const { env, refresh } = useSessionEnvironment(sessionId);
     // A turn can add a document or folder to what the chat reaches.
     useTurnEnd(busy, () => { void refresh(); });
-    const summary = env && !env.internet ? t('env.offline') : null;
+    const summary = environmentOffline(env) ? t('env.offline') : null;
     return (
         <PanelSection id="environment" title={t('env.title')} summary={summary}>
             <div className="sp-rows">
@@ -292,7 +294,7 @@ function RunsOn({ sessionId, busy, usage }: { sessionId: string; busy: boolean; 
         );
     }
     if (!place) {
-        return <Row icon={<Monitor size={ICON} />} label={<span className="sp-quiet">{t('env.notKnownYet')}</span>} title={UNKNOWN_PLACE_TITLE} />;
+        return <Row icon={<Monitor size={ICON} />} label={<span className="sp-quiet">{t('env.notKnownYet')}</span>} title={t('modelStatus.unknownPlace')} />;
     }
     // The server may have another chat's model loaded; only describe it when it is this chat's.
     const other = !!(status?.model && chatModel && !sameModel(status.model, chatModel));
@@ -565,10 +567,10 @@ function PhoneAccess() {
         >
             <Switch
                 checked={active}
-                onChange={(on) => { setPending(true); requestMobileAccess(on); }}
+                onChange={(on) => { if (on) { requestMobileAccess(true); } else { setPending(true); requestMobileAccess(false); } }}
                 disabled={pending}
                 label={t('env.phone')}
-                text={pending ? (active ? t('env.stopping') : t('env.starting')) : active ? t('env.on') : t('env.off')}
+                text={pending ? t('env.stopping') : active ? t('env.on') : t('env.off')}
             />
         </Row>
     );

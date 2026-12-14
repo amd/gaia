@@ -73,6 +73,10 @@ export interface StreamEvent {
     params?: Record<string, string>;
     /** Model phase on a status event: reading, loading_tools, loading_model, reasoning, tool_call, … */
     phase?: string;
+    /** On a `confirm_timeout` phase: how long the approval was waited on, in seconds. */
+    timeout_s?: number;
+    /** On a `queued` phase: this turn's place in line for the model. */
+    queue_position?: number;
     /** On a `reasoning` phase: words of reasoning streamed so far. */
     words?: number;
     /** On `speed`: tokens written after the first, and milliseconds since it. */

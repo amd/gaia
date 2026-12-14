@@ -6,7 +6,7 @@ import type { ProviderId } from '../types';
 
 export const APP_HELP_RENDER = 'app_help';
 
-export type AppPage = 'memory' | 'documents' | 'schedules';
+export type AppPage = 'memory' | 'documents' | 'schedules' | 'skills';
 
 /** `provider` is the Agent & model view a setting is on; without it the jump can miss. */
 export type AppPlace = { section: SettingsSection; target?: string; provider?: ProviderId } | { page: AppPage };
@@ -20,7 +20,6 @@ export const APP_PLACES: Record<string, AppPlace> = {
     'settings.features': { section: 'features' },
     'settings.images': { section: 'images' },
     'settings.permissions': { section: 'permissions' },
-    'settings.skills': { section: 'skills' },
     'settings.connectors': { section: 'connectors' },
     'settings.messaging': { section: 'messaging' },
     'settings.devices': { section: 'devices' },
@@ -41,6 +40,7 @@ export const APP_PLACES: Record<string, AppPlace> = {
     'page.memory': { page: 'memory' },
     'page.documents': { page: 'documents' },
     'page.schedules': { page: 'schedules' },
+    'page.skills': { page: 'skills' },
 };
 
 /** The settings a card may draw a control for; anything else gets no control. */
@@ -58,8 +58,12 @@ export interface AppHelpPayload {
 const MAX_ITEMS = 4;
 
 /** The place an id names, or null; inherited keys such as `toString` name nothing. */
+// Cards saved in older chats may name a place that has since moved.
+const MOVED_PLACES: Record<string, string> = { 'settings.skills': 'page.skills' };
+
 export function placeFor(id: string): AppPlace | null {
-    return Object.prototype.hasOwnProperty.call(APP_PLACES, id) ? APP_PLACES[id] : null;
+    const current = Object.prototype.hasOwnProperty.call(MOVED_PLACES, id) ? MOVED_PLACES[id] : id;
+    return Object.prototype.hasOwnProperty.call(APP_PLACES, current) ? APP_PLACES[current] : null;
 }
 
 export function isAppControlId(id: string): id is AppControlId {

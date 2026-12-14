@@ -3,14 +3,18 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import * as api from '../../../services/api';
+// Before api: api reaches chatStore through useT, so loading api first leaves the store the real one.
 import { useChatStore } from '../../../stores/chatStore';
+import * as api from '../../../services/api';
 import { useModelStore } from '../../../stores/modelStore';
 import { resetSetupDownloads, scopedStatus, useSetupDownloads } from '../../../stores/setupDownloadsStore';
 import { NO_GPU_SPLIT } from '../../../test/setupApiMocks';
 import { DownloadChip } from '../../setup/DownloadChip';
 import { EMBED, GEMMA, GPT_OSS, KOKORO, QWEN, SDXL, WHISPER, gpuStatus, plan, progress, runStatus } from '../../setup/__tests__/fixtures';
 import { LocalModelsSections } from '../LocalModelsSections';
+import { announce } from '../../../test/announcerMock';
+
+vi.mock('../../../components/LiveAnnouncer', () => import('../../../test/announcerMock'));
 
 vi.mock('../../../services/api', async (importOriginal) => {
     const real = await importOriginal<typeof api>();
@@ -24,6 +28,7 @@ const on = <T extends typeof QWEN>(e: T) => ({ ...e, downloaded: true, size_gb: 
 const AFTER_SETUP = () => plan([on(QWEN), { ...GEMMA, skipped: true, selected: false }, on(EMBED), GPT_OSS]);
 
 beforeEach(() => {
+    announce.mockClear();
     vi.clearAllMocks();
     resetSetupDownloads();
     useChatStore.setState({ systemStatus: null });
@@ -88,6 +93,19 @@ describe('Settings > Models on this PC', () => {
         expect(mocked.downloadSetupModel).not.toHaveBeenCalled();
     });
 
+    it('says the tight-model warning once when every model fits but is tight, and keeps per-model lines otherwise', async () => {
+        const tight = { ...on(QWEN), fits: true as const, tight: true, need_gb: 14, capacity_gb: 16 };
+        mocked.getSetupPlan.mockResolvedValue(plan([tight, on(GEMMA), on(EMBED), GPT_OSS]));
+        render(<LocalModelsSections />);
+        await screen.findByRole('group', { name: 'Models on this PC' });
+        fireEvent.click(screen.getByText('More models GAIA can download (1)'));
+        fireEvent.click(row('gpt-oss 20B'));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply: download 12.1 GB' }));
+        const sheet = await screen.findByRole('alertdialog');
+        expect(sheet).toHaveTextContent('Your PC may slow down while it runs. A smaller model keeps it quick.');
+        expect(sheet).not.toHaveTextContent('Qwen3.6-35B-A3B:');
+    });
+
     it('asks before downloading past the free disk space', async () => {
         mocked.getSetupPlan.mockResolvedValue(plan([on(QWEN), on(GEMMA), on(EMBED), GPT_OSS], { disk: { path: 'C:\\hub', free_gb: 5, source: 'lemonade' } }));
         render(<LocalModelsSections />);
@@ -114,6 +132,7 @@ describe('Settings > Models on this PC', () => {
         fireEvent.click(within(sheet).getByRole('button', { name: 'Remove' }));
         await waitFor(() => expect(mocked.removeSetupModel).toHaveBeenCalledExactlyOnceWith(GEMMA.id));
         expect(await screen.findByText('Removed Gemma-4-E4B-it; 6.0 GB freed.')).toBeInTheDocument();
+        expect(announce).toHaveBeenCalledWith('Removed Gemma-4-E4B-it; 6.0 GB freed.');
     });
 
     it("says it can't list models while the model server is down", async () => {

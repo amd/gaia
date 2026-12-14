@@ -164,7 +164,7 @@ export function RetryWithMenu({ answeredBy, onPick }: { answeredBy?: string | nu
             >
                 <Shuffle size={12} />
             </button>
-            <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} label="Retry with" placement="below" align="start">
+            <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} label={t('retry.head')} placement="below" align="start">
                 <div className="retry-menu">
                     <div className="retry-menu-head">{t('retry.head')}</div>
                     {error && <div className="retry-menu-error" role="alert">{error}</div>}

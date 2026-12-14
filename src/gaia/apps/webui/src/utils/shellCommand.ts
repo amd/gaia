@@ -60,12 +60,15 @@ export function resultText({ promptLine, output, exitCode, shellName }: CommandR
     const kept = output.slice(-RESULT_MAX_LINES);
     const dropped = output.length - kept.length;
     const lines = [
+        // english: GAIA reads this text, the user doesn't
         `I ran this myself in GAIA's terminal (${shellName}):`,
         '',
         promptLine,
         '',
+        // english: GAIA reads this text, the user doesn't
         exitCode === null ? 'Exit code: not reported by this shell' : `Exit code: ${exitCode}`,
         '',
+        // english: GAIA reads this text, the user doesn't
         dropped > 0 ? `Output (last ${kept.length} of ${output.length} lines):` : 'Output:',
         ...(kept.length > 0 ? kept : ['(nothing printed)']),
     ];

@@ -123,7 +123,7 @@ describe('SpendingLimit', () => {
 
     it('sets and removes a monthly limit', async () => {
         render(<SpendingLimit />);
-        fireEvent.change(await screen.findByLabelText('Monthly limit ($)'), { target: { value: '10' } });
+        fireEvent.change(await screen.findByLabelText('Monthly limit in US dollars'), { target: { value: '10' } });
         fireEvent.click(screen.getByRole('button', { name: 'Save' }));
         await waitFor(() => expect(mockedApi.setSpendingLimit).toHaveBeenCalledWith(10));
         expect(await screen.findByText(/of your \$10\.00 limit/)).toBeInTheDocument();
@@ -133,7 +133,7 @@ describe('SpendingLimit', () => {
 
     it('refuses a limit of $0', async () => {
         render(<SpendingLimit />);
-        fireEvent.change(await screen.findByLabelText('Monthly limit ($)'), { target: { value: '0' } });
+        fireEvent.change(await screen.findByLabelText('Monthly limit in US dollars'), { target: { value: '0' } });
         expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     });
 
@@ -159,7 +159,7 @@ describe('SpendingLimit', () => {
         expect(await screen.findByText(/Raise or remove it on the PC running GAIA/)).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Allow more this month' })).toBeNull();
         expect(screen.queryByRole('button', { name: 'Remove limit' })).toBeNull();
-        const input = screen.getByLabelText('Monthly limit ($)');
+        const input = screen.getByLabelText('Monthly limit in US dollars');
         fireEvent.change(input, { target: { value: '5' } });
         expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
         fireEvent.change(input, { target: { value: '0.5' } });

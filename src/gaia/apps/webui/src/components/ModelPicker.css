@@ -34,6 +34,12 @@
     white-space: nowrap;
 }
 
+/* Arabic tags carry the English gloss: on a phone-width menu they drop under a long name instead of squeezing it. */
+html[dir='rtl'] .popover-item-body.is-inline {
+    flex-wrap: wrap;
+    row-gap: 2px;
+}
+
 .popover-item-meta {
     flex-shrink: 0;
     margin-inline-start: auto;
@@ -249,7 +255,7 @@
 
 .model-status-head {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
     font-weight: 500;
 }
@@ -259,6 +265,7 @@
     height: 8px;
     border-radius: 50%;
     flex-shrink: 0;
+    margin-block-start: calc((1lh - 8px) / 2);
     background: var(--text-muted);
 }
 

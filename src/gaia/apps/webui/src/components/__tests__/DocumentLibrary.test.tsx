@@ -8,11 +8,21 @@ import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
 import type { Document } from '../../types';
 import { stripIsolates } from '../../i18n/registry';
+import { tEn } from '../../i18n/translator';
 import { ARABIC_MONTH, ENGLISH_MONTH, resetUiLocale, setUiLocale } from '../../test/dates';
 
+import { announce } from '../../test/announcerMock';
+vi.mock('../../components/LiveAnnouncer', () => import('../../test/announcerMock'));
 vi.mock('../../services/api');
 
 const mockedApi = vi.mocked(api);
+
+/** The folder result line; the library announces it through the live region rather than a status role. */
+const findFolderNotice = () => waitFor(() => {
+    const el = document.querySelector('.doc-folder-notice');
+    if (!el) throw new Error('no folder notice yet');
+    return el;
+});
 
 const FAILED_DOC: Document = {
     id: 'doc-fail-1',
@@ -40,6 +50,8 @@ const COMPLETE_DOC: Document = {
 };
 
 beforeEach(() => {
+
+    announce.mockClear();
     vi.clearAllMocks();
 
     mockedApi.listDocuments.mockResolvedValue({
@@ -210,7 +222,7 @@ describe('DocumentLibrary says where documents go', () => {
         expect(screen.getByRole('option', { name: 'This chat: “Budget review”' })).toBeInTheDocument();
         indexPath();
 
-        expect(await screen.findByRole('status')).toHaveTextContent('Added good.pdf to “Budget review”.');
+        await waitFor(() => expect(announce).toHaveBeenCalledWith('Added good.pdf to “Budget review”.'));
     });
 
     it('holds documents for the next new chat when chosen, leaving the open chat alone', async () => {
@@ -221,7 +233,7 @@ describe('DocumentLibrary says where documents go', () => {
 
         await waitFor(() => expect(useChatStore.getState().draftDocumentIds).toEqual(['doc-ok-1']));
         expect(mockedApi.attachDocument).not.toHaveBeenCalled();
-        expect(screen.getByRole('status')).toHaveTextContent('good.pdf will be added to your next new chat.');
+        expect(announce).toHaveBeenCalledWith('good.pdf will be added to your next new chat.');
     });
 
     it('drops the "will be attached" line when that document is removed', async () => {
@@ -230,7 +242,7 @@ describe('DocumentLibrary says where documents go', () => {
         render(<DocumentLibrary />);
         fireEvent.change(screen.getByRole('combobox', { name: 'Add documents to' }), { target: { value: 'next' } });
         indexPath();
-        expect(await screen.findByRole('status')).toHaveTextContent('good.pdf will be added to your next new chat.');
+        await waitFor(() => expect(announce).toHaveBeenCalledWith('good.pdf will be added to your next new chat.'));
 
         fireEvent.click(await screen.findByRole('button', { name: 'Remove good.pdf' }));
 
@@ -266,7 +278,7 @@ describe('DocumentLibrary says where documents go', () => {
 
         const toast = await screen.findByRole('alert');
         expect(toast).toHaveTextContent('Move or copy the file there');
-        expect(toast).toHaveTextContent('Or drop the file here instead');
+        expect(toast).toHaveTextContent(tEn('docs.dropInstead'));
         expect(screen.queryByRole('link', { name: /report this issue/i })).toBeNull();
     });
 });
@@ -415,9 +427,8 @@ describe('DocumentLibrary path box', () => {
 
         submitPath('C:\\Users\\me\\.gaia\\documents');
 
-        const notice = await screen.findByRole('status');
-        expect(notice.textContent).toContain('Added 2 files from "documents".');
-        expect(notice.textContent).toContain("Skipped 1 file of a type GAIA can't add.");
+        await waitFor(() => expect(announce).toHaveBeenCalledWith(expect.stringContaining('Added 2 files from "documents".')));
+        expect(announce.mock.calls[announce.mock.calls.length - 1][0]).toContain("Skipped 1 file of a type GAIA can't add.");
         expect(mockedApi.indexFolder).toHaveBeenCalledWith('C:\\Users\\me\\.gaia\\documents', false, null);
         expect(useChatStore.getState().draftDocumentIds).toEqual(['doc-ok-1', 'doc-ok-2']);
         expect(screen.queryByRole('alert')).toBeNull();
@@ -441,7 +452,7 @@ describe('DocumentLibrary path box', () => {
 
         submitPath('/home/me/downloads');
 
-        const notice = await screen.findByRole('status');
+        const notice = await findFolderNotice();
         const text = stripIsolates(notice.textContent ?? '');
         expect(text).toContain("Files GAIA can't add: program.exe, song.mp3.");
         expect(text).toContain("Credential files GAIA won't add: secrets.json.");
@@ -462,7 +473,7 @@ describe('DocumentLibrary path box', () => {
 
         submitPath('/home/me/stress');
 
-        const notice = await screen.findByRole('status');
+        const notice = await findFolderNotice();
         const text = stripIsolates(notice.textContent ?? '');
         expect(text).toContain("Files GAIA can't add: weird.xyzunknown. 1 file couldn't be added.");
         expect(text).toContain("empty.txt: File is empty. Subfolders aren't included.");
@@ -483,7 +494,7 @@ describe('DocumentLibrary path box', () => {
 
         submitPath('/home/me/docs');
 
-        const notice = await screen.findByRole('status');
+        const notice = await findFolderNotice();
         const text = stripIsolates(notice.textContent ?? '');
         expect(text).toContain("1 file couldn't be added. broken.pdf: Could not read PDF. Subfolders aren't included.");
         expect(text.match(/broken\.pdf/g)).toHaveLength(1);
@@ -504,7 +515,7 @@ describe('DocumentLibrary path box', () => {
 
         submitPath('/home/me/docs');
 
-        const notice = await screen.findByRole('status');
+        const notice = await findFolderNotice();
         const text = stripIsolates(notice.textContent ?? '');
         expect(text).toContain('1 file couldn\'t be added. "broken.pdf" looks damaged.');
         expect(text).not.toContain('Could not read PDF');
@@ -522,9 +533,8 @@ describe('DocumentLibrary path box', () => {
 
         submitPath('/home/me/scan');
 
-        const notice = await screen.findByRole('status');
-        expect(notice.textContent).toContain('Left out 2 images: add them one at a time and GAIA will read them.');
-        expect(notice.textContent).not.toContain('Skipped');
+        await waitFor(() => expect(announce).toHaveBeenCalledWith(expect.stringContaining('Left out 2 images: add them one at a time and GAIA will read them.')));
+        expect(announce.mock.calls[announce.mock.calls.length - 1][0]).not.toContain('Skipped');
     });
 
     it('reports a folder with nothing indexable plainly', async () => {
@@ -537,9 +547,8 @@ describe('DocumentLibrary path box', () => {
 
         submitPath('/home/me/pictures');
 
-        const notice = await screen.findByRole('status');
-        expect(notice.textContent).toContain('"pictures" has no documents GAIA can index.');
-        expect(notice.textContent).toContain('Skipped 3 files');
+        await waitFor(() => expect(announce).toHaveBeenCalledWith(expect.stringContaining('"pictures" has no documents GAIA can index.')));
+        expect(announce.mock.calls[announce.mock.calls.length - 1][0]).toContain('Skipped 3 files');
     });
 
     it('says a missing file does not exist instead of offering a bug report', async () => {
@@ -572,8 +581,7 @@ describe('DocumentLibrary path box', () => {
 
         submitPath('C:\\Users\\me\\notes.v2\\');
 
-        const notice = await screen.findByRole('status');
-        expect(notice.textContent).toContain('Added 1 file from "notes.v2".');
+        await waitFor(() => expect(announce).toHaveBeenCalledWith(expect.stringContaining('Added 1 file from "notes.v2".')));
         expect(mockedApi.uploadDocumentByPath).toHaveBeenCalledWith('C:\\Users\\me\\notes.v2\\', null);
         expect(screen.queryByRole('alert')).toBeNull();
     });
@@ -699,7 +707,8 @@ describe('DocumentLibrary notices follow the interface language', () => {
 
         submitPath(container, '/home/me/trip');
 
-        const text = stripIsolates((await screen.findByRole('status')).textContent ?? '');
+        await waitFor(() => expect(announce).toHaveBeenCalled());
+        const text = stripIsolates(announce.mock.calls[announce.mock.calls.length - 1][0]);
         expect(text).toContain('الملفات المضافة من «trip»: 2.');
         expect(text).toContain('الملفات المتخطّاة لأن GAIA لا يستطيع إضافة نوعها: 1.');
         expect(text).toContain('لا تُضمَّن المجلدات الفرعية.');
@@ -726,7 +735,7 @@ describe('DocumentLibrary notices follow the interface language', () => {
 
         submitPath(container, '/home/me/docs');
 
-        const notice = await screen.findByRole('status');
+        const notice = await findFolderNotice();
         const text = stripIsolates(notice.textContent ?? '');
         expect(text).toContain(reason);
         expect(text).not.toContain('Could not read PDF');
@@ -750,7 +759,7 @@ describe('DocumentLibrary notices follow the interface language', () => {
 
         submitPath(container, '/home/me/trip');
 
-        const text = stripIsolates((await screen.findByRole('status')).textContent ?? '');
+        const text = stripIsolates((await findFolderNotice()).textContent ?? '');
         expect(text).toContain('الملفات التي لا يستطيع GAIA إضافتها: ملاحظات.exe');
         expect(text).toContain('ملفات بيانات الدخول التي لن يضيفها GAIA: credentials.json');
     });
@@ -768,7 +777,8 @@ describe('DocumentLibrary notices follow the interface language', () => {
 
         submitPath(container, '/home/me/scan');
 
-        const text = stripIsolates((await screen.findByRole('status')).textContent ?? '');
+        await waitFor(() => expect(announce).toHaveBeenCalled());
+        const text = stripIsolates(announce.mock.calls[announce.mock.calls.length - 1][0]);
         expect(text).toContain('الصور المستبعدة: 2. أضِف كل صورة وحدها ليقرأها GAIA.');
     });
 

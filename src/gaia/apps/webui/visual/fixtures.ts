@@ -407,7 +407,7 @@ const ROUTES: Record<string, unknown> = {
     },
     'GET /run-modes': runModes('local'),
     'GET /providers/active': { provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma-4-E4B-it-GGUF · local', remote: false, is_default: true, restore: { status: 'none', message: null } },
-    'GET /providers/local/models': { models: [{ id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma-4-E4B-it-GGUF', downloaded: true, loaded: true, size_gb: 4.9 }] },
+    'GET /providers/local/models': { models: [{ id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B', downloaded: true, loaded: true, size_gb: 4.9 }] },
     'GET /onboarding/start': { cards: [], working_folder: { path: '/home/you/projects/gaia', name: 'gaia', gaia_folder: false } },
     [`GET /sessions/${ANSWER_SESSION}/environment`]: {
         session_id: ANSWER_SESSION,
@@ -747,7 +747,7 @@ const connector = (id: string, display_name: string, type: string, over: Record<
     default_scopes: [], available_scopes: [], mcp_env_keys: [], oauth_setup_fields: [], supports_device_code: false, ...over,
 });
 
-const CONNECTORS = [
+export const CONNECTORS = [
     connector('google', 'Google', 'oauth_pkce', {
         configured: true, account_id: 'someone.with.a.long.address@example.com',
         description: 'Connect GAIA to your Google account for Gmail, Calendar, Drive, and more.',
@@ -774,8 +774,8 @@ export async function withConnectors(
     extra: Record<string, unknown> = {},
 ): Promise<void> {
     const answers: Record<string, unknown> = {
-        ...extra,
         'GET /connectors': { connectors },
+        ...extra,
         'GET /connectors/agent-mcps': {
             agent_mcps: [{ agent_id: 'reports', agent_name: 'Reports', server_name: 'warehouse', command: 'uvx', args: ['warehouse-mcp', '--read-only'], disabled: false, config_path: 'C:\\Users\\you\\.gaia\\agents\\reports\\mcp_servers.json' }],
         },
@@ -911,7 +911,7 @@ export async function withDesktopBridges(
             }),
             gaiaUpdater: {
                 getStatus: readError ? async () => { throw new Error(readError); } : same, check: same, onStatusChange: () => () => {}, listReleases: async () => [], installVersion: same,
-                resumeUpdates: same, setUpdateMode: same, skipUpdate: same, setIncludePrereleases: same, downloadUpdate: same, restart: same,
+                resumeUpdates: same, markSetupWorked: same, setUpdateMode: same, skipUpdate: same, setIncludePrereleases: same, downloadUpdate: same, restart: same,
             },
         });
     }, { state: update, host, running: BACKEND_RUNNING, readError: statusReadError ?? null });

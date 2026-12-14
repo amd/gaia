@@ -3,7 +3,7 @@
 
 import { useEffect, useId, type ComponentType } from 'react';
 import { create } from 'zustand';
-import { Brain, Clock, FileText, Settings, type LucideIcon } from 'lucide-react';
+import { Brain, Clock, FileText, Settings, Sparkles, type LucideIcon } from 'lucide-react';
 import * as memoryApi from '../../services/memoryApi';
 import { useChatStore } from '../../stores/chatStore';
 import { useResourceMonitorStore } from '../../stores/resourceMonitorStore';
@@ -35,6 +35,7 @@ const PAGES: Record<AppPage, { label: MessageKey; icon: LucideIcon }> = {
     memory: { label: 'appHelp.open.memory', icon: Brain },
     documents: { label: 'appHelp.open.documents', icon: FileText },
     schedules: { label: 'appHelp.open.schedules', icon: Clock },
+    skills: { label: 'appHelp.open.skills', icon: Sparkles },
 };
 
 const THEMES: Array<{ value: ThemePreference; label: MessageKey }> = [
@@ -53,11 +54,12 @@ function usePlace(placeId: string): { label: string; icon: LucideIcon; go: () =>
     const setShowMemoryDashboard = useChatStore((s) => s.setShowMemoryDashboard);
     const setShowDocLibrary = useChatStore((s) => s.setShowDocLibrary);
     const setShowSchedules = useChatStore((s) => s.setShowSchedules);
+    const setShowSkills = useChatStore((s) => s.setShowSkills);
     const place = placeFor(placeId);
     if (!place) return null;
     if ('page' in place) {
         const page = PAGES[place.page];
-        const open = { memory: setShowMemoryDashboard, documents: setShowDocLibrary, schedules: setShowSchedules }[place.page];
+        const open = { memory: setShowMemoryDashboard, documents: setShowDocLibrary, schedules: setShowSchedules, skills: setShowSkills }[place.page];
         return { label: t(page.label), icon: page.icon, go: () => open(true) };
     }
     const { section, target, provider } = place;

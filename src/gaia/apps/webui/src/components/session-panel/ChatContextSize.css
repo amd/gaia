@@ -26,7 +26,7 @@
     min-height: 30px;
     padding-block: 4px;
     padding-inline: 8px;
-    border: 1px solid var(--border-light);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-md);
     background: var(--bg-primary);
     color: var(--text-primary);
@@ -34,8 +34,9 @@
 }
 
 .cs-select:focus-visible {
-    border-color: var(--accent-light);
+    border-color: var(--accent);
     outline: none;
+    box-shadow: 0 0 0 2px var(--accent);
 }
 
 .cs-guard-lead {

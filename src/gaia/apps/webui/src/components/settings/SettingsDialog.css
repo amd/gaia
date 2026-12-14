@@ -139,6 +139,8 @@
     gap: 4px;
     color: var(--accent);
     font-size: 13.5px;
+    text-decoration: underline;
+    text-underline-offset: 2px;
 }
 
 /* "Back to Setup" after a Setup row opened another section. */
@@ -293,12 +295,17 @@
 
 .settings-key-status {
     display: inline-flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
+}
+
+.settings-key-status:not(:empty)::before {
+    margin-block-start: calc((1lh - 8px) / 2);
 }
 
 .settings-key-status::before {
     content: '';
+    flex: none;
     width: 8px;
     height: 8px;
     border-radius: 50%;
@@ -331,7 +338,7 @@
     min-width: 0;
     min-height: 34px;
     padding: 6px 10px;
-    border: 1px solid var(--border-light);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-md);
     background: var(--bg-primary);
     color: var(--text-primary);
@@ -339,8 +346,9 @@
 }
 
 .settings-input:focus {
-    border-color: var(--accent-light);
+    border-color: var(--accent);
     outline: none;
+    box-shadow: 0 0 0 2px var(--accent);
 }
 
 /* The browser's bright blue clear button, redrawn in the app's muted icon colour. */
@@ -637,8 +645,9 @@
 
 .settings-disclosure > summary {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
+    font-size: 13.5px;
     min-height: 40px;
     padding: 8px 12px;
     border-radius: var(--radius-md);
@@ -654,6 +663,10 @@
 
 .settings-disclosure > summary:hover {
     background: var(--bg-hover);
+}
+
+.settings-disclosure > summary > .settings-disclosure-chevron {
+    margin-block-start: calc((1lh - 13px) / 2);
 }
 
 .settings-disclosure-chevron {
@@ -880,6 +893,16 @@
     font-size: 13px;
 }
 
+/* A long unbroken path wraps so its Remove stays on screen at phone width. */
+.grant-row > code {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.grant-row > button {
+    flex-shrink: 0;
+}
+
 .shortcut-list {
     display: flex;
     flex-direction: column;
@@ -1002,6 +1025,14 @@
     padding: 12px 14px;
     border: 1px solid var(--border-light);
     border-radius: var(--radius-lg);
+}
+
+/* The status title and its detail sit on their own lines, so they never read as one run-on sentence. */
+.settings-setup-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
 }
 
 .settings-setup-group {

@@ -1,8 +1,10 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+/** Why the context panel has no figure, in words: shared by the Agent UI and the phone app. */
+
 import { DEFAULT_LOCALE, isMessageKey, isolate } from '../i18n/registry';
-import { tEn, type Translate } from '../i18n/useT';
+import { tEn, type Translate } from '../i18n/translator';
 import { localizeContextReason } from './liveStatus';
 
 /** Why the context endpoint has no figure, as the backend sent it. */
@@ -12,7 +14,7 @@ export interface ContextUnavailable {
     detail?: string;
 }
 
-const MEASUREMENT_PREFIX = "GAIA couldn't measure this chat's context: ";
+const MEASUREMENT_PREFIX = "GAIA couldn't measure this chat's context: "; // english: matched against the backend's text
 
 /**
  * Reasons are keyed under `ctx.reason.<code>`. The matrix:

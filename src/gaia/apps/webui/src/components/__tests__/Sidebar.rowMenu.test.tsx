@@ -1,10 +1,11 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '../Sidebar';
 import { useChatStore } from '../../stores/chatStore';
+import { flushUndo, resetUndo } from '../../stores/undoStore';
 import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import type { Session } from '../../types';
@@ -37,6 +38,7 @@ const more = (title: string) => screen.getByRole('button', { name: `More actions
 const menu = () => screen.getByRole('dialog', { name: 'Chat actions' });
 
 beforeEach(() => {
+    resetUndo();
     vi.clearAllMocks();
     mockedApi.updateSession.mockResolvedValue(chat('a', 'x'));
     mockedApi.pinSession.mockResolvedValue(undefined as never);
@@ -123,6 +125,7 @@ describe('Sidebar row menu', () => {
         expect(mockedApi.deleteSession).not.toHaveBeenCalled();
         const confirm = within(menu()).getByRole('button', { name: 'Delete? Tap again' });
         fireEvent.click(confirm);
+        act(() => flushUndo());
         await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith('a'));
         expect(useChatStore.getState().currentSessionId).toBeNull();
     });
@@ -215,7 +218,7 @@ describe('Phone rename and pin feedback', () => {
         fireEvent.click(more('Tax questions'));
         fireEvent.click(within(menu()).getByRole('button', { name: 'Pin' }));
         await waitFor(() => expect(scrolled).toHaveBeenCalled());
-        const row = screen.getByRole('button', { name: 'More actions for Tax questions' }).closest('li');
+        const row = screen.getByRole('button', { name: 'More actions for Tax questions' }).closest('.sb-row');
         expect(row).toHaveClass('is-moved');
     });
 });

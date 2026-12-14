@@ -23,10 +23,11 @@ import { describeSchedule, formatNextRun } from '../../utils/scheduleText';
 import type { PlanItemStatus } from '../AgentActivity';
 import { visibleText } from '../CalendarApproval';
 import { PanelSection } from './PanelSection';
+import { commandsSummary, planProgress } from '../../utils/sessionPanelSummary.core';
 import { useAppear } from './appear';
 import { sameFile, type ChatDocument, type CommandState, type FocusFacet, type FocusKind, type LivePlan, type RanCommand } from './sessionFocus';
 import type { Message, Schedule } from '../../types';
-import type { MessageKey, MessageRef } from '../../i18n/registry';
+import type { MessageKey } from '../../i18n/registry';
 import { dateLocale, translator, useT } from '../../i18n/useT';
 
 const ICON = 14;
@@ -85,8 +86,7 @@ const PLAN_STATE: Record<PlanItemStatus, { label: MessageKey; Icon: LucideIcon }
 export function PlanSection({ plan }: { plan: LivePlan | null }) {
     const t = useT();
     if (!plan) return null;
-    const total = plan.steps.length;
-    const done = plan.statuses.filter((s) => s === 'done').length;
+    const { done, total } = planProgress(plan);
     return (
         <PanelSection id="plan" title={t('plan.title')} summary={t('plan.progress', { done, total })}>
             <div
@@ -126,7 +126,7 @@ export function ScheduleSection({ schedules }: { schedules: Schedule[] }) {
     const t = useT();
     const setShowSchedules = useChatStore((s) => s.setShowSchedules);
     // The store keeps one error for every screen. This panel shows only how its own last action ended.
-    const [error, setError] = useState<string | MessageRef | null>(null);
+    const [error, setError] = useState<string | null>(null);
     // One action at a time across the rows: the store has a single error, so two at once could hide a failure.
     const [working, setWorking] = useState(false);
     if (schedules.length === 0) return null;
@@ -135,7 +135,7 @@ export function ScheduleSection({ schedules }: { schedules: Schedule[] }) {
             <ul className="sp-list" aria-label={t('sched.listLabel')}>
                 {schedules.map((schedule) => <ScheduleRow key={schedule.id} schedule={schedule} working={working} onWorking={setWorking} onSettled={setError} />)}
             </ul>
-            {error && <span className="sp-error" role="alert">{typeof error === 'string' ? error : t(error.ref, error.params)}</span>}
+            {error && <span className="sp-error" role="alert">{error}</span>}
             <button type="button" className="link-btn sp-more" onClick={() => setShowSchedules(true)}>
                 {t('sched.manage')}
             </button>
@@ -148,7 +148,7 @@ interface ScheduleRowProps {
     /** An action from this panel is in flight, on this row or another. */
     working: boolean;
     onWorking: (working: boolean) => void;
-    onSettled: (error: string | MessageRef | null) => void;
+    onSettled: (error: string | null) => void;
 }
 
 function ScheduleRow({ schedule, working, onWorking, onSettled }: ScheduleRowProps) {
@@ -162,7 +162,8 @@ function ScheduleRow({ schedule, working, onWorking, onSettled }: ScheduleRowPro
         // The store sets its error when an action fails and clears it when one works, so this is that action's outcome.
         void op.finally(() => {
             onWorking(false);
-            onSettled(useScheduleStore.getState().actionError);
+            const error = useScheduleStore.getState().actionError;
+            onSettled(error === null || typeof error === 'string' ? error : t(error.ref, error.params));
         });
     };
 
@@ -234,12 +235,12 @@ export function CommandsSection({ commands, onJumpToMessage }: CommandsSectionPr
     if (commands.length === 0) return null;
     const newestFirst = [...commands].reverse();
     const shown = all ? newestFirst : newestFirst.slice(0, COMMANDS_SHOWN);
-    const failed = commands.filter((c) => c.state === 'failed').length;
+    const count = commandsSummary(commands);
     return (
         <PanelSection
             id="commands"
             title={t('cmd.title')}
-            summary={failed > 0 ? t.plural('cmd.failedCount', failed, { n: failed }) : <bdi dir="ltr">{commands.length}</bdi>}
+            summary={count.kind === 'failed' ? t.plural('cmd.failedCount', count.n, { n: count.n }) : <bdi dir="ltr">{count.n}</bdi>}
         >
             <ul className="sp-list" aria-label={t('cmd.listLabel')}>
                 {shown.map((c) => {

@@ -182,6 +182,20 @@ describe('open buttons', () => {
         expect(useChatStore.getState().showSchedules).toBe(true);
     });
 
+    it('open the Skills page, which is not a Settings tab', () => {
+        show({ open: 'page.skills' });
+        fireEvent.click(button('Open Skills')!);
+        expect(useChatStore.getState().showSkills).toBe(true);
+        expect(useChatStore.getState().settingsSection).toBeNull();
+    });
+
+    it('send an older chat\'s Settings › Skills card to the Skills page', () => {
+        show({ open: 'settings.skills' });
+        fireEvent.click(button('Open Skills')!);
+        expect(useChatStore.getState().showSkills).toBe(true);
+        expect(useChatStore.getState().settingsSection).toBeNull();
+    });
+
     it('skip a place the app does not have', () => {
         show({ open: 'settings.nowhere' }, { open: 'settings.voice' });
         expect(screen.getAllByRole('button')).toHaveLength(1);

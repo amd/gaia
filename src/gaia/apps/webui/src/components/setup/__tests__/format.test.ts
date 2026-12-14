@@ -5,9 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { stripIsolates, translateBare, type Say } from '../../../i18n/registry';
 import { tEn } from '../../../i18n/useT';
 import { formatGb } from '../../../utils/resourceTiles.core';
-import { DownloadMeter, formatBytes, formatEta, formatFitGb, formatMemorySize, formatSize, formatSpeed, formatWholeGb, spokenEta, totalMemory } from '../format';
+import { DownloadMeter, driveName, formatBytes, formatEta, formatFitGb, formatMemorySize, formatSize, formatSpeed, formatWholeGb, spokenEta, totalMemory } from '../format';
 import { copyableCommand } from '../GpuMemoryPanel';
-import { driveName } from '../ModelChecklist';
 
 const tAr: Say = (key, params) => stripIsolates(translateBare('ar', key, params));
 
@@ -99,9 +98,10 @@ describe('sizes, speeds and times', () => {
         expect(spokenEta(30 * H, tAr)).toBe('يتبقى أكثر من يوم');
     });
 
-    it('names the drive, or the folder when there is no drive letter', () => {
+    it('names a Windows drive, and no folder for other paths', () => {
         expect(driveName('C:\\Users\\me\\.cache\\huggingface\\hub')).toBe('C:');
-        expect(driveName('/home/me/.cache/huggingface/hub')).toBe('/home/me/.cache/huggingface/hub');
+        expect(driveName('/home/me/.cache/huggingface/hub')).toBeNull();
+        expect(driveName('/Users/me/.cache/huggingface/hub')).toBeNull();
         expect(driveName(null)).toBeNull();
     });
 

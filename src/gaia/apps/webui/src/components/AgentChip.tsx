@@ -12,6 +12,7 @@ import type { FlagshipAgent } from '../types';
 import { Popover } from './Popover';
 import { busyChats, saveErrorParam, type BusyChat } from './setup/AgentChoice';
 import { BusyChatLinks } from './BusyChatLinks';
+import { isFastAgent } from '../utils/agentRecovery.core';
 
 const AGENTS: { id: FlagshipAgent; label: MessageKey; note: MessageKey }[] = [
     { id: 'gaiacpp', label: 'setup.agent.gaiacpp', note: 'agentMenu.gaiacppNote' },
@@ -56,7 +57,7 @@ export function AgentChip() {
         }
     };
 
-    if (current !== 'gaiacpp') return null;
+    if (!isFastAgent(current)) return null;
     return (
         <div className="composer-chip-wrap">
             <button
@@ -95,7 +96,7 @@ export function AgentChip() {
                             </span>
                             <span className="popover-item-body">
                                 <span className="popover-item-title">{t(a.label)}</span>
-                                <span className="popover-item-note">{t(a.note)}</span>
+                                <span className="popover-item-note">{t.bare(a.note)}</span>
                             </span>
                         </button>
                     ))}

@@ -5,10 +5,12 @@ import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Cloud, Cpu, Loader2, Plus, Trash2 } from 'lucide-react';
 import * as api from '../../services/api';
+import { isolate } from '../../i18n/registry';
 import * as providersApi from '../../services/providersApi';
 import { useModelStore, displayModelName, distinctModelLabels, sameModelId, syncModelAfterSettingChange } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useT, type Translate } from '../../i18n/useT';
+import { useAnnounce } from '../LiveAnnouncer';
 import { providerName, providerNotice } from '../../utils/providerText';
 import { setVisibleInterval } from '../../utils/visibleInterval';
 import { AddCloudProvider } from './AddCloudProvider';
@@ -32,7 +34,7 @@ import type { ProviderId, ProviderInfo, ProviderModel } from '../../types';
 const DOWNLOAD_POLL_MS = 2000;
 
 function maskedKey(p: ProviderInfo, t: Translate): string {
-    if (p.key_source === 'environment') return t('settings.key.setIn', { name: p.env_var ?? '' });
+    if (p.key_source === 'environment') return t('settings.key.setIn', { name: isolate(p.env_var ?? '', 'ltr') });
     return `••••••••••••••••••••${p.key_hint ? ` ${p.key_hint}` : ''}`;
 }
 
@@ -64,6 +66,7 @@ export function ModelSettings() {
     const [busy, setBusy] = useState<string | null>(null);
     const [memory, setMemory] = useState<string | null>(null);
     const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+    useAnnounce(notice?.ok ? notice.text : null);
     // A notice that must outlive the tab switch that follows it (provider added or removed).
     const carriedNotice = useRef<{ ok: boolean; text: string } | null>(null);
     const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
@@ -242,6 +245,12 @@ export function ModelSettings() {
         }
     }, [chosen, loadModels, selectModel, t]);
 
+    const [tightAsk, setTightAsk] = useState<{ id: string; name: string } | null>(null);
+    const askUse = (m: ProviderModel | undefined, id: string, name: string) => {
+        if (m && m.fits === true && m.available !== false && m.tight) setTightAsk({ id, name });
+        else void use(id);
+    };
+
     const download = useCallback(async (model: string) => {
         setBusy(`dl:${model}`);
         setNotice(null);
@@ -322,7 +331,7 @@ export function ModelSettings() {
             current={isCurrent(m)}
             remote={!!provider?.remote}
             busy={busy}
-            onUse={() => void use(m.id)}
+            onUse={() => askUse(m, m.id, labels[m.id])}
             onDownload={() => void download(m.id)}
             onAskRemove={() => setConfirmRemove(m.id)}
             onNpuRecheck={() => void loadModels(chosen, true)}
@@ -341,7 +350,7 @@ export function ModelSettings() {
                 choices={connected ? switchChoices : []}
                 labels={labels}
                 disabled={busy !== null}
-                onSwitch={(model) => void use(model)}
+                onSwitch={(model) => askUse((models ?? []).find((m) => m.id === model), model, labels[model] ?? displayModelName(model))}
             />
 
             <RadioGroup className="provider-tabs" aria-label={t('settings.model.whereRuns')}>
@@ -554,7 +563,7 @@ export function ModelSettings() {
                         </form>
                     )}
 
-                    {notice?.ok && <p className="settings-ok" role="status">{notice.text}</p>}
+                    {notice?.ok && <p className="settings-ok">{notice.text}</p>}
                     {notice && !notice.ok && <ErrorNotice message={notice.text} />}
 
                     {provider.known_models && (
@@ -651,6 +660,17 @@ export function ModelSettings() {
                     onCancel={() => setConfirmRemove(null)}
                 >
                     {removing.downloaded && <p>{t('settings.model.removeDownloadBody')}</p>}
+                </ConfirmSheet>
+            )}
+            {tightAsk && (
+                <ConfirmSheet
+                    title={t('setup.confirm.tightOne', { name: tightAsk.name })}
+                    confirmLabel={t('setup.confirm.useAnyway')}
+                    cancelLabel={t('setup.confirm.pickSmaller')}
+                    onConfirm={() => { const id = tightAsk.id; setTightAsk(null); void use(id); }}
+                    onCancel={() => setTightAsk(null)}
+                >
+                    <p>{t('setup.confirm.tightBody')}</p>
                 </ConfirmSheet>
             )}
             {confirmRemoveProvider && provider?.custom && (

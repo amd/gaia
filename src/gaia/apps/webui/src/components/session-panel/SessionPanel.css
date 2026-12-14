@@ -142,7 +142,7 @@
 /* A quiet label, its chevron after it: the rows below carry the weight. */
 .sp-section-head {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--sp-space-1);
     width: 100%;
     padding: var(--sp-space-3) var(--sp-space-1) var(--sp-space-2);
@@ -167,6 +167,7 @@
 .sp-chevron {
     order: 2;
     flex-shrink: 0;
+    margin-block-start: calc((1lh - 13px) / 2);
     color: var(--text-muted);
     transition: transform var(--duration-fast) var(--ease);
 }
@@ -500,7 +501,7 @@
     height: var(--sp-switch-h);
     flex-shrink: 0;
     border-radius: var(--radius-full);
-    background: var(--border);
+    background: var(--border-control);
     transition: background var(--duration-fast) var(--ease);
 }
 
@@ -599,7 +600,7 @@
     font-size: var(--sp-fs);
     color: var(--text-primary);
     background: var(--bg-input);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
 }
 

@@ -9,6 +9,7 @@
  */
 
 import { create } from 'zustand';
+import { documentName, isDocumentPath, samePath, WRITES_FILES } from '../utils/documentPath.core';
 import { log } from '../utils/logger';
 import * as documents from '../services/artifactApi';
 import type { StreamEvent } from '../types';
@@ -29,24 +30,7 @@ const WIDTH_KEY = 'gaia.documentPane.width';
 /** Chats whose tabs are remembered, most recently used first. */
 export const REMEMBERED_CHATS = 100;
 
-const DOCUMENT_SUFFIX = /\.(md|markdown|mdx|txt)$/i;
-/** A tool whose result may have put a document on disk. */
-const WRITES_FILES = /write|edit|append|replace|create|update|save/i;
-
-/** Whether the pane shows *path*: the backend's document types, by suffix. */
-export function isDocumentPath(path: string | null | undefined): path is string {
-    return !!path && DOCUMENT_SUFFIX.test(path);
-}
-
-export function documentName(path: string): string {
-    return path.split(/[\\/]/).pop() || path;
-}
-
-/** Windows paths differ only by case and slash; everything else is exact. */
-export function samePath(a: string, b: string): boolean {
-    if (a === b) return true;
-    return /^[A-Za-z]:[\\/]/.test(a) && a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
-}
+export { documentName, isDocumentPath, samePath };
 
 export interface ChatDocuments {
     tabs: string[];

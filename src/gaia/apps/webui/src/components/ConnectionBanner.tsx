@@ -2,18 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 import { AlertTriangle, Download, Layers, Loader2, WifiOff, X } from 'lucide-react';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, type ReactNode } from 'react';
 import { useChatStore } from '../stores/chatStore';
 import { useBackendStore } from '../stores/backendStore';
 import type { BackendLifecycle } from '../types/agent';
 import { useT } from '../i18n/useT';
 import { isMessageKey } from '../i18n/registry';
 import { namesSetupCommand, needsLocalSetup, SetUpLocalButton, startHintText } from './settings/ErrorNotice';
-import { MIN_CONTEXT_SIZE, DEFAULT_MODEL_NAME } from '../utils/constants';
+import { MIN_CONTEXT_SIZE, DEFAULT_MODEL_NAME, GB_UNIT } from '../utils/constants';
+import { ref } from '../i18n/registry';
 import { useModelActions } from '../hooks/useModelActions';
 import { isStarting, modelServerHealth } from '../services/statusPoll';
-import { displayModelName, useModelNames, useModelStore } from '../stores/modelStore';
+import { displayModelName, useLocalModelNames, useModelStore } from '../stores/modelStore';
 import { ltrIn } from './setup/format';
+import { Presence } from './motion';
 import './ConnectionBanner.css';
 
 /**
@@ -90,13 +92,23 @@ function BackendRestartBanner({ lifecycle }: { lifecycle: BackendLifecycle }) {
     );
 }
 
-export function ConnectionBanner({ onRetry, backendSlow = false, backendError = null }: {
+interface ConnectionBannerProps {
     onRetry?: () => void | Promise<void>;
     /** Status requests keep timing out: the backend is busy, not gone. */
     backendSlow?: boolean;
     /** The backend answered the status request with this HTTP error. */
     backendError?: string | null;
-}) {
+}
+
+/** Slides open and shut with whichever banner the state calls for, or none. */
+export function ConnectionBanner(props: ConnectionBannerProps) {
+    const banner = useConnectionBanner(props);
+    // The parent animates the first appearance, so this one only animates later changes.
+    return <Presence show={banner !== null} kind="height" appear={false}>{banner}</Presence>;
+}
+
+/** The banner the connection state calls for, or null. */
+function useConnectionBanner({ onRetry, backendSlow = false, backendError = null }: ConnectionBannerProps): ReactNode {
     const t = useT();
     const { backendConnected, systemStatus, currentSessionId, messages } = useChatStore();
     // A message that got no start in time says GAIA is stuck before the status check can.
@@ -119,7 +131,7 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
     const pickLoad = useModelStore((s) => s.pickLoad);
     const retryPickLoad = useModelStore((s) => s.retryPickLoad);
     const dismissPickLoad = useModelStore((s) => s.dismissPickLoad);
-    useModelNames();
+    useLocalModelNames();
 
     // Track previous warning-worthy states so the banner reappears when
     // a new issue is detected after being dismissed.
@@ -188,8 +200,8 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
     if (isActiveDownload || activeProgress?.state === 'error') {
         const shownName = displayModelName(downloadName);
         const sizeHint = activeProgress?.total_bytes
-            ? ltrIn(t.locale, `${(activeProgress.total_bytes / 1e9).toFixed(1)} GB`)
-            : t('banner.download.sizeUnknown');
+            ? `${(activeProgress.total_bytes / 1e9).toFixed(1)} ${GB_UNIT}`
+            : ref('banner.download.sizeUnknown');
         const isError = activeProgress?.state === 'error';
         return (
             <div
@@ -204,20 +216,21 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
                 <div className="connection-banner__text" dir="auto">
                     {isError ? (
                         <>
-                            {t('banner.download.failed', { model: shownName })}{' '}
+                            {t('banner.download.failed', { name: shownName })}
                             {(downloadError ?? activeProgress?.message) && (
-                                <span className="connection-banner__hint">{downloadError ?? activeProgress?.message}</span>
+                                <span className="connection-banner__hint connection-banner__detail" dir="auto">
+                                    {downloadError ?? activeProgress?.message}
+                                </span>
                             )}
                         </>
                     ) : (
                         <>
-                            {t('banner.download.running', { model: shownName, size: sizeHint })}
+                            {t('banner.download.running', { name: shownName, size: sizeHint })}
                             {activeProgress?.state === 'downloading' && activeProgress.file && (
                                 <>
                                     {' '}
                                     <span className="connection-banner__hint">
-                                        {t('banner.download.file', { index: activeProgress.file_index, total: activeProgress.total_files })}{' '}
-                                        <code>{activeProgress.file}</code>
+                                        {t('banner.download.file', { index: activeProgress.file_index, total: activeProgress.total_files })} <code>{activeProgress.file}</code>
                                     </span>
                                 </>
                             )}
@@ -229,7 +242,7 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
                         className="connection-banner__retry"
                         onClick={() => downloadModel(false, downloadName, !systemStatus?.model_loaded)}
                     >
-                        {t('banner.download.retry')}
+                        {t('docs.retry')}
                     </button>
                 ) : (
                     <span className="connection-banner__loading connection-banner__progress">
@@ -241,23 +254,23 @@ export function ConnectionBanner({ onRetry, backendSlow = false, backendError = 
                                     aria-valuenow={activeProgress.percent}
                                     aria-valuemin={0}
                                     aria-valuemax={100}
-                                    aria-label={t('banner.download.progress')}
+                                    aria-label={t('banner.download.progressAria')}
                                 >
                                     <span
                                         className="connection-banner__progress-fill"
                                         style={{ width: `${activeProgress.percent}%` }}
                                     />
                                 </span>
-                                <bdi className="connection-banner__progress-label" dir="ltr">
-                                    {activeProgress.percent}% &middot;{' '}
-                                    {(activeProgress.downloaded_bytes / 1e9).toFixed(2)} /{' '}
-                                    {(activeProgress.total_bytes / 1e9).toFixed(2)} GB
-                                </bdi>
+                                <span className="connection-banner__progress-label">
+                                    <bdi dir="ltr">
+                                        {`${activeProgress.percent}% · ${(activeProgress.downloaded_bytes / 1e9).toFixed(2)} / ${(activeProgress.total_bytes / 1e9).toFixed(2)} ${GB_UNIT}`}
+                                    </bdi>
+                                </span>
                             </>
                         ) : (
                             <>
                                 <Loader2 size={13} className="connection-banner__spinner" />
-                                {activeProgress?.state === 'starting' ? activeProgress.message ?? t('banner.download.starting') : t('banner.download.downloading')}
+                                {activeProgress?.state === 'starting' ? activeProgress.message ?? t('update.picker.starting') : t('banner.download.progress')}
                             </>
                         )}
                     </span>

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Loader2, ScrollText } from 'lucide-react';
 import * as api from '../../services/api';
 import { useT } from '../../i18n/useT';
+import { useAnnounce } from '../LiveAnnouncer';
 import { useChatStore } from '../../stores/chatStore';
 import { useLogsStore } from '../../stores/logsStore';
 import { displayModelName } from '../../stores/modelStore';
@@ -33,6 +34,7 @@ export function ModelServerPanel() {
     const [loadError, setLoadError] = useState<string | null>(null);
     const [saving, setSaving] = useState<string | null>(null);
     const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+    useAnnounce(notice?.ok ? notice.text : null);
     const [reloading, setReloading] = useState(false);
 
     useEffect(() => {
@@ -120,7 +122,7 @@ export function ModelServerPanel() {
     if (preferred && !choices.includes(preferred)) choices.push(preferred);
     if (preferred && info.preferred_backend_tested === false) untested.add(preferred);
     const selected = preferred ?? info.default_backend ?? null;
-    const installable = available.filter((b) => b.state === 'installable').map((b) => backendLabel(b.name));
+    const installable = available.filter((b) => b.state === 'installable').map((b) => backendLabel(b.name, t));
     const chatIsLocalLlamacpp = !!chat?.name && chat.recipe === 'llamacpp';
 
     return (
@@ -137,12 +139,12 @@ export function ModelServerPanel() {
                     value={chat?.name ? displayModelName(chat.name) : t('settings.advanced.noneLoaded')}
                     title={chat?.name ?? undefined}
                 />
-                {chat && <Row label={t('settings.server.runsOn')} value={runsOn(chat)} />}
-                {chat && chat.backend !== 'remote' && <Row label={t('settings.advanced.context')} value={ctxLabel(chat.ctx_size)} />}
+                {chat && <Row label={t('settings.server.runsOn')} value={runsOn(chat, t)} />}
+                {chat && chat.backend !== 'remote' && <Row label={t('settings.advanced.context')} value={ctxLabel(chat.ctx_size, t)} />}
                 <Row
                     label={t('settings.advanced.embedding')}
                     value={info.embedding_model?.name
-                        ? `${info.embedding_model.name} · ${runsOn(info.embedding_model)}`
+                        ? `${info.embedding_model.name} · ${runsOn(info.embedding_model, t)}`
                         : t('settings.advanced.noneLoaded')}
                 />
                 {(info.loaded_models ?? []).map((model, index) => (
@@ -177,7 +179,7 @@ export function ModelServerPanel() {
                                     onClick={() => { if (name !== selected) void choose(name); }}
                                 >
                                     {saving === name ? <Loader2 size={12} className="spin" /> : null}
-                                    {backendLabel(name)}
+                                    {backendLabel(name, t)}
                                     <UntestedBackendTag show={untested.has(name)} />
                                 </button>
                             ))}
@@ -188,7 +190,7 @@ export function ModelServerPanel() {
                         </span>
                     </>
                 )}
-                {notice?.ok && <p className="settings-ok" role="status">{notice.text}</p>}
+                {notice?.ok && <p className="settings-ok">{notice.text}</p>}
                 {notice && !notice.ok && <ErrorNotice message={notice.text} />}
             </div>
 

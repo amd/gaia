@@ -40,9 +40,10 @@ export function SpendingLimit() {
     }
 
     const limit = report.limit_usd;
-    const { parsed, valid: draftValid, dirty, lowers } = readLimitDraft(draft, limit);
+    const { parsed, valid: draftValid, dirty } = readLimitDraft(draft, limit);
     // Over mobile access the limit can only go down; the desktop raises it.
     const mayRaise = report.may_raise;
+    const lowers = parsed === null ? limit === null : limit === null || parsed <= limit;
     const mayApply = draftValid && dirty && (mayRaise || lowers);
 
     return (

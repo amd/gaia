@@ -6,7 +6,7 @@ import { AlertTriangle, HardDrive, HelpCircle, Loader2 } from 'lucide-react';
 import { useT, type Translate } from '../../i18n/useT';
 import type { Say } from '../../i18n/registry';
 import type { SetupCatalogEntry, SetupModelProgress, SetupPlan } from '../../types';
-import { formatBytes, formatFitGb, formatSize } from './format';
+import { driveName, formatBytes, formatFitGb, formatSize } from './format';
 import { useDebounced, useTweened } from './motion';
 import { Reveal } from './Reveal';
 import {
@@ -90,9 +90,11 @@ interface RowProps {
     place: 'setup' | 'settings';
     /** Another image-reading model is ticked or on this PC. */
     imagesCovered: boolean;
+    /** The model server is another PC. */
+    remote: boolean;
 }
 
-function ModelRow({ entry: e, ticked, onToggle, disabled, progress, actions, place, imagesCovered }: RowProps) {
+function ModelRow({ entry: e, ticked, onToggle, disabled, progress, actions, place, imagesCovered, remote }: RowProps) {
     const t = useT();
     const id = useId();
     const big = e.fits === false;
@@ -125,7 +127,7 @@ function ModelRow({ entry: e, ticked, onToggle, disabled, progress, actions, pla
                             </span>
                         </span>
                         <span className="mc-status" id={`${id}-status`}>
-                            {downloading ? t('setup.models.status.downloading', { done: formatBytes(progress.bytes_done), total: formatBytes(progress.bytes_total) }) : statusText(e, t)}
+                            {downloading ? t('setup.models.status.downloading', { done: formatBytes(progress.bytes_done), total: formatBytes(progress.bytes_total) }) : statusText(e, t, remote)}
                             {e.recommended && <span className="mc-pill">{t('setup.models.recommended')}</span>}
                             {e.fits === null && (
                                 <span className="mc-chip is-unknown"><HelpCircle size={11} aria-hidden="true" /> {t('setup.models.fitUnknown')}</span>
@@ -213,13 +215,6 @@ export function SelectionSummary({ plan, selection, agentGb = 0 }: SummaryProps)
     );
 }
 
-/** "C:" from "C:\Users\me\.cache\huggingface\hub"; the folder itself elsewhere. */
-export function driveName(path: string | null): string | null {
-    if (!path) return null;
-    const win = /^([A-Za-z]:)[\\/]/.exec(path);
-    return win ? win[1] : path;
-}
-
 function round1(n: number): number {
     return Math.round(n * 10) / 10;
 }
@@ -270,6 +265,7 @@ export function ModelChecklist({ plan, selection, onToggle, onDefaultChat, label
             progress={progress?.[e.id]}
             actions={rowActions?.(e)}
             place={place}
+            remote={!!plan.lemonade?.remote}
             imagesCovered={catalog.some((o) => o.id !== e.id && isVision(o) && (selection.ticked.has(o.id) || o.downloaded === true))}
         />
     );

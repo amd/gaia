@@ -5,7 +5,9 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '../Sidebar';
 import { useChatStore } from '../../stores/chatStore';
+import { flushUndo, resetUndo } from '../../stores/undoStore';
 import { useModelStore } from '../../stores/modelStore';
+import { useDeviceStore } from '../../stores/deviceStore';
 import * as api from '../../services/api';
 import type { Session } from '../../types';
 import * as messageQueue from '../../utils/messageQueue';
@@ -28,6 +30,7 @@ const SESSIONS = [
 ];
 
 beforeEach(() => {
+    resetUndo();
     vi.clearAllMocks();
     // Only Date is faked, so RTL's async helpers keep real timers.
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -95,10 +98,11 @@ describe('Sidebar', () => {
         expect(onNewChat).toHaveBeenCalledOnce();
     });
 
-    it('Skills opens the skills settings, beside Memory and Scheduled tasks', () => {
+    it('Skills opens its own page, beside Memory and Scheduled tasks', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(screen.getByRole('button', { name: /Skills/ }));
-        expect(useChatStore.getState().settingsSection).toBe('skills');
+        expect(useChatStore.getState().showSkills).toBe(true);
+        expect(useChatStore.getState().settingsSection).toBeNull();
     });
 
     it('opens a chat', () => {
@@ -137,6 +141,8 @@ describe('Sidebar', () => {
         expect(mockedApi.deleteSession).not.toHaveBeenCalled();
 
         fireEvent.click(screen.getByRole('button', { name: 'Confirm delete Tax questions' }));
+        expect(mockedApi.deleteSession).not.toHaveBeenCalled();
+        act(() => flushUndo());
         await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith('c'));
         await waitFor(() => expect(screen.queryByText('Tax questions')).not.toBeInTheDocument());
     });
@@ -178,6 +184,7 @@ describe('Sidebar', () => {
         expect(screen.getByText('Delete 2 unsent?')).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: 'Confirm delete Tax questions and its 2 unsent messages' }));
+        act(() => flushUndo());
         await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith('c'));
         await waitFor(() => expect(useChatStore.getState().messageQueues.c).toBeUndefined());
     });
@@ -202,6 +209,7 @@ describe('Sidebar', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
         fireEvent.click(screen.getByRole('button', { name: 'Confirm delete Tax questions and its 1 unsent message' }));
+        act(() => flushUndo());
         expect(await screen.findByRole('alert')).toHaveTextContent('Database is locked');
         expect(useChatStore.getState().messageQueues.c.map((m) => m.text)).toEqual(['keep me']);
     });
@@ -212,6 +220,7 @@ describe('Sidebar', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
         fireEvent.click(screen.getByRole('button', { name: 'Confirm delete Tax questions' }));
+        act(() => flushUndo());
         expect(await screen.findByRole('alert')).toHaveTextContent('Database is locked');
         expect(screen.getByText('Tax questions')).toBeInTheDocument();
     });
@@ -297,5 +306,48 @@ describe('Sidebar width', () => {
         expect(container.querySelector('.sb-brand img')).not.toBeNull();
         expect(screen.queryByText('GAIA')).not.toBeInTheDocument();
         expect(screen.queryByRole('separator', { name: 'Resize sidebar' })).not.toBeInTheDocument();
+    });
+});
+
+describe('Sidebar phone button', () => {
+    afterEach(() => useDeviceStore.setState({ available: null, status: null }));
+
+    const listening = (on: boolean) =>
+        useDeviceStore.setState({ available: true, status: { listening: on } as never });
+    const phone = (container: HTMLElement) => container.querySelectorAll('.sb-bottom-actions .lucide-smartphone');
+
+    it.each([
+        ['neither on', false, false, 'Mobile access', false],
+        ['tunnel only', true, false, 'Mobile access is on', true],
+        ['devices only', false, true, 'Paired devices can connect', true],
+        ['both on', true, true, 'Mobile access is on, and paired devices can connect', true],
+    ])('%s: one button, labelled and lit to match', (_n, tunnel, devices, label, active) => {
+        listening(devices);
+        const { container } = render(<Sidebar onNewChat={vi.fn()} onMobileAccess={vi.fn()} tunnelActive={tunnel} />);
+        expect(phone(container)).toHaveLength(1);
+        const button = screen.getByRole('button', { name: label });
+        expect(button).toHaveAttribute('title', label);
+        expect(button.classList.contains('is-active')).toBe(active);
+    });
+
+    it('opens the Mobile access modal when there is one', () => {
+        listening(true);
+        const open = vi.fn();
+        render(<Sidebar onNewChat={vi.fn()} onMobileAccess={open} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Paired devices can connect' }));
+        expect(open).toHaveBeenCalledOnce();
+        expect(useChatStore.getState().settingsSection).toBeNull();
+    });
+
+    it('in a narrow layout with devices listening, opens Phones and tablets settings', () => {
+        listening(true);
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Paired devices can connect' }));
+        expect(useChatStore.getState().settingsSection).toBe('devices');
+    });
+
+    it('is absent in a narrow layout with nothing listening', () => {
+        const { container } = render(<Sidebar onNewChat={vi.fn()} />);
+        expect(phone(container)).toHaveLength(0);
     });
 });
