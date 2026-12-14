@@ -1,9 +1,11 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 //
-// Every GAIA environment variable gaia_core and gaiacpp read, by name, in one table
-// (settings.cpp). A read of one of them by its literal name anywhere else fails
-// `python util/lint.py --cpp-helpers`.
+// The environment variables gaia_core and gaiacpp read as settings, by name, in one
+// table (settings.cpp). A read of one of them by its literal name anywhere else fails
+// `python util/lint.py --cpp-helpers`. A variable that is not in the table is read where
+// it is used: where GAIA keeps its files (GAIA_HOME, GAIA_CONFIG_DIR, GAIA_CONFIG_FILE,
+// GAIA_VAULT_FILE, GAIA_POLICY_FILE), GAIA_ALLOWED_PATHS, GAIA_STREAMING, LEMONADE_MODEL.
 //
 // Two ways to read:
 //   - setting(Setting::X) reads the variable now. The library reads this way: an

@@ -5,6 +5,7 @@
 
 #include <gaia/file_tools.h>
 #include <gaia/security.h>
+#include <gaia/shell_guard.h>
 #include <gaia/tool_registry.h>
 #include <gaia/workspace.h>
 
@@ -198,6 +199,22 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
     EXPECT_NE(ws.checkCommand("type \\\\server\\share\\x"), "");
     EXPECT_NE(ws.checkCommand("cp notes.txt \"\\\\server\\share\""), "");
     EXPECT_EQ(ws.checkCommand("curl -s http://localhost:8000//double"), "") << "a URL path, not a share";
+    EXPECT_NE(ws.checkCommand("dir \\\\a\\share"), "") << "a one-letter host with a share";
+    // Hosts a share can really have, beyond letters and digits: WebDAV's @SSL / @port and a non-ASCII name.
+    for (const char* cmd : {"type \\\\files@SSL\\docs\\x.txt", "type \\\\files@8080\\docs\\x.txt",
+                            "type \\\\s\xC3\xA9rveur\\docs\\x.txt"}) {
+        EXPECT_NE(ws.checkCommand(cmd, true), "") << cmd;
+        EXPECT_NE(ws.checkCommand(cmd, false), "") << cmd;
+    }
+    // A regex or string escape in inline code names no host.
+    for (const char* code : {"python -c \"import re; print(re.split('\\\\S+', 'a b'))\"",
+                             "python -c \"print('\\\\n'.join(['a', 'b']))\"",
+                             "python -c \"import re; re.compile('(\\\\d{6}) (\\\\w+)')\"",
+                             "python << 'EOF'\nimport re\nrx = re.compile(r'(/\\S+)')\nEOF",
+                             "python -c \"import re; re.compile('(/\\\\\\\\S+)')\""}) {
+        EXPECT_EQ(ws.checkCommand(code, true), "") << code;
+        EXPECT_EQ(ws.checkCommand(code, false), "") << code;
+    }
 #ifdef _WIN32
     // Git Bash spells a drive as /c/.
     EXPECT_NE(ws.checkCommand("cat /c/Users/Public/x.txt"), "");
@@ -445,6 +462,37 @@ TEST(WorkspaceTest, ReadOnlyRootsCountForReadOnlyShellCommands) {
     ws->setReadOnlyRoots([&d] { return std::vector<std::string>{d.other.u8string()}; });
     EXPECT_TRUE(ws->forReading()->readsStayInside(cat, d.work.u8string(), false));
     EXPECT_FALSE(ws->readsStayInside(cat, d.work.u8string(), false));
+}
+
+// The shell guard follows a command the read-only check can't (a variable, a cd): a pure reader
+// may read a read-only root, and any other program naming it, or run from inside it, is outside.
+TEST(WorkspaceTest, ReadOnlyRootsAreReadButNotChangedThroughTheShellGuard) {
+    Dirs d;
+    std::ofstream(d.other / "SKILL.md") << "x";
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    ws->setReadOnlyRoots([&d] { return std::vector<std::string>{d.other.u8string()}; });
+    const auto view = ws->forReading();
+    const std::string skill = d.other.generic_u8string();
+    const std::string work = d.work.u8string();
+    const auto judge = [&](const std::string& command) { return judgeShellCommand(command, work, {}, view.get()); };
+
+    EXPECT_TRUE(view->readOnlyAt((d.other / "SKILL.md").u8string()));
+    EXPECT_FALSE(view->readOnlyAt((d.work / "a.txt").u8string()));
+    EXPECT_FALSE(ws->readOnlyAt((d.other / "SKILL.md").u8string())) << "only a view has read-only roots";
+
+    for (const std::string& read : {"SK=\"" + skill + "\"; cat \"$SK/SKILL.md\"", "cd \"" + skill + "\" && grep -n x SKILL.md",
+                                    "cat \"" + skill + "/SKILL.md\" > notes.txt"}) {
+        EXPECT_TRUE(judge(read).inside()) << read << ": " << judge(read).outsideWord;
+    }
+    for (const std::string& write : {"SK=\"" + skill + "\"; echo x > \"$SK/new.md\"", "rm \"" + skill + "/SKILL.md\"",
+                                     "cd \"" + skill + "\" && touch new.md", "mkdir \"" + skill + "/sub\"",
+                                     "sed -i s/x/y/ \"" + skill + "/SKILL.md\"",
+                                     "find \"" + skill + "\" -name '*.md' -delete",
+                                     "uniq \"" + skill + "/SKILL.md\" \"" + skill + "/out.md\"",
+                                     "xxd -r \"" + skill + "/SKILL.md\" \"" + skill + "/out.bin\"",
+                                     "cd \"" + skill + "\" && git branch other"}) {
+        EXPECT_FALSE(judge(write).outsideWord.empty()) << write;
+    }
 }
 
 // Folders and paths are UTF-8 strings, whatever the machine's code page.

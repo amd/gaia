@@ -34,6 +34,7 @@ from typing import Optional
 import requests
 import yaml
 
+from gaia.eval.agent_corpus import from_env as agent_corpus_from_env
 from gaia.eval.claude_credential import announce, resolve_claude_credential
 from gaia.eval.claude_outage import (
     CREDENTIAL,
@@ -46,7 +47,7 @@ from gaia.eval.claude_outage import (
 from gaia.eval.claude_usage import describe, merge_scenario_usage, usage_from_cli
 from gaia.eval.config import DEFAULT_AGENT_TYPE, DEFAULT_EVAL_MODEL
 from gaia.eval.eval_lock import exclusive_eval
-from gaia.eval.fixture_env import fixture_fingerprint
+from gaia.eval.fixture_env import SCENARIO_PORT, SCENARIO_ROOT, fixture_fingerprint
 from gaia.eval.fixture_env import from_env as fixture_env_from_env
 from gaia.eval.fixture_env import localize
 from gaia.eval.scenario_backend import ScenarioBackend, validate_approve_prompts
@@ -793,14 +794,19 @@ MUSIC_MODEL = "ACE-Step-Music"
 REQUIRES_TIER_TAGS = {"requires_full_tier": "full", "requires_compact_tier": "compact"}
 
 
-def _required_models(scenario_data: dict) -> list:
-    """Return ``(tag, model_id)`` for each ``requires_*`` tag the scenario carries."""
+def _required_models(scenario_data: dict, agent_model=None) -> list:
+    """Return ``(tag, model_id)`` for each ``requires_*`` tag the scenario carries.
+
+    The image model is the one GAIA reads images with for *agent_model*: a
+    chat model that reads images itself (Qwen3.5-2B on an 8 GB PC) needs no
+    Gemma. ``None`` when reading images is off for it (chat on the NPU).
+    """
     from gaia.audio.lemonade_asr import DEFAULT_ASR_MODEL
-    from gaia.vlm.mixin import DEFAULT_VLM_MODEL
+    from gaia.llm.lemonade_client import resolve_default_vision_model
 
     by_tag = {
         REQUIRES_ASR_TAG: DEFAULT_ASR_MODEL,
-        REQUIRES_VLM_TAG: DEFAULT_VLM_MODEL,
+        REQUIRES_VLM_TAG: resolve_default_vision_model(agent_model),
         REQUIRES_SD_TAG: SD_MODEL,
         REQUIRES_MUSIC_TAG: MUSIC_MODEL,
     }
@@ -831,14 +837,20 @@ def _tier_mismatch(scenario_data: dict, agent_model) -> list:
     ]
 
 
-def _missing_requirements(scenario_data: dict, downloaded_models: set) -> list:
+def _missing_requirements(
+    scenario_data: dict, downloaded_models: set, agent_model=None
+) -> list:
     """Return why this machine cannot run the scenario; empty means it can."""
     from gaia.audio.media import find_ffmpeg
 
     missing = [
-        f"{model} is not downloaded on the Lemonade server (tag {tag})"
-        for tag, model in _required_models(scenario_data)
-        if model not in downloaded_models
+        (
+            f"reading images is off for {agent_model} (tag {tag})"
+            if model is None
+            else f"{model} is not downloaded on the Lemonade server (tag {tag})"
+        )
+        for tag, model in _required_models(scenario_data, agent_model)
+        if model is None or model not in downloaded_models
     ]
     # transcribe_media would otherwise try a package-manager install mid-run.
     if REQUIRES_ASR_TAG in (scenario_data.get("tags") or []) and not find_ffmpeg():
@@ -1162,9 +1174,11 @@ def build_scenario_prompt(
     scenario_yaml = scenario_yaml.replace("{{eval_today}}", eval_today.isoformat())
     manifest_json = json.dumps(manifest_data, indent=2)
 
-    corpus_root = str(CORPUS_DIR / "documents").replace("\\", "/")
-    adversarial_root = str(CORPUS_DIR / "adversarial").replace("\\", "/")
-    real_world_root = str(REAL_WORLD_CORPUS_DIR).replace("\\", "/")
+    # The agent may read only the staged copy; the checkout's holds the answers.
+    corpus_dir = agent_corpus_from_env() or CORPUS_DIR
+    corpus_root = str(corpus_dir / "documents").replace("\\", "/")
+    adversarial_root = str(corpus_dir / "adversarial").replace("\\", "/")
+    real_world_root = str(corpus_dir / "real_world").replace("\\", "/")
     # Inline all three prompt files so the full rubric is always available — the claude
     # subprocess runs with ``--tools ""`` and cannot read these paths from disk.
     # JSON examples below use {{ and }} as f-string escaped literal braces.
@@ -3134,13 +3148,17 @@ def fixture_provenance() -> dict:
     """Which fixtures a run measured and where it served them from.
 
     Raises:
-        ValueError: ``GAIA_EVAL_ROOT`` or ``GAIA_EVAL_FIXTURE_PORT`` is malformed.
+        ValueError: ``GAIA_EVAL_ROOT`` or ``GAIA_EVAL_FIXTURE_PORT`` is malformed,
+            or ``GAIA_EVAL_CORPUS_DIR`` exposes the expected answers.
     """
     root, port = fixture_env_from_env()
+    corpus = agent_corpus_from_env()
     return {
         "fingerprint": fixture_fingerprint(REPO_ROOT),
-        "root": str(root) if root is not None else "~/gaia-eval",
-        "port": port if port is not None else 8765,
+        "root": str(root) if root is not None else SCENARIO_ROOT,
+        "port": port if port is not None else SCENARIO_PORT,
+        # None: the agent was given the checkout's corpus, manifest included.
+        "agent_corpus": str(corpus) if corpus is not None else None,
     }
 
 
@@ -3189,6 +3207,21 @@ def measurement_warnings(baseline: dict, current: dict) -> list:
 
 class ScorecardMismatchError(ValueError):
     """Two scorecards measured different things, so diffing them means nothing."""
+
+
+class HarnessMismatchError(ScorecardMismatchError):
+    """Only the harness differs, so the two runs measured different programs.
+
+    Carries both labels so a caller that reports instead of failing (the
+    dispatched flagship eval) can name the mismatch without re-reading the
+    scorecards. Still a :class:`ScorecardMismatchError`, so the CLI keeps
+    refusing with exit 3 and nothing is ever diffed across harnesses.
+    """
+
+    def __init__(self, message, *, baseline_harness, current_harness):
+        super().__init__(message)
+        self.baseline_harness = baseline_harness
+        self.current_harness = current_harness
 
 
 #: What a scorecard without a ``harness`` ran: every run before harnesses were
@@ -3271,6 +3304,7 @@ def check_comparable(baseline_path, baseline: dict, current: dict) -> None:
     config = current.get("config") or {}
     checks = (
         (
+            "agent_model",
             "agent model",
             want["agent_model"],
             config.get("agent_model"),
@@ -3278,12 +3312,14 @@ def check_comparable(baseline_path, baseline: dict, current: dict) -> None:
             "GAIA home whose default_model is that model.",
         ),
         (
+            "eval_model",
             "eval model (the Claude driver and judge)",
             want["eval_model"],
             config.get("model"),
             "Re-run with --model set to the baseline's eval model.",
         ),
         (
+            "harness",
             "harness (the program that answered as GAIA)",
             want["harness"],
             config.get("harness") or DEFAULT_RUN_HARNESS,
@@ -3293,26 +3329,76 @@ def check_comparable(baseline_path, baseline: dict, current: dict) -> None:
         ),
     )
     problems = []
-    for what, expected, actual, remedy in checks:
+    for axis, what, expected, actual, remedy in checks:
         if not expected or expected == actual:
             continue
         if not actual:
             problems.append(
-                f"the baseline's {what} is '{expected}', and the current scorecard "
-                f"does not record which {what} it ran. {remedy}"
+                (
+                    axis,
+                    f"the baseline's {what} is '{expected}', and the current scorecard "
+                    f"does not record which {what} it ran. {remedy}",
+                )
+            )
+        elif axis == "harness" and actual == UNKNOWN_HARNESS:
+            problems.append(
+                (
+                    axis,
+                    f"the baseline's {what} is '{expected}' but the current run "
+                    f"recorded '{actual}' (the harness its backend runs could not "
+                    f"be read when the scorecard was written; the eval log names "
+                    f"the cause). {remedy}",
+                )
             )
         else:
             problems.append(
-                f"the baseline's {what} is '{expected}' but the current run used "
-                f"'{actual}'. {remedy}"
+                (
+                    axis,
+                    f"the baseline's {what} is '{expected}' but the current run used "
+                    f"'{actual}'. {remedy}",
+                )
             )
     if problems:
-        raise ScorecardMismatchError(
+        message = (
             f"Not comparable with the baseline ({want['source']}): "
-            + " Also, ".join(problems)
+            + " Also, ".join(text for _axis, text in problems)
             + " To measure a different model, capture a baseline for it from a "
             "real run and compare against that instead."
         )
+        if len(problems) == 1 and problems[0][0] == "harness":
+            raise HarnessMismatchError(
+                message,
+                baseline_harness=want["harness"],
+                current_harness=config.get("harness") or DEFAULT_RUN_HARNESS,
+            )
+        raise ScorecardMismatchError(message)
+
+
+def harness_only_mismatch(baseline_path, current_path):
+    """``(baseline_harness, current_harness)`` if only the harness refuses the diff.
+
+    ``None`` when the scorecards are comparable, or when any other axis (agent
+    model, eval model, a corrupt baseline meta) also refuses it. An unread
+    harness (``UNKNOWN_HARNESS``) also returns ``None``: the workflow pins the
+    harness before the eval runs, so a scorecard that could not name its
+    harness is a broken measurement, not a chosen different harness, and must
+    stay on the fatal path. The flagship workflow uses this to report a
+    dispatched run's known harness mismatch plainly and publish its own
+    scorecard instead of failing it as a regression, while every other refusal
+    keeps failing loudly. The diff itself is never run:
+    :func:`check_comparable` has already refused it.
+    """
+    baseline = json.loads(Path(baseline_path).read_text(encoding="utf-8"))
+    current = json.loads(Path(current_path).read_text(encoding="utf-8"))
+    try:
+        check_comparable(baseline_path, baseline, current)
+    except HarnessMismatchError as e:
+        if e.current_harness == UNKNOWN_HARNESS:
+            return None
+        return (e.baseline_harness, e.current_harness)
+    except ScorecardMismatchError:
+        return None
+    return None
 
 
 def _summary_over(results):
@@ -3932,7 +4018,7 @@ class AgentEvalRunner:
                 continue
 
             missing = _missing_requirements(
-                scenario_data, downloaded_models
+                scenario_data, downloaded_models, self.agent_model
             ) + _tier_mismatch(scenario_data, self.agent_model)
             if missing:
                 self._record_skip(

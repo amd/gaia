@@ -6,7 +6,7 @@
 # cpp/packaging/package_lemonade.py (Lemonade agent-host release archives).
 id: gaia
 name: GAIA Agent (native)
-version: 0.28.0
+version: 0.28.1
 description: "General-purpose local agent: files, documents, data, code, shell and web, with headless, OpenAI-compatible server and interactive modes."
 author: AMD
 license: MIT

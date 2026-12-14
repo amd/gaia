@@ -540,6 +540,26 @@ describe('Permission mode', () => {
         await waitFor(() => expect(screen.getByRole('radio', { name: /Ask/ })).toHaveAttribute('aria-checked', 'true'));
     });
 
+    it('turns on Workspace in one click and tells the chip, with why commands still ask', async () => {
+        mocked.setPermissionMode.mockImplementation(async (_sid, mode) => ({
+            session_id: SID, mode, grants: [], workspace_folders: ['/home/me/proj'], commands_ask: 'unsupported_os',
+        }));
+        render(
+            <>
+                <PermissionModeChip sessionId={SID} />
+                <EnvironmentSection sessionId={SID} busy={false} />
+            </>,
+        );
+        const workspace = await screen.findByRole('radio', { name: /Workspace/ });
+        await waitFor(() => expect(screen.getByRole('radio', { name: /Ask/ })).toHaveAttribute('aria-checked', 'true'));
+
+        fireEvent.click(workspace);
+        await waitFor(() => expect(workspace).toHaveAttribute('aria-checked', 'true'));
+        expect(mocked.setPermissionMode).toHaveBeenCalledExactlyOnceWith(SID, 'workspace');
+        expect(screen.getByRole('status')).toHaveTextContent('no sandbox for them on this operating system');
+        expect(screen.getByRole('button', { name: 'Permission mode: workspace' })).toBeInTheDocument();
+    });
+
     it('keeps Ask after a double-click on Full access, until "Turn it on"', async () => {
         mocked.setPermissionMode.mockImplementation(async (_sid, mode) => ({ session_id: SID, mode, grants: [] }));
         render(<EnvironmentSection sessionId={SID} busy={false} />);
@@ -584,7 +604,7 @@ describe('Permission mode', () => {
             );
             const group = await screen.findByRole('radiogroup', { name: /Permission/ });
             const buttons = within(group).getAllByRole('radio');
-            expect(buttons).toHaveLength(2);
+            expect(buttons).toHaveLength(4); // Ask, Auto, Workspace, Full access
             for (const btn of buttons) {
                 expect(getComputedStyle(btn).whiteSpace).toBe('nowrap');
                 const gloss = btn.querySelector('.i18n-gloss');

@@ -952,3 +952,72 @@ TEST(MCPClientTest, AStdioServerReceivesShellCharactersInAnArgumentUntouched) {
     transport.disconnect();
 }
 #endif
+
+// ---- tools/call results as the model reads them ----
+
+TEST(MCPToolResultTest, TextBlocksAreJoinedIntoPlainText) {
+    const json r = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "text"}, {"text", "line one"}}, {{"type", "text"}, {"text", "line two"}}})}});
+    EXPECT_EQ(r, json({{"content", "line one\nline two"}}));
+}
+
+TEST(MCPToolResultTest, AnErrorResultCarriesItsTextAsTheError) {
+    const json r = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "text"}, {"text", "no such city"}}})}, {"isError", true}});
+    EXPECT_EQ(r.value("isError", false), true);
+    EXPECT_EQ(r.value("error", ""), "no such city");
+    EXPECT_FALSE(r.contains("content"));
+
+    const json bare = mcpToolResultForModel({{"content", json::array()}, {"isError", true}});
+    EXPECT_FALSE(bare.value("error", "").empty()) << "an error with no text still says it failed";
+}
+
+TEST(MCPToolResultTest, NonTextBlocksAreNamedAndTheirDataIsNotPassedOn) {
+    const std::string data(4096, 'A');
+    const json r = mcpToolResultForModel({{"content",
+                                           json::array({{{"type", "image"}, {"data", data}, {"mimeType", "image/png"}},
+                                                        {{"type", "audio"}, {"data", data}},
+                                                        {{"type", "resource"},
+                                                         {"resource", {{"uri", "file:///a.txt"}, {"text", "file text"}}}},
+                                                        {{"type", "resource"},
+                                                         {"resource", {{"uri", "file:///b.bin"}, {"blob", data}}}},
+                                                        {{"type", "resource_link"},
+                                                         {"uri", "file:///c.md"}, {"name", "notes"}}})}});
+    const std::string text = r.value("content", "");
+    EXPECT_EQ(text.find(data), std::string::npos) << "base64 data reached the model";
+    EXPECT_NE(text.find("image (image/png)"), std::string::npos) << text;
+    EXPECT_NE(text.find("[audio returned by the tool, not shown]"), std::string::npos) << text;
+    EXPECT_NE(text.find("file text"), std::string::npos) << text;
+    EXPECT_NE(text.find("binary resource file:///b.bin"), std::string::npos) << text;
+    EXPECT_NE(text.find("[link: notes file:///c.md]"), std::string::npos) << text;
+}
+
+TEST(MCPToolResultTest, OddShapesArePassedOnNotDroppedOrThrown) {
+    // Unknown and malformed blocks are kept whole, so nothing the server sent goes missing.
+    const json r = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "hologram"}, {"x", 1}}, 42, {{"type", "text"}, {"text", 7}}})}});
+    const std::string text = r.value("content", "");
+    EXPECT_NE(text.find("hologram"), std::string::npos) << text;
+    EXPECT_NE(text.find("42"), std::string::npos) << text;
+    EXPECT_NE(text.find("\"text\":7"), std::string::npos) << "a text block whose text isn't a string: " << text;
+
+    // A non-boolean isError is not read as an error, and does not throw.
+    const json odd = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "text"}, {"text", "ok"}}})}, {"isError", "true"}});
+    EXPECT_EQ(odd.value("content", ""), "ok");
+    EXPECT_FALSE(odd.contains("isError"));
+
+    // No content array: the result is a server's own shape and is returned as it came.
+    const json plain = {{"mine", true}};
+    EXPECT_EQ(mcpToolResultForModel(plain), plain);
+    const json notArray = {{"content", "already text"}};
+    EXPECT_EQ(mcpToolResultForModel(notArray), notArray);
+    EXPECT_EQ(mcpToolResultForModel(json::array({1, 2})), json::array({1, 2}));
+}
+
+TEST(MCPToolResultTest, StructuredContentIsKept) {
+    const json r = mcpToolResultForModel({{"content", json::array({{{"type", "text"}, {"text", "22 C"}}})},
+                                          {"structuredContent", {{"celsius", 22}}}});
+    EXPECT_EQ(r.value("content", ""), "22 C");
+    EXPECT_EQ(r["structuredContent"]["celsius"], 22);
+}
