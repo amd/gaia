@@ -65,6 +65,7 @@ from gaia.ui import scripted_user
 from gaia.ui.event_narration import (
     DEBUG_CHANNEL,
     derive_narration,
+    forget_result_narration,
     format_count,
     grant_phrase,
     is_private_memory_write,
@@ -684,6 +685,15 @@ class SSEOutputHandler(OutputHandler):
     #: the prompt shows more than that (see :meth:`note_call_args`).
     _noted_call: Optional["tuple[str, Dict[str, Any]]"] = None
 
+    #: Auto mode is on for this chat (:mod:`gaia.ui.permissions`): GAIA decides
+    #: which gated calls need the person. Read per call, so switching applies
+    #: to the next one.
+    auto_mode: bool = False
+
+    #: Decides this turn's gated calls while Auto is on
+    #: (:class:`gaia.ui.auto_mode.AutoReviewer`); set when the turn starts.
+    auto_reviewer: Any = None
+
     #: The sidecar prompt a relayed run is parked on (see __init__).
     _relay_confirm_id: Optional[str] = None
 
@@ -709,6 +719,10 @@ class SSEOutputHandler(OutputHandler):
     #: The sidecar session a relayed run keeps in step with the chat's
     #: permission mode; ``None`` when no relayed run is doing so.
     active_relay_mode_session: Optional[str] = None
+
+    #: The sidecar session a relayed run keeps in step with the chat's
+    #: Workspace mode and folders; ``None`` when no relayed run is doing so.
+    active_relay_workspace_session: Optional[str] = None
 
     #: Set by a transport that knows no person can answer a confirmation on
     #: this run (an unattended sidecar query), so nothing offers to ask one.
@@ -808,6 +822,11 @@ class SSEOutputHandler(OutputHandler):
         # is registered before it contacts the daemon, so counting every
         # handler would make the request that asks for a restart block itself.
         self.in_process_turn_active = False
+        # True from registration until the stream is cleaned up, covering the
+        # pre-query phases (agent construction, model load) where a turn can
+        # park before the query starts. The turn performing a daemon check
+        # excludes itself; every other starting turn counts (#6002).
+        self.turn_starting = False
         # Only this id may be answered, so a late click cannot approve a newer one.
         self._relay_confirm_id = None
         self._relay_always_scope = None
@@ -1114,6 +1133,10 @@ class SSEOutputHandler(OutputHandler):
             "summary": summary,
             "success": success,
         }
+        # The row names the memory forget removed, which its arguments only identify.
+        finished = forget_result_narration(self._last_tool_name, data)
+        if finished:
+            event["narration"] = finished
         # A relayed result is reduced to this event, and a "skipped" save
         # must not reach the chat's Outputs as made.
         if isinstance(data, dict) and isinstance(data.get("status"), str):
@@ -1324,14 +1347,17 @@ class SSEOutputHandler(OutputHandler):
             event["recoverable"] = True
         self._emit(event)
 
-    def print_warning(self, warning_message: str):
-        self._emit(
-            {
-                "type": "status",
-                "status": "warning",
-                "message": warning_message,
-            }
-        )
+    def print_warning(self, warning_message: str, key=None, params=None):
+        event: Dict[str, Any] = {
+            "type": "status",
+            "status": "warning",
+            "message": warning_message,
+        }
+        if key:
+            event["key"] = key
+            if params:
+                event["params"] = params
+        self._emit(event)
 
     def print_info(self, message: str):
         self._emit(
@@ -1561,6 +1587,7 @@ class SSEOutputHandler(OutputHandler):
         tok_per_s: Optional[float] = None,
         input_tokens: Optional[int] = None,
         cached_tokens: Optional[int] = None,
+        steps_taken: Optional[int] = None,
     ):
         if answer:
             # A native tool-call envelope is a control frame, never the
@@ -1585,6 +1612,14 @@ class SSEOutputHandler(OutputHandler):
             answer = answer.strip()
             if answer and scope_line:
                 answer = f"{answer}\n\n{scope_line}"
+        # The header count drops a closing call made past the last header;
+        # the agent's own count includes it, so the footer never goes below it.
+        if (
+            isinstance(steps_taken, int)
+            and not isinstance(steps_taken, bool)
+            and steps_taken > self._step_count
+        ):
+            self._step_count = steps_taken
         event: Dict[str, Any] = {
             "type": "answer",
             "content": _fix_double_escaped(answer) if answer else answer,
@@ -1654,25 +1689,6 @@ class SSEOutputHandler(OutputHandler):
                 "elapsed": self._elapsed(),
             }
         )
-
-    def print_step_paused(self, description: str):
-        pass  # Not relevant for web UI
-
-    def print_command_executing(self, command: str):
-        self._emit(
-            {
-                "type": "tool_start",
-                "tool": "run_shell_command",
-                "detail": command,
-                "narration": derive_narration(
-                    "run_shell_command", {"command": command}
-                ),
-            }
-        )
-
-    def print_agent_created(self, agent_id: str) -> None:
-        """Notify the frontend that a new agent is available in the registry."""
-        self._emit({"type": "agent_created", "agent_id": agent_id})
 
     # === Optional Methods (with SSE-friendly implementations) ===
 
@@ -1773,7 +1789,10 @@ class SSEOutputHandler(OutputHandler):
                     content = envelope.get("content")
                     answer = content if isinstance(content, str) else None
             if isinstance(answer, str) and answer.strip():
-                self._emit({"type": "answer", "content": answer})
+                # Mid-turn text, not the printed answer: streamed so the
+                # canonical translator folds it to a token instead of ending
+                # the turn here without the printed answer's usage.
+                self._emit({"type": "answer", "content": answer, "streamed": True})
             logger.debug("Filtered response envelope: %s", self._stream_buffer[:100])
             rest = self._stream_buffer[consumed:].lstrip()
             self._stream_buffer = ""
@@ -2419,13 +2438,14 @@ class SSEOutputHandler(OutputHandler):
 
         if self.edit_is_auto_accepted(tool_name, tool_args):
             self._last_denial = None
-            logger.info("Accept-edits mode ran '%s' inside the workspace", tool_name)
+            mode = "Accept edits" if self.accept_edits else "Workspace access"
+            logger.info("%s ran '%s' inside the workspace", mode, tool_name)
             self._emit(
                 {
                     "type": "status",
                     "status": "info",
                     "message": (
-                        "Accept edits is on, so GAIA didn't ask first. "
+                        f"{mode} is on, so GAIA didn't ask first. "
                         f"{derive_narration(tool_name, tool_args)}"
                     ),
                 }
@@ -2445,6 +2465,18 @@ class SSEOutputHandler(OutputHandler):
                 tool_name,
             )
             return True
+
+        # Auto: run what the check clears, and say why on the prompt otherwise.
+        auto_fields: Dict[str, str] = {}
+        if not needs_person and rerun_question is None:
+            verdict = self.auto_verdict(
+                tool_name, tool_args, call_risk(tool_name, tool_args)
+            )
+            if verdict is not None and verdict.allow:
+                self.note_auto_ran(tool_name, tool_args)
+                return True
+            if verdict is not None:
+                auto_fields = verdict.prompt_fields()
 
         # gaia -p: deny and let the agent go on, as the in-process console does.
         if self.nobody_answers and self.approval_surface == "cli":
@@ -2526,6 +2558,7 @@ class SSEOutputHandler(OutputHandler):
         risk = call_risk(tool_name, tool_args)
         if risk is not None:
             request["risk"] = risk
+        request.update(auto_fields)
         # Advertised only when it is real. A front-end told "60 s" that then
         # never expires runs a countdown to nothing; one told nothing correctly
         # renders a prompt that waits.
@@ -2598,6 +2631,54 @@ class SSEOutputHandler(OutputHandler):
                 f"Tool '{tool_name}' was denied by the user.",
             )
         return result
+
+    def auto_verdict(
+        self,
+        tool_name: str,
+        tool_args: Any,
+        risk: Optional[str] = None,
+        truncated: bool = False,
+    ) -> Any:
+        """Auto's :class:`~gaia.ui.auto_mode.Verdict` on a call; None when Auto is off.
+
+        *truncated* says the arguments were cut short before they arrived.
+        """
+        if not self.auto_mode:
+            return None
+        reviewer = self.auto_reviewer
+        if reviewer is None:
+            from gaia.ui.auto_mode import Verdict
+
+            return Verdict(
+                False, "Auto mode can't check actions in this run.", code="no_model"
+            )
+        return reviewer.review(
+            tool_name,
+            tool_args if isinstance(tool_args, dict) else {},
+            risk,
+            truncated=truncated,
+            on_check=lambda: self.report_phase(
+                "auto_check", "Checking whether this needs your OK…"
+            ),
+            stopped=self.cancelled.is_set,
+        )
+
+    def note_auto_ran(self, tool_name: str, tool_args: Any) -> None:
+        """Say in the activity that Auto ran a gated call without asking.
+
+        A warning, like Full access's line, so the turn's saved record keeps it.
+        """
+        self._last_denial = None
+        self._emit(
+            {
+                "type": "status",
+                "status": "warning",
+                "message": (
+                    "Auto mode is on, so GAIA didn't ask first. "
+                    f"{derive_narration(tool_name, tool_args)}"
+                ),
+            }
+        )
 
     def waiting_on(self) -> Optional[str]:
         """``"permission"`` or ``"question"`` while the turn is paused on the user.
@@ -2961,6 +3042,7 @@ class SSEOutputHandler(OutputHandler):
                 return False
             self._user_input_results[request_id] = response
             evt.set()
+        self._heard_from_user(response)
         return True
 
     def resolve_relay_input(self, request_id: str, value: str) -> bool:
@@ -2981,7 +3063,14 @@ class SSEOutputHandler(OutputHandler):
             # A newer question may already be pending; only this one is answered.
             if self._relay_question_id == request_id:
                 self._relay_question_id = None
+        self._heard_from_user(value)
         return True
+
+    def _heard_from_user(self, text: Any) -> None:
+        # An answer mid-turn is the user's own words: Auto's check reads it too.
+        reviewer = self.auto_reviewer
+        if reviewer is not None and isinstance(text, str):
+            reviewer.heard(text)
 
     def set_relay_question(self, request_id: Optional[str]) -> None:
         """Record (or clear, with ``None``) the relayed question now pending."""

@@ -156,3 +156,20 @@ func SameLocalID(a, b string) bool {
 	}
 	return a != "" && b != "" && trim(a) == trim(b)
 }
+
+// SameModelID tells whether two ids, local or cloud, name one model: case,
+// surrounding space and a `user.` prefix don't matter, and Fireworks lists
+// `fireworks.x` as `fireworks.accounts/fireworks/models/x` too.
+func SameModelID(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	key := func(id string) string {
+		id = strings.TrimPrefix(strings.TrimSpace(id), "user.")
+		if IsCloudID(id) {
+			return rankKey(id)
+		}
+		return id
+	}
+	return strings.EqualFold(key(a), key(b))
+}

@@ -29,7 +29,8 @@ session = PathValidator(allowed_paths=["/home/user/documents/report.pdf"])
 is_allowed, reason = session.validate_read("/home/user/documents/report.pdf")
 
 # Writes: additionally refuses blocked directories and files that execute on
-# their own (.bashrc, PowerShell profiles, autostart entries, .git/**).
+# their own (for example .bashrc, PowerShell profiles, autostart entries,
+# the Windows Startup folder, .git/**).
 is_allowed, reason = session.validate_write("/home/user/documents/out.md")
 
 # A scratch directory for throwaway files. Only this directory is granted — the

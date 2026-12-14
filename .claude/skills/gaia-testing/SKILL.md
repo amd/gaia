@@ -177,7 +177,7 @@ Phase 6, for every confirmed finding, unless the user said report-only.
 4. **Start one fix session per issue, in parallel**, each in its own worktree
    (`start_session`, `use_worktree: true`). An issue filed with the `bug` label also
    starts the repo's auto-fix workflow (`gh pr list -R amd/gaia --head autofix/issue-<N>`):
-   leave that issue to its draft, or fix it here and say so on the draft, never both
+   leave that issue to its PR, or fix it here and say so on that PR, never both
    silently. The brief names the issue, the repro, the
    evidence path on this machine, and what done looks like. Done means: a test that fails
    before the fix, the fix, the repro passing, and a PR that says `Closes #N`. Sessions
@@ -233,9 +233,11 @@ If the run died mid-deploy, also check for a corrupt/partial model cache before 
 - **Durable / user-facing hosting, videos, demos — R2 evidence bucket.** R2 (`assets.amd-gaia.ai`) is the stable public store that outlives a deleted evidence branch — use it for the user-facing copy (the browser renders it fine; only GitHub-inline via camo is unreliable), for videos, and for demos. Upload sanitized; link it beside the inline raw image (`durable copy: assets.amd-gaia.ai/…`).
 
   ```bash
-  rclone copy <run-dir>/shots/NN_step.png gaia:amd-gaia/testing/<pr-or-issue>/<run-id>/ --s3-no-check-bucket
-  # → durable link https://assets.amd-gaia.ai/testing/<pr-or-issue>/<run-id>/NN_step.png
+  scripts/testing/upload-evidence.sh <pr-or-issue> <run-dir>/shots/NN_step.png <run-dir>/run.log
+  # → prints https://assets.amd-gaia.ai/testing/<pr-or-issue>/<run-id>/NN_step.png, one URL per file
   ```
+
+  Always upload through this helper, never a bare `rclone copy`: it secret-scans every file, its name and image metadata (including encoded, line-wrapped and unlabelled random-looking keys), refuses anything it can't read (zip, gz, UTF-16, symlinks, data after an image's end), uploads the exact copy it scanned, uploads nothing if one fails, and names each image for you to review by eye (layout and patterns: `scripts/video-demo/R2-SETUP.md`).
 
   Credentials are **machine-local only** — an rclone remote named `gaia` in the user's `rclone.conf` (one-time setup: `scripts/video-demo/R2-SETUP.md`); they are gated by a secret key and must **never** be committed, echoed, or pasted into an issue/PR. No `gaia` remote on this machine → use the evidence branch alone and say so in the report. **The bucket is world-readable** (`assets.amd-gaia.ai`), so the sanitize Hard rule is a hard gate before every upload — an artifact you wouldn't post publicly does not go to R2.
 - **Video artifacts** (Agent UI journeys, demos): record with Playwright's built-in video capture or a screen recorder, compress with `scripts/video-demo/compress-video.sh|.ps1`, then upload/link exactly like screenshots (same bucket, same sanitize gate). Prefixes: test-evidence video goes with its run under `testing/<pr-or-issue>/<run-id>/`; demos go under the top-level `demos/<name>/`. A demo that isn't tied to a PR is shared on a GitHub **issue** — demos don't need to live in the repo.

@@ -4,6 +4,7 @@
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/agent.h>
+#include <gaia/history_summary.h>
 #include <gaia/session.h>
 #include <gaia/types.h>
 
@@ -244,6 +245,22 @@ TEST_F(SessionStoreTest, ListMultipleSessions) {
         EXPECT_EQ(info.messageCount, 3u);
         EXPECT_EQ(info.preview, "What is the capital of France?");
     }
+}
+
+// A summarized chat's preview is the user's words, not the summary banner in front of them.
+TEST_F(SessionStoreTest, ListPreviewSkipsSummaryBlock) {
+    auto summarized = makeSampleHistory();
+    summarized[1].content = history_summary::renderBlock("The user asked about France.") + "Plan my trip to Lyon";
+    store->save("summarized", summarized);
+
+    auto dropped = makeSampleHistory();
+    dropped[1].content = std::string(history_summary::kHiddenTurnsNote) + "\n\nWhat about Nice?";
+    store->save("dropped", dropped);
+
+    std::map<std::string, std::string> previews;
+    for (const auto& info : store->list()) previews[info.id] = info.preview;
+    EXPECT_EQ(previews["summarized"], "Plan my trip to Lyon");
+    EXPECT_EQ(previews["dropped"], "What about Nice?");
 }
 
 // ---------------------------------------------------------------------------

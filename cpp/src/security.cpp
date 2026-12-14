@@ -422,6 +422,7 @@ void AllowedToolsStore::save() const {
 }
 
 using detail::lowerAscii;
+using detail::programName;
 
 bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std::vector<std::string>>& segments) {
     segments.assign(1, {});
@@ -647,17 +648,6 @@ CredentialWords credentialWords(const std::string& command) {
     return out;
 }
 
-std::string programName(std::string word) {
-    const size_t slash = word.find_last_of("/\\");
-    if (slash != std::string::npos) word = word.substr(slash + 1);
-    word = lowerAscii(word);
-    for (const char* ext : {".exe", ".com", ".cmd", ".bat"}) {
-        const size_t n = std::strlen(ext);
-        if (word.size() > n && word.compare(word.size() - n, n, ext) == 0) word.resize(word.size() - n);
-    }
-    return word;
-}
-
 // Why the file `word` names from `cwd` is a credential file; "" when it isn't one.
 std::string credentialWord(const std::string& word, const std::filesystem::path& cwd) {
     namespace fs = std::filesystem;
@@ -675,7 +665,7 @@ std::string credentialWord(const std::string& word, const std::filesystem::path&
 
 std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd) {
     namespace fs = std::filesystem;
-    // gaiapy's _CREDENTIAL_READERS, plus what a shell sources.
+    // gaiapy's _CREDENTIAL_READERS plus `source` and `.`; test_gaiacpp_credential_readers_parity.py pins it.
     static const std::set<std::string> readers = {
         "cat", "type", "more", "less", "head", "tail", "nl", "tac", "strings", "xxd", "od", "base64", "base32",
         "grep", "egrep", "fgrep", "rg", "findstr", "get-content", "gc", "select-string", "sls", "awk", "gawk",

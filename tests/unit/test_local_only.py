@@ -479,7 +479,6 @@ MODEL_MANAGEMENT = {
     "unload_model",
     "delete_model",
     "ensure_model_downloaded",
-    "download_agent_models",
 }
 INFERENCE = re.compile(
     r"/(chat/)?completions|/responses|/embeddings|/rerank|/images/generations|"

@@ -60,7 +60,9 @@ struct GAIA_API SkillCommand {
 GAIA_API bool namesASkill(const std::string& text);
 
 /// The first installed skill `text` names as `/<name>` or `/<plugin>:<name>`, or nullopt.
-/// Mirrors Python's `gaia.skills.command.parse_skill_command`.
+/// Mirrors Python's `gaia.skills.command.parse_skill_command`, but splits words at ASCII whitespace
+/// only: Python also splits at a no-break or other Unicode space. The cases both are tested on
+/// are in tests/fixtures/skill_command_cases.json.
 GAIA_API std::optional<SkillCommand> parseSkillCommand(const std::string& text,
                                                        const std::set<std::string>& installed);
 

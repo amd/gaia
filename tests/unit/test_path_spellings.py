@@ -49,14 +49,6 @@ PROTECTED = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def _restore_tool_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """A fake home with every credential folder, and a scope folder beside it."""
