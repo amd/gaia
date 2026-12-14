@@ -28,11 +28,13 @@
 #include <gaia/console.h>
 #include <gaia/document_index.h>
 #include <gaia/file_tools.h>
+#include <gaia/history_summary.h>
 #include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/model_registry.h>
 #include <gaia/memory_store.h>
 #include <gaia/model_registry.h>
+#include <gaia/secrets.h>
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
@@ -192,6 +194,23 @@ struct Run {
         }
         cv.notify_all();
     }
+};
+
+// One whole line to stderr (the sidecar log), so lines from two chats never interleave.
+void logLine(const std::string& line) {
+    static std::mutex mu;
+    std::lock_guard<std::mutex> lock(mu);
+    std::cerr << line << std::endl;
+}
+
+// What a turn did, kept as it runs so a turn that is stopped still leaves a record.
+struct TurnTally {
+    std::mutex mu;
+    int modelCalls = 0;
+    int toolCalls = 0;
+    int toolFailures = 0;
+    long inputTokens = 0;
+    long outputTokens = 0;
 };
 
 // Agent console output -> the UI's canonical SSE events.
@@ -361,7 +380,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"web_fetch", "browser"}, {"web_search", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
-        {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"transcribe_audio", "audio"},
+        {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"}, {"transcribe_audio", "audio"},
         {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"},
         {"list_automations", "automations"}, {"create_automation", "automations"}, {"edit_automation", "automations"},
         {"pause_automation", "automations"}, {"resume_automation", "automations"},
@@ -536,16 +555,21 @@ std::string plainIndexFailure(const std::string& name, const std::string& path, 
     auto has = [&](const char* part) { return err.find(part) != std::string::npos; };
     std::string reason;
     if (has("is not installed")) {
-        reason = has("unzip") ? "this PC has no unzip program to open Word files; install unzip and add it again"
-                              : "a program needed to read it is not installed on this PC";
+        reason = "a program needed to read it is not installed on this PC";
+    } else if (has("password-protected")) {
+        reason = "it is password-protected or in an old binary format; save an unprotected copy and add it again";
     } else if (has("Can't read Word file")) {
         reason = "it isn't a valid Word file; it looks damaged";
     } else if (has("Can't read PDF")) {
         reason = "it isn't a readable PDF; it looks damaged or password-protected";
     } else if (has("has no text layer")) {
         reason = "it has no text to read; it may be scanned pages";
-    } else if (has("MB of text")) {
+    } else if (has("MB of text") || has("content exceeds")) {
         reason = "it has too much text; split it into smaller files";
+    } else if (has("Can't read Excel file")) {
+        reason = "it isn't a valid Excel workbook; it looks damaged";
+    } else if (has("Can't read PowerPoint file")) {
+        reason = "it isn't a valid PowerPoint file; it looks damaged";
     } else {
         for (size_t at; !path.empty() && (at = err.find(path)) != std::string::npos;) err.replace(at, path.size(), name);
         if (err.rfind(prefix, 0) == 0) return err.substr(0, err.find('\n'));
@@ -774,7 +798,8 @@ private:
     }
 
     // Read on every use: GAIA's own server takes a new port and key when it restarts.
-    ModelServer modelServer() const {
+    // `startStopped` is for a message waiting on the model; probes and background work never start it.
+    ModelServer modelServer(bool startStopped = false) const {
         ModelServer m;
         GaiaServer own;
         // --base-url beats the variables, as in gaiacpp -p. The Agent constructor honours them too.
@@ -792,6 +817,7 @@ private:
         }
         if (named.empty()) {
             own = resolveGaiaServer();
+            if (startStopped) own = startStoppedGaiaServer(std::move(own));
             m.baseUrl = own.baseUrl;
             m.origin = own.origin;
         } else {
@@ -1180,7 +1206,13 @@ private:
     void routes() {
         server_.Get("/health", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, false)) return;
-            sendJson(res, 200, {{"status", "ok"}, {"service", kService}});
+            size_t active = 0;
+            {
+                std::lock_guard<std::mutex> lock(runsMu_);
+                active = runs_.size();
+            }
+            // active_runs lets the daemon refuse to restart this agent mid-answer.
+            sendJson(res, 200, {{"status", "ok"}, {"service", kService}, {"active_runs", active}});
         });
         server_.Get("/version", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, false)) return;
@@ -1531,7 +1563,8 @@ private:
     }
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
-                                         {"reasoning_effort", true}, {"ctx_size", true}}; }
+                                         {"reasoning_effort", true}, {"ctx_size", true},
+                                         {"turns_complete", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -1715,6 +1748,7 @@ private:
         const bool hasTurns = body.contains("turns") && !body["turns"].is_null();
         if (hasTurns && !body["turns"].is_array()) throw BadRequest(422, "turns must be a list of turns");
         if (hasTurns && !body["context"].empty()) throw BadRequest(422, "send turns or context, not both");
+        const bool turnsComplete = flagField(body, "turns_complete");
         const std::string provider = body.value("provider", "");
         if (!provider.empty() && provider != "lemonade" && provider != "local") {
             throw BadRequest(400, "gaiacpp runs models through Lemonade only; provider '" + provider + "' isn't supported");
@@ -1750,6 +1784,10 @@ private:
         }
         const bool undoRequested = body.contains("changes_turn_id") && body["changes_turn_id"].is_string();
         if (undoRequested && sid.empty()) throw BadRequest(422, "changes_turn_id needs a session_id");
+        if (turnsComplete && (!hasTurns || sid.empty())) {
+            throw BadRequest(422, "turns_complete needs turns and session_id: the agent keeps a chat's summary "
+                                  "with its session");
+        }
         const bool reasoning = body.value("reasoning", false);
         const std::string model = body.value("model", "");
         // How analyze_image reads pictures this turn; both "" = as launched.
@@ -1927,7 +1965,10 @@ private:
             std::cerr << "turn " << runId << " session " << s->id << " folders=" << dumps(folders)
                       << " cwd=" << dumps(workdir.empty() ? s->workingDirectory : workdir)
                       << " memory_off=" << s->memoryOff->load()
-                      << " internet_off=" << s->internetOff->load() << std::endl;
+                      << " internet_off=" << s->internetOff->load()
+                      << " model=" << dumps(model.empty() ? std::string("(chat default)") : model)
+                      << " max_steps=" << (maxSteps > 0 ? std::to_string(maxSteps) : std::string("default"))
+                      << std::endl;
         }
 
         try {
@@ -1935,7 +1976,7 @@ private:
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
-                     reasoning, undoRequested, hasTurns, workdir]() mutable {
+                     reasoning, undoRequested, hasTurns, turnsComplete, workdir]() mutable {
             // One chat works at a time: the working folder is process-wide. A
             // chat waiting on its user lets go of it (see confirm()).
             std::unique_lock<std::timed_mutex> turnLock(turnsMu_, std::defer_lock);
@@ -1955,6 +1996,7 @@ private:
             if (started) busy.emplace();
             if (started) s->turnLock = &turnLock;
             const auto t0 = std::chrono::steady_clock::now();
+            auto tally = std::make_shared<TurnTally>();
             json terminal;
             std::vector<std::string> withheld;
             std::string routedModel;
@@ -1967,7 +2009,12 @@ private:
                     const std::string folder = chatFolder(*s, workdir);
                     if (!folder.empty()) fs::current_path(folder, moveEc);
                 }
-                const ModelServer server = modelServer();
+                ModelServer server;
+                try {
+                    server = modelServer(true);
+                } catch (const GaiaServerStartFailed& e) {
+                    throw ServerDown(e.what(), true);  // the app offers its own Start
+                }
                 {
                     LemonadeClient probe(server.baseUrl);
                     probe.setApiKey(server.apiKey);
@@ -2056,10 +2103,15 @@ private:
                                                                  : savedThinkingLevel(cfg.modelId);
                 // The app sizes the window to the model and this PC; a reload at the launch size shrinks it.
                 cfg.contextSize = ctxSize > 0 ? ctxSize : s->launchCtx;
-                // With no window from the turn or the launch, a model GAIA lists gets its own smallest one.
-                if (ctxSize <= 0 && opts_.ctxSize <= 0 && gaia::setting(gaia::Setting::ContextSize).empty() &&
-                    gaia::setting(gaia::Setting::CppCtxSize).empty()) {
-                    cfg.contextSize = (std::max)(cfg.contextSize, knownMinContext(cfg.modelId));
+                // With no window from the turn or the launch, a hosted model gets its provider's
+                // and a model GAIA lists gets its own smallest one.
+                cfg.contextSizeChosen = ctxSize > 0 || opts_.ctxSize > 0 ||
+                                        !gaia::setting(gaia::Setting::ContextSize).empty() ||
+                                        !gaia::setting(gaia::Setting::CppCtxSize).empty();
+                if (!cfg.contextSizeChosen) {
+                    cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, cfg.contextSize,
+                                                     !s->agent->resolveCloudProvider(cfg).empty(),
+                                                     [&] { return s->agent->hostedContextWindow(cfg); });
                 }
                 if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
                 // Cloud models behind Lemonade speak native tool calls.
@@ -2067,6 +2119,8 @@ private:
                     cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
                 // gaia -p --time-limit: the agent's run budget, which also ends a model call or command in flight.
                 cfg.maxTurnSeconds = run->timeLimit;
+                // Only the whole chat can be summarized; a fitted one was already cut by the app.
+                cfg.historyCompaction = turnsComplete && historyCompactionEnabled();
                 s->agent->setConfig(cfg);
                 // A file inside a folder still attached, or let in at a card, stays readable.
                 auto under = [](const std::string& p, const std::set<std::string>& roots) {
@@ -2099,10 +2153,27 @@ private:
                     };
                     run->takeFollowups = [liveAgent]() { return liveAgent->takePendingFollowups(); };
                 }
+                // Every model and tool call of the turn, one line each, for whoever debugs it later.
+                liveAgent->setStepLogger([runId = run->id, tally](const json& step) {
+                    {
+                        std::lock_guard<std::mutex> lock(tally->mu);
+                        const std::string kind = step.value("kind", "");
+                        if (kind == "llm") {
+                            ++tally->modelCalls;
+                            tally->inputTokens += step.value("input_tokens", 0L);
+                            tally->outputTokens += step.value("output_tokens", 0L);
+                        } else if (kind == "tool") {
+                            ++tally->toolCalls;
+                            if (!step.value("ok", true)) ++tally->toolFailures;
+                        }
+                    }
+                    logLine("step " + runId + " " + step.dump(-1, ' ', false, json::error_handler_t::replace));
+                });
                 struct ClearFollowupHook {
                     Run& r;
                     GaiaAgent* agent;
                     ~ClearFollowupHook() {
+                        agent->setStepLogger(nullptr);
                         agent->setFollowupTakenCallback(nullptr);
                         agent->setFollowupReturnedCallback(nullptr);
                         std::vector<std::string> returned;
@@ -2167,10 +2238,19 @@ private:
                         queueForLearning(*s, text, cfg.modelId, eraseAtStart);
                     }
                     if (hasTurns) {
-                        // Before this turn the history was exactly what the UI sent; the rest is this turn.
+                        // Before this turn the history was exactly what the UI sent, less what the turn
+                        // folded or dropped from its front; the rest is this turn.
                         const auto all = s->agent->history();
+                        const size_t removed = s->agent->messagesRemovedLastTurn();
                         json msgs = json::array();
-                        for (size_t i = std::min(before, all.size()); i < all.size(); ++i) msgs.push_back(all[i].toJson());
+                        for (size_t i = std::min(before - std::min(before, removed), all.size()); i < all.size(); ++i) {
+                            Message m = all[i];
+                            // The UI records the turn as said; the summary is rebuilt from it next turn.
+                            if (msgs.empty() && m.role == MessageRole::USER) {
+                                m.content = history_summary::withoutSummary(m.content);
+                            }
+                            msgs.push_back(m.toJson());
+                        }
                         terminal["model_messages"] = msgs;
                     }
                 }
@@ -2205,6 +2285,34 @@ private:
                                      {"notice", ""}};
             }
             if (!withheld.empty() && terminal.value("type", "") == "final") terminal["withheld_tools"] = withheld;
+            {
+                std::string outcome = "answered";
+                std::string why;
+                if (!started) {
+                    outcome = "stopped_before_start";
+                } else if (run->timedOut) {
+                    outcome = "time_limit";
+                } else if (run->cancelled) {
+                    outcome = "cancelled";
+                } else if (!run->refusedAction.empty()) {
+                    outcome = "refused";
+                    why = run->refusedAction;
+                } else if (terminal.value("type", "") == "error") {
+                    outcome = "error";
+                    why = terminal.value("detail", "");
+                } else if (terminal.value("failed", false)) {
+                    outcome = "failed";
+                    why = terminal.value("failure", "");
+                }
+                const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                std::lock_guard<std::mutex> lock(tally->mu);
+                json end = {{"outcome", outcome},          {"seconds", std::round(secs * 10) / 10},
+                            {"model_calls", tally->modelCalls}, {"tool_calls", tally->toolCalls},
+                            {"tool_failures", tally->toolFailures}, {"input_tokens", tally->inputTokens},
+                            {"output_tokens", tally->outputTokens}};
+                if (!why.empty()) end["why"] = redactCredentials(maskCredentials(why)).substr(0, 600);
+                logLine("turn " + run->id + " end " + end.dump(-1, ' ', false, json::error_handler_t::replace));
+            }
             if (s->console) s->console->detach();
             {
                 std::lock_guard<std::mutex> lock(s->currentMu);

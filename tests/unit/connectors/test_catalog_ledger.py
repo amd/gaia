@@ -39,6 +39,8 @@ KEPT_IDS = frozenset(
         # Launch-checked by tests/integration/test_mcp_catalog_launch.py.
         "mcp-notion",
         "mcp-brave-search",
+        # cloudish-mcp stdio server.
+        "mcp-cloudish",
     }
 )
 

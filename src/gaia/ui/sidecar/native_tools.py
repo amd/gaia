@@ -139,6 +139,24 @@ def normalize_native_result(tool: str, data: Any) -> Any:
     return {**data, "status": "denied"}
 
 
+def native_command_output(
+    tool: str, command: Any, data: Any
+) -> Optional[Dict[str, Any]]:
+    """gaiacpp's shell result as the Agent UI's terminal view reads one, else None.
+
+    The whole command and output: a step's detail and summary are shortened.
+    """
+    if tool != "bash_execute" or not isinstance(data, dict) or "exit_code" not in data:
+        return None
+    return {
+        "command": command if isinstance(command, str) else "",
+        "stdout": str(data.get("stdout") or ""),
+        "stderr": str(data.get("stderr") or ""),
+        "return_code": data["exit_code"],
+        "cwd": str(data.get("cwd") or ""),
+    }
+
+
 def native_result_summary(tool: str, data: Any) -> Optional[str]:
     """A gaiacpp tool's result in plain words, or None to summarize it generically.
 
@@ -150,6 +168,9 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
     if not isinstance(data, dict):
         return None
     if is_native_denied(tool, data):
+        # GAIA's own redirect (read the file first, a guarded file): nobody was asked.
+        if data.get("declined_by") == "agent":
+            return "Not run: GAIA took another route"
         if data.get("already_declined") is True:
             return "Not run (declined earlier)"
         return "Declined by user"

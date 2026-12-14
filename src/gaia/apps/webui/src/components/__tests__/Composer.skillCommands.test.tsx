@@ -289,7 +289,8 @@ describe('Composer "/" skill commands', () => {
             const el = await openMenu();
             const into = vi.spyOn(HTMLElement.prototype, 'scrollIntoView');
             fireEvent.keyDown(box(), { key: 'ArrowDown' });
-            expect(into).toHaveBeenCalledWith({ block: 'nearest' });
+            // Instant, so the row is in view before the frame that paints it.
+            expect(into).toHaveBeenCalledWith({ block: 'nearest', behavior: 'instant' });
             expect(into.mock.contexts[into.mock.contexts.length - 1]).toBe(el.querySelectorAll('[role="option"]')[1]);
         });
     });

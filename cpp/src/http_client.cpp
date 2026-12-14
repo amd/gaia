@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/http_client.h"
+#include "gaia/secrets.h"
 #include "gaia/types.h"
 #include "text_util.h"
 
@@ -97,17 +98,28 @@ int parsePort(const std::string& token, const std::string& url) {
     return static_cast<int>(port);
 }
 
-/// Human-readable failure mode for a transport-level error.
-std::string describeError(httplib::Error err, int connectTimeoutSec, int readTimeoutSec) {
+/// Human-readable failure mode for a transport-level error. `elapsedSec`, when known, is how long
+/// the request had been waiting: a connection dropped long before the read timeout says so,
+/// rather than blaming a timeout that never ran out.
+std::string describeError(httplib::Error err, int connectTimeoutSec, int readTimeoutSec, double elapsedSec = -1,
+                          bool streaming = false) {
     switch (err) {
         case httplib::Error::Connection:
         case httplib::Error::ConnectionTimeout:
             return "could not connect (connection refused, host unreachable, or no "
                    "response within the " +
                    std::to_string(connectTimeoutSec) + "s connect timeout)";
-        case httplib::Error::Read:
-            return "no complete response within the " + std::to_string(readTimeoutSec) +
-                   "s read timeout (server too slow or connection dropped)";
+        case httplib::Error::Read: {
+            const std::string waited =
+                elapsedSec >= 0 ? " after " + std::to_string(static_cast<long>(elapsedSec + 0.5)) + "s" : std::string();
+            if (elapsedSec >= 0 && elapsedSec + 2 < readTimeoutSec) {
+                return "the connection was closed" + waited + ", before a complete response and well inside the " +
+                       std::to_string(readTimeoutSec) + "s read timeout: a proxy or the server dropped it";
+            }
+            return std::string(streaming ? "no data for " : "no complete response within the ") +
+                   std::to_string(readTimeoutSec) + "s read timeout" + waited +
+                   " (server too slow or connection dropped)";
+        }
         case httplib::Error::Write:
             return "the request could not be sent (connection closed while writing)";
         case httplib::Error::SSLConnection:
@@ -262,6 +274,8 @@ struct HttpClient::Impl {
                 tlsCancel->client = nullptr;
             }
             if (pooled_ == nullptr) return;
+            // A request that ended in an error may leave the server's side closed or half-read.
+            if (std::uncaught_exceptions() > exceptionsAtStart_) pooled_->cli->stop();
             std::lock_guard<std::mutex> lock(impl_.poolMutex);
             pooled_->busy     = false;
             pooled_->lastUsed = std::chrono::steady_clock::now();
@@ -292,6 +306,7 @@ struct HttpClient::Impl {
         }
 
         Impl&                                impl_;
+        const int                            exceptionsAtStart_ = std::uncaught_exceptions();
         Pooled*                              pooled_ = nullptr;
         std::unique_ptr<httplib::ClientImpl> own_;
     };
@@ -464,20 +479,20 @@ struct HttpClient::Impl {
 
     void logRequest(const char* method, const Target& t) const {
         if (config.debug) {
-            std::cerr << "[HttpClient] " << method << " " << t.url << std::endl;
+            std::cerr << "[HttpClient] " << method << " " << redactCredentials(t.url) << std::endl;
         }
     }
 
     /// Turn an httplib Result into an HttpResponse, or throw HttpError.
     HttpResponse finish(const char* method, const Target& t, httplib::Result& result,
-                        int connectTimeoutSec, int readTimeoutSec) const {
+                        int connectTimeoutSec, int readTimeoutSec, double elapsedSec = -1) const {
         if (!result) {
             const char* tail = isTlsError(result.error())
                                    ? "."
                                    : ". Check that the service is running and that the URL is correct.";
             throw HttpError(std::string(method) + " " + t.url + " failed: " +
                                 describeError(result.error(), connectTimeoutSec,
-                                              readTimeoutSec) +
+                                              readTimeoutSec, elapsedSec) +
                                 tail,
                             t.url, 0, "", isCertificateRejection(result.error()));
         }
@@ -622,6 +637,7 @@ HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders&
             });
         if (over) {
             cli.stop();  // the rest of the body is still on this connection
+            capped.truncated = true;
             // A long error page is still an error, not the content that was asked for.
             const bool redirect = capped.status >= 300 && capped.status < 400;
             if (!capped.ok() && !(redirect && config.returnRedirects)) {
@@ -653,13 +669,16 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
     httplib::ClientImpl& cli = lease.client();
     applyTimeouts(cli, connectSec, readSec);
     cli.set_follow_location(false); // only GET follows redirects
+    const auto started = std::chrono::steady_clock::now();
+    const auto elapsedSec = [&] {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    };
     if (limits.totalTimeoutSec <= 0 && limits.maxBytes == 0) {
         httplib::Result result = cli.Post(t.path, hdrs, body, contentType);
-        return finish("POST", t, result, connectSec, readSec);
+        return finish("POST", t, result, connectSec, readSec, elapsedSec());
     }
 
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(limits.totalTimeoutSec);
+    const auto deadline = started + std::chrono::seconds(limits.totalTimeoutSec);
     std::string received;
     bool late = false;
     bool over = false;
@@ -695,7 +714,7 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
                         t.url);
     }
     if (result) result->body = std::move(received);
-    return finish("POST", t, result, connectSec, readSec);
+    return finish("POST", t, result, connectSec, readSec, elapsedSec());
 }
 
 HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
@@ -784,7 +803,9 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
     req.response_handler = responseHandler;
     req.content_receiver = contentReceiver;
 
+    const auto started = std::chrono::steady_clock::now();
     httplib::Result result = cli.send(req);
+    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 
     // A callback-requested stop surfaces as Error::Canceled — that is normal
     // completion (e.g. an SSE [DONE] sentinel), not a transport failure.
@@ -796,7 +817,7 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
                                ? "."
                                : ". Check that the service is running and that the URL is correct.";
         throw HttpError("POST " + t.url + " streaming failed: " +
-                            describeError(result.error(), connectSec, readSec) +
+                            describeError(result.error(), connectSec, readSec, elapsed, true) +
                             tail,
                         t.url, 0, "", isCertificateRejection(result.error()));
     }

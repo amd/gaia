@@ -1,8 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { markStrayDirection } from '../components/CalendarApproval';
-import { tEn, type Translate } from '../i18n/useT';
+import { markStrayDirection } from './calendarApproval.core';
+import { tEn, type Translate } from '../i18n/translator';
 import type { Session } from '../types';
 
 // Mirrors PLACEHOLDER_TITLES in src/gaia/ui/database.py: titles the server

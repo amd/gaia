@@ -187,9 +187,10 @@ export GAIA_BROWSER_ALLOW_PRIVATE=1
 ```
 
 The opt-in opens loopback and private LAN addresses (`127.0.0.1`, `10.x`,
-`192.168.x`, `fd00::/8`) and nothing else: link-local addresses (the cloud
-metadata endpoint), multicast and reserved addresses, blocked ports and
-non-`http(s)` schemes stay refused. GAIA logs a warning once when it is set.
+`192.168.x`, `fd00::/8`) and nothing else: link-local addresses and the cloud
+metadata endpoints outside them (`100.100.100.200`, `168.63.129.16`,
+`192.0.0.192`, `fd00:ec2::254`), in any spelling, multicast and reserved
+addresses, blocked ports and non-`http(s)` schemes stay refused. GAIA logs a warning once when it is set.
 
 Every top-level navigation is screened, not just the URL the agent names — so a
 redirect, or a link the model clicks, is checked too. Subresources are not:

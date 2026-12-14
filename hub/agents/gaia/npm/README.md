@@ -46,7 +46,7 @@ however you arrive at the terminal UI, it behaves identically.
   with `ldd --version`. Speaker labelling in transcripts also needs the system
   ALSA library (`libasound2`, `libasound2t64` on Ubuntu 24.04+, or `alsa-lib`);
   without it the agent still runs and the error names the package.
-- The `gaia` Python CLI **0.28.0 or newer** on `PATH` for the daemon the terminal
+- The `gaia` Python CLI **0.28.1 or newer** on `PATH` for the daemon the terminal
   UI starts. An earlier core cannot run this agent, so the UI comes up with
   nothing behind it. Install it with
   `curl -fsSL https://amd-gaia.ai/install.sh | sh` (Windows:
@@ -255,6 +255,14 @@ running, `POST /v1/gaia/sessions/{session_id}/internet` with
 turn. Post it only once `/query` has answered: before then the turn's own
 `internet_off` replaces it, so re-read the switch at that point and post it if
 it changed. See [`SPEC.md` §5.1](./SPEC.md#51-endpoints).
+
+**The chat's folders without asking? Send `workspace_folders`** (contract ≥
+2.35) every turn, with a `session_id`: file edits in those folders, and shell
+commands that start there, run unasked, the commands inside an OS sandbox
+(bubblewrap, Linux) with no network that can write only the folders, and in
+them nothing that runs code on its own; everything else still asks. `[]` turns it off. `POST /v1/gaia/sessions/{session_id}/workspace`
+reaches a turn already running, and says in `commands_ask` when the sandbox
+can't run on this PC. See [`SPEC.md` §5.1](./SPEC.md#51-endpoints).
 
 **A scripted one-shot run? It takes the `gaia -p` flags** (contract ≥ 2.32):
 `time_limit`, `disallowed_tools`, `no_web`, `no_skills`, `skip_permissions`

@@ -32,6 +32,9 @@ With no arguments, `SkillManager` searches `~/.gaia/skills` (moved by
 `~/.claude/skills`, and the skills of the Claude Code plugins you have enabled,
 named `<plugin>:<skill>`. Pass `project_dir=` to read that project's `.claude/skills`
 instead of the working directory's, labelled `claude-project`.
+Pass `project_trusted=`, a function of that folder, to leave its `.claude/skills`
+out when it returns False; agents pass one that reads `gaia trust`, and
+`manager.withheld_project_skills()` names what it left out.
 Pass `user_skills_root=` to search another folder instead of `~/.gaia/skills`,
 `agent_skill_dirs=` to add higher-precedence folders, and
 `include_claude_roots=False` to skip the Claude Code folders.

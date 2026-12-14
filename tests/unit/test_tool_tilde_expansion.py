@@ -22,14 +22,6 @@ from gaia.agents.tools.rag_tools import RAGToolsMixin
 from gaia.security import PathValidator
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """A fake home directory, with the working directory somewhere else."""

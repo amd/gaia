@@ -35,6 +35,12 @@ from gaia.eval.mcp_fixture import (
 from gaia.mcp.mixin import MCP_MENU_HEADER, MCP_MENU_MAX_TOOLS
 
 
+@pytest.fixture(autouse=True)
+def _jump_mode(monkeypatch):
+    """The menu is the jump loader's way to MCP tools; retrieval adds them by score."""
+    monkeypatch.setenv("GAIA_TOOL_LIST", "jump")
+
+
 def _connect(agent, servers: int = 3, tools: int = 5) -> dict:
     """Give *agent* mock MCP servers' tools, as ``_load_mcp_tools`` would."""
     entries = convert_mock_servers(agent, build_mock_servers(servers, tools))

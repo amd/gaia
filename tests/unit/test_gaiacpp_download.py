@@ -304,7 +304,9 @@ def test_downloading_through_the_api_installs_it_and_then_it_can_be_chosen(
 ):
     from gaia.ui.sidecar import daemon_client
 
-    monkeypatch.setattr(daemon_client, "stop_sidecar", lambda agent_id="email": None)
+    monkeypatch.setattr(
+        daemon_client, "stop_sidecar", lambda agent_id="email", switch_to=None: None
+    )
     refused = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
     assert refused.status_code == 422
 

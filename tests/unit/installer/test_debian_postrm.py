@@ -76,8 +76,9 @@ def _run_script(
     # command path in a copy, so no real /usr/bin entry is touched.
     text = script.read_text()
     root = tmp_path / "root"
-    (root / "usr/bin").mkdir(parents=True)
-    text = text.replace("/usr/bin/gaia-desktop", str(root / "usr/bin/gaia-desktop"))
+    (root / "usr/bin").mkdir(parents=True, exist_ok=True)
+    for command in ("/usr/bin/gaia-ui", "/usr/bin/gaia-desktop"):
+        text = text.replace(command, str(root) + command)
     text = text.replace("/sys/module/amdxdna", str(root / "sys/module/amdxdna"))
     text = text.replace("/etc/", str(root / "etc") + "/")
     if npu:
@@ -85,10 +86,10 @@ def _run_script(
     script_copy = tmp_path / script.name
     script_copy.write_text(text)
     if target is not None:
-        link = root / "usr/bin/gaia-desktop"
+        link = root / "usr/bin/gaia-ui"
         link.symlink_to(target)
     if regular_file:
-        (root / "usr/bin/gaia-desktop").write_text("admin's own launcher\n")
+        (root / "usr/bin/gaia-ui").write_text("admin's own launcher\n")
     return (
         subprocess.run(
             ["/bin/sh", str(script_copy), action],
@@ -98,7 +99,7 @@ def _run_script(
             timeout=5,
             check=True,
         ),
-        root / "usr/bin/gaia-desktop",
+        root / "usr/bin/gaia-ui",
     )
 
 
@@ -106,14 +107,12 @@ def test_postinst_creates_documented_desktop_command(tmp_path):
     result, link = _run_script(POSTINST, "configure", tmp_path)
     assert result.returncode == 0
     assert link.is_symlink()
-    assert os.readlink(link) == "/opt/GAIA/gaia-desktop"
+    assert os.readlink(link) == "/opt/GAIA/gaia-ui"
 
 
 @pytest.mark.parametrize("action", ["remove", "purge"])
-def test_postrm_removes_only_gaia_desktop_link(tmp_path, action):
-    result, link = _run_script(
-        POSTRM, action, tmp_path, target="/opt/GAIA/gaia-desktop"
-    )
+def test_postrm_removes_only_gaia_ui_link(tmp_path, action):
+    result, link = _run_script(POSTRM, action, tmp_path, target="/opt/GAIA/gaia-ui")
     assert result.returncode == 0
     assert not link.exists()
     assert not link.is_symlink()
@@ -128,12 +127,32 @@ def test_postrm_preserves_replacement_link(tmp_path):
     assert os.readlink(link) == "/usr/local/bin/custom-desktop"
 
 
+@pytest.mark.parametrize("binary_left", [True, False])
+def test_postrm_upgrade_drops_the_link_only_when_its_binary_is_gone(
+    tmp_path, binary_left
+):
+    """A downgrade to a gaia-desktop release removes /opt/GAIA/gaia-ui."""
+    opt = tmp_path / "opt/GAIA/gaia-ui"
+    opt.parent.mkdir(parents=True)
+    if binary_left:
+        opt.write_text("#!/bin/sh\n")
+    link = tmp_path / "usr/bin/gaia-ui"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(opt)
+    script = tmp_path / "postrm"
+    text = POSTRM.read_text()
+    text = text.replace("/usr/bin/gaia-ui", str(link))
+    script.write_text(text.replace("/opt/GAIA/gaia-ui", str(opt)))
+    subprocess.run(["/bin/sh", str(script), "upgrade"], check=True, timeout=5)
+    assert link.is_symlink() == binary_left
+
+
 def test_postinst_reconfigure_keeps_our_link(tmp_path):
     result, link = _run_script(
-        POSTINST, "configure", tmp_path, target="/opt/GAIA/gaia-desktop"
+        POSTINST, "configure", tmp_path, target="/opt/GAIA/gaia-ui"
     )
     assert result.returncode == 0
-    assert os.readlink(link) == "/opt/GAIA/gaia-desktop"
+    assert os.readlink(link) == "/opt/GAIA/gaia-ui"
 
 
 def test_postinst_preserves_replacement_link(tmp_path):
@@ -151,6 +170,28 @@ def test_postinst_preserves_dangling_replacement_link(tmp_path):
     )
     assert result.returncode == 0
     assert os.readlink(link) == str(tmp_path / "missing")
+
+
+def _old_link(tmp_path, target):
+    old = tmp_path / "root/usr/bin/gaia-desktop"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.symlink_to(target)
+    return old
+
+
+def test_postinst_drops_the_link_to_the_binary_s_old_name(tmp_path):
+    """An upgrade from before gaia-ui leaves /usr/bin/gaia-desktop dangling."""
+    old = _old_link(tmp_path, "/opt/GAIA/gaia-desktop")
+    result, link = _run_script(POSTINST, "configure", tmp_path)
+    assert result.returncode == 0
+    assert os.readlink(link) == "/opt/GAIA/gaia-ui"
+    assert not old.is_symlink()
+
+
+def test_postinst_keeps_a_gaia_desktop_link_it_did_not_make(tmp_path):
+    old = _old_link(tmp_path, "/usr/local/bin/custom-desktop")
+    _run_script(POSTINST, "configure", tmp_path)
+    assert os.readlink(old) == "/usr/local/bin/custom-desktop"
 
 
 @pytest.mark.parametrize("script,action", [(POSTINST, "configure"), (POSTRM, "purge")])
@@ -179,7 +220,7 @@ def test_postinst_upgrade_never_writes_memlock_again(tmp_path):
     (root / "sys/module/amdxdna").mkdir(parents=True)
     (root / "usr/bin").mkdir(parents=True)
     text = POSTINST.read_text()
-    for path in ("/usr/bin/gaia-desktop", "/sys/module/amdxdna"):
+    for path in ("/usr/bin/gaia-ui", "/usr/bin/gaia-desktop", "/sys/module/amdxdna"):
         text = text.replace(path, str(root) + path)
     text = text.replace("/etc/", str(root / "etc") + "/")
     script = tmp_path / "postinst"
