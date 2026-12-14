@@ -81,6 +81,7 @@ STARTER_PACK = frozenset(
         "source-watch",
         "summarize",
         "transcribe-meeting",
+        "web-pages",
     }
 )
 

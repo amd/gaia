@@ -3,7 +3,7 @@
 
 /** The document pane: list, read, save and watch the documents a chat wrote. */
 
-import type { DocumentContent, DocumentEvent, DocumentList, DocumentSaved } from '../types/artifact';
+import type { DocumentContent, DocumentEvent, DocumentList, DocumentSaved, PageData } from '../types/artifact';
 import { getApiBase } from '../utils/apiBase';
 import { log } from '../utils/logger';
 import { apiFetch } from './api';
@@ -21,6 +21,21 @@ export async function readDocument(sessionId: string, path: string): Promise<Doc
 /** Rejects with an ApiError whose `reason` is `conflict` (its `body.version` is the file's) or `busy`. */
 export async function saveDocument(sessionId: string, path: string, content: string, baseVersion: string): Promise<DocumentSaved> {
     return apiFetch('PUT', `${base(sessionId)}/content`, { path, content, base_version: baseVersion });
+}
+
+/** What a web page saved in GAIA's database, key by key. */
+export async function readPageData(sessionId: string, path: string): Promise<PageData> {
+    return apiFetch('GET', `${base(sessionId)}/data?path=${encodeURIComponent(path)}`);
+}
+
+/** Save one key for a page; `null` removes it. Rejects with reason `data_full` past the page's limit. */
+export async function savePageData(sessionId: string, path: string, key: string, value: string | null): Promise<void> {
+    await apiFetch('PUT', `${base(sessionId)}/data`, { path, key, value });
+}
+
+/** Forget everything a page saved. */
+export async function clearPageData(sessionId: string, path: string): Promise<{ removed: number }> {
+    return apiFetch('DELETE', `${base(sessionId)}/data?path=${encodeURIComponent(path)}`);
 }
 
 /** Follow one document on disk until the returned function is called. */

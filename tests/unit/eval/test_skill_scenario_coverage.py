@@ -82,6 +82,11 @@ DEFERRED: dict[str, str] = {
         "Needs a rubric that opens the saved .pptx; tests/unit/slide_decks covers "
         "the engine end to end."
     ),
+    "web-pages": (
+        "Needs a judge that opens the page in a browser, uses it, and reloads it "
+        "to check what it saved; tests/unit/chat/ui/test_artifacts_router.py "
+        "covers the saving end to end."
+    ),
 }
 
 

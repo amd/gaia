@@ -139,7 +139,7 @@ const { installQuitCleanup } = require("./services/quit-cleanup.cjs");
 const { createWindowVisibility } = require("./services/window-visibility.cjs");
 const { chromiumSwitches } = require("./services/chromium-switches.cjs");
 const { titleBarKind, titleBarOptions } = require("./services/window-frame.cjs");
-const { installBackendAuth } = require("./services/ui-token.cjs");
+const { frameNavigationAllowed, installBackendAuth } = require("./services/ui-token.cjs");
 const { resolveDevQaMode } = require("./services/dev-qa-mode.cjs");
 const { createBrowserPaneService, PANE_PARTITION } = require("./services/browser-pane/ipc.cjs");
 const { DevServerSupervisor } = require("./services/browser-pane/dev-servers.cjs");
@@ -899,6 +899,12 @@ function createWindow() {
       return;
     }
     reportBlockedLink(url);
+  });
+
+  // A frame inside the app holds a chat's web page, which is untrusted: it may
+  // load that page and nothing else, wherever its own script points it.
+  mainWindow.webContents.on("will-frame-navigate", (event) => {
+    if (!frameNavigationAllowed(event, spawnedBackendPort)) event.preventDefault();
   });
 
   // ── Minimize-to-tray on close (C4 fix), first-close notice, quit guard ──

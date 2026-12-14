@@ -249,6 +249,12 @@
     {"request": "I need a deck for Monday's all-hands: where we are, what slipped, what is next", "expected": ["slide-decks"], "acceptable": ["office-docs"]},
     {"request": "Add a closing slide with our contact details to launch.pptx and fix the fonts so they match", "expected": ["slide-decks"], "acceptable": ["office-docs", "file-ops"]},
     {"request": "Build a PowerPoint from the company template for the sales kickoff, about eight slides", "expected": ["slide-decks"], "acceptable": ["office-docs"]},
-    {"request": "Shorten my conference slides to fit fifteen minutes and tell me which ones you would cut", "expected": ["slide-decks"], "acceptable": ["office-docs"]}
+    {"request": "Shorten my conference slides to fit fifteen minutes and tell me which ones you would cut", "expected": ["slide-decks"], "acceptable": ["office-docs"]},
+    {"request": "Build me a habit tracker for this week where I can tick off each habit per day and see my streaks", "expected": ["web-pages"], "acceptable": []},
+    {"request": "Make a budget tracker that remembers my expenses and shows a chart of spending by category", "expected": ["web-pages"], "acceptable": ["data-explore"]},
+    {"request": "Can you write a little memory card matching game with a move counter and a best score?", "expected": ["web-pages"], "acceptable": []},
+    {"request": "I want a simple web page with a mortgage calculator I can play with", "expected": ["web-pages"], "acceptable": ["calculators"]},
+    {"request": "Create a kanban board for my house move with to do, doing and done columns that keeps my cards", "expected": ["web-pages"], "acceptable": []},
+    {"request": "Make me an HTML page that counts down to our wedding day", "expected": ["web-pages"], "acceptable": []}
   ]
 }

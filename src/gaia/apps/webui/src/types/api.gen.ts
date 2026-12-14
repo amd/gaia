@@ -242,6 +242,8 @@ export interface ApiSchemas {
   OpenFileRequest: OpenFileRequest;
   OpenFileResponse: OpenFileResponse;
   OutputItem: OutputItem;
+  PageData: PageData;
+  PageDataSave: PageDataSave;
   PageElement: PageElement;
   PairedDevice: PairedDevice;
   PairedDeviceList: PairedDeviceList;
@@ -695,6 +697,10 @@ export interface ArtifactContent {
   kind: string;
   modified: number;
   name: string;
+  /**
+   * For a web page: whether it may use the web (the chat's internet).
+   */
+  online?: boolean | null;
   path: string;
   /**
    * 'encoding' or 'hard_link' when the pane may not save it.
@@ -3061,6 +3067,20 @@ export interface OutputItem {
   revealable: boolean;
   state: "present" | "undone" | "gone";
   [k: string]: unknown | undefined;
+}
+export interface PageData {
+  data: {
+    [k: string]: string | undefined;
+  };
+  path: string;
+}
+export interface PageDataSave {
+  key: string;
+  path: string;
+  /**
+   * The value as the page stored it (JSON text); null removes the key.
+   */
+  value?: string | null;
 }
 /**
  * A paired device, as the PC lists it. Never carries a token or its hash.

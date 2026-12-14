@@ -3,7 +3,7 @@
 
 /** A document a chat wrote, as the document pane's endpoints describe it. */
 
-export type DocumentKind = 'markdown' | 'text';
+export type DocumentKind = 'markdown' | 'text' | 'html';
 
 export interface DocumentItem {
     path: string;
@@ -24,7 +24,7 @@ export interface DocumentContent {
     path: string;
     name: string;
     kind: DocumentKind;
-    /** Line endings are LF here; a save restores the file's own. */
+    /** The page's source for an `html` document; line endings are LF here, and a save restores the file's own. */
     content: string;
     /** Names this content; a save sends it back as `base_version`. */
     version: string;
@@ -32,6 +32,14 @@ export interface DocumentContent {
     modified: number;
     /** Why the pane may show the file but not save it. */
     read_only_reason: 'encoding' | 'hard_link' | null;
+    /** For a page: whether it may use the internet, which follows the chat's Internet switch. */
+    online?: boolean | null;
+}
+
+export interface PageData {
+    path: string;
+    /** Each key a page saved, with its value as the JSON text the page stored. */
+    data: Record<string, string>;
 }
 
 export interface DocumentSaved {

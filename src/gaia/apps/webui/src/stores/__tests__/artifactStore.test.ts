@@ -38,9 +38,9 @@ beforeEach(() => {
 });
 
 describe('which files are documents', () => {
-    it('takes Markdown and plain text, whatever the case, and nothing that can run', () => {
-        expect(['a.md', 'A.MD', 'b.markdown', 'c.mdx', 'd.txt'].every(isDocumentPath)).toBe(true);
-        expect(['a.py', 'b.html', 'c.md.exe', 'd', '', null, undefined].some(isDocumentPath)).toBe(false);
+    it('takes Markdown, plain text and web pages, whatever the case, and nothing else', () => {
+        expect(['a.md', 'A.MD', 'b.markdown', 'c.mdx', 'd.txt', 'e.html', 'F.HTM'].every(isDocumentPath)).toBe(true);
+        expect(['a.py', 'b.js', 'c.md.exe', 'd.svg', 'e.html.exe', 'f', '', null, undefined].some(isDocumentPath)).toBe(false);
     });
 
     it('treats a Windows path as the same file across case and slashes', () => {
