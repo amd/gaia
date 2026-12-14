@@ -219,7 +219,11 @@ class TestRecording:
         recorder.start_recording()
         record_thread = recorder.record_thread
         process_thread = recorder.process_thread
-        recorder.stop_recording()
+        # stop_recording joins its workers without a timeout, so bound it here or a hang stalls the suite instead of failing.
+        stopper = threading.Thread(target=recorder.stop_recording, daemon=True)
+        stopper.start()
+        stopper.join(timeout=2.0)
+        assert not stopper.is_alive(), "stop_recording hung joining a worker thread"
 
         record_thread.join(timeout=2.0)
         process_thread.join(timeout=2.0)
