@@ -395,6 +395,13 @@ public:
                                                          const std::string& answer,
                                                          const std::vector<CallSeen>& calls);
 
+    /// The request asks for something live (weather, news, a price, a score) and the answer came
+    /// from memory: no web lookup ran. canSearch says whether web_search could have.
+    static std::optional<std::string> unlookedLiveNote(const std::string& request,
+                                                       const std::string& answer,
+                                                       const std::vector<CallSeen>& calls,
+                                                       bool canSearch);
+
     /// The answer offers to read or work something out instead of doing it.
     static std::optional<std::string> handBackNote(const std::string& answer,
                                                    const std::vector<CallSeen>& calls);
