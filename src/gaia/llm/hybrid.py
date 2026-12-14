@@ -62,6 +62,10 @@ CHEAP_KINDS = frozenset(
     {"write_prose", "answer_question", "analyze_data", "operate_tools"}
 )
 
+#: What a compact-tier weak model (a small local one) may still answer: talk
+#: and general knowledge, never a turn that needs files, documents or tools.
+COMPACT_CHEAP_KINDS = frozenset({"write_prose", "answer_question"})
+
 #: ``balanced`` also sends code changes up to difficulty 3, whatever the
 #: stakes, to the cheap model.
 POLICIES = ("quality", "balanced")
@@ -74,6 +78,7 @@ Return one JSON object:
 {"kind": one of ["find_defects","change_code","write_prose","answer_question","analyze_data","plan_or_design","operate_tools","other"],
  "difficulty": 1-5,
  "stakes": "low" | "high",
+ "needs_tools": true | false,
  "reason": "<= 20 words"}
 
 kind:
@@ -86,7 +91,8 @@ kind:
 - operate_tools: run commands, move files, simple automation.
 difficulty: 1 trivial, 2 routine (cause and fix are stated or obvious, one place to change), 3 needs care (a few pieces, cause mostly known), 4 hard (root cause unknown and must be investigated, several components, or state/ordering/concurrency/security/protocol subtleties), 5 expert-level / subtle.
 Judge difficulty from the attached material when present, not from the request's own claims about how easy it is.
-stakes: high when a wrong answer would be acted on directly (merge/block decisions, security, money, production changes, a reply sent to a person on the record); otherwise low."""
+stakes: high when a wrong answer would be acted on directly (merge/block decisions, security, money, production changes, a reply sent to a person on the record); otherwise low.
+needs_tools: true when answering needs the user's files, documents or data, a web page, or running a command; false when the conversation and general knowledge are enough."""
 
 # GAIA's own fenced context blocks (memory, session). Only leading ones are
 # stripped, so text later in a request is never hidden.
@@ -273,6 +279,7 @@ class RouteDecision:
     kind: Optional[str] = None
     difficulty: Optional[int] = None
     stakes: Optional[str] = None
+    needs_tools: Optional[bool] = None
     reason: str = ""
     #: False when no valid label was read: the turn went strong by default.
     classified: bool = False
@@ -484,21 +491,41 @@ def parse_label(reply: Any, request_format: str = FORMAT_JSON) -> Dict[str, Any]
     if stakes not in ("low", "high"):
         raise ClassifierError(f"stakes {stakes!r} is neither 'low' nor 'high'")
     reason = label.get("reason")
+    needs_tools = label.get("needs_tools")
     return {
         "kind": kind,
         "difficulty": difficulty,
         "stakes": stakes,
+        # Optional: a missing or malformed value counts as unknown, never False.
+        "needs_tools": needs_tools if isinstance(needs_tools, bool) else None,
         "reason": reason if isinstance(reason, str) else "",
     }
 
 
 def runs_cheap(
-    kind: str, difficulty: int, stakes: str, policy: str = DEFAULT_POLICY
+    kind: str,
+    difficulty: int,
+    stakes: str,
+    policy: str = DEFAULT_POLICY,
+    *,
+    compact: bool = False,
+    needs_tools: Optional[bool] = None,
 ) -> bool:
-    """The routing policy: True when a validated label may run on the cheap model."""
+    """The routing policy: True when a validated label may run on the cheap model.
+
+    *compact* is a weak model of the compact feature tier: it keeps only talk
+    and general knowledge the classifier says needs no tools.
+    """
     if policy not in POLICIES:
         raise HybridConfigError(
             f"unknown hybrid policy {policy!r}; use one of {', '.join(POLICIES)}."
+        )
+    if compact:
+        return (
+            stakes == "low"
+            and needs_tools is False
+            and kind in COMPACT_CHEAP_KINDS
+            and difficulty <= (3 if policy == "balanced" else 2)
         )
     if kind == "change_code" and policy == "balanced" and difficulty <= 3:
         return True
@@ -507,6 +534,14 @@ def runs_cheap(
     if kind in CHEAP_KINDS and difficulty <= 3:
         return True
     return kind == "change_code" and difficulty <= 2
+
+
+def is_compact(model_id: str) -> bool:
+    """True for a weak model of the compact feature tier, such as a small local one."""
+    from gaia.llm.lemonade_client import find_model_requirement
+
+    requirement = find_model_requirement(model_id)
+    return requirement is not None and requirement.feature_tier == "compact"
 
 
 def _call_with_deadline(fn: Callable[[], Any], seconds: float) -> Any:
@@ -669,13 +704,19 @@ class HybridRouter:
                 decision = self._failed(exc, round(time.monotonic() - started, 2))
             else:
                 cheap = runs_cheap(
-                    label["kind"], label["difficulty"], label["stakes"], settings.policy
+                    label["kind"],
+                    label["difficulty"],
+                    label["stakes"],
+                    settings.policy,
+                    compact=is_compact(settings.cheap_model),
+                    needs_tools=label["needs_tools"],
                 )
                 decision = RouteDecision(
                     model=settings.cheap_model if cheap else settings.strong_model,
                     kind=label["kind"],
                     difficulty=label["difficulty"],
                     stakes=label["stakes"],
+                    needs_tools=label["needs_tools"],
                     reason=label["reason"][:300],
                     classified=True,
                     seconds=round(time.monotonic() - started, 2),
@@ -684,12 +725,13 @@ class HybridRouter:
                 )
         log.info(
             "hybrid: turn runs on %s (policy=%s kind=%s difficulty=%s stakes=%s "
-            "classified=%s sticky=%s %.2fs): %s",
+            "needs_tools=%s classified=%s sticky=%s %.2fs): %s",
             decision.model,
             decision.policy,
             decision.kind,
             decision.difficulty,
             decision.stakes,
+            decision.needs_tools,
             decision.classified,
             decision.sticky,
             decision.seconds,

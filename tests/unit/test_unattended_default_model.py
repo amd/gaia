@@ -218,6 +218,7 @@ def classifier(monkeypatch):
             "kind": kind,
             "difficulty": difficulty,
             "stakes": stakes,
+            "needs_tools": False,
             "reason": "r",
             "format": hybrid.FORMAT_JSON,
         }
