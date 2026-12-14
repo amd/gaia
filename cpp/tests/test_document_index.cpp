@@ -1588,3 +1588,84 @@ TEST(DocumentToolsTest, TheHostDecidesWhereADocumentsTextMayLand) {
     EXPECT_NE(refused.value("error", "").find("outside the folders"), std::string::npos);
     EXPECT_FALSE(fs::exists(home.path / "outside"));
 }
+
+TEST(DocumentWatchTest, AWatchedFolderIsBroughtCurrentBeforeEachSearch) {
+    TempDir d;
+    d.write("leave.txt", "Leave is twenty days a year.");
+    d.write("travel.md", "Flights over six hours may be business class.");
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    ASSERT_NE(reg.findTool("add_watch_directory"), nullptr);
+    EXPECT_TRUE(reg.findTool("add_watch_directory")->onDemand);
+    EXPECT_EQ(reg.findTool("add_watch_directory")->policy, ToolPolicy::ALLOW);
+
+    const json first = reg.executeTool("add_watch_directory", {{"directory", d.path.string()}});
+    ASSERT_EQ(first.value("status", ""), "success") << first.dump();
+    EXPECT_NE(first.value("message", "").find("Now watching: "), std::string::npos);
+    EXPECT_EQ(first["files_indexed"], 2);
+    EXPECT_EQ(first["watched_directories"].size(), 1u);
+    EXPECT_EQ(idx.files().size(), 2u);
+
+    const json again = reg.executeTool("add_watch_directory", {{"directory", d.path.string()}});
+    EXPECT_NE(again.value("message", "").find("Already watching: "), std::string::npos) << again.dump();
+    EXPECT_EQ(again["files_indexed"], 0) << "nothing changed, so nothing is read twice";
+    EXPECT_EQ(again["watched_directories"].size(), 1u);
+
+    // A new file is found by the next search with no further call.
+    d.write("expenses.txt", "Meals are reimbursed up to forty dollars a day.");
+    const json hit = reg.executeTool("search_indexed_chunks", {{"pattern", "forty dollars"}});
+    EXPECT_EQ(hit["count"], 1) << hit.dump();
+
+    // A changed file is re-read, and its old text is gone.
+    const fs::path leave = d.path / "leave.txt";
+    std::ofstream(leave) << "Leave is twenty-five days a year.";
+    fs::last_write_time(leave, fs::last_write_time(leave) + std::chrono::seconds(5));
+    EXPECT_EQ(reg.executeTool("search_indexed_chunks", {{"pattern", "twenty-five days"}})["count"], 1);
+    EXPECT_EQ(reg.executeTool("search_indexed_chunks", {{"pattern", "twenty days"}})["count"], 0);
+
+    // A deleted file stops being searched.
+    fs::remove(d.path / "travel.md");
+    const json listed = reg.executeTool("list_indexed_documents", json::object());
+    EXPECT_EQ(listed["documents"].size(), 2u) << listed.dump();
+    EXPECT_EQ(listed.dump().find("travel.md"), std::string::npos);
+    EXPECT_EQ(reg.executeTool("rag_status", json::object())["watched_directories"].size(), 1u);
+
+    const json missing = reg.executeTool("add_watch_directory", {{"directory", (d.path / "nowhere").string()}});
+    EXPECT_EQ(missing.value("status", ""), "error") << missing.dump();
+    EXPECT_NE(missing.value("error", "").find("Directory not found"), std::string::npos);
+    EXPECT_EQ(idx.watchedDirectories().size(), 1u);
+}
+
+TEST(DocumentWatchTest, AWatchKeepsTheReadCheckForFilesThatArriveLater) {
+    TempDir d;
+    d.write("ok.txt", "An ordinary note.");
+    DocumentIndex idx;
+    ToolRegistry reg;
+    int checks = 0;
+    idx.registerTools(reg, [&checks](const std::string& path) {
+        ++checks;
+        return path.find("private") != std::string::npos ? std::string("That file is outside the folders GAIA may use.")
+                                                         : std::string();
+    });
+    const json first = reg.executeTool("add_watch_directory", {{"directory", d.path.string()}});
+    ASSERT_EQ(first.value("status", ""), "success") << first.dump();
+    EXPECT_EQ(first["files_indexed"], 1);
+
+    d.write("private_notes.txt", "The door code is 4417.");
+    d.write(".env", "API_KEY=sk-not-a-real-key");
+    const int before = checks;
+    const json hit = reg.executeTool("search_indexed_chunks", {{"pattern", "4417"}});
+    EXPECT_EQ(hit["count"], 0) << "a refused file's text is never indexed: " << hit.dump();
+    EXPECT_GT(checks, before) << "the file that arrived later was judged";
+    EXPECT_EQ(reg.executeTool("search_indexed_chunks", {{"pattern", "sk-not-a-real-key"}})["count"], 0);
+    EXPECT_EQ(idx.files().size(), 1u);
+    // A refused file is not judged again until it changes.
+    const int settled = checks;
+    reg.executeTool("search_indexed_chunks", {{"pattern", "note"}});
+    EXPECT_EQ(checks, settled);
+
+    const json refused = reg.executeTool("add_watch_directory", {{"directory", (d.path / "private").string()}});
+    EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+    EXPECT_NE(refused.value("error", "").find("outside the folders"), std::string::npos);
+}

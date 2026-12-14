@@ -7,8 +7,8 @@
   },
   "tools": {
     "add_watch_directory": {
-      "outcome": "port",
-      "batch": "D"
+      "outcome": "ported",
+      "note": "Indexes every supported file in the folder, not only PDFs, and picks up changes before each document search instead of from a background watcher. The watch lasts for the session."
     },
     "analyze_data_file": {
       "outcome": "ported",

@@ -1940,6 +1940,86 @@ json ambiguousFile(const std::string& asked, const std::vector<std::string>& fil
 
 }  // namespace
 
+void DocumentIndex::syncWatched(WatchedFolder& folder, WatchChange& change) {
+    std::map<std::string, fs::file_time_type> now;
+    std::error_code ec;
+    if (fs::is_directory(fs::u8path(folder.dir), ec)) {
+        for (const auto& file : indexableFiles(folder.dir, true)) {
+            const std::string path = fs::absolute(file).lexically_normal().string();
+            const fs::file_time_type written = fs::last_write_time(path, ec);
+            if (!ec) now[path] = written;
+        }
+    }
+    for (const auto& [path, written] : now) {
+        const auto before = folder.seen.find(path);
+        if (before != folder.seen.end() && before->second == written) continue;
+        const bool known = before != folder.seen.end() && folder.indexed[path];
+        folder.seen[path] = written;
+        // A folder inside the watched one can be a link to somewhere else, and a
+        // credential file's passages would hand over what file_read refuses to show.
+        std::string why = folder.check ? folder.check(path) : "";
+        if (why.empty()) why = credentialFileReason(path);
+        if (why.empty()) {
+            try {
+                indexFile(path);
+                folder.indexed[path] = true;
+                (known ? change.updated : change.added).push_back(path);
+                continue;
+            } catch (const std::exception& e) {
+                why = e.what();
+            }
+        }
+        if (known) removeFile(path);
+        folder.indexed[path] = false;
+        change.failed.emplace_back(path, why);
+    }
+    for (auto it = folder.seen.begin(); it != folder.seen.end();) {
+        if (now.count(it->first)) {
+            ++it;
+            continue;
+        }
+        if (folder.indexed[it->first]) {
+            removeFile(it->first);
+            change.removed.push_back(it->first);
+        }
+        folder.indexed.erase(it->first);
+        it = folder.seen.erase(it);
+    }
+}
+
+DocumentIndex::WatchChange DocumentIndex::watchDirectory(const std::string& dir,
+                                                         const std::function<std::string(const std::string&)>& check) {
+    std::error_code ec;
+    const fs::path asked = fs::u8path(paths::expandUser(dir));
+    if (dir.empty() || !fs::is_directory(asked, ec)) throw std::runtime_error("Directory not found: " + dir);
+    const std::string folder = fs::absolute(asked).lexically_normal().u8string();
+    std::lock_guard<std::mutex> lock(watchMutex_);
+    WatchChange change;
+    for (auto& w : watched_) {
+        if (w.dir == folder) {
+            syncWatched(w, change);
+            return change;
+        }
+    }
+    watched_.push_back({folder, {}, {}, check});
+    syncWatched(watched_.back(), change);
+    return change;
+}
+
+DocumentIndex::WatchChange DocumentIndex::refreshWatched() {
+    std::lock_guard<std::mutex> lock(watchMutex_);
+    WatchChange change;
+    for (auto& w : watched_) syncWatched(w, change);
+    return change;
+}
+
+std::vector<std::string> DocumentIndex::watchedDirectories() const {
+    std::lock_guard<std::mutex> lock(watchMutex_);
+    std::vector<std::string> dirs;
+    for (const auto& w : watched_) dirs.push_back(w.dir);
+    return dirs;
+}
+
 std::vector<std::string> DocumentIndex::matchFiles(const std::string& name) const {
     std::vector<std::string> indexed;
     for (const auto& [file, _] : files()) indexed.push_back(file);
@@ -2059,6 +2139,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     query.policy = ToolPolicy::ALLOW;
     query.usesWorkingFolder = false;
     query.callback = [this, mode](const json& args) -> json {
+        refreshWatched();
         if (files().empty()) {
             // A document taken off the chat lands here too: never steer the model back to it.
             return {{"status", "error"},
@@ -2092,6 +2173,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     list.policy = ToolPolicy::ALLOW;
     list.usesWorkingFolder = false;
     list.callback = [this, mode](const json&) -> json {
+        refreshWatched();
         json items = json::array();
         for (const auto& [f, n] : files()) items.push_back({{"file", f}, {"chunks", n}});
         return {{"status", "success"}, {"documents", items}, {"retrieval", mode}};
@@ -2130,6 +2212,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     one.policy = ToolPolicy::ALLOW;
     one.onDemand = true;
     one.callback = [this, mode, oneFile](const json& args) -> json {
+        refreshWatched();
         std::string file;
         json problem = oneFile(args.value("file_path", ""), &file);
         if (!problem.is_null()) return problem;
@@ -2163,6 +2246,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     exact.callback = [this, noDocuments](const json& args) -> json {
         const std::string pattern = args.value("pattern", "");
         if (detail::trim(pattern).empty()) return {{"status", "error"}, {"error", "pattern is empty. Pass the text to find."}};
+        refreshWatched();
         if (files().empty()) return noDocuments();
         size_t total = 0;
         const std::vector<DocumentChunk> found = searchChunks(pattern, 10, &total);
@@ -2189,6 +2273,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     status.policy = ToolPolicy::ALLOW;
     status.onDemand = true;
     status.callback = [this, mode](const json&) -> json {
+        refreshWatched();
         size_t chunks = 0;
         std::uintmax_t bytes = 0;
         std::map<std::string, int> types;
@@ -2208,9 +2293,51 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                     {"document_types", types},
                     {"config", {{"chunk_size", chunking_.chunkSize}, {"chunk_overlap", chunking_.chunkOverlap}}}};
         if (usesEmbeddings()) out["embedding_model"] = embeddingModel_;
+        out["watched_directories"] = watchedDirectories();
         return out;
     };
     registry.registerTool(std::move(status));
+
+    ToolInfo watch;
+    watch.name = "add_watch_directory";
+    watch.description =
+        "Keep a folder's documents indexed: index every supported file in it now, and pick up files that are "
+        "added, changed or deleted there before each later document search. Use it when the user wants a folder "
+        "kept searchable as its contents change; use index_document for a one-off file or folder.";
+    watch.parameters = {{"directory", ToolParamType::STRING, true, "The folder to watch."}};
+    watch.policy = ToolPolicy::ALLOW;
+    watch.onDemand = true;
+    watch.callback = [this, checkPath, mode](const json& args) -> json {
+        const std::string dir = detail::trim(args.value("directory", ""));
+        if (checkPath) {
+            const std::string why = checkPath(dir);
+            if (!why.empty()) return {{"status", "error"}, {"error", why}};
+        }
+        const std::vector<std::string> before = watchedDirectories();
+        WatchChange change;
+        try {
+            change = watchDirectory(dir, checkPath);
+        } catch (const std::exception& e) {
+            return {{"status", "error"}, {"error", e.what()}};
+        }
+        const std::vector<std::string> after = watchedDirectories();
+        const bool already = before.size() == after.size();
+        json failed = json::array();
+        for (const auto& [file, why] : change.failed) failed.push_back({{"file", file}, {"error", why}});
+        json out = {{"status", "success"},
+                    {"message", std::string(already ? "Already watching: " : "Now watching: ") +
+                                    (already ? fs::absolute(fs::u8path(paths::expandUser(dir))).lexically_normal().u8string()
+                                             : after.back())},
+                    {"files_indexed", change.added.size() + change.updated.size()},
+                    {"indexed", change.added},
+                    {"watched_directories", after},
+                    {"retrieval", mode}};
+        if (!change.updated.empty()) out["updated"] = change.updated;
+        if (!change.removed.empty()) out["removed"] = change.removed;
+        if (!failed.empty()) out["failed"] = failed;
+        return out;
+    };
+    registry.registerTool(std::move(watch));
 
     ToolInfo dump;
     dump.name = "dump_document";

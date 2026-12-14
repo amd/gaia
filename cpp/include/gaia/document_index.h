@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -122,6 +123,27 @@ public:
     /// gets how many matched in all.
     std::vector<DocumentChunk> searchChunks(const std::string& text, size_t limit, size_t* total = nullptr) const;
 
+    /// What bringing watched folders up to date changed.
+    struct WatchChange {
+        std::vector<std::string> added, updated, removed;
+        std::vector<std::pair<std::string, std::string>> failed;  // file, reason
+        bool empty() const { return added.empty() && updated.empty() && removed.empty() && failed.empty(); }
+    };
+
+    /// Watch a folder: index the supported files in it now, and from then on index what is
+    /// added or changed and drop what is deleted each time refreshWatched() runs. `check`
+    /// (may be empty) returns a refusal for a path that may not be read. Throws when `dir`
+    /// is not a folder.
+    WatchChange watchDirectory(const std::string& dir, const std::function<std::string(const std::string&)>& check = {});
+
+    /// Bring every watched folder up to date, judging new files with the check its folder
+    /// was added with. The document tools call it before they search, so no background
+    /// thread is needed.
+    WatchChange refreshWatched();
+
+    /// The folders being watched, in the order they were added.
+    std::vector<std::string> watchedDirectories() const;
+
     /// Where dump_document may write. Gets the path the model asked for (empty for the
     /// default) and the default file name; sets `path` to the absolute file to write and
     /// returns a refusal, or "" to allow it.
@@ -136,8 +158,8 @@ public:
     /// index_document, query_documents, list_indexed_documents. `checkPath`
     /// (may be empty) returns a refusal for paths the agent may not read.
     /// index_document also refuses a credential file, as file_read does.
-    /// Also, on demand: query_specific_file, search_indexed_chunks, rag_status and
-    /// dump_document, which writes a document's extracted text where `checkOutput` allows
+    /// Also, on demand: add_watch_directory, query_specific_file, search_indexed_chunks,
+    /// rag_status and dump_document, which writes a document's extracted text where `checkOutput` allows
     /// (the current folder when it is empty) and asks first.
     void registerTools(ToolRegistry& registry,
                        std::function<std::string(const std::string&)> checkPath = {},
@@ -158,6 +180,18 @@ private:
     std::map<std::string, int> docFreq_;
     std::map<std::string, size_t> fileChunks_;
     std::unique_ptr<VectorIndex> vectors_;
+
+    struct WatchedFolder {
+        std::string dir;
+        // Each file seen there and when it was last written; a file that failed stays
+        // listed so it is not retried until it changes.
+        std::map<std::string, std::filesystem::file_time_type> seen;
+        std::map<std::string, bool> indexed;
+        std::function<std::string(const std::string&)> check;
+    };
+    void syncWatched(WatchedFolder& folder, WatchChange& change);
+    mutable std::mutex watchMutex_;
+    std::vector<WatchedFolder> watched_;
 };
 
 } // namespace gaia

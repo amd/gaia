@@ -397,7 +397,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"get_shell_state", "shell"}, {"reset_shell_session", "shell"},
         {"web_fetch", "browser"}, {"web_search", "browser"}, {"download_file", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"query_specific_file", "rag"}, {"search_indexed_chunks", "rag"},
-        {"rag_status", "rag"}, {"dump_document", "rag"}, {"summarize_document", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
+        {"rag_status", "rag"}, {"dump_document", "rag"}, {"summarize_document", "rag"}, {"add_watch_directory", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"}, {"transcribe_audio", "audio"},
         {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"},
@@ -2172,7 +2172,7 @@ private:
                             withheld.insert(withheld.end(), {"index_codebase", "index_document", "list_indexed_documents",
                                                              "query_documents", "search_code", "query_specific_file",
                                                              "search_indexed_chunks", "rag_status", "dump_document",
-                                                             "summarize_document"});
+                                                             "summarize_document", "add_watch_directory"});
                         }
                         if (opts_.noVision) withheld.push_back("analyze_image");
                         withheld.insert(withheld.end(), s->roleWithheld.begin(), s->roleWithheld.end());

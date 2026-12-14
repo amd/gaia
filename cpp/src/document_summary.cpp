@@ -347,6 +347,7 @@ ToolInfo DocumentSummary::tool(DocumentIndex& index, Host host) {
     t.onDemand = true;
     t.callback = [&index, host = std::move(host)](const json& args) -> json {
         const std::string asked = args.value("file_path", "");
+        index.refreshWatched();
         if (index.files().empty()) {
             return {{"status", "error"}, {"error", "No documents are indexed. Index one with index_document first."}};
         }

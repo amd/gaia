@@ -755,7 +755,7 @@ void GaiaAgent::registerTools() {
     if (options_.documentsOff) {
         for (const char* name : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
                                  "search_code", "query_specific_file", "search_indexed_chunks", "rag_status",
-                                 "dump_document", "summarize_document"}) {
+                                 "dump_document", "summarize_document", "add_watch_directory"}) {
             toolRegistry().setOffNotice(name, documentsOffNotice());
         }
     }
