@@ -92,6 +92,7 @@ var toolPhrases = map[string]toolPhrase{
 	"query_specific_file":   {With: "Searching %s", Without: "Searching a document", Arg: "file_path"},
 	"search_indexed_chunks": {With: "Looking for %s in your documents", Without: "Searching your documents", Arg: "pattern"},
 	"rag_status":            {Without: "Checking the document index"},
+	"summarize_document":    {With: "Summarizing %s", Without: "Summarizing a document", Arg: "file_path"},
 	"dump_document":         {With: "Saving the text of %s", Without: "Saving a document's text", Arg: "file_name"},
 	"index_document":        {With: "Indexing %s", Without: "Indexing a document", Arg: "file_path"},
 

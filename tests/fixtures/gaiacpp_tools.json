@@ -70,6 +70,7 @@
     "sign_in_cli",
     "skill_status",
     "sleep",
+    "summarize_document",
     "take_screenshot",
     "transcribe_audio",
     "tree",

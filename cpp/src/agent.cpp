@@ -61,7 +61,7 @@ bool onlyReads(const ToolInfo* tool, const std::string& name, const json& args) 
         "file_search", "tree",
         "get_index_status", "get_mcp_prompt", "get_shell_state", "get_system_info", "git_diff",
         "git_log", "git_show", "git_status", "index_codebase", "index_document", "list_automations", "list_tables", "query_data",
-        "list_indexed_documents", "query_specific_file", "search_indexed_chunks", "rag_status", "list_mcp_prompts", "list_mcp_resources", "list_skills",
+        "list_indexed_documents", "summarize_document", "query_specific_file", "search_indexed_chunks", "rag_status", "list_mcp_prompts", "list_mcp_resources", "list_skills",
         "load_skill", "query_documents", "read_mcp_resource", "read_tool_output", "recall",
         "search_code", "search_past_conversations", "search_tools", "take_screenshot",
         "transcribe_audio", "web_fetch", "web_search",
@@ -2062,30 +2062,46 @@ long Agent::historyBudget(const AgentConfig& cfg, int window, size_t overheadByt
     return historyRoom(window, cfg.maxTokens) - static_cast<long>(static_cast<double>(overheadBytes) * perByte);
 }
 
-std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap) {
+Agent::SideReply Agent::sideCall(const std::string& prompt, const std::string& systemPrompt, const AgentConfig& cfg,
+                                 int maxTokens, int timeoutSec) {
     AgentConfig sc = cfg;
     sc.streaming = false;
     sc.nativeToolCalls = NativeToolCalls::Never;
-    sc.maxTokens = notesCap + kSummaryReplyHeadroom;
+    sc.maxTokens = maxTokens;
     sc.maxTokensFromWindow = false;
     sc.temperature = 0.2;
     sc.cardSampling = false;
     sc.reasoningEffort.clear();
-    struct SideCall {
+    // Restores what it found, so a side call made inside another keeps the outer one's limit.
+    struct Restore {
         int& timeout;
-        ~SideCall() { timeout = 0; }
-    } sideCall{sideCallTimeoutSec_};
-    sideCallTimeoutSec_ = kSummaryTimeoutSeconds;
+        int previous;
+        ~Restore() { timeout = previous; }
+    } restore{sideCallTimeoutSec_, sideCallTimeoutSec_};
+    sideCallTimeoutSec_ = timeoutSec;
     Message ask;
     ask.role = MessageRole::USER;
     ask.content = prompt;
-    const LlmResult r = callLlm({ask}, hs::kSummarySystem, sc, false);
+    const LlmResult r = callLlm({ask}, systemPrompt, sc, false);
     const long long spent = static_cast<long long>((std::max)(r.usage.promptTokens, 0)) +
                             (std::max)(r.usage.completionTokens, 0);
     budget_.addTokens(spent);
     if (paidBy_) paidBy_->addTokens(spent);
-    std::string notes = stripReasoning(r.content);
-    while (!notes.empty() && std::isspace(static_cast<unsigned char>(notes.back()))) notes.pop_back();
+    SideReply reply;
+    reply.text = stripReasoning(r.content);
+    while (!reply.text.empty() && std::isspace(static_cast<unsigned char>(reply.text.back()))) reply.text.pop_back();
+    reply.cutOff = r.finishReason == "length";
+    return reply;
+}
+
+Agent::SideReply Agent::sideReply(const std::string& prompt, const std::string& systemPrompt, int maxTokens,
+                                  int timeoutSec) {
+    return sideCall(prompt, systemPrompt, config(), (std::max)(maxTokens, 1), (std::max)(timeoutSec, 1));
+}
+
+std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap) {
+    const std::string notes =
+        sideCall(prompt, hs::kSummarySystem, cfg, notesCap + kSummaryReplyHeadroom, kSummaryTimeoutSeconds).text;
     if (notes.empty()) throw std::runtime_error("the model returned an empty summary");
     return hs::fitNotes(notes, notesCap);
 }

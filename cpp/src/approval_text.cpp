@@ -298,6 +298,7 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "query_specific_file") return "Searching " + argOf(args, "file_path");
     if (tool == "search_indexed_chunks") return "Looking for " + argOf(args, "pattern") + " in the documents";
     if (tool == "rag_status") return "Checking the document index";
+    if (tool == "summarize_document") return "Summarizing " + argOf(args, "file_path");
     if (tool == "dump_document") return "Saving the text of " + argOf(args, "file_name");
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";

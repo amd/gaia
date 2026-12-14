@@ -20,6 +20,7 @@
 
 #include <gaia/file_tools.h>
 #include <gaia/data_analysis.h>
+#include <gaia/document_summary.h>
 #include <gaia/folder_tools.h>
 #include <gaia/scratchpad.h>
 #include <gaia/http_client.h>
@@ -694,6 +695,28 @@ void GaiaAgent::registerTools() {
                 return ws->checkPath(path);
             };
         }
+        {
+            DocumentSummary::Host host;
+            // The reply is a quarter of a small window at most, so the section still fits beside it.
+            const auto replyTokens = [this] {
+                const int window = config().servedWindow();
+                return window > 0 ? (std::min)(8192, (std::max)(window / 4, 512)) : 8192;
+            };
+            host.ask = [this, replyTokens](const std::string& prompt) {
+                const SideReply r = sideReply(
+                    prompt, "You summarize documents accurately, using only what the document itself says.",
+                    replyTokens(), 300);
+                return DocumentSummary::Reply{r.text, r.cutOff};
+            };
+            host.cancelled = [this] { return isCancelled(); };
+            host.progress = [this](const std::string& line) { console().printToolProgress("summarize", line); };
+            host.sectionWordLimit = [this, replyTokens] {
+                const int window = config().servedWindow();
+                // About two tokens a word, with room left for the instructions around the section.
+                return window > 0 ? (std::max)((window - replyTokens() - 1500) / 2, 200) : 0;
+            };
+            toolRegistry().registerTool(DocumentSummary::tool(*docs_, std::move(host)));
+        }
         docs_->registerTools(toolRegistry(),
                              ws ? std::function<std::string(const std::string&)>(
                                       [ws](const std::string& p) { return ws->checkPath(p); })
@@ -732,7 +755,7 @@ void GaiaAgent::registerTools() {
     if (options_.documentsOff) {
         for (const char* name : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
                                  "search_code", "query_specific_file", "search_indexed_chunks", "rag_status",
-                                 "dump_document"}) {
+                                 "dump_document", "summarize_document"}) {
             toolRegistry().setOffNotice(name, documentsOffNotice());
         }
     }

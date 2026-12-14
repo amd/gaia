@@ -501,6 +501,38 @@ TEST(GaiaAgentTest, ADownloadIsRefusedOutsideTheFoldersBeforeAnyRequest) {
     EXPECT_EQ(offline.toolRegistry().findTool("download_file"), nullptr) << "no web tools, no download";
 }
 
+TEST(GaiaAgentTest, ADocumentSummaryAsksTheModelOutsideTheConversation) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    auto& reg = agent.toolRegistry();
+    ASSERT_NE(reg.findTool("summarize_document"), nullptr);
+    EXPECT_TRUE(reg.findTool("summarize_document")->onDemand);
+    std::ofstream(w.path / "handbook.txt") << "Leave is twenty days a year. Carry-over is five days.\n";
+    ASSERT_EQ(reg.executeTool("index_document", {{"path", (w.path / "handbook.txt").u8string()}}).value("status", ""), "success");
+
+    const int before = mock.requestCount();
+    mock.pushResponse(answer("Staff get twenty days of leave and may carry over five."));
+    const json r = reg.executeTool("summarize_document", {{"file_path", "handbook.txt"}, {"summary_type", "brief"}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r["summary"], "Staff get twenty days of leave and may carry over five.");
+    ASSERT_EQ(mock.requestCount(), before + 1);
+    const json sent = json::parse(mock.receivedBodies().back());
+    EXPECT_FALSE(sent.contains("tools")) << "the summarizer is offered no tools";
+    ASSERT_EQ(sent["messages"].size(), 2u) << "a system line and the one request, no chat history: " << sent["messages"].dump();
+    EXPECT_NE(sent["messages"][1]["content"].dump().find("Leave is twenty days a year"), std::string::npos);
+    EXPECT_NE(sent["messages"][1]["content"].dump().find("<<<DOCUMENT"), std::string::npos);
+    EXPECT_LE(sent.value("max_tokens", 0), 8192);
+    EXPECT_GT(sent.value("max_tokens", 0), 0);
+
+    // A failed call is a tool error with the next step, not a crash of the turn.
+    mock.pushResponse("{\"error\":{\"message\":\"boom\"}}", 500);
+    mock.pushResponses("{\"error\":{\"message\":\"boom\"}}", 6);
+    const json failed = reg.executeTool("summarize_document", {{"file_path", "handbook.txt"}});
+    EXPECT_EQ(failed.value("status", ""), "error") << failed.dump();
+    EXPECT_NE(failed.value("hint", "").find("query_documents"), std::string::npos) << failed.dump();
+}
+
 TEST(GaiaAgentTest, ADocumentsTextIsSavedInTheWorkingFolderAndNowhereElse) {
     Workdir w;
     Workdir elsewhere;

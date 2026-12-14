@@ -659,6 +659,17 @@ protected:
 
     /// The model gate installed on this agent, if any (for helpers and tools that call a model).
     const ModelGate& modelGate() const { return modelGate_; }
+    /// What a side call returned.
+    struct SideReply {
+        std::string text;     // the reply without its reasoning
+        bool cutOff = false;  // it stopped at maxTokens
+    };
+
+    /// One model call outside the conversation, for a tool that needs the model to write
+    /// something (a summary): no history, no tools, thinking off, at most `maxTokens` of reply
+    /// and `timeoutSec` seconds. Call it only from the agent's own thread, as a tool callback
+    /// is. Its tokens count toward the run's budget. Throws when the call fails.
+    SideReply sideReply(const std::string& prompt, const std::string& systemPrompt, int maxTokens, int timeoutSec);
 
 private:
     /// Unified entry point for all processQuery overloads. Owns the full
@@ -736,6 +747,10 @@ private:
 
     /// One summarizer call: the notes it wrote, cut to `notesCap` tokens.
     std::string writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap);
+
+    /// The model call behind sideReply and writeSummaryNotes.
+    SideReply sideCall(const std::string& prompt, const std::string& systemPrompt, const AgentConfig& cfg, int maxTokens,
+                       int timeoutSec);
 
     // ---- Tool output store ----
 

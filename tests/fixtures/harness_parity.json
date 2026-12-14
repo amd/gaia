@@ -383,8 +383,8 @@
       "outcome": "ported"
     },
     "summarize_document": {
-      "outcome": "port",
-      "batch": "D"
+      "outcome": "ported",
+      "note": "Same styles, prompts, section limits and partial results. A section is also capped to what the model's current window holds."
     },
     "take_screenshot": {
       "outcome": "ported"
