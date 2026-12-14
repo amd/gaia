@@ -4,6 +4,50 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`GET /health` reports `active_runs`.** The number of turns running or
+  waiting on an answer, so GAIA's background service never restarts the agent
+  on another program in the middle of someone's answer.
+- **Workspace access: a chat's folders without asking** (contract 2.35).
+  `POST /v1/gaia/sessions/{session_id}/workspace` and `/query`'s
+  `workspace_folders` turn it on for the given folders: file edits there, and
+  shell commands that start there, run unasked, the commands inside an OS
+  sandbox (bubblewrap, Linux) with no network that can write only those
+  folders, and in them nothing that runs code on its own: hidden files and
+  folders, git's hooks and config and `PATH` folders are read-only, and what a
+  command creates there is set aside into GAIA's home when it exits (what
+  can't be checked or set aside makes the result an error naming it). It hides
+  GAIA's data, credential files and folders, the session sockets and the PC's
+  service sockets (`/run` is emptied). A command
+  that needs the internet asks, and so does everything else, as in ask mode. `commands_ask` says when the sandbox can't run
+  on this PC (no bubblewrap, Windows, macOS), and then those commands ask.
+  Over stdio the `workspace` control verb and `--workspace` do the same for
+  the folder the session was opened in, and the status ping lists the modes the
+  agent offers in `permission_modes`.
+Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
+
+### Changed
+
+- **A project's Claude Code skills load only in a folder you trust.** In an
+  untrusted folder the agent leaves out its `.claude/skills` and ignores the
+  plugins its `.claude/settings.json` or `settings.local.json` turns on, and
+  names the fix: `gaia trust add <folder>`. `GET /v1/gaia/skills` still lists
+  those skills.
+- **Clearing old tool results starts sooner on 16K windows.** gaiacpp now clears in
+  batches of 15% of the window at every size, as gaiapy does, so a long turn with a
+  small model's full tool list no longer overflows before the first batch forms.
+
+### Fixed
+
+- **gaiacpp gives a hosted model its provider's context window.** A cloud model
+  (`fireworks.…`, `amd.…`, or one Lemonade routes to a provider) now runs at the
+  window Lemonade's catalogue lists for it, so a 200K model gets 200K and a 32K
+  model gets 32K instead of a flat 131,072. 131,072 is used only when the catalogue
+  lists none, and `max_context_tokens` caps it. A window you set still wins.
+
 ## [0.3.13]
 
 Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.

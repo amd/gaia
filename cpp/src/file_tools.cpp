@@ -30,6 +30,7 @@
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "text_util.h"
+#include "utf8_encode.h"
 
 namespace fs = std::filesystem;
 
@@ -384,22 +385,6 @@ void FileStateTracker::recordHash(const std::string& path,
     storage.records[trackerKey(path)] = std::move(record);
 }
 
-std::string FileStateTracker::recordFromDisk(const std::string& path) {
-    const std::string hash = hashFile(path);
-    if (hash.empty()) return "";
-
-    std::error_code ec;
-    const auto size = fs::file_size(fs::u8path(path), ec);
-
-    Impl& storage = impl();
-    std::lock_guard<std::mutex> lock(storage.mutex);
-    Impl::Record record;
-    record.hash = hash;
-    record.size = ec ? 0 : static_cast<std::uint64_t>(size);
-    storage.records[trackerKey(path)] = record;
-    return hash;
-}
-
 FileStateTracker::Divergence FileStateTracker::check(
         const std::string& path, const std::string& currentContents) const {
     Divergence result;
@@ -626,7 +611,7 @@ ToolInfo FileIOTools::fileRead() {
 }
 
 /// UTF-16 text as UTF-8; the byte order comes from the mark, else from which bytes are NUL.
-static std::string utf16ToUtf8(const std::string& raw) {
+std::string utf16ToUtf8(const std::string& raw) {
     const auto byte = [&raw](size_t i) { return static_cast<unsigned char>(raw[i]); };
     size_t at = 0;
     bool little = true;
@@ -651,20 +636,7 @@ static std::string utf16ToUtf8(const std::string& raw) {
             }
         }
         if (cp >= 0xD800 && cp < 0xE000) cp = 0xFFFD;  // half of a pair on its own
-        if (cp < 0x80) out.push_back(static_cast<char>(cp));
-        else if (cp < 0x800) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else if (cp < 0x10000) {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else {
-            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        }
+        detail::appendUtf8(out, cp);
     }
     return out;
 }
@@ -1307,8 +1279,6 @@ TextKind textKind(const std::string& head) {
     return TextKind::Utf8;
 }
 
-bool looksBinary(const std::string& head) { return textKind(head) == TextKind::Binary; }
-
 static std::string absoluteResultPath(const std::string& path) {
     const fs::path p = fs::u8path(path);
     if (p.is_absolute()) return path;
@@ -1828,8 +1798,8 @@ ToolInfo FileIOTools::fileSearch() {
         "Search for files by name pattern and/or content. The pattern supports "
         "glob wildcards (*, ?, [abc], and ** for directories); a pattern "
         "containing '/' is matched against the path relative to the search "
-        "root, otherwise against the file name. Files excluded by .gitignore "
-        "and the .git directory are skipped. Optionally filter by "
+        "root, otherwise against the file name. Files excluded by .gitignore, "
+        ".git/info/exclude, and the .git directory are skipped. Optionally filter by "
         "content_pattern (substring match within file contents).";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {

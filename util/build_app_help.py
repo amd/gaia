@@ -29,6 +29,7 @@ CATALOG = REPO / "src" / "gaia" / "agents" / "tools" / "app_help_sections.py"
 GUIDES: Tuple[Tuple[str, str], ...] = (
     ("docs/guides/agent-ui.mdx", "agent_ui"),
     ("docs/guides/agent-ui/getting-started.mdx", "agent_ui"),
+    ("docs/guides/agent-ui/features.mdx", "agent_ui"),
     ("docs/guides/agent-ui/chat.mdx", "agent_ui"),
     ("docs/guides/agent-ui/documents.mdx", "agent_ui"),
     ("docs/guides/agent-ui/control.mdx", "agent_ui"),

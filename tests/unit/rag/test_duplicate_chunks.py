@@ -130,14 +130,6 @@ def test_an_index_of_only_copies_returns_what_there_is(rag, tmp_path):
     assert len(snapshot["duplicate_indices"][0]) == 2
 
 
-@pytest.fixture
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 class _RagHost(RAGToolsMixin):
     max_chunks = 3
 
@@ -155,7 +147,6 @@ def _tool(rag, name):
     return _TOOL_REGISTRY[name]["function"]
 
 
-@pytest.mark.usefixtures("_clean_registry")
 def test_the_agent_cites_every_file_holding_the_text(rag, docs):
     result = _tool(rag, "query_documents")(query="work from home days")
 
@@ -170,7 +161,6 @@ def test_the_agent_cites_every_file_holding_the_text(rag, docs):
             assert "also_in" not in chunk
 
 
-@pytest.mark.usefixtures("_clean_registry")
 def test_a_file_search_resolves_the_chunk_in_that_file(rag, docs):
     copy = docs["policy (copy).txt"]
 
@@ -181,7 +171,6 @@ def test_a_file_search_resolves_the_chunk_in_that_file(rag, docs):
     assert rag.chunk_to_file[policy["_debug_chunk_index"]] == copy
 
 
-@pytest.mark.usefixtures("_clean_registry")
 def test_a_copy_in_a_left_out_file_does_not_hide_the_served_one(rag, docs, tmp_path):
     # Too much text to hand the agent whole, so the search alone decides.
     handbook = tmp_path / "handbook.txt"

@@ -63,7 +63,8 @@ public:
         int visionTimeoutSec = 900;  // one analyze_image call, as long as any model request
         std::string transcribeModel; // empty = no transcribe_audio
         std::string audioBaseUrl;    // empty = the agent's endpoint
-        std::string imageModel;      // empty = no generate_image
+        bool imageTools = true;      // generate_image / list_sd_models (reads GAIA config.json)
+        std::string imageModel;      // empty = read image_model from config.json (default SDXL-Turbo)
         bool screenshots = false;    // take_screenshot (off unless asked: privacy)
         // The shell this agent's commands run in; unset = one per process.
         std::shared_ptr<ShellSession> shell;
@@ -213,6 +214,9 @@ public:
     GaiaAgent(const AgentConfig& config, Options options);
     ~GaiaAgent() override;
 
+    /// Every answer is reviewed before it is accepted.
+    bool reviewsAnswers() const override { return true; }
+
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
@@ -262,6 +266,9 @@ public:
     static bool asksForNoAction(const std::string& request);
     /// Linux under WSL, with Windows drives under /mnt: a Microsoft kernel alone is not enough, since
     /// a Docker Desktop container runs on one too, with no Windows drives in reach.
+    /// The Environment section's Python line: the command when there is one; with none, an
+    /// unattended run with full access is told to install it rather than compute by hand.
+    static std::string pythonLine(const std::string& command, bool mayInstall);
     /// `wslDistroNamed`: WSL's own sign (WSL_DISTRO_NAME, WSL_INTEROP or the WSLInterop handler).
     static bool looksLikeWsl(const std::string& procVersion, bool inContainer, bool wslDistroNamed,
                              bool windowsDriveMounted);
@@ -439,7 +446,8 @@ private:
     std::optional<json> switchRefusal(const ToolInfo& tool, const json& args) const;
 
     /// The command judged as this chat's shell will run it: its folder, its exported variables.
-    ShellJudgement judgeShell(const std::string& command) const;
+    /// `in` is the workspace to judge it against; null means the chat's own.
+    ShellJudgement judgeShell(const std::string& command, const Workspace* in = nullptr) const;
 
     /// Moves a shell standing outside the folders back to where it started. Returns the
     /// folder it had drifted to, "" when it was inside.

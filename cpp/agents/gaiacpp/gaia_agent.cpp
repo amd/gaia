@@ -485,6 +485,10 @@ void GaiaAgent::registerTools() {
     // A read-only command whose every path is a granted file or inside a granted folder.
     std::function<bool(const std::string&)> readStaysInside;
     std::function<std::string()> shellFolder;
+    // The workspace a command is checked against: with the loaded skills' folders when the shell
+    // guard can follow the command, since that guard (unlike the path scan) refuses a write there.
+    // `strict` also wants nothing outside them, for the check made as the command runs.
+    std::function<std::shared_ptr<const Workspace>(const std::string&, bool strict)> shellScope;
     ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
     if (options_.fullAccess) {
         FileIOTools::registerAll(toolRegistry());
@@ -513,6 +517,14 @@ void GaiaAgent::registerTools() {
         reg.registerTool(Workspace::confine(GitTools::gitShow(), ws, {"path"}));
         const std::shared_ptr<ShellSession> shell = options_.shell;
         shellFolder = [shell] { return (shell ? *shell : BashTools::defaultSession()).cwd(); };
+        shellScope = [ws, shell](const std::string& command, bool strict) -> std::shared_ptr<const Workspace> {
+            if (BashTools::detectShell().empty()) return ws;
+            ShellSession& session = shell ? *shell : BashTools::defaultSession();
+            std::shared_ptr<const Workspace> view = ws->forReading();
+            const ShellJudgement judged = judgeShellCommand(command, session.cwd(), session.environment(), view.get());
+            const bool followed = strict ? judged.inside() : judged.opaque.empty();
+            return followed ? view : std::shared_ptr<const Workspace>(ws);
+        };
         readStaysInside = [ws, shell](const std::string& command) {
             const bool posix = !BashTools::detectShell().empty();
             std::string cmd = " " + command + " ";
@@ -542,7 +554,10 @@ void GaiaAgent::registerTools() {
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
         const auto proven = [check = readStaysInside](const json& args) { return check(args.value("command", "")); };
         ToolInfo sh = Workspace::confineShell(BashTools::bashExecute(options_.shell), ws, "command",
-                                              !BashTools::detectShell().empty(), proven, shellFolder);
+                                              !BashTools::detectShell().empty(), proven, shellFolder,
+                                              [scope = shellScope](const std::string& command) {
+                                                  return scope(command, true);
+                                              });
         // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
         ToolCallback runShell = std::move(sh.callback);
         sh.callback = [ws, shell, runShell](const json& args) -> json {
@@ -640,8 +655,8 @@ void GaiaAgent::registerTools() {
         }
         args["command"] = keepScriptDollars(args["command"].get<std::string>(), ran);
     });
-    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder](const ToolInfo& tool,
-                                                                         const json& args) -> std::optional<json> {
+    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
+                                   const ToolInfo& tool, const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
@@ -721,8 +736,10 @@ void GaiaAgent::registerTools() {
                                       : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
                                                                           : args["command"].get<std::string>();
             if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
+                // Judged afresh each time: a folder the user just allowed is in the next view.
                 why = openOutside([&] {
-                    return ws->judgeCommand(asRun, !BashTools::detectShell().empty(), shellFolder ? shellFolder() : "");
+                    return shellScope(asRun, false)->judgeCommand(asRun, !BashTools::detectShell().empty(),
+                                                                  shellFolder ? shellFolder() : "");
                 });
                 // What the command reaches once the shell has expanded and resolved its words.
                 if (why.empty()) {
@@ -730,17 +747,20 @@ void GaiaAgent::registerTools() {
                     returnShellInside(*ws, session);
                     ShellJudgement judged;
                     why = openOutside([&] {
-                        judged = judgeShell(asRun);
+                        const std::shared_ptr<const Workspace> scope = shellScope(asRun, false);
+                        judged = judgeShell(asRun, scope.get());
                         if (judged.outsideWord.empty()) return Workspace::Outside{};
                         if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, ""};
                         return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
                                                   judged.outsidePath};
                     });
                     if (why.empty() && !judged.opaque.empty() && options_.unattended) {
-                        const std::string command = args["command"].get<std::string>();
-                        size_t cut = std::min<size_t>(command.size(), 80);
+                        // The part that can't be checked: a leading cd is not what was refused.
+                        const std::string command =
+                            judged.opaqueAt.empty() ? args["command"].get<std::string>() : judged.opaqueAt;
+                        size_t cut = std::min<size_t>(command.size(), judged.opaqueAt.empty() ? 80 : 200);
                         while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
-                        why = "Not run: `" + command.substr(0, cut) +
+                        why = "Not run: `" + command.substr(0, cut) + (cut < command.size() ? "…" : "") +
                               "` needs a person's approval, because " + judged.opaque +
                               ", so GAIA can't check that it stays inside the folders this agent may use. Nobody "
                               "can approve it in this run. Do the task with the file tools or with commands GAIA "
@@ -813,7 +833,7 @@ void GaiaAgent::registerTools() {
                         const fs::path p = fs::u8path(path);
                         std::string ext = p.extension().u8string();
                         ext = detail::lowerAscii(std::move(ext));
-                        if (ext != ".pdf" && ext != ".docx") continue;
+                        if (ext != ".pdf" && ext != ".docx" && ext != ".xlsx" && ext != ".pptx") continue;
                         const std::string name = p.filename().u8string();
                         if (name.empty() || !mentionsFilename(advised, name)) continue;
                         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -881,6 +901,7 @@ void GaiaAgent::registerTools() {
     {
         MediaToolsOptions m;
         m.transcribeModel = options_.transcribeModel;
+        m.enableImageTools = options_.imageTools;
         m.imageModel = options_.imageModel;
         m.chatEndpoint = [this] {
             const AgentConfig c = this->config();
@@ -990,7 +1011,7 @@ std::string GaiaAgent::returnShellInside(const Workspace& ws, ShellSession& sess
     return at;
 }
 
-ShellJudgement GaiaAgent::judgeShell(const std::string& command) const {
+ShellJudgement GaiaAgent::judgeShell(const std::string& command, const Workspace* in) const {
     ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
     if (BashTools::detectShell().empty()) {
         // cmd.exe: only its plain reads are understood.
@@ -998,7 +1019,7 @@ ShellJudgement GaiaAgent::judgeShell(const std::string& command) const {
         if (!isReadOnlyShellCommand(command, false)) out.opaque = "cmd.exe runs it, and GAIA reads only bash commands";
         return out;
     }
-    return judgeShellCommand(command, session.cwd(), session.environment(), workspace_.get());
+    return judgeShellCommand(command, session.cwd(), session.environment(), in ? in : workspace_.get());
 }
 
 std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
@@ -1133,7 +1154,7 @@ std::string GaiaAgent::getSystemPrompt() const {
 )";
     const std::string documentStep = options_.documentsOff
         ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. )" + checkLibs
-        : R"(3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
+        : R"(3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (legacy .xls/.ppt, images, archives), or when you need to compute across a spreadsheet or edit a file, run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
     const AgentConfig cfg = config();
     const std::string cloudProvider = cachedCloudProvider(cfg);
     const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl) || !cloudProvider.empty();
@@ -1152,7 +1173,7 @@ Answer any question about your provider, model, or whether you are local or clou
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
 )" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
 5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
-6. Keep going until the task is finished or you are truly blocked, then answer.
+6. Keep going until the task is finished or you are truly blocked, then answer. When the request asks for files, check each one before you answer: it is where the user asked, it opens (load a workbook, deck or document with its library; parse a CSV or JSON), and it holds what was asked. Make or fix a missing one first; when a step was declined, make the file another way the user has not turned down.
 )" + (cfg.headless ? std::string(R"(7. Work in small steps. As soon as you know a file's shape, write a first version with a tool, run it, then improve it. Never compose a whole file or program in your reasoning.
 8. When the code you are asked to fix or build is already here, work on that copy: don't replace it with, or copy the fix from, an upstream version (its repository, a release, raw files).
 )") + (cfg.finalCheck ? std::string() : std::string(R"(9. Before your final answer, check the result against every requirement and limit the task states, with a tool: run the program, any checker or test the task names, and the project's whole test suite (every package of a workspace, not only the ones you changed); confirm the output files it names exist, and time the commands it says will be run. A failing check is real: change the work, don't explain it away.
@@ -1202,6 +1223,14 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "When helpers come back, answer from their conclusions: do not read the same material again "
                       "yourself. A helper can fail: read each status, then redo a failed part yourself or tell "
                       "the user it is missing.")
+                : std::string()) +
+           (tools().hasTool("generate_image") && tools().isEnabled("generate_image")
+                ? std::string(
+                      "\n\n## Image generation\nWhen the user asks for a picture, illustration or artwork, call "
+                      "generate_image directly (omit output_path unless the user named a specific file path so the "
+                      "image previews inline). Never use generate_image for slides, decks, presentations, documents "
+                      "or charts. On success, report the saved image_path. On error, state the error in 1-2 sentences "
+                      "without pretending an image was created.")
                 : std::string()) +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
                 ? std::string(
@@ -1354,56 +1383,8 @@ namespace {
 // The command that starts Python 3 here, or "" when there is none. On Windows
 // `python3` is usually a Store stub that runs nothing, and a model that tries
 // it first spends several steps hunting for an interpreter.
-// The first folder on PATH that holds `program`, skipping the Store's app aliases, or "".
-std::string onPath(const std::string& program) {
-#ifdef _WIN32
-    const char separator = ';';
-#else
-    const char separator = ':';
-#endif
-    std::istringstream path(getEnvVar("PATH"));
-    for (std::string dir; std::getline(path, dir, separator);) {
-        if (dir.empty() || dir.find("WindowsApps") != std::string::npos) continue;
-        std::error_code ec;
-        const fs::path candidate = fs::u8path(dir) / program;
-        if (fs::is_regular_file(candidate, ec) && !ec) return candidate.u8string();
-    }
-    return "";
-}
-
 const std::string& pythonCommand() {
-    static const std::string found = [] {
-        // Found on PATH without running it: starting a program is the slow part of an agent's
-        // own start, and many agents starting together queue on it.
-#ifdef _WIN32
-        if (!onPath("python.exe").empty()) return std::string("python");
-        if (!onPath("py.exe").empty()) return std::string("py -3");
-        const char* const candidates[] = {"python3"};
-#else
-        if (!onPath("python3").empty()) return std::string("python3");
-        const char* const candidates[] = {"python"};
-#endif
-        for (const char* candidate : candidates) {
-#ifdef _WIN32
-            // By full path: cmd.exe would run a python3.bat in the working folder first.
-            const std::string program = findProgramOnPath(candidate);
-            if (program.empty()) continue;
-            // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-            const std::string probe = "\"\"" + program + "\" --version\"";
-#else
-            const std::string probe = std::string(candidate) + " --version";
-#endif
-            try {
-                const ProcessResult r = ProcessRunner::run(probe, 5000);
-                if (r.exitCode == 0 && (r.stdout_output + r.stderr_output).find("Python 3") != std::string::npos) {
-                    return std::string(candidate);
-                }
-            } catch (const std::exception&) {
-                // Not startable counts as not there; the prompt then says none was found.
-            }
-        }
-        return std::string();
-    }();
+    static const std::string found = BashTools::findPython().command;
     return found;
 }
 }  // namespace
@@ -1688,6 +1669,7 @@ void GaiaAgent::onTurnStart() {
     gated.insert({"recall", "search_past_conversations", "remember", "update_memory", "forget"});
     for (const auto& name : gated) {
         bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
+        if ((name == "generate_image" || name == "list_sd_models") && !options_.imageModel.empty()) on = true;
         if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
         if (name == "remember" || name == "update_memory" || name == "forget") on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
@@ -1858,10 +1840,16 @@ std::string GaiaAgent::systemContext() const {
                "them this chat is private, so nothing from it is saved. Do not look for tools, skills or "
                "files to save it another way.\n";
     }
-    if (pythonCommand().empty()) {
-        out << "- Python: none found on PATH. Don't plan around it; say so if a task needs it.\n";
-    } else {
-        out << "- Python: run it as `" << pythonCommand() << "`.\n";
+    {
+        std::string python = pythonCommand();
+#if !defined(_WIN32) && !defined(__APPLE__)
+        // Looked for again while none was found: the model may have installed it since.
+        if (python.empty()) python = BashTools::findPython().command;
+        const bool mayInstall = config().headless && options_.fullAccess;
+#else
+        const bool mayInstall = false;  // the apt advice is for Linux task images
+#endif
+        out << pythonLine(python, mayInstall);
     }
 #ifdef _WIN32
     if (BashTools::detectShell().empty()) {
@@ -1901,6 +1889,18 @@ std::string GaiaAgent::systemContext() const {
             << options_.answerSchema << "\n";
     }
     return out.str();
+}
+
+std::string GaiaAgent::pythonLine(const std::string& command, bool mayInstall) {
+    if (!command.empty()) return "- Python: run it as `" + command + "`.\n";
+    // Unattended with full access, in a bare task image: "don't plan around it" sent the model to
+    // work out by hand what a short program would compute, in an image where python3 is missing.
+    if (mayInstall) {
+        return "- Python: not installed. When a computation needs it, install it with the system package "
+               "manager (for example `apt-get install -y python3`) rather than working it out by hand; the "
+               "same for any other missing tool.\n";
+    }
+    return "- Python: none found on PATH. Say so if a task needs it.\n";
 }
 
 bool GaiaAgent::looksLikeWsl(const std::string& procVersion, bool inContainer, bool wslDistroNamed,
@@ -2533,14 +2533,15 @@ ExtractedPath findNextClaimedPath(const std::string& prose, size_t from) {
         R"(([A-Za-z]:[\\/][^\s`'"*<>|]+?|(?:[A-Za-z0-9_~./\\$&-][A-Za-z0-9_~./\\$&+@#%()-]*)?[A-Za-z0-9_~)&-])\.)" +
             kFileExts + R"(\b)",
         std::regex::icase);
-    std::smatch m;
-    if (std::regex_search(window, m, bare)) {
-        const size_t start = static_cast<size_t>(m.position(0));
-        if (start < best.start) {
-            std::string p = m[0].str();
-            while (!p.empty() && (p.back() == '.' || p.back() == ',')) p.pop_back();
-            best = {start, start + static_cast<size_t>(m.length(0)), std::move(p)};
-        }
+    for (auto it = std::sregex_iterator(window.begin(), window.end(), bare); it != std::sregex_iterator(); ++it) {
+        const size_t start = static_cast<size_t>(it->position(0));
+        if (start >= best.start) break;
+        // The tail of a glob (`*_notes.md`, `[ab]_log.txt`) names files read, not one written.
+        if (start > 0 && std::string("*?[]").find(window[start - 1]) != std::string::npos) continue;
+        std::string p = it->str();
+        while (!p.empty() && (p.back() == '.' || p.back() == ',')) p.pop_back();
+        best = {start, start + static_cast<size_t>(it->length(0)), std::move(p)};
+        break;
     }
 
     return best;
@@ -4646,15 +4647,32 @@ std::optional<std::string> GaiaAgent::uncomputedFiguresNote(const std::string& a
         std::regex::icase);
     if (!std::regex_search(answer, figure)) return std::nullopt;
     static const std::regex dataFile(R"(\.(?:csv|tsv|xlsx|xls)\b)", std::regex::icase);
+    static const std::regex xlsxFile(R"(\.xlsx\b)", std::regex::icase);
     static const std::regex ranOnData(R"(\.(?:csv|tsv|xlsx|xls|py)\b)", std::regex::icase);
     bool readData = false;
+    bool indexedXlsx = false;
+    bool queriedDocs = false;
     for (const auto& c : calls) {
         // A program that names a data file or a script ran, or the read itself totalled the file.
         if (c.name == "bash_execute" && std::regex_search(argsText(c), ranOnData)) return std::nullopt;
         if (c.name == "file_read" && c.output.find("\"summary\"") != std::string::npos) return std::nullopt;
+        if (c.name == "query_documents") {
+            queriedDocs = true;
+            if (std::regex_search(argsText(c), xlsxFile)) continue;
+        }
+        if (c.name == "index_document" && std::regex_search(argsText(c), xlsxFile)) {
+            indexedXlsx = true;
+            continue;
+        }
         if (readsContents(c.name) && std::regex_search(argsText(c), dataFile)) readData = true;
     }
-    if (!readData) return std::nullopt;
+    if (!readData && (!indexedXlsx || queriedDocs)) return std::nullopt;
+    // The spreadsheet is indexed but its cells were never read: search them, not a script.
+    if (!readData) {
+        return "Your answer gives totals or rates from a spreadsheet you indexed, but you have not read its cells "
+               "in this request. Search them with query_documents and answer from the rows it returns; write a "
+               "script only to compute across many rows.";
+    }
     return "Your answer gives totals or rates from a data file, but no program read that file in this "
            "request. Compute them with a short script that reads the file by its path (Python as named "
            "under Environment), then answer with the computed figures.";

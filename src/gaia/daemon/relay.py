@@ -9,10 +9,13 @@ sidecar credentials never leave the daemon for relayed traffic. The
 ``/daemon/v1/*`` control plane is untouched — this router is the second,
 data-plane mount over the same registry.
 
-Request bodies pass through unchanged, with one addition: a ``/query`` for a
-local model with no ``ctx_size``, to an agent that lists
-``capabilities.ctx_size``, gets the window GAIA sized for that model
-(``resolve_ctx_size``), as the Agent UI sends it.
+Request bodies pass through unchanged, with two additions, both as the Agent
+UI sends them: a ``/query`` for a local model with no ``ctx_size``, to an agent
+that lists ``capabilities.ctx_size``, gets the window GAIA sized for that model
+(``resolve_ctx_size``); and a ``/query`` naming a model with neither
+``vision_model`` nor ``vision_unavailable``, to an agent that lists
+``capabilities.vision_model``, gets the model that reads its pictures, or why
+none can (``vision_reader``).
 
 Behavior by upstream response type:
 
@@ -41,8 +44,8 @@ stops occupying the single-tenant LLM slot. Best-effort by design: the sidecar
 may already be dead, so transport failures are logged, never raised.
 
 Loud errors, no silent fallbacks: unknown agent → 404 naming the registered
-ids; registered-but-not-running, or alive but no longer answering its own
-``/health`` → 503 naming the remedy; upstream unreachable mid-flight → 502
+ids; registered-but-not-running, being started, stopped or installed, or
+alive but no longer answering its own ``/health`` → 503 naming the remedy; upstream unreachable mid-flight → 502
 carrying the transport error. The one restart: a sidecar whose process died on
 its own before a request reached it is started again and the request sent once
 more; a response that has begun is never resent.
@@ -53,7 +56,8 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from typing import Optional
+import weakref
+from typing import Callable, Optional
 
 # Module-level on purpose (matches sidecars/routes.py): this module is itself
 # imported lazily from create_app, and the endpoint annotations below must be
@@ -124,20 +128,27 @@ _WATCHER_BUFFER_CAP = 16 << 20
 
 
 class RelayTurns:
-    """How many relayed agent streams are open right now.
+    """How many relayed agent requests are open right now.
 
-    A stream stays open while its turn waits on a tool or an approval, so this
-    is what tells a client the daemon still has a turn in flight.
+    A request counts from the moment the relay accepts it, and a stream stays
+    open while its turn waits on a tool or an approval, so this is what tells a
+    client the daemon still has a turn in flight.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._open = 0
+        self._by_agent: "dict[str, int]" = {}
 
     @property
     def count(self) -> int:
         with self._lock:
             return self._open
+
+    def count_for(self, agent_id: str) -> int:
+        """Open turns relayed to *agent_id*."""
+        with self._lock:
+            return self._by_agent.get(agent_id, 0)
 
     def opened(self) -> None:
         with self._lock:
@@ -146,6 +157,25 @@ class RelayTurns:
     def closed(self) -> None:
         with self._lock:
             self._open -= 1
+
+    def hold(self, agent_id: Optional[str] = None) -> Callable[[], None]:
+        """Count one open turn (to *agent_id*, when named); the returned call ends it, once."""
+        ended = threading.Event()
+
+        def _end() -> None:
+            with self._lock:
+                if ended.is_set():
+                    return
+                ended.set()
+                self._open -= 1
+                if agent_id is not None:
+                    self._by_agent[agent_id] -= 1
+
+        with self._lock:
+            self._open += 1
+            if agent_id is not None:
+                self._by_agent[agent_id] = self._by_agent.get(agent_id, 0) + 1
+        return _end
 
 
 def _agent_name(agent_id: str) -> str:
@@ -201,12 +231,12 @@ def _turn_model_is_local(model: str) -> bool:
     return cloud_model_provider(model, metadata) is None
 
 
-async def _accepts_turn_window(agent_id: str, base_url: str, bearer: str) -> bool:
-    """Whether the sidecar lists ``capabilities.ctx_size`` on its ``/version``.
+async def _sidecar_capabilities(agent_id: str, base_url: str, bearer: str) -> dict:
+    """What the sidecar lists under ``capabilities`` on its ``/version``.
 
-    An agent that doesn't would 422 on the unknown field. A sidecar that doesn't
-    answer gets the body unchanged: sending the turn then reports it, and a
-    crashed one is restarted and asked again.
+    An agent that doesn't list a field would 422 on it. A sidecar that doesn't
+    answer, or answers oddly, lists nothing: the body goes unchanged, sending
+    the turn then reports it, and a crashed one is restarted and asked again.
     """
     client = httpx.AsyncClient(timeout=httpx.Timeout(CONNECT_TIMEOUT))
     try:
@@ -216,31 +246,33 @@ async def _accepts_turn_window(agent_id: str, base_url: str, bearer: str) -> boo
         )
     except httpx.HTTPError as e:
         logger.info("daemon relay: agent '%s' /version did not answer: %s", agent_id, e)
-        return False
+        return {}
     finally:
         await client.aclose()
     if reply.status_code != 200:
-        return False
+        return {}
     try:
         version = reply.json()
     except ValueError:
-        return False
+        return {}
     capabilities = version.get("capabilities") if isinstance(version, dict) else None
-    return isinstance(capabilities, dict) and capabilities.get("ctx_size") is True
+    return capabilities if isinstance(capabilities, dict) else {}
 
 
 async def _with_turn_window(
     agent_id: str, path: str, method: str, body: bytes, base_url: str, bearer: str
 ) -> bytes:
-    """*body* with the context window GAIA sized for its model, for a turn to an
-    agent that takes one per turn (gaiacpp).
+    """*body* with what the Agent UI adds to a gaiacpp turn and a terminal-app
+    turn lacks: the context window GAIA sized for its model, and the model that
+    reads its pictures.
 
-    The Agent UI sends ``ctx_size`` itself; a terminal-app turn has none, so a
-    model unloaded while idle came back at the agent's small launch window. Only
-    a local model the body names, never over a window the body already carries.
+    Without the window, a model unloaded while idle came back at the agent's
+    small launch window; without the reader, pictures went to a chat model that
+    can't see them. Only for a model the body names, never over a field the
+    body already carries, and only to an agent that lists the capability.
 
     Raises:
-        HTTPException: 502 when the window can't be worked out.
+        HTTPException: 502 when either can't be worked out.
     """
     if method != "POST" or path != "query":
         return body
@@ -248,29 +280,57 @@ async def _with_turn_window(
         payload = json.loads(body)
     except ValueError:
         return body
-    if not isinstance(payload, dict) or "ctx_size" in payload:
+    if not isinstance(payload, dict):
         return body
     model = payload.get("model")
     if not isinstance(model, str) or not model.strip():
         return body
-    if not _turn_model_is_local(model):
+    wants_window = "ctx_size" not in payload and _turn_model_is_local(model)
+    wants_reader = "vision_model" not in payload and "vision_unavailable" not in payload
+    if not (wants_window or wants_reader):
         return body
-    if not await _accepts_turn_window(agent_id, base_url, bearer):
+    capabilities = await _sidecar_capabilities(agent_id, base_url, bearer)
+    wants_window = wants_window and capabilities.get("ctx_size") is True
+    wants_reader = wants_reader and capabilities.get("vision_model") is True
+    if not (wants_window or wants_reader):
         return body
     from gaia.config import GaiaConfigError
-    from gaia.llm.lemonade_client import LemonadeClientError, resolve_ctx_size
+    from gaia.llm.lemonade_client import (
+        LemonadeClient,
+        LemonadeClientError,
+        resolve_ctx_size,
+        vision_reader,
+    )
     from gaia.llm.model_fit import ModelFitError
 
-    try:
-        payload["ctx_size"] = await run_in_threadpool(resolve_ctx_size, model)
-    except (LemonadeClientError, ModelFitError, GaiaConfigError) as e:
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                f"Could not work out the context window for {model}, so the "
-                f"message was not sent: {e}"
-            ),
-        ) from e
+    if wants_window:
+        try:
+            payload["ctx_size"] = await run_in_threadpool(resolve_ctx_size, model)
+        except (LemonadeClientError, ModelFitError, GaiaConfigError) as e:
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"Could not work out the context window for {model}, so the "
+                    f"message was not sent: {e}"
+                ),
+            ) from e
+    if wants_reader:
+        try:
+            reader, why = await run_in_threadpool(
+                lambda: vision_reader(model, LemonadeClient(verbose=False))
+            )
+        except (LemonadeClientError, GaiaConfigError) as e:
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"Could not work out which model reads pictures for {model}, "
+                    f"so the message was not sent: {e}"
+                ),
+            ) from e
+        if reader:
+            payload["vision_model"] = reader
+        elif why:
+            payload["vision_unavailable"] = why
     return json.dumps(payload).encode("utf-8")
 
 
@@ -400,6 +460,34 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
 
     @router.api_route("/v1/{agent_id}/{path:path}", methods=RELAY_METHODS)
     async def relay(agent_id: str, path: str, request: Request):
+        end_turn: Callable[[], None] = lambda: None
+        if turns is not None:
+            # Counted under the agent's lock, so an idle stop either sees this
+            # turn or has finished before it reaches the agent.
+            held: list = []
+            try:
+                await run_in_threadpool(
+                    registry.open_turn,
+                    agent_id,
+                    lambda: held.append(turns.hold(agent_id)),
+                )
+            except UnknownAgentError as e:
+                raise HTTPException(status_code=404, detail=str(e)) from e
+            except SidecarNotRunningError as e:
+                raise HTTPException(status_code=503, detail=str(e)) from e
+            end_turn = held[0]
+        streaming = False
+        try:
+            response = await _relay(agent_id, path, request, end_turn)
+            streaming = isinstance(response, StreamingResponse)
+            return response
+        finally:
+            if not streaming:
+                end_turn()
+
+    async def _relay(
+        agent_id: str, path: str, request: Request, end_turn: Callable[[], None]
+    ):
         body = await request.body()
         try:
             read_timeout = agent_read_timeout()
@@ -538,8 +626,6 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
 
         async def _relay_sse():
             disconnected = False
-            if turns is not None:
-                turns.opened()
             try:
                 try:
                     async for chunk in upstream.aiter_bytes():
@@ -601,13 +687,15 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
                                 terminate_partial=watcher.mid_frame,
                             )
             finally:
-                if turns is not None:
-                    turns.closed()
+                end_turn()
                 if not disconnected:
                     await _finalize("stream finished")
 
+        stream = _relay_sse()
+        # A stream the server never starts never runs its finally.
+        weakref.finalize(stream, end_turn)
         return StreamingResponse(
-            _relay_sse(),
+            stream,
             status_code=upstream.status_code,
             headers=response_headers,
         )

@@ -140,7 +140,15 @@ class TestGetCredentialDispatcher:
     ):
         monkeypatch.setattr("gaia.connectors.grants.Path.home", lambda: tmp_path)
         from gaia.connectors.grants import grant_agent
+        from gaia.connectors.store import save_connection
 
+        save_connection(
+            provider="google",
+            account_email="alice@example.com",
+            refresh_token="rt",
+            scopes=["openid"],
+            client_id_hash="h",
+        )
         grant_agent("google", "builtin:chat", ["openid"])
         register_handler("oauth_pkce", FakeOAuthHandler())
         result = await get_credential(

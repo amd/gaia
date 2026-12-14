@@ -13,10 +13,12 @@ Mutating operations now route through:
   * Catalog        → GET  /api/connectors/catalog (filter by type='mcp_server')
 """
 
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter
 from pydantic import BaseModel
+
+from ..models import WireModel
 
 router = APIRouter(tags=["mcp"])
 
@@ -28,7 +30,17 @@ class MCPServerStatus(BaseModel):
     error: Optional[str] = None
 
 
-@router.get("/api/mcp/status")
+class MCPStatusResponse(WireModel):
+    """Result of ``GET /api/mcp/status``."""
+
+    servers: List[MCPServerStatus]
+
+
+@router.get(
+    "/api/mcp/status",
+    response_model=MCPStatusResponse,
+    response_model_exclude_unset=True,
+)
 async def get_mcp_runtime_status():
     """Return runtime MCP server connection status from the most recent chat session.
 

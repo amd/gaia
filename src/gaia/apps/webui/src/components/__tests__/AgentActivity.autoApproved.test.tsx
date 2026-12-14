@@ -76,10 +76,11 @@ it('reads in Arabic', () => {
     expect(screen.getByRole('button', { name: /إجراءات نُفّذت دون سؤال بالوصول الكامل: 2/ })).toBeInTheDocument();
 });
 
-it('recognises only the two permission-mode notices', () => {
+it('recognises only the three permission-mode notices', () => {
     const status = (label: string): AgentStep => ({ id: 1, type: 'status', label, timestamp: 1 });
     expect(autoApprovalMode(status(`${NOTICE} Writing file: a.txt`))).toBe('full');
     expect(autoApprovalMode(status("Accept edits is on, so GAIA didn't ask first. Writing file: a.txt"))).toBe('edits');
+    expect(autoApprovalMode(status("Workspace access is on, so GAIA didn't ask first. Writing file: a.txt"))).toBe('workspace');
     expect(autoApprovalMode(status('Full access is on'))).toBeNull();
     expect(autoApprovalMode({ ...status(`${NOTICE} x`), type: 'tool' })).toBeNull();
 });
@@ -104,4 +105,22 @@ it('folds the calls Auto ran into their own chip, apart from Full access', () =>
 
 it('reads the Auto notice as its mode', () => {
     expect(autoApprovalMode({ id: 1, type: 'status', label: `${AUTO_NOTICE} Running command: ls`, active: false, success: true, timestamp: 1 })).toBe('auto');
+});
+
+const WORKSPACE_NOTICE = "Workspace access is on, so GAIA didn't ask first.";
+
+it('folds the calls Workspace ran into their own chip, so they are not lost from the record', () => {
+    const steps: AgentStep[] = [
+        { id: 1, type: 'status', label: `${WORKSPACE_NOTICE} Running command: npm test`, active: false, success: false, timestamp: 1 },
+        { id: 2, type: 'tool', label: 'Using tool', tool: 'run_shell_command', active: false, success: true, timestamp: 2 },
+        { id: 3, type: 'status', label: `${AUTO_NOTICE} Running command: git status`, active: false, success: true, timestamp: 3 },
+        { id: 4, type: 'tool', label: 'Using tool', tool: 'run_shell_command', active: false, success: true, timestamp: 4 },
+    ];
+    render(<AgentActivity steps={steps} isActive={false} />);
+    expect(screen.queryByText(/didn't ask first/)).toBeNull();
+    const chip = screen.getByRole('button', { name: 'Workspace: 1 action ran without asking' });
+    expect(chip).toHaveAttribute('title', WORKSPACE_NOTICE);
+    expect(screen.getByRole('button', { name: 'Auto: 1 action ran without asking' })).toBeInTheDocument();
+    fireEvent.click(chip);
+    expect(screen.getByRole('note')).toHaveTextContent('npm test');
 });

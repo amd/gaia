@@ -5,9 +5,10 @@
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UsageDashboard, formatTokens, formatUsd, localSavings, niceMax, runs } from '../UsageDashboard';
+import { UsageDashboard, formatTokens, localSavings, niceMax, runs } from '../UsageDashboard';
 import { useChatStore } from '../../stores/chatStore';
 import type { UsageReport, UsageTokens } from '../../types';
+import { formatUsd } from '../../utils/format';
 
 const tokens = (answers: number, tokens_in: number, tokens_cached: number, tokens_out: number, uncounted = 0, tokens_reuse_unknown = 0): UsageTokens =>
     ({ answers, tokens_in, tokens_cached, tokens_reuse_unknown, tokens_out, uncounted });
