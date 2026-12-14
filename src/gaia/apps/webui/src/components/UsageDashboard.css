@@ -61,7 +61,9 @@
 }
 .usage-kpi-label { font-size: 12px; color: var(--text-secondary); }
 .usage-kpi-value { font-size: 24px; font-weight: 650; color: var(--text-primary); justify-self: start; }
-.usage-kpi-sub { font-size: 12px; color: var(--text-muted); }
+/* The sub-line names a model and price ("estimate at glm-5p3-flash (lowest
+   price)"); it wraps inside the card instead of running past its right edge. */
+.usage-kpi-sub { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
 .usage-kpi.is-saved .usage-kpi-value { color: var(--accent-green); }
 
 .usage-panel {
@@ -119,11 +121,18 @@
 .usage-part-tools { background: var(--accent-yellow); }
 .usage-part-other { background: var(--accent-purple); }
 
-/* The label column fits the longest label ("wiederverwendet"), shared by every row. */
-.usage-math { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 4px 8px; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg-tertiary); font-family: var(--font-mono); font-size: 12.5px; }
-.usage-math div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
-.usage-math dt { color: var(--text-secondary); overflow-wrap: anywhere; }
+/* One row per line item, label above its amount. A fixed label column (the
+   old 6em) is too narrow for long labels like German "wiederverwendet", which
+   then wrap into the amount beside them and push it past the panel's edge;
+   stacking keeps every locale on one line each. */
+.usage-math { display: grid; gap: 4px; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg-tertiary); font-family: var(--font-mono); font-size: 12.5px; }
+.usage-math div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 8px; }
+.usage-math dt { color: var(--text-secondary); }
 .usage-math dd { margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
+/* The speed panel's legend names models and prompt bands; a long name wraps
+   inside its own entry instead of pushing the panel head past its edge. */
+.usage-legend { min-width: 0; }
+.usage-legend > span { min-width: 0; overflow-wrap: anywhere; }
 .usage-math-total { padding-top: 4px; border-top: 1px solid var(--border-light); font-weight: 600; }
 
 .usage-table-wrap { overflow-x: auto; border: 1px solid var(--border-light); border-radius: 10px; background: var(--bg-card); }

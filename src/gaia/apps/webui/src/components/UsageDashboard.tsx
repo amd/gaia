@@ -132,19 +132,23 @@ function TokensChart({ report, t }: { report: UsageReport; t: Translate }) {
 }
 
 function SpeedChart({ report, series, t }: { report: UsageReport; series: UsageSpeedSeries[]; t: Translate }) {
-    const W = 420, H = 200, L = 36, B = 24, T = 18, R = 10;
+    const W = 420, H = 200, L = 36, B = 24, T = 30, R = 10;
     const dates = report.by_day.map((d) => d.date);
     const top = niceMax(Math.max(...series.flatMap((s) => s.days.map((p) => p.tokens_per_second)), 0) * 1.1);
     const x = (date: string) => L + (dates.length === 1 ? 0 : dates.indexOf(date) / (dates.length - 1)) * (W - L - R);
     const y = (v: number) => H - B - (v / top) * (H - B - T);
     const slower = [...new Set(series.flatMap((s) => s.days.filter((p) => p.slower).map((p) => p.date)))];
     const band = Math.max(6, (W - L - R) / Math.max(1, dates.length - 1));
+    // Past ~45 days the full-size dots crowd into each other; they shrink
+    // rather than disappear, so isolated days and their hover tooltips stay.
+    const fullDots = dates.length <= 45;
     const bands = runs(slower, dates).map((run) => ({
         key: run[0],
         x0: x(run[0]) - band / 2,
         x1: x(run[run.length - 1]) + band / 2,
     }));
-    // Close stretches on a long range would stack their labels, and one at the start would cover the unit.
+    // Close stretches on a long range would stack their labels, and one at the
+    // start would cover the unit: draw a label only where it has room.
     const glyph = 5.6;
     const unitEnd = L + t('usage.rateUnit').length * glyph;
     const labelled = new Set(spacedLabels(bands.map((b) => (b.x0 + b.x1) / 2), t('usage.speed.slower').length * glyph, unitEnd, W));
@@ -179,14 +183,14 @@ function SpeedChart({ report, series, t }: { report: UsageReport; series: UsageS
                     <g key={s.model} className={`usage-series tone-${tone}`}>
                         {segments.map((d) => <path key={d} d={d} />)}
                         {s.days.map((p) => (
-                            <circle key={p.date} cx={x(p.date)} cy={y(p.tokens_per_second)} r={2.4}>
+                            <circle key={p.date} cx={x(p.date)} cy={y(p.tokens_per_second)} r={fullDots ? 2.4 : 1.3}>
                                 <title>{`${dayLabel(t, p.date)}: ${t('usage.rate', { n: p.tokens_per_second.toFixed(1) })}`}</title>
                             </circle>
                         ))}
                     </g>
                 );
             })}
-            <text className="usage-unit" x={L} y={10}>{t('usage.rateUnit')}</text>
+            <text className="usage-unit" x={L} y={12}>{t('usage.rateUnit')}</text>
             <text x={L} y={H - 7}>{dayLabel(t, dates[0])}</text>
             <text x={W - R} y={H - 7} textAnchor="end">{dayLabel(t, dates[dates.length - 1])}</text>
             <line className="usage-axis" x1={L} x2={W - R} y1={H - B} y2={H - B} />
