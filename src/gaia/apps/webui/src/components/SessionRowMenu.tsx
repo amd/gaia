@@ -5,7 +5,6 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { createPortal } from 'react-dom';
 import { Copy, Hash, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
 import { useEscapeLayer } from '../hooks/useEscapeToClose';
-import { pluralKey, ref } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import type { Session } from '../types';
 
@@ -13,33 +12,26 @@ const EDGE_GAP = 8;
 
 interface SessionRowMenuItemsProps {
     session: Session;
-    unsent: number;
-    confirm: boolean;
     variant: 'popover' | 'context';
     onRename: () => void;
     onPin: () => void;
     onCopyId: () => void;
     onCopyTitle: () => void;
     onDelete: () => void;
-    onConfirmDelete: () => void;
 }
 
 export function SessionRowMenuItems({
     session,
-    unsent,
-    confirm,
     variant,
     onRename,
     onPin,
     onCopyId,
     onCopyTitle,
     onDelete,
-    onConfirmDelete,
 }: SessionRowMenuItemsProps) {
     const t = useT();
     const iconSize = variant === 'popover' ? 15 : 14;
     const itemRole = variant === 'context' ? 'menuitem' : undefined;
-    const confirmKey = variant === 'popover' ? 'row.tapAgain' : 'row.clickAgainConfirm';
 
     return (
         <div className={variant === 'popover' ? 'sb-row-menu' : 'sb-row-menu is-context'}>
@@ -74,27 +66,18 @@ export function SessionRowMenuItems({
                 type="button"
                 role={itemRole}
                 className="popover-item sb-row-menu-delete"
-                onClick={() => (confirm ? onDelete() : onConfirmDelete())}
+                onClick={onDelete}
             >
                 <Trash2 size={iconSize} aria-hidden="true" />
-                <span>
-                    {confirm
-                        ? t(confirmKey, {
-                            label: unsent > 0
-                                ? ref(pluralKey('row.deleteUnsent', unsent), { n: unsent })
-                                : ref('row.deleteConfirm'),
-                        })
-                        : t('row.delete')}
-                </span>
+                <span>{t('row.delete')}</span>
             </button>
-            {confirm && <p className="sb-row-menu-note">{t('row.deleteMemoryNote')}</p>}
+            <p className="sb-row-menu-note">{t('row.deleteMemoryNote')}</p>
         </div>
     );
 }
 
 interface SessionContextMenuProps {
     session: Session;
-    unsent: number;
     x: number;
     y: number;
     returnFocusTo: HTMLElement | null;
@@ -108,7 +91,6 @@ interface SessionContextMenuProps {
 
 export function SessionContextMenu({
     session,
-    unsent,
     x,
     y,
     returnFocusTo,
@@ -121,13 +103,7 @@ export function SessionContextMenu({
 }: SessionContextMenuProps) {
     const t = useT();
     const menuRef = useRef<HTMLDivElement>(null);
-    const [confirm, setConfirm] = useState(false);
     const [pos, setPos] = useState<{ left: number; top: number }>({ left: x, top: y });
-
-    // Opening on a different chat or pointer location starts with a fresh delete step.
-    useEffect(() => {
-        setConfirm(false);
-    }, [session.id, x, y]);
 
     useLayoutEffect(() => {
         const el = menuRef.current;
@@ -149,7 +125,7 @@ export function SessionContextMenu({
             left: Math.min(Math.max(rawLeft, EDGE_GAP), maxLeft),
             top: Math.min(Math.max(rawTop, EDGE_GAP), maxTop),
         });
-    }, [x, y, session.id, confirm]);
+    }, [x, y, session.id]);
 
     useEscapeLayer(true);
 
@@ -225,15 +201,12 @@ export function SessionContextMenu({
         >
             <SessionRowMenuItems
                 session={session}
-                unsent={unsent}
-                confirm={confirm}
                 variant="context"
                 onRename={onRename}
                 onPin={onPin}
                 onCopyId={onCopyId}
                 onCopyTitle={onCopyTitle}
                 onDelete={onDelete}
-                onConfirmDelete={() => setConfirm(true)}
             />
         </div>,
         document.body,

@@ -407,7 +407,7 @@ function commandExists(cmd) {
   const [file, args] = IS_WINDOWS
     ? ["where", [cmd]]
     : ["sh", ["-c", 'command -v "$1"', "sh", cmd]];
-  const result = spawnSync(file, args, { stdio: "ignore", shell: false, windowsHide: true });
+  const result = spawnSync(file, args, { stdio: "ignore", shell: false, windowsHide: true }); // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- array-form spawn, explicit shell: false
   if (result.error || result.status === null) {
     const reason = result.error ? result.error.message : `killed by ${result.signal}`;
     throw new InstallError(`Could not check whether "${cmd}" is on PATH: running ${file} failed (${reason}).`, {
@@ -498,7 +498,7 @@ function runCommand(cmd, args, { env, stageLabel, onLine, signal, timeoutMs } = 
     log(`$ ${cmd} ${args.join(" ")}`);
     let proc;
     try {
-      proc = spawn(cmd, args, {
+      proc = spawn(cmd, args, { // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- array-form spawn, explicit shell: false
         cwd: os.homedir(),  // Electron's cwd is "/" on macOS when launched from Finder
         env: env || process.env,
         stdio: ["ignore", "pipe", "pipe"],
@@ -1897,7 +1897,7 @@ function getInstalledVersion(gaiaBin) {
     return venvPackageVersion();
   }
   try {
-    const result = spawnSync(gaiaBin, ["--version"], {
+    const result = spawnSync(gaiaBin, ["--version"], { // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- array-form spawn, shell defaults false, resolved binary
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 5000,
       windowsHide: true,
