@@ -200,6 +200,9 @@ if ($msi.ExitCode -ne 0) {
 Section "Verifying install (server start + catalog + load)"
 # Locate the freshly installed server binary.
 # Mirrors resolve_lemonade() in src/gaia/llm/lemonade_launcher.py: LEMONADE_SERVER_PATH override first, then modern canonical %LOCALAPPDATA%\lemonade_server\bin, then MSI Program Files layouts.
+if ($env:LEMONADE_SERVER_PATH -and -not (Test-Path $env:LEMONADE_SERVER_PATH)) {
+    Log "ERROR: LEMONADE_SERVER_PATH is set to '$env:LEMONADE_SERVER_PATH' but that file does not exist. Unset it or point it at LemonadeServer.exe; GAIA would use this value verbatim."; exit 1
+}
 $serverExe = $null
 foreach ($cand in @(
     $env:LEMONADE_SERVER_PATH,

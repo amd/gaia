@@ -75,8 +75,12 @@ jobs:
           # action, so the no-env probe below is an independent check.
           $actionPath = "${{ steps.install-lemonade.outputs.lemonade-path }}"
           if (-not $actionPath) { throw "install-lemonade produced no lemonade-path output" }
-          $withLines = & python -c "from gaia.llm.lemonade_launcher import resolve_lemonade; t = resolve_lemonade(); print(t.server_launcher or 'NOT_FOUND')" 2>$null
-          if ($LASTEXITCODE -ne 0) { throw "python resolve_lemonade() failed (exit $LASTEXITCODE)" }
+          # Python stderr stays unredirected so a traceback reaches the
+          # log: merging it into stdout trips PowerShell 5.1
+          # NativeCommandError handling (see Get-LemonadeVersion in the
+          # action). Stdout is captured and read with Select-Object below.
+          $withLines = & python -c "from gaia.llm.lemonade_launcher import resolve_lemonade; t = resolve_lemonade(); print(t.server_launcher or 'NOT_FOUND')"
+          if ($LASTEXITCODE -ne 0) { throw "python resolve_lemonade() with LEMONADE_SERVER_PATH failed (exit $LASTEXITCODE); stderr is in the log above" }
           $withEnv = "$($withLines | Select-Object -Last 1)".Trim()
           if ($withEnv -ne $actionPath) { throw "Python resolve_lemonade() with LEMONADE_SERVER_PATH gave '$withEnv' but install-lemonade resolved '$actionPath'" }
           Write-Host "[OK] With LEMONADE_SERVER_PATH, Python and the action agree: $actionPath"
@@ -89,8 +93,8 @@ jobs:
           $savedPath = $env:LEMONADE_SERVER_PATH
           Remove-Item Env:LEMONADE_SERVER_PATH -ErrorAction SilentlyContinue
           try {
-              $withoutLines = & python -c "from gaia.llm.lemonade_launcher import resolve_lemonade; t = resolve_lemonade(); print(t.server_launcher or 'NOT_FOUND')" 2>$null
-              if ($LASTEXITCODE -ne 0) { throw "python resolve_lemonade() failed (exit $LASTEXITCODE)" }
+              $withoutLines = & python -c "from gaia.llm.lemonade_launcher import resolve_lemonade; t = resolve_lemonade(); print(t.server_launcher or 'NOT_FOUND')"
+              if ($LASTEXITCODE -ne 0) { throw "python resolve_lemonade() without LEMONADE_SERVER_PATH failed (exit $LASTEXITCODE); stderr is in the log above" }
               $withoutEnv = "$($withoutLines | Select-Object -Last 1)".Trim()
           } finally {
               if ($savedPath) { $env:LEMONADE_SERVER_PATH = $savedPath }

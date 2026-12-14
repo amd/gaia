@@ -19,7 +19,8 @@ How Lemonade Server installs on each platform:
 
 Detection precedence (the contract the PowerShell mirrors cite):
 
-1. The ``LEMONADE_SERVER_PATH`` env override, used verbatim.
+1. The ``LEMONADE_SERVER_PATH`` env override, used verbatim, with
+   no existence check (a missing file fails launch).
 2. The modern canonical install per OS: Windows
    ``%LOCALAPPDATA%\\lemonade_server\\bin\\LemonadeServer.exe`` (client
    ``lemonade.exe`` alongside), Linux ``/usr/bin/lemonade`` (daemon
@@ -32,7 +33,9 @@ Detection precedence (the contract the PowerShell mirrors cite):
 The PowerShell sites (the install-lemonade CI action,
 ``ensure-lemonade-running.ps1`` and ``reset-lemonade.ps1``) mirror steps
 1 and 2 in pure PowerShell, because they run before GAIA is pip-installed
-or on machines where it may not be installed yet. After the modern
+or on machines where it may not be installed yet. One exception:
+``ensure-lemonade-running.ps1`` falls through to its probes when its
+env-defaulted ``-ServerExe`` override is missing. After the modern
 canonical path they probe documented extra Windows layouts this module
 does not: the MSI dir ``%ProgramFiles%\\Lemonade Server\\bin`` and its
 x86 twin, and the SYSTEM-profile ``lemonade_server\\bin`` used on CI

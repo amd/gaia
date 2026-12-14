@@ -1001,6 +1001,8 @@ def test_python_contract_is_written_down_in_the_module_docstring():
     doc = launcher.__doc__ or ""
     for needle in (
         "LEMONADE_SERVER_PATH",
+        "no existence check",
+        "falls through to its probes when",
         r"%LOCALAPPDATA%\lemonade_server\bin\LemonadeServer.exe",
         "/usr/bin/lemonade",
         "/usr/bin/lemond",
@@ -1098,6 +1100,64 @@ def test_windows_smoke_workflow_compares_action_and_python_resolution():
     assert "id: install-lemonade" in workflow
     assert "steps.install-lemonade.outputs.lemonade-path" in workflow
     assert "from gaia.llm.lemonade_launcher import resolve_lemonade" in workflow
+
+
+def test_action_set_but_missing_override_fails_before_probes():
+    """Find-LemonadeServer mirrors Python on a set-but-missing override:
+    resolve_lemonade() uses the value verbatim with no existence check,
+    so the action errors and exits 1 instead of falling through to its
+    probes and reporting a different binary than GAIA would use."""
+    action = _read_repo_file(_ACTION_YML)
+    start = _must_index(action, "function Find-LemonadeServer", _ACTION_YML)
+    end = _must_index(action, "function Refresh-EnvPath", _ACTION_YML)
+    block = action[start:end]
+
+    err_i = _must_index(
+        block, "::error::LEMONADE_SERVER_PATH is set to", "Find-LemonadeServer"
+    )
+    assert "but that file does not exist" in block
+    exit_i = block.find("exit 1", err_i)
+    assert exit_i != -1, "set-but-missing override must exit 1 in the action"
+    search_i = _must_index(block, "$searchPaths = @(", "Find-LemonadeServer")
+    modern_i = _must_index(block, _MODERN_PS_DIR, "Find-LemonadeServer")
+
+    assert err_i < exit_i < search_i < modern_i
+    assert _STALE_PS_DIR not in action
+
+
+def test_reset_set_but_missing_override_fails_before_probe():
+    """reset-lemonade.ps1 stops on a set-but-missing override before its
+    probe loop (installer error idiom, no GitHub ::error:: syntax), so
+    the loop guard only ever covers the unset case."""
+    text = _read_repo_file(_RESET_PS1)
+
+    err_i = _must_index(text, "ERROR: LEMONADE_SERVER_PATH is set to", _RESET_PS1)
+    assert "but that file does not exist" in text
+    exit_i = text.find("exit 1", err_i)
+    assert exit_i != -1, "set-but-missing override must exit 1 in reset"
+    foreach_i = _must_index(text, "foreach ($cand in @(", _RESET_PS1)
+
+    assert err_i < exit_i < foreach_i
+    assert "::error::" not in text
+
+
+def test_smoke_step_keeps_python_stderr_and_checks_exit_codes():
+    """Both parity python calls let stderr reach the log (no 2>$null and
+    no 2>&1 merge, per the PowerShell 5.1 NativeCommandError trap the
+    action documents) and check $LASTEXITCODE after each call."""
+    workflow = _read_repo_file(_SMOKE_WORKFLOW)
+    start = _must_index(
+        workflow, "Verify Lemonade resolution parity with Python", _SMOKE_WORKFLOW
+    )
+    end = _must_index(
+        workflow, "Start Lemonade Server, Load Model, and Test", _SMOKE_WORKFLOW
+    )
+    step = workflow[start:end]
+
+    assert step.count("python -c") >= 2
+    assert "2>$null" not in step
+    assert "2>&1" not in step
+    assert step.count("$LASTEXITCODE -ne 0") >= 2
 
 
 if __name__ == "__main__":
