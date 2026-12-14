@@ -28,6 +28,7 @@ files:
   tests/integration/test_chat_rag_pdf_chat_e2e.py: Chats over an indexed PDF end to end; needs a live Lemonade Server with the chat and embedding models.
   tests/integration/test_chat_rag_pdf_e2e.py: Indexes and queries a PDF end to end; needs a live Lemonade Server with the chat and embedding models.
   tests/integration/test_pptx_rag_e2e.py: Answers questions over an indexed PPTX; needs a live Lemonade Server with the chat and embedding models.
+  tests/integration/test_voice_realtime_lemonade.py: Speaks with Kokoro and hears it back through the realtime recognizer; needs a live local Lemonade with speech models, named by GAIA_VOICE_TEST_LEMONADE.
   tests/integration/test_code_index_live.py: Embeds and searches real code; needs a live Lemonade Server serving the embedding model.
   tests/integration/test_daemon_broker_lemonade.py: Drives concurrent real model loads through the broker; needs a live Lemonade Server with downloaded models.
   tests/integration/test_lemonade_model_residency.py: Checks an LLM and an embedder stay co-resident; needs a live Lemonade Server with both loaded.
