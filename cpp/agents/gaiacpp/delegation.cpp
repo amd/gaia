@@ -827,19 +827,21 @@ json GaiaAgent::delegateTasks(const json& args) {
         records[i] = std::move(rec);
         try {
             std::lock_guard<std::mutex> lock(helperMu_);
-            logStep({{"kind", "helper"},
-                     {"helper", i + 1},
-                     {"status", status},
-                     {"reason", records[i].value("reason", "")},
-                     {"steps", records[i].value("steps", 0)},
-                     {"wall_s", records[i]["wall_s"]},
-                     {"input_tokens", usages[i].promptTokens},
-                     {"cached_tokens", usages[i].cachedTokens},
-                     {"output_tokens", usages[i].completionTokens},
-                     {"llm_retries", records[i].value("llm_retries", 0)},
-                     {"rate_limited", records[i].value("rate_limited", 0)},
-                     {"task", utf8Clip(detail::trim(tasks[i].label()), 120)},
-                     {"conclusion", utf8Clip(answers[i], 300)}});
+            json line = {{"kind", "helper"},
+                         {"helper", i + 1},
+                         {"status", status},
+                         {"reason", records[i].value("reason", "")},
+                         {"steps", records[i].value("steps", 0)},
+                         {"wall_s", records[i]["wall_s"]},
+                         {"input_tokens", usages[i].promptTokens},
+                         {"cached_tokens", usages[i].cachedTokens},
+                         {"output_tokens", usages[i].completionTokens},
+                         {"llm_retries", records[i].value("llm_retries", 0)},
+                         {"rate_limited", records[i].value("rate_limited", 0)},
+                         {"task", utf8Clip(detail::trim(tasks[i].label()), 120)},
+                         {"conclusion", utf8Clip(answers[i], 300)}};
+            if (records[i].contains("evidence")) line["evidence"] = records[i]["evidence"];
+            logStep(line);
             ++finished;
             if (status == "failed") ++failedSoFar;
             std::string progress = std::to_string(finished) + " of " + std::to_string(tasks.size()) +
