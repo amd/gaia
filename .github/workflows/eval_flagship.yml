@@ -226,11 +226,11 @@ on:
         options: [Qwen4-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF]
         default: Qwen4-35B-A3B-GGUF
       harness:
-        description: 'Agent harness to score (gaiapy or gaiacpp). Compares only against baselines for the same harness.'
+        description: 'Agent harness to score (gaiacpp, the flagship, or gaiapy). Compares only against baselines for the same harness.'
         required: false
         type: choice
-        options: [gaiapy, gaiacpp]
-        default: gaiapy
+        options: [gaiacpp, gaiapy]
+        default: gaiacpp
       # Targeted runs. Blank both to run the `tier`. Validated by
       # util/eval_lane_matrix.py before any lane takes a lab machine.
       categories:
@@ -422,7 +422,7 @@ jobs:
         # inline in the script.
         env:
           EVAL_TIER: ${{ needs.eval-gate.outputs.tier }}
-          EVAL_HARNESS: ${{ github.event_name == 'workflow_dispatch' && inputs.harness || 'gaiapy' }}
+          EVAL_HARNESS: ${{ github.event_name == 'workflow_dispatch' && inputs.harness || 'gaiacpp' }}
           EVAL_AGENT_MODEL: ${{ github.event_name == 'workflow_dispatch' && inputs.model || '' }}
           EVAL_SELECT_CATEGORIES: ${{ github.event_name == 'workflow_dispatch' && inputs.categories || '' }}
           EVAL_SELECT_SCENARIOS: ${{ github.event_name == 'workflow_dispatch' && inputs.scenarios || '' }}
@@ -1082,7 +1082,7 @@ jobs:
           & $env:VENV_PY -m pytest tests/integration/test_large_default_model_live.py -v -rA -p no:cacheprovider
           if ($LASTEXITCODE -ne 0) { throw "Live checks for $env:AGENT_MODEL failed on this machine; the test output above names the check." }
 
-      - name: Build gaiacpp for dispatched ref
+      - name: Build gaiacpp from the checked-out ref
         if: needs.lanes.outputs.harness == 'gaiacpp'
         run: |
           $vcpkg = $env:VCPKG_INSTALLATION_ROOT
