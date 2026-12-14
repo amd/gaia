@@ -18,6 +18,7 @@
 #include <gaia/model_registry.h>
 #include <gaia/security.h>
 #include <gaia/utf8.h>
+#include <gaia/web_tools.h>
 
 #include "gaia_agent.h"
 #include "text_util.h"
@@ -151,6 +152,26 @@ std::vector<std::string> quotesIn(const std::string& line) {
         i = end + close.size();
     }
     return out;
+}
+
+// A quote set off twice, as in `"text"`, without its inner quote marks.
+std::string unwrapQuote(const std::string& quote) {
+    static const std::vector<std::pair<std::string, std::string>> pairs = {
+        {"\"", "\""}, {"'", "'"}, {"\xE2\x80\x9C", "\xE2\x80\x9D"}, {"\xE2\x80\x98", "\xE2\x80\x99"}};
+    const std::string q = detail::trim(quote);
+    for (const auto& [open, close] : pairs) {
+        if (q.size() >= open.size() + close.size() + 1 && q.compare(0, open.size(), open) == 0 &&
+            q.compare(q.size() - close.size(), close.size(), close) == 0) {
+            return q.substr(open.size(), q.size() - open.size() - close.size());
+        }
+    }
+    return q;
+}
+
+bool isHtmlPath(const std::string& path) {
+    std::string ext = fs::u8path(path).extension().u8string();
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == ".html" || ext == ".htm" || ext == ".xhtml";
 }
 
 void stringsIn(const json& value, std::vector<std::string>& out) {
@@ -297,7 +318,10 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
         }
         // file_read shows UTF-16 decoded, so a helper quotes the decoded text.
         if (textKind(raw.substr(0, 4096)) == TextKind::Utf16) raw = utf16ToUtf8(raw);
-        return texts.emplace(path, fold(raw)).first->second;
+        std::string text = fold(raw);
+        // A helper may quote a web page as it reads, without its tags and entities.
+        if (isHtmlPath(path)) text += "\x1f" + fold(WebTools::htmlToText(raw));
+        return texts.emplace(path, std::move(text)).first->second;
     };
 
     std::vector<std::string> allFiles, allNames;
@@ -326,7 +350,7 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
         if (files.empty()) continue;
         for (const auto& raw : quotesIn(line)) {
             if (quotes >= kEvidenceQuotes) break;
-            const std::string quote = fold(raw);
+            const std::string quote = fold(unwrapQuote(raw));
             if (quote.size() < kEvidenceMinChars) continue;
             // Unanchored, only prose counts: not a name, path or number, and not the task's own words.
             if (unnamed && (quote.find(' ') == std::string::npos ||
