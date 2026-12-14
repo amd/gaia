@@ -2940,15 +2940,19 @@ std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& reques
 
     static const std::regex fetchCommand(R"(https?://|\b(?:curl|wget|invoke-webrequest|invoke-restmethod)\b)",
                                          std::regex::icase);
-    const bool looked = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
+    auto isLookup = [](const CallSeen& c) {
         if (c.name == "web_search" || c.name == "web_fetch" || c.name == "open_url" ||
             c.name.rfind("browser", 0) == 0 || c.name.find("mcp") != std::string::npos ||
             c.name.find("__") != std::string::npos) {
             return true;
         }
         return c.name == "bash_execute" && std::regex_search(c.args.dump(), fetchCommand);
-    });
-    if (looked) return std::nullopt;
+    };
+    if (std::any_of(calls.begin(), calls.end(), [&](const CallSeen& c) { return isLookup(c) && c.succeeded; })) {
+        return std::nullopt;
+    }
+    // Searched and was turned away (rate limit, no network): searching again now won't help.
+    const bool lookupFailed = std::any_of(calls.begin(), calls.end(), isLookup);
 
     const std::string reply = plainPunctuation(answer, "-");
     // A short question back ("Which city?") is not an answer from memory.
@@ -2956,16 +2960,21 @@ std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& reques
         reply.find_last_not_of(" \n\r\t") == reply.rfind('?')) {
         return std::nullopt;
     }
-    if (canSearch) {
+    if (canSearch && !lookupFailed) {
         return "The user asked for live information (weather, news, a price or a score), which you cannot know "
                "from memory, and you did not look it up. Call web_search now, then answer from the results "
                "and say where the figures came from. Do not give a figure from memory.";
     }
     static const std::regex admits(
-        R"(\b(?:can't|cannot|can\s+not|unable\s+to|not\s+able\s+to|don't\s+have\s+(?:access|a\s+way|internet|web))"
-        R"(|no\s+(?:internet|web)\s+access|(?:internet|web)\s+access\s+is\s+off|without\s+(?:internet|web)\s+access)\b)",
+        R"(\b(?:can't|cannot|can\s+not|couldn't|could\s+not|unable\s+to|not\s+able\s+to|unavailable|rate[\s-]limit\w*)"
+        R"(|don't\s+have\s+(?:access|a\s+way|internet|web)|no\s+(?:internet|web)\s+access)"
+        R"(|(?:internet|web)\s+access\s+is\s+off|without\s+(?:internet|web)\s+access)\b)",
         std::regex::icase);
     if (std::regex_search(reply, admits)) return std::nullopt;
+    if (lookupFailed) {
+        return "The user asked for live information (weather, news, a price or a score), and your lookup failed, "
+               "so you have no current figures. Say the lookup failed, and give no figures from memory.";
+    }
     return "The user asked for live information (weather, news, a price or a score), and web access is off in "
            "this chat, so you cannot check it. Say so in one sentence, and give no current figures from memory.";
 }

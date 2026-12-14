@@ -2660,6 +2660,18 @@ TEST(GaiaAgentTest, ALiveAnswerThatLookedOrNeedsNoLookupIsKept) {
                                              "Mild and wet.", {}, true));
 }
 
+TEST(GaiaAgentTest, AFailedSearchFollowedByFiguresFromMemoryIsSentBack) {
+    const std::vector<GaiaAgent::CallSeen> limited = {
+        {"web_search", {{"query", "AMD news"}}, "{\"error\":\"Search is rate-limited\"}", false}};
+    auto note = GaiaAgent::unlookedLiveNote("what's the latest news about AMD?",
+                                            "From my knowledge, AMD launched new Zen 5 chips in 2025.", limited, true);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("lookup failed"), std::string::npos) << *note;
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what's the latest news about AMD?",
+                                             "Search is rate-limited right now, so I couldn't get today's news.",
+                                             limited, true));
+}
+
 TEST(GaiaAgentTest, WithNoWebALiveFigureFromMemoryIsSentBack) {
     auto note = GaiaAgent::unlookedLiveNote("check the weather in seattle", "It is 8 degrees C and cloudy.", {}, false);
     ASSERT_TRUE(note.has_value());
