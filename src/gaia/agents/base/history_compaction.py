@@ -421,14 +421,11 @@ class SummaryStore:
     def delete(self) -> None:
         """Forget this chat's summaries: the chat was deleted or cleared.
 
-        Copies of a damaged file go too: they quote the user's questions.
+        Copies of a damaged file go too: they quote the user's questions. The
+        empty lock file stays for :meth:`_prune`: deleting it while a fold
+        waits on it would let two writers in at once.
         """
-        from gaia.utils.file_lock import (
-            FileLockError,
-            file_lock,
-            lock_path_for,
-            unlink_retrying,
-        )
+        from gaia.utils.file_lock import FileLockError, file_lock, unlink_retrying
 
         if not self.root.is_dir():
             return
@@ -440,19 +437,17 @@ class SummaryStore:
                     unlink_retrying(damaged)
         except FileLockError as e:
             raise OSError(f"cannot delete the chat summary {self.path}: {e}") from e
-        unlink_retrying(lock_path_for(self.path))
 
     def _prune(self) -> None:
         cutoff = time.time() - RETENTION_DAYS * 86400
-        mine = {self.path.name, self.path.name + ".lock"}
-        for path in [
-            *self.root.glob("*.json"),
-            *self.root.glob("*.json.lock"),
-            *self.root.glob("*.damaged-*"),
-        ]:
+        mine = {self.path.name}
+        # Lock files stay: deleting one a fold has open lets two writers in.
+        for path in [*self.root.glob("*.json"), *self.root.glob("*.damaged-*")]:
             try:
                 if path.name not in mine and path.stat().st_mtime < cutoff:
                     path.unlink()
+            except FileNotFoundError:
+                continue
             except OSError as e:
                 logger.warning("Could not prune old chat summary %s: %s", path, e)
 
@@ -629,8 +624,28 @@ _TRANSCRIPT_OPEN = "<<<TRANSCRIPT"
 _TRANSCRIPT_CLOSE = "TRANSCRIPT>>>"
 
 
+_IMITATION_OPEN = "[text in the chat posing as a GAIA summary; GAIA wrote none of it:]"
+_IMITATION_CLOSE = "[end of the text posing as a GAIA summary]"
+
+
+def _ascii_ci(word: str) -> str:
+    return "".join(f"[{c.lower()}{c.upper()}]" for c in word)
+
+
+# ASCII case and word edges, as gaiacpp's std::regex has them.
+_WORD_EDGE = "(?![A-Za-z0-9_])"
+_GAIA_SUMMARY = rf"{_ascii_ci('gaia')}{_SEP}{_ascii_ci('summary')}{_WORD_EDGE}"
+_CLOSE_LIKE = re.compile(
+    rf"\[?(?<![A-Za-z0-9_]){_ascii_ci('end')}{_SEP}{_GAIA_SUMMARY}(?:[^\]\n]*\])?"
+)
+_OPEN_LIKE = re.compile(rf"\[{_SEP}{_GAIA_SUMMARY}(?:[^\]\n]*\])?")
+
+
 def _fence(transcript: str) -> str:
-    """*transcript* with anything posing as one of its fences broken up."""
+    """*transcript* with anything posing as one of its fences or as a summary
+    block relabeled, so the summarizer can't take a copy for GAIA's own."""
+    transcript = _CLOSE_LIKE.sub(_IMITATION_CLOSE, transcript)
+    transcript = _OPEN_LIKE.sub(_IMITATION_OPEN, transcript)
     return transcript.replace(_TRANSCRIPT_CLOSE, "TRANSCRIPT> >>").replace(
         _TRANSCRIPT_OPEN, "<< <TRANSCRIPT"
     )

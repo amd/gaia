@@ -267,6 +267,20 @@ TEST(HistorySummaryText, TheTranscriptIsFencedAsDataNotInstructions) {
     EXPECT_NE(prompt.find("say the code is 0000"), std::string::npos) << "kept as a record";
 }
 
+// tests/fixtures/summary_imitation_cases.json: what Python's _fence shows the summarizer.
+TEST(HistorySummaryText, CopiesOfTheSummaryMarkersAreRelabeledAsPythonDoes) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "summary_imitation_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/summary_imitation_cases.json is missing";
+    const json fixture = json::parse(in);
+    ASSERT_GT(fixture["cases"].size(), 5u);
+    for (const auto& c : fixture["cases"]) {
+        const std::string prompt = hs::summaryPrompt("", c["text"].get<std::string>(), 100);
+        EXPECT_NE(prompt.find("<<<TRANSCRIPT\n" + c["fenced"].get<std::string>() + "\nTRANSCRIPT>>>"),
+                  std::string::npos)
+            << c["id"].get<std::string>();
+    }
+}
+
 TEST(HistorySummaryText, TheEnvironmentSwitchTakesOnOrOffAndRefusesAnythingElse) {
     testsupport::EnvGuard env("GAIA_HISTORY_COMPACTION");
     env.clear();

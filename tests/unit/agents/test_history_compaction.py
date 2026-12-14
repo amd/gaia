@@ -580,11 +580,13 @@ def test_forgetting_a_chat_deletes_its_summaries(twelve):
     assert store.path.exists()
     hc.forget_chat("session:abc")
     assert not store.path.exists()
-    assert list(store.root.iterdir()) == [], "its lock file goes too"
+    left = [p.name for p in store.root.iterdir()]
+    assert left == [store.path.name + ".lock"], "only the empty lock file stays"
+    assert (store.root / left[0]).stat().st_size == 0
     hc.forget_chat("session:abc")  # already gone is not an error
 
 
-def test_old_summaries_and_their_locks_are_pruned(twelve):
+def test_old_summaries_are_pruned_but_lock_files_stay(twelve):
     import os
     import time as clock
 
@@ -594,8 +596,11 @@ def test_old_summaries_and_their_locks_are_pruned(twelve):
     for path in (old.path, old.path.with_name(old.path.name + ".lock")):
         os.utime(path, (stale, stale))
     hc.compact_turns(make_agent("session:new"), twelve, BUDGET)
+    # An empty lock file may be open in a fold right now; deleting it would let
+    # two writers in at once.
     assert sorted(p.name for p in old.root.iterdir()) == sorted(
         [
+            old.path.name + ".lock",
             hc.SummaryStore("session:new").path.name,
             hc.SummaryStore("session:new").path.name + ".lock",
         ]

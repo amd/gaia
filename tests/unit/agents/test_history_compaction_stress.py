@@ -216,6 +216,58 @@ def test_many_threads_on_many_chats_never_deadlock_or_corrupt():
             assert len(store.records()) <= hc.RECORDS_KEPT
 
 
+def test_a_waiter_queued_behind_a_delete_still_shuts_out_newcomers():
+    from gaia.utils.file_lock import (
+        FileLockTimeout,
+        _queue_entries,
+        file_lock,
+        lock_path_for,
+    )
+
+    scope = "session:waiter"
+    store = hc.SummaryStore(scope)
+    store.root.mkdir(parents=True, exist_ok=True)
+    inside, leave = threading.Event(), threading.Event()
+    errors = []
+
+    def delete():
+        try:
+            hc.forget_chat(scope)
+        except Exception as e:  # collected, asserted below
+            errors.append(repr(e))
+
+    def waiter():
+        with file_lock(store.path):
+            inside.set()
+            leave.wait(10)
+
+    def queued(n):
+        deadline = time.monotonic() + 10
+        while len(_queue_entries(lock_path_for(store.path))) < n:
+            assert time.monotonic() < deadline, f"{n} waiter(s) never queued"
+            time.sleep(0.01)
+
+    with file_lock(store.path):
+        forget = threading.Thread(target=delete)
+        forget.start()
+        queued(1)  # the delete queues first
+        held = threading.Thread(target=waiter)
+        held.start()
+        queued(2)  # then a fold, holding the lock file open
+    forget.join(10)
+    assert inside.wait(10)
+    try:
+        with file_lock(store.path, timeout=0.5):
+            overlapped = True
+    except FileLockTimeout:
+        overlapped = False
+    finally:
+        leave.set()
+        held.join(10)
+    assert errors == [], "deleting a chat must not fail while a fold waits"
+    assert not overlapped, "a newcomer got the lock while the waiter held it"
+
+
 def test_a_chat_deleted_mid_storm_stays_deleted():
     scope = "session:storm"
     agent = make_agent(scope, FakeChat(delay=0.01))
@@ -292,7 +344,8 @@ def test_forgetting_a_chat_also_deletes_its_damaged_copies():
     hc.compact_turns(agent, turns, BUDGET)  # moves the damaged file aside
     assert list(store.root.glob(store.path.stem + ".damaged-*"))
     hc.forget_chat("session:stress")
-    assert list(store.root.iterdir()) == [], "no copy quoting the chat survives"
+    left = [p.name for p in store.root.iterdir()]
+    assert left == [store.path.name + ".lock"], "no copy quoting the chat survives"
 
 
 def test_a_quote_heavy_summary_never_pushes_a_view_over_budget():
