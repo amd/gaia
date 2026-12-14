@@ -225,6 +225,21 @@ std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillComman
     return out;
 }
 
+void GaiaAgent::skillsChanged() {
+    // With skills off the library holds only the configured set: no skill tools to offer.
+    const bool hasSkills = options_.skills && !skills_->skills().empty();
+    if (hasSkills && !skillToolsRegistered_) {
+        skills_->registerTools(toolRegistry(), [this] { rebuildSystemPrompt(); });
+        skillToolsRegistered_ = true;
+    }
+    for (const char* name : {"list_skills", "load_skill", "unload_skill", "skill_status"}) {
+        if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != hasSkills) {
+            toolRegistry().setEnabled(name, hasSkills);
+        }
+    }
+    rebuildSystemPrompt();
+}
+
 std::vector<std::pair<std::string, std::string>> GaiaAgent::rescanSkillCommands() {
     if (options_.skills && skills_) skills_->setRoots(gaiacppSkillRoots());
     return availableSkillCommands();
@@ -752,6 +767,8 @@ void GaiaAgent::registerTools() {
         skills_->registerTools(toolRegistry(), [this] { rebuildSystemPrompt(); });
         skillToolsRegistered_ = true;
     }
+    // Finding and installing a skill is how the first one arrives, so these need none installed.
+    if (skills_ && options_.skills) skills_->registerHubTools(toolRegistry(), [this] { skillsChanged(); });
     if (memory_) {
         memory_->registerTools(
             toolRegistry(), [this] { return turnRequest(); },
@@ -2068,18 +2085,7 @@ void GaiaAgent::onTurnStart() {
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
-        // With skills off the library holds only the configured set: no skill tools to offer.
-        const bool hasSkills = options_.skills && !skills_->skills().empty();
-        if (hasSkills && !skillToolsRegistered_) {
-            skills_->registerTools(toolRegistry(), [this] { rebuildSystemPrompt(); });
-            skillToolsRegistered_ = true;
-        }
-        for (const char* name : {"list_skills", "load_skill", "unload_skill", "skill_status"}) {
-            if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != hasSkills) {
-                toolRegistry().setEnabled(name, hasSkills);
-            }
-        }
-        rebuildSystemPrompt();
+        skillsChanged();
     }
     // The model can change between turns, so its tier is applied per turn.
     const bool compact = config().compactFeatures();

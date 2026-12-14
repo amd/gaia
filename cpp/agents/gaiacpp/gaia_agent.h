@@ -612,6 +612,8 @@ private:
     mutable std::mutex learnedNotesMu_;
     mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged
     bool skillToolsRegistered_ = false;
+    /// The installed skills changed: offer the skill tools once there is one, and rebuild the prompt.
+    void skillsChanged();
     std::unique_ptr<LemonadeClient> embedClient_;
     std::unique_ptr<DocumentIndex> docs_;
     std::unique_ptr<DocumentIndex> code_;

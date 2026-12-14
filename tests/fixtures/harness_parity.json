@@ -207,8 +207,8 @@
       "outcome": "ported"
     },
     "install_skill": {
-      "outcome": "port",
-      "batch": "E"
+      "outcome": "ported",
+      "note": "Installs an exact version or the newest; a version range is refused."
     },
     "list_audio_generation_models": {
       "outcome": "port",
@@ -305,8 +305,7 @@
       "reason": "Replaced by gaiacpp's skill learning (off unless switched on), whose suggestions a person reviews before they apply."
     },
     "remove_skill": {
-      "outcome": "port",
-      "batch": "E"
+      "outcome": "ported"
     },
     "request_user_input": {
       "outcome": "ported"
@@ -357,8 +356,7 @@
       "outcome": "ported"
     },
     "search_skill_hub": {
-      "outcome": "port",
-      "batch": "E"
+      "outcome": "ported"
     },
     "search_tools": {
       "outcome": "ported"

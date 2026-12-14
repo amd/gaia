@@ -6,6 +6,7 @@
 
 #include "gaia/security.h"
 #include "gaia/shell_guard.h"
+#include "gaia/skill_library.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1391,6 +1392,10 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
         return "Web access is off for this run, so GAIA didn't run web_search. "
                "Answer from what is on this PC, or say what you could not check.";
     }
+    if ((tool.name == "search_skill_hub" || tool.name == "install_skill") && !urlIsLocal(SkillLibrary::hubUrl())) {
+        return "Web access is off for this run, so GAIA didn't reach the skill hub. The skills already installed "
+               "still work: list_skills shows them.";
+    }
     if (tool.name == "web_fetch" || tool.name == "download_file") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {
@@ -1430,6 +1435,10 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
     if (tool.mcpServer) return why + "the " + *tool.mcpServer + " connector. Turn the internet on to use it.";
     if (name == "web_search") {
         return "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
+    }
+    if ((name == "search_skill_hub" || name == "install_skill") && !urlIsLocal(SkillLibrary::hubUrl())) {
+        return "The internet is off for this chat, so GAIA didn't reach the skill hub. Turn the internet on to find "
+               "or install skills.";
     }
     if (name == "web_fetch") {
         const std::string url = args.value("url", "");

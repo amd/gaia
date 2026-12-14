@@ -6877,3 +6877,37 @@ TEST(GaiaAgentTest, AWiderPassAnswersAFailureOnlyForPytest) {
         EXPECT_NE(gap->reason.find("didn't pass when it last ran"), std::string::npos) << c.wide << ": " << gap->reason;
     }
 }
+
+TEST(GaiaAgentTest, TheSkillHubToolsFollowTheSkillsAndWebSwitches) {
+    Workdir w;
+    Workdir home;
+    ScopedEnvVar gaiaHome("GAIA_HOME", home.path.u8string());
+    ScopedEnvVar hub("GAIA_HUB_URL", "https://hub.invalid");
+    bench::MockLlmServer mock;
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));  // skills off
+        for (const char* name : {"search_skill_hub", "install_skill", "remove_skill"}) {
+            EXPECT_EQ(agent.toolRegistry().findTool(name), nullptr) << name;
+        }
+    }
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.webOff = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    auto& reg = agent.toolRegistry();
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    for (const char* name : {"search_skill_hub", "install_skill", "remove_skill"}) {
+        ASSERT_NE(reg.findTool(name), nullptr) << name;
+        EXPECT_TRUE(reg.findTool(name)->onDemand) << "not in the list the model is sent until it is found: " << name;
+    }
+    // Web access off: the hub is not reached, and the answer says what still works.
+    for (const char* name : {"search_skill_hub", "install_skill"}) {
+        const json r = reg.executeTool(name, {{"name", "summarize"}, {"query", "summarize"}});
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_NE(r.value("error", "").find("Web access is off"), std::string::npos) << r.dump();
+        EXPECT_NE(r.value("error", "").find("list_skills"), std::string::npos) << r.dump();
+    }
+    // Removing needs no network.
+    const json none = reg.executeTool("remove_skill", {{"name", "not-installed"}});
+    EXPECT_NE(none.value("error", "").find("No skill named 'not-installed'"), std::string::npos) << none.dump();
+}

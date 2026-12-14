@@ -179,6 +179,12 @@ std::string promptSummary(const std::string& tool, const json& args) {
         const std::string folder = argOf(args, "save_to");
         return one("url") + "\n\nSave in: " + (folder.empty() ? std::string("the working folder") : one("save_to"));
     }
+    if (tool == "install_skill") {
+        const std::string version = argOf(args, "version");
+        return "Install the " + one("name") + " skill from the GAIA skill hub" +
+               (version.empty() || version == "*" ? std::string() : "\n\nVersion: " + one("version"));
+    }
+    if (tool == "remove_skill") return "Delete the " + one("name") + " skill from your skills folder";
     if (tool == "dump_document") {
         const std::string target = argOf(args, "output_path");
         return "Save the text of " + one("file_name") + "\n\nSave as: " +
@@ -294,6 +300,12 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "remember") return "Saving to memory";
     if (tool == "recall") return "Checking memory";
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
+    if (tool == "install_skill") return "Installing the " + argOf(args, "name") + " skill";
+    if (tool == "remove_skill") return "Removing the " + argOf(args, "name") + " skill";
+    if (tool == "search_skill_hub") {
+        const std::string query = argOf(args, "query");
+        return query.empty() ? std::string("Browsing the skill hub") : "Searching the skill hub for " + query;
+    }
     if (tool == "query_documents") return "Searching the documents";
     if (tool == "query_specific_file") return "Searching " + argOf(args, "file_path");
     if (tool == "search_indexed_chunks") return "Looking for " + argOf(args, "pattern") + " in the documents";

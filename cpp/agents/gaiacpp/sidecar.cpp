@@ -401,6 +401,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"}, {"transcribe_audio", "audio"},
         {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"},
+        {"search_skill_hub", "skills"}, {"install_skill", "skills"}, {"remove_skill", "skills"},
         {"list_automations", "automations"}, {"create_automation", "automations"}, {"edit_automation", "automations"},
         {"pause_automation", "automations"}, {"resume_automation", "automations"},
         {"remove_automation", "automations"}};
@@ -1627,6 +1628,8 @@ private:
         if (action == "web_fetch") return "Reading web page";
         if (action == "download_file") return "Downloading file";
         if (action == "dump_document") return "Exporting document";
+        if (action == "install_skill") return "Installing skill";
+        if (action == "remove_skill") return "Removing skill";
         if (action == "web_search") return "Searching the web";
         if (action == "take_screenshot") return "Taking screenshot";
         if (action == "generate_image") return "Generating image";
@@ -2160,10 +2163,16 @@ private:
                     ensureAgent(*s, server);
                     if (s->temporary) {
                         // A launch flag withholds as much as the run's own.
-                        if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url", "download_file"});
+                        if (s->noWeb || opts_.noWeb) {
+                            withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url", "download_file",
+                                                             "search_skill_hub", "install_skill"});
+                        }
                         if ((s->noSkills || opts_.noSkills) &&
                             (hasEmbeddedSkills() || !SkillLibrary().skills().empty())) {
                             withheld.insert(withheld.end(), {"list_skills", "load_skill"});
+                        }
+                        if (s->noSkills || opts_.noSkills) {
+                            withheld.insert(withheld.end(), {"search_skill_hub", "install_skill", "remove_skill"});
                         }
                         if (opts_.noMemory)
                             withheld.insert(withheld.end(),

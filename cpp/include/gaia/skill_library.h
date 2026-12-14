@@ -145,10 +145,14 @@ public:
     /// doesn't know, is experimental and installs only with allowExperimental —
     /// the same gate as `gaia skill install --allow-experimental`. `tierOut`
     /// receives verified / community / experimental.
+    /// `beforeInstall` sees the validated skill and the tier it would land on before anything
+    /// is copied; throwing from it stops the install.
+    using InstallGate = std::function<void(const Skill&, const std::string& tier)>;
     static std::string installFromFolder(const std::string& source,
                                          const std::string& destRoot = userRoot(),
                                          bool allowExperimental = false,
-                                         std::string* tierOut = nullptr);
+                                         std::string* tierOut = nullptr,
+                                         const InstallGate& beforeInstall = {});
 
     /// The skill hub origin: $GAIA_HUB_URL, else https://hub.amd-gaia.ai.
     static std::string hubUrl();
@@ -156,10 +160,43 @@ public:
     /// Download `name` (exact `version`, or the latest when empty) from the
     /// hub, check the bundle's SHA-256 against the hub manifest, unpack it and
     /// install it through installFromFolder (signature check and tier gate).
+    /// A checksum or signature that does not hold throws SkillVerificationError.
     static std::string installFromHub(const std::string& name, const std::string& version = "",
                                       const std::string& destRoot = userRoot(),
                                       bool allowExperimental = false,
-                                      std::string* tierOut = nullptr);
+                                      std::string* tierOut = nullptr,
+                                      const InstallGate& beforeInstall = {});
+
+    /// Where the hub's catalog is kept for offline use: catalog-cache.json in GAIA's home,
+    /// the file the Python side reads and writes.
+    static std::string hubCatalogCachePath();
+
+    /// What a hub search came to. `offline`: the hub could not be reached and the entries are
+    /// from the cache, generated at `generatedAt`.
+    struct HubSearch {
+        json entries = json::array();
+        bool offline = false;
+        std::string generatedAt;
+    };
+
+    /// The hub's published skills matching `query` (empty = all of them), best match first.
+    /// The catalog is fetched and matched here: the query is never sent anywhere. Throws
+    /// SkillError when the hub can't be reached and no cached catalog exists.
+    static HubSearch searchHub(const std::string& query, const std::string& cachePath = hubCatalogCachePath());
+
+    /// The skill entries of a catalog's `agents` list that match `query`: an entry matches when
+    /// a query word is in its id, name, description or tool names. Most words matched first.
+    static json matchHubSkills(const json& agents, const std::string& query);
+
+    /// search_skill_hub, install_skill and remove_skill, all on demand. The last two ask the
+    /// user first. `onChanged` runs after a skill is installed or removed.
+    void registerHubTools(ToolRegistry& registry, std::function<void()> onChanged = {});
+
+    /// True once a hub install of `name` failed its checksum or signature check in this
+    /// session: nothing may bring that skill in by another route.
+    bool failedVerification(const std::string& name) const;
+    /// What the model is told about such a skill.
+    static std::string failedVerificationMessage(const std::string& name);
 
     /// Remove an installed skill from `root`. Returns false when absent.
     static bool removeInstalled(const std::string& name, const std::string& root = userRoot());
@@ -199,6 +236,7 @@ private:
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam
+    std::set<std::string> failedVerification_;  // hub installs that failed their checksum or signature
     std::set<std::string> opened_;         // folders of skills the model opened with load_skill
 };
 

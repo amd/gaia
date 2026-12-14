@@ -28,6 +28,8 @@ std::string deniedActionLabel(const std::string& tool) {
     if (tool == "web_fetch") return "Reading that web page";
     if (tool == "download_file") return "Downloading that file";
     if (tool == "dump_document") return "Saving that document's text";
+    if (tool == "install_skill") return "Installing that skill";
+    if (tool == "remove_skill") return "Removing that skill";
     if (tool == "web_search") return "Searching the web";
     if (tool == "take_screenshot") return "Taking a screenshot";
     if (tool == "generate_image") return "Generating an image";

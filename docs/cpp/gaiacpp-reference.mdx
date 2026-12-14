@@ -357,6 +357,8 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
 | Skills | `list_skills`, `load_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
 | Skills | `unload_skill`, `skill_status` | Free | With the row above, on demand |
+| Skills | `search_skill_hub` (the hub's published skills; the catalog is fetched and searched on this PC, and the last copy answers when the hub can't be reached) | Free | Not with `--no-skills`, `--no-web`, `--bare`, or on the compact tier; on demand |
+| Skills | `install_skill` (a signed skill from the hub into your skills folder; an unsigned skill, one that asks for a dangerous permission, or one whose checksum or signature fails is refused), `remove_skill` (deletes a skill you installed, never one that came with GAIA) | Ask | Not with `--no-skills`, `--bare`, or on the compact tier (`install_skill` also not with `--no-web`); on demand |
 | Asking the user | `request_user_input` (a question, with optional choices, that waits up to ten minutes for the answer; silence is never taken as an answer) | Free | Always, on demand |
 | Reasoning | `set_reasoning_effort` (low, medium or high for the rest of the turn; gpt-oss models only) | Free | Always, on demand |
 | Desktop | `read_clipboard`, `write_clipboard` (text only; a read is cut at 100,000 bytes) | Ask | Always, on demand |

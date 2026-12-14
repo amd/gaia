@@ -63,7 +63,7 @@ bool onlyReads(const ToolInfo* tool, const std::string& name, const json& args) 
         "git_log", "git_show", "git_status", "index_codebase", "index_document", "list_automations", "list_tables", "query_data",
         "list_indexed_documents", "summarize_document", "query_specific_file", "search_indexed_chunks", "rag_status", "list_mcp_prompts", "list_mcp_resources", "list_skills",
         "load_skill", "query_documents", "read_mcp_resource", "read_tool_output", "recall",
-        "search_code", "search_past_conversations", "search_tools", "take_screenshot",
+        "search_code", "search_past_conversations", "search_skill_hub", "search_tools", "take_screenshot",
         "transcribe_audio", "web_fetch", "web_search",
     };
     if (kReading.count(name)) return true;

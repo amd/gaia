@@ -255,6 +255,7 @@ const std::vector<std::string>& compactWithheldTools() {
         "env_inspect",                                    // the prompt names the shell and Python
         "generate_image", "list_sd_models",               // mirrors Python COMPACT image_generation=False
         "create_table", "insert_data", "query_data", "list_tables", "drop_table",  // Python COMPACT scratchpad=False
+        "search_skill_hub", "install_skill", "remove_skill",  // Python COMPACT skill_hub=False
     };
     return kWithheld;
 }

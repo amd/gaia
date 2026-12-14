@@ -717,6 +717,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp
         tests/test_skill_signing.cpp
+        tests/test_skill_hub_tools.cpp
         tests/test_embedded_skills.cpp
         tests/test_media_tools.cpp
         tests/test_clipboard_tools.cpp
