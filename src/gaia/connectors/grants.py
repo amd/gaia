@@ -44,6 +44,7 @@ from typing import Dict, List
 
 from gaia.config import gaia_home
 from gaia.connectors.errors import (
+    AuthRequiredError,
     ConnectorsError,
     ScopeNotAllowedError,
     UnknownConnectorError,
@@ -179,6 +180,58 @@ def resolve_spec(connector_id: str):
         raise UnknownConnectorError(connector_id, known) from e
 
 
+def _check_oauth_connection_scopes(
+    connector_id: str,
+    provider_ref: str,
+    agent_id: str,
+    scopes: List[str],
+) -> None:
+    """Verify an ``oauth_pkce`` connector has an active stored connection
+    covering ``scopes``.
+
+    Deferred imports keep the lazy-keyring contract intact: importing
+    ``grants`` or granting an ``mcp_server`` connector never touches the
+    keyring or account index.
+    """
+    from gaia.connectors.accounts import list_accounts
+    from gaia.connectors.store import peek_connection
+
+    stored = list_accounts(provider_ref)
+    active_blobs = []
+    for acct in stored:
+        if acct.status != "ok":
+            continue
+        blob = peek_connection(provider_ref, slot=acct.slot)
+        if blob is not None:
+            active_blobs.append(blob)
+
+    if not active_blobs:
+        reason = (
+            AuthRequiredError.Reason.REAUTH_REQUIRED
+            if stored and any(a.status == "reauth_required" for a in stored)
+            else AuthRequiredError.Reason.NOT_CONNECTED
+        )
+        raise AuthRequiredError(
+            reason,
+            provider=connector_id,
+            agent_id=agent_id,
+        )
+
+    connected_scopes: set[str] = set()
+    for blob in active_blobs:
+        connected_scopes.update(blob.get("scopes", []))
+
+    missing = list(dict.fromkeys(s for s in scopes if s not in connected_scopes))
+    if missing:
+        raise AuthRequiredError(
+            AuthRequiredError.Reason.CONNECTION_MISSING_SCOPES,
+            provider=connector_id,
+            agent_id=agent_id,
+            missing_scopes=missing,
+            full_scopes=sorted(connected_scopes | set(missing)),
+        )
+
+
 def grant_agent(connector_id: str, agent_id: str, scopes: List[str]) -> None:
     """
     Grant ``agent_id`` (already namespaced) the given scopes for ``connector_id``.
@@ -187,7 +240,7 @@ def grant_agent(connector_id: str, agent_id: str, scopes: List[str]) -> None:
     The full load-modify-save sequence is performed under the per-process
     write lock so concurrent grants from multiple threads don't lose updates.
 
-    Both authorization gates live HERE rather than at each call site, so the
+    All authorization gates live HERE rather than at each call site, so the
     Agent UI route, the CLI, and the SDK cannot drift apart (#915, #3247):
 
     - an id the catalog does not publish raises ``UnknownConnectorError`` —
@@ -197,12 +250,21 @@ def grant_agent(connector_id: str, agent_id: str, scopes: List[str]) -> None:
       — otherwise the ledger can be set to scopes the connector never
       advertised, and ``check_agent_grant`` would then approve token requests
       for them. This is the same ceiling ``flow._reject_scopes_outside_catalog``
-      applies to the OAuth authorize path.
+      applies to the OAuth authorize path;
+    - for ``oauth_pkce`` connectors, an active stored connection must exist
+      (else ``AuthRequiredError(NOT_CONNECTED)`` or ``REAUTH_REQUIRED``) and
+      its granted scopes must cover every requested scope (else
+      ``AuthRequiredError(CONNECTION_MISSING_SCOPES)``) — a grant cannot ask
+      for more than the connection carries.
     """
     spec = resolve_spec(connector_id)
     disallowed = sorted(set(scopes) - set(spec.scope_ceiling()))
     if disallowed:
         raise ScopeNotAllowedError(agent_id, connector_id, disallowed)
+    if spec.type == "oauth_pkce":
+        _check_oauth_connection_scopes(
+            connector_id, spec.oauth_provider_ref or spec.id, agent_id, scopes
+        )
 
     with _write_lock:
         data = load_grants()
