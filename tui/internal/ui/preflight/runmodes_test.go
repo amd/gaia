@@ -200,3 +200,49 @@ func TestAConfigHoldingOnlyNullIsWrittenNotACrash(t *testing.T) {
 		t.Fatalf("doc = %v", doc)
 	}
 }
+
+func TestSwitchingToHybridStoresNoModelOfItsOwnAndKeepsLocals(t *testing.T) {
+	path := useConfig(t, `{"last_model": "`+qwen+`", "hybrid_cheap_model": "`+qwen+`", "hybrid_strong_model": "`+glm+`"}`)
+	if _, err := WriteLastModel("hybrid", "hybrid"); err != nil {
+		t.Fatal(err)
+	}
+	doc := readDoc(t, path)
+	if doc["run_mode"] != HybridMode || doc["last_model"] != "hybrid" {
+		t.Fatalf("doc = %v", doc)
+	}
+	// Local keeps the model it was on; Hybrid itself stores nothing.
+	want := map[string]any{"local": map[string]any{"chat": qwen}}
+	if !reflect.DeepEqual(doc["run_profiles"], want) {
+		t.Fatalf("run_profiles = %v, want %v", doc["run_profiles"], want)
+	}
+	// Leaving Hybrid for Cloud stores nothing for Hybrid either.
+	if _, err := WriteLastModel("fireworks", glm); err != nil {
+		t.Fatal(err)
+	}
+	doc = readDoc(t, path)
+	want = map[string]any{"local": map[string]any{"chat": qwen}, "cloud": map[string]any{"chat": glm}}
+	if doc["run_mode"] != CloudMode || !reflect.DeepEqual(doc["run_profiles"], want) {
+		t.Fatalf("after Cloud: run_mode %v, run_profiles %v", doc["run_mode"], doc["run_profiles"])
+	}
+}
+
+func TestHybridIsItsOwnModeWithItsOwnModels(t *testing.T) {
+	s := RunModeState{}
+	if got := s.ModeOf("hybrid"); got != HybridMode {
+		t.Errorf("hybrid = %q, want hybrid", got)
+	}
+	// Its defaults: this PC's model, and DeepSeek V4.1 Flash.
+	if weak, strong := s.HybridModels(); weak != lemonade.DefaultHybridCheapModel || strong != lemonade.DefaultHybridStrongModel {
+		t.Errorf("defaults = %q, %q", weak, strong)
+	}
+	s.DefaultModel = qwen
+	if weak, _ := s.HybridModels(); weak != qwen {
+		t.Errorf("weak = %q, want the local default_model %q", weak, qwen)
+	}
+	// Its own settings win, and Local's and Cloud's models don't touch them.
+	s.Saved = map[string]string{LocalMode: "Gemma-4-E4B-it-GGUF", CloudMode: "fireworks.kimi-k3"}
+	s.HybridCheap, s.HybridStrong = qwen, glm
+	if weak, strong := s.HybridModels(); weak != qwen || strong != glm {
+		t.Errorf("own settings = %q, %q, want %q, %q", weak, strong, qwen, glm)
+	}
+}

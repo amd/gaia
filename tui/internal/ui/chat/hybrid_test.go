@@ -33,7 +33,7 @@ func TestSwitchingToHybridChecksItsConcreteModels(t *testing.T) {
 		t.Fatalf("hybrid over served models: id=%q err=%v", id, err)
 	}
 
-	useHybridConfig(t, `{"hybrid_strong_model":"amd.Not-Served"}`)
+	useHybridConfig(t, `{"hybrid_cheap_model":"`+localModel+`","hybrid_strong_model":"amd.Not-Served"}`)
 	_, err = checkRelayedSwitch(context.Background(), &relayClient{}, base, "hybrid", "hybrid")
 	if err == nil || !strings.Contains(err.Error(), "amd.Not-Served") ||
 		!strings.Contains(err.Error(), "gaia config set hybrid_strong_model") {

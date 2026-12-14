@@ -1,7 +1,7 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Run modes for the Agent UI (``/api/run-modes``): Local or Cloud.
+"""Run modes for the Agent UI (``/api/run-modes``): Local, Hybrid or Cloud.
 
 Lemonade is faked at the HTTP layer by the providers tests' fixtures, so a
 switch is checked by what it asked Lemonade and what it saved, not by a stub
@@ -282,9 +282,9 @@ def test_quick_pick_refuses_a_model_from_the_other_place(client, db):
 
 
 def test_an_unknown_mode_is_404(client):
-    resp = client.post("/api/run-modes/select", json={"mode": "hybrid"})
+    resp = client.post("/api/run-modes/select", json={"mode": "turbo"})
     assert resp.status_code == 404
-    assert "local, cloud" in resp.json()["detail"]
+    assert "local, hybrid, cloud" in resp.json()["detail"]
 
 
 def test_mutations_need_the_ui_header(db, lemonade, keys):
@@ -430,3 +430,182 @@ def test_a_pick_is_not_refused_when_the_model_being_left_cannot_be_checked(
     assert resp.status_code == 200, resp.text
     assert _config()["last_model"] == QWEN
     assert _config()["run_mode"] == "local"
+
+
+# ── Hybrid ─────────────────────────────────────────────────────────────────
+
+QWEN35 = "Qwen3.5-2B-GGUF"
+
+
+def test_hybrid_is_listed_between_local_and_cloud_with_its_own_defaults(client, db):
+    db.set_setting("custom_model", QWEN)
+    view = client.get("/api/run-modes").json()
+    assert [m["id"] for m in view["modes"]] == ["local", "hybrid", "cloud"]
+    hybrid = _mode(view, "hybrid")
+    assert not hybrid["active"] and hybrid["unavailable"] is None
+    # Its own defaults: this PC's model as weak, DeepSeek V4.1 Flash as strong.
+    assert hybrid["routing"]["weak"]["model"] == DEFAULT_MODEL_NAME
+    assert hybrid["routing"]["weak"]["remote"] is False
+    assert hybrid["routing"]["strong"]["model"] == DEEPSEEK
+    assert hybrid["routing"]["strong"]["remote"] is True
+    assert hybrid["routing"]["policy"] == "quality"
+    assert hybrid["chat"]["customized"] is False
+    # Everything but chat stays on this PC, with no cloud note to explain.
+    assert all(
+        c["place"] == "local" and not c["cloud_note"] for c in hybrid["capabilities"]
+    )
+
+
+def test_switching_to_hybrid_checks_both_models_and_runs_hybrid(
+    client, db, keys, _no_warm_up
+):
+    _write_config({"last_model": QWEN, "hybrid_cheap_model": QWEN})
+    db.set_setting("custom_model", QWEN)
+    resp = client.post("/api/run-modes/select", json={"mode": "hybrid"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["active"] == "hybrid"
+    saved = _config()
+    assert saved["last_model"] == "hybrid" and saved["run_mode"] == "hybrid"
+    assert db.get_setting("custom_model") == "hybrid"
+    # Both models were checked before anything was saved, the key included.
+    assert keys["ensure"] == ["fireworks"]
+    # The weak model it starts on is loaded now.
+    assert _no_warm_up == ["hybrid"]
+
+
+def test_hybrid_without_a_working_key_is_refused_and_nothing_changes(client, db, keys):
+    db.set_setting("custom_model", QWEN)
+    _write_config({"hybrid_cheap_model": QWEN})
+    keys["ensure_result"] = False
+    resp = client.post("/api/run-modes/select", json={"mode": "hybrid"})
+    assert resp.status_code == 409
+    assert "no working key" in resp.json()["detail"]
+    assert db.get_setting("custom_model") == QWEN
+    assert _config() == {"hybrid_cheap_model": QWEN}
+
+
+def test_hybrid_with_its_weak_model_not_downloaded_is_refused(client, db):
+    db.set_setting("custom_model", QWEN)
+    _write_config({"hybrid_cheap_model": "Qwen3-8B-GGUF"})
+    resp = client.post("/api/run-modes/select", json={"mode": "hybrid"})
+    assert resp.status_code == 409, resp.text
+    assert db.get_setting("custom_model") == QWEN
+
+
+def test_hybrid_is_refused_on_fast_and_light(client, db):
+    _write_config({"flagship_agent": "gaiacpp"})
+    db.set_setting("custom_model", QWEN)
+    assert (
+        _mode(client.get("/api/run-modes").json(), "hybrid")["unavailable"] == "agent"
+    )
+    resp = client.post("/api/run-modes/select", json={"mode": "hybrid"})
+    assert resp.status_code == 409
+    assert "Full-featured" in resp.json()["detail"]
+    assert db.get_setting("custom_model") == QWEN
+
+
+def test_hybrid_has_its_own_weak_and_strong_models_apart_from_local_and_cloud(
+    client, db
+):
+    db.set_setting("custom_model", QWEN)
+    resp = client.put("/api/run-modes/hybrid", json={"weak": QWEN, "strong": GLM})
+    assert resp.status_code == 200, resp.text
+    hybrid = _mode(resp.json(), "hybrid")
+    assert hybrid["routing"]["weak"]["model"] == QWEN
+    assert hybrid["routing"]["strong"]["model"] == GLM
+    assert hybrid["chat"]["customized"] is True
+    saved = _config()
+    assert saved["hybrid_cheap_model"] == QWEN and saved["hybrid_strong_model"] == GLM
+    # Local and Cloud keep their own models.
+    assert "run_profiles" not in saved
+    assert _mode(resp.json(), "cloud")["chat"]["model"] == DEEPSEEK
+    # And a new Cloud model leaves Hybrid alone.
+    client.put("/api/run-modes/cloud", json={"chat": DEEPSEEK_LISTED})
+    assert _config()["hybrid_strong_model"] == GLM
+
+
+def test_any_local_or_cloud_model_can_be_weak_or_strong(client, db):
+    # A cloud model as weak and a local one as strong is allowed; it is the user's call.
+    resp = client.put("/api/run-modes/hybrid", json={"weak": GLM, "strong": QWEN})
+    assert resp.status_code == 200, resp.text
+    assert _mode(resp.json(), "hybrid")["routing"]["weak"]["remote"] is True
+
+
+def test_hybrid_refuses_the_same_model_twice_and_a_model_that_cannot_run(
+    client, db, keys
+):
+    resp = client.put("/api/run-modes/hybrid", json={"weak": GLM, "strong": GLM})
+    assert resp.status_code == 422
+    assert "must differ" in resp.json()["detail"]
+    resp = client.put("/api/run-modes/hybrid", json={"weak": "Qwen3-8B-GGUF"})
+    assert resp.status_code == 409
+    keys["ensure_result"] = False
+    resp = client.put("/api/run-modes/hybrid", json={"strong": GLM})
+    assert resp.status_code == 409
+    assert not config_mod.GAIA_CONFIG_FILE.exists()
+
+
+def test_hybrid_takes_a_policy_and_no_single_chat_model(client, db):
+    resp = client.put("/api/run-modes/hybrid", json={"chat": QWEN})
+    assert resp.status_code == 422
+    assert "weak model and a strong one" in resp.json()["detail"]
+    resp = client.put("/api/run-modes/hybrid", json={"policy": "balanced"})
+    assert resp.status_code == 200, resp.text
+    assert _mode(resp.json(), "hybrid")["routing"]["policy"] == "balanced"
+    assert _config()["hybrid_policy"] == "balanced"
+    assert (
+        client.put("/api/run-modes/hybrid", json={"policy": "cheapest"}).status_code
+        == 422
+    )
+    assert client.put("/api/run-modes/hybrid", json={}).status_code == 422
+
+
+def test_hybrid_reset_puts_back_its_defaults_only(client, db):
+    _write_config(
+        {
+            "run_profiles": {"cloud": {"chat": GLM}},
+            "hybrid_cheap_model": QWEN,
+            "hybrid_strong_model": GLM,
+            "hybrid_classifier_model": QWEN,
+            "hybrid_policy": "balanced",
+        }
+    )
+    resp = client.post("/api/run-modes/hybrid/reset")
+    assert resp.status_code == 200, resp.text
+    routing = _mode(resp.json(), "hybrid")["routing"]
+    assert routing["weak"]["model"] == DEFAULT_MODEL_NAME
+    assert routing["strong"]["model"] == DEEPSEEK
+    assert routing["policy"] == "quality"
+    # Cloud's own model is not Hybrid's to reset.
+    assert _config() == {"run_profiles": {"cloud": {"chat": GLM}}}
+
+
+def test_leaving_hybrid_reopens_local_and_cloud_on_their_models(client, db):
+    db.set_setting("custom_model", QWEN)
+    _write_config({"hybrid_cheap_model": QWEN})
+    client.post("/api/run-modes/select", json={"mode": "cloud", "chat": GLM})
+    resp = client.post("/api/run-modes/select", json={"mode": "hybrid"})
+    assert resp.json()["active"] == "hybrid", resp.text
+    resp = client.post("/api/run-modes/select", json={"mode": "cloud"})
+    assert resp.json()["active"] == "cloud"
+    assert db.get_setting("custom_model") == GLM
+    resp = client.post("/api/run-modes/select", json={"mode": "local"})
+    assert resp.json()["active"] == "local"
+    assert db.get_setting("custom_model") == QWEN
+
+
+def test_a_gateway_hybrid_still_routes_as_hybrid(client, db):
+    # Gateway models set by hand keep working; it is still Hybrid, with those models.
+    _write_config(
+        {
+            "last_model": "hybrid",
+            "hybrid_cheap_model": "amd.DeepSeek-V4.1-Flash",
+            "hybrid_strong_model": "amd.Claude-Opus-5-5",
+        }
+    )
+    db.set_setting("custom_model", "hybrid")
+    view = client.get("/api/run-modes").json()
+    assert view["active"] == "hybrid"
+    assert (
+        _mode(view, "hybrid")["routing"]["weak"]["model"] == "amd.DeepSeek-V4.1-Flash"
+    )

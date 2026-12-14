@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: MIT
 """The ``hybrid`` model: each user turn runs on a cheap model or a strong one.
 
+By default the cheap model is this PC's local chat model and the strong one is
+DeepSeek V4.1 Flash on Fireworks AI, so easy turns never leave the PC: the
+**Hybrid** run mode (:mod:`gaia.run_modes`). Routing between two AMD gateway
+models (``gaia gateway use hybrid``) still works when ``hybrid_*`` name them.
+
 A cheap classifier model labels the request (what kind of work, how hard, how
 costly a wrong answer is); a fixed policy turns that label into a model. The
 decision is made once per user turn, before any step, so every tool step of
@@ -31,8 +36,9 @@ log = get_logger(__name__)
 #: The model id that selects routing, e.g. ``gaia -p --model hybrid``.
 HYBRID_MODEL_ID = "hybrid"
 
-DEFAULT_CHEAP_MODEL = "amd.DeepSeek-V4.1-Flash"
-DEFAULT_STRONG_MODEL = "amd.Claude-Opus-5-5"
+#: The cheap model when no local ``default_model`` is saved: DEFAULT_MODEL_NAME.
+DEFAULT_CHEAP_MODEL = "Gemma-4-E4B-it-GGUF"
+DEFAULT_STRONG_MODEL = "fireworks.deepseek-v4p1-flash"
 DEFAULT_CLASSIFIER_TIMEOUT_S = 15
 MAX_CLASSIFIER_TIMEOUT_S = 120
 
@@ -74,7 +80,7 @@ kind:
 - find_defects: review, audit, debug-without-fixing, verify claims, security check — the job is to find what is wrong.
 - change_code: implement, fix, refactor, write tests — the output is a code change.
 - write_prose: summaries, descriptions, emails, docs, replies where the facts are given or easy to gather.
-- answer_question: explain or look something up; the answer is mostly retrieval.
+- answer_question: explain or look something up; the answer is mostly retrieval. Greetings, thanks, acknowledgements such as "ok", and other small talk are answer_question too.
 - analyze_data: compute, compare, chart, aggregate data.
 - plan_or_design: architecture, plans, trade-off decisions.
 - operate_tools: run commands, move files, simple automation.
@@ -166,6 +172,7 @@ class HybridSettings:
 
     cheap_model: str = DEFAULT_CHEAP_MODEL
     strong_model: str = DEFAULT_STRONG_MODEL
+    #: Defaults to the cheap model, so a local cheap model decides on this PC.
     classifier_model: str = DEFAULT_CHEAP_MODEL
     classifier_timeout_s: float = DEFAULT_CLASSIFIER_TIMEOUT_S
     policy: str = DEFAULT_POLICY
@@ -216,7 +223,7 @@ class HybridSettings:
             from gaia.config import GaiaConfig
 
             config = GaiaConfig.load()
-        cheap = config.hybrid_cheap_model or DEFAULT_CHEAP_MODEL
+        cheap = config.hybrid_cheap_model or default_cheap_model(config)
         return cls(
             cheap_model=cheap,
             strong_model=config.hybrid_strong_model or DEFAULT_STRONG_MODEL,
@@ -224,6 +231,18 @@ class HybridSettings:
             classifier_timeout_s=config.hybrid_classifier_timeout,
             policy=config.hybrid_policy,
         )
+
+
+def default_cheap_model(config: Any) -> str:
+    """The cheap model when ``hybrid_cheap_model`` is unset: the local default.
+
+    ``default_model`` when it names a local model, else DEFAULT_CHEAP_MODEL. Read
+    off the config itself, not resolved, as a ``hybrid`` default resolves here.
+    """
+    saved = (config.default_model or "").strip()
+    if saved and not is_hybrid_model(saved) and not _is_cloud(saved):
+        return saved
+    return DEFAULT_CHEAP_MODEL
 
 
 def start_model(model_id: Optional[str], config: Any = None) -> Optional[str]:
@@ -365,6 +384,24 @@ def explain_route_failure(
     return (
         f"hybrid routed this turn to {model} ({key}), and it failed: {detail} "
         f"To fix: {model_fix(key, model, error)}"
+    )
+
+
+def explain_unusable_model(
+    settings: "HybridSettings", model: str, error: BaseException
+) -> str:
+    """Why the model a route picked can't run, for an error :func:`explain_route_failure`
+    can't place (no HTTP status): which side it is, and what to do."""
+    role = "weak" if model == settings.cheap_model else "strong"
+    fix = (
+        "connect its provider (add the key) under Settings › Agent & model"
+        if _is_cloud(model)
+        else "download it under Settings › Agent & model"
+    )
+    return (
+        f"Hybrid sent this turn to its {role} model {model}, which can't be used: "
+        f"{str(error).strip()} To fix, {fix}, or choose another {role} model "
+        "under Settings › Run mode."
     )
 
 

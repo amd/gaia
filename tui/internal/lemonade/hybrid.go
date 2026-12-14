@@ -19,9 +19,10 @@ const (
 	HybridModelID = "hybrid"
 	// HybridProvider is the provider name a hybrid choice is saved under.
 	HybridProvider = "hybrid"
-	// Mirror DEFAULT_CHEAP_MODEL / DEFAULT_STRONG_MODEL in gaia.llm.hybrid.
-	DefaultHybridCheapModel  = "amd.DeepSeek-V4.1-Flash"
-	DefaultHybridStrongModel = "amd.Claude-Opus-5-5"
+	// Mirror DEFAULT_CHEAP_MODEL / DEFAULT_STRONG_MODEL in gaia.llm.hybrid. The
+	// cheap model is this PC's local default_model when one is saved, else this.
+	DefaultHybridCheapModel  = "Gemma-4-E4B-it-GGUF"
+	DefaultHybridStrongModel = "fireworks.deepseek-v4p1-flash"
 )
 
 // IsHybridID reports whether id selects the hybrid router.
@@ -152,7 +153,7 @@ func resolveHybrid(doc map[string]any, path string) (HybridModels, error) {
 		return HybridModels{}, err
 	}
 	if h.Cheap == "" {
-		h.Cheap = DefaultHybridCheapModel
+		h.Cheap = defaultHybridCheap(doc)
 	}
 	if h.Strong == "" {
 		h.Strong = DefaultHybridStrongModel
@@ -167,4 +168,15 @@ func resolveHybrid(doc map[string]any, path string) (HybridModels, error) {
 			"or pick that model directly instead of 'hybrid'", h.Cheap)
 	}
 	return h, nil
+}
+
+// defaultHybridCheap is the cheap model when none is set, as default_cheap_model
+// in gaia.llm.hybrid: a local default_model, else DefaultHybridCheapModel.
+func defaultHybridCheap(doc map[string]any) string {
+	saved, _ := doc["default_model"].(string)
+	saved = strings.TrimSpace(saved)
+	if saved != "" && !IsCloudID(saved) && !strings.HasPrefix(strings.ToLower(saved), "claude-") {
+		return saved
+	}
+	return DefaultHybridCheapModel
 }

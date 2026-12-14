@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { AlertCircle, ArrowRight, Check, ChevronDown, ChevronRight, Cloud, Cpu, Download, HelpCircle, KeyRound, Loader2, SlidersHorizontal } from 'lucide-react';
+import { AlertCircle, ArrowRight, Check, ChevronDown, ChevronRight, Cloud, Cpu, Download, HelpCircle, KeyRound, Loader2, SlidersHorizontal, Split } from 'lucide-react';
 import { Popover } from './Popover';
 import './ModelPicker.css';
 import './setup/setup.css';
@@ -11,6 +11,7 @@ import { requestErrorText } from '../utils/requestErrors';
 import { useChatStore } from '../stores/chatStore';
 import {
     useModelStore, useInferencePlace, selectChipModel, displayModelName, distinctModelLabels, sameModelId, UNKNOWN_PLACE_TITLE,
+    HYBRID_MODEL_ID, isHybridModel,
 } from '../stores/modelStore';
 import { RECOMMENDED_NOTES, STATE_LABELS, isDownloading, modelState, placementText, sameListedModel } from './modelMeta';
 import { InfoBubble } from './InfoBubble';
@@ -122,9 +123,11 @@ function StateMark({ m, onDownload, busy }: { m: ProviderModel; onDownload: () =
     return <span className="model-state is-ready" title={STATE_LABELS.downloaded}>{t('modelMenu.ready')}</span>;
 }
 
-const MODES: RunModeId[] = ['local', 'cloud'];
+const MODES: RunModeId[] = ['local', 'hybrid', 'cloud'];
+const MODE_ICONS = { local: Cpu, hybrid: Split, cloud: Cloud } as const;
+const COLLAPSED: Record<RunModeId, boolean> = { local: false, hybrid: false, cloud: false };
 
-/** Where GAIA runs, Local or Cloud, with a menu to switch and to pick each mode's chat model. */
+/** Where GAIA runs, Local, Hybrid or Cloud, with a menu to switch and to pick Local's and Cloud's chat models. */
 export function RunModeChip() {
     const t = useT();
     const active = useModelStore((s) => s.active);
@@ -144,7 +147,7 @@ export function RunModeChip() {
     const [groups, setGroups] = useState<ProviderModels[] | null>(null);
     // Each mode's chat model, so a mode can be switched to without opening its list.
     const [view, setView] = useState<RunModesView | null>(null);
-    const [expanded, setExpanded] = useState<Record<RunModeId, boolean>>({ local: false, cloud: false });
+    const [expanded, setExpanded] = useState<Record<RunModeId, boolean>>(COLLAPSED);
     const [showAllFireworksModels, setShowAllFireworksModels] = useState(false);
     const [unavailable, setUnavailable] = useState(0);
     const [error, setError] = useState<string | null>(null);
@@ -223,7 +226,7 @@ export function RunModeChip() {
             setPendingCloud(null);
             setPendingDownload(null);
             setShowAllFireworksModels(false);
-            setExpanded({ local: false, cloud: false });
+            setExpanded(COLLAPSED);
             setActiveRow(null);
             setInfoRow(null);
             void load();
@@ -337,7 +340,9 @@ export function RunModeChip() {
 
     /** Switch to *model*; returns why it failed, or null. */
     const choose = useCallback(async (model: string, provider: ProviderInfo): Promise<string | null> => {
-        if (provider.remote && !active?.remote && pendingCloud?.model !== model) {
+        // Leaving Local is when chat first leaves this PC; Hybrid already sends some of it.
+        const leavesThisPc = !active?.remote && !isHybridModel(active?.model);
+        if (provider.remote && leavesThisPc && pendingCloud?.model !== model) {
             setPendingCloud({ model, provider });
             return null;
         }
@@ -407,6 +412,7 @@ export function RunModeChip() {
     }, [groups, pickAfterDownload, requestsPending, choose, t]);
 
     const modeOf = (g: ProviderModels): RunModeId => (g.provider.remote ? 'cloud' : 'local');
+    const hybridView = view?.modes.find((m) => m.id === 'hybrid');
     const chatOf = (mode: RunModeId) => view?.modes.find((m) => m.id === mode)?.chat.model ?? null;
     const cloudChat = chatOf('cloud');
     // Rows a collapsed Fireworks list still shows: the model in use and the one Cloud is set to.
@@ -424,11 +430,15 @@ export function RunModeChip() {
     const groupsIn = (mode: RunModeId) => (shownGroups ?? []).filter((g) => modeOf(g) === mode);
     const queuedGroup = queued ? groups?.find((g) => g.models.some((m) => sameModelId(queued, m.id))) : undefined;
     // The mode new messages run in: a queued pick already counts.
-    const currentMode: RunModeId | null = queuedGroup ? modeOf(queuedGroup) : active?.model ? (active.remote ? 'cloud' : 'local') : null;
+    const currentMode: RunModeId | null = isHybridModel(queued) ? 'hybrid'
+        : queuedGroup ? modeOf(queuedGroup)
+        : !active?.model ? null
+        : isHybridModel(active.model) ? 'hybrid'
+        : active.remote ? 'cloud' : 'local';
     // The row Tab lands on: the last one focused, else the mode in use, else the first.
     const pickable = MODES.flatMap((mode) => [
         `mode:${mode}`,
-        ...(expanded[mode] ? groupsIn(mode).flatMap(({ provider, models }) => [
+        ...(expanded[mode] && mode !== 'hybrid' ? groupsIn(mode).flatMap(({ provider, models }) => [
             ...(provider.key_state === KEY_LOCKED ? [`unlock:${provider.id}`] : []),
             ...(provider.remote && !provider.models_discovered ? [`key:${provider.id}`] : []),
             ...fireworksVisibleModels(provider, models)
@@ -470,8 +480,26 @@ export function RunModeChip() {
             .find(({ m }) => sameListedModel(target, m.id));
     };
 
+    /** Switch to Hybrid, once what it needs is in place: the agent, Cloud's key, Local's model. */
+    const pickHybrid = () => {
+        if (hybridView?.unavailable === 'agent') return setError(t('runMode.settings.hybridNeedsAgent'));
+        const blocker = modeState('hybrid');
+        if (blocker?.warning) return setError(blocker.text);
+        // Ask before chat leaves this PC only when one of Hybrid's models is in the cloud.
+        const cloudSide = [hybridView?.routing?.strong, hybridView?.routing?.weak].find((side) => side?.remote);
+        const provider = cloudSide
+            ? groups?.find((g) => g.provider.id === cloudSide.provider)?.provider ?? groupsIn('cloud')[0]?.provider
+            : groupsIn('local')[0]?.provider;
+        if (!provider) return setError(t('runMode.needsKey'));
+        void choose(HYBRID_MODEL_ID, provider);
+    };
+
     /** Switch to *mode* on its chat model. The mode in use opens its model list instead. */
     const pickMode = (mode: RunModeId) => {
+        if (mode === 'hybrid') {
+            if (mode !== currentMode) pickHybrid();
+            return;
+        }
         if (mode === currentMode) {
             setExpanded((x) => ({ ...x, [mode]: !x[mode] }));
             return;
@@ -482,12 +510,42 @@ export function RunModeChip() {
         const target = chatOf(mode);
         if (hit) return pickModel(hit.m, hit.provider);
         if (target && groupsIn(mode).some((g) => g.models.length > 0)) {
-            setError(t(`runMode.modelNotListed.${mode}`, { name: displayModelName(target) }));
+            setError(t(mode === 'cloud' ? 'runMode.modelNotListed.cloud' : 'runMode.modelNotListed.local', { name: displayModelName(target) }));
         }
     };
 
     /** The line under a mode's name: its chat model, or what stands in the way of using it. */
     const modeState = (mode: RunModeId): { text: string; warning: boolean } | null => {
+        if (mode === 'hybrid') {
+            if (hybridView?.unavailable === 'agent') return { text: t('runMode.hybridNeedsAgent'), warning: true };
+            const routing = hybridView?.routing;
+            if (!routing) return null;
+            const { weak, strong } = routing;
+            // A cloud model in the pair needs what Cloud needs: no Local only, and a working key.
+            if (weak.remote || strong.remote) {
+                const cloudGroups = groupsIn('cloud');
+                if (cloudGroups.some((g) => g.provider.blocked)) return { text: t('settings.privacy.localOnlyBlocked'), warning: true };
+                if (!cloudGroups.some((g) => g.provider.models_discovered)) {
+                    const keyed = cloudGroups.some((g) => g.provider.key_source);
+                    return { text: t(keyed ? 'runMode.keyNotWorking' : 'runMode.needsKey'), warning: true };
+                }
+            }
+            for (const side of [weak, strong]) {
+                if (side.remote) continue;
+                const hit = groupsIn('local').flatMap((g) => g.models).find((m) => sameListedModel(side.model, m.id));
+                if (hit && modelState(hit) === 'not_downloaded' && !isDownloading(hit)) {
+                    return { text: t('runMode.notDownloaded', { name: displayModelName(side.model) }), warning: true };
+                }
+            }
+            return {
+                // Model names are Latin: isolated, so the separator stays put in Arabic.
+                text: t('runMode.hybridPair', {
+                    local: markLtr(displayModelName(weak.model)),
+                    cloud: markLtr(displayModelName(strong.model)),
+                }),
+                warning: false,
+            };
+        }
         const inMode = groupsIn(mode);
         const target = chatOf(mode);
         const name = target ? displayModelName(target) : null;
@@ -511,13 +569,15 @@ export function RunModeChip() {
         return name ? { text: name, warning: false } : null;
     };
 
-    const chipMode: RunModeId | null = place ? (place.remote ? 'cloud' : 'local') : null;
-    const Icon = chipMode === 'cloud' ? Cloud : chipMode ? Cpu : HelpCircle;
+    const chipMode: RunModeId | null = isHybridModel(active?.model) ? 'hybrid'
+        : place ? (place.remote ? 'cloud' : 'local') : null;
+    const Icon = chipMode ? MODE_ICONS[chipMode] : HelpCircle;
     const name = chipModel ? displayModelName(chipModel) : t('runMode.noModel');
     const label = chipMode ? t(`runMode.${chipMode}`) : t('runMode.unknown');
     const rowLabels = Object.fromEntries((groups ?? []).map((g) => [g.provider.id, distinctModelLabels(g.models)]));
     // A queued switch to the other mode is named by the mode; within a mode, by the model.
     const queuedMode: RunModeId | null = !queued ? null
+        : isHybridModel(queued) ? 'hybrid'
         : queuedGroup ? modeOf(queuedGroup)
         : /^(fireworks|amd)\./.test(queued) ? 'cloud' : null;
     const queuedCrossesMode = !!queuedMode && queuedMode !== chipMode;
@@ -591,7 +651,7 @@ export function RunModeChip() {
                 <div ref={list} role="listbox" aria-label={t('runMode.menuLabel')} onKeyDown={onListKey}>
                 {MODES.map((mode) => {
                     const state = modeState(mode);
-                    const ModeIcon = mode === 'cloud' ? Cloud : Cpu;
+                    const ModeIcon = MODE_ICONS[mode];
                     const modeName = t(`runMode.${mode}`);
                     return (
                     <div key={mode} role="group" aria-label={modeName} className="run-mode-group">
@@ -603,6 +663,7 @@ export function RunModeChip() {
                             aria-selected={currentMode === mode}
                             onClick={() => pickMode(mode)}
                             disabled={switching !== null}
+                            aria-describedby={mode === 'hybrid' && state?.warning ? `${listId}-hybrid-state` : undefined}
                         >
                             <span className="popover-item-check" aria-hidden="true">
                                 {currentMode === mode ? <Check size={13} /> : null}
@@ -613,12 +674,19 @@ export function RunModeChip() {
                                 </span>
                                 <span className="popover-item-note">{t(`runMode.${mode}Note`)}</span>
                                 {state && (
-                                    <span className={`popover-item-note run-mode-state${state.warning ? ' is-warning' : ''}`}>
-                                        {state.text}
+                                    <span
+                                        id={mode === 'hybrid' ? `${listId}-hybrid-state` : undefined}
+                                        className={`popover-item-note run-mode-state${state.warning ? ' is-warning' : ''}`}
+                                    >
+                                        <MarkedText text={state.text} />
                                     </span>
                                 )}
                             </span>
                         </button>
+                        {mode === 'hybrid' ? (
+                            // No list of its own: Hybrid runs Local's and Cloud's models.
+                            <span className="run-mode-expand-space" aria-hidden="true" />
+                        ) : (
                         <button
                             type="button"
                             className="run-mode-expand"
@@ -633,8 +701,17 @@ export function RunModeChip() {
                                 ? <ChevronDown size={13} aria-hidden="true" />
                                 : <ChevronRight size={13} className="run-mode-chevron" aria-hidden="true" />}
                         </button>
+                        )}
                     </div>
-                    {expanded[mode] && groupsIn(mode).map(({ provider, models, error: groupError }) => (
+                    {mode === 'hybrid' && pendingCloud?.model === HYBRID_MODEL_ID && (
+                        <div ref={consent} className="popover-message" role="alert">
+                            {providerNotice(t, pendingCloud.provider)}{' '}
+                            <button type="button" className="link-btn" onClick={() => choose(HYBRID_MODEL_ID, pendingCloud.provider)}>
+                                {t('runMode.settings.use.hybrid')}
+                            </button>
+                        </div>
+                    )}
+                    {expanded[mode] && mode !== 'hybrid' && groupsIn(mode).map(({ provider, models, error: groupError }) => (
                     <div key={provider.id} role="group" aria-label={providerName(t, provider)} className="run-mode-models">
                         {provider.remote && <div className="popover-heading">{providerName(t, provider)}</div>}
                         {groupError && <div className="popover-message is-error">{groupError}</div>}

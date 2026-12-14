@@ -778,9 +778,10 @@ def test_active_names_hybrid_as_a_cloud_model(client, lemonade, keys, db):
     assert body["remote"] is True
     assert body["inference_remote"] is True
     assert body["downloaded"] is None
-    assert body["provider_name"] == "AMD LLM Gateway"
+    # Its default strong model is DeepSeek V4.1 Flash on Fireworks AI.
+    assert body["provider_name"] == "Fireworks AI"
     assert body["display_name"] == "Hybrid"
-    assert body["label"] == "Hybrid · AMD LLM Gateway"
+    assert body["label"] == "Hybrid · Fireworks AI"
 
 
 def test_active_reports_unusable_hybrid_settings(

@@ -43,8 +43,9 @@ namespace gaia {
 namespace {
 
 constexpr const char* kStandardUrl = "http://localhost:13305/api/v1";
-// Hybrid's cheap model when hybrid_cheap_model is unset (gaia.llm.hybrid.DEFAULT_CHEAP_MODEL).
-constexpr const char* kHybridCheapModel = "amd.DeepSeek-V4.1-Flash";
+// Hybrid's cheap model when hybrid_cheap_model is unset and default_model is hybrid
+// (gaia.llm.hybrid.default_cheap_model then falls back to DEFAULT_CHEAP_MODEL).
+constexpr const char* kHybridCheapModel = "Gemma-4-E4B-it-GGUF";
 // In the app GAIA is already open, so "Open GAIA" would send the user nowhere.
 std::string startGaia(Surface surface) {
     return surface == Surface::App

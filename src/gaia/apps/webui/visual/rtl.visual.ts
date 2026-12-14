@@ -5567,9 +5567,9 @@ for (const locale of ['en', 'ar']) {
         await modeChip(page).click();
         const menu = page.getByRole('dialog');
         // Two choices first: the model lists stay closed until asked for.
-        await expect(menu.getByRole('option')).toHaveCount(2);
-        await expect(menu.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'true');
-        await expect(menu.getByRole('option').nth(1)).toContainText('glm-5p3-flash');
+        await expect(menu.getByRole('option')).toHaveCount(3);
+        await expect(menu.locator('[data-row="mode:cloud"]')).toHaveAttribute('aria-selected', 'true');
+        await expect(menu.locator('[data-row="mode:cloud"]')).toContainText('glm-5p3-flash');
         await shot(page, `run-mode-menu-${locale}`);
         expect(await audit(page)).toEqual([]);
 
@@ -5601,8 +5601,9 @@ for (const locale of ['en', 'ar']) {
         await open(page, '', locale, (p) => withModelPage(p, MODEL_LIST, null, undefined, { models_discovered: false, key_source: null, key_hint: null }));
         await modeChip(page).click();
         const menu = page.getByRole('dialog');
-        await expect(menu.getByRole('option').nth(1)).toContainText('Fireworks AI');
-        await menu.getByRole('option').nth(1).click();
+        await expect(menu.locator('[data-row="mode:cloud"]')).toContainText('Fireworks AI');
+        await expect(menu.locator('[data-row="mode:hybrid"]')).toContainText('Fireworks AI');
+        await menu.locator('[data-row="mode:cloud"]').click();
         await expect(menu.locator('.run-mode-models').getByRole('option')).toHaveCount(1);
         await shot(page, `run-mode-menu-no-key-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -5614,7 +5615,7 @@ for (const locale of ['en', 'ar']) {
         // The customize button gives way on a phone; the menu's last item is the way in.
         await expect(page.locator('.run-mode-customize')).toBeHidden();
         await modeChip(page).click();
-        await expect(page.getByRole('dialog').getByRole('option')).toHaveCount(2);
+        await expect(page.getByRole('dialog').getByRole('option')).toHaveCount(3);
         await shot(page, `run-mode-menu-phone-${locale}`);
         // The closed sidebar drawer waits off screen at this width; judge the menu and the chips.
         const problems = (await audit(page)).filter((p) => /popover|run-mode|composer|scrolls sideways/.test(p));
@@ -5629,8 +5630,22 @@ async function openRunModes(page: Page, locale: string, before: (page: Page) => 
     const customize = page.getByRole('dialog').locator('.popover-item').last();
     await expect(customize).toBeVisible({ timeout: 20_000 });
     await customize.click();
-    await expect(page.locator('.run-mode-card')).toHaveCount(2, { timeout: 20_000 });
+    await expect(page.locator('.run-mode-card')).toHaveCount(3, { timeout: 20_000 });
 }
+
+/** Hybrid in use: new turns start on the local model, harder ones go to GLM. */
+async function withHybridInUse(page: Page, hybrid: { unavailable?: 'agent' | null } = {}): Promise<void> {
+    await withModelPage(page, MODEL_LIST, null);
+    await page.route('**/api/providers/active', (route) => route.fulfill({
+        json: {
+            provider: 'local', model: 'hybrid', label: 'Hybrid', remote: false, downloaded: true,
+            provider_name: null, is_default: false, restore: { status: 'none', message: null },
+        },
+    }));
+    await page.route('**/api/run-modes', (route) => route.fulfill({ json: runModes('hybrid', 'fireworks.glm-5p3-flash', 'Gemma-4-E4B-it-GGUF', hybrid) }));
+}
+
+const runModeCard = (page: Page, mode: 'local' | 'hybrid' | 'cloud') => page.locator(`.run-mode-card[data-run-mode="${mode}"]`);
 
 const RUN_MODE_STATES: Array<{ name: string; before: (page: Page) => Promise<void>; shows: (page: Page) => Promise<void> }> = [
     {
@@ -5644,31 +5659,52 @@ const RUN_MODE_STATES: Array<{ name: string; before: (page: Page) => Promise<voi
             const cards = page.locator('.run-mode-card');
             await expect(cards.first()).toHaveClass(/is-active/);
             await expect(cards.first().locator('.btn-secondary').last()).toBeDisabled();
-            await expect(cards.nth(1).locator('.btn-secondary').last()).toBeEnabled();
-            await expect(cards.nth(1).locator('.run-mode-why')).toHaveCount(5);
+            await expect(runModeCard(page, 'cloud').locator('.btn-secondary').last()).toBeEnabled();
+            await expect(runModeCard(page, 'cloud').locator('.run-mode-why')).toHaveCount(5);
         },
     },
     {
         name: 'no-key',
         before: (p) => withModelPage(p, MODEL_LIST, null, undefined, { models_discovered: false, key_source: null, key_hint: null }),
         shows: async (page) => {
-            const cloud = page.locator('.run-mode-card').nth(1);
-            await expect(cloud.locator('.settings-notice')).toBeVisible();
-            await expect(cloud.locator('.btn-primary')).toBeDisabled();
+            for (const mode of ['cloud', 'hybrid'] as const) {
+                const card = runModeCard(page, mode);
+                await expect(card.locator('.settings-notice')).toBeVisible();
+                await expect(card.locator('.btn-primary')).toBeDisabled();
+            }
         },
     },
     {
         name: 'local-only',
         before: (p) => withModelPage(p, MODEL_LIST, null, undefined, {}, true),
         shows: async (page) => {
-            await expect(page.locator('.run-mode-card').nth(1).locator('.settings-notice')).toBeVisible();
+            await expect(runModeCard(page, 'cloud').locator('.settings-notice')).toBeVisible();
+            await expect(runModeCard(page, 'hybrid').locator('.settings-notice')).toBeVisible();
         },
     },
     {
         name: 'cloud-in-use',
         before: (p) => withCloudInUse(p),
         shows: async (page) => {
-            await expect(page.locator('.run-mode-card').nth(1)).toHaveClass(/is-active/);
+            await expect(runModeCard(page, 'cloud')).toHaveClass(/is-active/);
+        },
+    },
+    {
+        name: 'hybrid-in-use',
+        before: (p) => withHybridInUse(p),
+        shows: async (page) => {
+            const hybrid = runModeCard(page, 'hybrid');
+            await expect(hybrid).toHaveClass(/is-active/);
+            await expect(hybrid.locator('#run-mode-hybrid-policy')).toHaveValue('quality');
+            await expect(hybrid.locator('#run-mode-hybrid-weak')).toHaveValue('Gemma-4-E4B-it-GGUF');
+            await expect(hybrid.locator('#run-mode-hybrid-strong')).toHaveValue('fireworks.glm-5p3-flash');
+        },
+    },
+    {
+        name: 'hybrid-needs-agent',
+        before: (p) => withHybridInUse(p, { unavailable: 'agent' }),
+        shows: async (page) => {
+            await expect(runModeCard(page, 'hybrid').locator('.settings-notice')).toBeVisible();
         },
     },
 ];
@@ -11569,5 +11605,34 @@ for (const locale of ['ar', 'en'] as const) {
         }
         await page.locator('.task-title').click();
         await expect(page.getByRole('textbox', { name: ar ? /عنوان المحادثة/ : 'Chat title' })).toBeVisible();
+    });
+}
+
+for (const locale of ['en', 'ar']) {
+    test(`Hybrid in use names itself on the chip and lists what it routes between (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => withHybridInUse(p));
+        await expect(modeChip(page)).toContainText(locale === 'ar' ? 'هجين' : 'Hybrid');
+        const label = modeChip(page).locator('.composer-chip-label');
+        expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the run mode is cut').toBe(true);
+        await modeChip(page).click();
+        const menu = page.getByRole('dialog');
+        const hybrid = menu.locator('[data-row="mode:hybrid"]');
+        await expect(hybrid).toHaveAttribute('aria-selected', 'true');
+        await expect(hybrid).toContainText('glm-5p3-flash');
+        await shot(page, `run-mode-menu-hybrid-${locale}`);
+        expect(await composerOverlaps(page)).toEqual([]);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`Hybrid on Fast and light says it needs the Full-featured agent (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await withModelPage(p, MODEL_LIST, null);
+            await p.route('**/api/run-modes', (route) => route.fulfill({ json: runModes('local', 'fireworks.glm-5p3-flash', 'Gemma-4-E4B-it-GGUF', { unavailable: 'agent' }) }));
+        });
+        await modeChip(page).click();
+        const hybrid = page.getByRole('dialog').locator('[data-row="mode:hybrid"]');
+        await expect(hybrid.locator('.run-mode-state.is-warning')).toBeVisible();
+        await shot(page, `run-mode-menu-hybrid-needs-agent-${locale}`);
+        expect(await audit(page)).toEqual([]);
     });
 }

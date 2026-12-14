@@ -2956,7 +2956,10 @@ export interface MessagesDeleteResponse {
   [k: string]: unknown | undefined;
 }
 export interface ModeUpdate {
-  chat: string;
+  chat?: string | null;
+  policy?: string | null;
+  strong?: string | null;
+  weak?: string | null;
 }
 /**
  * Choose the llama.cpp backend for chat models: ``auto`` or a backend name.

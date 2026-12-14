@@ -115,6 +115,17 @@ func (m ChatModel) renderModelChip() string {
 		return m.renderClaudeChip()
 	}
 	// The run mode leads, as the Agent UI's chip says it (runmode.go).
+	if m.inHybrid() {
+		// Each turn reports the model it ran on; before the first, there is none.
+		if lemonade.IsHybridID(m.modelID) {
+			return claudeChipStyle.Render(" │ Hybrid")
+		}
+		where := "this PC · " + m.modelDisplay
+		if m.modelRemote {
+			where = lemonade.Label(m.modelBackend) + " · " + strings.TrimPrefix(m.modelDisplay, m.modelBackend+".")
+		}
+		return claudeChipStyle.Render(" │ Hybrid · last turn on " + where)
+	}
 	if m.modelRemote && m.modelBackend != "claude" {
 		return claudeChipStyle.Render(" │ Cloud · " + lemonade.Label(m.modelBackend) + " · " + strings.TrimPrefix(m.modelDisplay, m.modelBackend+"."))
 	}

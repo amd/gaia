@@ -399,7 +399,7 @@ describe('RunModeChip', () => {
         expect(mockedApi.selectModel).not.toHaveBeenCalled();
     });
 
-    it('lists Local before Cloud, and models on this PC before ones to download', async () => {
+    it('lists Local, Hybrid, then Cloud, and models on this PC before ones to download', async () => {
         useModelStore.setState({ active: CLOUD_ACTIVE });
         mockedApi.listProviderModels.mockImplementation(async (id) => ({
             provider: id,
@@ -416,6 +416,7 @@ describe('RunModeChip', () => {
         const rows = within(dialog).getAllByRole('option').map((o) => o.dataset.row);
         expect(rows).toEqual([
             'mode:local', 'Gemma-4-E4B-it-GGUF', 'Qwen3-8B-GGUF',
+            'mode:hybrid',
             'mode:cloud', 'fireworks.accounts/fireworks/models/kimi-k2',
         ]);
         const subheading = dialog.querySelector('.popover-subheading')!;
@@ -726,7 +727,7 @@ describe('RunModeChip keyboard', () => {
         expect(cloud).toHaveAttribute('aria-selected', 'true');
         expect(within(dialog).getByRole('listbox', { name: 'Choose where GAIA runs' })).toBeInTheDocument();
         const options = within(dialog).getAllByRole('option');
-        expect(options.map((o) => o.dataset.row)).toEqual(['mode:local', 'mode:cloud']);
+        expect(options.map((o) => o.dataset.row)).toEqual(['mode:local', 'mode:hybrid', 'mode:cloud']);
         expect(options.filter((o) => o.tabIndex === 0)).toEqual([cloud]);
     });
 
@@ -759,6 +760,9 @@ describe('RunModeChip keyboard', () => {
         await user.keyboard('{ArrowDown}');
         expect(option(dialog, /^Qwen3-8B-GGUF/)).toHaveFocus();
         await user.keyboard('{ArrowDown}');
+        expect(option(dialog, /^Hybrid/)).toHaveFocus();
+        // Hybrid has no list of its own to open.
+        await user.keyboard('{ArrowRight}{ArrowDown}');
         expect(option(dialog, /^Cloud/)).toHaveFocus();
         await user.keyboard('{ArrowDown}');
         expect(option(dialog, /^Cloud/)).toHaveFocus();
@@ -782,7 +786,7 @@ describe('RunModeChip keyboard', () => {
         const dialog = await openWithKeyboard(user);
         await waitFor(() => expect(option(dialog, /^Local/)).toHaveFocus());
 
-        await user.keyboard('{ArrowDown}{ArrowRight}{ArrowDown}');
+        await user.keyboard('{ArrowDown}{ArrowDown}{ArrowRight}{ArrowDown}');
         expect(option(dialog, /^recommended$/)).toHaveFocus();
         await user.keyboard('{ArrowDown}');
         expect(option(dialog, /^Show all models$/)).toHaveFocus();

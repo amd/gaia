@@ -3885,20 +3885,29 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
 
 ### Run modes
 
-Local or Cloud, the composer's choice of where chat runs. A mode is its chat
-model: every other capability runs on this PC in both.
+Local, Hybrid or Cloud, the composer's choice of where chat runs. Local and
+Cloud are each a chat model; Hybrid routes each turn between its own weak and
+strong models (`hybrid_cheap_model` and `hybrid_strong_model`), with its
+classifier on the weak one. Every other capability runs on this PC in all
+three.
 
 <AccordionGroup>
   <Accordion title="GET /api/run-modes">
-    Returns `{"active": "local" | "cloud", "modes": [...]}`. Each mode carries
-    `id`, `active`, `chat` (`model`, `display_name`, `provider`, `provider_name`,
-    `default_model`, `default_display_name`, `customized`) and `capabilities`:
+    Returns `{"active": "local" | "hybrid" | "cloud", "modes": [...]}`, in that
+    order. Each mode carries `id`, `active`, `chat` (`model`, `display_name`,
+    `provider`, `provider_name`, `default_model`, `default_display_name`,
+    `customized`; Hybrid's model is `hybrid`, customized when its policy is not
+    the default or a model is not), `unavailable` (`agent` when the agent in
+    use can't run the mode: Hybrid on Fast and light, else null), for Hybrid
+    `routing` (`weak` and `strong`, each shaped like `chat` plus `remote`, and
+    `policy`, `policies` and `default_policy`) and `capabilities`:
     one row each for `vision`, `speech_to_text`, `read_aloud`, `images` and
     `documents`, with `place` (always `local`), `model` and `display_name`
     (null when off), `unavailable` (`platform`, `npu` or `chat_model`),
     `cloud_note` (`not_offered` or `not_tested`: why Cloud leaves it on this
     PC) and `settings` (the settings section that changes it). The active mode
-    is read off the model new turns run, so it follows a pick made anywhere.
+    is read off the model new turns run, so it follows a pick made anywhere;
+    `hybrid` is `hybrid`, whatever its two models are.
   </Accordion>
 
   <Accordion title="POST /api/run-modes/select">
@@ -3908,18 +3917,28 @@ model: every other capability runs on this PC in both.
     **409** when it cannot run (no working key, Local only, not downloaded),
     **503** while the model server starts, and the mode stays as it was.
     **422** when `chat` runs in the other place; **404** for an unknown mode.
+    `{"mode": "hybrid"}` refuses Fast and light with 409, checks both of
+    Hybrid's models can run (409 otherwise), saves each under the id its
+    provider lists, and switches to `hybrid`. Hybrid takes no `chat`.
   </Accordion>
 
   <Accordion title="PUT /api/run-modes/{mode}">
-    Body `{"chat": "<model id>"}`. Sets the mode's chat model. For the mode in
-    use that switches the model now; for the other it is saved, after the same
-    can-it-run check.
+    Body `{"chat": "<model id>"}`. Sets Local's or Cloud's chat model. For the
+    mode in use that switches the model now; for another it is saved, after the
+    same can-it-run check. For `hybrid` the body is any of `{"weak": "<id>",
+    "strong": "<id>", "policy": "quality" | "balanced"}`: any local or cloud
+    model, checked like a pick (**409** when it can't run), **422** when weak
+    and strong would be the same model or the body sets nothing, and a `chat`
+    there is **422**. A Hybrid chat picks the change up on its next turn.
   </Accordion>
 
   <Accordion title="POST /api/run-modes/{mode}/reset">
     Puts the mode back on its default chat model: the local default for
     `local`, GAIA's first recommended Fireworks model for `cloud`. For the mode
     in use the default has to be able to run, or **409** and nothing changes.
+    For `hybrid` it clears Hybrid's settings: weak goes back to this PC's
+    default model, strong to `fireworks.deepseek-v4p1-flash`, policy to
+    `quality`.
   </Accordion>
 </AccordionGroup>
 

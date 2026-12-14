@@ -10141,13 +10141,50 @@
   "ModeUpdate": {
     "properties": {
       "chat": {
-        "title": "Chat",
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Chat"
+      },
+      "policy": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Policy"
+      },
+      "strong": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Strong"
+      },
+      "weak": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Weak"
       }
     },
-    "required": [
-      "chat"
-    ],
     "title": "ModeUpdate",
     "type": "object"
   },

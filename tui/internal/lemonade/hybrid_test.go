@@ -138,3 +138,22 @@ func TestHybridDefaultsMatchPython(t *testing.T) {
 		}
 	}
 }
+
+// By default hybrid's cheap model is this PC's model, so easy turns stay here.
+func TestHybridsCheapDefaultIsTheLocalDefaultModel(t *testing.T) {
+	for saved, want := range map[string]string{
+		"":                        DefaultHybridCheapModel,
+		"Qwen3.5-2B-GGUF":         "Qwen3.5-2B-GGUF",
+		"fireworks.glm-5p3-flash": DefaultHybridCheapModel,
+		"hybrid":                  DefaultHybridCheapModel,
+		"claude-sonnet-5":         DefaultHybridCheapModel,
+	} {
+		h, err := resolveHybrid(map[string]any{"default_model": saved}, "config.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Cheap != want || h.Classifier != want || h.Strong != DefaultHybridStrongModel {
+			t.Errorf("default_model %q: got %+v, want cheap and classifier %s, strong %s", saved, h, want, DefaultHybridStrongModel)
+		}
+	}
+}

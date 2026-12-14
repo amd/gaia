@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Switching between Local and Cloud from the composer, and what stands in the way. */
+/** Switching between Local, Hybrid and Cloud from the composer, and what stands in the way. */
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -55,7 +55,7 @@ beforeEach(() => {
 
 /** Open the menu as a user sees it first: two modes, their model lists closed. */
 async function openMenu() {
-    fireEvent.click(screen.getByRole('button', { name: /^(Local|Cloud)/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^(Local|Hybrid|Cloud)/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Choose where GAIA runs' });
     await within(dialog).findByRole('option', { name: /^Cloud/ });
     return dialog;
@@ -63,10 +63,12 @@ async function openMenu() {
 const mode = (dialog: HTMLElement, name: RegExp) => within(dialog).getByRole('option', { name });
 
 describe('RunModeChip modes', () => {
-    it('opens on two choices that say where things run and which model each uses', async () => {
+    it('opens on three choices that say where things run and which model each uses', async () => {
         render(<RunModeChip />);
         const dialog = await openMenu();
-        expect(within(dialog).getAllByRole('option')).toHaveLength(2);
+        expect(within(dialog).getAllByRole('option')).toHaveLength(3);
+        expect(mode(dialog, /^Hybrid/)).toHaveTextContent('Easy turns on one model, harder turns on a stronger one.');
+        expect(mode(dialog, /^Hybrid/)).toHaveTextContent(`${GEMMA} · harder turns on kimi-k2`);
         expect(mode(dialog, /^Local/)).toHaveTextContent('Everything runs on this PC.');
         expect(mode(dialog, /^Local/)).toHaveTextContent(GEMMA);
         expect(mode(dialog, /^Local/)).toHaveAttribute('aria-selected', 'true');
@@ -229,5 +231,90 @@ describe('RunModeChip modes', () => {
         await waitFor(() => expect(within(dialog).getAllByRole('alert').some((a) => /has no working key/.test(a.textContent ?? ''))).toBe(true));
         expect(screen.getByRole('button', { name: 'Local' })).toBeInTheDocument();
         expect(useModelStore.getState().active).toEqual(LOCAL_ACTIVE);
+    });
+});
+
+describe('RunModeChip Hybrid', () => {
+    const HYBRID_ACTIVE: ActiveModel = { provider: 'local', model: 'hybrid', label: 'Hybrid', remote: false, is_default: false, downloaded: true };
+
+    beforeEach(() => {
+        mockedApi.selectRunMode.mockResolvedValue(runModesView('hybrid', { local: GEMMA, cloud: 'fireworks.kimi-k2' }));
+        mockedApi.listProviders.mockResolvedValue({ providers: [LOCAL, FIREWORKS], active: HYBRID_ACTIVE, lemonade_error: null });
+        // What the store reads back once the switch is made.
+        mockedApi.getActiveModel.mockResolvedValue(HYBRID_ACTIVE);
+    });
+
+    it('switches from Local to Hybrid through the run-mode switch, after the cloud notice', async () => {
+        mockedApi.listProviders.mockResolvedValueOnce({ providers: [LOCAL, FIREWORKS], active: LOCAL_ACTIVE, lemonade_error: null });
+        render(<RunModeChip />);
+        const dialog = await openMenu();
+        fireEvent.click(mode(dialog, /^Hybrid/));
+        // Some turns leave this PC in Hybrid, so it is asked about as Cloud is.
+        expect(mockedApi.selectRunMode).not.toHaveBeenCalled();
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent('Chat history is sent to Fireworks AI.');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Use Hybrid' }));
+        // Not a plain model pick: the switch points Hybrid at Local's and Cloud's models.
+        await waitFor(() => expect(mockedApi.selectRunMode).toHaveBeenCalledWith('hybrid'));
+        expect(mockedApi.selectModel).not.toHaveBeenCalled();
+        await waitFor(() => expect(useModelStore.getState().active?.model).toBe('hybrid'));
+    });
+
+    it('asks nothing about the cloud when both of Hybrid\'s models are on this PC', async () => {
+        mockedApi.listProviders.mockResolvedValueOnce({ providers: [LOCAL, FIREWORKS], active: LOCAL_ACTIVE, lemonade_error: null });
+        mockedApi.getRunModes.mockResolvedValue(runModesView('local', { local: GEMMA, cloud: 'fireworks.kimi-k2' }, {}, {
+            strong: { model: QWEN, display_name: QWEN, provider: 'local', provider_name: null, remote: false },
+        }));
+        serve([model(GEMMA), model(QWEN)], [model(KIMI, { rank: 1 })]);
+        render(<RunModeChip />);
+        const dialog = await openMenu();
+        expect(mode(dialog, /^Hybrid/)).toHaveTextContent(`${GEMMA} · harder turns on ${QWEN}`);
+        fireEvent.click(mode(dialog, /^Hybrid/));
+        await waitFor(() => expect(mockedApi.selectRunMode).toHaveBeenCalledWith('hybrid'));
+    });
+
+    it('names Hybrid on the chip and in the menu while it is in use', async () => {
+        useModelStore.setState({ active: HYBRID_ACTIVE });
+        mockedApi.getRunModes.mockResolvedValue(runModesView('hybrid', { local: GEMMA, cloud: 'fireworks.kimi-k2' }));
+        render(<RunModeChip />);
+        expect(screen.getByRole('button', { name: /^Hybrid/ })).toBeInTheDocument();
+        const dialog = await openMenu();
+        expect(mode(dialog, /^Hybrid/)).toHaveAttribute('aria-selected', 'true');
+        // Picking a Cloud model from Hybrid asks nothing more: chat already leaves this PC.
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Show Cloud models' }));
+        fireEvent.click(await within(dialog).findByRole('option', { name: /^kimi-k2/ }));
+        await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith(KIMI));
+    });
+
+    it('says Hybrid needs the Full-featured agent on Fast and light, and does not switch', async () => {
+        mockedApi.getRunModes.mockResolvedValue(runModesView('local', { local: GEMMA, cloud: 'fireworks.kimi-k2' }, {}, { unavailable: 'agent' }));
+        render(<RunModeChip />);
+        const dialog = await openMenu();
+        expect(mode(dialog, /^Hybrid/)).toHaveTextContent('Needs the Full-featured agent');
+        fireEvent.click(mode(dialog, /^Hybrid/));
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent('Fast and light runs one model per chat');
+        expect(mockedApi.selectRunMode).not.toHaveBeenCalled();
+    });
+
+    it('says Hybrid needs a Fireworks AI key before one is added, and does not switch', async () => {
+        serve([model(GEMMA)], [], { ...FIREWORKS, models_discovered: false });
+        render(<RunModeChip />);
+        const dialog = await openMenu();
+        expect(mode(dialog, /^Hybrid/)).toHaveTextContent('Needs a Fireworks AI key');
+        fireEvent.click(mode(dialog, /^Hybrid/));
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent('Needs a Fireworks AI key');
+        expect(mockedApi.selectRunMode).not.toHaveBeenCalled();
+    });
+
+    it('waits for the reply being written, then switches to Hybrid', async () => {
+        mockedApi.listProviders.mockResolvedValueOnce({ providers: [LOCAL, FIREWORKS], active: LOCAL_ACTIVE, lemonade_error: null });
+        useChatStore.setState({ isStreaming: true });
+        render(<RunModeChip />);
+        const dialog = await openMenu();
+        fireEvent.click(mode(dialog, /^Hybrid/));
+        fireEvent.click(await within(dialog).findByRole('button', { name: 'Use Hybrid' }));
+        expect(useModelStore.getState().queued).toBe('hybrid');
+        expect(mockedApi.selectRunMode).not.toHaveBeenCalled();
+        useChatStore.setState({ isStreaming: false });
+        await waitFor(() => expect(mockedApi.selectRunMode).toHaveBeenCalledWith('hybrid'));
     });
 });

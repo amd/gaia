@@ -763,7 +763,7 @@ func checkHybridModels(ctx context.Context, row Row) (Row, bool) {
 		got.Line = "hybrid's " + r.Role + " model: " + got.Line
 		if got.State == StateFailed {
 			got.Remedy.Action = strings.TrimSpace(got.Remedy.Action + " Or choose another " + r.Role +
-				" model with `gaia config set " + r.Key + " <id>` — `gaia gateway models` lists the gateway's.")
+				" model in the Agent UI under Settings › Run mode, or with `gaia config set " + r.Key + " <id>`.")
 			got.Remedy.Command = "gaia config set " + r.Key + " <id>"
 		}
 		return got, false

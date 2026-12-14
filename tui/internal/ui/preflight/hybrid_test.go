@@ -64,7 +64,7 @@ func TestAHybridGateChecksEachConcreteModel(t *testing.T) {
 		t.Errorf("line %q does not name the missing model", row.Line)
 	}
 	if !strings.Contains(row.Remedy.Action, "gaia config set hybrid_strong_model") ||
-		!strings.Contains(row.Remedy.Action, "gaia gateway models") {
+		!strings.Contains(row.Remedy.Action, "Settings › Run mode") {
 		t.Errorf("remedy %q does not say how to pick another", row.Remedy.Action)
 	}
 

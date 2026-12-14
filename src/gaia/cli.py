@@ -7352,7 +7352,7 @@ def _set_features(key, value, path, config_file) -> None:
 
 
 def _set_run_mode(value, config_file) -> None:
-    """``gaia config set run_mode local|cloud``: switch where chat runs."""
+    """``gaia config set run_mode local|hybrid|cloud``: switch where chat runs."""
     from gaia import run_modes
     from gaia.config import GaiaConfigError
     from gaia.llm.hybrid import HybridConfigError
@@ -7366,7 +7366,17 @@ def _set_run_mode(value, config_file) -> None:
         print(f"✅ Already in {value}: chat runs {model}. Nothing changed.")
         return
     print(f"✅ Set run_mode = {value}")
-    print(f"   Chat now runs {model}. Saved to {config_file}")
+    if value == run_modes.HYBRID:
+        from gaia.config import GaiaConfig
+        from gaia.llm.hybrid import HybridSettings
+
+        settings = HybridSettings.load(GaiaConfig.load())
+        print(
+            f"   Chat now runs {settings.cheap_model} on this PC and hands harder "
+            f"turns to {settings.strong_model}. Saved to {config_file}"
+        )
+    else:
+        print(f"   Chat now runs {model}. Saved to {config_file}")
     print("   An Agent UI that is open now picks this up the next time it starts.")
 
 

@@ -283,9 +283,18 @@ those lists to re-probe it. Set the level back to `off` to stop sending it.
 
 ## Hybrid model
 
-`hybrid` is one model id that runs each turn on a cheap gateway model or a strong
-one, so routine requests stay fast and inexpensive and hard ones get the stronger
-model:
+`hybrid` is one model id that runs each turn on a cheap model or a strong one, so
+routine requests stay fast and inexpensive and hard ones get the stronger model.
+Its defaults are this PC's model and DeepSeek V4.1 Flash on Fireworks AI: the
+**Hybrid** run mode in [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs).
+To route between two gateway models instead, set both first, then use it:
+
+```bash
+gaia config set hybrid_cheap_model amd.DeepSeek-V4.1-Flash
+gaia config set hybrid_strong_model amd.Claude-Opus-5-5
+```
+
+Then:
 
 ```bash
 gaia gateway use hybrid                                       # make it the default for agent chats
@@ -299,6 +308,10 @@ refuses `hybrid` and names `--harness gaiapy`.
 In a running chat, `/model hybrid` turns routing on and `/model <id>` turns it
 off. The terminal UI checks the cheap, strong and classifier models before it
 starts, and names the `hybrid_*` setting to change if one is unavailable.
+
+Both are the same `hybrid_*` settings, so the Agent UI's Settings › Run mode
+shows and changes gateway models set here too. `gaia gateway use hybrid` refuses,
+naming the model, while either is one the gateway doesn't list.
 
 Before each turn, the cheap model labels your request: what kind of work it is,
 how hard it is (1-5), and whether a wrong answer would be acted on directly

@@ -114,10 +114,13 @@ from gaia.agents.tools.skill_library_tools import (
 from gaia.config import GaiaConfig
 from gaia.connectors.providers.base import ConnectorRequirement
 from gaia.llm.hybrid import (
+    HybridConfigError,
     HybridModelError,
     HybridRouter,
+    HybridSettings,
     RouteDecision,
     explain_route_failure,
+    explain_unusable_model,
     is_hybrid_model,
 )
 from gaia.logger import get_logger
@@ -798,6 +801,20 @@ class GaiaAgent(
         finally:
             self._research_brief = None
 
+    def built_settings_changed(self) -> bool:
+        """Also True when Hybrid's weak, strong or policy changed since this was built."""
+        return super().built_settings_changed() or self.hybrid_settings_changed()
+
+    def hybrid_settings_changed(self) -> bool:
+        router = getattr(self, "hybrid_router", None)
+        if router is None:
+            return False
+        try:
+            return HybridSettings.load() != router.settings
+        except HybridConfigError:
+            # Rebuilding reports the broken setting; this agent can't follow it.
+            return True
+
     def _route_turn(self, user_input: Any) -> Optional[RouteDecision]:
         router = self.hybrid_router
         if router is None:
@@ -818,9 +835,9 @@ class GaiaAgent(
             try:
                 switch_concrete_model(self, route.model)
             except Exception as exc:
-                explained = explain_route_failure(router.settings, route.model, exc)
-                if explained is None:
-                    raise
+                explained = explain_route_failure(
+                    router.settings, route.model, exc
+                ) or explain_unusable_model(router.settings, route.model, exc)
                 raise HybridModelError(explained) from exc
         router.ran(route)
         return route

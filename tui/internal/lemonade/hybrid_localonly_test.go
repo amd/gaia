@@ -25,7 +25,7 @@ func TestHybridCloudModelsCountEveryMemberOnce(t *testing.T) {
 		doc  map[string]any
 		want []string
 	}{
-		{"defaults", nil, []string{DefaultHybridCheapModel, DefaultHybridStrongModel}},
+		{"defaults", nil, []string{DefaultHybridStrongModel}},
 		{"all local", map[string]any{
 			"hybrid_cheap_model": "Gemma-4-E4B-it-GGUF", "hybrid_strong_model": "Qwen3.6-35B-A3B-GGUF",
 		}, nil},

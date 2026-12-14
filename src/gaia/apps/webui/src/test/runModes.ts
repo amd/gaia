@@ -3,13 +3,19 @@
 
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect } from 'vitest';
-import type { RunMode, RunModeId, RunModesView } from '../types';
+import type { HybridPolicy, RunMode, RunModeId, RunModesView } from '../types';
 
-/** A `/run-modes` answer: which mode is in use and each mode's chat model. */
+/** A `/run-modes` answer: which mode is in use, Local's and Cloud's chat models, and Hybrid's routing. */
 export function runModesView(
     active: RunModeId,
     chat: { local?: string; cloud?: string } = {},
     over: Partial<Record<RunModeId, Partial<RunMode['chat']>>> = {},
+    hybrid: {
+        unavailable?: 'agent' | null;
+        policy?: HybridPolicy;
+        weak?: Partial<RunMode['chat']> & { remote?: boolean };
+        strong?: Partial<RunMode['chat']> & { remote?: boolean };
+    } = {},
 ): RunModesView {
     const mode = (id: RunModeId, model: string): RunMode => ({
         id,
@@ -24,6 +30,7 @@ export function runModesView(
             customized: false,
             ...over[id],
         },
+        unavailable: null,
         capabilities: [
             { id: 'vision', place: 'local', model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma-4-E4B-it-GGUF', unavailable: null, cloud_note: id === 'cloud' ? 'not_tested' : null, settings: null },
             { id: 'speech_to_text', place: 'local', model: 'Whisper-Large-v3-Turbo', display_name: 'Whisper-Large-v3-Turbo', unavailable: null, cloud_note: id === 'cloud' ? 'not_offered' : null, settings: null },
@@ -32,18 +39,27 @@ export function runModesView(
             { id: 'documents', place: 'local', model: 'user.embeddinggemma-300m-GGUF', display_name: 'user.embeddinggemma-300m-GGUF', unavailable: null, cloud_note: id === 'cloud' ? 'not_tested' : null, settings: null },
         ],
     });
-    return {
-        active,
-        modes: [
-            mode('local', chat.local ?? 'Gemma-4-E4B-it-GGUF'),
-            mode('cloud', chat.cloud ?? 'fireworks.deepseek-v4p1-flash'),
-        ],
+    const local = mode('local', chat.local ?? 'Gemma-4-E4B-it-GGUF');
+    const cloud = mode('cloud', chat.cloud ?? 'fireworks.deepseek-v4p1-flash');
+    const hybridMode: RunMode = {
+        ...mode('hybrid', 'hybrid'),
+        chat: { ...mode('hybrid', 'hybrid').chat, display_name: 'Hybrid', customized: (hybrid.policy ?? 'quality') !== 'quality' },
+        unavailable: hybrid.unavailable ?? null,
+        routing: {
+            weak: { ...local.chat, ...hybrid.weak, remote: hybrid.weak?.remote ?? false },
+            strong: { ...cloud.chat, ...hybrid.strong, remote: hybrid.strong?.remote ?? true },
+            policy: hybrid.policy ?? 'quality',
+            policies: ['quality', 'balanced'],
+            default_policy: 'quality',
+        },
+        capabilities: local.capabilities,
     };
+    return { active, modes: [local, hybridMode, cloud] };
 }
 
 /** Open the composer's run-mode menu with both modes' model lists showing. */
 export async function openModeMenu(): Promise<HTMLElement> {
-    fireEvent.click(screen.getByRole('button', { name: /^(Local|Cloud|Mode)\b/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^(Local|Hybrid|Cloud|Mode)\b/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Choose where GAIA runs' });
     // A model server that can't be read shows its error instead of the modes.
     await waitFor(() => expect(dialog.querySelector('[role="listbox"], [role="alert"]')).not.toBeNull());
