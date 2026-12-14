@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <string>
@@ -20,6 +21,7 @@
 
 #include <httplib.h>
 
+#include <gaia/console.h>
 #include <gaia/lemonade_client.h>
 
 #include "../agents/gaiacpp/delegation.h"
@@ -1491,4 +1493,302 @@ TEST(DelegateTask, TheReadingSizeNeverFollowsAFolderLink) {
     EXPECT_EQ(GaiaAgent::textSizeOf(w.path), "about 2,000 tokens of text in 2 files");
     std::error_code ec;
     fs::remove(link, ec);  // the link, not what it points at
+}
+
+// ---- Live rows, Stop, folders, rate limits and paths ----
+
+namespace {
+// Keeps each helper-progress line and its rows. Safe to print to from any thread.
+class HelperRowsConsole : public SilentConsole {
+public:
+    struct Report {
+        std::string message;
+        json helpers;
+    };
+    static HelperRowsConsole* attach(Agent& agent) {
+        auto console = std::make_unique<HelperRowsConsole>();
+        HelperRowsConsole* seen = console.get();
+        agent.setOutputHandler(std::move(console));
+        return seen;
+    }
+    void printHelperProgress(const std::string& message, const json& helpers) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        reports_.push_back({message, helpers});
+    }
+    std::vector<Report> reports() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return reports_;
+    }
+
+private:
+    mutable std::mutex mu_;
+    std::vector<Report> reports_;
+};
+
+json taskWithPaths(const std::string& brief, const json& paths) {
+    return {{"tasks", json::array({{{"task", brief}, {"paths", paths}}})}};
+}
+}  // namespace
+
+TEST(DelegateTask, EachHelpersRowGoesOutBeforeItEndsAndWhileItRuns) {
+    Workdir w;
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done"), 200, 300}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    HelperRowsConsole* console = HelperRowsConsole::attach(agent);
+    const json r = delegate(agent, tasksFor({"first", "second"}));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump(2);
+
+    const auto reports = console->reports();
+    ASSERT_GE(reports.size(), 3u);
+    EXPECT_EQ(reports.front().message, "0 of 2 helpers done") << "the count shows before any helper ends";
+    for (const auto& row : reports.front().helpers) EXPECT_EQ(row["status"], "waiting") << row.dump();
+    bool sawRunning = false;
+    for (const auto& report : reports) {
+        ASSERT_EQ(report.helpers.size(), 2u);
+        for (const auto& row : report.helpers) {
+            if (row["status"] != "running") continue;
+            sawRunning = true;
+            EXPECT_TRUE(row.contains("steps") && row.contains("wall_s") && row.contains("tokens")) << row.dump();
+        }
+    }
+    EXPECT_TRUE(sawRunning) << "a helper waiting on the model shows as running";
+    const auto& last = reports.back();
+    EXPECT_EQ(last.message, "2 of 2 helpers done");
+    for (size_t i = 0; i < 2; ++i) {
+        EXPECT_EQ(last.helpers[i]["id"], static_cast<int>(i + 1));
+        EXPECT_EQ(last.helpers[i]["status"], "ok");
+        EXPECT_EQ(last.helpers[i]["tokens"], 110) << "100 in and 10 out";
+        EXPECT_FALSE(last.helpers[i].contains("conclusion")) << "a conclusion is read with the whole result";
+    }
+    EXPECT_EQ(last.helpers[0]["task"], "first");
+}
+
+TEST(DelegateTask, StopAnswersAtOnceWhileAHelperWaitsOnTheModel) {
+    Workdir w;
+    std::atomic<int> asked{0};
+    RoutedServer server([&](const json&) {
+        ++asked;
+        return RoutedServer::Reply{answer("too late"), 200, 2500};
+    });
+    GaiaAgent::Options two = optionsFor(w);
+    two.maxHelpers = 2;
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), two);
+    HelperRowsConsole* console = HelperRowsConsole::attach(agent);
+    std::atomic<bool> stop{false};
+    agent.setCancelCheck([&] { return stop.load(); });
+    std::thread stopper([&] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return asked.load() >= 2; }, "both helpers to ask the model"));
+        stop.store(true);
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    const json r = delegate(agent, tasksFor({"first", "second", "third"}));
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    stopper.join();
+    // The cancel check is the next turn's from here on; a helper still ending never reads it.
+    agent.setCancelCheck(nullptr);
+
+    EXPECT_LT(secs, 2.0) << "answered at Stop, not when the model replied";
+    EXPECT_EQ(r.value("summary", ""), "0 of 3 helpers finished, 3 stopped.") << r.dump(2);
+    ASSERT_EQ(r["helpers"].size(), 3u);
+    for (const auto& h : r["helpers"]) {
+        EXPECT_EQ(h["status"], "failed");
+        EXPECT_EQ(h["reason"], "cancelled");
+    }
+    EXPECT_FALSE(r["helpers"][0].contains("conclusion"));
+    EXPECT_EQ(asked.load(), 2) << "a helper still waiting never starts";
+    const auto reports = console->reports();
+    ASSERT_FALSE(reports.empty());
+    EXPECT_EQ(reports.back().message, "3 of 3 helpers done");
+    for (const auto& row : reports.back().helpers) {
+        EXPECT_EQ(row["status"], "failed") << "no row is left showing a helper at work: " << row.dump();
+        EXPECT_EQ(row["reason"], "cancelled");
+    }
+    EXPECT_EQ(agent.helperStats()["runs"], 3);
+    // The requests in flight are cut off; whatever does come back is counted once.
+    std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+    EXPECT_LE(agent.helperStats()["input_tokens"].get<int>(), 200);
+}
+
+TEST(DelegateTask, AFolderIsSharedOutFileByFileLeavingHiddenAndBinaryFilesOut) {
+    Workdir w;
+    fs::create_directories(w.path / "docs" / "node_modules");
+    fs::create_directories(w.path / "docs" / ".git");
+    fs::create_directories(w.path / "docs" / "more");
+    for (int i = 0; i < 4; ++i) w.write("docs/doc_" + std::to_string(i) + ".md", std::string(12000, 'a'));
+    for (int i = 4; i < 6; ++i) w.write("docs/more/doc_" + std::to_string(i) + ".md", std::string(12000, 'a'));
+    w.write("docs/.hidden.md", "hidden");
+    w.write("docs/node_modules/pkg.md", "tooling");
+    w.write("docs/.git/gitstate.txt", "[core]");
+    w.write("docs/picture.png", std::string("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16));
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    const json r = delegate(agent, taskWithPaths("Summarise each document", json::array({w.str("docs")})));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump(2);
+    ASSERT_EQ(r["helpers"].size(), 6u) << "the folder's six documents were shared out";
+    EXPECT_TRUE(r.contains("shared_out"));
+    EXPECT_EQ(r["helpers"][4]["task"], "doc_4.md: Summarise each document") << "subfolders are read too, in order";
+    ASSERT_TRUE(r.contains("left_out"));
+    EXPECT_EQ(r.value("left_out", "").rfind("4 hidden or binary files", 0), 0u) << r.value("left_out", "");
+    for (const auto& b : server.bodies()) {
+        const std::string sent = b["messages"].dump();
+        for (const char* never : {".hidden.md", "pkg.md", "picture.png", "gitstate.txt"}) {
+            EXPECT_FALSE(has(sent, never)) << never << " was given to a helper";
+        }
+    }
+
+    // A folder of a few short notes goes to one helper as the folder.
+    fs::create_directories(w.path / "notes");
+    for (int i = 0; i < 3; ++i) w.write("notes/n" + std::to_string(i) + ".md", "short");
+    const json one = delegate(agent, taskWithPaths("Read the notes", json::array({w.str("notes")})));
+    ASSERT_EQ(one["helpers"].size(), 1u) << one.dump(2);
+    EXPECT_EQ(one["helpers"][0]["task"], "Read the notes");
+    EXPECT_FALSE(one.contains("left_out"));
+    const std::string folder = json(w.str("notes")).dump();
+    bool namedFolder = false;
+    for (const auto& b : server.bodies()) {
+        const std::string sent = b["messages"].dump();
+        if (has(sent, "Read the notes") && has(sent, folder.substr(1, folder.size() - 2)) && !has(sent, "n0.md")) {
+            namedFolder = true;
+        }
+    }
+    EXPECT_TRUE(namedFolder) << "the helper was given the folder, not its files";
+}
+
+// A folder link inside the named folder keeps the folder whole: what it leads to is not the folder's.
+TEST(DelegateTask, AFolderHoldingAFolderLinkIsNotSharedOut) {
+    Workdir w;
+    Workdir outside;
+    fs::create_directories(w.path / "docs");
+    for (int i = 0; i < 4; ++i) w.write("docs/doc_" + std::to_string(i) + ".md", std::string(12000, 'a'));
+    for (int i = 0; i < 4; ++i) outside.write("far_" + std::to_string(i) + ".md", std::string(12000, 'b'));
+    const fs::path link = w.path / "docs" / "linked";
+#ifdef _WIN32
+    // A junction, which some standard libraries do not report as a link.
+    const std::string cmd =
+        "cmd /c mklink /J \"" + link.string() + "\" \"" + outside.path.string() + "\" >nul 2>&1";
+    ASSERT_EQ(std::system(cmd.c_str()), 0) << cmd;
+#else
+    std::error_code made;
+    fs::create_directory_symlink(outside.path, link, made);
+    ASSERT_FALSE(made) << made.message();
+#endif
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    const json r = delegate(agent, taskWithPaths("Summarise each document", json::array({w.str("docs")})));
+    EXPECT_EQ(r["helpers"].size(), 1u) << r.dump(2);
+    EXPECT_FALSE(r.contains("shared_out"));
+    for (const auto& b : server.bodies()) EXPECT_FALSE(has(b["messages"].dump(), "far_0.md"));
+    std::error_code ec;
+    fs::remove(link, ec);  // the link, not what it points at
+}
+
+TEST(DelegateTask, ARateLimitedHelperRunsAgainOnItsOwnAndKeepsItsTokens) {
+    Workdir w;
+    std::atomic<int> second{0};
+    RoutedServer server([&](const json& req) {
+        const std::string t = text(req);
+        RoutedServer::Reply slowDown{R"({"error":{"message":"slow down"}})", 429};
+        slowDown.retryAfter = "0";
+        if (has(t, "TASK-always")) return slowDown;
+        if (has(t, "TASK-second") && ++second == 1) return slowDown;
+        return RoutedServer::Reply{answer("done")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    HelperRowsConsole* console = HelperRowsConsole::attach(agent);
+
+    json r = delegate(agent, tasksFor({"TASK-first", "TASK-second"}));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump(2);
+    EXPECT_EQ(second.load(), 2) << "turned away once, then run again";
+    EXPECT_EQ(r["helpers"][1]["status"], "ok");
+    EXPECT_EQ(r["helpers"][1]["rate_limited"], 0) << "the record is the go that answered";
+    EXPECT_EQ(r.value("summary", ""), "2 of 2 helpers finished.");
+    EXPECT_FALSE(has(r.value("advice", ""), "limiting requests"));
+    EXPECT_EQ(console->reports().back().message, "2 of 2 helpers done");
+
+    r = delegate(agent, tasksFor({"TASK-first", "TASK-always"}));
+    EXPECT_EQ(r.value("status", ""), "partial") << r.dump(2);
+    EXPECT_EQ(r["helpers"][1]["status"], "failed");
+    EXPECT_EQ(r["helpers"][1]["reason"], "rate_limit");
+    EXPECT_TRUE(has(r.value("advice", ""), "limiting requests")) << r.value("advice", "");
+}
+
+TEST(DelegateTask, AMissingPathOrAnUnknownHelperKindIsRefusedBeforeAnythingRuns) {
+    Workdir w;
+    w.write("note.txt", "hello");
+    std::atomic<int> requests{0};
+    RoutedServer server([&](const json&) {
+        ++requests;
+        return RoutedServer::Reply{answer("done")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    json r = delegate(agent, taskWithPaths("read it", json::array({w.str("nope.txt")})));
+    EXPECT_EQ(r.value("status", ""), "error");
+    EXPECT_TRUE(has(r.value("error", ""), "does not exist")) << r.dump();
+    r = delegate(agent, {{"tasks", json::array({{{"task", "read it"}, {"agent", "coder"}}})}});
+    EXPECT_TRUE(has(r.value("error", ""), "\"agent\" must be one of: explore")) << r.dump();
+    r = delegate(agent, {{"tasks", json::array({{{"task", "read it"}, {"agent", 3}}})}});
+    EXPECT_EQ(r.value("status", ""), "error");
+    EXPECT_EQ(requests.load(), 0) << "no helper ran";
+
+    for (const json kind : {json("explore"), json(" Explore "), json(""), json(nullptr)}) {
+        json item = {{"task", "read it"}, {"paths", json::array({w.str("note.txt")})}};
+        item["agent"] = kind;
+        r = delegate(agent, {{"tasks", json::array({item})}});
+        EXPECT_EQ(r.value("status", ""), "success") << kind.dump() << ": " << r.dump();
+    }
+}
+
+TEST(DelegateTaskStress, StoppedRoundsLeaveNoHelperRunningOnceTheAgentGoes) {
+    Workdir w;
+    std::atomic<int> inFlight{0}, served{0};
+    RoutedServer server([&](const json&) {
+        ++inFlight;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        --inFlight;
+        ++served;
+        return RoutedServer::Reply{answer("done")};
+    });
+    {
+        GaiaAgent::Options o = optionsFor(w);
+        o.maxHelpers = 4;
+        GaiaAgent agent(cfgFor(server.lemonadeUrl()), o);
+        for (int round = 0; round < 6; ++round) {
+            std::atomic<bool> stop{false};
+            agent.setCancelCheck([&] { return stop.load(); });
+            std::thread stopper([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                stop.store(true);
+            });
+            const json r = delegate(agent, tasksFor({"a", "b", "c", "d", "e", "f"}));
+            stopper.join();
+            agent.setCancelCheck(nullptr);
+            ASSERT_EQ(r["helpers"].size(), 6u) << "round " << round;
+            for (const auto& h : r["helpers"]) EXPECT_EQ(h["reason"], "cancelled") << h.dump();
+        }
+    }
+    EXPECT_EQ(inFlight.load(), 0) << "the agent waited for its stopped helpers before it went";
+    const int settled = served.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT_EQ(served.load(), settled) << "no helper is still sending requests";
+}
+
+TEST(DelegateTask, AConsoleWithoutRowsPrintsTheHelperLineOnlyWhenItChanges) {
+    class Lines : public SilentConsole {
+    public:
+        std::vector<std::string> seen;
+        void printToolProgress(const std::string& phase, const std::string& message) override {
+            seen.push_back(phase + "|" + message);
+        }
+    } console;
+    const json rows = json::array({{{"id", 1}, {"task", "t"}, {"status", "running"}}});
+    console.printHelperProgress("0 of 2 helpers done", json::array());
+    console.printHelperProgress("0 of 2 helpers done", rows);
+    console.printHelperProgress("1 of 2 helpers done", rows);
+    console.printHelperProgress("1 of 2 helpers done", rows);
+    console.printHelperProgress("2 of 2 helpers done", rows);
+    EXPECT_EQ(console.seen, (std::vector<std::string>{"helpers|0 of 2 helpers done", "helpers|1 of 2 helpers done",
+                                                      "helpers|2 of 2 helpers done"}));
 }

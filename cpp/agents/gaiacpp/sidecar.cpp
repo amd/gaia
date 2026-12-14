@@ -282,6 +282,9 @@ public:
     void printToolProgress(const std::string& phase, const std::string& m) override {
         emit({{"type", "status"}, {"message", m}, {"phase", phase}});
     }
+    void printHelperProgress(const std::string& m, const json& helpers) override {
+        emit({{"type", "status"}, {"message", m}, {"phase", "helpers"}, {"helpers", helpers}});
+    }
     void printReasoningProgress(size_t words) override {
         emit({{"type", "status"}, {"phase", "reasoning"}, {"words", words},
               {"message", "Reasoning - " + std::to_string(words) + (words == 1 ? " word so far" : " words so far")}});

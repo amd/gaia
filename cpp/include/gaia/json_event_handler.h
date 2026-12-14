@@ -152,6 +152,7 @@ public:
     void printToolComplete() override;
     void prettyPrintJson(const json& data, const std::string& title) override;
     void printToolProgress(const std::string& phase, const std::string& message) override;
+    void printHelperProgress(const std::string& message, const json& helpers) override;
     void printReasoningProgress(size_t words) override;
 
     // === Status Messages ===

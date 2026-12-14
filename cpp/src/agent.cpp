@@ -2046,7 +2046,7 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
     const long long spent = static_cast<long long>((std::max)(r.usage.promptTokens, 0)) +
                             (std::max)(r.usage.completionTokens, 0);
     budget_.addTokens(spent);
-    if (paidBy_) paidBy_->addTokens(spent);
+    payParent(spent);
     std::string notes = stripReasoning(r.content);
     while (!notes.empty() && std::isspace(static_cast<unsigned char>(notes.back()))) notes.pop_back();
     if (notes.empty()) throw std::runtime_error("the model returned an empty summary");
@@ -3835,7 +3835,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const long long spent =
             static_cast<long long>((std::max)(u.promptTokens, 0)) + (std::max)(u.completionTokens, 0);
         budget_.addTokens(spent);
-        if (paidBy_) paidBy_->addTokens(spent);
+        payParent(spent);
         // A streamed call is timed from its last attempt, as ttft_s is, so retries and backoff
         // don't count as decode time.
         const auto from = requestSentAt_ && firstPieceAt_ && *firstPieceAt_ >= *requestSentAt_ ? *requestSentAt_ : started;

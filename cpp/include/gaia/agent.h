@@ -365,7 +365,18 @@ public:
 
     /// For an agent a tool of `parent` runs inside its turn (a helper): this agent's model
     /// calls also count toward that turn's maxTurnTokens. `parent` must outlive this agent.
-    void countTokensToward(Agent& parent) { paidBy_ = &parent.budget_; }
+    void countTokensToward(Agent& parent) {
+        std::lock_guard<std::mutex> lock(paidByMu_);
+        paidBy_ = &parent.budget_;
+    }
+
+    /// Stop counting toward the parent's turn, from any thread: once this returns, no token
+    /// this agent spends reaches that turn, or the turn after it. For a helper left running
+    /// after its parent's tool call answered.
+    void stopCountingTokens() {
+        std::lock_guard<std::mutex> lock(paidByMu_);
+        paidBy_ = nullptr;
+    }
 
     /// Get a mutable reference to the tool registry (for subclass tool registration).
     ToolRegistry& toolRegistry() { return tools_; }
@@ -830,7 +841,12 @@ private:
     ToolRunner toolRunner_;
     ModelGate modelGate_;
     RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)
+    std::mutex paidByMu_;          // guards paidBy_: a parent may let go of it from another thread
     RunBudget* paidBy_ = nullptr;  // countTokensToward()
+    void payParent(long long spent) {
+        std::lock_guard<std::mutex> lock(paidByMu_);
+        if (paidBy_) paidBy_->addTokens(spent);
+    }
     void nameBudgetStop(json& toolResult) const;
     bool userCancelRequested() const {
         if (cancelled_.load() || (cancelCheck_ && cancelCheck_())) return true;

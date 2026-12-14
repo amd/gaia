@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gaia/agent.h>
@@ -629,6 +630,15 @@ private:
     };
     mutable std::mutex helperMu_;  // the totals, and the step log and console while helpers run
     HelperTotals helperTotals_;
+    // Helpers still ending after their call answered at Stop: joined by the next delegation
+    // once they are done, or when this agent goes.
+    struct HelperStraggler {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> done;
+    };
+    std::mutex helperStragglersMu_;
+    std::vector<HelperStraggler> helperStragglers_;
+    void joinEndedStragglers();
 
     void registerVisionTool(std::shared_ptr<const Workspace> ws);
 };
