@@ -538,6 +538,7 @@ TEST(MemoryStorePromptBlock, ALongCategoryCannotCrowdOutTheOthers) {
         if (block.find("Prefmarker" + std::to_string(i)) != std::string::npos) ++shown;
     }
     EXPECT_LT(shown, 10u) << block;
+    // ASCII fixtures only: one byte per character, so size() is the character count the cap budgets.
     EXPECT_LE(block.size(), 4460u) << block.size();
 }
 
@@ -548,6 +549,7 @@ TEST(MemoryStorePromptBlock, TheCharCapHoldsWithAnOmittedCountAndARecallHint) {
         m.remember("Cappref" + std::to_string(i) + " " + std::string(700, 'p'), "preference");
     }
     const std::string block = m.promptBlock();
+    // ASCII fixtures only: one byte per character, so size() is the character count the cap budgets.
     EXPECT_LE(block.size(), 4460u) << block.size();
     EXPECT_NE(block.find("more stored"), std::string::npos) << block;
     EXPECT_NE(block.find("recall() searches all of them"), std::string::npos) << block;
@@ -574,6 +576,7 @@ TEST(MemoryStorePromptBlock, AnEntryTooLongForWhatIsLeftIsSkippedNotCut) {
     EXPECT_NE(block.find("(1 more stored memory is not listed here; recall() searches all of them.)"),
               std::string::npos)
         << block;
+    // ASCII fixtures only: one byte per character, so size() is the character count the cap budgets.
     EXPECT_LE(block.size(), 4460u) << block.size();
 }
 
@@ -1006,6 +1009,38 @@ TEST(MemoryStorePromptBlock, DatedLinesShowLearnedAndLastConfirmed) {
     const std::string pref = entryLineContaining(block, "Prefers metric units");
     EXPECT_NE(pref.find("(learned 2026-03-10)"), std::string::npos) << pref;
     EXPECT_EQ(pref.find("last confirmed"), std::string::npos) << pref;
+}
+
+TEST(MemoryStorePromptBlock, MalformedStampsRenderTheUnknownDateFallback) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    { MemoryStore m(db.string()); }
+    {
+        Database raw(db.string());
+        raw.execute(
+            "INSERT INTO knowledge (id, category, content, source, context, created_at, updated_at) VALUES "
+            "('m-created', 'fact', 'MalformedCreatedFact about the printer', 'tool', 'global', "
+            "'not-a-date-time', '2026-03-12T09:00:00-08:00'), "
+            "('m-updated', 'fact', 'MalformedUpdatedFact about the printer', 'tool', 'global', "
+            "'2026-03-10T09:00:00-08:00', 'garbage-stamp'), "
+            "('m-valid', 'fact', 'ValidStampFact about the printer', 'tool', 'global', "
+            "'2026-03-10T09:00:00-08:00', '2026-03-12T09:00:00-08:00')");
+        raw.execute("INSERT INTO knowledge_fts (rowid, content, domain, category) "
+                    "SELECT rowid, content, '', category FROM knowledge");
+    }
+    MemoryStore m(db.string());
+    const std::string block = m.promptBlock();
+    const std::string created = entryLineContaining(block, "MalformedCreatedFact");
+    EXPECT_NE(created.find("(learned on an unknown date)"), std::string::npos) << created;
+    EXPECT_EQ(block.find("not-a-date"), std::string::npos) << block;
+    const std::string updated = entryLineContaining(block, "MalformedUpdatedFact");
+    EXPECT_NE(updated.find("(learned 2026-03-10)"), std::string::npos) << updated;
+    EXPECT_EQ(updated.find("last confirmed"), std::string::npos) << updated;
+    EXPECT_EQ(updated.find("garbage"), std::string::npos) << updated;
+    EXPECT_NE(entryLineContaining(block, "ValidStampFact")
+                  .find("(learned 2026-03-10, last confirmed 2026-03-12)"),
+              std::string::npos)
+        << block;
 }
 
 TEST(MemoryStorePromptBlock, ConsolidationAndLessonRowsStayOutOfThePromptBlock) {

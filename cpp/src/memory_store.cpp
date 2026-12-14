@@ -1789,9 +1789,9 @@ bool promptDatePartLooksValid(const std::string& day) {
 
 std::string promptMemoryAge(const MemoryEntry& entry) {
     const std::string learned = promptDatePart(entry.createdAt);
-    if (learned.empty()) return "learned on an unknown date";
+    if (!promptDatePartLooksValid(learned)) return "learned on an unknown date";
     const std::string confirmed = promptDatePart(entry.updatedAt);
-    if (!confirmed.empty() && confirmed != learned) {
+    if (promptDatePartLooksValid(confirmed) && confirmed != learned) {
         return "learned " + learned + ", last confirmed " + confirmed;
     }
     return "learned " + learned;
