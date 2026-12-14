@@ -501,6 +501,24 @@ TEST(GaiaAgentTest, ADownloadIsRefusedOutsideTheFoldersBeforeAnyRequest) {
     EXPECT_EQ(offline.toolRegistry().findTool("download_file"), nullptr) << "no web tools, no download";
 }
 
+TEST(GaiaAgentTest, ADataFileIsAnalyzedInsideTheFoldersAndRefusedOutsideThem) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    auto& reg = agent.toolRegistry();
+    ASSERT_NE(reg.findTool("analyze_data_file"), nullptr);
+    EXPECT_TRUE(reg.findTool("analyze_data_file")->onDemand);
+    std::ofstream(w.path / "sales.csv") << "Region,Revenue\nNorth,10\nSouth,32\n";
+    std::ofstream(elsewhere.path / "private.csv") << "Name,Salary\nA,1\nB,2\n";
+    const json inside = reg.executeTool("analyze_data_file", {{"file_path", (w.path / "sales.csv").u8string()}});
+    ASSERT_EQ(inside.value("status", ""), "success") << inside.dump();
+    EXPECT_DOUBLE_EQ(inside["summary"]["Revenue"]["sum"].get<double>(), 42.0);
+    const json outside = reg.executeTool("analyze_data_file", {{"file_path", (elsewhere.path / "private.csv").u8string()}});
+    EXPECT_EQ(outside.value("status", ""), "error") << outside.dump();
+    EXPECT_EQ(outside.dump().find("Salary"), std::string::npos) << "nothing of an outside file is read: " << outside.dump();
+}
+
 TEST(GaiaAgentTest, TheFolderToolsStayInsideTheFoldersAndAskNothingThere) {
     Workdir w;
     Workdir elsewhere;

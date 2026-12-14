@@ -19,6 +19,7 @@
 #include <sstream>
 
 #include <gaia/file_tools.h>
+#include <gaia/data_analysis.h>
 #include <gaia/folder_tools.h>
 #include <gaia/scratchpad.h>
 #include <gaia/http_client.h>
@@ -529,6 +530,7 @@ void GaiaAgent::registerTools() {
     if (options_.fullAccess) {
         FileIOTools::registerAll(toolRegistry());
         FolderTools::registerAll(toolRegistry());
+        toolRegistry().registerTool(DataAnalysis::analyzeDataFile());
         GitTools::registerAll(toolRegistry());
         shellTool = BashTools::bashExecute(options_.shell);
         toolRegistry().registerTool(shellTool);
@@ -567,6 +569,7 @@ void GaiaAgent::registerTools() {
         reg.registerTool(Workspace::confineRead(FolderTools::browseDirectory(), ws, {"path"}));
         reg.registerTool(Workspace::confineRead(FolderTools::tree(), ws, {"path"}));
         reg.registerTool(Workspace::confineRead(FolderTools::fileInfo(), ws, {"path"}));
+        reg.registerTool(Workspace::confineRead(DataAnalysis::analyzeDataFile(), ws, {"file_path"}));
         reg.registerTool(Workspace::confine(GitTools::gitStatus(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitDiff(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitLog(), ws, {"path"}));
@@ -984,6 +987,8 @@ void GaiaAgent::registerTools() {
                     why = repeatedCommandRefusal(advised, earlier);
                 }
             }
+        } else if (tool.name == "analyze_data_file" && args.contains("file_path") && args["file_path"].is_string()) {
+            why = openOutside([&] { return ws->forReading()->judgePath(args["file_path"].get<std::string>()); });
         } else if (args.contains("path") && args["path"].is_string()) {
             const bool reads = tool.name == "file_read" || tool.name == "file_search" ||
                                tool.name == "browse_directory" || tool.name == "tree" || tool.name == "file_info";

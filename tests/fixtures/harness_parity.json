@@ -11,8 +11,8 @@
       "batch": "D"
     },
     "analyze_data_file": {
-      "outcome": "port",
-      "batch": "C"
+      "outcome": "ported",
+      "note": "Same figures as the Python tool on the same file. gaiacpp reads .xlsx, not .xls; reads the common typed date forms, not everything dateutil guesses; and takes a path, not an attached file's bare name."
     },
     "analyze_image": {
       "outcome": "ported"

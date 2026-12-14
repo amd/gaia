@@ -62,6 +62,19 @@ struct GAIA_API DirectoryIndexReport {
     bool stopped = false;
 };
 
+/// One sheet of a workbook: rows of cell text, blank rows left out. A date cell reads as
+/// YYYY-MM-DD and a percent cell as "12.5%".
+struct GAIA_API SheetTable {
+    std::string name;
+    std::vector<std::vector<std::string>> rows;
+    bool tooWide = false;  // values past the column limit were not read
+};
+
+/// Every sheet of an .xlsx workbook, in workbook order; `active` gets the index of the sheet
+/// it opens on. Throws std::runtime_error when the file is not a readable workbook or is
+/// larger than the reader's limits.
+GAIA_API std::vector<SheetTable> readXlsxTables(const std::string& path, size_t* active = nullptr);
+
 class GAIA_API DocumentIndex {
 public:
     /// @param embed  Vector embedder, or empty for keyword-only retrieval.

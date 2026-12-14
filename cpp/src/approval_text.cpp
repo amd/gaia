@@ -57,6 +57,10 @@ std::string outcomeOf(const std::string& tool, const json& r) {
     if (tool == "file_search" && number("total")) {
         return "Found " + counted(r["total"].get<long long>(), "match", "matches");
     }
+    if (tool == "analyze_data_file" && number("row_count")) {
+        const std::string file = r.contains("file") && r["file"].is_string() ? r["file"].get<std::string>() : "the file";
+        return "Analyzed " + counted(r["row_count"].get<long long>(), "row", "rows") + " of " + file;
+    }
     if (tool == "browse_directory" && number("total")) {
         return "Listed " + counted(r["total"].get<long long>(), "item", "items") + " in " + name;
     }
@@ -269,6 +273,7 @@ std::string toolNarration(const std::string& tool, const json& args) {
         return (tool == "tree" ? "Mapping the folders under " : "Listing ") + folder;
     }
     if (tool == "file_info") return "Inspecting " + argOf(args, "path");
+    if (tool == "analyze_data_file") return "Working out the figures in " + argOf(args, "file_path");
     if (tool == "create_table") return "Creating the " + argOf(args, "table_name") + " table";
     if (tool == "insert_data") return "Adding rows to the " + argOf(args, "table_name") + " table";
     if (tool == "query_data") return "Querying the scratchpad";

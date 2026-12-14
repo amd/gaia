@@ -1030,10 +1030,17 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
     return out;
 }
 
-std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& path) {
+struct LoadedSheet {
+    std::string name;
+    std::vector<std::vector<std::string>> rows;
+    bool tooWide = false;
+};
+
+// Every sheet of a workbook as rows of cell text. `active` is the sheet the workbook opens on.
+std::vector<LoadedSheet> loadXlsxSheets(const std::string& path, OfficeBudget& budget, size_t* active = nullptr) {
     ZipArchive zip(path, "Excel", ".xlsx");
     const std::string fileName = fs::path(path).filename().u8string();
-    OfficeBudget budget("Excel", fileName);
+    size_t activeTab = 0;
     std::vector<std::string> sharedStrings;
     const std::string ssEntry = zip.resolve("xl/sharedStrings.xml");
     if (!ssEntry.empty()) sharedStrings = parseSharedStrings(zip.readEntry(ssEntry), budget);
@@ -1061,6 +1068,11 @@ std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& pat
         size_t pos = 0;
         while (nextXmlTag(wbXml, pos, tag)) {
             pos = tag.end;
+            if (!tag.closing && tag.local == "workbookView") {
+                size_t tab = 0;
+                const std::string tabAttr = extractXmlAttr(tag.attrs, "activeTab");
+                if (parseUnsignedDecimal(tabAttr, 100000, tab)) activeTab = tab;
+            }
             if (tag.closing || tag.local != "sheet") continue;
             const std::string name = extractXmlAttr(tag.attrs, "name");
             std::string rId = extractXmlAttr(tag.attrs, "r:id");
@@ -1092,11 +1104,24 @@ std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& pat
         throw std::runtime_error("Can't read Excel file " + fileName + ": it is not a valid .xlsx workbook.");
     }
 
-    std::vector<std::pair<int, std::string>> pages;
+    std::vector<LoadedSheet> loaded;
     for (const auto& sheet : sheets) {
-        bool tooWide = false;
-        auto rows = parseWorksheetRows(zip.readEntry(sheet.entry), sharedStrings, styleKinds, budget, tooWide);
-        std::string text = formatSheetText(sheet.name, std::move(rows), budget);
+        LoadedSheet one;
+        one.name = sheet.name;
+        one.rows = parseWorksheetRows(zip.readEntry(sheet.entry), sharedStrings, styleKinds, budget, one.tooWide);
+        loaded.push_back(std::move(one));
+    }
+    if (active) *active = activeTab < loaded.size() ? activeTab : 0;
+    return loaded;
+}
+
+std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& path) {
+    const std::string fileName = fs::path(path).filename().u8string();
+    OfficeBudget budget("Excel", fileName);
+    std::vector<std::pair<int, std::string>> pages;
+    for (auto& sheet : loadXlsxSheets(path, budget)) {
+        const bool tooWide = sheet.tooWide;
+        std::string text = formatSheetText(sheet.name, std::move(sheet.rows), budget);
         if (tooWide && !text.empty()) {
             text += "\nNote: this sheet has values past column " + std::to_string(kMaxSpreadsheetColumns) +
                     "; those columns were not read.";
@@ -2005,6 +2030,15 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         return {{"status", "success"}, {"documents", items}, {"retrieval", mode}};
     };
     registry.registerTool(std::move(list));
+}
+
+std::vector<SheetTable> readXlsxTables(const std::string& path, size_t* active) {
+    OfficeBudget budget("Excel", fs::path(path).filename().u8string());
+    std::vector<SheetTable> out;
+    for (auto& sheet : loadXlsxSheets(path, budget, active)) {
+        out.push_back({std::move(sheet.name), std::move(sheet.rows), sheet.tooWide});
+    }
+    return out;
 }
 
 }  // namespace gaia

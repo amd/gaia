@@ -113,6 +113,7 @@ var toolPhrases = map[string]toolPhrase{
 	"browse_directory":          {With: "Listing %s", Without: "Listing this folder", Arg: "path"},
 	"tree":                      {With: "Mapping the folders under %s", Without: "Mapping the folders here", Arg: "path"},
 	"file_info":                 {With: "Inspecting %s", Without: "Inspecting a file", Arg: "path"},
+	"analyze_data_file":         {With: "Working out the figures in %s", Without: "Working out the figures", Arg: "file_path"},
 	"create_table":              {With: "Setting up a scratchpad for %s", Without: "Setting up a scratchpad", Arg: "table_name"},
 	"insert_data":               {With: "Adding rows to %s", Without: "Adding rows to the scratchpad", Arg: "table_name"},
 	"query_data":                {Without: "Querying the scratchpad"},

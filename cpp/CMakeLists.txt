@@ -300,6 +300,7 @@ add_library(gaia_core
     src/sse_parser.cpp
     src/process.cpp
     src/file_tools.cpp
+    src/data_analysis.cpp
     src/folder_tools.cpp
     src/scratchpad.cpp
     src/ignore.cpp
@@ -752,6 +753,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_process.cpp
         tests/test_process_posix.cpp
         tests/test_file_tools.cpp
+        tests/test_data_analysis.cpp
         tests/test_folder_tools.cpp
         tests/test_scratchpad.cpp
         tests/test_ignore.cpp

@@ -339,6 +339,7 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Files | `file_read`, `file_search` | Free | Always |
 | Files | `file_write`, `file_edit` | Ask | Always |
 | Files | `browse_directory` (one folder's entries with size and date), `tree` (a folder drawn to a depth, 400 entries at most; folder links are named, not entered), `file_info` (size, date and kind of a file, lines of a text file, width and height of a PNG, GIF or JPEG; a folder's count, total size and commonest types) | Free | Always, on demand |
+| Data files | `analyze_data_file` (statistics per column, totals per group, spending by category and totals per month or quarter from a CSV, TSV or `.xlsx` file; one sheet at a time) | Free inside the working folders | On demand |
 | Scratchpad | `create_table`, `insert_data`, `query_data`, `list_tables`, `drop_table` (SQLite tables in `scratchpad.db` in GAIA's folder, shared with the Python agent; a query is one read-only `SELECT`, 500 rows at most, stopped after 20 seconds) | Free | Not with `--bare` or on the compact tier; on demand |
 | Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check | Always |
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
