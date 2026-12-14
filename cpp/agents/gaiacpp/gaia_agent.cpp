@@ -1777,6 +1777,12 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     flagPlantedInstructions(name, result);
 }
 
+std::string GaiaAgent::skillsPromptPart() const { return skills_ ? skills_->renderPrompt() : std::string(); }
+
+std::string GaiaAgent::memoryPromptPart() const {
+    return memory_ && !memoryOff() ? memory_->promptBlock() : std::string();
+}
+
 bool GaiaAgent::needsPerson(const std::string& tool) const {
     if (needsPersonToApprove(tool)) return true;
     return questionUnanswered_.load() && toolRisk(tool) != "read";

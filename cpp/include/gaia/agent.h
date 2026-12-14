@@ -223,6 +223,7 @@ public:
     /// Clear conversation history (start a fresh topic).
     void clearHistory() {
         conversationHistory_.clear();
+        turnsRemoved_ = 0;
         toldHistoryDropped_ = false;
         toldNoteNotPlaced_ = false;
         foldedPrefix_.reset();
@@ -237,6 +238,15 @@ public:
     /// started with: folded into a summary or dropped. A host that knows the
     /// history's length before the turn finds the turn's own messages from it.
     size_t messagesRemovedLastTurn() const { return removedLastTurn_; }
+
+    /// What the next model call holds, in tokens by kind, for a context meter: `window`,
+    /// `reply_reserve`, `system` (with `skills` and `memory` as parts of it), `tools`
+    /// (`tool_definitions` being the schemas' share), `documents`, `history`, `query`,
+    /// `used` (their sum), `history_budget`, `history_used`, `turns_in_view`,
+    /// `turns_hidden`, `turns_summarized`, and `at_risk` / `at_risk_tokens`: the turns
+    /// that leave the model's view next. Sizes are the model's own count once a turn has
+    /// measured it, else an estimate. Call between turns, on the thread that runs them.
+    json contextUsage(const std::string& query = "");
 
     /// Get a snapshot of the current conversation history (for session persistence).
     /// Returns a copy to avoid races with processQuery() on another thread.
@@ -766,6 +776,11 @@ private:
     /// this call left it, so a stored output of the call can tell when it is out of date.
     json executeTool(const std::string& toolName, const json& toolArgs, const std::string& callId = "");
 
+    /// The parts of getSystemPrompt() that installed skills and remembered facts take, for
+    /// contextUsage(). Default: none.
+    virtual std::string skillsPromptPart() const { return ""; }
+    virtual std::string memoryPromptPart() const { return ""; }
+
     /// Compose the full system prompt from parts, using a live config snapshot.
     std::string composeSystemPrompt() const;
 
@@ -963,6 +978,8 @@ private:
     // Tokens per byte of prompt text, measured on the last turn; 0 until then.
     double tokensPerByte_ = 0;
     size_t removedLastTurn_ = 0;
+    // Turns that left the front of the history since it was last set or cleared (contextUsage).
+    size_t turnsRemoved_ = 0;
     // A summary call is running: thinking off, and at most this many seconds.
     int sideCallTimeoutSec_ = 0;
     // set_reasoning_effort's choice: sent instead of the configured effort until the turn ends.

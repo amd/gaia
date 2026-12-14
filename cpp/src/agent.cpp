@@ -44,6 +44,8 @@ namespace gaia {
 namespace {
 // How much of each tool result the turn's record keeps for the checks that read it.
 constexpr size_t kRecordedOutputChars = 20000;
+// How often a streamed reply reports its writing speed.
+constexpr std::chrono::milliseconds kWritingSpeedInterval{500};
 
 // The time kept back for the closing answer under a time limit: 8% of it, at least 30 s, but never
 // more than a quarter, so a 30 s task still gets most of its time to work.
@@ -1141,8 +1143,34 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             nextReport = now + std::chrono::seconds(2);
             console_->printReasoningProgress(reasonedWords);
         };
+        // Live writing speed. Only llama.cpp's GGUF builds stream exactly one token a piece.
+        struct WritingSpeed {
+            bool on = false;
+            int written = 0;
+            std::optional<std::chrono::steady_clock::time_point> first;
+            std::chrono::steady_clock::time_point next;
+        } speed;
+        {
+            const std::string model = detail::lowerAscii(detail::trim(cfg.modelId));
+            speed.on = model.size() > 5 && model.compare(model.size() - 5, 5, "-gguf") == 0;
+        }
+        auto countWritten = [this, &speed] {
+            if (!speed.on) return;
+            const auto now = std::chrono::steady_clock::now();
+            if (!speed.first) {
+                speed.first = now;
+                speed.next = now + kWritingSpeedInterval;
+                return;
+            }
+            ++speed.written;
+            if (now < speed.next) return;
+            speed.next = now + kWritingSpeedInterval;
+            console_->printWritingSpeed(
+                speed.written, std::chrono::duration_cast<std::chrono::milliseconds>(now - *speed.first).count());
+        };
         lemonade_.setReasoningCallback([&](const std::string& piece) {
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
+            if (!piece.empty()) countWritten();
             reasonedBytes += piece.size();
             // Kept to send back with the reply; past 256 KB (a runaway), the latest part.
             if (cfg.resendReasoning) {
@@ -1174,8 +1202,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             [this](const std::string& tool, const ToolCallDraft& draft) {
                 console_->printToolDraft(tool, draft.text, draft.target);
             });
-        lemonade_.setToolCallCallback([this, &drafts, nativeTools, &acted](const ToolCall& call) {
+        lemonade_.setToolCallCallback([this, &drafts, nativeTools, &acted, &speed](const ToolCall& call) {
             acted = true;
+            speed.on = false;  // a tool call's argument pieces aren't one token each
             reasoningStopped_ = false;  // a tool call has begun: never stopped now
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             if (nativeTools) drafts.onToolCall(call);
@@ -1205,8 +1234,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
-                [this, &accumulated, &inThink, &heldTag, &countReasoning](const std::string& token) {
+                [this, &accumulated, &inThink, &heldTag, &countReasoning, &countWritten](const std::string& token) {
                     if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
+                    if (!token.empty()) countWritten();
                     // Answer text in the same network chunk as the reasoning that passed the budget:
                     // the reply has begun, so it is not stopped.
                     reasoningStopped_ = false;
@@ -2057,6 +2087,170 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
     while (!notes.empty() && std::isspace(static_cast<unsigned char>(notes.back()))) notes.pop_back();
     if (notes.empty()) throw std::runtime_error("the model returned an empty summary");
     return hs::fitNotes(notes, notesCap);
+}
+
+namespace {
+// History this full warns that the next turns will push the oldest out.
+constexpr double kHistoryWarnFraction = 0.75;
+
+// Tool results that are a document's text rather than a tool's own output.
+bool isDocumentTool(const std::string& name) {
+    return name == "query_documents" || name == "file_read";
+}
+
+// The tool a result message answers, "" when it is not a result.
+std::string resultToolName(const Message& m) {
+    if (!isToolResultMessage(m)) return "";
+    if (m.name && !m.name->empty()) return *m.name;
+    static const std::string kPrefix = "[Result from ";
+    if (m.content.rfind(kPrefix, 0) != 0) return "";
+    const size_t end = m.content.find_first_of("] \n", kPrefix.size());
+    return m.content.substr(kPrefix.size(), end == std::string::npos ? std::string::npos : end - kPrefix.size());
+}
+
+// The text of one history message that reaches the model.
+std::string modelText(const Message& m) {
+    std::string text = m.content;
+    if (m.parts) {
+        for (const auto& part : *m.parts) {
+            if (part.kind == ContentPart::Kind::TEXT && part.text != m.content) text += "\n" + part.text;
+        }
+    }
+    for (const auto& call : m.toolCalls) text += "\n" + call.name + " " + call.arguments;
+    return text;
+}
+
+// A turn's question in at most 60 characters, for the list of turns about to leave.
+std::string turnPreview(const std::vector<Message>& messages, size_t from, size_t to) {
+    for (size_t i = from; i < to; ++i) {
+        if (!startsTurn(messages[i])) continue;
+        Message copy = messages[i];
+        stripOpening(copy);
+        std::string text = openingText(copy);
+        static const std::string kFenceEnd = "[End GAIA Memory Context";
+        if (const size_t fence = text.find(kFenceEnd); fence != std::string::npos) {
+            const size_t close = text.find("]", fence);
+            text = close == std::string::npos ? "" : text.substr(close + 1);
+        }
+        std::string flat;
+        bool gap = false;
+        for (const char c : text) {
+            if (std::isspace(static_cast<unsigned char>(c))) {
+                gap = !flat.empty();
+                continue;
+            }
+            if (gap) flat += ' ';
+            gap = false;
+            flat += c;
+        }
+        if (flat.empty()) continue;
+        size_t characters = 0, cut = flat.size();
+        for (size_t at = 0; at < flat.size(); ++at) {
+            if ((static_cast<unsigned char>(flat[at]) & 0xC0) == 0x80) continue;
+            if (characters++ == 59) {
+                cut = at;
+                break;
+            }
+        }
+        // Cut only when more than one character follows, so the mark never replaces just one.
+        if (cut < flat.size()) {
+            size_t rest = 0;
+            for (size_t at = cut; at < flat.size(); ++at) rest += (static_cast<unsigned char>(flat[at]) & 0xC0) != 0x80;
+            if (rest > 1) return flat.substr(0, cut) + "\xE2\x80\xA6";
+        }
+        return flat;
+    }
+    return "(a turn with no question text)";
+}
+}  // namespace
+
+json Agent::contextUsage(const std::string& query) {
+    const AgentConfig cfg = config();
+    const int window = turnWindow(cfg, runsOnHostedProvider(cfg));
+    const double perByte = tokensPerByte_;
+    const auto count = [perByte](const std::string& text) -> long {
+        if (text.empty()) return 0;
+        if (perByte > 0) return static_cast<long>(std::ceil(static_cast<double>(text.size()) * perByte));
+        return estimateTokens(text);
+    };
+    const std::string prompt = composeSystemPromptFor(cfg);
+    const std::string schemas = cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump() : "";
+    const long toolDefinitions = count(schemas);
+    const int reserve = window > 0 ? (std::min)(cfg.maxTokens > 0 ? cfg.maxTokens : window / 4, window / 4) : 0;
+    long budget = 0;
+    if (window > 0) {
+        // As a turn fits it: a chat that summarizes leaves room for the prompt and tools; one whose
+        // window is too small to summarize in, or that doesn't, drops turns against the whole room.
+        const long folding = cfg.historyCompaction ? historyBudget(cfg, window, prompt.size() + schemas.size()) : 0;
+        budget = folding >= kMinSummaryBudget ? folding : historyRoom(window, cfg.maxTokens);
+        budget = (std::max)(budget - count(query), 0L);
+    }
+
+    const std::vector<Message> messages = history();
+    std::vector<size_t> starts;
+    for (size_t i = 0; i < messages.size(); ++i) {
+        if (startsTurn(messages[i])) starts.push_back(i);
+    }
+    // Anything before the first question belongs to the first turn.
+    if (!messages.empty() && (starts.empty() || starts.front() != 0)) starts.insert(starts.begin(), 0);
+    const auto turnEnd = [&](size_t turn) { return turn + 1 < starts.size() ? starts[turn + 1] : messages.size(); };
+    std::vector<long> cost(starts.size(), 0);
+    long total = 0;
+    for (size_t t = 0; t < starts.size(); ++t) {
+        for (size_t i = starts[t]; i < turnEnd(t); ++i) cost[t] += count(modelText(messages[i]));
+        total += cost[t];
+    }
+    // The oldest turns leave first once the rest no longer fits; the newest always stays. With no
+    // known window nothing is cut, so everything is in view.
+    size_t firstInView = 0;
+    long used = total;
+    if (window > 0) {
+        while (firstInView + 1 < starts.size() && used > budget) used -= cost[firstInView++];
+        if (budget <= 0) {
+            firstInView = starts.size();
+            used = 0;
+        }
+    }
+
+    std::string documents, toolText, chat;
+    for (size_t i = firstInView < starts.size() ? starts[firstInView] : messages.size(); i < messages.size(); ++i) {
+        const Message& m = messages[i];
+        const std::string tool = resultToolName(m);
+        std::string& into = !tool.empty() ? (isDocumentTool(tool) ? documents : toolText)
+                            : !m.toolCalls.empty() ? toolText
+                                                   : chat;
+        into += modelText(m) + "\n";
+    }
+    const bool summarized = !messages.empty() && hs::carriesSummary(openingText(messages.front()));
+    json usage = {{"window", window},
+                  {"reply_reserve", reserve},
+                  {"system", count(prompt)},
+                  {"skills", count(skillsPromptPart())},
+                  {"memory", count(memoryPromptPart())},
+                  {"tools", toolDefinitions + count(toolText)},
+                  {"tool_definitions", toolDefinitions},
+                  {"documents", count(documents)},
+                  {"history", count(chat)},
+                  {"query", count(query)},
+                  {"history_budget", budget},
+                  {"history_used", used},
+                  {"turns_in_view", starts.size() - firstInView},
+                  {"turns_hidden", firstInView + (summarized ? 0 : turnsRemoved_)},
+                  {"turns_summarized", summarized ? turnsRemoved_ : 0},
+                  {"at_risk", json::array()},
+                  {"at_risk_tokens", 0}};
+    if (budget > 0 && static_cast<double>(used) >= static_cast<double>(budget) * kHistoryWarnFraction) {
+        long remaining = used, leaving = 0;
+        for (size_t t = firstInView; t + 1 < starts.size() && remaining > budget / 2; ++t) {
+            remaining -= cost[t];
+            leaving += cost[t];
+            usage["at_risk"].push_back(turnPreview(messages, starts[t], turnEnd(t)));
+        }
+        usage["at_risk_tokens"] = leaving;
+    }
+    usage["used"] = usage["system"].get<long>() + usage["tools"].get<long>() + usage["documents"].get<long>() +
+                    usage["history"].get<long>() + usage["query"].get<long>();
+    return usage;
 }
 
 bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
@@ -3407,6 +3601,7 @@ void Agent::setHistory(std::vector<Message> history) {
         throw std::runtime_error("Cannot set history while processQuery() is running");
     }
     repairToolCallPairing(history);
+    turnsRemoved_ = 0;
     // Ids a saved history names were another process's; a new output must not answer to one.
     long long named = 0;
     for (const auto& m : history) {
@@ -3825,6 +4020,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     for (const auto& m : turnMessages) {
         messages.push_back(m);
     }
+    // For contextUsage(): how many turns the history held before this turn fitted it to the window.
+    const size_t messagesAtStart = messages.size();
+    size_t turnsAtStart = 0;
+    for (const auto& m : messages) turnsAtStart += startsTurn(m) ? 1 : 0;
 
     const std::string userInput = summarizeUserInput(turnMessages);
     turnRequest_ = textForChecks(userInput);
@@ -5449,6 +5648,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const bool cutFront = beforePrune > messages.size();
     removedFront += beforePrune - messages.size();
     removedLastTurn_ = removedFront;
+    {
+        // What is left of the messages the turn began with comes first; the rest is this turn's own.
+        const size_t survivors = (std::min)(messagesAtStart - (std::min)(messagesAtStart, removedFront), messages.size());
+        size_t turnsLeft = 0;
+        for (size_t i = 0; i < survivors; ++i) turnsLeft += startsTurn(messages[i]) ? 1 : 0;
+        turnsRemoved_ += turnsAtStart > turnsLeft ? turnsAtStart - turnsLeft : 0;
+    }
     repairToolCallPairing(messages);
     // Without it the model denies what the missing turns said.
     if (cutFront && !noteHiddenTurns(messages) && !toldNoteNotPlaced_) {

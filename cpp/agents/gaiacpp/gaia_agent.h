@@ -183,6 +183,8 @@ public:
 
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
+    std::string skillsPromptPart() const override;
+    std::string memoryPromptPart() const override;
     ToolInfo reasoningEffortTool();
     ToolInfo requestUserInputTool();
 

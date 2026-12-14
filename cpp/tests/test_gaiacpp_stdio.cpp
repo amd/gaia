@@ -614,6 +614,35 @@ TEST_F(GaiacppStdio, EachCallLemonadeCountedMovesTheContextMeter) {
     EXPECT_EQ(used, (std::vector<int>{1207, 1507}));
 }
 
+// The terminal app's context meter: sent after each turn, just before its last event.
+TEST_F(GaiacppStdio, EachTurnEndsWithWhatTheNextMessageWillFindInTheWindow) {
+    mock_.pushResponse(answer("One."));
+    mock_.pushResponse(answer("Two."));
+    start();
+    ask("first question");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    ask("second question");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    std::vector<json> meters;
+    const auto all = events();
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (all[i].value("type", "") != "context_usage") continue;
+        meters.push_back(all[i]);
+        ASSERT_LT(i + 1, all.size());
+        EXPECT_EQ(all[i + 1].value("type", ""), "final") << "the meter comes just before the turn's last event";
+    }
+    ASSERT_EQ(meters.size(), 2u);
+    const json wire = wireFixture();
+    for (const auto& f : wire["events"]["context_usage"]["fields"]) {
+        EXPECT_TRUE(meters[0].contains(f.get<std::string>())) << f;
+    }
+    EXPECT_EQ(meters[0]["turns_in_view"], 1) << meters[0].dump();
+    EXPECT_EQ(meters[1]["turns_in_view"], 2);
+    EXPECT_GT(meters[1]["history"].get<long>(), meters[0]["history"].get<long>());
+    EXPECT_GT(meters[0]["window"].get<long>(), 0);
+    expectCanonical(all);
+}
+
 TEST_F(GaiacppStdio, AToolTurnReportsCallThenResultThenFinal) {
     const fs::path notes = work_ / "notes.txt";
     std::ofstream(notes) << "remember the milk";

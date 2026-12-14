@@ -287,6 +287,9 @@ public:
         emit({{"type", "status"}, {"phase", "reasoning"}, {"words", words},
               {"message", "Reasoning - " + std::to_string(words) + (words == 1 ? " word so far" : " words so far")}});
     }
+    void printWritingSpeed(int tokens, long long ms) override {
+        emit({{"type", "speed"}, {"tokens", tokens}, {"ms", ms}});
+    }
     void printToolDraft(const std::string& tool, const std::string& text, const std::string& target) override {
         json ev = {{"type", "draft"}, {"tool", tool}, {"text", text}};
         if (!target.empty()) ev["target"] = target;
@@ -326,6 +329,8 @@ private:
 struct Session {
     std::string id;
     bool temporary = false;  // no session_id: dropped after its one turn
+    // Made for this turn (first use, a restart, or its place was taken): what the chat approved before is gone.
+    std::atomic<bool> freshlyBuilt{false};
     std::mutex agentMu;      // held to swap `agent` and by readers on other threads
     std::unique_ptr<GaiaAgent> agent;
     std::unique_lock<std::timed_mutex>* turnLock = nullptr;  // the working-folder lock while this chat holds it
@@ -808,6 +813,7 @@ private:
         }
         auto s = std::make_shared<Session>();
         s->id = id;
+        s->freshlyBuilt = true;
         sessions_[id] = s;
         return s;
     }
@@ -1578,6 +1584,22 @@ private:
             if (!s) return;
             sendJson(res, 200, grantsBody(*s, sid));
         });
+        // Ends a chat: its agent goes, and with it the MCP servers it started.
+        server_.Delete(R"(/v1/gaia/sessions/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            const std::string sid = req.matches[1];
+            if (!validSessionId(sid)) return sendDetail(res, 400, "Invalid session id");
+            auto s = findSession(sid);
+            if (!s) return sendDetail(res, 404, "No session " + sid + " exists; it may have ended already.");
+            // Claimed as a turn claims it, so no turn can start on a chat that is going.
+            bool idle = false;
+            if (!s->busy.compare_exchange_strong(idle, true)) {
+                return sendDetail(res, 409,
+                                  "Session " + sid + " is running a turn. Cancel it, then delete the session again.");
+            }
+            dropSession(sid);
+            sendJson(res, 200, {{"session_id", sid}, {"deleted", true}});
+        });
         server_.Delete(R"(/v1/gaia/sessions/([^/]+)/grants)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             const std::string sid = req.matches[1];
@@ -2266,6 +2288,16 @@ private:
                 dropDetachedReads(history, gone, s->agent->workingFolder());
                 s->agent->setHistory(history);
                 const size_t before = s->agent->history().size();
+                if (hasTurns) {
+                    // Before the answer, so the app's meter fills during a long turn. A meter never fails a turn.
+                    try {
+                        json live = s->agent->contextUsage(text);
+                        live["type"] = "context_usage";
+                        run->push(live);
+                    } catch (const std::exception& e) {
+                        std::cerr << "turn " << run->id << ": could not measure the context: " << e.what() << std::endl;
+                    }
+                }
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 GaiaAgent* liveAgent = s->agent.get();
                 liveAgent->setToolRunner([this, s, run](const ToolInfo* tool, const std::function<json()>& runTool) -> json {
@@ -2463,6 +2495,16 @@ private:
                                      {"notice", ""}};
             }
             if (!withheld.empty() && terminal.value("type", "") == "final") terminal["withheld_tools"] = withheld;
+            // What the next message will find in the window. A failure notice is not a turn the next one carries.
+            if (started && s->agent && !run->cancelled && terminal.value("type", "") == "final" &&
+                !terminal.value("failed", false)) {
+                try {
+                    terminal["context"] = s->agent->contextUsage();
+                } catch (const std::exception& e) {
+                    terminal["context_error"] = std::string("GAIA couldn't measure this chat's context: ") + e.what();
+                }
+            }
+            if (!s->temporary && s->freshlyBuilt.exchange(false)) terminal["session_created"] = true;
             {
                 std::string outcome = "answered";
                 std::string why;

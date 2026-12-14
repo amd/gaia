@@ -457,6 +457,7 @@ TEST_F(GaiacppSidecar, EveryTokenRouteRefusesAMissingOrWrongToken) {
         {"POST", "/v1/gaia/sessions/s1/internet"},
         {"GET", "/v1/gaia/sessions/s1/grants"},
         {"DELETE", "/v1/gaia/sessions/s1/grants"},
+        {"DELETE", "/v1/gaia/sessions/s1"},
         {"GET", "/v1/gaia/sessions/s1/tools"},
     };
     const std::vector<std::pair<std::string, httplib::Headers>> badAuth = {
@@ -798,6 +799,36 @@ std::string contentPieces(const std::vector<std::string>& pieces) {
     return stream + "data: [DONE]\n\n";
 }
 }  // namespace
+
+// The Agent UI's speed tile: tokens after the first, and the time since it.
+TEST_F(GaiacppSidecar, AGgufModelsStreamReportsHowFastItIsWriting) {
+    mock().enableSseStreaming(true);
+    const std::vector<std::string> pieces = {"One", " two", " three", " four", " five", " six", " seven", " eight"};
+    mock().pushPacedSseStream(contentPieces(pieces), 150);
+    mock().pushPacedSseStream(contentPieces(pieces), 150);
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-speed", "count", {{"session_id", "chat-speed"}, {"model", "Tiny-Test-GGUF"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    int reports = 0;
+    int lastTokens = 0;
+    for (const auto& e : t.events()) {
+        if (e.value("type", "") != "speed") continue;
+        ++reports;
+        ASSERT_TRUE(e["tokens"].is_number_integer() && e["ms"].is_number_integer()) << e.dump();
+        EXPECT_GT(e["tokens"].get<int>(), lastTokens) << "the count only grows";
+        lastTokens = e["tokens"].get<int>();
+        EXPECT_LE(lastTokens, static_cast<int>(pieces.size()) - 1) << "the first piece starts the clock";
+        EXPECT_GE(e["ms"].get<int>(), 400) << e.dump();
+    }
+    EXPECT_GE(reports, 1) << t.describe();
+    EXPECT_LE(reports, 3) << "about twice a second, not once a token";
+
+    // A model whose stream may batch tokens is not measured.
+    Turn other(port_, queryBody("run-speed-2", "count", {{"session_id", "chat-speed-2"}, {"model", "hosted-model"}}));
+    ASSERT_TRUE(other.waitDone()) << other.describe();
+    EXPECT_EQ(indexOf(other.events(), "speed"), -1) << other.describe();
+}
 
 TEST_F(GaiacppSidecar, ThinkingInsideThinkTagsShowsReasoningProgress) {
     mock().enableSseStreaming(true);
@@ -1629,9 +1660,30 @@ TEST_F(GaiacppSidecar, ReadOnlyToolStreamsToolCallThenResultThenFinal) {
     EXPECT_EQ(events.back()["usage"]["input_tokens"], 240);
     EXPECT_EQ(events.back()["usage"]["tokens"], 16) << events.back()["usage"].dump();
     EXPECT_EQ(events.back()["usage"]["cached_tokens"], 0);
-    EXPECT_FALSE(events.back().contains("context"));
-    EXPECT_NE(events.back().value("context_error", "").find("gaiacpp doesn't report"), std::string::npos)
-        << "the context meter is told why it has no measurement: " << events.back().dump();
+    // The context meter: what the next message will find in the window, by kind.
+    EXPECT_FALSE(events.back().contains("context_error")) << events.back().dump();
+    ASSERT_TRUE(events.back().contains("context") && events.back()["context"].is_object()) << events.back().dump();
+    const json& meter = events.back()["context"];
+    for (const char* key : {"window", "reply_reserve", "system", "skills", "memory", "tools", "tool_definitions",
+                            "documents", "history", "query", "used", "history_budget", "history_used",
+                            "turns_in_view", "turns_hidden", "turns_summarized", "at_risk_tokens"}) {
+        ASSERT_TRUE(meter.contains(key) && meter[key].is_number_integer()) << key << ": " << meter.dump();
+        EXPECT_GE(meter[key].get<long>(), 0) << key;
+    }
+    EXPECT_TRUE(meter["at_risk"].is_array() && meter["at_risk"].empty()) << meter.dump();
+    EXPECT_GT(meter["window"].get<long>(), 0);
+    EXPECT_GT(meter["system"].get<long>(), 0);
+    EXPECT_EQ(meter["tool_definitions"], 0) << "this model reads its tools from the prompt, not a schema";
+    EXPECT_EQ(meter["tools"], 0) << "a document that was read counts as a document, not as tool output";
+    EXPECT_GT(meter["documents"].get<long>(), 0) << "the file that was read is a document in the window";
+    EXPECT_GT(meter["history"].get<long>(), 0) << "the question and the answer";
+    EXPECT_EQ(meter["query"], 0) << "the next message is not written yet";
+    EXPECT_EQ(meter["turns_in_view"], 1);
+    EXPECT_EQ(meter["turns_hidden"], 0);
+    EXPECT_EQ(meter["used"].get<long>(), meter["system"].get<long>() + meter["tools"].get<long>() +
+                                             meter["documents"].get<long>() + meter["history"].get<long>());
+    EXPECT_LE(meter["skills"].get<long>() + meter["memory"].get<long>(), meter["system"].get<long>());
+    EXPECT_LT(meter["history_used"].get<long>(), meter["history_budget"].get<long>());
 
     auto sent = modelRequests();
     ASSERT_EQ(sent.size(), 2u);
@@ -4152,6 +4204,18 @@ TEST_F(GaiacppSidecar, AWholeChatIsSummarizedOnceAndTheTurnComesBackAsSaid) {
         const auto events = t.events();
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
         ASSERT_EQ(summaryCalls(), 1u) << t.describe();
+        // Before the answer the meter says what will not fit; after it, what was summarized.
+        const int live = indexOf(events, "context_usage");
+        ASSERT_GE(live, 0) << t.describe();
+        EXPECT_LT(live, indexOf(events, "token") >= 0 ? indexOf(events, "token") : static_cast<int>(events.size()));
+        EXPECT_GT(events[live]["query"].get<long>(), 0) << events[live].dump();
+        EXPECT_GT(events[live]["turns_hidden"].get<long>(), 0) << events[live].dump();
+        EXPECT_LE(events[live]["history_used"].get<long>(), events[live]["history_budget"].get<long>());
+        EXPECT_EQ(events[live]["turns_in_view"].get<long>() + events[live]["turns_hidden"].get<long>(), 12);
+        const json& meter = events.back()["context"];
+        EXPECT_GT(meter["turns_summarized"].get<long>(), 0) << meter.dump();
+        EXPECT_EQ(meter["turns_hidden"], 0) << "summarized turns are not lost ones: " << meter.dump();
+        EXPECT_EQ(meter["turns_in_view"].get<long>() + meter["turns_summarized"].get<long>(), 13) << meter.dump();
         said = events.back()["model_messages"];
         ASSERT_TRUE(said.is_array() && said.size() >= 2) << said.dump().substr(0, 500);
         const std::string first = said[0].value("content", "");
@@ -4203,6 +4267,75 @@ TEST_F(GaiacppSidecar, WithoutTurnsCompleteAFittedChatIsNeverSummarized) {
     for (const auto& b : mock().receivedBodies()) {
         EXPECT_EQ(b.find("GAIA summary"), std::string::npos) << "a fitted chat is the app's to cut";
     }
+    // Turns that no longer fit are reported as hidden, and the oldest left in view as the next to go.
+    const json meter = t.events().back()["context"];
+    EXPECT_GT(meter["turns_hidden"].get<long>(), 0) << meter.dump();
+    EXPECT_EQ(meter["turns_summarized"], 0) << meter.dump();
+    EXPECT_EQ(meter["turns_in_view"].get<long>() + meter["turns_hidden"].get<long>(), 13) << meter.dump();
+    ASSERT_FALSE(meter["at_risk"].empty()) << meter.dump();
+    const std::string preview = meter["at_risk"][0].get<std::string>();
+    EXPECT_EQ(preview.rfind("Notes, part ", 0), 0u) << preview;
+    EXPECT_LE(preview.size(), 62u) << "sixty characters, the last a three-byte mark";
+    EXPECT_GT(meter["at_risk_tokens"].get<long>(), 0);
+}
+
+TEST_F(GaiacppSidecar, DeletingASessionEndsItAndABusyOneIsRefused) {
+    mock().pushResponse(answerReply("One."));
+    mock().pushResponse(toolReply("request_user_input", {{"message", "Which folder?"}}));
+    mock().pushResponse(answerReply("Back."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    auto none = send("DELETE", "/v1/gaia/sessions/chat-gone", bearer());
+    ASSERT_TRUE(none);
+    EXPECT_EQ(none->status, 404) << none->body;
+    auto bad = send("DELETE", "/v1/gaia/sessions/bad%20id", bearer());
+    ASSERT_TRUE(bad);
+    EXPECT_EQ(bad->status, 400) << bad->body;
+    auto unsigned_ = send("DELETE", "/v1/gaia/sessions/chat-gone", {});
+    ASSERT_TRUE(unsigned_);
+    EXPECT_EQ(unsigned_->status, 401) << "the token is needed";
+
+    Turn first(port_, queryBody("gone-1", "hello", {{"session_id", "chat-gone"}}));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_TRUE(send("GET", "/v1/gaia/sessions/chat-gone/tools", bearer())->status == 200);
+
+    // A chat in the middle of a turn is not deleted under it.
+    Turn waiting(port_, queryBody("gone-2", "tidy", {{"session_id", "chat-gone"}}));
+    ASSERT_TRUE(waiting.waitType("needs_input").has_value()) << waiting.describe();
+    auto busy = send("DELETE", "/v1/gaia/sessions/chat-gone", bearer());
+    ASSERT_TRUE(busy);
+    EXPECT_EQ(busy->status, 409) << busy->body;
+    ASSERT_TRUE(send("POST", "/v1/gaia/query/gone-2/cancel", bearer(), "{}"));
+    ASSERT_TRUE(waiting.waitDone(seconds(20))) << waiting.describe();
+
+    auto deleted = send("DELETE", "/v1/gaia/sessions/chat-gone", bearer());
+    ASSERT_TRUE(deleted);
+    ASSERT_EQ(deleted->status, 200) << deleted->body;
+    EXPECT_EQ(json::parse(deleted->body), (json{{"session_id", "chat-gone"}, {"deleted", true}}));
+    EXPECT_EQ(send("GET", "/v1/gaia/sessions/chat-gone/tools", bearer())->status, 404);
+    EXPECT_EQ(send("DELETE", "/v1/gaia/sessions/chat-gone", bearer())->status, 404) << "already gone";
+
+    // The same id starts a new chat, and says so.
+    Turn again(port_, queryBody("gone-3", "hello again", {{"session_id", "chat-gone"}}));
+    ASSERT_TRUE(again.waitDone()) << again.describe();
+    EXPECT_TRUE(again.events().back().value("session_created", false)) << again.describe();
+}
+
+TEST_F(GaiacppSidecar, AChatsFirstTurnSaysItsSessionWasJustMade) {
+    mock().pushResponse(answerReply("One."));
+    mock().pushResponse(answerReply("Two."));
+    mock().pushResponse(answerReply("Alone."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn first(port_, queryBody("made-1", "hello", {{"session_id", "chat-made"}}));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    EXPECT_TRUE(first.events().back().value("session_created", false)) << first.describe();
+    EXPECT_EQ(indexOf(first.events(), "context_usage"), -1) << "the live meter is for a caller that sends turns";
+    Turn second(port_, queryBody("made-2", "again", {{"session_id", "chat-made"}}));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_FALSE(second.events().back().contains("session_created")) << second.describe();
+    // A one-shot run has no chat to keep approvals for.
+    Turn alone(port_, queryBody("made-3", "hello"));
+    ASSERT_TRUE(alone.waitDone()) << alone.describe();
+    EXPECT_FALSE(alone.events().back().contains("session_created")) << alone.describe();
 }
 
 TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowGivesAModelGaiaListsItsOwnSmallestOne) {

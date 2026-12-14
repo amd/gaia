@@ -789,16 +789,25 @@
       }
     },
     "context_usage event": {
-      "outcome": "port",
-      "batch": "B"
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/sidecar.cpp",
+        "text": "live[\"type\"] = \"context_usage\""
+      }
     },
     "speed event": {
-      "outcome": "port",
-      "batch": "B"
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/sidecar.cpp",
+        "text": "{\"type\", \"speed\"}"
+      }
     },
     "session_created event": {
-      "outcome": "port",
-      "batch": "B"
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/sidecar.cpp",
+        "text": "terminal[\"session_created\"] = true"
+      }
     },
     "/skills on stdio": {
       "outcome": "port",
@@ -947,8 +956,7 @@
       "outcome": "ported"
     },
     "DELETE /v1/gaia/sessions/{session_id}": {
-      "outcome": "port",
-      "batch": "B"
+      "outcome": "ported"
     },
     "POST /v1/gaia/sessions/{session_id}/workspace": {
       "outcome": "port",

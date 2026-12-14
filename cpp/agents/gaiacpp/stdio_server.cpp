@@ -799,6 +799,17 @@ void StdioServer::runQuery(const std::string& query, bool events) {
         // Anything else would end the process and the session with it.
         terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}};
     }
+    if (turn && turn->value("status", "success") != "error") {
+        // What the next message will find in the window, before the turn's last event. A meter never fails a turn.
+        try {
+            json usage = agent_.contextUsage();
+            usage["type"] = "context_usage";
+            write(usage);
+        } catch (const std::exception& e) {
+            std::lock_guard<std::mutex> logLock(logMutex_);
+            log() << "[gaiacpp] could not measure the context: " << e.what() << std::endl;
+        }
+    }
     bool waiting;
     {
         // Over before its terminal event goes out: a cancel from here on is for a later query.
