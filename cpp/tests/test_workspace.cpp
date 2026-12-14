@@ -418,6 +418,83 @@ TEST(WorkspaceTest, ConfinedToolsRefuseOutsidePaths) {
     EXPECT_EQ(calls, 1);
 }
 
+#ifndef _WIN32
+TEST(WorkspaceTest, SystemTempFoldersAreAllowedForFileToolsWhileOtherSystemDirsStayClosed) {
+    Dirs d;
+    auto ws = std::make_shared<const Workspace>(std::vector<std::string>{d.work.u8string()});
+    InFolder in(d.work);
+
+    std::mt19937_64 rng(std::random_device{}());
+    const std::string tag = "gaia-ws-temp-" + std::to_string(rng());
+    const fs::path tmpScratch = fs::path("/tmp") / tag;
+    const fs::path osScratch = fs::temp_directory_path() / (tag + "-os");
+    struct Cleanup {
+        fs::path a, b;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(a, ec);
+            fs::remove_all(b, ec);
+        }
+    } cleanup{tmpScratch, osScratch};
+    fs::create_directories(tmpScratch);
+    fs::create_directories(osScratch);
+
+    const std::string tmpFile = (tmpScratch / "note.txt").u8string();
+    const std::string osFile = (osScratch / "note.txt").u8string();
+
+    EXPECT_TRUE(ws->contains(tmpFile));
+    EXPECT_EQ(ws->checkPath(tmpFile), "");
+    EXPECT_TRUE(ws->contains(osFile));
+    EXPECT_EQ(ws->checkPath(osFile), "");
+
+    ToolRegistry reg;
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    reg.registerTool(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}));
+    reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
+    reg.registerTool(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}));
+    reg.registerTool(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}));
+
+    // file_write, file_read, file_edit, and file_search all work in /tmp from an unrelated workspace.
+    const json wrote = reg.executeTool("file_write", json{{"path", tmpFile}, {"content", "hello temp\n"}});
+    ASSERT_TRUE(wrote.value("success", false)) << wrote.dump();
+    const json read = reg.executeTool("file_read", json{{"path", tmpFile}});
+    ASSERT_FALSE(read.contains("error")) << read.dump();
+    EXPECT_EQ(read.value("content", ""), "hello temp");
+    const json edited = reg.executeTool("file_edit", json{{"path", tmpFile},
+                                                          {"old_string", "hello"},
+                                                          {"new_string", "updated"}});
+    ASSERT_TRUE(edited.value("success", false)) << edited.dump();
+    const json afterEdit = reg.executeTool("file_read", json{{"path", tmpFile}});
+    EXPECT_EQ(afterEdit.value("content", ""), "updated temp");
+    const json found = reg.executeTool("file_search", json{{"path", tmpScratch.u8string()}, {"pattern", "*.txt"}});
+    ASSERT_FALSE(found.contains("error")) << found.dump();
+    ASSERT_EQ(found["matches"].size(), 1u) << found.dump();
+
+    // fs::temp_directory_path() (e.g. /var/folders/... on macOS) works too.
+    const json wroteOs = reg.executeTool("file_write", json{{"path", osFile}, {"content", "os temp\n"}});
+    ASSERT_TRUE(wroteOs.value("success", false)) << wroteOs.dump();
+    const json readOs = reg.executeTool("file_read", json{{"path", osFile}});
+    EXPECT_EQ(readOs.value("content", ""), "os temp");
+
+    // Non-temp system dirs, traversal escapes, symlink escapes, and prefix spoofs are still refused.
+    std::ofstream(d.other / "secret.txt") << "secret\n";
+    std::error_code ec;
+    fs::create_symlink(d.other / "secret.txt", tmpScratch / "escape.txt", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    const std::string symlinkEscape = (tmpScratch / "escape.txt").u8string();
+
+    for (const std::string& blocked : std::vector<std::string>{
+             "/etc/hosts", "/usr/bin/env", "/tmp/../etc/hosts", "/tmp_outside/x.txt",
+             (d.other / "secret.txt").u8string(), symlinkEscape}) {
+        EXPECT_FALSE(ws->contains(blocked)) << blocked;
+        EXPECT_NE(ws->checkPath(blocked), "") << blocked;
+        EXPECT_TRUE(reg.executeTool("file_read", json{{"path", blocked}}).contains("error")) << blocked;
+        EXPECT_TRUE(reg.executeTool("file_write", json{{"path", blocked}, {"content", "x"}}).contains("error"))
+            << blocked;
+    }
+}
+#endif
+
 // A loaded skill's folder: read without asking, never written.
 TEST(WorkspaceTest, ReadOnlyRootsOpenReadsButNeverWrites) {
     Dirs d;
@@ -1061,6 +1138,10 @@ TEST(AllowedPathsTest, KeepsOnlyThePartOfARootInsideTheSetting) {
     EXPECT_FALSE(ws.contains(u8(d.work / "a.txt")));
     EXPECT_FALSE(ws.contains(u8(d.other / "a.txt")));
     EXPECT_NE(ws.checkPath(u8(d.work / "a.txt")).find("GAIA_ALLOWED_PATHS"), std::string::npos);
+#ifndef _WIN32
+    EXPECT_FALSE(ws.contains("/tmp/outside-ceiling.txt"));
+    EXPECT_NE(ws.checkPath("/tmp/outside-ceiling.txt").find("GAIA_ALLOWED_PATHS"), std::string::npos);
+#endif
 }
 
 TEST(AllowedPathsTest, AWiderSettingNarrowsNothingAndGrantsNothing) {

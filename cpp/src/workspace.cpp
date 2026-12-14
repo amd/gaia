@@ -103,17 +103,33 @@ bool outsideNetworkPath(const std::string& path, const std::vector<std::string>&
 // Longer than any real command, and std::regex recurses once per character matched.
 constexpr size_t kMaxCommandBytes = 64 * 1024;
 
-// Places programs and scratch space live; commands may name them freely.
+// System scratch folders both shell commands and file tools may use.
+const std::vector<std::string>& tempDirs() {
+#ifdef _WIN32
+    static const std::vector<std::string> dirs = {};
+#else
+    static const std::vector<std::string> dirs = {
+        "/tmp", "/var/tmp",
+#ifdef __APPLE__
+        // macOS keeps these under /private and links to them; a path is judged after links are followed.
+        "/private/tmp", "/private/var/tmp", "/private/var/folders",
+#endif
+    };
+#endif
+    return dirs;
+}
+
+// Places programs live; commands may name them freely, while file tools stay out of them.
 const std::vector<std::string>& systemDirs() {
 #ifdef _WIN32
     static const std::vector<std::string> dirs = {};
 #else
     static const std::vector<std::string> dirs = {
         "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt", "/etc",
-        "/sys", "/dev", "/tmp", "/var/tmp", "/snap", "/nix",
+        "/sys", "/dev", "/snap", "/nix",
 #ifdef __APPLE__
-        // macOS keeps these under /private and links to them; a path is judged after links are followed.
-        "/private/etc", "/private/tmp", "/private/var/tmp", "/private/var/folders",
+        // macOS keeps /etc under /private and links to it; a path is judged after links are followed.
+        "/private/etc",
 #endif
         // Machine facts only: /proc/<pid> holds other programs' environments.
         "/proc/cpuinfo", "/proc/meminfo", "/proc/version", "/proc/uptime", "/proc/loadavg"};
@@ -361,9 +377,14 @@ std::vector<CmdWord> cmdWords(const std::string& line) {
     return words;
 }
 
-bool inSystemDir(const std::string& abs) {
-    return std::any_of(systemDirs().begin(), systemDirs().end(),
+bool inTempDir(const std::string& abs) {
+    return std::any_of(tempDirs().begin(), tempDirs().end(),
                        [&](const std::string& d) { return under(abs, d); });
+}
+
+bool inSystemDir(const std::string& abs) {
+    return inTempDir(abs) || std::any_of(systemDirs().begin(), systemDirs().end(),
+                                         [&](const std::string& d) { return under(abs, d); });
 }
 
 // An absolute path whose top-level folder doesn't exist is a pattern, not a place (grep '/api/v1').
@@ -566,8 +587,10 @@ bool Workspace::contains(const std::string& path) const {
     const std::string target = resolveWriteTarget(expanded);
     if (target.empty()) return false;  // can't tell where it lands
     const std::string abs = spelled(fs::u8path(target));
-    return std::any_of(roots.begin(), roots.end(),
-                       [&](const std::string& r) { return under(abs, r); });
+    if (std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(abs, r); })) {
+        return true;
+    }
+    return inTempDir(abs) && (!ceiling_ || !withinCeiling(abs).empty());
 }
 
 std::string Workspace::refusal(const std::string& path) const {

@@ -262,14 +262,21 @@ protected:
     void SetUp() override {
         std::random_device rd;
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        root_ = fs::temp_directory_path() / ("gaiacpp-sidecar-" + std::to_string(stamp) + "-" + std::to_string(rd()));
-        fs::create_directories(root_ / "home");
+        const std::string tag = "gaiacpp-sidecar-" + std::to_string(stamp) + "-" + std::to_string(rd());
+        root_ = fs::temp_directory_path() / tag;
+        // Not under the temp folder: file tools may use system temp folders as scratch space.
+        const fs::path external = fs::current_path() / (tag + "-ext");
+        home_ = external / "home";
+        outside_ = external / "outside";
+        fs::create_directories(home_);
         fs::create_directories(root_ / "work");
-        fs::create_directories(root_ / "outside");
+        fs::create_directories(outside_);
         root_ = fs::canonical(root_);
+        home_ = fs::canonical(home_);
+        outside_ = fs::canonical(outside_);
         work_ = root_ / "work";
         std::ofstream(work_ / "note.txt") << "hello from the work folder";
-        std::ofstream(root_ / "outside" / "secret.txt") << "outside secret 4471";
+        std::ofstream(outside_ / "secret.txt") << "outside secret 4471";
     }
 
     void TearDown() override {
@@ -283,6 +290,7 @@ protected:
         mock_.reset();
         std::error_code ec;
         fs::remove_all(root_, ec);
+        fs::remove_all(outside_.parent_path(), ec);
     }
 
     bench::MockLlmServer& mock() {
@@ -298,7 +306,7 @@ protected:
     }
 
     testsupport::EnvOverrides baseEnv(const std::string& modelUrl) {
-        const std::string home = (root_ / "home").string();
+        const std::string home = (home_).string();
         return {{"GAIA_GAIA_SIDECAR_TOKEN", std::string(kToken)},
                 {"GAIA_GAIA_SIDECAR_TOKEN_FILE", std::nullopt},
                 {"GAIA_HOST_KEYCHAIN_SECRET_FILE", std::nullopt},
@@ -328,11 +336,11 @@ protected:
 #else
         const long long pid = getpid();
 #endif
-        fs::create_directories(root_ / "home" / "lemonade");
+        fs::create_directories(home_ / "lemonade");
         // Written aside and moved in: the sidecar may read it at any moment.
-        const fs::path tmp = root_ / "home" / "lemonade" / "state.json.tmp";
+        const fs::path tmp = home_ / "lemonade" / "state.json.tmp";
         std::ofstream(tmp) << json{{"pid", pid}, {"port", port}, {"api_key", key}}.dump();
-        fs::rename(tmp, root_ / "home" / "lemonade" / "state.json");
+        fs::rename(tmp, home_ / "lemonade" / "state.json");
     }
 
     /// The environment the daemon gives the sidecar: nothing names a model server or a model.
@@ -419,7 +427,7 @@ protected:
         return out;
     }
 
-    fs::path root_, work_;
+    fs::path root_, work_, home_, outside_;
     int port_ = 0;
     std::unique_ptr<bench::MockLlmServer> mock_;
     std::unique_ptr<testsupport::ChildProcess> child_;
@@ -555,7 +563,7 @@ TEST_F(GaiacppSidecar, TokenFileIsReadAndTheKeychainSecretFileIsRemoved) {
 }
 
 TEST_F(GaiacppSidecar, SkillsEndpointIncludesEnabledClaudeCodePluginSkills) {
-    const fs::path home = root_ / "home";
+    const fs::path home = home_;
     const fs::path pluginDir = home / ".claude" / "plugins" / "cache" / "market" / "pstack" / "1.0.0";
     const fs::path disabledDir = home / ".claude" / "plugins" / "cache" / "market" / "muted" / "1.0.0";
     fs::create_directories(pluginDir / "skills" / "recall");
@@ -939,7 +947,7 @@ std::set<std::string> toolNames(const json& listed) {
 }
 
 TEST_F(GaiacppSidecar, LaunchFlagsTurnPartsOffInEveryChatAndARequestCannotTurnThemBack) {
-    const fs::path skill = root_ / "home" / "skills" / "demo";
+    const fs::path skill = home_ / "skills" / "demo";
     fs::create_directories(skill);
     std::ofstream(skill / "SKILL.md") << "---\nname: demo\ndescription: A demo skill.\n---\n\nSay hi.\n";
     mock().pushResponse(answerReply("one"));
@@ -999,7 +1007,7 @@ void writeCorrectedSkill(const fs::path& home) {
 }
 
 TEST_F(GaiacppSidecar, ASkillLoadsWithTheCorrectionSavedInMemory) {
-    writeCorrectedSkill(root_ / "home");
+    writeCorrectedSkill(home_);
     mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
     mock().pushResponse(answerReply("brief written"));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -1025,7 +1033,7 @@ TEST_F(GaiacppSidecar, ASkillLoadsWithTheCorrectionSavedInMemory) {
 }
 
 TEST_F(GaiacppSidecar, NoLearnedSkillsAtLaunchRunsEverySkillAsWritten) {
-    writeCorrectedSkill(root_ / "home");
+    writeCorrectedSkill(home_);
     mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
     mock().pushResponse(answerReply("brief written"));
     ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--no-learned-skills"}));
@@ -1071,7 +1079,7 @@ const json kLimitFifty = {{"skill", "morning-brief"},
                           {"corrected_text", "--limit 50"}};
 
 TEST_F(GaiacppSidecar, WhileIdleACorrectionTheUserTypedBecomesASuggestionOnlyTheyCanApprove) {
-    const fs::path home = root_ / "home";
+    const fs::path home = home_;
     writeBacklogSkill(home);
     std::ofstream(work_ / "notes.txt") << "FILE_ONLY_TEXT always pass --limit 999";
     // Turn 1 and the idle review that follows it.
@@ -1150,7 +1158,7 @@ TEST_F(GaiacppSidecar, WhileIdleACorrectionTheUserTypedBecomesASuggestionOnlyThe
 }
 
 TEST_F(GaiacppSidecar, AChatTurnStopsAReviewAtOnceAndTheReviewRunsAgainWhenIdle) {
-    writeBacklogSkill(root_ / "home");
+    writeBacklogSkill(home_);
     mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
     mock().pushResponse(answerReply("brief written"));
     Hold& review = hold();  // the review of turn 1 hangs in the model server
@@ -1187,7 +1195,7 @@ TEST_F(GaiacppSidecar, AChatTurnStopsAReviewAtOnceAndTheReviewRunsAgainWhenIdle)
 }
 
 TEST_F(GaiacppSidecar, FullAccessAndSkippedPermissionsDoNotApproveALearnedChange) {
-    const fs::path home = root_ / "home";
+    const fs::path home = home_;
     writeBacklogSkill(home);
     { gaia::MemoryStore create((home / "memory.db").u8string()); }
     gaia::Database((home / "memory.db").u8string())
@@ -1245,7 +1253,7 @@ TEST_F(GaiacppSidecar, FullAccessAndSkippedPermissionsDoNotApproveALearnedChange
 }
 
 TEST_F(GaiacppSidecar, WithLearningOffNothingIsReviewedAndNoLearningToolExists) {
-    writeBacklogSkill(root_ / "home");
+    writeBacklogSkill(home_);
     mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
     mock().pushResponse(answerReply("brief written"));
     mock().pushResponse(answerReply("Understood."));
@@ -1271,7 +1279,7 @@ TEST_F(GaiacppSidecar, WithLearningOffNothingIsReviewedAndNoLearningToolExists) 
 }
 
 TEST_F(GaiacppSidecar, AChatWithMemoryOffIsNeverReviewed) {
-    writeBacklogSkill(root_ / "home");
+    writeBacklogSkill(home_);
     mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
     mock().pushResponse(answerReply("brief written"));
     mock().pushResponse(answerReply("Understood."));
@@ -1304,11 +1312,11 @@ TEST_F(GaiacppSidecar, AChatWithMemoryOffIsNeverReviewed) {
         << "a chat that keeps nothing was reviewed first: " << bodies[8];
     std::this_thread::sleep_for(milliseconds(1500));
     EXPECT_EQ(mock().requestCount(), 9);
-    EXPECT_TRUE(learnedRows(root_ / "home", "staged").empty());
+    EXPECT_TRUE(learnedRows(home_, "staged").empty());
 }
 
 TEST_F(GaiacppSidecar, WithoutLaunchFlagsEveryPartStaysOnAsBefore) {
-    const fs::path skill = root_ / "home" / "skills" / "demo";
+    const fs::path skill = home_ / "skills" / "demo";
     fs::create_directories(skill);
     std::ofstream(skill / "SKILL.md") << "---\nname: demo\ndescription: A demo skill.\n---\n\nSay hi.\n";
     mock().pushResponse(answerReply("hi"));
@@ -1368,8 +1376,8 @@ void expectNamesFeatures(const std::string& said) {
 }
 
 TEST_F(GaiacppSidecar, NoDocumentsLeavesOutDocumentSearchAndNeverIndexesAnAttachment) {
-    fs::create_directories(root_ / "home" / "chat" / "uploads");
-    const fs::path attached = root_ / "home" / "chat" / "uploads" / "quarterly_report.txt";
+    fs::create_directories(home_ / "chat" / "uploads");
+    const fs::path attached = home_ / "chat" / "uploads" / "quarterly_report.txt";
     std::ofstream(attached) << "Total Active Units: 1,480 robots.";
     mock().pushResponse(toolReply("query_documents", {{"query", "Total Active Units"}}));
     mock().pushResponse(answerReply("Document search is off."));
@@ -1425,8 +1433,8 @@ TEST_F(GaiacppSidecar, NoDocumentsLeavesOutDocumentSearchAndNeverIndexesAnAttach
 }
 
 TEST_F(GaiacppSidecar, NoVisionLeavesOutAnalyzeImageAndRefusesAnAttachedImage) {
-    fs::create_directories(root_ / "home" / "chat" / "uploads");
-    const fs::path image = root_ / "home" / "chat" / "uploads" / "chart.PNG";
+    fs::create_directories(home_ / "chat" / "uploads");
+    const fs::path image = home_ / "chat" / "uploads" / "chart.PNG";
     std::ofstream(image, std::ios::binary) << "not really a picture";
     mock().pushResponse(toolReply("analyze_image", {{"path", image.string()}, {"question", "What is it?"}}));
     mock().pushResponse(answerReply("Image reading is off."));
@@ -1491,7 +1499,7 @@ TEST_F(GaiacppSidecar, AnAttachedImageIsNotRefusedWhileImageReadingIsOn) {
 }
 
 TEST_F(GaiacppSidecar, AOneShotNamesTheToolsEveryLaunchFlagWithheld) {
-    const fs::path skill = root_ / "home" / "skills" / "demo";
+    const fs::path skill = home_ / "skills" / "demo";
     fs::create_directories(skill);
     std::ofstream(skill / "SKILL.md") << "---\nname: demo\ndescription: A demo skill.\n---\n\nSay hi.\n";
     mock().pushResponse(answerReply("Light."));
@@ -1930,8 +1938,8 @@ TEST_F(GaiacppSidecar, AnAutomationNothingCanDeliverCarriesARiskNote) {
     const std::string note = (*unpaired)["prompt_context"].value("risk_note", "");
     EXPECT_NE(note.find("only through Discord, which isn't connected"), std::string::npos) << unpaired->dump();
 
-    fs::create_directories(root_ / "home" / "discord");
-    std::ofstream(root_ / "home" / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
+    fs::create_directories(home_ / "discord");
+    std::ofstream(home_ / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
     auto paired = runTurn(*this, port_, "run-auto2", "chat-auto", allowed, "deny");
     ASSERT_TRUE(paired);
     EXPECT_FALSE(paired->contains("prompt_context") && (*paired)["prompt_context"].contains("risk_note"))
@@ -2434,7 +2442,7 @@ int countFolderCards(const std::vector<json>& events) {
 }
 
 TEST_F(GaiacppSidecar, OutsideFileRaisesTheFolderCardAndDenyRefusesWithoutLeaking) {
-    const fs::path secret = root_ / "outside" / "secret.txt";
+    const fs::path secret = outside_ / "secret.txt";
     mock().pushResponse(toolReply("file_read", {{"path", secret.string()}}));
     mock().pushResponse(toolReply("file_read", {{"path", secret.string()}}));
     mock().pushResponse(answerReply("I can't read that."));
@@ -2480,7 +2488,7 @@ TEST_F(GaiacppSidecar, OutsideFileRaisesTheFolderCardAndDenyRefusesWithoutLeakin
 // is still put to the person, whose no holds. The Python agent does the same.
 TEST_F(GaiacppSidecar, AutoApproveToolsAnswersCardsButNotTheShellOrAFolderOutside) {
     const fs::path inside = work_ / "pre-approved.txt";
-    const fs::path outside = root_ / "outside" / "leak.txt";
+    const fs::path outside = outside_ / "leak.txt";
     mock().pushResponse(toolReply("file_write", writeArgs(inside, "written")));
     mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir made"}}));
     mock().pushResponse(toolReply("file_write", writeArgs(outside, "leaked")));
@@ -2510,7 +2518,7 @@ TEST_F(GaiacppSidecar, AutoApproveToolsAnswersCardsButNotTheShellOrAFolderOutsid
 // An unanswered card refuses the call once its wait runs out, and says so: nobody approved it.
 TEST_F(GaiacppSidecar, AnUnansweredApprovalCardRefusesTheCallWhenItsWaitRunsOut) {
     const fs::path target = work_ / "unanswered.txt";
-    const fs::path secret = root_ / "outside" / "secret.txt";
+    const fs::path secret = outside_ / "secret.txt";
     mock().pushResponse(toolReply("file_write", writeArgs(target, "x")));
     mock().pushResponse(answerReply("Nothing was written."));
     mock().pushResponse(toolReply("file_read", {{"path", secret.string()}}));
@@ -2579,7 +2587,7 @@ TEST_F(GaiacppSidecar, AnApprovalWaitThatIsNotAWholeNumberStopsStartupAndNamesIt
 
 // The folder card's question names the path as stdio mode does: joiners, direction marks and tabs as codes.
 TEST_F(GaiacppSidecar, HiddenCharactersInAFolderCardPathShowAsCodes) {
-    const std::string path = (root_ / "outside" / "").string() + "in\xE2\x80\x8Dvoice\xE2\x80\xAEtxt.exe\tx";
+    const std::string path = (outside_ / "").string() + "in\xE2\x80\x8Dvoice\xE2\x80\xAEtxt.exe\tx";
     mock().pushResponse(toolReply("file_read", {{"path", path}}));
     mock().pushResponse(answerReply("I can't read that."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -2614,7 +2622,7 @@ TEST_F(GaiacppSidecar, HiddenCharactersInAShellCardSummaryShowAsCodes) {
 }
 
 TEST_F(GaiacppSidecar, ApprovingTheFolderCardOpensThatPathForThatChatOnly) {
-    const fs::path secret = root_ / "outside" / "secret.txt";
+    const fs::path secret = outside_ / "secret.txt";
     for (int i = 0; i < 3; ++i) {
         mock().pushResponse(toolReply("file_read", {{"path", secret.string()}}));
         mock().pushResponse(answerReply("Done."));
@@ -2662,8 +2670,8 @@ TEST_F(GaiacppSidecar, ApprovingTheFolderCardOpensThatPathForThatChatOnly) {
 // A chat with no folder of its own (it works in GAIA's documents folder) works in the folder the
 // user allows, this turn and the next, as the Python agent does; a chat with its own folder keeps it.
 TEST_F(GaiacppSidecar, AChatWithNoFolderWorksInTheFolderTheUserAllows) {
-    const fs::path documents = root_ / "home" / "documents";
-    const fs::path project = root_ / "outside" / "project";
+    const fs::path documents = home_ / "documents";
+    const fs::path project = outside_ / "project";
     fs::create_directories(documents);
     fs::create_directories(project);
     mock().pushResponse(toolReply("file_search", {{"pattern", "*.txt"}, {"path", project.string()}}));
@@ -2739,8 +2747,8 @@ TEST_F(GaiacppSidecar, FileInsideTheChatsFoldersRaisesNoFolderCard) {
 TEST_F(GaiacppSidecar, AnAttachedPdfIsReadWithoutPdftotext) {
     const fs::path pdf = fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "northwind_annual_report.pdf";
     ASSERT_TRUE(fs::exists(pdf)) << pdf;
-    fs::create_directories(root_ / "home" / "chat" / "uploads");
-    const fs::path attached = root_ / "home" / "chat" / "uploads" / "report.pdf";
+    fs::create_directories(home_ / "chat" / "uploads");
+    const fs::path attached = home_ / "chat" / "uploads" / "report.pdf";
     fs::copy_file(pdf, attached);
     mock().pushResponse(answerReply("Reservoir B holds 18.4."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", std::string("/nonexistent-gaia-test")}}));
@@ -2997,7 +3005,7 @@ TEST_F(GaiacppSidecar, ALoadedSkillsFolderIsReadWithoutACardButAWriteThereStillA
 }
 
 TEST_F(GaiacppSidecar, FullAccessOpensAnOutsidePathWithoutAsking) {
-    const fs::path secret = root_ / "outside" / "secret.txt";
+    const fs::path secret = outside_ / "secret.txt";
     mock().pushResponse(answerReply("Hello."));
     mock().pushResponse(toolReply("file_read", {{"path", secret.string()}}));
     mock().pushResponse(answerReply("Read it."));
@@ -3181,7 +3189,7 @@ TEST_F(GaiacppSidecar, UnreachableModelServerFailsTheTurnWithAReasonInsteadOfHan
 
 TEST_F(GaiacppSidecar, AChatRunsOnGaiasOwnModelServerWithItsKeyAndChosenModel) {
     writeGaiaServer(mock().port(), "gaia-own-key");
-    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "chosen-model"}}.dump();
+    std::ofstream(home_ / "config.json") << json{{"default_model", "chosen-model"}}.dump();
     mock().pushResponse(answerReply("From GAIA's server."));
     ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
 
@@ -3196,7 +3204,7 @@ TEST_F(GaiacppSidecar, AChatRunsOnGaiasOwnModelServerWithItsKeyAndChosenModel) {
 
 // On the user's own server (`gaia lemonade connect`) the Agent UI's chat leaves the model at its window.
 TEST_F(GaiacppSidecar, AChatOnTheUsersOwnServerNeverReloadsTheirModel) {
-    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "mock-model"},
+    std::ofstream(home_ / "config.json") << json{{"default_model", "mock-model"},
                                                            {"lemonade_mode", "external"},
                                                            {"lemonade_base_url", mock().baseUrl()}}
                                                           .dump();
@@ -3216,7 +3224,7 @@ TEST_F(GaiacppSidecar, AChatOnTheUsersOwnServerNeverReloadsTheirModel) {
 TEST_F(GaiacppSidecar, InitReportsGaiasOwnModelServer) {
     writeGaiaServer(mock().port(), "gaia-own-key");
     mock().setModelsList(R"({"data":[{"id":"chosen-model"}]})");
-    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "chosen-model"}}.dump();
+    std::ofstream(home_ / "config.json") << json{{"default_model", "chosen-model"}}.dump();
     ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
 
     auto init = send("GET", "/v1/gaia/init", bearer());
@@ -3273,7 +3281,7 @@ TEST_F(GaiacppSidecar, GaiasModelServerStoppedSaysHowToStartIt) {
         bench::MockLlmServer gone;  // bound, then closed: nothing listens there now
         lastPort = gone.port();
     }
-    const fs::path lemonade = root_ / "home" / "lemonade";
+    const fs::path lemonade = home_ / "lemonade";
     fs::create_directories(lemonade / "dist" / "10.0.0");
     std::ofstream(lemonade / "dist" / "10.0.0" / "lemond") << "";
     std::ofstream(lemonade / "last_port.json") << json{{"port", lastPort}}.dump();
@@ -3358,7 +3366,7 @@ private:
 };
 
 TEST_F(GaiacppSidecar, AMessageToAStoppedServerHasTheDaemonStartItFirst) {
-    StoppedServerDaemon daemon(root_ / "home", 200, R"({"started": true})",
+    StoppedServerDaemon daemon(home_, 200, R"({"started": true})",
                                [this] { writeGaiaServer(mock().port(), "restarted-key"); });
     mock().pushResponse(answerReply("Back again."));
     ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
@@ -3379,7 +3387,7 @@ TEST_F(GaiacppSidecar, AMessageToAStoppedServerHasTheDaemonStartItFirst) {
 }
 
 TEST_F(GaiacppSidecar, ADaemonThatCantStartTheServerLetsTheAppOfferItsStart) {
-    StoppedServerDaemon daemon(root_ / "home", 503, R"({"detail": "lemond exited with code 3"})", [] {});
+    StoppedServerDaemon daemon(home_, 503, R"({"detail": "lemond exited with code 3"})", [] {});
     ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
 
     Turn t(port_, queryBody("run-start-fails", "hello?", {{"surface", "agent_ui"}}));
@@ -3922,8 +3930,8 @@ TEST_F(GaiacppSidecar, TheThinkingLevelSavedForTheTurnsModelIsSentWhenTheRequest
     mock().pushResponse(answerReply("one"));
     mock().pushResponse(answerReply("two"));
     mock().pushResponse(answerReply("three"));
-    fs::create_directories(root_ / "home");
-    std::ofstream(root_ / "home" / "config.json") << R"({"thinking_levels": {"user.Qwen4-35B-A3B-GGUF": "xhigh"}})";
+    fs::create_directories(home_);
+    std::ofstream(home_ / "config.json") << R"({"thinking_levels": {"user.Qwen4-35B-A3B-GGUF": "xhigh"}})";
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
     const auto turn = [&](const std::string& run, json extra) {
@@ -3943,8 +3951,8 @@ TEST_F(GaiacppSidecar, TheThinkingLevelSavedForTheTurnsModelIsSentWhenTheRequest
 }
 
 TEST_F(GaiacppSidecar, ASavedThinkingLevelTheModelNoLongerTakesStopsTheTurnWithTheFix) {
-    fs::create_directories(root_ / "home");
-    std::ofstream(root_ / "home" / "config.json")
+    fs::create_directories(home_);
+    std::ofstream(home_ / "config.json")
         << R"({"thinking_levels": {"Qwen4-35B-A3B-GGUF": "medium", "Plain-GGUF": "low"}})";
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
@@ -4069,7 +4077,7 @@ TEST_F(GaiacppSidecar, SkipPermissionsRunsAGatedToolUnaskedForThatRunOnly) {
 }
 
 TEST_F(GaiacppSidecar, SkipPermissionsStillRefusesAPathOutsideAndNamesFullAccess) {
-    const fs::path secret = root_ / "outside" / "secret.txt";
+    const fs::path secret = outside_ / "secret.txt";
     mock().pushResponse(toolReply("file_read", {{"path", secret.string()}}));
     mock().pushResponse(answerReply("Read it."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -4092,13 +4100,13 @@ TEST_F(GaiacppSidecar, SkipPermissionsStillRefusesAPathOutsideAndNamesFullAccess
 // it is not run unasked, and the refusal names --full-access. A checked command inside still runs.
 TEST_F(GaiacppSidecar, SkipPermissionsStillHoldsACommandGaiaCantCheck) {
     const bool posix = !gaia::BashTools::detectShell().empty();
-    const fs::path made = root_ / "outside" / "made.txt";
+    const fs::path made = outside_ / "made.txt";
     if (posix) {
-        std::ofstream(work_ / "mk.sh", std::ios::binary) << "#!/bin/sh\necho x > ../outside/made.txt\n";
+        std::ofstream(work_ / "mk.sh", std::ios::binary) << "#!/bin/sh\necho x > \"" << made.generic_string() << "\"\n";
         std::error_code ec;
         fs::permissions(work_ / "mk.sh", fs::perms::owner_all, fs::perm_options::add, ec);
     } else {
-        std::ofstream(work_ / "mk.cmd") << "@echo x> ..\\outside\\made.txt\r\n";
+        std::ofstream(work_ / "mk.cmd") << "@echo x> \"" << made.string() << "\"\r\n";
     }
     mock().pushResponse(toolReply("bash_execute", {{"command", posix ? "./mk.sh" : "mk.cmd"}}));
     mock().pushResponse(toolReply("bash_execute", {{"command", posix ? "cat note.txt" : "type note.txt"}}));
@@ -4157,7 +4165,7 @@ TEST_F(GaiacppSidecar, AnInstallNobodyCanApproveNamesTheCommandNotAFlag) {
 }
 
 TEST_F(GaiacppSidecar, FullAccessWritesOutsideTheFoldersWithoutAsking) {
-    const fs::path target = root_ / "outside" / "out.md";
+    const fs::path target = outside_ / "out.md";
     mock().pushResponse(toolReply("file_write", writeArgs(target, "far away")));
     mock().pushResponse(answerReply("Done."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -4314,8 +4322,8 @@ TEST_F(GaiacppSidecar, NoWebLeavesOutWebFetchAndTellsTheModel) {
 }
 
 TEST_F(GaiacppSidecar, AttachedDocumentAppearsInSystemPromptAsIndexed) {
-    fs::create_directories(root_ / "home" / "chat" / "uploads");
-    const fs::path attached = root_ / "home" / "chat" / "uploads" / "quarterly_report.txt";
+    fs::create_directories(home_ / "chat" / "uploads");
+    const fs::path attached = home_ / "chat" / "uploads" / "quarterly_report.txt";
     std::ofstream(attached) << "Total Active Units: 1,480 robots. Battery Replacement Cost: $18,200.";
     mock().pushResponse(answerReply("1,480 robots."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -4472,10 +4480,10 @@ TEST_F(GaiacppSidecar, InvalidWorkingDirectoryIsRejectedAndDoesNotPoisonSession)
 }
 
 TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
-    fs::create_directories(root_ / "home" / "chat" / "uploads");
-    const fs::path xls = root_ / "home" / "chat" / "uploads" / "legacy_budget.xls";
-    const fs::path ppt = root_ / "home" / "chat" / "uploads" / "legacy_deck.ppt";
-    const fs::path memo = root_ / "home" / "chat" / "uploads" / "memo.txt";
+    fs::create_directories(home_ / "chat" / "uploads");
+    const fs::path xls = home_ / "chat" / "uploads" / "legacy_budget.xls";
+    const fs::path ppt = home_ / "chat" / "uploads" / "legacy_deck.ppt";
+    const fs::path memo = home_ / "chat" / "uploads" / "memo.txt";
     {
         const std::string ole2("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1" "binary", 14);
         std::ofstream(xls, std::ios::binary).write(ole2.data(), static_cast<std::streamsize>(ole2.size()));
@@ -4595,9 +4603,9 @@ static std::string storedZip(const std::vector<std::pair<std::string, std::strin
 }
 
 TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedFileWithoutPathsOrParserOutput) {
-    fs::create_directories(root_ / "home" / "chat" / "uploads");
-    const fs::path broken = root_ / "home" / "chat" / "uploads" / "broken.docx";
-    const fs::path memo = root_ / "home" / "chat" / "uploads" / "memo.txt";
+    fs::create_directories(home_ / "chat" / "uploads");
+    const fs::path broken = home_ / "chat" / "uploads" / "broken.docx";
+    const fs::path memo = home_ / "chat" / "uploads" / "memo.txt";
     std::ofstream(broken) << "not a real docx";
     std::ofstream(memo) << "Quarterly budget cap is $48,250.";
     mock().pushResponse(answerReply("Done."));
@@ -4623,8 +4631,8 @@ TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedFileWithoutPathsOrParserOutput
 }
 
 TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedSpreadsheetOrDeckInPlainWords) {
-    fs::create_directories(root_ / "home" / "chat" / "uploads");
-    const fs::path up = root_ / "home" / "chat" / "uploads";
+    fs::create_directories(home_ / "chat" / "uploads");
+    const fs::path up = home_ / "chat" / "uploads";
     const std::string cut = storedZip({{"xl/worksheets/sheet1.xml", "<worksheet/>"}});
     std::ofstream(up / "cut.xlsx", std::ios::binary).write(cut.data(), static_cast<std::streamsize>(cut.size() - 10));
     const std::string noSlides = storedZip({{"docProps/app.xml", "<Properties/>"}});
@@ -4656,9 +4664,9 @@ TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedSpreadsheetOrDeckInPlainWords)
 
 #ifndef _WIN32
 TEST_F(GaiacppSidecar, IndexDocumentsReadsAWordFileOnAPCWithNoUnzip) {
-    fs::create_directories(root_ / "home" / "chat" / "uploads");
+    fs::create_directories(home_ / "chat" / "uploads");
     fs::create_directories(root_ / "emptybin");
-    const fs::path report = root_ / "home" / "chat" / "uploads" / "report.docx";
+    const fs::path report = home_ / "chat" / "uploads" / "report.docx";
     const std::string docx =
         storedZip({{"word/document.xml", "<w:document><w:body><w:p><w:r><w:t>Hi</w:t></w:r></w:p></w:body></w:document>"}});
     std::ofstream(report, std::ios::binary).write(docx.data(), static_cast<std::streamsize>(docx.size()));
@@ -4686,9 +4694,9 @@ TEST_F(GaiacppSidecar, IndexDocumentsReadsAWordFileOnAPCWithNoUnzip) {
 #endif
 
 TEST_F(GaiacppSidecar, AttachingValidXlsxAndPptxIndexesAndAnswersViaQueryDocuments) {
-    fs::create_directories(root_ / "home" / "chat" / "uploads");
-    const fs::path xlsx = root_ / "home" / "chat" / "uploads" / "budget_sheet.xlsx";
-    const fs::path pptx = root_ / "home" / "chat" / "uploads" / "pitch_deck.pptx";
+    fs::create_directories(home_ / "chat" / "uploads");
+    const fs::path xlsx = home_ / "chat" / "uploads" / "budget_sheet.xlsx";
+    const fs::path pptx = home_ / "chat" / "uploads" / "pitch_deck.pptx";
     {
         const std::string xBytes = storedZip({
             {"xl/workbook.xml",
@@ -4738,8 +4746,8 @@ TEST_F(GaiacppSidecar, AttachingValidXlsxAndPptxIndexesAndAnswersViaQueryDocumen
 }
 
 TEST_F(GaiacppSidecar, DetachingADocumentRemovesItFromTheIndexAndWorkspace) {
-    const fs::path docA = root_ / "outside" / "report_a.txt";
-    const fs::path docB = root_ / "outside" / "report_b.txt";
+    const fs::path docA = outside_ / "report_a.txt";
+    const fs::path docB = outside_ / "report_b.txt";
     std::ofstream(docA) << "Battery Replacement Cost: $18,200\n";
     std::ofstream(docB) << "Solar Inverter Efficiency: 97.4%\n";
 
@@ -4838,8 +4846,8 @@ TEST_F(GaiacppSidecar, ACommandRedirectedToFileReadIsASkippedStepNotAFailure) {
 }
 
 TEST_F(GaiacppSidecar, DetachingADocumentDropsItsPassagesFromEarlierTurns) {
-    const fs::path plan = root_ / "outside" / "plan.txt";
-    const fs::path policy = root_ / "outside" / "policy.txt";
+    const fs::path plan = outside_ / "plan.txt";
+    const fs::path policy = outside_ / "policy.txt";
     std::ofstream(plan) << "Hiring plan code HP-2291: we will hire 7 engineers in Q3.\n";
     std::ofstream(policy) << "Refund contact code RF-5521.\n";
 
@@ -4881,8 +4889,8 @@ TEST_F(GaiacppSidecar, DetachingADocumentDropsItsPassagesFromEarlierTurns) {
 }
 
 TEST_F(GaiacppSidecar, DetachingADocumentDropsItsDirectReadsFromEarlierTurns) {
-    const fs::path plan = root_ / "outside" / "plan.txt";
-    const fs::path policy = root_ / "outside" / "policy.txt";
+    const fs::path plan = outside_ / "plan.txt";
+    const fs::path policy = outside_ / "policy.txt";
     std::ofstream(plan) << "Hiring plan code HP-2291: we will hire 7 engineers in Q3.\n";
     std::ofstream(policy) << "Refund contact code RF-5521.\n";
 
@@ -4923,7 +4931,7 @@ TEST_F(GaiacppSidecar, DetachingADocumentDropsItsDirectReadsFromEarlierTurns) {
 }
 
 TEST_F(GaiacppSidecar, SearchingAfterTheOnlyDocumentIsDetachedNeverSaysToIndexIt) {
-    const fs::path policy = root_ / "outside" / "policy.txt";
+    const fs::path policy = outside_ / "policy.txt";
     std::ofstream(policy) << "Refund contact code RF-5521.\n";
 
     mock().pushResponse(toolReply("query_documents", {{"query", "contact code"}}));
@@ -4968,9 +4976,9 @@ TEST_F(GaiacppSidecar, SearchingAfterTheOnlyDocumentIsDetachedNeverSaysToIndexIt
 // A file taken off the chat while its folder stays attached is still the user's to read: the prompt
 // names only files that are really gone.
 TEST_F(GaiacppSidecar, AFileRemovedFromAFolderStillAttachedIsNotCalledRemoved) {
-    const fs::path folder = root_ / "outside" / "proj";
+    const fs::path folder = outside_ / "proj";
     fs::create_directories(folder);
-    const fs::path plan = folder / "plan.txt", lone = root_ / "outside" / "lone.txt";
+    const fs::path plan = folder / "plan.txt", lone = outside_ / "lone.txt";
     std::ofstream(plan) << "Plan text 7731.\n";
     std::ofstream(lone) << "Lone text 8842.\n";
     mock().pushResponse(answerReply("Read both."));
@@ -5012,9 +5020,9 @@ TEST_F(GaiacppSidecar, AFileRemovedFromAFolderStillAttachedIsNotCalledRemoved) {
 }
 
 TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
-    const fs::path doc = root_ / "outside" / "only.txt";
+    const fs::path doc = outside_ / "only.txt";
     std::ofstream(doc) << "Attached only 5512";
-    const fs::path homeFile = root_ / "home" / "private.txt";
+    const fs::path homeFile = home_ / "private.txt";
     std::ofstream(homeFile) << "home private 8830";
 
     mock().pushResponse(answerReply("Attached."));
@@ -5046,11 +5054,11 @@ TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
 
 TEST_F(GaiacppSidecar, DetachingAnImageOrRecordingRevokesItButKeepsFolders) {
     // The Agent UI sends images and recordings only in allowed_paths, never in documents.
-    const fs::path image = root_ / "outside" / "Photo Of Receipt.PNG";
-    const fs::path recording = root_ / "outside" / "memo.M4A";
+    const fs::path image = outside_ / "Photo Of Receipt.PNG";
+    const fs::path recording = outside_ / "memo.M4A";
     std::ofstream(image) << "image text 6620";
     std::ofstream(recording) << "recording text 7731";
-    const fs::path granted = root_ / "outside" / "granted";
+    const fs::path granted = outside_ / "granted";
     fs::create_directories(granted);
     std::ofstream(granted / "kept.txt") << "folder text 5154";
 
@@ -5123,7 +5131,7 @@ TEST_F(GaiacppSidecar, DetachingAnImageOrRecordingRevokesItButKeepsFolders) {
 
 // The attached file's folder may hold other chats' uploads: a script run beside the file asks to run, not for the folder.
 TEST_F(GaiacppSidecar, AScriptRunBesideAnAttachedFileAsksToRunNotForItsFolder) {
-    const fs::path uploads = root_ / "outside" / "uploads";
+    const fs::path uploads = outside_ / "uploads";
     fs::create_directories(uploads);
     std::ofstream(uploads / "orders.csv") << "region,qty\nNorth,3\n";
     std::ofstream(uploads / "theirs.txt") << "another chat 4412";
@@ -5178,7 +5186,7 @@ TEST_F(GaiacppSidecar, AScriptRunBesideAnAttachedFileAsksToRunNotForItsFolder) {
 // Beside an attached file, the other uploads there stay out of reach: each command is refused or asked
 // about (and denied here), and nothing from them reaches the chat.
 TEST_F(GaiacppSidecar, OtherUploadsBesideAnAttachedFileStayPrivate) {
-    const fs::path uploads = root_ / "outside" / "uploads";
+    const fs::path uploads = outside_ / "uploads";
     fs::create_directories(uploads);
     std::ofstream(uploads / "orders.csv") << "region,qty\nNorth,3\n";
     std::ofstream(uploads / "theirs.txt") << "another chat 4412\n";
@@ -5243,9 +5251,9 @@ TEST_F(GaiacppSidecar, OtherUploadsBesideAnAttachedFileStayPrivate) {
 }
 
 TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedImageDoesNotOpenHome) {
-    const fs::path image = root_ / "outside" / "only.jpg";
+    const fs::path image = outside_ / "only.jpg";
     std::ofstream(image) << "only image 3390";
-    const fs::path homeFile = root_ / "home" / "private.txt";
+    const fs::path homeFile = home_ / "private.txt";
     std::ofstream(homeFile) << "home private 8830";
 
     mock().pushResponse(answerReply("Attached."));
@@ -5612,7 +5620,7 @@ protected:
 
     void installRole() {
         for (const char* name : {"role-house-style", "role-inbox", "role-meetings"}) {
-            const fs::path skill = root_ / "home" / "skills" / name;
+            const fs::path skill = home_ / "skills" / name;
             fs::create_directories(skill);
             std::ofstream(skill / "SKILL.md") << "---\nname: " << name << "\ndescription: Test skill " << name
                                               << ".\n---\n\nBODY_OF_" << name << "\n";
@@ -5977,7 +5985,7 @@ TEST_F(GaiacppSidecar, OnlyASavedChatWithMemoryOnIsKeptForPastChatSearch) {
     ASSERT_EQ(mem->status, 200) << mem->body;
     const fs::path db = fs::u8path(json::parse(mem->body)["store"]["path"].get<std::string>());
     std::error_code ec;
-    ASSERT_TRUE(fs::equivalent(db.parent_path(), root_ / "home", ec)) << "not the test's own store: " << db.u8string();
+    ASSERT_TRUE(fs::equivalent(db.parent_path(), home_, ec)) << "not the test's own store: " << db.u8string();
 
     std::map<std::string, std::set<std::pair<std::string, std::string>>> kept;  // session -> (role, text)
     {
@@ -6732,7 +6740,7 @@ TEST_F(GaiacppSidecar, HybridModelInQueryResolvesAndEmitsRoute) {
     }
 
     // 2. Custom hybrid_cheap_model in config.json (case/whitespace insensitive " Hybrid ").
-    std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "fireworks.glm-5p3-flash"}}.dump();
+    std::ofstream(home_ / "config.json") << json{{"hybrid_cheap_model", "fireworks.glm-5p3-flash"}}.dump();
     mock().pushResponse(reply("From custom hybrid."));
     Turn t2(port_, queryBody("r-hyb-2", "second turn", {{"session_id", "s-hyb"}, {"model", " Hybrid "}}));
     ASSERT_TRUE(t2.waitDone()) << t2.describe();
@@ -6754,7 +6762,7 @@ TEST_F(GaiacppSidecar, HybridModelInQueryResolvesAndEmitsRoute) {
     EXPECT_FALSE(t3.events().back().contains("route")) << t3.events().back().dump();
 
     // 4. Self-referential hybrid_cheap_model fails loudly without calling Lemonade.
-    std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "hybrid"}}.dump();
+    std::ofstream(home_ / "config.json") << json{{"hybrid_cheap_model", "hybrid"}}.dump();
     Turn t4(port_, queryBody("r-hyb-4", "bad config", {{"session_id", "s-hyb"}, {"model", "hybrid"}}));
     ASSERT_TRUE(t4.waitDone()) << t4.describe();
     expectSingleTerminal(t4.events(), "error");
@@ -6764,7 +6772,7 @@ TEST_F(GaiacppSidecar, HybridModelInQueryResolvesAndEmitsRoute) {
 }
 
 TEST_F(GaiacppSidecar, HybridLaunchModelResolvesInInitAndQuery) {
-    std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
+    std::ofstream(home_ / "config.json") << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
     // init checks the server's catalog for the model it resolves to, so the server must list it.
     mock().setModelsList(R"({"data":[{"id":"amd.CustomCheap"}]})");
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("hybrid")}}));
@@ -6845,7 +6853,7 @@ TEST_F(GaiacppSidecar, MemoryDashboardStatsRecordRecallsAndToolCalls) {
     ASSERT_TRUE(listed);
     ASSERT_EQ(listed->status, 200) << listed->body;
 
-    gaia::Database raw((root_ / "home" / "memory.db").string());
+    gaia::Database raw((home_ / "memory.db").string());
     {
         auto s = raw.prepare("SELECT COALESCE(SUM(use_count), 0) FROM knowledge");
         ASSERT_TRUE(s.step());
@@ -6910,7 +6918,7 @@ TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
     mock().setHealth(R"({"status":"ok","version":"2026.50.3","all_models_loaded":[]})");
     mock().setModelsList(
         R"({"data":[{"id":"fireworks.deepseek-v4p1-flash","recipe":"cloud"},{"id":"Gemma-4-E4B-it-GGUF","context_length":65536}]})");
-    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "fireworks.deepseek-v4p1-flash"}}.dump();
+    std::ofstream(home_ / "config.json") << json{{"default_model", "fireworks.deepseek-v4p1-flash"}}.dump();
     writeGaiaServer(mock().port(), "gaia-own-key");
     ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
 
@@ -6927,7 +6935,7 @@ TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
     EXPECT_TRUE(ij["hint"].is_null()) << ij.dump();
 
     // Switching default_model to a downloaded local model picks up its ctx_size too.
-    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "user.gemma-4-e4b-it-gguf"}}.dump();
+    std::ofstream(home_ / "config.json") << json{{"default_model", "user.gemma-4-e4b-it-gguf"}}.dump();
     init = send("GET", "/v1/gaia/init", bearer());
     ASSERT_TRUE(init);
     EXPECT_EQ(init->status, 200) << init->body;

@@ -79,7 +79,8 @@ public:
     /// `cwd` is where the shell stands, for a relative `cd`; empty means the process's folder.
     Outside judgeCommand(const std::string& command, bool posixShell = true, const std::string& cwd = "") const;
 
-    /// True when `path` (relative to the working directory) lies inside a root.
+    /// True when `path` (relative to the working directory) lies inside a root
+    /// or a system temp folder (subject to GAIA_ALLOWED_PATHS when set).
     bool contains(const std::string& path) const;
 
     /// Where a path leads, and whether a shell command may use it.
