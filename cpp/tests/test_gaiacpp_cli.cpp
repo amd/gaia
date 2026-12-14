@@ -2377,6 +2377,45 @@ TEST_F(GaiacppCli, EffortIsSentOnEveryRequestOnlyWhenOneIsGiven) {
         << "the variable beats the settings file";
 }
 
+// set_reasoning_effort changes the level for the rest of the turn, on a model that grades it.
+TEST_F(GaiacppCli, TheModelCanRaiseItsOwnEffortForTheRestOfTheTurn) {
+    std::string told;  // what the model was sent back after the call
+    const auto runWith = [this, &told](const std::string& model, const std::string& level, json* result) {
+        bench::MockLlmServer mock;
+        mock.setModelsList(R"({"data":[{"id":"gpt-oss-20b-GGUF","downloaded":true},
+                                        {"id":"mock-model","downloaded":true}]})");
+        mock.pushResponse(withUsage(toolCall("set_reasoning_effort", json{{"level", level}}.dump()), 100, 0, 5));
+        std::ofstream(dir_ / "work" / "f0.txt") << 0;
+        mock.pushResponse(withUsage(toolCall("file_read", json{{"path", "f0.txt"}}.dump()), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", " --no-final-check -m " + model);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        const json out = json::parse(r.stdout_output, nullptr, false);
+        if (!out.is_object() || !out.contains("tool_calls")) return std::vector<std::string>{"(no result)"};
+        for (const auto& call : out["tool_calls"]) {
+            if (call.value("name", "") == "set_reasoning_effort") *result = call;
+        }
+        std::vector<std::string> sent;
+        for (const auto& body : mock.receivedBodies()) {
+            const json j = json::parse(body);
+            sent.push_back(j.contains("reasoning_effort") ? j["reasoning_effort"].get<std::string>() : "(none)");
+        }
+        told = mock.receivedBodies().size() > 1 ? mock.receivedBodies()[1] : "";
+        return sent;
+    };
+    using Sent = std::vector<std::string>;
+    json call;
+    EXPECT_EQ(runWith("gpt-oss-20b-GGUF", "High", &call), (Sent{"(none)", "high", "high"})) << call.dump();
+    EXPECT_TRUE(call.value("ok", false)) << call.dump();
+
+    EXPECT_EQ(runWith("gpt-oss-20b-GGUF", "maximum", &call), (Sent{"(none)", "(none)", "(none)"}));
+    EXPECT_FALSE(call.value("ok", true)) << call.dump();
+    EXPECT_NE(told.find("unchanged (medium)"), std::string::npos) << told;
+
+    EXPECT_EQ(runWith("mock-model", "high", &call), (Sent{"(none)", "(none)", "(none)"}));
+    EXPECT_NE(told.find("has no reasoning-effort setting"), std::string::npos) << told;
+}
+
 TEST_F(GaiacppCli, ABadEffortIsRefusedBeforeAnyRequest) {
     bench::MockLlmServer mock;
     for (const auto& [args, env] : std::vector<std::pair<std::string, std::map<std::string, std::string>>>{

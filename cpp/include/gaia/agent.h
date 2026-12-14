@@ -572,6 +572,12 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+    /// Send `level` as reasoning_effort on the rest of this turn's requests, in place of the
+    /// configured one. The next turn starts from the configured effort again.
+    void setTurnReasoningEffort(const std::string& level);
+    /// The effort this turn's next request sends: the turn's own choice, else the configured one.
+    std::string turnReasoningEffort() const;
+
     /// Facts that change every turn (such as the clock), called once after
     /// onTurnStart(). They go ahead of the user's message, fenced off from it,
     /// so the system prompt stays the same from turn to turn. Empty adds nothing.
@@ -959,6 +965,8 @@ private:
     size_t removedLastTurn_ = 0;
     // A summary call is running: thinking off, and at most this many seconds.
     int sideCallTimeoutSec_ = 0;
+    // set_reasoning_effort's choice: sent instead of the configured effort until the turn ends.
+    std::string turnEffort_;
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;

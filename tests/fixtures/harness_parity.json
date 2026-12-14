@@ -256,15 +256,13 @@
       "batch": "H"
     },
     "list_windows": {
-      "outcome": "port",
-      "batch": "A"
+      "outcome": "ported"
     },
     "load_skill": {
       "outcome": "ported"
     },
     "notify_desktop": {
-      "outcome": "port",
-      "batch": "A"
+      "outcome": "ported"
     },
     "open_url": {
       "outcome": "ported"
@@ -380,8 +378,7 @@
       "outcome": "ported"
     },
     "set_reasoning_effort": {
-      "outcome": "port",
-      "batch": "A"
+      "outcome": "ported"
     },
     "sign_in_cli": {
       "outcome": "port",

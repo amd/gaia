@@ -372,6 +372,7 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "generate_music",
         "generate_sound_effect",
         "write_clipboard",
+        "notify_desktop",
         "bookmark",
     }
 )
@@ -400,6 +401,7 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "get_shell_state": "Checking the shell session",
     "reset_shell_session": "Resetting the shell session",
     "sleep": "Waiting",
+    "set_reasoning_effort": "Setting reasoning effort",
     "app_help": "Checking the app guide",
     "get_file_info": "Inspecting file",
     "list_recent_files": "Listing recent files",

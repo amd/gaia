@@ -23,6 +23,7 @@
 #include <gaia/git_tools.h>
 #include <gaia/json_utils.h>
 #include <gaia/clipboard_tools.h>
+#include <gaia/desktop_tools.h>
 #include <gaia/media_tools.h>
 #include <gaia/model_registry.h>
 #include <gaia/planted_instructions.h>
@@ -626,6 +627,8 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     toolRegistry().registerTool(sleepTool([this] { return isCancelled(); }));
     registerClipboardTools(toolRegistry());
+    registerDesktopTools(toolRegistry());
+    toolRegistry().registerTool(reasoningEffortTool());
     workspace_ = ws;
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
@@ -1755,6 +1758,40 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         if (toolMaterial_.size() > kCalls) toolMaterial_.erase(toolMaterial_.begin());
     }
     flagPlantedInstructions(name, result);
+}
+
+ToolInfo GaiaAgent::reasoningEffortTool() {
+    ToolInfo info;
+    info.name = "set_reasoning_effort";
+    info.description =
+        "Set how much you reason for the rest of this request: low, medium or high. Set it once, when you know "
+        "what the request needs: high for a multi-step plan, debugging, a calculation or a subtle comparison; low "
+        "when the rest is routine. Each change makes the model re-read the whole conversation, so do not switch "
+        "it step by step. Lasts until the user sends a new message. Only some models have this setting.";
+    info.parameters = {{"level", ToolParamType::STRING, true, "\"low\", \"medium\" or \"high\"."},
+                       {"reason", ToolParamType::STRING, false, "Why this step needs that level, in a few words."}};
+    info.policy = ToolPolicy::ALLOW;
+    info.onDemand = true;
+    info.callback = [this](const json& args) -> json {
+        const std::string model = config().modelId;
+        const std::string modelDefault = knownReasoningEffort(model);
+        if (modelDefault.empty()) {
+            return {{"status", "error"},
+                    {"error", model + " has no reasoning-effort setting, so nothing changed. Continue without it."}};
+        }
+        std::string previous = turnReasoningEffort();
+        if (previous.empty()) previous = modelDefault;
+        const auto given = args.find("level");
+        std::string level = given != args.end() && given->is_string() ? given->get<std::string>() : "";
+        level = detail::lowerAscii(detail::trim(level));
+        if (level != "low" && level != "medium" && level != "high") {
+            return {{"status", "error"},
+                    {"error", "level must be one of low, medium, high, so the effort is unchanged (" + previous + ")."}};
+        }
+        setTurnReasoningEffort(level);
+        return {{"status", "success"}, {"previous", previous}, {"level", level}};
+    };
+    return info;
 }
 
 void GaiaAgent::onTurnEnd() {

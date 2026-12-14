@@ -546,6 +546,7 @@ class TestEveryGaiacppToolHasWords:
             "web_fetch",
             "take_screenshot",
             "read_clipboard",
+            "list_windows",
             "open_url",
             "git_status",
             "git_diff",

@@ -1037,9 +1037,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     requestBody["model"] = cfg.modelId;
     requestBody["max_tokens"] = cfg.replyTokenLimit();
     requestBody["temperature"] = cfg.temperature;
-    if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
+    // The turn's own choice covers the agent's steps, not a side call such as a summary.
+    std::string effort = cfg.reasoningEffort;
+    if (sideCallTimeoutSec_ == 0) {
+        std::lock_guard<std::mutex> lock(configMutex_);
+        if (!turnEffort_.empty()) effort = turnEffort_;
+    }
+    if (!effort.empty()) requestBody["reasoning_effort"] = effort;
     const std::optional<bool> thinking =
-        thinkingOverride.has_value() ? thinkingOverride : knownThinking(cfg.modelId, cfg.reasoningEffort);
+        thinkingOverride.has_value() ? thinkingOverride : knownThinking(cfg.modelId, effort);
     if (cfg.cardSampling) {
         if (const auto sampling = knownSampling(cfg.modelId, thinking)) {
             for (const auto& [key, value] : sampling->items()) requestBody[key] = value;
@@ -2385,6 +2391,16 @@ long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<s
         m.content = std::move(stubbed);
     }
     return freed;
+}
+
+void Agent::setTurnReasoningEffort(const std::string& level) {
+    std::lock_guard<std::mutex> lock(configMutex_);
+    turnEffort_ = level;
+}
+
+std::string Agent::turnReasoningEffort() const {
+    std::lock_guard<std::mutex> lock(configMutex_);
+    return turnEffort_.empty() ? config_.reasoningEffort : turnEffort_;
 }
 
 bool Agent::reviewsAnswers() const {
@@ -3796,8 +3812,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::vector<Message> turnMessages = userMessages;
     struct TurnEndGuard {
         Agent* self;
-        ~TurnEndGuard() { self->onTurnEnd(); }
+        ~TurnEndGuard() {
+            self->setTurnReasoningEffort("");
+            self->onTurnEnd();
+        }
     } turnEndGuard{this};
+    setTurnReasoningEffort("");
     prepareTurnMessages(turnMessages);
 
     size_t turnStart = messages.size();

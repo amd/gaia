@@ -327,6 +327,7 @@ add_library(gaia_core
     src/replace_file.cpp
     src/media_tools.cpp
     src/clipboard_tools.cpp
+    src/desktop_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
     src/secrets.cpp
@@ -714,6 +715,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_embedded_skills.cpp
         tests/test_media_tools.cpp
         tests/test_clipboard_tools.cpp
+        tests/test_desktop_tools.cpp
         tests/test_text_util.cpp
         tests/test_settings.cpp
         tests/test_narrowed_catches.cpp

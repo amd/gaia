@@ -156,6 +156,7 @@ public:
 
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
+    ToolInfo reasoningEffortTool();
 
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;
