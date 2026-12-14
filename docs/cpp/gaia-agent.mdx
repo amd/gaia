@@ -373,7 +373,7 @@ gaiacpp --prompt-file prompt.txt
 | `setup` | The run could not start: a settings, prompt or turn-log file, or an MCP server |
 | `task_failed` | Anything else: the model's replies could not be used, or the answer failed `--json-schema` |
 
-The kind comes from the failure's type and HTTP status, never from its wording. `gaia -p` on the Python agent does not report it yet.
+The kind comes from the failure's type and HTTP status, never from its wording. `gaia -p` on the Python agent reports it, with the reason in `result`, only for a run that fails before its turn starts, such as a model server that does not answer (`model_unreachable`) or a model that isn't downloaded (`model_missing`); a turn that starts and then fails does not carry it yet.
 
 A run that cannot start still ends stdout with one record: a settings file that does not parse, a prompt file that cannot be read, an MCP server that does not start and a model server that does not answer all report `status` `error` with the reason in `result`, and exit 1. A mistake on the command line is different: an unknown flag, a missing prompt, or a value that cannot be right (`--ctx-size` and `--max-tokens` take a whole number above zero, `--max-steps` a whole number with 0 for no limit, `--temperature` a number from 0 to 2) exits 2 with the reason on stderr and no record. A request far larger than the model's context window is refused before anything is sent.
 

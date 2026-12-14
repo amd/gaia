@@ -2578,6 +2578,7 @@ export const enMessages = {
     'setup.test.why.stuck': 'It stopped responding before the test finished.',
     'setup.test.why.missing': "GAIA's assistant isn't on this PC. Test again to install it.",
     'setup.test.why.hub': "GAIA couldn't download its assistant. Check your internet connection, then test again to install it.",
+    'setup.test.why.noRelease': "This GAIA release doesn't include Fast and light, so it couldn't be downloaded. Finish setup on Full-featured, or update GAIA.",
     'setup.test.why.agent': "GAIA's assistant didn't answer a test message.",
     'setup.test.why.agentNative': "The test chat runs on Fast and light, and it didn't answer. The model passed its own test.",
     'setup.test.agentSaid': 'Fast and light said:',

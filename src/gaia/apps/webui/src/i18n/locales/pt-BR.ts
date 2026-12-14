@@ -2531,6 +2531,7 @@ const messages: Messages = {
     'setup.test.why.stuck': 'Ele parou de responder antes de o teste terminar.',
     'setup.test.why.missing': 'O assistente do GAIA não está neste PC. Teste de novo para instalá-lo.',
     'setup.test.why.hub': 'O GAIA não conseguiu baixar o assistente. Verifique sua conexão com a internet e teste de novo para instalá-lo.',
+    'setup.test.why.noRelease': 'Esta versão do GAIA não inclui o Rápido e leve, então ele não pôde ser baixado. Termine a configuração na versão Completa ou atualize o GAIA.',
     'setup.test.why.agent': 'O assistente do GAIA não respondeu a uma mensagem de teste.',
     'setup.test.why.agentNative': 'A conversa de teste roda no Rápido e leve, e ele não respondeu. O modelo passou no próprio teste.',
     'setup.test.agentSaid': 'O Rápido e leve disse:',
