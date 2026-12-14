@@ -1638,6 +1638,71 @@ std::int64_t MemoryStore::eraseCount() {
     return eraseCountOf(*db_);
 }
 
+// Python's MemoryStore.clear_all, for the tables this store owns or shares.
+// The shared database may also hold synthesis_marks (the Python store's
+// table); its goals are the user's own first messages, so they are blanked
+// when the table is there. Approved skill lessons stay, as Python keeps them.
+MemoryClearCounts MemoryStore::clearAll() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    MemoryClearCounts cleared;
+    {
+        Transaction txn(*db_, Transaction::Behavior::Immediate);
+        const std::int64_t erase = eraseCountOf(*db_) + 1;
+        const auto countRows = [this](const char* table) {
+            auto s = db_->prepare(std::string("SELECT COUNT(*) FROM ") + table);
+            s.step();
+            return s.columnInt64(0);
+        };
+        cleared.knowledge = countRows("knowledge");
+        db_->prepare("DELETE FROM knowledge").execute();
+        db_->prepare("DELETE FROM knowledge_fts").execute();
+        db_->prepare(
+               "INSERT INTO knowledge_fts (rowid, content, domain, category) "
+               "SELECT rowid, content, COALESCE(domain, ''), category FROM knowledge")
+            .execute();
+        cleared.toolHistory = countRows("tool_history");
+        db_->prepare("DELETE FROM tool_history").execute();
+        cleared.conversations = countRows("conversations");
+        db_->prepare("DELETE FROM conversations").execute();
+        db_->execute("INSERT INTO conversations_fts(conversations_fts) VALUES('rebuild')");
+        // A plain FTS5 delete only tombstones; merging drops the old tokens.
+        db_->execute("INSERT INTO knowledge_fts(knowledge_fts) VALUES('optimize')");
+        db_->execute("INSERT INTO conversations_fts(conversations_fts) VALUES('optimize')");
+        // No conversation is left to relearn from, so the forgotten list goes too.
+        db_->prepare("DELETE FROM forgotten").execute();
+        // A suggestion nobody approved is still the user's own words.
+        db_->prepare("DELETE FROM skill_deltas WHERE status = 'staged'").execute();
+        // Session goals are the user's own first message; the marks stay so
+        // learned procedures are not distilled again.
+        if (db_->tableExists("synthesis_marks")) {
+            db_->prepare("UPDATE synthesis_marks SET goal = NULL, detail = NULL").execute();
+        }
+        // Work begun before this must not refill memory.
+        db_->prepare(
+               "INSERT INTO meta (key, value) VALUES ('erase_count', ?) "
+               "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            .bindAll(std::to_string(erase))
+            .execute();
+        txn.commit();
+    }
+    // Vacuum and truncate the WAL so deleted rows cannot be read from disk.
+    // The rows are already gone if this fails, so say so instead of reporting a clear.
+    try {
+        db_->execute("VACUUM");
+        auto s = db_->prepare("PRAGMA wal_checkpoint(TRUNCATE)");
+        if (s.step() && s.columnInt64(0) != 0) {
+            throw std::runtime_error(
+                "Memory was erased, but another connection kept its write-ahead log from being cleared, so "
+                "deleted text may remain there. Close other GAIA windows and erase again.");
+        }
+    } catch (const DatabaseError& e) {
+        throw std::runtime_error(std::string(
+                                       "Memory was erased, but the deleted text could not be scrubbed from the file (") +
+                                   e.what() + "). Close other GAIA windows and erase again.");
+    }
+    return cleared;
+}
+
 bool MemoryStore::sessionDeleted(const std::string& sessionId) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto s = db_->prepare("SELECT 1 FROM deleted_sessions WHERE session_id = ?");
@@ -1872,7 +1937,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         {"limit", ToolParamType::INTEGER, false, "Most entries to return (default 10)."},
     };
     recall.policy = ToolPolicy::ALLOW;
-    recall.callback = [this, said, writesAllowed = std::move(writesAllowed)](const json& a) -> json {
+    recall.callback = [this, said, writesAllowed](const json& a) -> json {
         json items = json::array();
         const std::string query = a.value("query", ""), category = a.value("category", "");
         // Only the user's own words this turn unlock entries marked sensitive, never an argument.
@@ -1934,7 +1999,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
 
     ToolInfo forget;
     forget.name = "forget";
-    forget.description = "Delete one remembered fact by id (from recall).";
+    forget.description = "Delete one remembered fact by id (from recall). To erase all memory, use forget_everything.";
     forget.parameters = {{"id", ToolParamType::STRING, true, "Memory id."}};
     forget.policy = ToolPolicy::CONFIRM;
     if (userText) forget.needsConfirm = [userText](const json&) { return !asksToForget(userText()); };
@@ -1953,6 +2018,38 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         }
     };
     registry.registerTool(std::move(forget));
+
+    ToolInfo forgetEverything;
+    forgetEverything.name = "forget_everything";
+    forgetEverything.description =
+        "Erase all of memory in one call: every fact, preference and reminder, sensitive ones included, "
+        "and stored past conversations. Use for 'forget everything about me' or 'delete all my data'; "
+        "for one topic use forget. Cannot be undone.";
+    forgetEverything.parameters = {};
+    forgetEverything.policy = ToolPolicy::CONFIRM;
+    if (userText) forgetEverything.needsConfirm = [userText](const json&) { return !asksToForget(userText()); };
+    forgetEverything.callback = [this, writesAllowed](const json&) -> json {
+        if (writesAllowed && !writesAllowed()) {
+            return {{"status", "skipped"},
+                    {"message", "Nothing was erased: memory writes are refused for this chat. The user can "
+                                "erase memory on the Memory page. Don't tell the user it was erased."}};
+        }
+        try {
+            const MemoryClearCounts cleared = clearAll();
+            // Counts only: nothing erased is named, so a private memory cannot leak into the reply or logs.
+            return {{"status", "cleared"},
+                    {"knowledge", cleared.knowledge},
+                    {"tool_history", cleared.toolHistory},
+                    {"conversations", cleared.conversations},
+                    {"message", "Erased everything GAIA remembered about you and your chats, past conversations "
+                                "included. Lessons it learned for doing tasks with its skills are kept. To clear "
+                                "them, run `gaia skill deltas <skill> --reset` in a terminal. Chats listed in "
+                                "the sidebar, this one included, stay until you delete them there."}};
+        } catch (const std::exception& e) {
+            return {{"status", "error"}, {"error", e.what()}};
+        }
+    };
+    registry.registerTool(std::move(forgetEverything));
 
     ToolInfo past;
     past.name = "search_past_conversations";

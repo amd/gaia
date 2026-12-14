@@ -4002,13 +4002,13 @@ TEST(GaiaAgentTest, MemoryOffDisablesMemoryToolsAndNotesItInPrompt) {
     ASSERT_EQ(bodies.size(), 2u);
 
     const auto offTools = advertisedToolNames(bodies[0]);
-    for (const char* name : {"remember", "recall", "update_memory", "forget"}) {
+    for (const char* name : {"remember", "recall", "update_memory", "forget", "forget_everything"}) {
         EXPECT_EQ(offTools.count(name), 0u) << name << " should be disabled while memory is off";
     }
     EXPECT_NE(systemMessageText(bodies[0]).find("Memory is off for this chat"), std::string::npos);
 
     const auto onTools = advertisedToolNames(bodies[1]);
-    for (const char* name : {"remember", "recall", "update_memory", "forget"}) {
+    for (const char* name : {"remember", "recall", "update_memory", "forget", "forget_everything"}) {
         EXPECT_EQ(onTools.count(name), 1u) << name << " should re-enable once memory turns back on";
     }
     EXPECT_EQ(systemMessageText(bodies[1]).find("Memory is off for this chat"), std::string::npos);
@@ -4127,7 +4127,7 @@ TEST(GaiaAgentTest, PrivateChatDisablesMemoryWriteToolsWhileKeepingRecall) {
 
     const auto tools = advertisedToolNames(bodies[0]);
     EXPECT_EQ(tools.count("recall"), 1u) << "private chat still allows recall";
-    for (const char* name : {"remember", "update_memory", "forget"}) {
+    for (const char* name : {"remember", "update_memory", "forget", "forget_everything"}) {
         EXPECT_EQ(tools.count(name), 0u) << name << " should be disabled in a private chat";
     }
     EXPECT_NE(systemMessageText(bodies[0]).find("This chat is private"), std::string::npos);
@@ -4177,6 +4177,7 @@ TEST(GaiaAgentTest, ReenablingMemoryOnCompactModelKeepsCompactWithheldMemoryTool
     EXPECT_EQ(onTools.count("recall"), 1u);
     EXPECT_EQ(onTools.count("update_memory"), 0u);
     EXPECT_EQ(onTools.count("forget"), 0u);
+    EXPECT_EQ(onTools.count("forget_everything"), 0u);
 }
 
 TEST(GaiaAgentTest, MemorySwitchesDoNotUndoTheCompactTierOrOtherTools) {
