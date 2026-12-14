@@ -3,13 +3,13 @@
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SkillsSettings } from '../SkillsSettings';
-import { useEscapeToClose } from '../../../hooks/useEscapeToClose';
-import * as api from '../../../services/api';
-import { useChatStore } from '../../../stores/chatStore';
-import type { SkillInfo, SkillSource } from '../../../types';
+import { SkillsPage } from '../SkillsPage';
+import { useEscapeToClose } from '../../hooks/useEscapeToClose';
+import * as api from '../../services/api';
+import { useChatStore } from '../../stores/chatStore';
+import type { SkillInfo, SkillSource } from '../../types';
 
-vi.mock('../../../services/api');
+vi.mock('../../services/api');
 
 const mockedApi = vi.mocked(api);
 
@@ -29,14 +29,14 @@ beforeEach(() => {
 /** Settings as the app hosts it: Escape anywhere that nothing else claims closes it. */
 function InDialog({ onClose }: { onClose: () => void }) {
     useEscapeToClose(true, onClose);
-    return <SkillsSettings onUseSkill={vi.fn()} />;
+    return <SkillsPage onUseSkill={vi.fn()} />;
 }
 
 afterEach(() => useChatStore.setState({ locale: 'en' }));
 
-describe('SkillsSettings', () => {
+describe('SkillsPage', () => {
     it('lists the installed skills', async () => {
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         expect(await screen.findByText('gh-cli')).toBeInTheDocument();
         expect(screen.getByText('Work with GitHub from the terminal')).toBeInTheDocument();
         // The version is for support, not for choosing a skill: it sits in the tooltip.
@@ -50,7 +50,7 @@ describe('SkillsSettings', () => {
         mockedApi.listSkills.mockResolvedValue({ skills: [skill('check-in', full)], invalid: {} });
         const scroll = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(80);
         const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(36);
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         const row = (await screen.findByText('check-in')).closest('li')!;
         const more = within(row).getByRole('button', { name: 'Show more' });
         expect(more).toHaveAttribute('aria-expanded', 'false');
@@ -62,14 +62,14 @@ describe('SkillsSettings', () => {
     });
 
     it('offers no toggle for a description that fits', async () => {
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         const row = (await screen.findByText('pdf-forms')).closest('li')!;
         expect(within(row).queryByRole('button', { name: /Show/ })).not.toBeInTheDocument();
     });
 
     it('starts a new chat with the chosen skill', async () => {
         const onUseSkill = vi.fn();
-        render(<SkillsSettings onUseSkill={onUseSkill} />);
+        render(<SkillsPage onUseSkill={onUseSkill} />);
         const row = (await screen.findByText('pdf-forms')).closest('li')!;
         fireEvent.click(within(row).getByRole('button', { name: 'Try pdf-forms in a new chat' }));
         expect(onUseSkill).toHaveBeenCalledExactlyOnceWith('pdf-forms');
@@ -84,7 +84,7 @@ describe('SkillsSettings', () => {
             ],
             invalid: {},
         });
-        render(<SkillsSettings onUseSkill={onUseSkill} />);
+        render(<SkillsPage onUseSkill={onUseSkill} />);
         const row = (await screen.findByText('gaia-voice')).closest('li')!;
         expect(within(row).getByText('· Always on')).toBeInTheDocument();
         expect(within(row).queryByRole('button')).not.toBeInTheDocument();
@@ -101,7 +101,7 @@ describe('SkillsSettings', () => {
                 '/skills/broken': 'missing name',
             },
         });
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         const alert = await screen.findByRole('alert');
         expect(alert).toHaveTextContent("modsmith couldn't be loaded: its description is too long for GAIA");
         expect(alert).toHaveTextContent("broken couldn't be loaded: it isn't a valid skill file");
@@ -117,13 +117,13 @@ describe('SkillsSettings', () => {
             skills: [],
             invalid: { '/x/modsmith': 'description is 1025 characters; the limit is 1024.' },
         });
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         expect(await screen.findByRole('alert')).toHaveTextContent(/تعذّر تحميل .*modsmith.*وصفه أطول/);
     });
 
     it('shows a load failure', async () => {
         mockedApi.listSkills.mockRejectedValue(new Error('Skills directory unreadable'));
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         expect(await screen.findByRole('alert')).toHaveTextContent('Skills directory unreadable');
     });
 
@@ -135,7 +135,7 @@ describe('SkillsSettings', () => {
             ],
             invalid: {},
         });
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         const bundled = await screen.findByRole('region', { name: 'Built into GAIA' });
         expect(within(bundled).getByText('web-research')).toBeInTheDocument();
         const imported = screen.getByRole('region', { name: 'From Claude Code' });
@@ -156,7 +156,7 @@ describe('SkillsSettings', () => {
             ],
             invalid: {},
         });
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         const countOf = (title: string) =>
             screen.getByText(title).closest('summary')!.querySelector('.settings-disclosure-count')!.textContent;
         await screen.findByRole('region', { name: 'Built into GAIA' });
@@ -175,7 +175,7 @@ describe('SkillsSettings', () => {
             ],
             invalid: {},
         });
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         expect(await screen.findByText('future-helper')).toBeInTheDocument();
         expect(screen.getByText('web-research')).toBeInTheDocument();
         expect(screen.queryByRole('region', { name: 'Built into GAIA' })).not.toBeInTheDocument();
@@ -189,7 +189,7 @@ describe('SkillsSettings', () => {
             ],
             invalid: {},
         });
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         const project = await screen.findByRole('region', { name: 'From this project' });
         expect(within(project).getByText('deploy-helper')).toBeInTheDocument();
         expect(within(project).queryByText('old-helper')).not.toBeInTheDocument();
@@ -199,7 +199,7 @@ describe('SkillsSettings', () => {
 
     it('opens the built-in list, not an empty Yours, by default', async () => {
         mockedApi.listSkills.mockResolvedValue({ skills: [skill('web-research', 'Research', null, 'agent-bundled')], invalid: {} });
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         const bundled = await screen.findByRole('region', { name: 'Built into GAIA' });
         expect((bundled.closest('details') as HTMLDetailsElement).open).toBe(true);
         const yours = screen.getByRole('region', { name: 'Yours' });
@@ -208,7 +208,7 @@ describe('SkillsSettings', () => {
 
     it('picks up a skill added while the page is open when the window gets focus back', async () => {
         mockedApi.listSkills.mockResolvedValueOnce({ skills: [skill('web-research', 'Research', null, 'agent-bundled')], invalid: {} });
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         await screen.findByText('web-research');
         mockedApi.listSkills.mockResolvedValueOnce({
             skills: [skill('web-research', 'Research', null, 'agent-bundled'), skill('my-notes', 'Mine')],
@@ -218,12 +218,29 @@ describe('SkillsSettings', () => {
         expect(await screen.findByText('my-notes')).toBeInTheDocument();
     });
 
+    it('is a page of its own: a title, no Settings section, and a close that goes back to the chat', async () => {
+        useChatStore.setState({ showSkills: true });
+        render(<SkillsPage onUseSkill={vi.fn()} />);
+        expect(screen.getByRole('heading', { level: 1, name: 'Skills' })).toBeInTheDocument();
+        await screen.findByText('gh-cli');
+        fireEvent.click(screen.getByRole('button', { name: 'Close skills' }));
+        expect(useChatStore.getState().showSkills).toBe(false);
+    });
+
+    it('closes on Escape', async () => {
+        useChatStore.setState({ showSkills: true });
+        render(<SkillsPage onUseSkill={vi.fn()} />);
+        await screen.findByText('gh-cli');
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(useChatStore.getState().showSkills).toBe(false);
+    });
+
     it('says when a search matches nothing, with a way to clear it', async () => {
         mockedApi.listSkills.mockResolvedValue({
             skills: Array.from({ length: 8 }, (_, i) => skill(`skill-${i}`, 'Something', null, 'agent-bundled')),
             invalid: {},
         });
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         const search = await screen.findByRole('searchbox', { name: 'Search skills' });
         fireEvent.change(search, { target: { value: 'zzzz' } });
         expect(screen.getByRole('status')).toHaveTextContent('No skills match “zzzz”.');
@@ -235,14 +252,14 @@ describe('SkillsSettings', () => {
 
     it('says how to add your own skills when there are none', async () => {
         mockedApi.listSkills.mockResolvedValue({ skills: [skill('web-research', 'Research', null, 'agent-bundled')], invalid: {} });
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         const yours = await screen.findByRole('region', { name: 'Yours' });
         expect(yours).toHaveTextContent('None yet');
     });
 
     it('lists a flat set when the agent does not report sources', async () => {
         mockedApi.listSkills.mockResolvedValue({ skills: [skill('legacy', 'Old agent', null, null)], invalid: {} });
-        render(<SkillsSettings onUseSkill={vi.fn()} />);
+        render(<SkillsPage onUseSkill={vi.fn()} />);
         expect(await screen.findByText('legacy')).toBeInTheDocument();
         expect(screen.queryByRole('region')).not.toBeInTheDocument();
     });
@@ -250,7 +267,7 @@ describe('SkillsSettings', () => {
     it('keeps the skills folder left to right in Arabic', async () => {
         useChatStore.setState({ locale: 'ar' });
         mockedApi.listSkills.mockResolvedValue({ skills: [skill('web-research', 'Research', null, 'agent-bundled')], invalid: {} });
-        const { container } = render(<SkillsSettings onUseSkill={vi.fn()} />);
+        const { container } = render(<SkillsPage onUseSkill={vi.fn()} />);
         await screen.findByRole('region', { name: /مهاراتك/ });
         const text = container.textContent ?? '';
         const raw = text.split('~/.gaia/skills').length - 1;
@@ -262,7 +279,7 @@ describe('SkillsSettings', () => {
     it('keeps the project skills folder left to right in Arabic', async () => {
         useChatStore.setState({ locale: 'ar' });
         mockedApi.listSkills.mockResolvedValue({ skills: [skill('deploy-helper', 'Deploy', null, 'claude-project')], invalid: {} });
-        const { container } = render(<SkillsSettings onUseSkill={vi.fn()} />);
+        const { container } = render(<SkillsPage onUseSkill={vi.fn()} />);
         await screen.findByText('deploy-helper');
         const text = container.textContent ?? '';
         const raw = text.split('.claude/skills').length - 1;
@@ -302,7 +319,7 @@ describe('SkillsSettings', () => {
         });
 
         it('offers Remove only on skills you added', async () => {
-            render(<SkillsSettings onUseSkill={vi.fn()} />);
+            render(<SkillsPage onUseSkill={vi.fn()} />);
             await screen.findByText('meal-planner');
             expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(1);
             expect(screen.getByRole('button', { name: 'Remove meal-planner' })).toBeInTheDocument();
@@ -310,7 +327,7 @@ describe('SkillsSettings', () => {
 
         it('asks first, then removes it and refreshes the list', async () => {
             mockedApi.removeSkill.mockResolvedValue({ removed: 'meal-planner' });
-            render(<SkillsSettings onUseSkill={vi.fn()} />);
+            render(<SkillsPage onUseSkill={vi.fn()} />);
             fireEvent.click(await screen.findByRole('button', { name: 'Remove meal-planner' }));
             const dialog = screen.getByRole('alertdialog');
             expect(dialog).toHaveTextContent('Remove “meal-planner”?');
@@ -323,7 +340,7 @@ describe('SkillsSettings', () => {
         });
 
         it('keeps the skill when you cancel', async () => {
-            render(<SkillsSettings onUseSkill={vi.fn()} />);
+            render(<SkillsPage onUseSkill={vi.fn()} />);
             fireEvent.click(await screen.findByRole('button', { name: 'Remove meal-planner' }));
             fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Keep' }));
             expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
@@ -333,7 +350,7 @@ describe('SkillsSettings', () => {
 
         it("shows the server's reason when the removal fails", async () => {
             mockedApi.removeSkill.mockRejectedValue(new Error('Skill is read-only'));
-            render(<SkillsSettings onUseSkill={vi.fn()} />);
+            render(<SkillsPage onUseSkill={vi.fn()} />);
             fireEvent.click(await screen.findByRole('button', { name: 'Remove meal-planner' }));
             fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
             expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t remove meal-planner: Skill is read-only');
