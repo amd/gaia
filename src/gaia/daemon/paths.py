@@ -79,6 +79,7 @@ def ensure_host_dir() -> Path:
     existed = d.exists()
     d.mkdir(parents=True, exist_ok=True)
     if not existed and os.name != "nt":
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- private dir mode 0o700 by design
         os.chmod(d, 0o700)
     return d
 

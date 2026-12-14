@@ -233,6 +233,16 @@ func gpuCapacityFrom(info systemInfo) (Capacity, error) {
 			}
 		}
 	}
+	// llama.cpp loads on the discrete GPUs, and on an integrated one only when there are none.
+	var discrete []gpuEntry
+	for _, g := range gpus {
+		if !g.integrated {
+			discrete = append(discrete, g)
+		}
+	}
+	if len(discrete) > 0 {
+		gpus = discrete
+	}
 	for _, g := range gpus {
 		if g.vendor != "AMD" || !g.integrated {
 			continue

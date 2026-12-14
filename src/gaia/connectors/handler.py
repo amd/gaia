@@ -257,6 +257,23 @@ async def configure(
     return await handler.configure(spec, config)
 
 
+async def generate(connector_id: str) -> Dict[str, Any]:
+    """Create and store a connector's credential, returning it once for reveal.
+
+    Only handlers that declare a mint path implement ``generate``; a handler
+    without one means the connector expects a pasted key instead.
+    """
+    spec = REGISTRY.get(connector_id)
+    handler = _get_handler(spec)
+    generate_fn = getattr(handler, "generate", None)
+    if generate_fn is None:
+        raise ConnectorsError(
+            f"Connector {connector_id!r} does not support generating a "
+            "credential. Paste one instead."
+        )
+    return await generate_fn(spec)
+
+
 async def disconnect(
     connector_id: str,
     *,

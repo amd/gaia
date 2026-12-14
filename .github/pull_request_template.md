@@ -55,3 +55,4 @@ only for pure internal/docs/CI changes.
 - [ ] I have run linting and tests locally (`python util/lint.py --all`, `pytest tests/unit/`).
 - [ ] I have attached **real-world evidence matched to the surface I changed** (see Evidence above), or marked each surface N/A.
 - [ ] I have updated documentation if user-visible behavior changed (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
+- [ ] A change to the desktop app updates its user guide (`docs/guides/agent-ui/`), or says here why none is needed.

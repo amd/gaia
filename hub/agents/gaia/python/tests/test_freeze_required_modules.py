@@ -33,11 +33,18 @@ RELEASE_WORKFLOW = (
 )
 
 
+LOCK_INPUT = (
+    Path(__file__).resolve().parents[1] / "packaging" / "requirements-freeze.in"
+)
+
+
 def _freeze_install_step() -> str:
+    """What the release freeze installs: its hashed lock's inputs."""
     text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
     start = text.index("- name: Install deps + PyInstaller (frozen-binary env)")
     end = text.index("- name:", start + 1)
-    return text[start:end]
+    assert '-r "${PACKAGING}/requirements-freeze.txt"' in text[start:end]
+    return LOCK_INPUT.read_text(encoding="utf-8")
 
 
 def test_claude_client_is_required():
@@ -161,8 +168,8 @@ def test_every_library_the_tools_advertise_is_bundled():
 
 def test_setup_pins_every_library_the_binary_bundles():
     """Setup gives a source install every library the desktop app bundles."""
-    pytest.importorskip("gaia_agent")
-    from gaia_agent.python_runner import BUNDLED_LIBRARIES
+    pytest.importorskip("gaiapy")
+    from gaiapy.python_runner import BUNDLED_LIBRARIES
 
     setup_py = (PACKAGING.parents[4] / "setup.py").read_text(encoding="utf-8")
     block = setup_py.split('"data-libraries": [', 1)[1].split("]", 1)[0]

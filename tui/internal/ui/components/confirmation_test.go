@@ -867,14 +867,63 @@ func TestMailThatFitsApprovesAtOnce(t *testing.T) {
 	}
 }
 
-func TestOtherToolsStillApproveWithoutScrolling(t *testing.T) {
-	m := NewConfirmationModel("r", "run_shell_command", longMail(40), "")
-	m.SetMaxRows(8)
-	if !strings.Contains(m.View(), "line-40-end") {
-		t.Error("a shell prompt should still render whole for the caller to clip")
+func TestLongCommandScrollsSoAllOfItCanBeRead(t *testing.T) {
+	m := NewConfirmationModel("r", "run_shell_command", longMail(45), "").WithLiveChannel("c", "")
+	m.SetWidth(130)
+	m.SetMaxRows(12)
+	shown := strings.Builder{}
+	for guard := 0; guard < 100; guard++ {
+		view := m.View()
+		if h := lipgloss.Height(view); h > 12 {
+			t.Fatalf("view is %d rows, over the 12 it was given", h)
+		}
+		for _, want := range []string{"once", "deny"} {
+			if !strings.Contains(view, want) {
+				t.Fatalf("the %q key is off screen:\n%s", want, view)
+			}
+		}
+		shown.WriteString(view)
+		if strings.Contains(view, "line-45-end") {
+			break
+		}
+		m = pressKey(m, "pgdown")
 	}
+	for i := 1; i <= 45; i++ {
+		if want := "line-" + strconv.Itoa(i) + "-end"; !strings.Contains(shown.String(), want) {
+			t.Errorf("%s could not be scrolled into view", want)
+		}
+	}
+	if !strings.Contains(NewConfirmationModelRows(t, 12).View(), "lines 1-") {
+		t.Error("the card does not say how much of the command is showing")
+	}
+}
+
+// NewConfirmationModelRows is a 45-line command prompt given rows rows.
+func NewConfirmationModelRows(t *testing.T, rows int) ConfirmationModel {
+	t.Helper()
+	m := NewConfirmationModel("r", "run_shell_command", longMail(45), "")
+	m.SetWidth(130)
+	m.SetMaxRows(rows)
+	return m
+}
+
+func TestLongCommandCanBeAnsweredWithoutScrolling(t *testing.T) {
+	m := NewConfirmationModelRows(t, 8)
 	if m = pressKey(m, "y"); m.State() != ConfirmationApproved {
 		t.Fatalf("state = %v, want Approved", m.State())
+	}
+}
+
+func TestLongDestructiveCommandKeepsItsWarningWhileScrolling(t *testing.T) {
+	full := NewConfirmationModel("r", "delete_file", longMail(45), "")
+	full.SetWidth(130)
+	warning := destructiveWarning("delete_file", false)
+	if !strings.Contains(full.View(), warning) {
+		t.Skipf("delete_file shows no warning to keep: %q", warning)
+	}
+	full.SetMaxRows(12)
+	if !strings.Contains(full.View(), warning) {
+		t.Errorf("the warning is gone from the scrolling card:\n%s", full.View())
 	}
 }
 
@@ -1015,5 +1064,71 @@ func TestTabWalksTheChoices(t *testing.T) {
 				t.Errorf("%s: tab %d then Enter -> %v, want %v", tc.name, i+1, decided.State(), want)
 			}
 		}
+	}
+}
+
+// A re-run of a declined call says so on the card (#9855). The terminal gets
+// the same permission card as the Agent UI, and its reader used to be told
+// "you declined X earlier" by the question card; the card must not be quieter
+// than what it replaced.
+func TestRerunQuestionIsShownOnTheCard(t *testing.T) {
+	question := "You declined `git fetch origin` earlier in this request.\n\n" +
+		"git fetch origin main\n\n" +
+		"I stopped instead of running it. Allow it once?"
+	m := NewConfirmationModel("run-1", "run_shell_command", "git fetch origin main", "").
+		WithLiveChannel("cid-1", "").
+		WithRerunQuestion(question)
+
+	view := stripANSI(m.View())
+	for _, want := range []string{"You declined `git fetch origin` earlier", "I stopped instead of running it."} {
+		if !strings.Contains(view, want) {
+			t.Errorf("card does not say %q:\n%s", want, view)
+		}
+	}
+	// The command is the card's own line already; repeating it in the question
+	// would show it twice.
+	if strings.Count(view, "git fetch origin main") != 1 {
+		t.Errorf("command shown %d times, want once:\n%s", strings.Count(view, "git fetch origin main"), view)
+	}
+	// What was declined and what is asked stay two paragraphs, as the agent
+	// wrote them: run together they read as one long sentence. The card pads
+	// every line to its width, so the blank line is whitespace, not empty.
+	lines := strings.Split(view, "\n")
+	first := -1
+	for i, l := range lines {
+		if strings.Contains(l, "earlier in this request.") {
+			first = i
+		}
+	}
+	if first == -1 || first+1 >= len(lines) || strings.TrimSpace(lines[first+1]) != "" {
+		t.Errorf("the two paragraphs are not separated by a blank line:\n%s", view)
+	}
+}
+
+// A re-run is allowed once or not at all. The agent sends no scope for it, and
+// the card must not offer "always" even if a scope arrived by mistake.
+func TestRerunNeverOffersAlways(t *testing.T) {
+	m := NewConfirmationModel("run-1", "run_shell_command", "git fetch origin main", "").
+		WithLiveChannel("cid-1", "git fetch").
+		WithRerunQuestion("You declined `git fetch origin` earlier. Allow it once?")
+
+	view := stripANSI(m.View())
+	if strings.Contains(view, "always") {
+		t.Errorf("always offered on a re-run:\n%s", view)
+	}
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	if cmd != nil || !updated.Pending() {
+		t.Error("'a' must be inert on a re-run")
+	}
+}
+
+// An ordinary prompt is untouched: no question, nothing to say.
+func TestAnOrdinaryPromptHasNoRerunLine(t *testing.T) {
+	m := NewConfirmationModel("run-1", "run_shell_command", "ls", "").
+		WithLiveChannel("cid-1", "ls")
+
+	view := stripANSI(m.View())
+	if strings.Contains(view, "declined") || strings.Contains(view, "Allow it once?") {
+		t.Errorf("an ordinary prompt speaks of a re-run:\n%s", view)
 	}
 }

@@ -1278,7 +1278,7 @@ def _analyze_csv(tmp_path, text, **kwargs):
 
 
 class TestHeaderlessCsv:
-    def test_headerless_csv_flags_ambiguous_first_row_in_both_tools(self, tmp_path):
+    def test_headerless_csv_reads_every_row_in_both_tools(self, tmp_path):
         path = tmp_path / "counts.csv"
         path.write_text("alpha,3\nbeta,5\ngamma,9\n", encoding="utf-8")
         _StubMixin().register_file_search_tools()
@@ -1286,14 +1286,23 @@ class TestHeaderlessCsv:
         analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
         info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
 
-        assert "If it is actually data" in analyze["header_note"]
-        assert "['alpha', '3']" in analyze["header_note"]
-        assert analyze["columns"] == ["alpha", "3"]
-        assert analyze["row_count"] == 2
-        assert analyze["summary"]["3"]["sum"] == 14
+        assert "no header row" in analyze["header_note"]
+        assert analyze["columns"] == ["1", "2"]
+        assert analyze["row_count"] == 3
+        assert analyze["summary"]["2"]["sum"] == 17
         assert info["header_note"] == analyze["header_note"]
-        assert info["csv_columns"] == ["alpha", "3"]
-        assert info["csv_row_count"] == 2
+        assert info["csv_columns"] == ["1", "2"]
+        assert info["csv_row_count"] == 3
+
+    def test_second_column_of_a_headerless_csv_is_asked_for_by_number(self, tmp_path):
+        path = tmp_path / "counts.csv"
+        path.write_text("alpha,3\nbeta,5\ngamma,9\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](
+            str(path), columns="2"
+        )
+        assert analyze["summary"]["2"]["sum"] == 17
 
     def test_named_header_is_still_a_header(self, tmp_path):
         path = tmp_path / "counts.csv"
@@ -1317,9 +1326,9 @@ class TestHeaderlessCsv:
         analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
         info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
 
-        assert "If it is actually data" in analyze["header_note"]
-        assert analyze["summary"]["3"]["sum"] == 14
-        assert info["csv_row_count"] == 2
+        assert "no header row" in analyze["header_note"]
+        assert analyze["summary"]["2"]["sum"] == 17
+        assert info["csv_row_count"] == 3
         assert info["header_note"] == analyze["header_note"]
 
     def test_numeric_years_in_pivot_header_are_not_treated_as_data(self, tmp_path):
@@ -1344,8 +1353,8 @@ class TestHeaderlessCsv:
         assert info["header_note"] == analyze["header_note"]
 
     def test_ambiguous_wide_csv_bounds_first_row_note(self, tmp_path):
-        first = ["alpha", "3"] + [str(3000 + i) for i in range(300)]
-        second = ["beta", "5"] + ["5"] * 300
+        first = ["alpha", "2024"] + [str(1900 + i) for i in range(200)]
+        second = ["beta", "5"] + ["5"] * 200
         path = tmp_path / "wide.csv"
         path.write_text(
             ",".join(first) + "\n" + ",".join(second) + "\n", encoding="utf-8"

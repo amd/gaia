@@ -520,7 +520,7 @@ def test_finding_the_skills_never_imports_the_agent_or_numpy():
         "import sys\n"
         "from gaia.installer import data_libraries\n"
         "data_libraries.skill_dependencies()\n"
-        "print(sorted(m for m in ('numpy', 'gaia_agent.agent') if m in sys.modules))\n"
+        "print(sorted(m for m in ('numpy', 'gaiapy.agent') if m in sys.modules))\n"
     )
     paths = [str(REPO / "src"), str(REPO / "hub" / "agents" / "gaia" / "python")]
     env_path = os.pathsep.join(paths)
@@ -536,7 +536,7 @@ def test_finding_the_skills_never_imports_the_agent_or_numpy():
 
 
 def test_the_skill_folders_match_the_agents_own():
-    agent = pytest.importorskip("gaia_agent.agent")
+    agent = pytest.importorskip("gaiapy.agent")
     _CHECKOUT_LAYOUT, _bundled_skill_roots = (
         agent._CHECKOUT_LAYOUT,
         agent._bundled_skill_roots,
@@ -547,7 +547,7 @@ def test_the_skill_folders_match_the_agents_own():
 
 
 def _fake_agent(root: Path) -> Path:
-    package = root / "gaia_agent"
+    package = root / "gaiapy"
     (package / "skills").mkdir(parents=True)
     (package / "__init__.py").write_text("raise ImportError('never import me')\n")
     return package
@@ -560,7 +560,7 @@ def test_an_installed_agent_trusts_no_skills_folder_beside_the_environment(
     package = _fake_agent(site)
     (tmp_path / "env" / "skills").mkdir()
     (site / "skills").mkdir()
-    monkeypatch.delitem(sys.modules, "gaia_agent", raising=False)
+    monkeypatch.delitem(sys.modules, "gaiapy", raising=False)
     monkeypatch.syspath_prepend(str(site))
 
     assert _BUNDLED_SKILL_ROOTS() == [str((package / "skills").resolve())]
@@ -570,7 +570,7 @@ def test_a_checkout_adds_hub_skills(tmp_path, monkeypatch):
     python_dir = tmp_path / "hub" / "agents" / "gaia" / "python"
     package = _fake_agent(python_dir)
     (tmp_path / "hub" / "skills").mkdir()
-    monkeypatch.delitem(sys.modules, "gaia_agent", raising=False)
+    monkeypatch.delitem(sys.modules, "gaiapy", raising=False)
     monkeypatch.syspath_prepend(str(python_dir))
 
     assert _BUNDLED_SKILL_ROOTS() == [

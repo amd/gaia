@@ -28,6 +28,7 @@ export type SettingsSection =
     | 'skills'
     | 'connectors'
     | 'messaging'
+    | 'devices'
     | 'automations'
     | 'memory'
     | 'privacy'
@@ -207,7 +208,7 @@ interface ChatState {
     // Sessions
     sessions: Session[];
     currentSessionId: string | null;
-    /** IDs of sessions with a pending backend delete — filtered from poll results. */
+    /** IDs of sessions whose backend delete is in flight; polls must not resurrect them. */
     pendingDeleteIds: string[];
     setSessions: (sessions: Session[]) => void;
     setCurrentSession: (id: string | null) => void;
@@ -369,6 +370,8 @@ interface ChatState {
     draftDocumentIds: string[];
     /** The next new chat is created private, so its first message is never remembered. */
     draftPrivate: boolean;
+    /** The next new chat starts with the internet on; off keeps even its first turn offline. */
+    draftInternet: boolean;
     /**
      * Research mode, per chat: while on, each message is sent as a `/research`
      * turn. The new-chat screen's choice is kept under `NEW_CHAT_RESEARCH`.
@@ -414,6 +417,7 @@ interface ChatState {
     /** After a chat is created: the next draft starts from the default again. */
     resetDraftPermissionMode: () => void;
     setDraftPrivate: (on: boolean) => void;
+    setDraftInternet: (on: boolean) => void;
     /** `sessionId` null is the new-chat screen. */
     setResearch: (sessionId: string | null, on: boolean) => void;
     /**
@@ -547,7 +551,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         : { currentSessionId: id }),
     addSession: (session) =>
         set((state) => ({ sessions: [session, ...state.sessions] })),
-    // The chat's queued messages go with it; the delete button says so first.
+    // Queued messages go with the chat when its pending delete commits; Undo keeps them queued.
     removeSession: (id) => {
         memoryOnlyQueues.delete(id);
         set((state) => {
@@ -773,6 +777,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     defaultPermissionModeKnown: false,
     draftDocumentIds: [],
     draftPrivate: false,
+    draftInternet: true,
     research: {},
     draftFolder: null,
     setThemePreference: (pref) => {
@@ -866,6 +871,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     resetDraftPermissionMode: () =>
         set((state) => ({ draftPermissionMode: state.defaultPermissionMode, draftPermissionModeChosen: false })),
     setDraftPrivate: (on) => set({ draftPrivate: on }),
+    setDraftInternet: (on) => set({ draftInternet: on }),
     adoptDraftResearch: (sessionId, firstMessage) => set((state) => {
         if (!state.research[NEW_CHAT_RESEARCH] || !isResearchMessage(firstMessage)) return {};
         const research = { ...state.research, [sessionId]: true };

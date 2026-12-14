@@ -439,7 +439,7 @@ class TestIndexDocumentKinds:
 
         empty = tmp_path / "empty.txt"
         empty.write_bytes(b"")
-        # The empty-file check runs before faiss/pypdf are touched.
+        # The empty-file check runs before pypdf is touched.
         with patch("gaia.rag.sdk.RAGSDK._check_dependencies"):
             rag = RAGSDK(RAGConfig(allowed_paths=[str(tmp_path)], show_stats=False))
             result = rag.index_document(str(empty))

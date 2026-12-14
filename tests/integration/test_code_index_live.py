@@ -22,20 +22,11 @@ except ImportError as e:
     SDK_AVAILABLE = False
     IMPORT_ERROR = str(e)
 
-try:
-    import faiss  # noqa: F401
-
-    FAISS_AVAILABLE = True
-except ImportError:
-    FAISS_AVAILABLE = False
-
-
 pytestmark = [
     pytest.mark.skipif(
         not SDK_AVAILABLE,
         reason="code_index deps not available (pip install -e '.[rag]')",
     ),
-    pytest.mark.skipif(not FAISS_AVAILABLE, reason="faiss not installed"),
 ]
 
 _EMBEDDING_MODEL = "user.embeddinggemma-300m-GGUF"
@@ -80,7 +71,7 @@ class TestIncrementalReindexCorrectness:
         assert result1.files_indexed == 2  # both new on first index
 
         # Capture the reused chunk's vector before the change.
-        alpha_vec_before = sdk._faiss_index.reconstruct(
+        alpha_vec_before = sdk._vector_index.reconstruct(
             next(
                 i
                 for i, c in enumerate(sdk._metadata["chunks"])
@@ -108,7 +99,7 @@ class TestIncrementalReindexCorrectness:
 
         # (a) Reused chunk's embedding must be bit-identical — proof of
         # real reuse rather than a coincidental re-embed match.
-        alpha_vec_after = sdk._faiss_index.reconstruct(alpha_idx_after).copy()
+        alpha_vec_after = sdk._vector_index.reconstruct(alpha_idx_after).copy()
         assert (alpha_vec_before == alpha_vec_after).all()
 
         # And its content/symbol metadata is untouched.

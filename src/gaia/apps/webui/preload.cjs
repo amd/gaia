@@ -15,6 +15,7 @@
  *   power:*          — Keep the PC awake while a chat turn runs (#5226)
  *   dialog:*         — The OS folder picker
  *   backend:*        — Backend restarts after a crash (services/backend-supervisor.cjs)
+ *   terminal:*       — The terminal panel's shells (services/terminal-manager.cjs)
  */
 
 const { contextBridge, ipcRenderer } = require("electron");
@@ -68,6 +69,25 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
     restart: () => ipcRenderer.invoke("backend:restart"),
     onState: (cb) => onEvent("backend:state", cb),
   },
+});
+
+// ── Terminal panel (services/terminal-manager.cjs) ──────────────────────
+// Desktop only: the web build has no preload, so a browser tab never gets a shell.
+contextBridge.exposeInMainWorld("gaiaTerminal", {
+  /** Start a shell. Resolves { id, shellName, cwd, integrated }. */
+  open: (options) => ipcRenderer.invoke("terminal:open", options),
+  write: (id, data) => ipcRenderer.send("terminal:write", { id, data }),
+  resize: (id, cols, rows) => ipcRenderer.send("terminal:resize", { id, cols, rows }),
+  close: (id) => ipcRenderer.invoke("terminal:close", id),
+  onData: (cb) => onEvent("terminal:data", cb),
+  onExit: (cb) => onEvent("terminal:exit", cb),
+  /**
+   * Say whether GAIA may run its own commands here, and get the ones already
+   * running (after a reload): [{ id, sessionId, display, running, exitCode, stopped, screen }].
+   */
+  agentRuns: (enabled) => ipcRenderer.invoke("terminal:agent-runs", enabled),
+  /** GAIA's commands: { kind: "start"|"end"|"reveal", id, ... }. */
+  onAgent: (cb) => onEvent("terminal:agent", cb),
 });
 
 // ── Window frame ─────────────────────────────────────────────────────────

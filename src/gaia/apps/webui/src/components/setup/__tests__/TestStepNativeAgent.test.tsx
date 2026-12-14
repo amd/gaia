@@ -21,7 +21,7 @@ const row = (job: SetupTest['job'], state: SetupTest['state'], over: Partial<Set
 const passedModel = row('chat', 'passed', { subject: QWEN.id, seconds: 12 });
 const failedOnNative = row('agent', 'failed', {
     subject: QWEN.id, kind: 'agent', agent: 'gaiacpp', agent_error: SAID,
-    error: `The test chat runs on gaiacpp, the beta agent, and it didn't answer: ${SAID}`,
+    error: `The test chat runs on gaiacpp, and it didn't answer: ${SAID}`,
 });
 
 function show(tests: SetupTest[], state: 'verifying' | 'failed' | 'cancelled' = 'failed') {
@@ -51,13 +51,13 @@ describe('Test step, when the chat failed on gaiacpp', () => {
     it('names the agent, shows what it said, and does not send the user to another model', () => {
         show([passedModel, failedOnNative]);
         const chat = screen.getByText(/A real chat with GAIA/).closest('li') as HTMLElement;
-        expect(chat).toHaveTextContent("The test chat runs on Fast and light, the beta agent, and it didn't answer. The model passed its own test.");
+        expect(chat).toHaveTextContent("The test chat runs on Fast and light, and it didn't answer. The model passed its own test.");
         expect(chat).toHaveTextContent(`Fast and light said: ${SAID}`);
         expect(chat).not.toHaveTextContent("GAIA's assistant didn't answer a test message.");
         expect(screen.queryByRole('button', { name: 'Choose another model' })).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Test again' })).toBeInTheDocument();
         expect(finish()).toBeInTheDocument();
-        expect(screen.getByRole('alert')).toHaveTextContent("Fast and light, the beta agent, didn't answer the test chat");
+        expect(screen.getByRole('alert')).toHaveTextContent("Fast and light didn't answer the test chat");
     });
 
     it('switches to the Python agent only on the button, then runs the test again', async () => {
@@ -99,7 +99,7 @@ describe('Test step, when the chat failed on gaiacpp', () => {
         vi.mocked(api.getAgentPrograms).mockResolvedValue({ ...withoutGaiacpp(), current: 'gaiacpp' });
         const detail = 'gaiacpp is chosen as the agent but it is not installed on this PC (looked in: C:\\gaia\\bin\\gaiacpp.exe).';
         show([passedModel, { ...failedOnNative, agent_error: detail, agent_problem: { code: 'gaiacpp_missing', detail } }]);
-        expect(await screen.findByText("Fast and light, the agent you chose, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
+        expect(await screen.findByText("Fast and light, your GAIA agent, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
         expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Test again' })).toBeInTheDocument();

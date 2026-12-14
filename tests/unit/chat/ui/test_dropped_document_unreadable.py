@@ -19,17 +19,8 @@ from gaia.rag.sdk import RAGSDK, RAGConfig
 from gaia.security import PathValidator
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 def _index(tmp_path, cache="cache"):
     """A real index with fake vectors."""
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"):
         sdk = RAGSDK(
             RAGConfig(

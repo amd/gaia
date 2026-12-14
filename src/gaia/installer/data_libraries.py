@@ -137,9 +137,9 @@ def pinned_libraries() -> Dict[str, str]:
     return pins
 
 
-#: hub/agents/gaia/python/gaia_agent in a source checkout, innermost first; the
-#: same layout ``gaia_agent.agent._CHECKOUT_LAYOUT`` matches.
-_AGENT_CHECKOUT_LAYOUT = ("gaia_agent", "python", "gaia", "agents", "hub")
+#: hub/agents/gaia/python/gaiapy in a source checkout, innermost first; the
+#: same layout ``gaiapy.agent._CHECKOUT_LAYOUT`` matches.
+_AGENT_CHECKOUT_LAYOUT = ("gaiapy", "python", "gaia", "agents", "hub")
 
 
 def bundled_skill_roots() -> List[str]:
@@ -150,7 +150,7 @@ def bundled_skill_roots() -> List[str]:
     """
     # Found, never imported: the agent loads numpy, which pip then cannot
     # replace on Windows while this process holds it.
-    spec = importlib.util.find_spec("gaia_agent")
+    spec = importlib.util.find_spec("gaiapy")
     if spec is None or not spec.submodule_search_locations:
         return []
     package = Path(next(iter(spec.submodule_search_locations))).resolve()

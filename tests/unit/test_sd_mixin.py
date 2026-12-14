@@ -417,3 +417,205 @@ class TestSDOutputLocation:
         assert first != second
         assert first.read_bytes() == b"one"
         assert second.read_bytes() == b"two"
+
+
+class TestSDOutputPath:
+    """generate_image saves a user copy when output_path is given."""
+
+    def test_relative_output_path_saves_copy_in_working_directory(
+        self, tmp_path, mock_lemonade_client
+    ):
+        cache_dir = tmp_path / "cache"
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        png = _png_bytes()
+        mock_lemonade_client.generate_image.return_value = {
+            "data": [{"b64_json": base64.b64encode(png).decode()}]
+        }
+        mixin = SDToolsMixin()
+        mixin.working_directory = str(workspace)
+        mixin.init_sd(output_dir=str(cache_dir))
+
+        result = mixin._generate_image("a red apple", output_path="apple.png")
+
+        expected = (workspace / "apple.png").resolve()
+        assert result["status"] == "success"
+        assert result["saved_to"] == str(expected)
+        assert Path(result["image_path"]).parent == cache_dir.resolve()
+        assert Path(result["image_path"]).read_bytes() == png
+        assert expected.read_bytes() == png
+        assert result["display_message"] == f"Saved {expected}"
+        assert mixin.sd_generations[-1]["saved_to"] == str(expected)
+
+    @pytest.mark.parametrize("output_arg", ["out/", "gallery"])
+    def test_folder_output_path_uses_generated_filename(
+        self, tmp_path, mock_lemonade_client, output_arg
+    ):
+        cache_dir = tmp_path / "cache"
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        png = _png_bytes()
+        mock_lemonade_client.generate_image.return_value = {
+            "data": [{"b64_json": base64.b64encode(png).decode()}]
+        }
+        mixin = SDToolsMixin()
+        mixin.working_directory = str(workspace)
+        mixin.init_sd(output_dir=str(cache_dir))
+
+        result = mixin._generate_image("a red apple", output_path=output_arg)
+
+        cache_file = Path(result["image_path"])
+        expected_dir = (workspace / output_arg.rstrip("/")).resolve()
+        expected = expected_dir / cache_file.name
+        assert result["status"] == "success"
+        assert result["saved_to"] == str(expected)
+        assert expected.read_bytes() == png
+
+    @pytest.mark.parametrize(
+        "bad_output",
+        ["apple.jpg", "   ", "bad\x00.png"],
+    )
+    def test_invalid_output_path_fails_before_generation(
+        self, tmp_path, mock_lemonade_client, bad_output
+    ):
+        mixin = SDToolsMixin()
+        mixin.working_directory = str(tmp_path)
+        mixin.init_sd(output_dir=str(tmp_path / "cache"))
+
+        result = mixin._generate_image("a red apple", output_path=bad_output)
+
+        assert result["status"] == "error"
+        mock_lemonade_client.load_model.assert_not_called()
+        mock_lemonade_client.generate_image.assert_not_called()
+
+    def test_path_validator_blocks_outside_output_path_before_generation(
+        self, tmp_path, mock_lemonade_client
+    ):
+        from gaia.security import PathValidator
+
+        workspace = tmp_path / "workspace"
+        outside = tmp_path / "outside"
+        workspace.mkdir()
+        outside.mkdir()
+        mixin = SDToolsMixin()
+        mixin.working_directory = str(workspace)
+        mixin.path_validator = PathValidator(allowed_paths=[str(workspace)])
+        mixin.init_sd(output_dir=str(tmp_path / "cache"))
+
+        denied = mixin._generate_image(
+            "a red apple", output_path=str(outside / "apple.png")
+        )
+        assert denied["status"] == "error"
+        mock_lemonade_client.load_model.assert_not_called()
+        mock_lemonade_client.generate_image.assert_not_called()
+
+        mock_lemonade_client.generate_image.return_value = {
+            "data": [{"b64_json": _png_b64()}]
+        }
+        ok = mixin._generate_image("a red apple", output_path="apple.png")
+        assert ok["status"] == "success"
+        assert Path(ok["saved_to"]).is_file()
+
+    def test_folder_output_validates_final_saved_to_before_copy(
+        self, tmp_path, mock_lemonade_client
+    ):
+        from gaia.security import PathValidator
+
+        cache_dir = tmp_path / "cache"
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        out_dir = workspace / "out"
+        out_dir.mkdir()
+        mock_lemonade_client.generate_image.return_value = {
+            "data": [{"b64_json": _png_b64()}]
+        }
+
+        class RejectFinalTargetValidator(PathValidator):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.checked_paths = []
+
+            def validate_write(self, path, content_size=0):
+                self.checked_paths.append(Path(path))
+                if Path(path).name != "image.png":
+                    return False, f"Blocked target {path}"
+                return super().validate_write(path, content_size=content_size)
+
+        mixin = SDToolsMixin()
+        mixin.working_directory = str(workspace)
+        validator = RejectFinalTargetValidator(allowed_paths=[str(workspace)])
+        mixin.path_validator = validator
+        mixin.init_sd(output_dir=str(cache_dir))
+
+        result = mixin._generate_image("a red apple", output_path="out/")
+
+        assert result["status"] == "error"
+        assert "Blocked target" in result["error"]
+        assert "kept_at" in result
+        kept = Path(result["kept_at"])
+        assert kept.is_file()
+        expected_final = (out_dir / kept.name).resolve()
+        assert validator.checked_paths == [
+            (out_dir / "image.png").resolve(),
+            expected_final,
+        ]
+        assert not expected_final.exists()
+
+    def test_copy_failure_returns_error_with_kept_at(
+        self, tmp_path, mock_lemonade_client
+    ):
+        cache_dir = tmp_path / "cache"
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        mock_lemonade_client.generate_image.return_value = {
+            "data": [{"b64_json": _png_b64()}]
+        }
+        mixin = SDToolsMixin()
+        mixin.working_directory = str(workspace)
+        mixin.init_sd(output_dir=str(cache_dir))
+
+        with patch("shutil.copyfile", side_effect=OSError("disk full")):
+            result = mixin._generate_image("a red apple", output_path="apple.png")
+
+        assert result["status"] == "error"
+        assert "kept_at" in result
+        assert Path(result["kept_at"]).is_file()
+        assert not (workspace / "apple.png").exists()
+
+    def test_registered_tool_accepts_output_path_and_records_direct_save(
+        self, tmp_path, mock_lemonade_client
+    ):
+        from gaia.agents.base import tools as tool_registry
+        from gaia.agents.base.completion import CompletionEvidence
+
+        saved_registry = dict(tool_registry._TOOL_REGISTRY)
+        try:
+            cache_dir = tmp_path / "cache"
+            workspace = tmp_path / "workspace"
+            workspace.mkdir()
+            mock_lemonade_client.generate_image.return_value = {
+                "data": [{"b64_json": _png_b64()}]
+            }
+            mixin = SDToolsMixin()
+            mixin.working_directory = str(workspace)
+            mixin.init_sd(output_dir=str(cache_dir))
+
+            result = tool_registry._TOOL_REGISTRY["generate_image"]["function"](
+                prompt="a red apple",
+                output_path="apple.png",
+            )
+            assert result["status"] == "success"
+            assert Path(result["saved_to"]) == (workspace / "apple.png").resolve()
+
+            ledger = CompletionEvidence("save it as apple.png", str(workspace))
+            ledger.record(
+                "generate_image",
+                {"prompt": "a red apple", "output_path": "apple.png"},
+                result,
+                True,
+            )
+            evidence = ledger.files[ledger.key(result["saved_to"])]
+            assert evidence.direct is True
+        finally:
+            tool_registry._TOOL_REGISTRY.clear()
+            tool_registry._TOOL_REGISTRY.update(saved_registry)

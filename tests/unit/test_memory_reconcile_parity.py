@@ -24,7 +24,6 @@ from gaia.agents.base.memory import (
     reconciliation_max_tokens,
 )
 from gaia.agents.base.memory_store import MemoryStore
-from tests.unit.faiss_support import require_faiss
 
 DIM = 8
 MODEL = "Gemma-4-E4B-it-GGUF"
@@ -106,8 +105,8 @@ def _run_agent(store: MemoryStore, classify=_classify, max_pairs: int = 20):
     host = _Host()
     host._memory_store = store
     host._embedding_dim = DIM
-    host._faiss_index = MagicMock(ntotal=len(FIXTURE))
-    host._faiss_remove = MagicMock()
+    host._vector_index = MagicMock(ntotal=len(FIXTURE))
+    host._vector_remove = MagicMock()
     prompts = []
 
     def send_messages(messages, **kwargs):
@@ -152,7 +151,6 @@ def _run_router(store: MemoryStore, classify=_classify, max_pairs: int = 20):
 
 @pytest.fixture
 def stores(tmp_path):
-    require_faiss()
     made = []
 
     def make(name):
@@ -198,7 +196,7 @@ def test_both_paths_apply_the_same_verdicts(stores):
     assert after["User's favourite bike shop closed"]["confidence"] == 0.5
     for state in after.values():
         assert len(state["reconciled_with"]) == 1
-    host._faiss_remove.assert_called_once_with(
+    host._vector_remove.assert_called_once_with(
         agent_ids["User drinks tea every morning"]
     )
 

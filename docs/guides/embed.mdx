@@ -49,7 +49,7 @@ page's decisions and commands, so you can ask it to do the integration.
   - **Start-up:** one Windows PC, warm cache: `gaiacpp --mcp` from launch to
     answering `tools/list`, and the Python agent from launch to rejecting an
     unknown flag. Neither loads a model to start.
-  - **One task, end to end:** `gaiacpp -p` and the Python agent's `gaia -p` asked
+  - **One task, end to end:** `gaiacpp -p` and the Python agent's `gaiapy -p` asked
     to read a file and answer, against a scripted model server that replies at
     once, so the time and memory are the agent's own. The median of five runs
     each on a Ryzen AI Max+ 395 PC running Windows, with the Python agent from
@@ -176,6 +176,7 @@ Any MCP client takes the same command:
 - Nobody can answer an approval prompt over MCP, so a tool that changes something
   is refused unless the server was started with `--dangerously-skip-permissions`.
   A command GAIA cannot check, such as `python` or `make`, also needs `--full-access`.
+- Tool results and error text are masked for credentials before your agent reads them.
 - GAIA is also an MCP client: `gaiacpp --mcp-config mcp.json` gives the agent other
   MCP servers' tools. See [MCP servers](/cpp/gaia-agent#mcp-servers).
 - The Python agent has its own HTTP bridge, `gaia mcp start`, which exposes whole
@@ -272,7 +273,10 @@ full endpoint and event reference.
 The Python agent also has an OpenAI-compatible server, `gaia api start`, which
 refuses tools that need approval instead of running them. It needs a source
 install of GAIA; see [API Server](/sdk/infrastructure/api-server). For headless
-runs it has `gaia -p`; see the [CLI reference](/reference/cli).
+runs it has `gaiapy -p`, or `gaia -p --harness gaiapy`; plain `gaia -p` runs
+`gaiacpp`. If `--harness gaiapy` is refused because GAIA's background service
+is set to `gaiacpp`, choose the Python agent first with
+`gaia config set flagship_agent gaiapy`. See the [CLI reference](/reference/cli).
 
 ## The Python SDK
 

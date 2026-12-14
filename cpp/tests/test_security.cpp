@@ -1,11 +1,13 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/security.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -389,6 +391,21 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
     }
 }
 
+TEST(ReadOnlyShellCommandTest, FindAsksWhenBashWouldExpandAGlob) {
+    // A file named -delete or -exec in the folder becomes a find action once
+    // bash expands the glob, so an unquoted glob in a find line always asks.
+    for (const char* no : {"find *", "find * -name x", "find . *", "find ./* -type f", "find . -name *.md",
+                           "find ?elete", "find [-]delete", "find . -name x | find *", "ls | find *",
+                           "find \"a\"* -name x", "find 'a'?", "find . -name '*.md' *"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, true)) << no;
+    }
+    // Quoted globs reach find as patterns; other readers have no action flag a name could turn on.
+    for (const char* ok : {"find . -name '*.md'", "find . -name \"*.py\" -type f", "find . -path '[a]?'",
+                           "ls *.md", "cat *.txt", "grep -n foo *.py", "wc -l src/*"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok, true)) << ok;
+    }
+}
+
 TEST(ReadOnlyShellCommandTest, CmdExeTrustsOnlyBuiltins) {
     // cmd.exe runs find.bat from the current folder before the real find.
     for (const char* ok : {"dir", "DIR", "dir /s /b C:\\x", "dir /s /b C:\\Users\\x\\*.md", "type notes.txt",
@@ -448,6 +465,27 @@ TEST(InternetRefusalTest, RefusesWhatGoesOnline) {
     ToolInfo write;
     write.name = "file_write";
     EXPECT_EQ(internetRefusal(write, {{"path", "README.md"}, {"content", "see https://example.com"}}), "");
+}
+
+// Every install reaches a package index, as the Python agent refuses it (#9838).
+TEST(InternetRefusalTest, InstallCliIsRefusedWhateverItsCommand) {
+    ToolInfo install;
+    install.name = "install_cli";
+    const std::string why =
+        internetRefusal(install, {{"binary", "gh"}, {"command", "winget install --id GitHub.cli -e --source winget"}});
+    EXPECT_NE(why.find("internet is off"), std::string::npos) << why;
+    EXPECT_NE(why.find("gh"), std::string::npos) << why;
+    // The command only shows the user what will run, so a local-looking one changes nothing.
+    EXPECT_NE(internetRefusal(install, {{"binary", "gh"}, {"command", "ls"}}), "");
+    EXPECT_NE(internetRefusal(install, json::object()), "");
+    EXPECT_NE(internetRefusal(install, json::array()), "");
+    EXPECT_NE(internetRefusal(install, {{"binary", 7}}), "");
+    const std::string longName(500, 'x');
+    EXPECT_LT(internetRefusal(install, {{"binary", longName}}).size(), 300u);
+
+    ToolInfo check;
+    check.name = "check_cli_setup";
+    EXPECT_EQ(internetRefusal(check, {{"binary", "gh"}}), "");
 }
 
 TEST(InternetRefusalTest, PackageManagersAndBuildToolsGoOnlineHoweverTheyAreNamed) {
@@ -1027,6 +1065,117 @@ TEST(ReadOnlyShellCommandTest, NeedsConfirmSkipsTheQuestion) {
 }
 
 // GAIA_HOME moves every per-user file, not only some of them.
+TEST(GaiaHomeTest, TrimsAndExpandsVariablesForApprovalsAndSessions) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard root("GAIA_CPP_9763_SECURITY_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9763-security-home";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    root.set(dir.string());
+    home.set("  ${GAIA_CPP_9763_SECURITY_HOME}  ");
+    EXPECT_EQ(fs::path(gaiaHome()), dir);
+    {
+        AllowedToolsStore store;
+        store.addAlwaysAllowed("some_tool");
+        EXPECT_TRUE(fs::exists(dir / "security" / "allowed_tools.json"));
+        SessionStore chats;
+        chats.save("first", {});
+        EXPECT_TRUE(fs::exists(dir / "sessions") && !fs::is_empty(dir / "sessions"));
+    }
+    fs::remove_all(dir, ec);
+}
+
+TEST(GaiaHomeTest, ExpandsTildeForApprovalsAndSessions) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard homeVar("HOME");
+    testsupport::EnvGuard profileVar("USERPROFILE");
+    const fs::path fakeHome = fs::temp_directory_path() / "gaia-9763-fake-home";
+    std::error_code ec;
+    fs::remove_all(fakeHome, ec);
+    fs::create_directories(fakeHome, ec);
+    homeVar.set(fakeHome.string());
+    profileVar.set(fakeHome.string());
+    home.set("  ~/gaia-9763-security-home  ");
+    const fs::path expected = fakeHome / "gaia-9763-security-home";
+    EXPECT_EQ(fs::path(gaiaHome()), expected);
+    {
+        AllowedToolsStore store;
+        store.addAlwaysAllowed("some_tool");
+        EXPECT_TRUE(fs::exists(expected / "security" / "allowed_tools.json"));
+        SessionStore chats;
+        chats.save("first", {});
+        EXPECT_TRUE(fs::exists(expected / "sessions") && !fs::is_empty(expected / "sessions"));
+    }
+    fs::remove_all(fakeHome, ec);
+}
+
+#ifdef _WIN32
+TEST(GaiaHomeTest, HomeDirReadsANonAnsiUserProfile) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard profile("USERPROFILE");
+    gaia.clear();
+    config.clear();
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-perfil-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(profilePath, ec);
+    fs::create_directories(profilePath, ec);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    EXPECT_NE(gaiaHome().find("\xD0\x96"), std::string::npos) << gaiaHome();
+    EXPECT_EQ(fs::u8path(gaiaHome()), profilePath / ".gaia");
+    fs::remove_all(profilePath, ec);
+}
+
+TEST(GaiaHomeTest, GaiaHomeReadsANonAnsiOverride) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    const fs::path dir = fs::temp_directory_path() / fs::u8path("gaia-9924-home-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    testsupport::setEnvWide(L"GAIA_HOME", dir.u8string());
+    EXPECT_EQ(fs::u8path(gaiaHome()), dir);
+    EXPECT_EQ(fs::u8path(MemoryStore::defaultPath()), dir / "memory.db");
+    fs::remove_all(dir, ec);
+}
+
+TEST(GaiaHomeTest, SessionsStoreWritesUnderANonAsciiProfile) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard profile("USERPROFILE");
+    gaia.clear();
+    config.clear();
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-sessions-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(profilePath, ec);
+    fs::create_directories(profilePath, ec);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    const fs::path expected = profilePath / ".gaia" / "sessions";
+    {
+        SessionStore chats;
+        chats.save("first", {});
+        EXPECT_TRUE(fs::exists(expected / "first.json"));
+        EXPECT_TRUE(chats.exists("first"));
+        EXPECT_TRUE(chats.load("first").empty());
+        const auto listed = chats.list();
+        ASSERT_EQ(listed.size(), 1u);
+        EXPECT_EQ(listed.front().id, "first");
+    }
+    fs::remove_all(profilePath, ec);
+}
+
+TEST(GaiaHomeTest, EnvGuardRestoresANonAsciiValue) {
+    testsupport::EnvGuard outer("USERPROFILE");
+    const fs::path original = fs::temp_directory_path() / fs::u8path("gaia-9924-guard-\xD0\x96");
+    testsupport::setEnvWide(L"USERPROFILE", original.u8string());
+    {
+        testsupport::EnvGuard inner("USERPROFILE");
+        inner.clear();
+        EXPECT_TRUE(testsupport::homeDir().empty());
+    }
+    EXPECT_EQ(testsupport::homeDir(), original.u8string());
+}
+#endif
+
 TEST(GaiaHomeTest, ApprovalsSessionsAndMemoryAllFollowGaiaHome) {
     const std::filesystem::path home =
         std::filesystem::temp_directory_path() /
@@ -1065,6 +1214,55 @@ TEST(GaiaHomeTest, ApprovalsSessionsAndMemoryAllFollowGaiaHome) {
     std::error_code ec;
     std::filesystem::remove_all(home, ec);
 }
+
+TEST(GaiaHomeTest, GaiaConfigDirIsTheSecondChoice) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard root("GAIA_CPP_9921_SECURITY_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9921-security-home";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    root.set(dir.string());
+    config.set("  ${GAIA_CPP_9921_SECURITY_HOME}  ");
+
+    home.clear();
+    EXPECT_EQ(fs::path(gaiaHome()), dir);
+    home.set("  \t ");
+    EXPECT_EQ(fs::path(gaiaHome()), dir) << "a blank GAIA_HOME falls through";
+    home.set((dir / "home").string());
+    EXPECT_EQ(fs::path(gaiaHome()), dir / "home") << "GAIA_HOME wins when set";
+
+    fs::remove_all(dir, ec);
+}
+
+TEST(GaiaHomeTest, BlankOverridesFallBackToHomeDotGaia) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::ScopedHome scopedHome;
+    const std::string userHome = scopedHome.str();
+    home.set(" \t ");
+    config.set("\n");
+
+    EXPECT_EQ(fs::path(gaiaHome()), fs::path(userHome) / ".gaia");
+}
+
+#ifdef _WIN32
+TEST(GaiaHomeTest, ExpandsPercentVariablesInGaiaConfigDir) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard root("GAIA_CPP_9921_SECURITY_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9921-percent-home";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    home.clear();
+    root.set(dir.string());
+    config.set("  %GAIA_CPP_9921_SECURITY_HOME%  ");
+
+    EXPECT_EQ(fs::path(gaiaHome()), dir);
+
+    fs::remove_all(dir, ec);
+}
+#endif
 
 TEST(ShellCommandScopeTest, AFlagThatRunsOrWritesIsApprovedOnlyAsWritten) {
     for (const char* line : {"rg --pre ./run.sh needle", "rg --pre=./run.sh needle", "sort -o /etc/hosts in.txt",
@@ -1165,6 +1363,90 @@ TEST(ReadOnlyShellCommandTest, CmdExeEndsAnArgumentAtACommaToo) {
     EXPECT_TRUE(isReadOnlyShellCommand("dir sub", false));
 }
 
+// cmd.exe finds \x on the current drive's root and D:x in drive D's own current folder, so
+// neither is a plain read of the working folder; the folder check decides where they lead.
+TEST(ReadOnlyShellCommandTest, CmdExeDriveRootAndDriveRelativePathsAreNotPlainReads) {
+    for (const char* no : {"dir \\", "dir /b \\", "cd \\", "type \\Users\\x\\notes.txt", "type \"\\Users\\x\\notes.txt\"",
+                           "type /Users/x/notes.txt", "type \"/Users/x/notes.txt\"", "dir D:", "type D:notes.txt",
+                           "type d:notes.txt", "type D:sub\\notes.txt", "dir C:..", "type notes.txt,\\x\\notes.txt",
+                           "type notes.txt;D:notes.txt", "dir sub=\\x", "type %HOMEDRIVE%%HOMEPATH%\\notes.txt",
+                           "type \\\\?\\C:\\x\\notes.txt", "type \\\\server\\share\\notes.txt"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, false)) << no;
+    }
+    for (const char* ok : {"type file.txt", "dir sub", "type sub\\a.txt", "dir /s /b", "dir /a:d sub",
+                           "type C:\\x\\notes.txt", "echo a \\ b", "echo D:x"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok, false)) << ok;
+    }
+    // bash has no drive letters: its checks are unchanged.
+    EXPECT_TRUE(isReadOnlyShellCommand("ls /usr/share", true));
+}
+
+// cmd.exe's cd and chdir take the rest of their command as one folder, and D:"\x" is the word D:\x.
+TEST(ReadOnlyShellCommandTest, CmdExeWordsFollowCmdQuotingAndCd) {
+    using Words = std::vector<std::string>;
+    std::vector<std::vector<std::string>> s;
+    ASSERT_TRUE(splitShellCommand("cd /d C:\\Some Folder && type x.txt", false, s));
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0], (Words{"cd", "/d", "C:\\Some Folder"}));
+    EXPECT_EQ(s[1], (Words{"type", "x.txt"}));
+    ASSERT_TRUE(splitShellCommand("CHDIR sub dir ", false, s));
+    EXPECT_EQ(s[0], (Words{"CHDIR", "sub dir"}));
+    ASSERT_TRUE(splitShellCommand("cd \"sub dir\" && type a.txt", false, s));
+    EXPECT_EQ(s[0], (Words{"cd", "sub dir"}));
+    ASSERT_TRUE(splitShellCommand("type D:\"\\dir\\x.txt\" \"C:\\Some Folder\\y.txt\"", false, s));
+    EXPECT_EQ(s[0], (Words{"type", "D:\\dir\\x.txt", "C:\\Some Folder\\y.txt"}));
+    // Other programs and bash still split at every space.
+    ASSERT_TRUE(splitShellCommand("dir sub dir", false, s));
+    EXPECT_EQ(s[0], (Words{"dir", "sub", "dir"}));
+    ASSERT_TRUE(splitShellCommand("cd a b", true, s));
+    EXPECT_EQ(s[0], (Words{"cd", "a", "b"}));
+    EXPECT_TRUE(isReadOnlyShellCommand("cd sub dir && type a.txt", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("cd sub dir\\..\\.. && type a.txt", false));
+}
+
+// cmd.exe ends a word at , ; = as well as a space, and cd drops those before its folder. Control and
+// non-ASCII blanks are never proven a plain read, since cmd may split there too.
+TEST(ReadOnlyShellCommandTest, CmdExeSplitsWordsAtEverySeparatorCmdUses) {
+    using Words = std::vector<std::string>;
+    std::vector<std::vector<std::string>> s;
+    for (const char* line : {"type a.txt,C:\\x\\note.txt", "type a.txt;C:\\x\\note.txt", "type a.txt=C:\\x\\note.txt",
+                             "type a.txt , C:\\x\\note.txt"}) {
+        ASSERT_TRUE(splitShellCommand(line, false, s)) << line;
+        ASSERT_EQ(s.size(), 1u) << line;
+        EXPECT_EQ(s[0], (Words{"type", "a.txt", "C:\\x\\note.txt"})) << line;
+    }
+    ASSERT_TRUE(splitShellCommand("cd ,C:\\x && type note.txt", false, s));
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0], (Words{"cd", "C:\\x"}));
+    ASSERT_TRUE(splitShellCommand("cd ;=, sub && type a.txt", false, s));
+    EXPECT_EQ(s[0], (Words{"cd", "sub"}));
+    ASSERT_TRUE(splitShellCommand("cd /d,sub", false, s));
+    EXPECT_EQ(s[0], (Words{"cd", "/d", "sub"}));
+    EXPECT_FALSE(isReadOnlyShellCommand("cd ,.. && type x\\note.txt", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("cd ..\t && type x\\note.txt", false));
+    const std::vector<std::string> unproven = {
+        "type a.txt\vC:\\x\\note.txt",  "type a.txt\fC:\\x\\note.txt",
+        "type a.txt\xC2\xA0" "C:\\x\\note.txt", "type a.txt\xFF" "C:\\x\\note.txt",
+        "cd ..\v && type x\\note.txt",  "cd ..\f && type x\\note.txt",
+        "cd ..\xC2\xA0 && type x\\note.txt", "cd ..\xE3\x80\x80 && type x\\note.txt",
+        "cd sub,x && type a.txt",       "cd \"a;b\" && type a.txt"};
+    for (size_t i = 0; i < unproven.size(); ++i) {
+        EXPECT_FALSE(splitShellCommand(unproven[i], false, s)) << "case " << i;
+        EXPECT_FALSE(isReadOnlyShellCommand(unproven[i], false)) << "case " << i;
+    }
+    // Controls: two names in the folder joined by a comma, and a cd into a subfolder, stay plain reads.
+    ASSERT_TRUE(splitShellCommand("type a.txt,b.txt", false, s));
+    EXPECT_EQ(s[0], (Words{"type", "a.txt", "b.txt"}));
+    EXPECT_TRUE(isReadOnlyShellCommand("type a.txt,b.txt", false));
+    EXPECT_TRUE(isReadOnlyShellCommand("cd sub && type a.txt", false));
+    // bash keeps , and = in a word, splits at ; and leaves other bytes to its own checks.
+    ASSERT_TRUE(splitShellCommand("cat a,b=c", true, s));
+    EXPECT_EQ(s[0], (Words{"cat", "a,b=c"}));
+    ASSERT_TRUE(splitShellCommand("ls a;ls b", true, s));
+    EXPECT_EQ(s.size(), 2u);
+    EXPECT_TRUE(splitShellCommand("cat caf\xC3\xA9.txt", true, s));
+}
+
 // ---- --no-web: comments ----------------------------------------------------------------------
 // From a Terminal-Bench run (configure-git-webserver): a setup script was refused because its
 // comment named a remote address. A comment is now skipped, as a POSIX shell skips it.
@@ -1235,3 +1517,122 @@ TEST(WebFetchRefusalTest, APathBesideARemoteAddressIsStillOnline) {
         EXPECT_EQ(noWebWhy(local), "") << local;
     }
 }
+
+// ---------------------------------------------------------------------------
+// Owner-only data on Linux and macOS
+// ---------------------------------------------------------------------------
+
+#ifndef _WIN32
+#include <sys/stat.h>
+
+namespace {
+
+unsigned modeOf(const fs::path& p) {
+    struct stat st {};
+    if (::lstat(p.c_str(), &st) != 0) return 01000;  // no such path: never a valid mode
+    return st.st_mode & 0777;
+}
+
+void writeWithMode(const fs::path& p, unsigned mode) {
+    std::ofstream(p) << "private words";
+    fs::permissions(p, static_cast<fs::perms>(mode), fs::perm_options::replace);
+}
+
+class PrivateDataTest : public ::testing::Test {
+protected:
+    fs::path root;
+    testsupport::EnvGuard gaiaHomeVar{"GAIA_HOME"};
+    testsupport::EnvGuard homeVar{"HOME"};
+
+    void SetUp() override {
+        root = fs::temp_directory_path() / testsupport::perProcess("gaia_private_data");
+        fs::remove_all(root);
+        fs::create_directories(root / "user");
+        homeVar.set((root / "user").string());
+        gaiaHomeVar.set((root / "home").string());
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+};
+
+}  // namespace
+
+TEST_F(PrivateDataTest, MakePrivateFileCreatesOwnerOnly) {
+    const fs::path file = root / "new.db";
+    makePrivateFile(file.string());
+    EXPECT_TRUE(fs::exists(file));
+    EXPECT_EQ(modeOf(file), 0600u);
+}
+
+TEST_F(PrivateDataTest, MakePrivateFileTightensAnExisting0644File) {
+    const fs::path file = root / "old.db";
+    writeWithMode(file, 0644);
+    makePrivateFile(file.string());
+    EXPECT_EQ(modeOf(file), 0600u);
+    std::ifstream in(file);
+    std::string text;
+    std::getline(in, text);
+    EXPECT_EQ(text, "private words") << "tightening must not truncate the file";
+}
+
+TEST_F(PrivateDataTest, MakePrivateFileNeverChangesWhereALinkPoints) {
+    const fs::path outside = root / "outside.txt";
+    writeWithMode(outside, 0644);
+    const fs::path link = root / "link.db";
+    fs::create_symlink(outside, link);
+    makePrivateFile(link.string());
+    EXPECT_EQ(modeOf(outside), 0644u);
+}
+
+TEST_F(PrivateDataTest, MakePrivateDirIsOwnerOnly) {
+    const fs::path dir = root / "a" / "b";
+    makePrivateDir(dir.string());
+    EXPECT_EQ(modeOf(dir), 0700u);
+}
+
+TEST_F(PrivateDataTest, HardenGaiaHomeTightensAnOlderInstall) {
+    const fs::path home = root / "home";
+    fs::create_directories(home / "sessions");
+    fs::permissions(home, static_cast<fs::perms>(0755), fs::perm_options::replace);
+    fs::permissions(home / "sessions", static_cast<fs::perms>(0755), fs::perm_options::replace);
+    writeWithMode(home / "memory.db", 0644);
+    writeWithMode(home / "sessions" / "chat.json", 0644);
+    const fs::path outside = root / "outside.txt";
+    writeWithMode(outside, 0644);
+    fs::create_symlink(outside, home / "sessions" / "escape.json");
+
+    const auto homes = hardenGaiaHome();
+
+    EXPECT_NE(std::find(homes.begin(), homes.end(), home.string()), homes.end());
+    EXPECT_EQ(modeOf(home), 0700u);
+    EXPECT_EQ(modeOf(home / "memory.db"), 0600u);
+    EXPECT_EQ(modeOf(home / "sessions"), 0700u);
+    EXPECT_EQ(modeOf(home / "sessions" / "chat.json"), 0600u);
+    EXPECT_EQ(modeOf(outside), 0644u) << "a link inside the home must not be followed";
+}
+
+TEST_F(PrivateDataTest, SavedSessionsAndMemoryAreOwnerOnly) {
+    const fs::path dir = root / "home" / "sessions";
+    SessionStore chats(dir.string());
+    chats.save("first", {});
+    EXPECT_EQ(modeOf(dir), 0700u);
+    EXPECT_EQ(modeOf(dir / "first.json"), 0600u);
+
+    const fs::path db = root / "home" / "memory.db";
+    {
+        MemoryStore memory(db.string());
+        memory.remember("Team standup is at 9:30");
+    }
+    EXPECT_EQ(modeOf(db), 0600u);
+}
+
+TEST_F(PrivateDataTest, AnExisting0644MemoryFileIsTightenedOnOpen) {
+    const fs::path db = root / "memory.db";
+    { MemoryStore memory(db.string()); }
+    fs::permissions(db, static_cast<fs::perms>(0644), fs::perm_options::replace);
+    { MemoryStore memory(db.string()); }
+    EXPECT_EQ(modeOf(db), 0600u);
+}
+#endif

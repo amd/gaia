@@ -162,6 +162,13 @@ def set_limit(db, usd: Optional[float]) -> None:
     db.set_setting(LIMIT_SETTING, None if usd is None else f"{usd:.2f}")
 
 
+def lowers_limit(current: Optional[float], usd: Optional[float]) -> bool:
+    """Whether setting the limit to *usd* keeps spending at or under *current*."""
+    if usd is None:
+        return current is None
+    return current is None or usd <= current
+
+
 def allow_this_month(db) -> None:
     db.set_setting(ALLOWED_MONTH_SETTING, current_month())
 

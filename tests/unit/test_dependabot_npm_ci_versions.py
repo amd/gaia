@@ -24,6 +24,9 @@ RELEASE_GATED_NPM = (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NPM_CI = re.compile(r"(?:^|\s)(?:npx\s+-y\s+)?npm(?:@[^\s]+)?\s+ci(?:\s|$)")
+# Jobs that hold deploy or publish credentials pin npm's exact version and skip
+# install scripts; every other job takes the newest npm 11.
+NPM_11_CI = re.compile(r"npx -y npm@11(?:\.\d+\.\d+ ci --ignore-scripts| ci)")
 
 # workflow, job, existing npm cache path (None where the job has no cache)
 CASES = [
@@ -127,4 +130,4 @@ def test_install_uses_the_dependabot_npm_version(
 
     installs = [lines for step in job["steps"] if (lines := _npm_ci_lines(step))]
     assert installs
-    assert all(line == "npx -y npm@11 ci" for lines in installs for line in lines)
+    assert all(NPM_11_CI.fullmatch(line) for lines in installs for line in lines)

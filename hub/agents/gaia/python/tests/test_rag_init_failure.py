@@ -44,7 +44,7 @@ def test_import_error_is_cached_and_relays_only_its_own_hint(caplog):
     agent._rag_config = MagicMock()
     caplog.set_level(logging.WARNING, logger="gaiapy.chat_agent")
 
-    with patch("gaiapy.chat_agent.RAGSDK", side_effect=ImportError("no faiss")) as sdk:
+    with patch("gaiapy.chat_agent.RAGSDK", side_effect=ImportError("no pypdf")) as sdk:
         assert agent.rag is None
         assert agent.rag is None
 
@@ -52,8 +52,8 @@ def test_import_error_is_cached_and_relays_only_its_own_hint(caplog):
     assert agent._rag is None
     assert agent._rag_missing is True
     assert isinstance(agent._rag_init_error, ImportError)
-    messages = [record.getMessage() for record in _warnings(caplog, "no faiss")]
-    assert messages == ["RAG not available: no faiss"]
+    messages = [record.getMessage() for record in _warnings(caplog, "no pypdf")]
+    assert messages == ["RAG not available: no pypdf"]
 
 
 def test_other_startup_failure_is_retried_and_keeps_its_cause(caplog):
@@ -140,7 +140,7 @@ def test_config_import_error_is_not_retried(caplog):
     with (
         patch(
             "gaiapy.chat_agent.RAGConfig",
-            side_effect=ImportError("no faiss"),
+            side_effect=ImportError("no pypdf"),
         ) as rag_config,
         patch("gaiapy.chat_agent.RAGSDK") as rag_sdk,
     ):
@@ -151,8 +151,8 @@ def test_config_import_error_is_not_retried(caplog):
     assert rag_sdk.call_count == 0
     assert agent._rag is None
     assert agent._rag_missing is True
-    messages = [record.getMessage() for record in _warnings(caplog, "no faiss")]
-    assert messages == ["RAG not available: no faiss"]
+    messages = [record.getMessage() for record in _warnings(caplog, "no pypdf")]
+    assert messages == ["RAG not available: no pypdf"]
 
 
 def test_error_chained_from_an_import_error_is_not_a_missing_extra(caplog):
@@ -185,7 +185,7 @@ def test_module_not_found_counts_as_a_missing_extra():
 
     with patch(
         "gaiapy.chat_agent.RAGSDK",
-        side_effect=ModuleNotFoundError("No module named 'faiss'"),
+        side_effect=ModuleNotFoundError("No module named 'pypdf'"),
     ) as sdk:
         assert agent.rag is None
         assert agent.rag is None
@@ -229,7 +229,7 @@ def test_a_different_failure_warns_again(caplog):
 def test_import_error_after_a_transient_failure_is_then_cached():
     agent = _bare_agent()
     agent._rag_config = MagicMock()
-    errors = iter([OSError("disk full"), ImportError("no faiss")])
+    errors = iter([OSError("disk full"), ImportError("no pypdf")])
 
     def factory(*_args, **_kwargs):
         raise next(errors)

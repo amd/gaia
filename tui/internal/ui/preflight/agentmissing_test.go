@@ -4,6 +4,9 @@
 package preflight
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -92,5 +95,79 @@ func TestNoAgentBuildIsANoticeNotACleanPass(t *testing.T) {
 	}
 	if blocking := row.State != StateOK && row.Disposition != status.DispositionNotify; blocking {
 		t.Error("the notice blocks the launch")
+	}
+}
+
+// pathAgent puts an agent program on a PATH holding nothing else.
+func pathAgent(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	name := "gaia-agent"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	return path
+}
+
+func agentRowsReport() Report {
+	return Report{Rows: []Row{
+		{Key: KeyBinary, State: StateOK, Line: "found"},
+		{Key: KeyModel},
+	}}
+}
+
+func TestAnAgentOnPathThatSetupReplacesIsNotTicked(t *testing.T) {
+	path := pathAgent(t)
+	rep := agentRowsReport()
+	model := Row{Key: KeyModel, Detail: "Setup installs the GAIA agent."}
+
+	localRunner{opts: LocalOptions{Binary: "gaia-agent"}}.
+		markUntrustedPathAgent(&rep, Config{AgentID: "gaia"}, &model)
+
+	row := rep.Rows[0]
+	if row.State == StateOK {
+		t.Fatalf("agent row still ticked for a copy setup is about to replace: %+v", row)
+	}
+	if row.Disposition != status.DispositionNotify {
+		t.Errorf("disposition = %v, want a notice: setup fixes it, nothing blocks", row.Disposition)
+	}
+	if !strings.Contains(row.Line, "not installed by GAIA") || !strings.Contains(row.Detail, path) {
+		t.Errorf("line %q / detail %q don't say why the found copy doesn't count", row.Line, row.Detail)
+	}
+	if !strings.Contains(model.Detail, path) || !strings.HasSuffix(model.Detail, "Setup installs the GAIA agent.") {
+		t.Errorf("model detail %q should name the PATH copy and keep its own text", model.Detail)
+	}
+}
+
+func TestAnAgentGivenByPathKeepsItsTick(t *testing.T) {
+	path := pathAgent(t)
+	rep := agentRowsReport()
+	model := Row{Key: KeyModel, Detail: "d"}
+
+	localRunner{opts: LocalOptions{Binary: path}}.
+		markUntrustedPathAgent(&rep, Config{AgentID: "gaia"}, &model)
+
+	if rep.Rows[0].State != StateOK || model.Detail != "d" {
+		t.Errorf("an explicit binary path was not found by a PATH search: rows %+v, detail %q", rep.Rows, model.Detail)
+	}
+}
+
+func TestNoAgentAnywhereLeavesTheRowsAlone(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("GAIA_HOME", t.TempDir())
+	rep := agentRowsReport()
+	rep.Rows[0].State = StateFailed
+	model := Row{Key: KeyModel, Detail: "d"}
+
+	localRunner{opts: LocalOptions{Binary: "gaia-agent"}}.
+		markUntrustedPathAgent(&rep, Config{AgentID: "gaia"}, &model)
+
+	if rep.Rows[0].State != StateFailed || model.Detail != "d" {
+		t.Errorf("rows changed with no agent on PATH: %+v, %q", rep.Rows, model.Detail)
 	}
 }

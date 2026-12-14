@@ -692,18 +692,6 @@
     color: var(--text-primary);
 }
 
-/* Inline delete confirmation */
-.mem-delete-confirm {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-}
-.mem-delete-confirm-label {
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--danger);
-    font-family: var(--font-sans);
-    white-space: nowrap;
-}
-
 .mem-conv-list {
     display: flex; flex-direction: column; gap: 4px;
 }

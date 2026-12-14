@@ -23,6 +23,9 @@ The patch may only modify these files, and only like this:
 - ``.md``/``.mdx`` files that main's util/check_doc_versions.py scans: only
   the Lemonade pins it finds for main's ``LEMONADE_VERSION``, set to
   ``--target``. Its own patterns decide, so version floors stay put.
+- ``docs/docs.json``: only the navbar label's Lemonade version, set to
+  ``--target``. Required whenever main's label names the outgoing version,
+  because ``util/release_versions.py --check`` fails the PR otherwise.
 
 In the Python files every added or removed line must be a one-line pin
 (``"key": "<sha256>",``) or the ``LEMONADE_VERSION`` line, so they gain no code
@@ -69,6 +72,11 @@ EXACT_PINS = {
 OUTGOING_LEGACY_PINS = ("v{v}/lemonade.msi", "v{v}/lemonade-server-minimal.msi")
 VERSION_FILE = "src/gaia/version.py"
 RELEASE_TAGS = "tests/fixtures/lemonade/release_tags.txt"
+NAV_FILE = "docs/docs.json"
+NAV_LEMONADE = re.compile(
+    r'(?P<head>\s*"label":\s*"v[^"\s]+\s*(?:\\u00b7|·)\s*Lemonade\s+)'
+    r'(?P<version>[0-9]+\.[0-9]+\.[0-9]+)(?P<tail>",?)'
+)
 DOC_RULES = "util/check_doc_versions.py"
 DOC_PATH = re.compile(r"(?:docs|cpp|tui|\.claude)/(?:[^/]+/)*[^/]+\.mdx?")
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -165,7 +173,7 @@ def check_allowed(repo: Path, paths: list, rules) -> None:
         clean = "\\" not in path and not {"", ".", ".."} & set(segments)
         allowed = clean and (
             path in PIN_ASSIGNMENTS
-            or path == RELEASE_TAGS
+            or path in (RELEASE_TAGS, NAV_FILE)
             or (DOC_PATH.fullmatch(path) and _scanned_doc(rules, path))
         )
         if not allowed:
@@ -302,6 +310,33 @@ def check_release_tags(old: str, new: str, current: str, target: str) -> None:
         )
 
 
+def _names_nav_version(text: str, version: str) -> bool:
+    return any(
+        (match := NAV_LEMONADE.fullmatch(line)) and match["version"] == version
+        for line in text.split("\n")
+    )
+
+
+def check_nav(old: str, new: str, current: str, target: str) -> None:
+    """Only the navbar label's Lemonade version may change, from *current* to *target*."""
+    old_lines, new_lines = old.split("\n"), new.split("\n")
+
+    def swapped(line: str) -> str:
+        match = NAV_LEMONADE.fullmatch(line)
+        if not match or match["version"] != current:
+            return line
+        return f"{match['head']}{target}{match['tail']}"
+
+    same = len(old_lines) == len(new_lines) and all(
+        a == b or swapped(a) == b for a, b in zip(old_lines, new_lines)
+    )
+    if not same:
+        raise BumpRejected(
+            f"{NAV_FILE} changes more than the navbar's Lemonade version "
+            f"({current} -> {target})"
+        )
+
+
 def _doc_patterns(rules, path: str, current: str) -> list:
     """The patterns check_doc_versions applies to *path*, floors already excluded."""
     patterns = [pattern for pattern, _ in rules.build_lemonade_patterns(current)]
@@ -371,7 +406,11 @@ def check_and_apply(repo: Path, patch: Path, target: str) -> list:
     paths = changed_paths(repo, patch)
     check_allowed(repo, paths, rules)
     # A bump moves every pin, so a file it leaves alone keeps the old version's pins.
-    unchanged = sorted((set(PIN_ASSIGNMENTS) | {RELEASE_TAGS}) - set(paths))
+    required = set(PIN_ASSIGNMENTS) | {RELEASE_TAGS}
+    nav = _text(_git_bytes(repo, "show", f"HEAD:{NAV_FILE}"), NAV_FILE)
+    if _names_nav_version(nav, current):
+        required.add(NAV_FILE)
+    unchanged = sorted(required - set(paths))
     if unchanged:
         raise BumpRejected(f"a bump to {target} must also change {unchanged}")
     _git(repo, "apply", "--check", "--index", str(patch))
@@ -393,6 +432,8 @@ def check_and_apply(repo: Path, patch: Path, target: str) -> list:
             check_python(path, old, new, current, target, skipped)
         elif path == RELEASE_TAGS:
             continue
+        elif path == NAV_FILE:
+            check_nav(_text(old, path), _text(new, path), current, target)
         else:
             check_doc(path, _text(old, path), _text(new, path), current, target, rules)
     return paths

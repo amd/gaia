@@ -985,6 +985,20 @@ def test_a_copy_that_reports_no_window_is_reloaded(lemonade):
     lemonade["client"].load_model.assert_called_once()
 
 
+def test_a_loom_copy_at_its_bundle_window_is_not_reloaded(lemonade):
+    # Loom takes no ctx_size; its window comes in max_context_window.
+    copy = _model("Qwen4-35B-A3B-Loom")
+    copy.update(
+        recipe="loom", recipe_options={"loom_args": ""}, max_context_window=1048576
+    )
+    lemonade["resident"] = [copy]
+
+    helpers._maybe_load_expected_model("Qwen4-35B-A3B-Loom")
+
+    lemonade["client"].unload_model.assert_not_called()
+    lemonade["client"].load_model.assert_not_called()
+
+
 # ── The panel's load record names only what was really unloaded ──────────────
 
 
