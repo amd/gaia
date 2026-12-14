@@ -911,7 +911,7 @@ p.connector-check { flex-direction: row; align-items: center; gap: 6px; }
     border-radius: var(--radius-sm);
     background: var(--bg-card);
     color: var(--text-primary);
-    font-family: var(--font-mono, monospace);
+    font-family: var(--font-mono);
     font-size: 12px;
     overflow-wrap: anywhere;
     user-select: all;

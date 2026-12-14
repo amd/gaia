@@ -218,6 +218,10 @@ hand-maintained tables for a row the change added or removed.
 - A PR that edits docs: check its new claims against the code, too.
 - Skip this for changes nothing documents: internal refactors, tests, CI. Skip a claim that
   only appears in a past CHANGELOG entry or release note, which record what was true then.
+- **Missing user guide.** A change a desktop app user can see or do, with no update to
+  `docs/guides/agent-ui/`, is a 🟡 unless the PR says why none is needed. A new feature
+  also needs its line on the guide's features page. See the
+  `maintaining-agent-ui-guide` skill.
 
 On a re-review, check only behaviour the new commits changed.
 

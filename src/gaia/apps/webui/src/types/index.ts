@@ -515,7 +515,7 @@ export interface Message {
     stalled?: boolean;
     /** Client-side: the raw error, to recognize the server's saved copy of this failure. */
     failureText?: string;
-    /** Client-side: the cause a failed turn named (`done.failure`), for its fix. */
+    /** The cause a failed turn named, saved by the server or carried on `done`, for its fix. */
     failure?: string;
     /** Client-side: `gaiacpp` when the failed turn ran on the native agent (`done.agent_program`). */
     agentProgram?: string;
