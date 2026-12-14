@@ -1318,7 +1318,8 @@ TEST(LemonadeClientLoadParity, AddsGpuTokenEmbdOnlyOnVulkanWithGpuAndNeverForQwe
     ASSERT_EQ(srv.loadBodies.size(), 2u);
     EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""),
               std::string(LEMONADE_CHAT_LLAMACPP_ARGS) + " " + LEMONADE_GPU_TOKEN_EMBD_ARGS);
-    EXPECT_EQ(srv.loadBodies[1].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
+    EXPECT_EQ(srv.loadBodies[1].value("llamacpp_args", ""),
+              std::string(LEMONADE_CHAT_LLAMACPP_ARGS) + " " + LEMONADE_LAZY_TABLE_ARGS);
 
     // Without an available GPU, Vulkan must NOT pass --override-tensor token_embd=Vulkan0.
     {
@@ -1515,7 +1516,8 @@ TEST(LemonadeClientLoadParity, UnloadsAndSettlesBeforeGrowingContextSize) {
     EXPECT_EQ(srv.unloadBodies[0].value("model_name", ""), "user.Qwen4-35B-A3B-GGUF");
     ASSERT_EQ(srv.loadBodies.size(), 1u);
     EXPECT_EQ(srv.loadBodies[0].value("ctx_size", 0), 65536);
-    EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
+    EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""),
+              std::string(LEMONADE_CHAT_LLAMACPP_ARGS) + " " + LEMONADE_LAZY_TABLE_ARGS);
 }
 
 TEST(LemonadeClientLoadParity, UnloadSettleTimeoutFailsLoudly) {

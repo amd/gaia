@@ -577,6 +577,9 @@ error. To run the chat model in the cloud instead, see
     in GPU memory (`--override-tensor token_embd=Vulkan0`, for chat models and the
     embedder) instead of system RAM. It does that only on its own server on this PC with one
     GPU: with two GPUs, or on your own server or one on another PC, llama.cpp places them.
+    Qwen4-35B-A3B's per-layer table is one 11.5 GB block, larger than a GPU buffer can be,
+    so it stays off the GPU and GAIA has llama.cpp read it from the model file as needed
+    (`--lazy-mode on`) instead of holding it in system RAM.
     Some models and llama.cpp builds can't start with
     those flags: Gemma 4 with an MTP draft model aborts on llama.cpp b12020, for example
     ([#6221](https://github.com/amd/gaia/issues/6221)).

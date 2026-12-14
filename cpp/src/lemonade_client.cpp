@@ -154,6 +154,15 @@ std::string withGpuTokenEmbd(const std::string& args) {
                         : args + " " + LEMONADE_GPU_TOKEN_EMBD_ARGS;
 }
 
+std::string withLazyTables(const std::string& args) {
+    std::istringstream in(args);
+    for (std::string flag; in >> flag;) {
+        if (flag == "--lazy-mode" || flag == "-lzm") return args;
+    }
+    return args.empty() ? std::string(LEMONADE_LAZY_TABLE_ARGS)
+                        : args + " " + LEMONADE_LAZY_TABLE_ARGS;
+}
+
 bool isEmbedderModel(const std::string& modelName) {
     const std::string id = normalizeModelId(modelName);
     return id == "embeddinggemma-300m-gguf" || id == "embed-gemma-300m-flm";
@@ -180,6 +189,8 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
         LEMONADE_COMPACT_LLAMACPP_ARGS,
         withGpuTokenEmbd(LEMONADE_CHAT_LLAMACPP_ARGS),
         withGpuTokenEmbd(LEMONADE_COMPACT_LLAMACPP_ARGS),
+        withLazyTables(LEMONADE_CHAT_LLAMACPP_ARGS),
+        withLazyTables(LEMONADE_COMPACT_LLAMACPP_ARGS),
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 --ctx-checkpoints 16",
         withGpuTokenEmbd(
             "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 --ctx-checkpoints 16"),
@@ -1048,6 +1059,11 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
                 }
             }
         }
+    }
+
+    // Qwen4's 11.5 GB table can't go to the GPU: read it on demand (0.9 GB of RAM, not 11.9).
+    if (gaiaChatArgs && savedUserArgs.empty() && isCpuTokenEmbdModel(modelName)) {
+        llamacppArgs = withLazyTables(llamacppArgs);
     }
 
     // Place token-embedding tables on Vulkan GPU only when Vulkan + GPU are active

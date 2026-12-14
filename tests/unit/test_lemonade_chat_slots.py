@@ -28,6 +28,7 @@ from gaia.llm.lemonade_client import (
     LemonadeClientError,
     users_llamacpp_args,
     with_gpu_token_embd,
+    with_lazy_tables,
 )
 from gaia.llm.providers.lemonade import LemonadeProvider
 
@@ -38,6 +39,7 @@ CATALOG = [
         "recipe": "llamacpp",
         "downloaded": True,
     },
+    {"id": "Qwen4-35B-A3B-GGUF", "recipe": "llamacpp", "downloaded": True},
     {"id": "gemma4-it-e2b-FLM", "recipe": "flm", "downloaded": True},
     {"id": "user.embeddinggemma-300m-GGUF", "recipe": "llamacpp", "downloaded": True},
 ]
@@ -126,6 +128,45 @@ def test_gaias_saved_flags_with_the_placement_are_not_the_users():
         "recipe_options": {"llamacpp_args": with_gpu_token_embd(CHAT_LLAMACPP_ARGS)}
     }
     assert users_llamacpp_args(saved) is None
+
+
+@pytest.mark.parametrize(
+    "backend, devices",
+    [("vulkan", GPU), ("vulkan", {}), ("cpu", GPU), (None, GPU)],
+)
+def test_qwen4_reads_its_per_layer_table_on_demand(client, backend, devices):
+    # Its 11.5 GB table is one tensor larger than a Vulkan buffer, so it stays
+    # off the GPU; read on demand it holds 0.9 GB of RAM instead of 11.9 GB.
+    with patch.object(
+        client, "get_system_info", return_value=_system(backend, devices)
+    ):
+        sent = _sent_load(client, "Qwen4-35B-A3B-GGUF", ctx_size=262144)
+    assert sent["llamacpp_args"] == with_lazy_tables(CHAT_LLAMACPP_ARGS)
+    assert "token_embd=Vulkan0" not in sent["llamacpp_args"]
+
+
+def test_only_qwen4_reads_its_table_on_demand(client):
+    with patch.object(client, "get_system_info", return_value=_system("vulkan")):
+        sent = _sent_load(client, "Qwen3-30B-A3B-Instruct-2507-GGUF", ctx_size=65536)
+    assert "--lazy-mode" not in sent["llamacpp_args"]
+
+
+def test_a_callers_own_args_for_qwen4_are_sent_unchanged(client):
+    sent = _sent_load(
+        client, "Qwen4-35B-A3B-GGUF", ctx_size=65536, llamacpp_args="--parallel 1"
+    )
+    assert sent["llamacpp_args"] == "--parallel 1"
+
+
+def test_gaias_saved_flags_with_on_demand_tables_are_not_the_users():
+    saved = {"recipe_options": {"llamacpp_args": with_lazy_tables(CHAT_LLAMACPP_ARGS)}}
+    assert users_llamacpp_args(saved) is None
+
+
+def test_on_demand_tables_are_added_once_and_never_over_a_users_choice():
+    once = with_lazy_tables(CHAT_LLAMACPP_ARGS)
+    assert with_lazy_tables(once) == once
+    assert with_lazy_tables("-lzm off") == "-lzm off"
 
 
 def test_the_placement_is_added_once_and_never_over_a_users_override():

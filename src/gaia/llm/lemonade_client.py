@@ -1037,6 +1037,9 @@ GPU_TOKEN_EMBD_ARGS = "--override-tensor token_embd=Vulkan0"
 #: Models whose per-layer token table is a single tensor larger than one Vulkan
 #: buffer may be (Qwen4's is 11.5 GB); llama-server can't start with it on the GPU.
 CPU_TOKEN_EMBD_MODELS = frozenset({"qwen4-35b-a3b-gguf"})
+#: For those models: read the table's rows from the file as tokens need them,
+#: not all of it into RAM (Qwen4: 11.9 GB to 0.9 GB, same output and speed).
+LAZY_TABLE_ARGS = "--lazy-mode on"
 
 
 def with_gpu_token_embd(args: str) -> str:
@@ -1050,6 +1053,14 @@ def with_gpu_token_embd(args: str) -> str:
 def without_gpu_token_embd(args: str) -> str:
     """*args* without GAIA's Vulkan placement, for a load on another backend."""
     return " ".join(args.replace(GPU_TOKEN_EMBD_ARGS, " ").split())
+
+
+def with_lazy_tables(args: str) -> str:
+    """*args* with large per-layer tables read from the file on demand."""
+    flags = args.split()
+    if "--lazy-mode" in flags or "-lzm" in flags:
+        return args
+    return f"{args} {LAZY_TABLE_ARGS}".strip()
 
 
 def chat_llamacpp_args() -> str:
@@ -1066,6 +1077,8 @@ _GAIA_SAVED_CHAT_ARGS = frozenset(
         COMPACT_LLAMACPP_ARGS,
         with_gpu_token_embd(CHAT_LLAMACPP_ARGS),
         with_gpu_token_embd(COMPACT_LLAMACPP_ARGS),
+        with_lazy_tables(CHAT_LLAMACPP_ARGS),
+        with_lazy_tables(COMPACT_LLAMACPP_ARGS),
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
         "--ctx-checkpoints 16",
         with_gpu_token_embd(
@@ -11158,12 +11171,12 @@ class LemonadeClient:
             gaia_chat_args or llamacpp_args == EMBEDDER_LLAMACPP_ARGS
         ):
             backend = request_data.get("llamacpp_backend")
-            if (
-                (backend is None or backend == "vulkan")
-                and model_name.lower().removeprefix("user.")
-                not in CPU_TOKEN_EMBD_MODELS
-                and self._token_tables_go_on_gpu(backend)
-            ):
+            if model_name.lower().removeprefix("user.") in CPU_TOKEN_EMBD_MODELS:
+                if gaia_chat_args:
+                    llamacpp_args = with_lazy_tables(llamacpp_args)
+            elif (
+                backend is None or backend == "vulkan"
+            ) and self._token_tables_go_on_gpu(backend):
                 llamacpp_args = with_gpu_token_embd(llamacpp_args)
         if llamacpp_args:
             request_data["llamacpp_args"] = llamacpp_args

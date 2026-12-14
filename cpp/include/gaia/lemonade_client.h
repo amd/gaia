@@ -40,6 +40,8 @@ inline constexpr const char* LEMONADE_COMPACT_LLAMACPP_ARGS =
     "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0";
 inline constexpr const char* LEMONADE_GPU_TOKEN_EMBD_ARGS =
     "--override-tensor token_embd=Vulkan0";
+// For a model whose table can't go to the GPU: read its rows from the file on demand.
+inline constexpr const char* LEMONADE_LAZY_TABLE_ARGS = "--lazy-mode on";
 
 // ---- Config ----
 

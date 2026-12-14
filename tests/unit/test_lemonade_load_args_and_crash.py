@@ -464,9 +464,10 @@ def vulkan_gpu(client, monkeypatch):
     "model", ["Qwen4-35B-A3B-GGUF", "user.Qwen4-35B-A3B-GGUF", "qwen4-35b-a3b-gguf"]
 )
 def test_qwen4_loads_without_its_token_tables_on_the_gpu(vulkan_gpu, model):
-    # Its 11.5 GB per_layer_token_embd matches the override and exceeds the buffer limit.
+    # Its 11.5 GB per_layer_token_embd matches the override and exceeds the buffer
+    # limit, so it stays off the GPU and is read from the file on demand.
     _, bodies = _load(vulkan_gpu, model, [_entry("Qwen4-35B-A3B-GGUF")], ctx_size=65536)
-    assert bodies[0]["llamacpp_args"] == CHAT_LLAMACPP_ARGS
+    assert bodies[0]["llamacpp_args"] == lc.with_lazy_tables(CHAT_LLAMACPP_ARGS)
     assert "token_embd" not in bodies[0]["llamacpp_args"]
 
 
