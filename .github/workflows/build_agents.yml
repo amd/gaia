@@ -31,6 +31,8 @@ on:
       - '.github/workflows/build_agents.yml'
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
+      - 'tests/integration/test_gaiacpp_client.py'
+      - 'src/gaia/gaiacpp_client/**'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
@@ -48,6 +50,8 @@ on:
       - '.github/workflows/build_agents.yml'
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
+      - 'tests/integration/test_gaiacpp_client.py'
+      - 'src/gaia/gaiacpp_client/**'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
@@ -281,6 +285,7 @@ jobs:
           uv pip install --system --quiet -e ".[ui]" pytest pytest-timeout
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \
             tests/integration/test_harness_surface_contract.py \
+            tests/integration/test_gaiacpp_client.py \
             tests/integration/test_gaia_p_other_model_server.py -q --timeout=300
 
       - name: Package agents for ${{ matrix.platform }}

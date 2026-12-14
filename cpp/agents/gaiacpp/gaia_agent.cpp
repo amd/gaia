@@ -623,6 +623,7 @@ void GaiaAgent::registerTools() {
     }
     toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
+    toolRegistry().registerTool(sleepTool([this] { return isCancelled(); }));
     workspace_ = ws;
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
@@ -679,7 +680,8 @@ void GaiaAgent::registerTools() {
             int n = 0;
             for (const auto& c : turnToolCalls()) n += c.name == "search_tools";
             return n;
-        }));
+        },
+        [this] { rebuildSystemPrompt(); }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
         if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||

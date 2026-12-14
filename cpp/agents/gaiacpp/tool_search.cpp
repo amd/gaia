@@ -126,8 +126,8 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
             {"next_step", "Call a tool above directly. Call load_skill first for a skill."}};
 }
 
-ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<std::string, std::string>()> skills,
-                         std::function<int()> searchesThisTurn) {
+ToolInfo searchToolsTool(ToolRegistry& registry, std::function<std::map<std::string, std::string>()> skills,
+                         std::function<int()> searchesThisTurn, std::function<void()> onRevealed) {
     ToolInfo info;
     info.name = "search_tools";
     info.description =
@@ -136,16 +136,28 @@ ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<st
     info.parameters = {{"query", ToolParamType::STRING, true, "What you want to do, in plain words."}};
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
-    info.callback = [&registry, skills = std::move(skills), searchesThisTurn = std::move(searchesThisTurn)](
-                        const json& args) -> json {
+    info.callback = [&registry, skills = std::move(skills), searchesThisTurn = std::move(searchesThisTurn),
+                     onRevealed = std::move(onRevealed)](const json& args) -> json {
         if (searchesThisTurn && searchesThisTurn() >= kMaxToolSearches) {
             return {{"status", "error"},
                     {"error", "Searched " + std::to_string(kMaxToolSearches) +
                                   " times this turn. Use a tool from your list, or tell the user what is missing."},
                     {"executed", false}};
         }
-        return searchTools(registry, skills ? skills() : std::map<std::string, std::string>{},
-                           args.value("query", ""));
+        json found = searchTools(registry, skills ? skills() : std::map<std::string, std::string>{},
+                                 args.value("query", ""));
+        bool changed = false;
+        // Only the hits whose docs the model was just shown: listing a weak match would change
+        // the prompt, and the model server would re-read the whole chat for a tool nobody wanted.
+        if (found.contains("tools")) {
+            size_t shown = 0;
+            for (const auto& name : found["tools"]) {
+                if (shown++ >= kToolDocs) break;
+                changed = registry.reveal(name.get<std::string>()) || changed;
+            }
+        }
+        if (changed && onRevealed) onRevealed();
+        return found;
     };
     return info;
 }

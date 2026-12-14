@@ -258,7 +258,21 @@ size_t ToolRegistry::size() const {
 void ToolRegistry::clear() {
     tools_.clear();
     preApproved_.clear();
+    revealed_.clear();
 }
+
+bool ToolRegistry::reveal(const std::string& name) {
+    const ToolInfo* tool = findTool(name);
+    if (!tool || !tool->onDemand) return false;
+    return revealed_.insert(tool->name).second;
+}
+
+bool ToolRegistry::isListed(const std::string& name) const {
+    const ToolInfo* tool = findTool(name);
+    return tool && tool->enabled && (!tool->onDemand || revealed_.count(tool->name) > 0);
+}
+
+void ToolRegistry::forgetRevealed() { revealed_.clear(); }
 
 bool ToolRegistry::setEnabled(const std::string& name, bool enabled) {
     auto it = tools_.find(name);
@@ -284,6 +298,7 @@ std::string ToolRegistry::formatForPrompt() const {
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled) continue;
+        if (tool.onDemand && revealed_.count(name) == 0) continue;
         oss << "- " << name << "(";
 
         bool first = true;
@@ -317,10 +332,11 @@ bool isValidOpenAiFunctionName(const std::string& name) {
 }
 } // namespace
 
-json ToolRegistry::buildOpenAiToolSchemas() const {
+json ToolRegistry::buildOpenAiToolSchemas(bool includeOnDemand) const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled) continue;
+        if (tool.onDemand && !includeOnDemand && revealed_.count(name) == 0) continue;
 
         if (!isValidOpenAiFunctionName(name)) {
             throw std::invalid_argument(
@@ -504,7 +520,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         }
     }
 
-    // 4. Execute
+    // 4. Execute. An on-demand tool called by name is listed from here on; a refused call above
+    // lists nothing.
+    if (tool->onDemand) revealed_.insert(resolvedName);
     try {
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {

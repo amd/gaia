@@ -338,6 +338,7 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Files | `file_write`, `file_edit` | Ask | Always |
 | Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check | Always |
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
+| Shell | `sleep` (pause up to 300 seconds; Stop ends it early) | Free | Always, on demand |
 | Shell | `env_inspect` (shell, OS, developer tools, and which Python libraries for documents are installed) | Free | Not on the compact tier |
 | Git | `git_status`, `git_diff`, `git_log`, `git_show` | Free | Not on the compact tier |
 | Web | `web_search`, `web_fetch`, `open_url` (opens a public link in the default browser) | Free | Not with `--no-web`, `--bare` |
@@ -361,6 +362,8 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | MCP | `mcp_<server>_<tool>` | Ask, unless the server marks the tool read-only or `alwaysAllow` lists it | Only with `--mcp-config` |
 | MCP | `list_mcp_resources`, `read_mcp_resource` | Free | When a connected server offers resources |
 | MCP | `list_mcp_prompts`, `get_mcp_prompt` | Free | When a connected server offers prompts |
+
+**On demand** means the tool can be called from the start but is left out of the list the model is sent, so it costs no prompt space. It joins the list for the rest of the chat once `search_tools` returns it as one of the two tools it describes in full, or a call to it by name runs. `gaiacpp --mcp` lists on-demand tools like any other.
 
 `--disallowed-tools` can take any of these away, MCP tools included. A tool the compact tier leaves out is still registered but switched off, so `--feature-tier full` brings it back. A helper started by `delegate_task` gets only `file_read`, `file_search` and `read_tool_output`, and loses whatever `--disallowed-tools` withheld from the agent.
 

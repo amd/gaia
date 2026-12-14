@@ -93,3 +93,48 @@ TEST(SearchToolsTest, TheGaiaAgentOffersIt) {
     for (const auto& n : out["tools"]) found = found || n == "file_read";
     EXPECT_TRUE(found) << out.dump();
 }
+
+TEST(SearchToolsTest, AnOnDemandToolIsListedOnlyOnceASearchFindsIt) {
+    ToolRegistry r = sampleRegistry();
+    ToolInfo rare = tool("sleep", "Wait before continuing until a rate limit resets.");
+    rare.onDemand = true;
+    r.registerTool(rare);
+    int rebuilt = 0;
+    r.registerTool(searchToolsTool(r, nullptr, nullptr, [&rebuilt] { ++rebuilt; }));
+
+    EXPECT_EQ(r.formatForPrompt().find("- sleep("), std::string::npos);
+    EXPECT_FALSE(r.isListed("sleep"));
+    EXPECT_TRUE(r.isEnabled("sleep")) << "callable from the start";
+
+    json miss = r.executeTool("search_tools", json{{"query", "read a file"}});
+    ASSERT_EQ(miss["status"], "success");
+    EXPECT_FALSE(r.isListed("sleep")) << "a search that did not find it leaves it hidden";
+    EXPECT_EQ(rebuilt, 0);
+
+    json hit = r.executeTool("search_tools", json{{"query", "wait for the rate limit"}});
+    ASSERT_EQ(hit["status"], "success");
+    EXPECT_EQ(hit["tools"][0], "sleep");
+    EXPECT_TRUE(r.isListed("sleep"));
+    EXPECT_NE(r.formatForPrompt().find("- sleep("), std::string::npos);
+    EXPECT_EQ(rebuilt, 1);
+
+    (void)r.executeTool("search_tools", json{{"query", "wait for the rate limit"}});
+    EXPECT_EQ(rebuilt, 1) << "already listed: nothing to rebuild";
+}
+
+// Listing a tool changes the prompt, so only the hits whose docs the model was shown are listed.
+TEST(SearchToolsTest, OnlyTheHitsShownWithTheirDocsAreListed) {
+    ToolRegistry r = sampleRegistry();
+    for (const char* name : {"zebra_one", "zebra_two", "zebra_three", "zebra_four"}) {
+        ToolInfo rare = tool(name, "Zebra crossing helper.");
+        rare.onDemand = true;
+        r.registerTool(rare);
+    }
+    r.registerTool(searchToolsTool(r, nullptr, nullptr, nullptr));
+    json hit = r.executeTool("search_tools", json{{"query", "zebra crossing"}});
+    ASSERT_EQ(hit["status"], "success");
+    ASSERT_GE(hit["tools"].size(), 3u) << hit.dump();
+    int listed = 0;
+    for (const char* name : {"zebra_one", "zebra_two", "zebra_three", "zebra_four"}) listed += r.isListed(name) ? 1 : 0;
+    EXPECT_EQ(listed, 2) << "the weaker hits stay callable but unlisted";
+}

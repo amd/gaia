@@ -726,3 +726,89 @@ TEST_F(CallGateTest, UnattendedAnswerDoesNotRun) {
     EXPECT_TRUE(result.value("not_executed", false));
     EXPECT_FALSE(ran);
 }
+
+namespace {
+bool schemaHas(const json& schemas, const std::string& name) {
+    for (const auto& s : schemas) {
+        if (s["function"]["name"] == name) return true;
+    }
+    return false;
+}
+
+ToolInfo onDemandTool(const std::string& name) {
+    ToolInfo t;
+    t.name = name;
+    t.description = "Rarely needed.";
+    t.onDemand = true;
+    t.callback = [](const json&) { return json{{"status", "success"}}; };
+    return t;
+}
+}  // namespace
+
+TEST(OnDemandTools, AreCallableButNotShownUntilRevealed) {
+    ToolRegistry r;
+    r.registerTool(onDemandTool("rare"));
+    ToolInfo common = onDemandTool("common");
+    common.onDemand = false;
+    r.registerTool(common);
+
+    EXPECT_TRUE(r.isEnabled("rare"));
+    EXPECT_FALSE(r.isListed("rare"));
+    EXPECT_TRUE(r.isListed("common"));
+    EXPECT_EQ(r.formatForPrompt().find("- rare("), std::string::npos);
+    EXPECT_FALSE(schemaHas(r.buildOpenAiToolSchemas(), "rare"));
+    EXPECT_TRUE(schemaHas(r.buildOpenAiToolSchemas(), "common"));
+    EXPECT_TRUE(schemaHas(r.buildOpenAiToolSchemas(/*includeOnDemand=*/true), "rare"));
+
+    EXPECT_TRUE(r.reveal("rare"));
+    EXPECT_FALSE(r.reveal("rare")) << "a second reveal changes nothing";
+    EXPECT_TRUE(r.isListed("rare"));
+    EXPECT_NE(r.formatForPrompt().find("- rare("), std::string::npos);
+    EXPECT_TRUE(schemaHas(r.buildOpenAiToolSchemas(), "rare"));
+
+    r.forgetRevealed();
+    EXPECT_FALSE(r.isListed("rare"));
+    EXPECT_FALSE(schemaHas(r.buildOpenAiToolSchemas(), "rare"));
+}
+
+TEST(OnDemandTools, ACallByNameRunsAndListsTheTool) {
+    ToolRegistry r;
+    r.registerTool(onDemandTool("rare"));
+    EXPECT_EQ(r.executeTool("rare", json::object())["status"], "success");
+    EXPECT_TRUE(r.isListed("rare"));
+}
+
+TEST(OnDemandTools, ACallThatIsRefusedDoesNotListTheTool) {
+    ToolRegistry r;
+    ToolInfo gated = onDemandTool("rare");
+    gated.policy = ToolPolicy::CONFIRM;
+    r.registerTool(gated);
+    r.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    EXPECT_EQ(r.executeTool("rare", json::object())["status"], "denied");
+    EXPECT_FALSE(r.isListed("rare")) << "the user said no: it must not join the list";
+}
+
+TEST(OnDemandTools, RevealNeverListsAToolThatIsOffOrUnknownOrAlwaysShown) {
+    ToolRegistry r;
+    r.registerTool(onDemandTool("rare"));
+    ToolInfo common = onDemandTool("common");
+    common.onDemand = false;
+    r.registerTool(common);
+
+    EXPECT_FALSE(r.reveal("missing"));
+    EXPECT_FALSE(r.reveal("common")) << "always shown: nothing to reveal";
+    r.setEnabled("rare", false);
+    r.reveal("rare");
+    EXPECT_FALSE(r.isListed("rare")) << "a disabled tool stays hidden";
+    EXPECT_FALSE(schemaHas(r.buildOpenAiToolSchemas(/*includeOnDemand=*/true), "rare"));
+    EXPECT_EQ(r.executeTool("rare", json::object())["status"], "error");
+}
+
+TEST(OnDemandTools, ClearForgetsWhatWasRevealed) {
+    ToolRegistry r;
+    r.registerTool(onDemandTool("rare"));
+    r.reveal("rare");
+    r.clear();
+    r.registerTool(onDemandTool("rare"));
+    EXPECT_FALSE(r.isListed("rare"));
+}

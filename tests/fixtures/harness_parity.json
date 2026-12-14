@@ -1,0 +1,1007 @@
+{
+  "comment": "What happens to each thing gaiapy does as gaiacpp becomes the only harness. Plan: docs/plans/harness-convergence.mdx. Checked by tests/unit/test_harness_parity.py. Outcomes: ported (gaiacpp has it under the same name), twin (under the name in 'gaiacpp'), port (owed, in the plan's batch), host (the app around the agent does it), retire (removed on purpose; 'approved' links the maintainer's yes, required before the converge phase). A port row with via=toolhost is served by the Python tool host gaiacpp starts, not rebuilt in C++. A ported feature names 'evidence': text the test finds in gaiacpp's source. Phases: ports, converge (nothing owed, every retirement approved), delete.",
+  "phase": "ports",
+  "contract": {
+    "gaiapy": "2.35",
+    "gaiacpp": "2.27"
+  },
+  "tools": {
+    "add_watch_directory": {
+      "outcome": "port",
+      "batch": "D"
+    },
+    "analyze_data_file": {
+      "outcome": "port",
+      "batch": "C"
+    },
+    "analyze_image": {
+      "outcome": "ported"
+    },
+    "analyze_transcript": {
+      "outcome": "port",
+      "batch": "F"
+    },
+    "answer_question_about_image": {
+      "outcome": "port",
+      "batch": "A"
+    },
+    "app_help": {
+      "outcome": "port",
+      "batch": "A"
+    },
+    "bookmark": {
+      "outcome": "retire",
+      "reason": "Marked for deletion in docs/plans/core-tools-to-skills.md."
+    },
+    "browse_directory": {
+      "outcome": "port",
+      "batch": "C"
+    },
+    "browser_back": {
+      "outcome": "port",
+      "via": "toolhost",
+      "batch": "J",
+      "note": "Bound to a Python browser-automation library."
+    },
+    "browser_click": {
+      "outcome": "port",
+      "via": "toolhost",
+      "batch": "J",
+      "note": "Bound to a Python browser-automation library."
+    },
+    "browser_find": {
+      "outcome": "port",
+      "via": "toolhost",
+      "batch": "J",
+      "note": "Bound to a Python browser-automation library."
+    },
+    "browser_login": {
+      "outcome": "port",
+      "via": "toolhost",
+      "batch": "J",
+      "note": "Bound to a Python browser-automation library."
+    },
+    "browser_open": {
+      "outcome": "port",
+      "via": "toolhost",
+      "batch": "J",
+      "note": "Bound to a Python browser-automation library."
+    },
+    "browser_sessions": {
+      "outcome": "port",
+      "via": "toolhost",
+      "batch": "J",
+      "note": "Bound to a Python browser-automation library."
+    },
+    "browser_snapshot": {
+      "outcome": "port",
+      "via": "toolhost",
+      "batch": "J",
+      "note": "Bound to a Python browser-automation library."
+    },
+    "browser_type": {
+      "outcome": "port",
+      "via": "toolhost",
+      "batch": "J",
+      "note": "Bound to a Python browser-automation library."
+    },
+    "capture_skill": {
+      "outcome": "port",
+      "batch": "E"
+    },
+    "check_cli_setup": {
+      "outcome": "ported"
+    },
+    "check_mailbox_access": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "clear_code_index": {
+      "outcome": "ported"
+    },
+    "create_table": {
+      "outcome": "port",
+      "batch": "C"
+    },
+    "dictate_document": {
+      "outcome": "port",
+      "batch": "F"
+    },
+    "download_file": {
+      "outcome": "port",
+      "batch": "C"
+    },
+    "drop_table": {
+      "outcome": "port",
+      "batch": "C"
+    },
+    "dump_document": {
+      "outcome": "port",
+      "batch": "D"
+    },
+    "edit_file": {
+      "outcome": "twin",
+      "gaiacpp": "file_edit"
+    },
+    "evaluate_retrieval": {
+      "outcome": "retire",
+      "reason": "A retrieval diagnostic for developers, not an agent feature; gaia eval retrieval keeps it."
+    },
+    "execute_python_file": {
+      "outcome": "retire",
+      "reason": "A duplicate of another tool, marked for deletion in docs/plans/core-tools-to-skills.md.",
+      "covered_by": "run_python"
+    },
+    "export_transcript": {
+      "outcome": "port",
+      "batch": "F"
+    },
+    "fetch_page": {
+      "outcome": "twin",
+      "gaiacpp": "web_fetch"
+    },
+    "fetch_webpage": {
+      "outcome": "retire",
+      "reason": "A duplicate of another tool, marked for deletion in docs/plans/core-tools-to-skills.md.",
+      "covered_by": "web_fetch"
+    },
+    "file_info": {
+      "outcome": "port",
+      "batch": "C"
+    },
+    "find_files": {
+      "outcome": "port",
+      "batch": "C"
+    },
+    "forget": {
+      "outcome": "ported"
+    },
+    "forget_everything": {
+      "outcome": "port",
+      "batch": "A"
+    },
+    "generate_image": {
+      "outcome": "ported"
+    },
+    "generate_music": {
+      "outcome": "port",
+      "batch": "F"
+    },
+    "generate_sound_effect": {
+      "outcome": "port",
+      "batch": "F"
+    },
+    "get_file_info": {
+      "outcome": "retire",
+      "reason": "A duplicate of another tool, marked for deletion in docs/plans/core-tools-to-skills.md.",
+      "covered_by": "file_info"
+    },
+    "get_generation_history": {
+      "outcome": "retire",
+      "reason": "No eval or skill uses it; generated images are files the agent can list."
+    },
+    "get_index_status": {
+      "outcome": "ported"
+    },
+    "get_shell_state": {
+      "outcome": "ported"
+    },
+    "get_system_info": {
+      "outcome": "ported"
+    },
+    "get_thread": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "index_codebase": {
+      "outcome": "ported"
+    },
+    "index_directory": {
+      "outcome": "twin",
+      "gaiacpp": "index_document"
+    },
+    "index_document": {
+      "outcome": "ported"
+    },
+    "insert_data": {
+      "outcome": "port",
+      "batch": "C"
+    },
+    "install_cli": {
+      "outcome": "ported"
+    },
+    "install_skill": {
+      "outcome": "port",
+      "batch": "E"
+    },
+    "list_audio_generation_models": {
+      "outcome": "port",
+      "batch": "F"
+    },
+    "list_connected_mailboxes": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "list_files": {
+      "outcome": "retire",
+      "reason": "A duplicate of another tool, marked for deletion in docs/plans/core-tools-to-skills.md.",
+      "covered_by": "file_search"
+    },
+    "list_inbox": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "list_indexed_documents": {
+      "outcome": "ported"
+    },
+    "list_mail_folders": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "list_recent_files": {
+      "outcome": "retire",
+      "reason": "Marked for deletion in docs/plans/core-tools-to-skills.md."
+    },
+    "list_sd_models": {
+      "outcome": "ported"
+    },
+    "list_skills": {
+      "outcome": "ported"
+    },
+    "list_tables": {
+      "outcome": "port",
+      "batch": "C"
+    },
+    "list_waiting_on_you": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "list_windows": {
+      "outcome": "port",
+      "batch": "A"
+    },
+    "load_skill": {
+      "outcome": "ported"
+    },
+    "notify_desktop": {
+      "outcome": "port",
+      "batch": "A"
+    },
+    "open_url": {
+      "outcome": "ported"
+    },
+    "query_data": {
+      "outcome": "port",
+      "batch": "C"
+    },
+    "query_documents": {
+      "outcome": "ported"
+    },
+    "query_specific_file": {
+      "outcome": "port",
+      "batch": "D"
+    },
+    "rag_status": {
+      "outcome": "port",
+      "batch": "D"
+    },
+    "read_clipboard": {
+      "outcome": "port",
+      "batch": "A"
+    },
+    "read_email": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "read_file": {
+      "outcome": "twin",
+      "gaiacpp": "file_read"
+    },
+    "read_tool_output": {
+      "outcome": "ported"
+    },
+    "recall": {
+      "outcome": "ported"
+    },
+    "refine_transcript": {
+      "outcome": "port",
+      "batch": "F"
+    },
+    "remember": {
+      "outcome": "ported"
+    },
+    "remember_skill_lesson": {
+      "outcome": "retire",
+      "reason": "Replaced by gaiacpp's skill learning (off unless switched on), whose suggestions a person reviews before they apply."
+    },
+    "remove_skill": {
+      "outcome": "port",
+      "batch": "E"
+    },
+    "request_user_input": {
+      "outcome": "port",
+      "batch": "B"
+    },
+    "reset_shell_session": {
+      "outcome": "ported"
+    },
+    "run_python": {
+      "outcome": "port",
+      "batch": "I"
+    },
+    "run_shell_command": {
+      "outcome": "twin",
+      "gaiacpp": "bash_execute"
+    },
+    "search_code_index": {
+      "outcome": "twin",
+      "gaiacpp": "search_code"
+    },
+    "search_directory": {
+      "outcome": "retire",
+      "reason": "A duplicate of another tool, marked for deletion in docs/plans/core-tools-to-skills.md.",
+      "covered_by": "file_search"
+    },
+    "search_documentation": {
+      "outcome": "retire",
+      "reason": "Needs npx and an outside documentation service; web_search covers the use.",
+      "covered_by": "web_search"
+    },
+    "search_email": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "search_file": {
+      "outcome": "twin",
+      "gaiacpp": "file_search"
+    },
+    "search_file_content": {
+      "outcome": "port",
+      "batch": "C",
+      "note": "file_search matches file names; searching inside files is owed."
+    },
+    "search_indexed_chunks": {
+      "outcome": "port",
+      "batch": "D"
+    },
+    "search_past_conversations": {
+      "outcome": "ported"
+    },
+    "search_skill_hub": {
+      "outcome": "port",
+      "batch": "E"
+    },
+    "search_tools": {
+      "outcome": "ported"
+    },
+    "search_web": {
+      "outcome": "twin",
+      "gaiacpp": "web_search"
+    },
+    "set_loop_state": {
+      "outcome": "ported"
+    },
+    "set_reasoning_effort": {
+      "outcome": "port",
+      "batch": "A"
+    },
+    "sign_in_cli": {
+      "outcome": "port",
+      "batch": "A"
+    },
+    "skill_status": {
+      "outcome": "port",
+      "batch": "A"
+    },
+    "sleep": {
+      "outcome": "ported"
+    },
+    "summarize_document": {
+      "outcome": "port",
+      "batch": "D"
+    },
+    "take_screenshot": {
+      "outcome": "ported"
+    },
+    "text_to_speech": {
+      "outcome": "port",
+      "batch": "F"
+    },
+    "transcribe_media": {
+      "outcome": "port",
+      "batch": "F",
+      "note": "transcribe_audio reads audio files; video files and video links are owed."
+    },
+    "tree": {
+      "outcome": "port",
+      "batch": "C"
+    },
+    "unload_skill": {
+      "outcome": "port",
+      "batch": "A"
+    },
+    "update_memory": {
+      "outcome": "ported"
+    },
+    "wait_for_condition": {
+      "outcome": "ported"
+    },
+    "write_clipboard": {
+      "outcome": "port",
+      "batch": "A"
+    },
+    "write_file": {
+      "outcome": "twin",
+      "gaiacpp": "file_write"
+    }
+  },
+  "skill_tools": {
+    "add_slide": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "browser_batch": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_dialog": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_eval": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_logs": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_press": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_screenshot": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_tabs": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_viewport": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "build_deck": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "build_deck_from_markdown": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "cancel_calendar_event": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "calendar",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "chart_into_workbook": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "report-from-sources"
+    },
+    "check_calendar_availability": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "calendar",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "create_calendar_event": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "calendar",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "create_draft": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "deck_outline_from_markdown": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "dev_server": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "discard_draft": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "export_slide_image": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "fetch_rss": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "rss-digest"
+    },
+    "forward_message": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "inventory_data_files": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "report-from-sources"
+    },
+    "list_blueprints": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "list_calendar_events": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "calendar",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "list_drafts": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "outline_from_blueprint": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "reply_to_message": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "send_draft": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "send_now": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "series_from_workbook": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "report-from-sources"
+    },
+    "show_checklist": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "guides"
+    },
+    "show_how_to": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "guides"
+    },
+    "show_itinerary": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "guides"
+    },
+    "show_loan_calculator": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "calculators"
+    },
+    "show_recipe": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "guides"
+    },
+    "show_tip_calculator": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "calculators"
+    },
+    "show_workout": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "guides"
+    },
+    "triage_logs": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "log-triage"
+    },
+    "update_calendar_event": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "calendar",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "update_deck_prefs": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "update_draft": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "update_slide": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "verify_deck": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "verify_document": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "office-docs"
+    },
+    "verify_workbook": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "office-docs"
+    }
+  },
+  "developer_tools": {
+    "append_engineering_context": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "approve_engineering_code": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "engineering_status": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "gaia_fix_status": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "open_engineering_app": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "revoke_engineering_context": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "share_engineering_context": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "start_gaia_fix": {
+      "outcome": "port",
+      "batch": "K"
+    }
+  },
+  "features": {
+    "undo of a turn's file changes (changes_turn_id)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/sidecar.cpp",
+        "text": "changes_turn_id"
+      }
+    },
+    "a chat's turns handed over by the app (turns_complete)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/sidecar.cpp",
+        "text": "turns_complete"
+      }
+    },
+    "system facts in the prompt (system_context)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/gaia_agent.cpp",
+        "text": "GaiaAgent::systemContext"
+      }
+    },
+    "history compaction": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/src/history_summary.cpp",
+        "text": "summar"
+      }
+    },
+    "asking the user mid-turn (needs_input event)": {
+      "outcome": "port",
+      "batch": "B"
+    },
+    "context_usage event": {
+      "outcome": "port",
+      "batch": "B"
+    },
+    "speed event": {
+      "outcome": "port",
+      "batch": "B"
+    },
+    "session_created event": {
+      "outcome": "port",
+      "batch": "B"
+    },
+    "/skills on stdio": {
+      "outcome": "port",
+      "batch": "B"
+    },
+    "stdio session index (/sessions, /context)": {
+      "outcome": "port",
+      "batch": "B"
+    },
+    "document search with embeddings by default": {
+      "outcome": "port",
+      "batch": "D"
+    },
+    "reading scanned PDF pages with the vision model": {
+      "outcome": "port",
+      "batch": "D"
+    },
+    "auto-loading the matching skill": {
+      "outcome": "port",
+      "batch": "E"
+    },
+    "bundled document-extract skill": {
+      "outcome": "port",
+      "batch": "E"
+    },
+    "background Python jobs": {
+      "outcome": "port",
+      "batch": "I"
+    },
+    "the write scan on Python the agent runs (python_scope)": {
+      "outcome": "port",
+      "batch": "I"
+    },
+    "developer mode": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "workspace sandbox mode": {
+      "outcome": "port",
+      "batch": "L"
+    },
+    "hybrid local/cloud routing": {
+      "outcome": "port",
+      "batch": "M"
+    },
+    "memory: facts saved from a finished turn (extraction)": {
+      "outcome": "port",
+      "batch": "N"
+    },
+    "memory: old chats folded into summaries (consolidation)": {
+      "outcome": "port",
+      "batch": "N"
+    },
+    "memory: contradicting facts settled (reconcile)": {
+      "outcome": "port",
+      "batch": "N"
+    },
+    "memory: how-to recall of past tasks (procedural memory)": {
+      "outcome": "port",
+      "batch": "N"
+    },
+    "memory: lessons from finished tasks (task_lessons)": {
+      "outcome": "port",
+      "batch": "N"
+    },
+    "memory: insights inferred across chats (inferred_insights)": {
+      "outcome": "port",
+      "batch": "N"
+    },
+    "skills written from repeated work (skill synthesis)": {
+      "outcome": "port",
+      "batch": "N"
+    },
+    "--attempts": {
+      "outcome": "host",
+      "reason": "A loop around whole runs: the gaia command runs gaiacpp N times and a combining turn. No harness needs it built in."
+    },
+    "OAuth sign-in and token custody": {
+      "outcome": "host",
+      "reason": "The daemon's custody broker holds tokens; the agent never stores one."
+    },
+    "scheduled prompts and goal ticks": {
+      "outcome": "host",
+      "reason": "The Agent UI backend and daemon start the turns; the agent only runs them."
+    },
+    "Claude provider inside the agent": {
+      "outcome": "retire",
+      "reason": "gaiacpp reaches cloud models through Lemonade; evals keep their own Claude client."
+    },
+    "tool profiles and bundles": {
+      "outcome": "retire",
+      "reason": "gaiacpp's feature tier, on-demand tools and search_tools replace them."
+    },
+    "interactive REPL RAG debug commands": {
+      "outcome": "retire",
+      "reason": "Developer diagnostics; gaia eval retrieval keeps them."
+    }
+  },
+  "routes": {
+    "GET /health": {
+      "outcome": "ported"
+    },
+    "GET /version": {
+      "outcome": "ported"
+    },
+    "GET /v1/gaia/version": {
+      "outcome": "ported"
+    },
+    "GET /v1/gaia/init": {
+      "outcome": "ported"
+    },
+    "GET /v1/gaia/memory": {
+      "outcome": "ported"
+    },
+    "GET /v1/gaia/skills": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/query": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/query/{run_id}/cancel": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/query/{run_id}/followup": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/query/{run_id}/respond": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/query/{run_id}/tool_decision": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/sessions/{session_id}/bypass": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/sessions/{session_id}/internet": {
+      "outcome": "ported"
+    },
+    "GET /v1/gaia/sessions/{session_id}/grants": {
+      "outcome": "ported"
+    },
+    "DELETE /v1/gaia/sessions/{session_id}/grants": {
+      "outcome": "ported"
+    },
+    "GET /v1/gaia/sessions/{session_id}/tools": {
+      "outcome": "ported"
+    },
+    "DELETE /v1/gaia/sessions/{session_id}": {
+      "outcome": "port",
+      "batch": "B"
+    },
+    "POST /v1/gaia/sessions/{session_id}/workspace": {
+      "outcome": "port",
+      "batch": "L"
+    }
+  },
+  "stdio_flags": {
+    "--accept-edits": {
+      "outcome": "ported"
+    },
+    "--claude-model": {
+      "outcome": "ported"
+    },
+    "--dev": {
+      "outcome": "ported"
+    },
+    "--full-access": {
+      "outcome": "ported"
+    },
+    "--model": {
+      "outcome": "ported"
+    },
+    "--use-claude": {
+      "outcome": "ported"
+    },
+    "--bypass-permissions": {
+      "outcome": "twin",
+      "gaiacpp": "--dangerously-skip-permissions"
+    },
+    "--json-events": {
+      "outcome": "twin",
+      "gaiacpp": "--stdio"
+    },
+    "--history-file": {
+      "outcome": "port",
+      "batch": "B"
+    },
+    "--session-kind": {
+      "outcome": "port",
+      "batch": "B"
+    },
+    "--developer-mode": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "--workspace": {
+      "outcome": "port",
+      "batch": "L"
+    }
+  }
+}

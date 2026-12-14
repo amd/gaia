@@ -293,6 +293,9 @@ struct ToolInfo {
     bool atomic = false;
     ToolPolicy policy = ToolPolicy::ALLOW;                // default = backwards-compatible
     bool enabled = true;                                  // false = hidden from prompt + rejected on execute
+    /// Callable from the start, but shown to the model only once search_tools finds it
+    /// (or it is called by name), so a rarely used tool costs no prompt.
+    bool onDemand = false;
     std::optional<ToolValidateCallback> validateArgs;     // per-tool argument validator
 
     // MCP metadata (populated when tool comes from MCP server)

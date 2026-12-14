@@ -229,6 +229,8 @@ public:
         failedPrefix_.reset();
         summaryBackoff_ = false;
         tools_.forgetDeclinedCalls();
+        tools_.forgetRevealed();
+        rebuildSystemPrompt();
     }
 
     /// How many messages the last turn removed from the front of the history it

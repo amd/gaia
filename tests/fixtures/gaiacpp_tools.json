@@ -49,6 +49,7 @@
     "search_past_conversations",
     "search_tools",
     "set_loop_state",
+    "sleep",
     "take_screenshot",
     "transcribe_audio",
     "update_memory",

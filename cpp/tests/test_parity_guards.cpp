@@ -927,3 +927,45 @@ TEST(PlantedInstructionsTest, TheModelSeesTheFlagWithTheResult) {
     EXPECT_NE(bodies[1].find(kPlantedInstructionsKey), std::string::npos) << "the next model call lacks the flag";
     fs::remove_all(work);
 }
+
+// ---- The parity ledger -------------------------------------------------------------------
+
+// tests/fixtures/harness_parity.json says what gaiacpp has of the Python harness's tools.
+// A real agent with every optional tool switched on is asked, so the ledger can't credit
+// gaiacpp with a tool it doesn't register, or still list one as owed after it landed.
+TEST(HarnessParityLedger, MatchesTheToolsARealAgentRegisters) {
+    const fs::path ledgerPath = fs::path(GAIA_REPO_FIXTURES_DIR) / "harness_parity.json";
+    std::ifstream in(ledgerPath, std::ios::binary);
+    ASSERT_TRUE(in.good()) << "no ledger at " << ledgerPath.u8string();
+    const json ledger = json::parse(in);
+
+    TempHome home;
+    const fs::path work = freshDir("ledger");
+    // list_skills and load_skill are registered only once a skill is installed.
+    put(home.dir / ".gaia" / "skills" / "ledger-skill" / "SKILL.md",
+        "---\nname: ledger-skill\ndescription: Stand in for an installed skill.\n---\n\nNothing.\n");
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o;
+    o.workspaceRoots = {work.u8string()};
+    o.memoryPath = ":memory:";
+    o.automationsPath = (work / "automations.json").u8string();
+    o.screenshots = true;
+    o.transcribeModel = "Whisper-Tiny";
+    o.imageModel = "SDXL-Turbo";
+    GaiaAgent agent(cfgFor(mock), o);
+    const ToolRegistry& tools = agent.toolRegistry();
+    ASSERT_TRUE(tools.hasTool("file_read")) << "the agent registered nothing: this check would pass on anything";
+
+    std::vector<std::string> credited, stale;
+    for (const auto& [name, row] : ledger.at("tools").items()) {
+        const std::string outcome = row.value("outcome", "");
+        if (outcome == "ported" && !tools.hasTool(name)) credited.push_back(name);
+        if (outcome == "twin" && !tools.hasTool(row.value("gaiacpp", ""))) {
+            credited.push_back(name + " -> " + row.value("gaiacpp", ""));
+        }
+        if (outcome == "port" && tools.hasTool(name)) stale.push_back(name);
+    }
+    EXPECT_TRUE(credited.empty()) << "the ledger says gaiacpp has these and it doesn't: " << json(credited).dump();
+    EXPECT_TRUE(stale.empty()) << "gaiacpp registers these; mark them ported in the ledger: " << json(stale).dump();
+    fs::remove_all(work);
+}

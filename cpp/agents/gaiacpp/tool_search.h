@@ -27,9 +27,11 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
                  const std::string& query);
 
 /// The search_tools tool. `skills` is read at call time; `searchesThisTurn` says how many
-/// searches this turn already ran.
-ToolInfo searchToolsTool(const ToolRegistry& registry,
+/// searches this turn already ran. An on-demand tool it finds is shown to the model from then
+/// on, and `onRevealed` is called when that changed the list (to rebuild the prompt).
+ToolInfo searchToolsTool(ToolRegistry& registry,
                          std::function<std::map<std::string, std::string>()> skills,
-                         std::function<int()> searchesThisTurn);
+                         std::function<int()> searchesThisTurn,
+                         std::function<void()> onRevealed = nullptr);
 
 }  // namespace gaia

@@ -3,6 +3,7 @@
 //
 // wait_for_condition: poll a shell command until it exits 0. The native counterpart of the
 // Python flagship's tool of the same name: same arguments, limits and result.
+// sleep: wait a set time, with the same Stop handling.
 
 #pragma once
 
@@ -25,6 +26,13 @@ inline constexpr int kWaitProbeTimeoutSeconds = 30;
 /// approval rule, confinement and grant that covers a shell command covers the probes).
 /// `cancelled` is polled while waiting so Stop ends the wait within a moment.
 ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cancelled);
+
+/// Longest sleep, as in the Python tool: a longer wait goes back to the user.
+inline constexpr double kSleepMaxSeconds = 300.0;
+
+/// sleep: wait `seconds` (more than 0, at most kSleepMaxSeconds), ending early when
+/// `cancelled` turns true. On-demand: the model finds it through search_tools.
+ToolInfo sleepTool(std::function<bool()> cancelled);
 
 /// The probe's command as the folder checks must judge it: a relative path in it is read
 /// from `working_directory` when one is given, not from the shell's folder.

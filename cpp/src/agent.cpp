@@ -2513,8 +2513,8 @@ std::string clippedArgs(const json& args) {
 
 namespace {
 // A tool's own deadline cut to the time left, less the room kept for the closing answer. Only the
-// tools whose units are known: bash_execute's timeout_ms (default 30 s), and wait_for_condition's
-// and index_codebase's timeout in seconds (default 120 s each). A default counts as given, so a
+// tools whose units are known: bash_execute's timeout_ms (default 30 s), wait_for_condition's and
+// index_codebase's timeout in seconds (default 120 s each) and sleep's seconds. A default counts as given, so a
 // tool left at its default can't run past the limit either. Any other tool's arguments are untouched.
 json withinTimeLimit(const std::string& tool, const json& args,
                      std::optional<std::chrono::steady_clock::time_point> deadline, double reserveSec,
@@ -2522,7 +2522,8 @@ json withinTimeLimit(const std::string& tool, const json& args,
     if (!deadline || !args.is_object()) return args;
     const bool shell = tool == "bash_execute";
     const bool wait = tool == "wait_for_condition" || tool == "index_codebase";
-    if (!shell && !wait) return args;
+    const bool sleep = tool == "sleep";
+    if (!shell && !wait && !sleep) return args;
     const double left =
         std::chrono::duration<double>(*deadline - now).count() - reserveSec;
     const double leftSec = (std::max)(1.0, left);
@@ -2543,6 +2544,14 @@ json withinTimeLimit(const std::string& tool, const json& args,
     if (shell) {
         const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(30000));
         if (given && *given > leftSec * 1000) out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
+    } else if (sleep) {
+        // No default: a sleep with no seconds is refused by the tool, not given one here.
+        const auto asked = out.contains("seconds") ? seconds(out["seconds"]) : std::nullopt;
+        // Only a wait the tool would accept is cut; the tool refuses the rest with its own words.
+        if (asked && std::isfinite(*asked) && *asked > leftSec && *asked <= 300.0) {
+            out["seconds"] = leftSec;
+            out["requested_seconds"] = *asked;
+        }
     } else {
         const auto given = seconds(out.contains("timeout") ? out["timeout"] : json(120));
         if (given && *given > leftSec) out["timeout"] = static_cast<long long>(leftSec);
