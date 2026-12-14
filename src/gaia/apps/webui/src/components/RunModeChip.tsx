@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { AlertCircle, ArrowRight, Check, ChevronDown, ChevronRight, Cloud, Cpu, Download, HelpCircle, KeyRound, Loader2, Search, SlidersHorizontal } from 'lucide-react';
 import { Popover } from './Popover';
 import './ModelPicker.css';
@@ -165,7 +165,6 @@ export function RunModeChip() {
     const lastCountedList = useRef<ProviderModels[] | null>(null);
     const listId = useId();
     const list = useRef<HTMLDivElement>(null);
-    const searchInput = useRef<HTMLInputElement>(null);
     const consent = useRef<HTMLDivElement>(null);
     // The row holding the list's one Tab stop, and the row whose info bubble a key opened.
     const [activeRow, setActiveRow] = useState<string | null>(null);
@@ -288,7 +287,7 @@ export function RunModeChip() {
                 if (!row) return;
                 e.preventDefault();
                 if (row.startsWith('mode:')) {
-                    if (e.key === 'ArrowRight') setExpanded((x) => ({ ...x, [row.slice(5)]: true }));
+                    if (e.key === 'ArrowRight' && !searching) setExpanded((x) => ({ ...x, [row.slice(5)]: true }));
                     return;
                 }
                 setInfoRow((r) => (e.key === 'i' && r === row ? null : row));
@@ -297,7 +296,7 @@ export function RunModeChip() {
             case 'ArrowLeft': {
                 e.preventDefault();
                 const row = at < 0 ? undefined : rows[at].dataset.row;
-                if (row?.startsWith('mode:')) setExpanded((x) => ({ ...x, [row.slice(5)]: false }));
+                if (row?.startsWith('mode:') && !searching) setExpanded((x) => ({ ...x, [row.slice(5)]: false }));
                 setInfoRow(null);
                 return;
             }
@@ -424,10 +423,7 @@ export function RunModeChip() {
     const cloudChat = chatOf('cloud');
     const trimmedQuery = query.trim().toLowerCase();
     const searching = trimmedQuery.length > 0;
-    const rowLabels = useMemo(
-        () => Object.fromEntries((groups ?? []).map((g) => [g.provider.id, distinctModelLabels(g.models)])),
-        [groups],
-    );
+    const rowLabels = Object.fromEntries((groups ?? []).map((g) => [g.provider.id, distinctModelLabels(g.models)]));
     // Rows a collapsed Fireworks list still shows: the model in use and the one Cloud is set to.
     const kept = (id: string) => sameModelId(currentModel, id) || (!!cloudChat && sameListedModel(cloudChat, id));
     const fireworksCollapsed = (provider: ProviderInfo, models: ProviderModel[]) =>
@@ -440,9 +436,9 @@ export function RunModeChip() {
         fireworksCollapsed(provider, models)
         && models.some((m) => m.rank === null && !kept(m.id));
     const orderedGroups = groups && orderGroups(groups, active?.provider, currentModel);
-    const shownGroups = useMemo(() => {
-        if (!orderedGroups || !searching) return orderedGroups;
-        return orderedGroups
+    const shownGroups = !orderedGroups || !searching
+        ? orderedGroups
+        : orderedGroups
             .map((g) => {
                 const pName = providerName(t, g.provider).toLowerCase();
                 const providerMatches = pName.includes(trimmedQuery) || g.provider.id.toLowerCase().includes(trimmedQuery);
@@ -457,7 +453,6 @@ export function RunModeChip() {
                 return { ...g, models };
             })
             .filter((g) => g.models.length > 0);
-    }, [orderedGroups, searching, trimmedQuery, rowLabels, t]);
     const hasAnyModels = !!groups?.some((g) => g.models.length > 0);
     const groupsIn = (mode: RunModeId) => (shownGroups ?? []).filter((g) => modeOf(g) === mode);
     const visibleModes = searching ? MODES.filter((mode) => groupsIn(mode).length > 0) : MODES;
@@ -630,7 +625,6 @@ export function RunModeChip() {
                     <div className="run-mode-search-wrap">
                         <Search size={13} className="run-mode-search-icon" aria-hidden="true" />
                         <input
-                            ref={searchInput}
                             type="search"
                             className="run-mode-search"
                             value={query}
@@ -684,7 +678,8 @@ export function RunModeChip() {
                             title={t(`runMode.showModels.${mode}`)}
                             // ArrowRight on the mode's row opens it, so the list keeps one Tab stop.
                             tabIndex={-1}
-                            onClick={() => setExpanded((x) => ({ ...x, [mode]: !x[mode] }))}
+                            disabled={searching}
+                            onClick={() => { if (!searching) setExpanded((x) => ({ ...x, [mode]: !x[mode] })); }}
                         >
                             {isExpanded(mode)
                                 ? <ChevronDown size={13} aria-hidden="true" />
