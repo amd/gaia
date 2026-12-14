@@ -44,6 +44,7 @@
 #include "delegation.h"
 #include "gaia_voice.h"
 #include "embedded_skills.h"
+#include "path_utils.h"
 #include "learning.h"
 #include "tool_search.h"
 #include "wait_condition.h"
@@ -679,9 +680,25 @@ void GaiaAgent::registerTools() {
         toolRegistry().registerTool(std::move(download));
     }
     if (docs_) {
-        docs_->registerTools(toolRegistry(), ws ? std::function<std::string(const std::string&)>(
-                                                      [ws](const std::string& p) { return ws->checkPath(p); })
-                                                : std::function<std::string(const std::string&)>());
+        DocumentIndex::OutputCheck output;
+        if (ws) {
+            // A bare or relative name lands in the first working folder, and is judged there.
+            output = [ws](std::string& path, const std::string& defaultName) -> std::string {
+                const std::vector<std::string> roots = ws->roots();
+                fs::path target = fs::u8path(paths::expandUser(path.empty() ? defaultName : path));
+                if (target.is_relative()) {
+                    if (roots.empty()) return "There is no folder to save in. Pass output_path inside a folder GAIA may use.";
+                    target = fs::u8path(roots.front()) / target;
+                }
+                path = target.lexically_normal().u8string();
+                return ws->checkPath(path);
+            };
+        }
+        docs_->registerTools(toolRegistry(),
+                             ws ? std::function<std::string(const std::string&)>(
+                                      [ws](const std::string& p) { return ws->checkPath(p); })
+                                : std::function<std::string(const std::string&)>(),
+                             std::move(output));
     }
     if (skills_ && !skills_->skills().empty()) {
         skills_->registerTools(toolRegistry(), [this] { rebuildSystemPrompt(); });
@@ -714,7 +731,8 @@ void GaiaAgent::registerTools() {
     registerLoopControlTools();
     if (options_.documentsOff) {
         for (const char* name : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
-                                 "search_code"}) {
+                                 "search_code", "query_specific_file", "search_indexed_chunks", "rag_status",
+                                 "dump_document"}) {
             toolRegistry().setOffNotice(name, documentsOffNotice());
         }
     }

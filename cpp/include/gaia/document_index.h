@@ -108,9 +108,24 @@ public:
                           const std::function<bool()>& shouldStop = {},
                           DirectoryIndexReport* report = nullptr);
 
-    /// Top `k` chunks for `query`, optionally only from files whose path contains `fileFilter`.
+    /// Top `k` chunks for `query`, optionally only from files whose path contains `fileFilter`
+    /// (or, with `exactFile`, only from the file whose indexed path is `fileFilter`).
     std::vector<DocumentHit> query(const std::string& query, size_t k = 5,
-                                   const std::string& fileFilter = "") const;
+                                   const std::string& fileFilter = "", bool exactFile = false) const;
+
+    /// The indexed files a name refers to, most specific reading first: the same path, then
+    /// the same trailing folders and file name, then a path that contains it. More than one
+    /// means the name is ambiguous.
+    std::vector<std::string> matchFiles(const std::string& name) const;
+
+    /// Chunks that contain `text`, ignoring case, in index order; at most `limit`. `total`
+    /// gets how many matched in all.
+    std::vector<DocumentChunk> searchChunks(const std::string& text, size_t limit, size_t* total = nullptr) const;
+
+    /// Where dump_document may write. Gets the path the model asked for (empty for the
+    /// default) and the default file name; sets `path` to the absolute file to write and
+    /// returns a refusal, or "" to allow it.
+    using OutputCheck = std::function<std::string(std::string& path, const std::string& defaultName)>;
 
     /// Indexed files and their chunk counts.
     std::map<std::string, size_t> files() const;
@@ -121,8 +136,12 @@ public:
     /// index_document, query_documents, list_indexed_documents. `checkPath`
     /// (may be empty) returns a refusal for paths the agent may not read.
     /// index_document also refuses a credential file, as file_read does.
+    /// Also, on demand: query_specific_file, search_indexed_chunks, rag_status and
+    /// dump_document, which writes a document's extracted text where `checkOutput` allows
+    /// (the current folder when it is empty) and asks first.
     void registerTools(ToolRegistry& registry,
-                       std::function<std::string(const std::string&)> checkPath = {});
+                       std::function<std::string(const std::string&)> checkPath = {},
+                       OutputCheck checkOutput = {});
 
 private:
     void removeFileLocked(const std::string& file);

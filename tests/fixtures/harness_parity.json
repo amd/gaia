@@ -115,8 +115,8 @@
       "outcome": "ported"
     },
     "dump_document": {
-      "outcome": "port",
-      "batch": "D"
+      "outcome": "ported",
+      "note": "Writes <name>_extracted.md in the working folder by default, asks first and never replaces a file; the Python tool defaults to its cache folder."
     },
     "edit_file": {
       "outcome": "twin",
@@ -270,12 +270,11 @@
       "outcome": "ported"
     },
     "query_specific_file": {
-      "outcome": "port",
-      "batch": "D"
+      "outcome": "ported"
     },
     "rag_status": {
-      "outcome": "port",
-      "batch": "D"
+      "outcome": "ported",
+      "note": "Reports files, passages, types, size and how search works; no watched folders until those are ported."
     },
     "read_clipboard": {
       "outcome": "ported"
@@ -351,8 +350,8 @@
       "note": "file_search takes content_pattern, a case-sensitive substring, and returns each matching line with its number; it has no ignore-case switch and no context lines."
     },
     "search_indexed_chunks": {
-      "outcome": "port",
-      "batch": "D"
+      "outcome": "ported",
+      "note": "Matches text ignoring case; the Python tool also folds digit and vowel-mark variants."
     },
     "search_past_conversations": {
       "outcome": "ported"

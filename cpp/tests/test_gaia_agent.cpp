@@ -501,6 +501,33 @@ TEST(GaiaAgentTest, ADownloadIsRefusedOutsideTheFoldersBeforeAnyRequest) {
     EXPECT_EQ(offline.toolRegistry().findTool("download_file"), nullptr) << "no web tools, no download";
 }
 
+TEST(GaiaAgentTest, ADocumentsTextIsSavedInTheWorkingFolderAndNowhereElse) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    auto& reg = agent.toolRegistry();
+    std::ofstream(w.path / "handbook.txt") << "Leave is twenty days a year.\n";
+    ASSERT_EQ(reg.executeTool("index_document", {{"path", (w.path / "handbook.txt").u8string()}}).value("status", ""), "success");
+
+    const json saved = reg.executeTool("dump_document", {{"file_name", "handbook.txt"}});
+    ASSERT_EQ(saved.value("status", ""), "success") << saved.dump();
+    EXPECT_TRUE(fs::exists(w.path / "handbook_extracted.md")) << "a bare name lands in the working folder: " << saved.dump();
+
+    const fs::path outside = elsewhere.path / "copy.md";
+    const json refused = reg.executeTool("dump_document", {{"file_name", "handbook.txt"}, {"output_path", outside.u8string()}});
+    EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+    EXPECT_FALSE(fs::exists(outside));
+
+    const json status = reg.executeTool("rag_status", json::object());
+    EXPECT_EQ(status.value("indexed_files", 0), 1) << status.dump();
+    const json found = reg.executeTool("search_indexed_chunks", {{"pattern", "TWENTY DAYS"}});
+    EXPECT_EQ(found.value("count", 0), 1) << found.dump();
+    const json one = reg.executeTool("query_specific_file", {{"file_path", "handbook.txt"}, {"query", "leave days"}});
+    EXPECT_EQ(one["results"].size(), 1u) << one.dump();
+}
+
 TEST(GaiaAgentTest, ADataFileIsAnalyzedInsideTheFoldersAndRefusedOutsideThem) {
     Workdir w;
     Workdir elsewhere;

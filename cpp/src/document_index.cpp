@@ -18,9 +18,11 @@
 #include <sstream>
 #include <string_view>
 
+#include "gaia/file_tools.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
+#include "path_utils.h"
 #include "pdf_text.h"
 #include "text_util.h"
 #include "shell_quote.h"
@@ -1847,14 +1849,15 @@ size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::s
 }
 
 std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
-                                              const std::string& fileFilter) const {
+                                              const std::string& fileFilter, bool exactFile) const {
     std::vector<float> qvec;
     if (embed_) qvec = embed_({q}).at(0);  // outside the lock: a network call
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (chunks_.empty()) return {};
     auto allowed = [&](size_t i) {
-        return fileFilter.empty() || chunks_[i].file.find(fileFilter) != std::string::npos;
+        if (fileFilter.empty()) return true;
+        return exactFile ? chunks_[i].file == fileFilter : chunks_[i].file.find(fileFilter) != std::string::npos;
     };
 
     // BM25 ranking.
@@ -1907,8 +1910,72 @@ std::map<std::string, size_t> DocumentIndex::files() const {
     return out;
 }
 
+namespace {
+
+// A path as its folders and file name, so "docs/report.pdf" and "docs\\report.pdf" compare equal.
+std::vector<std::string> pathParts(const std::string& path) {
+    std::vector<std::string> parts;
+    std::string part;
+    for (char c : path) {
+        if (c == '/' || c == '\\') {
+            if (!part.empty() && part != ".") parts.push_back(part);
+            part.clear();
+        } else {
+            part += c;
+        }
+    }
+    if (!part.empty() && part != ".") parts.push_back(part);
+#ifdef _WIN32
+    for (auto& p : parts) p = detail::lowerAscii(p);
+#endif
+    return parts;
+}
+
+json ambiguousFile(const std::string& asked, const std::vector<std::string>& files) {
+    return {{"status", "error"},
+            {"error", "'" + asked + "' matches " + std::to_string(files.size()) +
+                          " indexed documents. Call again with one of the paths in candidates."},
+            {"candidates", files}};
+}
+
+}  // namespace
+
+std::vector<std::string> DocumentIndex::matchFiles(const std::string& name) const {
+    std::vector<std::string> indexed;
+    for (const auto& [file, _] : files()) indexed.push_back(file);
+    const std::vector<std::string> asked = pathParts(name);
+    if (asked.empty()) return {};
+    std::vector<std::string> exact, suffix, contains;
+    const std::string needle = detail::lowerAscii(name);
+    for (const auto& file : indexed) {
+        const std::vector<std::string> parts = pathParts(file);
+        if (parts == asked) {
+            exact.push_back(file);
+        } else if (parts.size() > asked.size() && std::equal(asked.begin(), asked.end(), parts.end() - asked.size())) {
+            suffix.push_back(file);
+        } else if (detail::lowerAscii(file).find(needle) != std::string::npos) {
+            contains.push_back(file);
+        }
+    }
+    return !exact.empty() ? exact : !suffix.empty() ? suffix : contains;
+}
+
+std::vector<DocumentChunk> DocumentIndex::searchChunks(const std::string& text, size_t limit, size_t* total) const {
+    const std::string needle = detail::lowerAscii(text);
+    std::vector<DocumentChunk> found;
+    size_t count = 0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& chunk : chunks_) {
+        if (needle.empty() || detail::lowerAscii(chunk.text).find(needle) == std::string::npos) continue;
+        if (++count <= limit) found.push_back(chunk);
+    }
+    if (total) *total = count;
+    return found;
+}
+
 void DocumentIndex::registerTools(ToolRegistry& registry,
-                                  std::function<std::string(const std::string&)> checkPath) {
+                                  std::function<std::string(const std::string&)> checkPath,
+                                  OutputCheck checkOutput) {
     const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
                                               : "keyword only (no embedding model configured)";
 
@@ -2030,6 +2097,192 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         return {{"status", "success"}, {"documents", items}, {"retrieval", mode}};
     };
     registry.registerTool(std::move(list));
+
+    const auto noDocuments = []() -> json {
+        return {{"status", "error"},
+                {"error", "No documents are indexed. Index one with index_document first."}};
+    };
+    // One indexed document from the name the model gave, or the error to return.
+    const auto oneFile = [this, noDocuments](const std::string& name, std::string* file) -> json {
+        if (files().empty()) return noDocuments();
+        const std::vector<std::string> matches = matchFiles(name);
+        if (matches.empty()) {
+            return {{"status", "error"},
+                    {"error", "'" + name + "' is not an indexed document. Call list_indexed_documents to see what is "
+                              "indexed, or index_document with the file's path."}};
+        }
+        if (matches.size() > 1) return ambiguousFile(name, matches);
+        *file = matches[0];
+        return nullptr;
+    };
+
+    ToolInfo one;
+    one.name = "query_specific_file";
+    one.description =
+        "Find the passages in ONE indexed document that answer a question, when several are indexed and the "
+        "user asked about a particular one. Returns text with page numbers. Quote and cite what it returns; "
+        "if nothing relevant comes back, say that document doesn't contain it.";
+    one.parameters = {
+        {"file_path", ToolParamType::STRING, true, "The indexed document: its path, or its file name."},
+        {"query", ToolParamType::STRING, true, "The question or key terms."},
+        {"top_k", ToolParamType::INTEGER, false, "Passages to return (default 5, max 20)."},
+    };
+    one.policy = ToolPolicy::ALLOW;
+    one.onDemand = true;
+    one.callback = [this, mode, oneFile](const json& args) -> json {
+        std::string file;
+        json problem = oneFile(args.value("file_path", ""), &file);
+        if (!problem.is_null()) return problem;
+        const size_t k = static_cast<size_t>(std::clamp<long long>(args.value("top_k", 5LL), 1, 20));
+        std::vector<DocumentHit> hits;
+        try {
+            hits = this->query(args.value("query", ""), k, file, true);
+        } catch (const std::exception& e) {
+            return {{"status", "error"}, {"error", std::string("Retrieval failed: ") + e.what()}};
+        }
+        json results = json::array();
+        for (const auto& h : hits) {
+            json r = {{"text", h.chunk.text}, {"score", std::round(h.score * 10000) / 10000}};
+            if (h.chunk.page > 0) r["page"] = h.chunk.page;
+            results.push_back(std::move(r));
+        }
+        json out = {{"status", "success"}, {"file", file}, {"retrieval", mode}, {"results", results}};
+        if (results.empty()) out["message"] = "Nothing in this document matched. Say it doesn't cover that.";
+        return out;
+    };
+    registry.registerTool(std::move(one));
+
+    ToolInfo exact;
+    exact.name = "search_indexed_chunks";
+    exact.description =
+        "Find an exact word, phrase, number or code in the indexed documents, ignoring case. Use it for a "
+        "literal string (an invoice number, a name, a clause); use query_documents for a question.";
+    exact.parameters = {{"pattern", ToolParamType::STRING, true, "The exact text to find."}};
+    exact.policy = ToolPolicy::ALLOW;
+    exact.onDemand = true;
+    exact.callback = [this, noDocuments](const json& args) -> json {
+        const std::string pattern = args.value("pattern", "");
+        if (detail::trim(pattern).empty()) return {{"status", "error"}, {"error", "pattern is empty. Pass the text to find."}};
+        if (files().empty()) return noDocuments();
+        size_t total = 0;
+        const std::vector<DocumentChunk> found = searchChunks(pattern, 10, &total);
+        json matches = json::array();
+        for (const auto& chunk : found) {
+            json m = {{"file", chunk.file}, {"text", chunk.text}};
+            if (chunk.page > 0) m["page"] = chunk.page;
+            matches.push_back(std::move(m));
+        }
+        json out = {{"status", "success"}, {"matches", matches}, {"count", total}, {"showing", found.size()}};
+        if (total == 0) {
+            out["message"] = "'" + pattern + "' is not in the indexed documents.";
+        } else {
+            out["note"] = "Cite each match by its file and its page when one is given; never make up a page number.";
+        }
+        return out;
+    };
+    registry.registerTool(std::move(exact));
+
+    ToolInfo status;
+    status.name = "rag_status";
+    status.description = "Report the state of document search: how many documents and passages are indexed, their "
+                         "types and size on disk, and whether search uses an embedding model or keywords only.";
+    status.policy = ToolPolicy::ALLOW;
+    status.onDemand = true;
+    status.callback = [this, mode](const json&) -> json {
+        size_t chunks = 0;
+        std::uintmax_t bytes = 0;
+        std::map<std::string, int> types;
+        const auto indexed = files();
+        for (const auto& [file, n] : indexed) {
+            chunks += n;
+            std::error_code ec;
+            const std::uintmax_t size = fs::file_size(fs::u8path(file), ec);
+            if (!ec) bytes += size;
+            ++types[detail::lowerAscii(fs::u8path(file).extension().u8string())];
+        }
+        json out = {{"status", "success"},
+                    {"indexed_files", indexed.size()},
+                    {"total_chunks", chunks},
+                    {"retrieval", mode},
+                    {"total_index_size_mb", std::round(static_cast<double>(bytes) / (1024.0 * 1024.0) * 100) / 100},
+                    {"document_types", types},
+                    {"config", {{"chunk_size", chunking_.chunkSize}, {"chunk_overlap", chunking_.chunkOverlap}}}};
+        if (usesEmbeddings()) out["embedding_model"] = embeddingModel_;
+        return out;
+    };
+    registry.registerTool(std::move(status));
+
+    ToolInfo dump;
+    dump.name = "dump_document";
+    dump.description =
+        "Save the text read out of an indexed document (PDF, Word, Excel, PowerPoint) as a Markdown file, with "
+        "page markers, so the user can open or reuse it. Writes <name>_extracted.md in the working folder unless "
+        "output_path says otherwise, and never replaces an existing file.";
+    dump.parameters = {
+        {"file_name", ToolParamType::STRING, true, "The indexed document: its path, or its file name."},
+        {"output_path", ToolParamType::STRING, false, "Where to write the Markdown file."},
+    };
+    dump.policy = ToolPolicy::CONFIRM;
+    dump.onDemand = true;
+    dump.callback = [this, oneFile, checkOutput](const json& args) -> json {
+        std::string file;
+        json problem = oneFile(args.value("file_name", ""), &file);
+        if (!problem.is_null()) return problem;
+        const fs::path source = fs::u8path(file);
+        std::string target = detail::trim(args.value("output_path", ""));
+        const std::string defaultName = source.stem().u8string() + "_extracted.md";
+        if (checkOutput) {
+            const std::string why = checkOutput(target, defaultName);
+            if (!why.empty()) return {{"status", "error"}, {"error", why}};
+        } else {
+            if (target.empty()) target = defaultName;
+            target = fs::absolute(fs::u8path(paths::expandUser(target))).lexically_normal().u8string();
+        }
+        const fs::path out = fs::u8path(target);
+        const std::string protectedWhy = protectedWriteReason(target);
+        if (!protectedWhy.empty()) return {{"status", "error"}, {"error", protectedWhy}};
+        std::error_code ec;
+        if (fs::exists(out, ec)) {
+            return {{"status", "error"},
+                    {"error", target + " already exists and was left as it is. Pass another output_path."}};
+        }
+        std::vector<std::pair<int, std::string>> pages;
+        try {
+            pages = extractPages(file);
+        } catch (const std::exception& e) {
+            return {{"status", "error"}, {"error", std::string("Could not read ") + file + ": " + e.what()}};
+        }
+        std::string text;
+        int numbered = 0;
+        for (const auto& [page, body] : pages) {
+            if (page > 0) {
+                text += "[Page " + std::to_string(page) + "]\n";
+                ++numbered;
+            }
+            text += body;
+            if (text.empty() || text.back() != '\n') text += '\n';
+            text += '\n';
+        }
+        const std::string content = "# Extracted text from " + source.filename().u8string() + "\n\n**Source file:** " +
+                                    file + "\n" + (numbered ? "**Pages:** " + std::to_string(numbered) + "\n" : "") +
+                                    "\n---\n\n" + text;
+        fs::create_directories(out.parent_path(), ec);
+        {
+            std::ofstream stream(out, std::ios::binary);
+            stream << content;
+            stream.flush();
+            if (!stream) {
+                stream.close();
+                fs::remove(out, ec);
+                return {{"status", "error"}, {"error", "Could not write " + target + ". Check the folder exists and is writable."}};
+            }
+        }
+        json result = {{"status", "success"}, {"output_path", target}, {"source", file}, {"text_length", text.size()},
+                       {"message", "Saved the extracted text to " + target}};
+        if (numbered) result["num_pages"] = numbered;
+        return result;
+    };
+    registry.registerTool(std::move(dump));
 }
 
 std::vector<SheetTable> readXlsxTables(const std::string& path, size_t* active) {

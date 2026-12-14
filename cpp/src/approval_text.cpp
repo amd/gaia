@@ -179,6 +179,11 @@ std::string promptSummary(const std::string& tool, const json& args) {
         const std::string folder = argOf(args, "save_to");
         return one("url") + "\n\nSave in: " + (folder.empty() ? std::string("the working folder") : one("save_to"));
     }
+    if (tool == "dump_document") {
+        const std::string target = argOf(args, "output_path");
+        return "Save the text of " + one("file_name") + "\n\nSave as: " +
+               (target.empty() ? std::string("a new file in the working folder") : one("output_path"));
+    }
     if (tool == "web_search") return one("query");
     if (tool.rfind("git_", 0) == 0) {
         return "This repository's own git settings name a program for git to start. Run git here anyway?";
@@ -290,6 +295,10 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "recall") return "Checking memory";
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
     if (tool == "query_documents") return "Searching the documents";
+    if (tool == "query_specific_file") return "Searching " + argOf(args, "file_path");
+    if (tool == "search_indexed_chunks") return "Looking for " + argOf(args, "pattern") + " in the documents";
+    if (tool == "rag_status") return "Checking the document index";
+    if (tool == "dump_document") return "Saving the text of " + argOf(args, "file_name");
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";
     if (tool == "get_index_status") return "Checking code index status";
