@@ -148,7 +148,8 @@ still go out when their chat's reply ends, and the chat list shows how many are
 waiting. They survive a reload of the app too. A message that can't be sent
 stays in the queue marked **Not sent**, with the reason and **Send again**, and
 the messages after it wait so the order holds. Deleting a chat deletes its
-queued messages; the delete button says how many first.
+queued messages when the delete commits; they stay queued through the
+10 second Undo window.
 
 </Accordion>
 
