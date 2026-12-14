@@ -366,6 +366,25 @@ def test_the_catalog_leaves_out_its_own_help_about_help():
     assert not [t for t in titles if "Asking GAIA about the terminal app" in t]
 
 
+def test_the_internet_help_says_gaiacpp_refuses_local_shell_fetches():
+    """The panel help must not promise a localhost curl that gaiacpp refuses (#10536)."""
+    from gaia.agents.tools.app_help_sections import SECTIONS
+
+    text = "\n".join(section for _app, _title, section in SECTIONS)
+    for phrase in (
+        "Fast and light (`gaiacpp`)",
+        "such as `curl http://localhost:3000`, is refused in every mode",
+        "`GAIA_WEB_FETCH_ALLOW_PRIVATE=1`",
+        "`GAIA_WEB_ALLOWED_HOSTS`",
+        "Full-featured (`gaiapy`)",
+        "asks once in Ask",
+        "single-label names such as\n    `curl http://devbox/`",
+        "no DNS lookup",
+    ):
+        assert phrase in text, phrase
+    assert "such as `curl http://localhost:3000`,\n    still run" not in text
+
+
 def test_the_terminal_app_is_answered_from_its_own_guide():
     for topic in ("how do I reopen a session", "change theme"):
         sections = _ask(topic, surface="tui")["sections"]

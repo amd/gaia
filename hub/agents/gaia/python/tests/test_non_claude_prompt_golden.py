@@ -137,10 +137,10 @@ def test_the_flagship_prompt_ends_the_turn_at_a_safety_refusal(flagship):
     prompt = agent.system_prompt
 
     for phrase in (
-        "when a tool refuses a target as local, private or outside the allowed folders",
-        "off limits for every tool this turn",
-        "no shell or other-tool route to it",
-        "no command handed to the user to run it themselves",
+        "The user ruled a step out",
+        "Tool safety refusal (local/private, outside folders)",
+        "same this turn, all tools off limits",
+        "no hand-off command",
     ):
         assert phrase in prompt, phrase
 

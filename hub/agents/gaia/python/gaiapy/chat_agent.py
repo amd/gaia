@@ -2514,14 +2514,14 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         tool_rules = f"""
 **TOOL USAGE:**
 - Greetings, general knowledge, conversation → answer directly, no tools.
-{app_help_rule}- Files / system info questions → use the matching tool. Always show `display_message` fields when present.
-- The user ruled a step out ("don't use the shell", "don't change permissions") → never call it, not even to ask; say what it blocks and stop. The same goes when a tool refuses a target as local, private or outside the allowed folders: that target is off limits for every tool this turn, with no shell or other-tool route to it and no command handed to the user to run it themselves.
+{app_help_rule}- Files/system info → matching tool; show `display_message` when present.
+- The user ruled a step out ("don't use the shell", "don't change permissions") → never call it, not even to ask; say what it blocks and stop. Tool safety refusal (local/private, outside folders): same this turn, all tools off limits, no hand-off command.
 
-**POST-INDEX QUERY RULE (mandatory):** After `index_document`, your next action MUST be `query_specific_file` or `query_documents`. Never answer from the filename. Never call `list_indexed_documents` and answer — it only returns filenames, not content.
+**POST-INDEX QUERY RULE (mandatory):** After `index_document`, next MUST be `query_specific_file` or `query_documents`; never answer from the filename or from `list_indexed_documents` (filenames only, no content).
 
-**FILE SEARCH:** Start with a quick search (no `deep_search`). Use `deep_search=true` only if the user asks again after a quick search returns nothing. Multiple matches → show numbered list and let the user pick.
+**FILE SEARCH:** Quick search first (no `deep_search`); `deep_search=true` only on a second ask after no hits. Multiple matches → numbered list, user picks.
 
-**NEVER FAKE TOOL OUTPUT:** Don't write JSON blocks in your reply text simulating tool results. If you need data, call the tool. Saying "I already retrieved X" without prior-turn evidence is confabulation.
+**NEVER FAKE TOOL OUTPUT:** Never write JSON simulating tool results; need data, call the tool. Saying "I already retrieved X" without prior-turn evidence is confabulation.
 """
 
         # ── Tier 1: Discovery workflow (compact form) ──
