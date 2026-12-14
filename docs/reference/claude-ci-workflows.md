@@ -100,6 +100,26 @@ high-severity ones ping @kovtcharov-amd. Each night's Claude upload carries forw
 alerts that run didn't re-report, so an alert closes only when its file is deleted or a
 maintainer dismisses it — never because one night's sample missed it.
 
+The semgrep pass keeps packs `p/python`, `p/security-audit`, `p/secrets`, `p/typescript`,
+`p/golang` and `p/github-actions` over `src hub tui installer scripts util
+.github/workflows`, and excludes five rule ids by full namespaced id via `--exclude-rule`
+(semgrep silently matches nothing on a short id). The retained-set rationale lives in the
+comment block at the semgrep invocation in the workflow, which is the canonical copy: the
+logger-credential-leak, dynamic-urllib-use-detected, insecure-file-permissions,
+request-with-http and javascript detect-child-process clusters were each re-verified
+against their flagged sites as metadata-only logging, a taint-free audit inventory rule,
+`0o700` chmods, loopback-only requests and array-form `shell: false` spawns respectively.
+Two guardrails follow from that tuning. First, do not widen the exclusions to chase the
+alert count down: an open alert should mean something, and a count below the genuine
+baseline means the config went too far (notably, `use-defused-xml` stays reported because
+current sites include real parses of feed and document input). Second, `tests/` is not a
+semgrep target, and the incomplete-url-substring, polynomial-redos and
+clear-text-logging clusters are CodeQL queries rather than semgrep rules, so semgrep
+tuning alone cannot clear them. To re-verify, run the workflow's semgrep command locally
+with `--json --output` on the unchanged and tuned trees and compare counts by `check_id`;
+in CI the job runs only on `workflow_dispatch`, so the after-state is visible only on the
+next dispatch against `main` after merge.
+
 ## 6. `claude-weekly-doc-walkthrough.yml` — live "act like a real user" ("Claude Doc Walkthrough")
 
 The code audit only *reads* code; this one *runs* GAIA. Every third night, on a self-hosted

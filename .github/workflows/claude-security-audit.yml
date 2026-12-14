@@ -196,9 +196,57 @@ jobs:
           # Every shipped language, not just Python: the Go TUI, the TypeScript/Electron
           # Agent UI, the installer scripts, and the workflows themselves (expression
           # injection into `run:` is this repo's most-used untrusted-input path).
+          #
+          # Semgrep tuning (issue 2953). Retained packs: p/python, p/security-audit,
+          # p/secrets, p/typescript, p/golang, p/github-actions over src hub tui
+          # installer scripts util .github/workflows. tests/ is deliberately not a
+          # target: test fixtures assert on substring matches (the hostname cases
+          # in tests/unit/test_memory_discovery.py, whose production counterpart
+          # parses the hostname with urlparse in discovery.py), so scanning tests
+          # would re-create the incomplete-url-substring cluster there. That
+          # cluster, polynomial-redos and clear-text-logging-sensitive-data are
+          # CodeQL queries, not rules in these semgrep packs, so this tuning
+          # cannot and does not clear CodeQL alerts.
+          #
+          # Exclusions are by full rule id via --exclude-rule. Semgrep requires
+          # the full namespaced id including the final segment: a short id
+          # silently matches nothing, so keep every id below complete. Each
+          # cluster was re-verified against its flagged sites on current code:
+          #   logger-credential-leak: every site logs metadata (provider, agent,
+          #     path, token counts, expiry, exception text), never a credential.
+          #   dynamic-urllib-use-detected: audit-tier inventory rule that fires
+          #     on any non-literal URL, so it carries no taint signal.
+          #   insecure-file-permissions: sites chmod 0o700 private dirs. The one
+          #     0o755 site is a cross-user lock queue dir whose entry files are
+          #     created 0600 (src/gaia/utils/file_lock.py).
+          #   request-with-http: both flagged sites are loopback only (the
+          #     localhost API health check, and the daemon client whose host is
+          #     the 127.0.0.1 constant in src/gaia/daemon/constants.py).
+          #   javascript detect-child-process: every flagged site uses array-form
+          #     spawn with shell:false or the Node default, on a resolved or
+          #     internal binary.
+          #
+          # Guardrail: do not widen these exclusions to chase the count down. An
+          # open alert should mean something, and if the count falls below the
+          # genuine findings baseline the config went too far. Deliberately NOT
+          # excluded: use-defused-xml and use-defused-xml-parse, because current
+          # sites include real XML parses of feed and document input (only the
+          # scorecard JUnit builder is build-only, and no path-scoped semgrep
+          # exclusion separates it from the parse sites).
+          #
+          # To verify locally: install semgrep into an isolated venv, run this
+          # command with --json --output in place of --sarif on the unchanged
+          # tree and on the tuned tree, and compare counts by check_id. In CI
+          # this job runs only on workflow_dispatch (the rotation dispatcher),
+          # never on pull requests, so a PR cannot prove the after-state itself.
           semgrep scan --sarif --output semgrep.sarif \
             --config p/python --config p/security-audit --config p/secrets \
             --config p/typescript --config p/golang --config p/github-actions \
+            --exclude-rule python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure \
+            --exclude-rule python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected \
+            --exclude-rule python.lang.security.audit.insecure-file-permissions.insecure-file-permissions \
+            --exclude-rule python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http \
+            --exclude-rule javascript.lang.security.detect-child-process.detect-child-process \
             src hub tui installer scripts util .github/workflows || true
       - name: Upload semgrep SARIF to code scanning
         uses: github/codeql-action/upload-sarif@v4
