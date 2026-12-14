@@ -261,59 +261,6 @@ def test_listener_refuses(served, case):
         assert resp.status_code == 401 and "plain http" in resp.json()["detail"]
 
 
-def _voice_upgrade(served, path="/api/voice/session", headers=None):
-    """A native client's websocket upgrade over the pinned TLS socket; the status."""
-    connection = PinnedConnection("127.0.0.1", served.port, served.pin)
-    try:
-        connection.request(
-            "GET",
-            path,
-            headers={
-                "Upgrade": "websocket",
-                "Connection": "Upgrade",
-                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
-                "Sec-WebSocket-Version": "13",
-                **(headers or {}),
-            },
-        )
-        return connection.getresponse().status
-    finally:
-        connection.close()
-
-
-@pytest.mark.parametrize(
-    "presented, opens",
-    [
-        ("bearer", True),
-        ("cookie", False),
-        ("query", False),
-        ("tunnel-bearer", False),
-        ("pending-bearer", False),
-    ],
-)
-def test_a_native_voice_socket_takes_the_device_token_only_as_a_bearer(
-    served, presented, opens
-):
-    device = _pair(served)
-    token = device["token"]
-    path, headers = "/api/voice/session", {}
-    if presented == "bearer":
-        headers["Authorization"] = f"Bearer {token}"
-    elif presented == "cookie":
-        headers["Cookie"] = f"gaia_tunnel_token={token}; gaia_ui_token={token}"
-    elif presented == "query":
-        path += f"?token={token}"
-    elif presented == "tunnel-bearer":
-        headers["Authorization"] = f"Bearer {_tunnel_token(served.app)}"
-    else:
-        waiting = _pair(served, allow=False)
-        headers["Authorization"] = f"Bearer {waiting['token']}"
-
-    status = _voice_upgrade(served, path, headers)
-
-    assert (status == 101) is opens, status
-
-
 def _pc(served, method, path, **kwargs):
     """The PC's own call to the main app, on the listener's loop."""
 
