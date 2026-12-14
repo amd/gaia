@@ -72,6 +72,7 @@ def _ensure_parent(path: Path) -> None:
     if sys.platform != "win32":
         # mkdir's mode honors the umask; chmod explicitly to 0o700.
         try:
+            # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- private dir mode 0o700 by design
             os.chmod(parent, 0o700)
         except OSError as e:
             # Windows or restricted filesystems — not fatal; log and continue.
