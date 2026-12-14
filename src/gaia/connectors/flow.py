@@ -942,9 +942,9 @@ def not_revoked_on_weak_keyring(
 
 async def _handle_callback(request: web.Request, flow_id: str) -> web.Response:
     """Loopback handler for ``GET /callback``."""
-    from aiohttp import (
+    from aiohttp import (  # pylint: disable=import-outside-toplevel,redefined-outer-name
         web,
-    )  # pylint: disable=import-outside-toplevel,redefined-outer-name
+    )
 
     flow = _pending.get(flow_id)
     if flow is None:
