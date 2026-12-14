@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Cloud, Cpu, Loader2, Plus, RotateCw, Trash2 } from 'lucide-react';
 import * as api from '../../services/api';
 import * as providersApi from '../../services/providersApi';
+import { requestErrorText } from '../../utils/requestErrors';
 import { useModelStore, displayModelName, distinctModelLabels, sameModelId, syncModelAfterSettingChange } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useT, type Translate } from '../../i18n/useT';
@@ -136,10 +137,9 @@ export function ModelSettings() {
             if (chosenRef.current !== id) return;
             rememberNames(r.models);
             setModels(r.models);
-            if (r.blocked) setModelsError(t('settings.privacy.localOnlyBlocked'));
         } catch (err) {
             if (chosenRef.current !== id) return;
-            setModelsError(err instanceof Error ? err.message : String(err));
+            setModelsError(requestErrorText(err));
         } finally {
             if (mounted.current) setBusy(null);
         }

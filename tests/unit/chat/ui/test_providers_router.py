@@ -3445,3 +3445,11 @@ def test_refresh_provider_blocked_in_local_only_mode(
     monkeypatch.setattr(providers, "cloud_blocked", lambda: True)
     resp = client.post("/api/providers/fireworks/refresh")
     assert resp.status_code == 409
+
+
+def test_refresh_provider_errors_when_no_models_discovered(client, lemonade, keys):
+    assert client.post("/api/providers", json=ADD_BODY).status_code == 200
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": False})
+    resp = client.post("/api/providers/venice/refresh")
+    assert resp.status_code == 502
+    assert "Venice" in resp.json()["detail"]

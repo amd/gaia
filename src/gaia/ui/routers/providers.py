@@ -2284,6 +2284,12 @@ def refresh_provider_models(provider: str) -> Dict[str, Any]:
             del key
             if status >= 400:
                 raise _cloud_error(provider, status, result, echo_body=False)
+            if not result.get("models_discovered"):
+                raise ProviderError(
+                    f"{_name(provider)} returned no models while refreshing; "
+                    "try again later.",
+                    502,
+                )
         elif not (_cloud_entry(provider) or {}).get("env_var_set"):
             raise ProviderError(
                 f"No saved key for {_name(provider)}. Connect it in Settings first.",

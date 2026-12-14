@@ -228,7 +228,7 @@ export function RunModeChip() {
             const visible = response.models.filter((m) => m.available !== false);
             setGroups((prev) => prev && prev.map((g) => (
                 g.provider.id === providerId
-                    ? { ...g, models: visible, error: response.blocked ? t('settings.privacy.localOnlyBlocked') : undefined }
+                    ? { ...g, models: visible, error: undefined }
                     : g
             )));
         } catch (err) {
@@ -670,7 +670,7 @@ export function RunModeChip() {
                                         disabled={refreshingProvider !== null}
                                         aria-label={t('modelMenu.refreshProvider', { provider: providerName(t, provider) })}
                                         title={t('modelMenu.refreshProvider', { provider: providerName(t, provider) })}
-                                        tabIndex={-1}
+                                        tabIndex={0}
                                     >
                                         <RotateCw size={12} className={refreshingProvider === provider.id ? 'spin' : undefined} aria-hidden="true" />
                                     </button>
