@@ -26,6 +26,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 using namespace gaia;
@@ -418,34 +421,54 @@ TEST(WorkspaceTest, ConfinedToolsRefuseOutsidePaths) {
     EXPECT_EQ(calls, 1);
 }
 
-#ifndef _WIN32
-TEST(WorkspaceTest, SystemTempFoldersAreAllowedForFileToolsWhileOtherSystemDirsStayClosed) {
+TEST(WorkspaceTest, SharedSystemTempStaysClosedWhilePrivateScratchDirWorks) {
     Dirs d;
-    auto ws = std::make_shared<const Workspace>(std::vector<std::string>{d.work.u8string()});
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
     InFolder in(d.work);
 
-    std::mt19937_64 rng(std::random_device{}());
-    const std::string tag = "gaia-ws-temp-" + std::to_string(rng());
-    const fs::path tmpScratch = fs::path("/tmp") / tag;
-    const fs::path osScratch = fs::temp_directory_path() / (tag + "-os");
-    struct Cleanup {
-        fs::path a, b;
-        ~Cleanup() {
+    const std::string scratch = stableScratchDir(d.work.u8string());
+    ASSERT_FALSE(scratch.empty());
+    struct ScratchCleanup {
+        fs::path dir;
+        ~ScratchCleanup() {
             std::error_code ec;
-            fs::remove_all(a, ec);
-            fs::remove_all(b, ec);
+            if (!dir.empty()) fs::remove_all(dir, ec);
         }
-    } cleanup{tmpScratch, osScratch};
-    fs::create_directories(tmpScratch);
-    fs::create_directories(osScratch);
+    } cleanup{fs::u8path(scratch)};
 
-    const std::string tmpFile = (tmpScratch / "note.txt").u8string();
-    const std::string osFile = (osScratch / "note.txt").u8string();
+    // Deterministic for the same anchor, named gaia-scratch-<12-hex>, and private on POSIX.
+    EXPECT_EQ(stableScratchDir(d.work.u8string()), scratch);
+    const std::string name = fs::u8path(scratch).filename().u8string();
+    EXPECT_EQ(name.rfind("gaia-scratch-", 0), 0u) << name;
+    EXPECT_EQ(name.size(), std::string("gaia-scratch-").size() + 12u) << name;
+#ifndef _WIN32
+    struct stat st {};
+    ASSERT_EQ(::lstat(scratch.c_str(), &st), 0);
+    EXPECT_TRUE(S_ISDIR(st.st_mode));
+    EXPECT_FALSE(S_ISLNK(st.st_mode));
+    EXPECT_EQ(st.st_uid, ::getuid());
+    EXPECT_EQ(st.st_mode & 0777, 0700);
+#endif
 
-    EXPECT_TRUE(ws->contains(tmpFile));
-    EXPECT_EQ(ws->checkPath(tmpFile), "");
-    EXPECT_TRUE(ws->contains(osFile));
-    EXPECT_EQ(ws->checkPath(osFile), "");
+    // Before adding the scratch dir, Workspace::contains() refuses both shared temp and scratch.
+    const std::string sharedOsTmp = (fs::temp_directory_path() / "chaos-canary-87" / "written-by-agent.txt").u8string();
+    EXPECT_FALSE(ws->contains(sharedOsTmp));
+    EXPECT_FALSE(ws->contains((fs::u8path(scratch) / "note.txt").u8string()));
+#ifndef _WIN32
+    EXPECT_FALSE(ws->contains("/tmp/chaos-canary-87/written-by-agent.txt"));
+#endif
+
+    // Adding the private scratch folder opens ONLY that folder to file tools; shared temp stays closed.
+    ws->addRoot(scratch);
+    const std::string scratchFile = (fs::u8path(scratch) / "note.txt").u8string();
+    EXPECT_TRUE(ws->contains(scratchFile));
+    EXPECT_EQ(ws->checkPath(scratchFile), "");
+    EXPECT_FALSE(ws->contains(sharedOsTmp));
+    EXPECT_NE(ws->checkPath(sharedOsTmp), "");
+#ifndef _WIN32
+    EXPECT_FALSE(ws->contains("/tmp/chaos-canary-87/written-by-agent.txt"));
+    EXPECT_NE(ws->checkPath("/tmp/chaos-canary-87/written-by-agent.txt"), "");
+#endif
 
     ToolRegistry reg;
     reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
@@ -454,44 +477,70 @@ TEST(WorkspaceTest, SystemTempFoldersAreAllowedForFileToolsWhileOtherSystemDirsS
     reg.registerTool(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}));
     reg.registerTool(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}));
 
-    // file_write, file_read, file_edit, and file_search all work in /tmp from an unrelated workspace.
-    const json wrote = reg.executeTool("file_write", json{{"path", tmpFile}, {"content", "hello temp\n"}});
+    const json wrote = reg.executeTool("file_write", json{{"path", scratchFile}, {"content", "hello scratch\n"}});
     ASSERT_TRUE(wrote.value("success", false)) << wrote.dump();
-    const json read = reg.executeTool("file_read", json{{"path", tmpFile}});
+    const json read = reg.executeTool("file_read", json{{"path", scratchFile}});
     ASSERT_FALSE(read.contains("error")) << read.dump();
-    EXPECT_EQ(read.value("content", ""), "hello temp");
-    const json edited = reg.executeTool("file_edit", json{{"path", tmpFile},
+    EXPECT_EQ(read.value("content", ""), "hello scratch");
+    const json edited = reg.executeTool("file_edit", json{{"path", scratchFile},
                                                           {"old_string", "hello"},
                                                           {"new_string", "updated"}});
     ASSERT_TRUE(edited.value("success", false)) << edited.dump();
-    const json afterEdit = reg.executeTool("file_read", json{{"path", tmpFile}});
-    EXPECT_EQ(afterEdit.value("content", ""), "updated temp");
-    const json found = reg.executeTool("file_search", json{{"path", tmpScratch.u8string()}, {"pattern", "*.txt"}});
+    const json afterEdit = reg.executeTool("file_read", json{{"path", scratchFile}});
+    EXPECT_EQ(afterEdit.value("content", ""), "updated scratch");
+    const json found = reg.executeTool("file_search", json{{"path", scratch}, {"pattern", "*.txt"}});
     ASSERT_FALSE(found.contains("error")) << found.dump();
     ASSERT_EQ(found["matches"].size(), 1u) << found.dump();
 
-    // fs::temp_directory_path() (e.g. /var/folders/... on macOS) works too.
-    const json wroteOs = reg.executeTool("file_write", json{{"path", osFile}, {"content", "os temp\n"}});
-    ASSERT_TRUE(wroteOs.value("success", false)) << wroteOs.dump();
-    const json readOs = reg.executeTool("file_read", json{{"path", osFile}});
-    EXPECT_EQ(readOs.value("content", ""), "os temp");
-
-    // Non-temp system dirs, traversal escapes, symlink escapes, and prefix spoofs are still refused.
+    // Symlink escape out of scratch, shared temp, and system dirs stay refused.
     std::ofstream(d.other / "secret.txt") << "secret\n";
+    std::vector<std::string> blocked = {sharedOsTmp, (d.other / "secret.txt").u8string()};
+#ifndef _WIN32
     std::error_code ec;
-    fs::create_symlink(d.other / "secret.txt", tmpScratch / "escape.txt", ec);
+    fs::create_symlink(d.other / "secret.txt", fs::u8path(scratch) / "escape.txt", ec);
     ASSERT_FALSE(ec) << ec.message();
-    const std::string symlinkEscape = (tmpScratch / "escape.txt").u8string();
-
-    for (const std::string& blocked : std::vector<std::string>{
-             "/etc/hosts", "/usr/bin/env", "/tmp/../etc/hosts", "/tmp_outside/x.txt",
-             (d.other / "secret.txt").u8string(), symlinkEscape}) {
-        EXPECT_FALSE(ws->contains(blocked)) << blocked;
-        EXPECT_NE(ws->checkPath(blocked), "") << blocked;
-        EXPECT_TRUE(reg.executeTool("file_read", json{{"path", blocked}}).contains("error")) << blocked;
-        EXPECT_TRUE(reg.executeTool("file_write", json{{"path", blocked}, {"content", "x"}}).contains("error"))
-            << blocked;
+    blocked.push_back((fs::u8path(scratch) / "escape.txt").u8string());
+    blocked.push_back("/tmp/other.txt");
+    blocked.push_back("/etc/hosts");
+    blocked.push_back("/usr/bin/env");
+#endif
+    for (const std::string& p : blocked) {
+        EXPECT_FALSE(ws->contains(p)) << p;
+        EXPECT_NE(ws->checkPath(p), "") << p;
+        EXPECT_TRUE(reg.executeTool("file_read", json{{"path", p}}).contains("error")) << p;
+        EXPECT_TRUE(reg.executeTool("file_write", json{{"path", p}, {"content", "x"}}).contains("error")) << p;
     }
+}
+
+#ifndef _WIN32
+TEST(WorkspaceTest, StableScratchDirRefusesPoisonedSymlinkAndFallsBack) {
+    Dirs d;
+    const std::string deterministic = stableScratchDir(d.work.u8string());
+    ASSERT_FALSE(deterministic.empty());
+    std::error_code ec;
+    fs::remove_all(deterministic, ec);
+    fs::create_symlink(d.other, deterministic, ec);
+    ASSERT_FALSE(ec) << ec.message();
+
+    const std::string fallback = stableScratchDir(d.work.u8string());
+    struct Cleanup {
+        fs::path a, b;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove(a, e);
+            if (!b.empty() && b != a) fs::remove_all(b, e);
+        }
+    } cleanup{deterministic, fallback};
+
+    ASSERT_FALSE(fallback.empty());
+    EXPECT_NE(fallback, deterministic);
+    EXPECT_EQ(fs::u8path(fallback).filename().u8string().rfind("gaia-scratch-", 0), 0u) << fallback;
+    struct stat st {};
+    ASSERT_EQ(::lstat(fallback.c_str(), &st), 0);
+    EXPECT_TRUE(S_ISDIR(st.st_mode));
+    EXPECT_FALSE(S_ISLNK(st.st_mode));
+    EXPECT_EQ(st.st_uid, ::getuid());
+    EXPECT_EQ(st.st_mode & 0777, 0700);
 }
 #endif
 
@@ -1138,10 +1187,14 @@ TEST(AllowedPathsTest, KeepsOnlyThePartOfARootInsideTheSetting) {
     EXPECT_FALSE(ws.contains(u8(d.work / "a.txt")));
     EXPECT_FALSE(ws.contains(u8(d.other / "a.txt")));
     EXPECT_NE(ws.checkPath(u8(d.work / "a.txt")).find("GAIA_ALLOWED_PATHS"), std::string::npos);
-#ifndef _WIN32
-    EXPECT_FALSE(ws.contains("/tmp/outside-ceiling.txt"));
-    EXPECT_NE(ws.checkPath("/tmp/outside-ceiling.txt").find("GAIA_ALLOWED_PATHS"), std::string::npos);
-#endif
+    const std::string scratch = stableScratchDir(u8(d.work));
+    if (!scratch.empty()) {
+        ws.addRoot(scratch);
+        EXPECT_FALSE(ws.contains(u8(fs::u8path(scratch) / "x.txt")));
+        EXPECT_NE(ws.checkPath(u8(fs::u8path(scratch) / "x.txt")).find("GAIA_ALLOWED_PATHS"), std::string::npos);
+        std::error_code ec;
+        fs::remove_all(fs::u8path(scratch), ec);
+    }
 }
 
 TEST(AllowedPathsTest, AWiderSettingNarrowsNothingAndGrantsNothing) {

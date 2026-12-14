@@ -875,6 +875,7 @@ private:
             // Detaching a chat's last file must not widen it to home: a folder GAIA owns grants nothing else.
             const std::string own = gaiaHome();
             o.workspaceRoots = {((own.empty() ? fs::temp_directory_path() : fs::u8path(own)) / "gaiacpp-no-folders").u8string()};
+            o.scratchDir = false;
         } else if (roots.empty()) {
 #ifdef _WIN32
             const fs::path home = fs::u8path(getEnvVar("USERPROFILE"));

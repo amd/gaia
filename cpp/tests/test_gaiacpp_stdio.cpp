@@ -1704,11 +1704,10 @@ TEST(GaiacppStdioEdits, AnEditIsJudgedWhereItLandsPastEveryLink) {
     fs::remove_all(base, ec);
 }
 
-// A folder outside both the working folder and the system temp folder, removed when the test ends.
+// A folder beside the working one, removed when the test ends.
 struct OutsideFolder {
     fs::path dir;
-    explicit OutsideFolder(const fs::path& work)
-        : dir(fs::weakly_canonical(fs::current_path()) / (work.filename().u8string() + "-out")) {
+    explicit OutsideFolder(const fs::path& work) : dir(work.parent_path() / (work.filename().u8string() + "-out")) {
         fs::create_directories(dir);
     }
     ~OutsideFolder() {
@@ -1845,8 +1844,7 @@ TEST_F(GaiacppStdio, AFileInsideTheFolderRaisesNoFolderPrompt) {
 }
 
 TEST_F(GaiacppStdio, AcceptEditsDoesNotWriteThroughALinkOutOfTheFolder) {
-    // Not under the temp folder: file tools may use system temp folders as scratch space.
-    const fs::path outside = fs::weakly_canonical(fs::current_path()) / (work_.filename().u8string() + "-outside");
+    const fs::path outside = work_.parent_path() / (work_.filename().u8string() + "-outside");
     makeFolderLink(outside, work_ / "drop");
     const fs::path through = work_ / "drop" / "new.txt";
     mock_.pushResponse(toolCall("file_write", {{"path", through.string()}, {"content", "1"}}));
@@ -2975,8 +2973,7 @@ class GaiacppStdioBinary : public ::testing::Test {
 protected:
     void SetUp() override {
         std::mt19937_64 rng(std::random_device{}());
-        // Not under the temp folder: file tools may use system temp folders as scratch space.
-        dir_ = fs::weakly_canonical(fs::current_path()) / ("gaiacpp-stdio-bin-" + std::to_string(rng()));
+        dir_ = fs::weakly_canonical(fs::temp_directory_path()) / ("gaiacpp-stdio-bin-" + std::to_string(rng()));
         fs::create_directories(dir_ / "work");
     }
     void TearDown() override {

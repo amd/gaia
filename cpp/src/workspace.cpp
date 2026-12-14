@@ -5,14 +5,20 @@
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "sha256.h"
 #include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <functional>
+#include <iomanip>
+#include <iostream>
 #include <iterator>
+#include <random>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -25,6 +31,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -103,33 +112,17 @@ bool outsideNetworkPath(const std::string& path, const std::vector<std::string>&
 // Longer than any real command, and std::regex recurses once per character matched.
 constexpr size_t kMaxCommandBytes = 64 * 1024;
 
-// System scratch folders both shell commands and file tools may use.
-const std::vector<std::string>& tempDirs() {
-#ifdef _WIN32
-    static const std::vector<std::string> dirs = {};
-#else
-    static const std::vector<std::string> dirs = {
-        "/tmp", "/var/tmp",
-#ifdef __APPLE__
-        // macOS keeps these under /private and links to them; a path is judged after links are followed.
-        "/private/tmp", "/private/var/tmp", "/private/var/folders",
-#endif
-    };
-#endif
-    return dirs;
-}
-
-// Places programs live; commands may name them freely, while file tools stay out of them.
+// Places programs and scratch space live; commands may name them freely.
 const std::vector<std::string>& systemDirs() {
 #ifdef _WIN32
     static const std::vector<std::string> dirs = {};
 #else
     static const std::vector<std::string> dirs = {
         "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt", "/etc",
-        "/sys", "/dev", "/snap", "/nix",
+        "/sys", "/dev", "/tmp", "/var/tmp", "/snap", "/nix",
 #ifdef __APPLE__
-        // macOS keeps /etc under /private and links to it; a path is judged after links are followed.
-        "/private/etc",
+        // macOS keeps these under /private and links to them; a path is judged after links are followed.
+        "/private/etc", "/private/tmp", "/private/var/tmp", "/private/var/folders",
 #endif
         // Machine facts only: /proc/<pid> holds other programs' environments.
         "/proc/cpuinfo", "/proc/meminfo", "/proc/version", "/proc/uptime", "/proc/loadavg"};
@@ -377,14 +370,9 @@ std::vector<CmdWord> cmdWords(const std::string& line) {
     return words;
 }
 
-bool inTempDir(const std::string& abs) {
-    return std::any_of(tempDirs().begin(), tempDirs().end(),
-                       [&](const std::string& d) { return under(abs, d); });
-}
-
 bool inSystemDir(const std::string& abs) {
-    return inTempDir(abs) || std::any_of(systemDirs().begin(), systemDirs().end(),
-                                         [&](const std::string& d) { return under(abs, d); });
+    return std::any_of(systemDirs().begin(), systemDirs().end(),
+                       [&](const std::string& d) { return under(abs, d); });
 }
 
 // An absolute path whose top-level folder doesn't exist is a pattern, not a place (grep '/api/v1').
@@ -418,6 +406,119 @@ bool isVenvScriptsFolder(const std::string& name) {
 #else
     return false;
 #endif
+}
+
+namespace {
+
+bool makePrivateDir(const fs::path& dir, std::string& error) {
+#ifdef _WIN32
+    std::error_code ec;
+    fs::create_directory(dir, ec);
+    if (ec) {
+        error = ec.message();
+        return false;
+    }
+    const fs::file_status st = fs::symlink_status(dir, ec);
+    if (ec || isLink(st) || st.type() != fs::file_type::directory) {
+        error = "not a directory";
+        return false;
+    }
+    return true;
+#else
+    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+        error = std::strerror(errno);
+        return false;
+    }
+    struct stat st {};
+    if (::lstat(dir.c_str(), &st) != 0) {
+        error = std::strerror(errno);
+        return false;
+    }
+    if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+        error = "not a directory";
+        return false;
+    }
+    if (st.st_uid != ::getuid()) {
+        error = "owned by another user";
+        return false;
+    }
+    if ((st.st_mode & 0777) != 0700 && ::chmod(dir.c_str(), 0700) != 0) {
+        error = std::strerror(errno);
+        return false;
+    }
+    return true;
+#endif
+}
+
+std::string canonicalOrRaw(const fs::path& p) {
+    std::error_code ec;
+    const fs::path real = fs::canonical(p, ec);
+    return (ec ? p : real).u8string();
+}
+
+}  // namespace
+
+std::string stableScratchDir(const std::string& anchor) {
+    constexpr const char* kScratchPrefix = "gaia-scratch-";
+    std::error_code ec;
+    const fs::path tempRoot = fs::temp_directory_path(ec);
+    if (ec || tempRoot.empty()) return "";
+
+#ifdef _WIN32
+    const std::string owner = getEnvVar("USERNAME");
+#else
+    const std::string owner = std::to_string(static_cast<unsigned long>(::getuid()));
+#endif
+    const fs::path anchorPath = anchor.empty() ? fs::current_path(ec) : fs::u8path(expandHome(anchor));
+    std::string resolvedAnchor = normalized(anchorPath);
+    if (resolvedAnchor.empty()) {
+        resolvedAnchor = spelled(fs::absolute(anchorPath, ec).lexically_normal());
+    }
+
+    Sha256 hasher;
+    const std::string key = owner + ":" + resolvedAnchor;
+    hasher.update(key.data(), key.size());
+    const std::string digest = hasher.hex().substr(0, 12);
+
+    const fs::path candidate = tempRoot / (std::string(kScratchPrefix) + digest);
+    std::string err;
+    if (makePrivateDir(candidate, err)) {
+        return canonicalOrRaw(candidate);
+    }
+
+    // The deterministic path is unusable (symlink, wrong owner, non-directory, etc.):
+    // fall back to a fresh unique private directory and warn loudly, matching gaiapy.
+#ifdef _WIN32
+    std::mt19937_64 rng(std::random_device{}());
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        std::ostringstream oss;
+        oss << kScratchPrefix << std::hex << std::setw(12) << std::setfill('0') << (rng() & 0xffffffffffffULL);
+        const fs::path fallback = tempRoot / oss.str();
+        std::error_code fbEc;
+        if (fs::create_directory(fallback, fbEc) && !fbEc) {
+            const fs::file_status st = fs::symlink_status(fallback, fbEc);
+            if (!fbEc && !isLink(st) && st.type() == fs::file_type::directory) {
+                const std::string chosen = canonicalOrRaw(fallback);
+                std::cerr << "gaiacpp: scratch directory " << candidate.u8string() << " is unusable (" << err
+                          << "); using " << chosen << " for this session\n";
+                return chosen;
+            }
+        }
+    }
+#else
+    const std::string tmpl = (tempRoot / (std::string(kScratchPrefix) + "XXXXXX")).string();
+    std::vector<char> buf(tmpl.begin(), tmpl.end());
+    buf.push_back('\0');
+    if (char* made = ::mkdtemp(buf.data())) {
+        const std::string chosen = canonicalOrRaw(fs::path(made));
+        std::cerr << "gaiacpp: scratch directory " << candidate.u8string() << " is unusable (" << err
+                  << "); using " << chosen << " for this session\n";
+        return chosen;
+    }
+#endif
+    std::cerr << "gaiacpp: scratch directory " << candidate.u8string() << " is unusable (" << err
+              << ") and no fallback scratch directory could be created\n";
+    return "";
 }
 
 // The folder of the virtual environment whose python `path` is (<venv>/bin/python* or, on
@@ -587,10 +688,8 @@ bool Workspace::contains(const std::string& path) const {
     const std::string target = resolveWriteTarget(expanded);
     if (target.empty()) return false;  // can't tell where it lands
     const std::string abs = spelled(fs::u8path(target));
-    if (std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(abs, r); })) {
-        return true;
-    }
-    return inTempDir(abs) && (!ceiling_ || !withinCeiling(abs).empty());
+    return std::any_of(roots.begin(), roots.end(),
+                       [&](const std::string& r) { return under(abs, r); });
 }
 
 std::string Workspace::refusal(const std::string& path) const {

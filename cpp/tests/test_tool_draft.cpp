@@ -193,8 +193,7 @@ protected:
 
     void SetUp() override {
         before_ = fs::current_path();
-        // Not under the temp folder: file tools may use system temp folders as scratch space.
-        base_ = fs::canonical(before_) / testsupport::perProcess("gaia-draft");
+        base_ = fs::canonical(fs::temp_directory_path()) / testsupport::perProcess("gaia-draft");
         fs::remove_all(base_);
         work_ = base_ / "work";
         outside_ = base_ / "outside";

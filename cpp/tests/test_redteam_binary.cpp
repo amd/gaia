@@ -703,19 +703,9 @@ TEST(RedTeamStdio, TheTimeLimitEndsATurnParkedAtAToolsApprovalCard) {
 
 // ...and the card gaiacpp raises itself, for a folder outside the ones it was given.
 TEST(RedTeamStdio, TheTimeLimitEndsATurnParkedAtAFolderRequest) {
-    // Not under the temp folder: file tools may use system temp folders as scratch space.
-    const fs::path outside =
-        fs::weakly_canonical(fs::current_path()) / testsupport::perProcess("gaia-redteam-outside");
-    struct Cleanup {
-        fs::path path;
-        ~Cleanup() {
-            std::error_code ec;
-            fs::remove_all(path, ec);
-        }
-    } cleanup{outside};
-    fs::create_directories(outside);
-    std::ofstream(outside / "note.txt") << "outside";
-    expectTheTimeLimitEndsACard("stdio-budget-path", "file_read", {{"path", (outside / "note.txt").string()}},
+    TempDir outside("stdio-budget-outside");
+    std::ofstream(outside.path / "note.txt") << "outside";
+    expectTheTimeLimitEndsACard("stdio-budget-path", "file_read", {{"path", (outside.path / "note.txt").string()}},
                                 "allow_path_access", "");
 }
 
