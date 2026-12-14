@@ -4,6 +4,8 @@
 import { afterEach, vi } from 'vitest';
 import { cleanup, configure } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
+// Tests switch languages synchronously; the window loads them on demand.
+import '../i18n/allLocales';
 
 // jsdom ships no scrollIntoView, and any suite that renders a transcript calls
 // it. Defined here so a new suite inherits it instead of discovering the gap.

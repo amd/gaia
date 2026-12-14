@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Locale, Messages } from '../types';
+import { META } from './meta';
 
 const messages: Messages = {
     'sidebar.label': 'Chats',
@@ -5367,12 +5368,6 @@ const messages: Messages = {
 };
 
 export const es419: Locale = {
-    meta: {
-        code: 'es-419',
-        nativeName: 'Español Latino Americano',
-        englishName: 'Latin American Spanish',
-        dir: 'ltr',
-        showEnglishInBrackets: false,
-    },
+    meta: META['es-419'],
     messages,
 };

@@ -3,7 +3,9 @@
 
 import { getLocales } from 'expo-localization';
 
-import { DEFAULT_LOCALE, getLocale, isLocaleCode, setVariantPrefix, type Say } from '@webui/i18n/registry';
+// The phone picks its language synchronously, so every language is registered up front.
+import '@webui/i18n/allLocales';
+import { DEFAULT_LOCALE, getLocaleMeta, isLocaleCode, setVariantPrefix, type Say } from '@webui/i18n/registry';
 import { dateLocale, translator, type Translate } from '@webui/i18n/translator';
 
 import { GaiaApiError, GaiaError, GaiaNetworkError } from '@/api/errors';
@@ -53,5 +55,5 @@ export function useT(): Translate {
 }
 
 export function useDirection(): 'ltr' | 'rtl' {
-    return getLocale(useLocaleCode()).meta.dir;
+    return getLocaleMeta(useLocaleCode()).dir;
 }
