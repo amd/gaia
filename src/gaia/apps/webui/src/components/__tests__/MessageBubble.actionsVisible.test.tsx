@@ -41,6 +41,8 @@ describe('answer actions', () => {
     it('draws 16 px icons in 28 px targets, with Delete apart', () => {
         expect(flat).toMatch(/\.msg-actions svg \{ width: 16px; height: 16px; \}/);
         expect(flat).toMatch(/min-width: 28px; min-height: 28px;/);
-        expect(flat).toMatch(/\.msg-actions \.msg-delete \{ margin-inline-start: \d+px; \}/);
+        // Exact values, so dropping back to the old 10 px margin-only gap fails here.
+        expect(flat).toMatch(/\.msg-actions \.msg-delete \{ position: relative; margin-inline-start: 18px; \}/);
+        expect(flat).toMatch(/\.msg-actions \.msg-delete::before \{ content: ''; position: absolute; inset-inline-start: -10px; inset-block-start: 6px; inset-block-end: 6px; width: 1px; background: var\(--border\); pointer-events: none; \}/);
     });
 });
