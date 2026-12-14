@@ -33,6 +33,10 @@ _VALID_TYPES: frozenset[str] = frozenset({"oauth_pkce", "mcp_server"})
 # declare it as ``ConnectorRequirement(connector_id="mcp-…", scopes=("use",))``.
 MCP_SERVER_SCOPES: tuple[str, ...] = ("use",)
 
+#: Capability a connector lists in ``provides`` when ``search_web`` may fall
+#: back to it; it must also name the MCP tool that runs the search.
+WEB_SEARCH = "web_search"
+
 
 @dataclass(frozen=True)
 class ConfigField:
@@ -63,6 +67,33 @@ class ConfigField:
             )
         if self.options is not None:
             object.__setattr__(self, "options", tuple(self.options))
+
+
+@dataclass(frozen=True)
+class MintSpec:
+    """
+    An endpoint GAIA can call to create the credential a field needs.
+
+    Declarative on purpose: the catalog states where to POST and what to send,
+    and the connector handler makes the call. ``env_key`` names the
+    ``config_schema`` field the minted value is stored under, so a minted
+    credential travels the same keyring path as a pasted one.
+    """
+
+    env_key: str
+    url: str
+    # JSON body, as pairs so the spec stays hashable and frozen.
+    body: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.env_key.strip():
+            raise ValueError("MintSpec.env_key must not be empty")
+        if not self.url.startswith("https://"):
+            raise ValueError(
+                f"MintSpec.url must be https:// (got {self.url!r}): a credential "
+                "request must never travel in the clear."
+            )
+        object.__setattr__(self, "body", tuple(self.body))
 
 
 @dataclass(frozen=True)
@@ -133,6 +164,14 @@ class ConnectorSpec:
     mcp_command: str | None = None
     mcp_args: tuple[str, ...] = field(default_factory=tuple)
     mcp_env_keys: tuple[str, ...] = field(default_factory=tuple)
+    # Capabilities other GAIA features may call on, e.g. ``(WEB_SEARCH,)``.
+    provides: tuple[str, ...] = field(default_factory=tuple)
+    # mcp_server only: the tool that runs a web search, for ``WEB_SEARCH``.
+    web_search_tool: str | None = None
+    # mcp_server only: where GAIA creates the credential for an ``mcp_env_keys``
+    # entry, so Connect can mint one instead of sending the user to the
+    # service. None when the connector only accepts a pasted key.
+    mcp_mint: MintSpec | None = None
 
     def scope_ceiling(self) -> tuple[str, ...]:
         """Every scope a grant for this connector is allowed to carry.
@@ -168,3 +207,20 @@ class ConnectorSpec:
         object.__setattr__(self, "oauth_setup_fields", tuple(self.oauth_setup_fields))
         object.__setattr__(self, "mcp_args", tuple(self.mcp_args))
         object.__setattr__(self, "mcp_env_keys", tuple(self.mcp_env_keys))
+        object.__setattr__(self, "provides", tuple(self.provides))
+        if WEB_SEARCH in self.provides and not self.web_search_tool:
+            raise ValueError(
+                f"ConnectorSpec {self.id!r} provides {WEB_SEARCH!r} but names no "
+                "web_search_tool for search_web to call."
+            )
+        if self.mcp_mint is not None:
+            if self.type != "mcp_server":
+                raise ValueError(
+                    f"ConnectorSpec {self.id!r} declares mcp_mint but is type "
+                    f"{self.type!r}; only mcp_server connectors mint env values."
+                )
+            if self.mcp_mint.env_key not in self.mcp_env_keys:
+                raise ValueError(
+                    f"ConnectorSpec {self.id!r} mints {self.mcp_mint.env_key!r}, "
+                    f"which is not one of its mcp_env_keys {self.mcp_env_keys!r}."
+                )

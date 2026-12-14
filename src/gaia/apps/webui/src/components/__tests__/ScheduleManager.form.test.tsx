@@ -3,13 +3,15 @@
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CONFIRM_DELETE_MS, ScheduleManager } from '../ScheduleManager';
+import { ScheduleManager } from '../ScheduleManager';
 import { useChatStore } from '../../stores/chatStore';
 import { useScheduleStore } from '../../stores/scheduleStore';
-import { parseScheduleInput } from '../../services/api';
+import { ApiError } from '../../services/api';
+import { parseScheduleInput } from '../../services/scheduleApi';
 import type { Schedule } from '../../types';
 
 vi.mock('../../services/api');
+vi.mock('../../services/scheduleApi');
 
 const schedule: Schedule = {
     id: 'id-1',
@@ -36,6 +38,7 @@ beforeEach(() => {
     deleteSchedule.mockClear();
     useChatStore.setState({ showSchedules: true });
     useScheduleStore.setState({
+        draft: null,
         schedules: [],
         loading: false,
         error: null,
@@ -54,7 +57,7 @@ describe('New schedule form', () => {
         fireEvent.click(screen.getByRole('button', { name: /New schedule/ }));
         expect(screen.getByLabelText('When to run').tagName).toBe('TEXTAREA');
         expect(screen.getByLabelText('Name').tagName).toBe('INPUT');
-        expect(screen.getByLabelText('Prompt').tagName).toBe('TEXTAREA');
+        expect(screen.getByLabelText('What GAIA does').tagName).toBe('TEXTAREA');
     });
 
     it('ties the reason a schedule was rejected to the schedule field', async () => {
@@ -76,8 +79,34 @@ describe('New schedule form', () => {
         expect(await screen.findByText("25:00 isn't a time — use 0:00–23:59.")).toBeInTheDocument();
         expect(field).toHaveAttribute('aria-invalid', 'true');
         expect(field).toHaveAccessibleDescription(
-            "GAIA didn't understand that schedule. 25:00 isn't a time — use 0:00–23:59.",
+            "That schedule can't be used. 25:00 isn't a time — use 0:00–23:59. "
+            + 'Write it in English, like "every 30m", "daily at 9pm" or "every hour from 8am to 6pm on weekdays".',
         );
+    });
+});
+
+describe('Reusing a schedule name', () => {
+    it('marks the Name field with a plain message instead of the server line', async () => {
+        const createSchedule = vi.fn(async () => {
+            throw Object.assign(new ApiError('x', 409, "Task with name 'Morning brief' already exists", null), {
+                httpStatus: 409,
+            });
+        });
+        useScheduleStore.setState({ createSchedule });
+        render(<ScheduleManager />);
+        fireEvent.click(screen.getByRole('button', { name: /New schedule/ }));
+        fireEvent.change(screen.getByLabelText('When to run'), { target: { value: 'every day' } });
+        fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Morning brief' } });
+        fireEvent.change(screen.getByLabelText('What GAIA does'), { target: { value: 'Hello' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
+
+        const name = screen.getByLabelText('Name');
+        expect(await screen.findByText('A schedule with this name already exists. Choose a different name.')).toBeInTheDocument();
+        expect(screen.queryByText(/Task with name/)).not.toBeInTheDocument();
+        expect(name).toHaveAttribute('aria-invalid', 'true');
+
+        fireEvent.change(name, { target: { value: 'Morning brief 2' } });
+        expect(name).toHaveAttribute('aria-invalid', 'false');
     });
 });
 
@@ -98,32 +127,53 @@ describe('Schedule card', () => {
 
 describe('Schedule card delete', () => {
     beforeEach(() => {
-        vi.useFakeTimers();
-        useScheduleStore.setState({ schedules: [schedule] });
+        useScheduleStore.setState({ schedules: [schedule], selectedSchedule: null });
     });
 
-    it('still deletes when Confirm? is clicked late in the window', () => {
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    const deleteCard = () => fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    it('deletes at once, offers Undo, and Undo restores without calling the backend', () => {
         render(<ScheduleManager />);
-        fireEvent.click(screen.getByTitle('Delete'));
-        act(() => { vi.advanceTimersByTime(CONFIRM_DELETE_MS - 1000); });
-        expect(screen.getByTitle('Delete')).toHaveTextContent('Confirm?');
-        fireEvent.click(screen.getByTitle('Delete'));
-        expect(deleteSchedule).toHaveBeenCalledWith('morning-brief');
+        deleteCard();
+
+        expect(screen.queryByText('morning-brief')).not.toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('Deleted "morning-brief"');
+        expect(screen.getByRole('button', { name: /Undo/ })).toHaveFocus();
+        expect(deleteSchedule).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+        expect(screen.getByText('morning-brief')).toBeInTheDocument();
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        expect(deleteSchedule).not.toHaveBeenCalled();
+        // The delete click doesn't also open the card's run history.
+        expect(useScheduleStore.getState().selectedSchedule).toBeNull();
     });
 
-    it('re-arming after a reset gets the full window, and unmount clears the timer', () => {
-        expect(CONFIRM_DELETE_MS).toBeGreaterThanOrEqual(6000);
+    it('commits the delete when the Undo window runs out', async () => {
+        vi.useFakeTimers();
+        render(<ScheduleManager />);
+        deleteCard();
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+
+        expect(deleteSchedule).toHaveBeenCalledWith('morning-brief');
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    });
+
+    it('closing the panel commits a delete still waiting on Undo', () => {
         const { unmount } = render(<ScheduleManager />);
-        fireEvent.click(screen.getByTitle('Delete'));
-        act(() => { vi.advanceTimersByTime(CONFIRM_DELETE_MS); });
-        expect(screen.getByTitle('Delete')).toHaveTextContent('Delete');
+        deleteCard();
 
-        fireEvent.click(screen.getByTitle('Delete'));
-        act(() => { vi.advanceTimersByTime(CONFIRM_DELETE_MS - 1000); });
-        expect(screen.getByTitle('Delete')).toHaveTextContent('Confirm?');
-
-        unmount();
-        expect(vi.getTimerCount()).toBe(0);
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(useChatStore.getState().showSchedules).toBe(false);
         expect(deleteSchedule).not.toHaveBeenCalled();
+
+        // The app unmounts the panel when it closes; that flush commits the delete.
+        unmount();
+        expect(deleteSchedule).toHaveBeenCalledWith('morning-brief');
     });
 });

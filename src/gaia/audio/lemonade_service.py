@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.llm.lemonade_client import (
     lemonade_auth_headers,
     resolve_lemonade_api_key,
@@ -76,7 +77,7 @@ class LemonadeAudioService:
         label: str,
         say: Optional[Callable[[str], None]] = None,
         on_percent: Optional[Callable[[int], None]] = None,
-    ) -> None:
+    ) -> bool:
         """Pull ``self.model`` if the server has it in its catalog but not on disk.
 
         Args:
@@ -85,6 +86,10 @@ class LemonadeAudioService:
             say: Called once with a human-readable line before a download.
             on_percent: Called with the download's percent each time it changes;
                 giving it makes the pull a streamed one.
+
+        Returns:
+            ``True`` when this call downloaded the model, ``False`` when it was
+            already on disk.
 
         Raises:
             ConnectionError: Lemonade Server is not reachable.
@@ -98,7 +103,8 @@ class LemonadeAudioService:
                 str(m.get("id")) for m in catalog if label in (m.get("labels") or [])
             )
             raise self.error_cls(
-                f"Lemonade at {self.base_url} has no model '{self.model}'. "
+                f"Lemonade at {redact_url_userinfo(self.base_url)} "
+                f"has no model '{self.model}'. "
                 f"Its {label} models are: {', '.join(known) or 'none'}. Pick one "
                 "of those, or update Lemonade Server if the list is empty. "
                 f"See {DOCS_URL}"
@@ -109,7 +115,7 @@ class LemonadeAudioService:
                 f"{', '.join(entry.get('labels') or []) or 'none'})."
             )
         if entry.get("downloaded"):
-            return
+            return False
         size = entry.get("size")
         message = f"Downloading {self.model} through Lemonade" + (
             f" (~{float(size):.2f} GB)" if isinstance(size, (int, float)) else ""
@@ -119,7 +125,7 @@ class LemonadeAudioService:
             say(message)
         if on_percent is not None:
             self._pull_with_progress(on_percent)
-            return
+            return True
         # Built-in models are pulled by name only; a recipe 400s on them (#1655).
         self._post_json(
             f"{self.base_url}/pull",
@@ -127,6 +133,7 @@ class LemonadeAudioService:
             what=f"pull of {self.model}",
             timeout=MODEL_PULL_TIMEOUT,
         )
+        return True
 
     def _pull_with_progress(self, on_percent: Callable[[int], None]) -> None:
         """Pull ``self.model`` by name over Lemonade's streamed pull."""
@@ -178,7 +185,8 @@ class LemonadeAudioService:
 
         # The hint owns start/install advice; repeating it here doubled it.
         return ConnectionError(
-            f"Lemonade Server is not reachable at {self.base_url} ({error}). "
+            f"Lemonade Server is not reachable at "
+            f"{redact_url_userinfo(self.base_url)} ({error}). "
             f"{describe_start_hint().instruction} If it runs elsewhere, set "
             f"LEMONADE_BASE_URL to that server. See {DOCS_URL}"
         )

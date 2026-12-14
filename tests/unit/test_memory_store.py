@@ -5513,6 +5513,31 @@ class TestIterSessions:
         )
         assert store.iter_sessions(min_steps=3)[0]["declined_count"] == 0
 
+    def test_a_refused_folder_access_counts_as_declined(self, store):
+        """Denying "Let GAIA use this folder?" leaves an Access denied error, not
+        a "denied" status; the run is still not a success to learn from."""
+        error = (
+            "Access denied: '/home/u/Documents/snap' is not in allowed paths. "
+            "To use it, ask again and approve access when prompted."
+        )
+        refusal = {"executed": False, "status": "error", "error": error}
+        store.store_turn("sessPath", "user", "daily status snapshot")
+        for i in range(3):
+            store.log_tool_call("sessPath", f"good{i}", {}, "ok", True)
+        store.log_tool_call(
+            "sessPath",
+            "list_directory",
+            {},
+            str(refusal),
+            False,
+            error=error,
+            executed=False,
+        )
+
+        s = store.iter_sessions(min_steps=3)[0]
+        assert s["declined_count"] == 1
+        assert s["attempt_count"] == 3
+
     def test_since_watermark_excludes_older_rows(self, store):
         """since= counts only tool calls strictly newer than the watermark."""
         store.store_turn("sessW", "user", "goal")
@@ -5842,3 +5867,31 @@ class TestPrivilegedWriteOutcomes:
             "system",
             "profile",
         ]
+
+
+def test_a_leftover_search_entry_does_not_block_the_next_save(tmp_path):
+    """A memory deleted without its search entry leaves its rowid for the next save."""
+    path = tmp_path / "memory.db"
+    first = MemoryStore(db_path=path)
+    first.store("fact", "The staging gateway runs on port 8080")
+    first.store("fact", "The old build server was called kestrel")
+    first.close()
+    raw = sqlite3.connect(path)
+    raw.execute(
+        "DELETE FROM knowledge WHERE rowid = (SELECT MAX(rowid) FROM knowledge)"
+    )
+    raw.commit()
+    raw.close()
+
+    store = MemoryStore(db_path=path)
+    try:
+        kid = store.store("fact", "Deploys go out on Thursdays")
+        assert [r["id"] for r in store.search("deploys thursdays")] == [kid]
+        assert store.search("kestrel") == []
+        counts = [
+            store._conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            for t in ("knowledge", "knowledge_fts")
+        ]
+        assert counts[0] == counts[1]
+    finally:
+        store.close()

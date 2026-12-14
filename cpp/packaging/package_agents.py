@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Package built C++ agent binaries into Agent Hub ``dist/`` artifacts.
+"""Package built C++ agent binaries into ``dist/`` artifacts.
 
 For the current platform, this script locates each C++ agent's compiled
 executable in the CMake build tree and produces, per agent::
@@ -45,7 +45,7 @@ TARGET_BY_ID: Dict[str, str] = {
     "process": "process_agent",
     "security-demo": "security_demo",
     "vlm": "vlm_agent",
-    "bash": "gaia-bash",
+    "gaia": "gaiacpp",
 }
 
 # Matrix platform triples -> executable suffix.

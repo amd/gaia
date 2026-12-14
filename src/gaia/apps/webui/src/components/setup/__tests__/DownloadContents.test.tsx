@@ -21,6 +21,14 @@ describe('Everything coming to this PC', () => {
         expect(document.body).not.toHaveTextContent('pypi.org');
     });
 
+    it('says a model server the installer carries is included, not "From included with GAIA"', () => {
+        const plan = P();
+        const components = plan.components!.map((c) => (c.id === 'server' ? { ...c, source: 'the GAIA installer', bundled: true } : c));
+        render(<DownloadContents plan={{ ...plan, components }} />);
+        expect(row('Model server')).toHaveTextContent('Included with GAIA');
+        expect(row('Model server')).not.toHaveTextContent('From');
+    });
+
     it('invents no size it cannot know', () => {
         const plan = P();
         render(<DownloadContents plan={{ ...plan, components: plan.components!.map((c) => (c.id === 'agent' ? { ...c, installed: false } : c)) }} />);
@@ -33,6 +41,14 @@ describe('Everything coming to this PC', () => {
         expect(row('GAIA assistant')).toHaveClass('is-done');
         expect(row("Model server")).toHaveTextContent('Waiting');
         expect(row("Model server")).toHaveClass('is-waiting');
+    });
+
+    it('says why a piece still waits once a model download failed', () => {
+        const failed = { id: 'Qwen3.6-35B-A3B-GGUF', state: 'failed', error: 'CURL error', bytes_done: 0, bytes_total: 1 } as never;
+        const run = runStatus([failed], { components: { server: 'done', backend: 'done' } });
+        const plan = P();
+        render(<DownloadContents plan={{ ...plan, components: plan.components!.map((c) => (c.id === 'agent' ? { ...c, installed: false } : c)) }} run={run} />);
+        expect(row('GAIA assistant')).toHaveTextContent('Waits for the models above; retry or skip them first');
     });
 
     it('during a run shows each state from the run', () => {

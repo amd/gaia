@@ -66,6 +66,7 @@ __all__ = [
     "ensure_daemon_owns_lemonade",
     "ensure_lemonade_running",
     "hold_lemonade_open",
+    "set_window_hidden",
     "lease_gaia_lemonade",
     "release_lemonade_hold",
     "install_supervisor",
@@ -92,6 +93,9 @@ APP_PID_ENV = "GAIA_APP_PID"
 _LEASE: Optional["_Lease"] = None
 # Set once a client library asked for the lease (lease_gaia_lemonade).
 _AUTO_LEASED = False
+#: What this app last said of its window (in the tray or minimised), or None
+#: when it never said. Sent with every lease registration.
+_WINDOW_HIDDEN: Optional[bool] = None
 _HELD_LOCK = threading.Lock()
 
 #: How often a lease is renewed. The daemon drops one not renewed within its
@@ -142,9 +146,15 @@ def _ask_the_daemon(
     otherwise need) just to be told so. While GAIA runs its own server, only
     that server's recorded address is probed; a stopped one is always started
     by the daemon, on its recorded port.
+
+    A server the user named is authoritative: when it does not answer, this
+    raises instead of asking the daemon for GAIA's own. Starting a different
+    server on another port would be a substitution the user did not choose.
     """
     from gaia.llm.lemonade_client import (
         LemonadeClient,
+        configured_lemonade_url,
+        resolve_lemonade_base_url,
         running_embedded_lemonade_url,
     )
     from gaia.llm.lemonade_launcher import gaia_runs_lemonade
@@ -158,10 +168,20 @@ def _ask_the_daemon(
             if own
             else None
         )
+        external_url = None
     elif base_url:
         client = LemonadeClient(base_url=base_url, keep_alive=True, verbose=False)
+        # Only an address other than GAIA's own default is a server the user named.
+        external_url = (
+            base_url
+            if resolve_lemonade_base_url(base_url) != resolve_lemonade_base_url()
+            else configured_lemonade_url()
+        )
     else:
         client = LemonadeClient(keep_alive=True, verbose=False)
+        # No base_url still means the user's server when LEMONADE_BASE_URL or
+        # the saved external choice names one.
+        external_url = configured_lemonade_url()
     if client is not None and _probe(client):
         return LemonadeState(
             base_url=client.base_url,
@@ -170,6 +190,11 @@ def _ask_the_daemon(
             pid=None,
             waited_seconds=0.0,
         )
+
+    if external_url:
+        from gaia.llm.lemonade_choice import unreachable_server_message
+
+        raise LemonadeStartError(unreachable_server_message(external_url))
 
     payload = {"ctx_size": ctx_size} if ctx_size else {}
     body = _post_start(payload, timeout)
@@ -223,6 +248,15 @@ def ensure_daemon_owns_lemonade(kind: str = "cli", name: str = "") -> None:
     except DaemonError as e:
         log.warning("Could not start the GAIA background service: %s", e)
         started = False
+    if started and kind == "app":
+        # An app's chats run through the daemon: it must use the app's server.
+        try:
+            restarted = daemon_client.match_launch_lemonade()
+        except DaemonError as e:
+            log.warning("The GAIA background service was kept as it is: %s", e)
+        else:
+            if restarted:
+                log.info("Restarted the GAIA background service: %s", restarted)
     try:
         # Even without our own daemon: another home's may own the server.
         hold_lemonade_open(kind, name)
@@ -326,15 +360,51 @@ def _register(lease: _Lease, host_dir: Optional[Path]) -> None:
     from gaia.daemon import client as daemon_client
 
     previous = lease.ids.get(host_dir)
+    # Only an app that reported its window says so; others send the old shape.
+    said = {} if _WINDOW_HIDDEN is None else {"hidden": _WINDOW_HIDDEN}
     if host_dir is None:
         client_id = daemon_client.register_lemonade_client(
-            lease.kind, lease.pids, lease.name, *([previous] if previous else [])
+            lease.kind,
+            lease.pids,
+            lease.name,
+            *([previous] if previous else []),
+            **said,
         )
     else:
         client_id = daemon_client.register_lemonade_client(
-            lease.kind, lease.pids, lease.name, previous, host_dir=host_dir
+            lease.kind, lease.pids, lease.name, previous, host_dir=host_dir, **said
         )
     lease.ids[host_dir] = client_id
+
+
+def set_window_hidden(hidden: bool) -> None:
+    """Tell the daemon this app's window went out of sight, or came back.
+
+    The daemon unloads GAIA's models once every app has been hidden and unused
+    for ``hidden_idle_unload_minutes``. Sent at once when this process holds a
+    lease, and with every renewal after, so a daemon that restarts or a lease
+    taken later learns it too.
+    """
+    global _WINDOW_HIDDEN
+    from gaia.daemon.errors import DaemonError
+
+    with _HELD_LOCK:
+        _WINDOW_HIDDEN = hidden
+        lease = _LEASE
+    if lease is None:
+        return
+    for host_dir in lease.daemons():
+        try:
+            _register(lease, host_dir)
+        except DaemonError as e:
+            log.warning(
+                "Could not tell the GAIA daemon this %s's window is %s (%s); the "
+                "lease renewal sends it again within %gs.",
+                lease.kind,
+                "hidden" if hidden else "showing",
+                e,
+                HOLD_RENEW_SECONDS,
+            )
 
 
 def hold_lemonade_open(
@@ -524,6 +594,7 @@ def _post_start(payload: dict, timeout: float) -> dict:
     # start that was about to succeed is never aborted here and reported as a
     # different failure.
     try:
+        # nosemgrep: python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http -- loopback only, daemon host is the 127.0.0.1 constant
         resp = requests.post(url, json=payload, headers=headers, timeout=timeout + 30)
     except requests.RequestException as e:
         raise LemonadeStartError(

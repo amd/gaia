@@ -196,9 +196,13 @@ jobs:
           # Every shipped language, not just Python: the Go TUI, the TypeScript/Electron
           # Agent UI, the installer scripts, and the workflows themselves (expression
           # injection into `run:` is this repo's most-used untrusted-input path).
+          # Exclusions need the FULL namespaced rule id (a short id silently matches
+          # nothing). Rationale and guardrails: docs/reference/claude-ci-workflows.md §5.
           semgrep scan --sarif --output semgrep.sarif \
             --config p/python --config p/security-audit --config p/secrets \
             --config p/typescript --config p/golang --config p/github-actions \
+            --exclude-rule python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure \
+            --exclude-rule python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected \
             src hub tui installer scripts util .github/workflows || true
       - name: Upload semgrep SARIF to code scanning
         uses: github/codeql-action/upload-sarif@v4
@@ -271,7 +275,7 @@ jobs:
       - name: Run Claude (${{ matrix.lens }} lens)
         id: claude
         continue-on-error: true
-        uses: anthropics/claude-code-action@61a9c274fa7110a66dfafc1bbbced03833eb25fe  # v1.0.269
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         with:
           anthropic_api_key: ${{ needs.preflight.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ needs.preflight.outputs.claude_account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -490,6 +494,19 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: audit-findings
+      - name: Fetch open Claude alerts to carry forward
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Each upload replaces the category's result set, so an alert this run didn't
+          # re-report would be closed as fixed. A failed fetch stops the upload instead.
+          gh api --paginate \
+            "repos/$REPO/code-scanning/alerts?tool_name=gaia-claude-security-audit&state=open&per_page=100" \
+            --jq '.[]' \
+            > open-alerts.jsonl
+          echo "$(wc -l < open-alerts.jsonl) open Claude alert(s) before this run"
       - name: Convert findings to SARIF
         env:
           EXPECTED_LENSES: ${{ needs.preflight.outputs.lens_count }}
@@ -507,7 +524,8 @@ jobs:
             echo "::error title=Security audit::Only $got/$EXPECTED_LENSES lenses produced findings files — the audit did not run. Refusing to upload an empty SARIF (it would clear existing alerts)."
             exit 1
           fi
-          python util/findings_to_sarif.py findings-*.json -o claude-security.sarif
+          python util/findings_to_sarif.py findings-*.json -o claude-security.sarif \
+            --carry-forward open-alerts.jsonl --repo-root .
       - name: Upload Claude SARIF to code scanning
         uses: github/codeql-action/upload-sarif@v4
         with:

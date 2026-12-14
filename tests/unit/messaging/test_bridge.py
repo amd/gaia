@@ -291,7 +291,8 @@ def test_missing_agent_binary_names_the_fix():
         ch.start()
     message = str(excinfo.value)
     assert "not on PATH" in message
-    assert "gaia init" in message, "an error must name what to do about it"
+    assert "setup" in message, "an error must name what to do about it"
+    assert "gaia init" not in message, "the fix is in the app, not a command"
 
 
 # ----------------------------------------------------------------------
@@ -330,6 +331,46 @@ def test_throttle_finish_flushes_the_tail():
     assert flushed[-1] == "atail"
 
 
+def test_throttle_finish_reports_a_failed_flush():
+    """A final adapter flush can ask for a fallback only when it still fails."""
+    clock = [100.0]
+    attempts = []
+
+    def fail(_text):
+        attempts.append(_text)
+        return False
+
+    throttle = StreamThrottle(fail, interval=1.0, now=lambda: clock[0])
+    throttle.add("a")
+    assert throttle.finish() is False
+    assert attempts == ["a", "a"]
+
+
+def test_throttle_finish_retries_a_failed_flush():
+    """A failed stream edit gets one more try before the user sees a warning."""
+    clock = [100.0]
+    attempts = []
+
+    def flaky(_text):
+        attempts.append(_text)
+        return len(attempts) > 1
+
+    throttle = StreamThrottle(flaky, interval=1.0, now=lambda: clock[0])
+    throttle.add("a")
+    clock[0] = 101.0
+    assert throttle.finish() is True
+    assert attempts == ["a", "a"]
+
+
+def test_throttle_finish_reports_success_for_callbacks_with_no_result():
+    """Other adapters keep their existing callbacks and are treated as successful."""
+    clock = [100.0]
+    flushed = []
+    throttle = StreamThrottle(flushed.append, interval=1.0, now=lambda: clock[0])
+    throttle.add("a")
+    assert throttle.finish() is True
+
+
 def test_throttle_skips_an_edit_that_would_change_nothing():
     """An unchanged body still costs a call against the channel's rate limit."""
     clock = [100.0]
@@ -346,3 +387,72 @@ def test_cancel_sends_the_stop_verb(channel):
     ch, proc, _ = channel
     ch.cancel()
     assert json.loads(proc.stdin.lines[-1]) == {CONTROL_KEY: CONTROL_CANCEL}
+
+
+def test_amend_changes_a_waiting_turn_but_never_one_that_started():
+    ch = AgentChannel(on_event=lambda e, t: None)
+    turn = Turn(text="first")
+    assert ch.amend(turn, "first and second") is True
+    assert turn.text == "first and second"
+    turn.started = True
+    assert ch.amend(turn, "too late") is False
+    assert turn.text == "first and second"
+
+
+def test_withdraw_takes_a_waiting_turn_out_but_never_a_started_one():
+    ch = AgentChannel(on_event=lambda e, t: None)
+    waiting = Turn(text="later")
+    assert ch.withdraw(waiting) is True and waiting.withdrawn
+    running = Turn(text="now", started=True)
+    assert ch.withdraw(running) is False and not running.withdrawn
+
+
+def test_a_withdrawn_turn_cannot_be_amended():
+    ch = AgentChannel(on_event=lambda e, t: None)
+    turn = Turn(text="later")
+    ch.withdraw(turn)
+    assert ch.amend(turn, "later, and more") is False
+
+
+def test_a_control_turn_is_sent_in_its_place_and_ends_at_once(channel):
+    """ "new chat" clears the conversation behind the running turn, not across it."""
+    from gaia.messaging.bridge import CONTROL_CLEAR_HISTORY, CONTROL_KEY
+
+    ch, proc, seen = channel
+    first = Turn(text="first")
+    clear = Turn(text="", control=CONTROL_CLEAR_HISTORY)
+    after = Turn(text="after")
+    for turn in (first, clear, after):
+        ch.submit(turn)
+    assert _wait_for(lambda: len(proc.stdin.lines) == 1)
+    proc.stdout.emit({"type": "final", "answer": "one"})
+    assert _wait_for(lambda: len(proc.stdin.lines) == 3)
+    assert [json.loads(line) for line in proc.stdin.lines] == [
+        {QUERY_KEY: "first"},
+        {CONTROL_KEY: CONTROL_CLEAR_HISTORY},
+        {QUERY_KEY: "after"},
+    ]
+    assert _wait_for(lambda: any(turn is clear for _event, turn in seen))
+    assert [event["type"] for event, turn in seen if turn is clear] == ["final"]
+
+
+@pytest.mark.parametrize("given", [None, {"PATH": "/x", "KEEP": "1"}])
+def test_the_agent_is_told_it_serves_a_messaging_app(monkeypatch, given):
+    """Without it the agent answers as the terminal app, with keys a phone lacks."""
+    import gaia.messaging.bridge as bridge_module
+
+    seen = {}
+
+    def _popen(argv, **kwargs):
+        seen.update(kwargs["env"])
+        return FakeProc()
+
+    monkeypatch.setattr(bridge_module.subprocess, "Popen", _popen)
+    monkeypatch.setenv("FROM_PARENT", "yes")
+    channel = AgentChannel(on_event=lambda event, turn: None, argv=["agent"], env=given)
+    channel._default_spawn()
+    assert seen[bridge_module.SURFACE_ENV] == bridge_module.MESSAGING_SURFACE
+    if given is None:
+        assert seen["FROM_PARENT"] == "yes"
+    else:
+        assert seen["KEEP"] == "1" and "FROM_PARENT" not in seen

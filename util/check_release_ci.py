@@ -44,6 +44,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
+from gh_retry import RateLimitWaitExceeded, wait_out_rate_limit
+from github_release_retry import RateLimited, _is_rate_limit_error
 from release_tag import parse_tag
 
 
@@ -83,6 +85,18 @@ _NPU_WHY = (
     "and the gaia-agent sidecar, on Windows and Linux Strix Halo (#6632)"
 )
 
+# Real models on real hardware, from the state a new user starts in.
+_INIT_HW_WHY = "a cold `gaia init` on a fresh Strix Halo, then a real prompt (#1655)"
+_MEDIA_HW_WHY = "creating an image with SDXL-Turbo and reading one with Gemma"
+_UI_SETUP_HW_WHY = (
+    "the Agent UI's setup screens, clicked through to Ready with real downloads "
+    "on a fresh Strix Halo"
+)
+_LINUX_HALO_WHY = (
+    "a fresh Linux install, the daemon, the memory guard and both agent "
+    "programs on a real Strix Halo"
+)
+
 # Which test_unit.yml runs count. Pull requests and the merge queue select tests
 # on every system, and a push to main selects them on Windows and macOS. An RC
 # report, which never dispatches, still reads push runs; a final needs the full
@@ -117,6 +131,10 @@ RC_REPORTED = (
     Check("release_train_dryrun.yml", remedy_args="-f rc_tag={tag}", why=_DRY_RUN_WHY),
     Check("test_npu_agent_chat.yml", jobs=(_NPU_WINDOWS,), why=_NPU_WHY),
     Check("test_npu_agent_chat.yml", jobs=(_NPU_LINUX,), why=_NPU_WHY),
+    Check("test_gaia_init_hw.yml", why=_INIT_HW_WHY),
+    Check("test_sd.yml", why=_MEDIA_HW_WHY),
+    Check("test_linux_strix_halo.yml", why=_LINUX_HALO_WHY),
+    Check("test_agent_ui_setup_hw.yml", why=_UI_SETUP_HW_WHY),
 )
 
 # The dry run takes an RC name, so the gate never starts one for a final: run
@@ -132,11 +150,20 @@ FINAL_REQUIRED = (
         why=_DRY_RUN_WHY,
     ),
     Check("test_npu_agent_chat.yml", jobs=(_NPU_WINDOWS,), why=_NPU_WHY),
+    Check("test_gaia_init_hw.yml", why=_INIT_HW_WHY),
+    Check("test_sd.yml", why=_MEDIA_HW_WHY),
 )
 
 # The Linux NPU row goes back into FINAL_REQUIRED once the Linux Strix Halo
 # runners lock enough memory for the NPU model (#6764).
-FINAL_ADVISORY = (Check("test_npu_agent_chat.yml", jobs=(_NPU_LINUX,), why=_NPU_WHY),)
+# The Linux Strix Halo pool is a persistent, shared lab box, so its run is
+# reported like the Linux NPU row, not required. The Agent UI setup run is
+# reported until it has a record on RC tags.
+FINAL_ADVISORY = (
+    Check("test_npu_agent_chat.yml", jobs=(_NPU_LINUX,), why=_NPU_WHY),
+    Check("test_linux_strix_halo.yml", why=_LINUX_HALO_WHY),
+    Check("test_agent_ui_setup_hw.yml", why=_UI_SETUP_HW_WHY),
+)
 
 # Jobs in publish.yml itself that approve-publish requires on a candidate: they
 # build the candidate and smoke-test those artifacts. Listed here so the whole
@@ -239,6 +266,28 @@ def judge(
     )
 
 
+# The repository's API budget refills hourly; a call waits at most that long.
+RATE_LIMIT_WAIT_SECONDS = 3600
+
+
+def _rate_limited(e: urllib.error.HTTPError, body: bytes) -> RateLimited | None:
+    """The rate limit a 403 or 429 reports, or None for any other refusal."""
+    if e.code not in (403, 429):
+        return None
+    headers = {k.lower(): v for k, v in (e.headers or {}).items()}
+    spent = headers.get("x-ratelimit-remaining") == "0"
+    retry_after = headers.get("retry-after", "")
+    text = body.decode("utf-8", "replace")
+    if not spent and not retry_after and not _is_rate_limit_error(text):
+        return None
+    reset = headers.get("x-ratelimit-reset", "") if spent else ""
+    return RateLimited(
+        f"HTTP {e.code}: {text}",
+        reset=int(reset) if reset.isdigit() else None,
+        retry_after=int(retry_after) if retry_after.isdigit() else None,
+    )
+
+
 def _api(url: str, token: str, body: dict | None = None):
     req = urllib.request.Request(
         url,
@@ -250,16 +299,27 @@ def _api(url: str, token: str, body: dict | None = None):
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            raw = resp.read()
-            return json.loads(raw) if raw else None
-    except urllib.error.HTTPError as e:
-        hint = " The job needs `actions: write` permission." if e.code == 403 else ""
-        raise RuntimeError(
-            f"{req.get_method()} {url} returned HTTP {e.code}: "
-            f"{e.read()[:300]!r}.{hint}"
-        ) from e
+
+    def attempt():
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                raw = resp.read()
+                return json.loads(raw) if raw else None
+        except urllib.error.HTTPError as e:
+            detail = e.read()[:300]
+            limited = _rate_limited(e, detail)
+            if limited is not None:
+                raise limited from e
+            hint = (
+                " The job needs `actions: write` permission." if e.code == 403 else ""
+            )
+            raise RuntimeError(
+                f"{req.get_method()} {url} returned HTTP {e.code}: {detail!r}.{hint}"
+            ) from e
+
+    return wait_out_rate_limit(
+        attempt, RATE_LIMIT_WAIT_SECONDS, label=f"{req.get_method()} {url}"
+    )
 
 
 def fetch_runs(repo: str, workflow: str, sha: str, token: str) -> list[dict]:
@@ -500,6 +560,14 @@ def main(argv: list[str] | None = None) -> int:
     def get_jobs(run_id: int) -> list[dict]:
         return fetch_jobs(args.repo, run_id, token)
 
+    try:
+        return _gate(args, is_rc, token, get_runs, get_jobs)
+    except RateLimitWaitExceeded as e:
+        print(f"::error::{e}")
+        return 1
+
+
+def _gate(args, is_rc: bool, token: str, get_runs, get_jobs) -> int:
     if is_rc:
         verdicts = snapshot(args.repo, args.tag, RC_REPORTED, get_runs, get_jobs)
         text, warnings = report_rc(verdicts, args.sha, args.tag)

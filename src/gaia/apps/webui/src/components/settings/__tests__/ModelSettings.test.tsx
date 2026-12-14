@@ -3,17 +3,20 @@
 
 import { StrictMode } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelSettings } from '../ModelSettings';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
-import { mockSetupApis } from '../../../test/setupApiMocks';
+import * as thinkingApi from '../../../services/thinkingApi';
+import { mockSetupApis, SETTINGS } from '../../../test/setupApiMocks';
 import type { ActiveModel, ProviderInfo, ProviderModel } from '../../../types';
 
 vi.mock('../../../services/api');
+vi.mock('../../../services/thinkingApi');
 
 const mockedApi = vi.mocked(api);
+const mockedThinking = vi.mocked(thinkingApi);
 
 const LOCAL_ACTIVE: ActiveModel = {
     provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma', remote: false, is_default: true,
@@ -43,15 +46,30 @@ beforeEach(() => {
     useModelStore.setState({ active: LOCAL_ACTIVE, error: null, restoreNotice: null });
     mockedApi.getCloudPrices.mockResolvedValue({ provider: 'fireworks', models: [], source: null, note: 'Prices are set by the organization that runs the gateway.' });
     mockedApi.getSpending.mockResolvedValue({
-        month: '2026-10', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price',
+        month: '2026-10', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price', may_raise: true,
     });
     useChatStore.setState({ systemStatus: null, settingsProvider: null });
     withProviders(fireworks());
     mockedApi.listProviderModels.mockResolvedValue({ provider: 'local', models: [] });
     mockedApi.getActiveModel.mockResolvedValue(LOCAL_ACTIVE);
+    mockedApi.getContextCap.mockResolvedValue({ max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null });
+    mockedThinking.getThinkingChoice.mockResolvedValue({ model: 'm', display_name: 'm', chosen: null, options: [] });
     mockedApi.getContextChoice.mockResolvedValue({
         model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B', chosen: null, automatic: 65536,
         min: 65536, max_fit: 65536, options: [65536], loaded_ctx: null, memory_source: 'AMD iGPU', note: null,
+    });
+});
+
+describe('ModelSettings agent', () => {
+    it('picks the agent at the top of the page; the comparison says when a switch applies', async () => {
+        mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
+        render(<ModelSettings />);
+        const card = await screen.findByRole('region', { name: 'Agent' });
+        fireEvent.click(await within(card).findByRole('button', { name: 'Compare the two' }));
+        expect(within(card).getByText('A switch applies from the next message in every chat.')).toBeVisible();
+        fireEvent.click(await within(card).findByRole('radio', { name: /gaiacpp/ }));
+        expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' });
+        await waitFor(() => expect(within(card).getByRole('radio', { name: /gaiacpp/ })).toHaveAttribute('aria-checked', 'true'));
     });
 });
 
@@ -281,7 +299,9 @@ describe('ModelSettings provider keys', () => {
         const card = await openFireworks();
         fireEvent.click(within(card).getByRole('button', { name: 'Remove key' }));
         expect(mockedApi.forgetProviderKey).not.toHaveBeenCalled();
-        fireEvent.click(within(card).getByRole('button', { name: 'Remove' }));
+        const ask = screen.getByRole('alertdialog', { name: 'Remove this key?' });
+        expect(within(ask).getByRole('button', { name: 'Keep' })).toHaveFocus();
+        fireEvent.click(within(ask).getByRole('button', { name: 'Remove key' }));
         await waitFor(() => expect(mockedApi.forgetProviderKey).toHaveBeenCalledWith('fireworks'));
         expect(await within(card).findByRole('status')).toHaveTextContent('Key cleared');
     });
@@ -474,7 +494,7 @@ describe('ModelSettings: an unreachable AMD gateway (#5604)', () => {
         render(<ModelSettings />);
         const tab = await screen.findByRole('radio', { name: /AMD LLM Gateway/ });
         expect(tab).toBeDisabled();
-        expect(tab).toHaveAttribute('title', NO_NET);
+        expect(tab).toHaveAttribute('title', "Unavailable: needs AMD's network or VPN.");
         expect(screen.getByRole('radio', { name: /Fireworks AI/ })).toBeEnabled();
     });
 
@@ -492,5 +512,28 @@ describe('ModelSettings: an unreachable AMD gateway (#5604)', () => {
         });
         fireEvent.click(within(card).getByRole('button', { name: 'Check again' }));
         expect(await within(card).findByLabelText('AMD LLM Gateway API key')).toBeInTheDocument();
+    });
+});
+
+describe('ModelSettings in Arabic', () => {
+    afterEach(() => useChatStore.setState({ locale: 'en' }));
+
+    it('names Local in Arabic and says in Arabic that chat history leaves the PC', async () => {
+        useChatStore.setState({ locale: 'ar' });
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [
+                { ...LOCAL, privacy_notice: 'Runs on this PC. Nothing leaves your machine.' },
+                fireworks({ privacy_notice: 'Chat history is sent to Fireworks AI. Usage may incur charges.' }),
+            ],
+            active: LOCAL_ACTIVE,
+            lemonade_error: null,
+        });
+        render(<ModelSettings />);
+        expect(await screen.findByRole('radio', { name: 'محلي' })).toBeInTheDocument();
+        expect(screen.queryByRole('radio', { name: 'Local' })).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('radio', { name: /Fireworks AI/ }));
+        const card = await screen.findByRole('region', { name: 'Fireworks AI' });
+        expect(card).toHaveTextContent('يُرسَل سجل المحادثة إلى Fireworks AI. قد يترتب على الاستخدام رسوم.');
     });
 });

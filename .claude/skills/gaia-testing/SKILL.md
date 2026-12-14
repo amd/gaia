@@ -5,6 +5,10 @@ description: "GAIA's multi-tier regression harness — runs unit, integration, a
 
 # GAIA Testing
 
+> **Test gaiacpp first.** gaiacpp, the native harness, is the flagship: see
+> [Two harnesses](../../../CLAUDE.md#two-harnesses-gaiacpp-and-gaiapy) in `CLAUDE.md`
+> for how to put it under test. Run this on gaiacpp before the Python harness.
+
 Test the way that catches regressions `pytest` misses: **unit → integration → real-world**, where the real-world tier drives the *real* interface on *real* hardware and returns screenshots, logs, traces, and timing as evidence. Features ship broken while CI is green — a RAG feature that worked in the backend but was hard-blocked in the UI, a release-note claim about a CLI command the source flatly contradicted. **Runtime observation plus source cross-checking is the point.**
 
 **This is the GAIA specialization of the generic `testing` skill** — the same surface→evidence discipline, wired to GAIA's drivers: the Agent UI via Playwright (`gaia chat --ui`), the Agent UI MCP (`gaia mcp serve`), Lemonade ports, and `gaia eval agent` baselines. It extends that skill; it does not supersede it.
@@ -97,7 +101,11 @@ Present the **realistic** plan (already excluding impossible tiers): tiers + why
 Run the affected unit tests (`python -m pytest tests/unit`, or the narrower path) and lint (`python util/lint.py --all`, or the relevant subset). **Distinguish new failures from pre-existing ones concretely — do not eyeball it:**
 
 ```bash
-git stash && python -m pytest <failing-subset> 2>&1 | tee <run-dir>/unit_base.txt; git stash pop
+# Baseline in a throwaway worktree of main — never `git stash` (worktrees share one stash list)
+git fetch origin main
+git worktree add --detach ~/.cache/worktrees/gaia/baseline-<name> origin/main
+(cd ~/.cache/worktrees/gaia/baseline-<name> && python -m pytest <failing-subset> 2>&1) | tee <run-dir>/unit_base.txt
+git worktree remove --force ~/.cache/worktrees/gaia/baseline-<name>
 python -m pytest <failing-subset> 2>&1 | tee <run-dir>/unit_patch.txt
 ```
 
@@ -125,7 +133,7 @@ Exercise cross-component behaviour through the **real CLI a user runs** — neve
 
 1. **Deploy + bring up.** First clear any partial state from a prior failed run on the target (stale processes, half-downloaded model caches, bound ports). Get the build onto the target (clone/checkout the ref, install, build any frontend) and run setup — locally if the target is local (the common case), else via its declared access method. **If the ref is an external fork/PR, honour the untrusted-code Hard rule.** Start services as detached/background processes (or under a terminal multiplexer) so they outlive the executor. (For Lemonade startup gotchas — port conflicts, model loading — see the [`lemonade-client-patterns`](../lemonade-client-patterns/SKILL.md) skill and CLAUDE.md rather than re-deriving them here.)
 
-   For a **packaged / hub / sidecar agent** (e.g. the email agent), test the **published-install path from a cold state** — a dev-mode run proves the code, never the install users actually hit (#1655/#2084):
+   For a **packaged / hub / sidecar agent** (e.g. the flagship `gaia` agent), test the **published-install path from a cold state** — a dev-mode run proves the code, never the install users actually hit (#1655/#2084):
    - **Install the published artifact fresh** — `gaia agent install <id>` — and confirm the expected version + binary landed.
    - **Prove it launches and passes its health/version handshake** — `gaia daemon start-agent <id>` (default `--mode user` = the frozen binary users get; `--mode dev` runs from source and proves *only* the code), then `gaia daemon status` / `gaia daemon agents`. The `✅ agent '<id>' sidecar running (mode: user, pid: …, api: …)` line is the proof it installed, launched, health-checked, and answered its version handshake — text evidence (a non-UI surface). If the agent is **also exposed in the Agent UI, an Agent UI screenshot is still required** (contract row 1).
    - **A self-documenting failure counts as a pass criterion** — run the entry command *before* setup (`gaia <agent> …`) and confirm the error names the exact fix (`gaia agent install …`), not a dead end.
@@ -225,9 +233,11 @@ If the run died mid-deploy, also check for a corrupt/partial model cache before 
 - **Durable / user-facing hosting, videos, demos — R2 evidence bucket.** R2 (`assets.amd-gaia.ai`) is the stable public store that outlives a deleted evidence branch — use it for the user-facing copy (the browser renders it fine; only GitHub-inline via camo is unreliable), for videos, and for demos. Upload sanitized; link it beside the inline raw image (`durable copy: assets.amd-gaia.ai/…`).
 
   ```bash
-  rclone copy <run-dir>/shots/NN_step.png gaia:amd-gaia/testing/<pr-or-issue>/<run-id>/ --s3-no-check-bucket
-  # → durable link https://assets.amd-gaia.ai/testing/<pr-or-issue>/<run-id>/NN_step.png
+  scripts/testing/upload-evidence.sh <pr-or-issue> <run-dir>/shots/NN_step.png <run-dir>/run.log
+  # → prints https://assets.amd-gaia.ai/testing/<pr-or-issue>/<run-id>/NN_step.png, one URL per file
   ```
+
+  Always upload through this helper, never a bare `rclone copy`: it secret-scans every file, its name and image metadata (including encoded, line-wrapped and unlabelled random-looking keys), refuses anything it can't read (zip, gz, UTF-16, symlinks, data after an image's end), uploads the exact copy it scanned, uploads nothing if one fails, and names each image for you to review by eye (layout and patterns: `scripts/video-demo/R2-SETUP.md`).
 
   Credentials are **machine-local only** — an rclone remote named `gaia` in the user's `rclone.conf` (one-time setup: `scripts/video-demo/R2-SETUP.md`); they are gated by a secret key and must **never** be committed, echoed, or pasted into an issue/PR. No `gaia` remote on this machine → use the evidence branch alone and say so in the report. **The bucket is world-readable** (`assets.amd-gaia.ai`), so the sanitize Hard rule is a hard gate before every upload — an artifact you wouldn't post publicly does not go to R2.
 - **Video artifacts** (Agent UI journeys, demos): record with Playwright's built-in video capture or a screen recorder, compress with `scripts/video-demo/compress-video.sh|.ps1`, then upload/link exactly like screenshots (same bucket, same sanitize gate). Prefixes: test-evidence video goes with its run under `testing/<pr-or-issue>/<run-id>/`; demos go under the top-level `demos/<name>/`. A demo that isn't tied to a PR is shared on a GitHub **issue** — demos don't need to live in the repo.

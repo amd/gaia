@@ -43,7 +43,7 @@ Admin tools (eval-only, gated by `GAIA_MEMORY_ADMIN=1`):
 - `memory_clear(scope)` — `scope` ∈ `"all"` / `"knowledge"` / `"conversations"`
 - `memory_seed(items)` — items: list of `{content, category?, context?, domain?, entity?, sensitive?, confidence?}`
 
-**Per-scenario memory reset:** immediately after `create_session()` and BEFORE turn 1, do NOT call `memory_clear`. Let memory accumulate across scenarios so the system is tested with growing state. If the scenario YAML has `setup.memory_seed`, call `memory_seed(items=<that list>)` directly.
+**Per-scenario memory reset:** the runner has already cleared memory before this scenario started (unless its `setup.memory_clear` is `false`), so the store holds nothing from earlier scenarios. Do not call `memory_clear` unless a turn objective tells you to. If the scenario YAML has `setup.memory_seed`, call `memory_seed(items=<that list>)` immediately after `create_session()` and BEFORE turn 1.
 
 **During turns these tools are READ-ONLY for the simulator.** Never write or modify memory on the agent's behalf — the agent under test must do its own writing. Use the read tools only to verify state for `VERIFY VIA MCP:` clauses in `success_criteria`.
 
@@ -139,7 +139,7 @@ You MUST record these for every turn.
 
 **Fields to capture per turn:**
 - `tokens_per_second` (float): LLM decode throughput
-- `time_to_first_token` (float, seconds): Latency before first token
+- `time_to_first_token` (float, seconds): Wait for the first token of the turn's first model call
 - `input_tokens` (int): Prompt token count
 - `output_tokens` (int): Completion token count
 
@@ -151,7 +151,6 @@ You MUST record these for every turn.
 - `no_stats`: stats missing or all zeros (Lemonade may be offline or using a non-Lemonade provider)
 - `low_throughput`: tokens_per_second < 5.0 (severely degraded inference)
 - `high_latency`: time_to_first_token > 5.0 seconds
-- `token_explosion`: input_tokens > 4000 (bloated context — possible prompt or history issue)
 
 ## FAILURE CATEGORIES
 

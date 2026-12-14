@@ -54,7 +54,7 @@ subscription already filled in. Then:
    Bot User OAuth Token.
 4. Paste both back into the terminal.
 
-Tokens are validated against Slack and stored in your OS keyring — never in a config file.
+Tokens are validated against Slack and stored in `~/.gaia/connectors/vault.enc`, encrypted under a master key in your OS keyring — never in a plaintext config file.
 
 ### Start it
 
@@ -168,7 +168,8 @@ channel it stays silent by design.
 **The buttons do nothing** — interactivity must be enabled on the app. The generated
 manifest turns it on; an app created by hand may not have it.
 
-**`slack-sdk is required`** — install the extra:
+**`slack-sdk is required`** — you are running GAIA from a pip install without the Slack
+extra. The desktop app already includes it. Install the extra:
 
 ```bash
 pip install "amd-gaia[slack]"

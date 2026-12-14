@@ -60,20 +60,8 @@ _AVAILABLE_SCOPES = (
     "https://graph.microsoft.com/Calendars.ReadWrite",
 )
 
-# First-time setup form shared shape: Microsoft public-client PKCE flows take
-# ONLY a Client ID — Microsoft forbids a client_secret for public/native
-# clients. The optional secret field exists solely for the rare confidential
-# web-app registration; it is not required and is stored encrypted in the OS
-# keyring.
-_CLIENT_ID_FIELD = ConfigField(
-    key="client_id",
-    label="Application (client) ID",
-    kind="text",
-    help_md=(
-        "From the Azure portal → App registrations → your app → Overview. "
-        "Looks like a GUID, e.g. 11112222-bbbb-3333-cccc-4444dddd5555."
-    ),
-)
+# Microsoft forbids a client_secret for public/native clients; this optional
+# field exists solely for the rare confidential web-app registration.
 _CLIENT_SECRET_FIELD = ConfigField(
     key="client_secret",
     label="Client Secret (confidential apps only)",
@@ -198,15 +186,13 @@ MICROSOFT_WORK_SPEC = ConnectorSpec(
             kind="text",
             required=False,
             help_md=(
-                "Optional. Leave blank to use the multi-tenant 'organizations' "
-                "authority (any work/school account). Set this to your Azure "
-                "AD / Entra ID Directory (tenant) ID GUID if your app "
-                "registration is single-tenant — required for the daemon to "
-                "refresh correctly with no environment variables set "
-                "(#2616). The Overview page shows three GUIDs; copy the one "
+                "Optional. Leave blank to sign in with any work or school "
+                "account. If your organization's app is limited to a single "
+                "organization, enter its Directory (tenant) ID. In the Azure "
+                "portal, open your app's Overview page and copy the value "
                 "labeled 'Directory (tenant) ID', not 'Application (client) "
-                "ID' or 'Object ID'. Unvalidated here — an incorrect value "
-                "fails loudly at Microsoft's sign-in page, not silently."
+                "ID' or 'Object ID'. A wrong ID shows an error on Microsoft's "
+                "sign-in page."
             ),
         ),
     ),

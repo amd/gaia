@@ -115,6 +115,14 @@ def live_tui(tui_binary, tmp_path, monkeypatch):
     fcntl.ioctl(follower, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     env = dict(os.environ)
     env[tui_mcp.ENV_TUI_HOME] = str(home)
+    # Neither agent program is installed here: name a stand-in gaia-agent by path,
+    # so the launch reaches the readiness screen (the model server is down) and
+    # never the gaiacpp recovery screen or a missing-program error.
+    agent = tmp_path / "bin" / "gaia-agent"
+    agent.parent.mkdir()
+    agent.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    agent.chmod(0o755)
+    env["GAIA_TUI_AGENT"] = str(agent)
     # Like a real terminal; CI runners leave TERM unset, so the TUI would render no color.
     env["TERM"] = "xterm-256color"
     # termenv calls any environment with CI set "not a TTY" before it looks at
@@ -174,7 +182,7 @@ def live_tui(tui_binary, tmp_path, monkeypatch):
 def _ready(cols=120, rows=40):
     """Give the TUI a terminal size and wait for it to be past the splash.
 
-    The anchor has to hold whatever this machine has installed. `gaia-tui` boots
+    The anchor has to hold whatever this machine has installed. `gaia-cli` boots
     splash -> readiness gate -> chat, and where it STOPS depends on whether
     Lemonade is up and the models are down — so the only host-independent
     landmark is the product name, which the gate header ("Getting GAIA ready")
@@ -244,11 +252,13 @@ def test_keys_and_screen_round_trip(live_tui):
     _ready()
     view = _settled_view()
 
-    # `d` toggles the readiness screen's details pane; in chat it types a
-    # character. Either way the frame changes, which is what proves the key
+    # `d` toggles the readiness screen's details pane and types in chat; the
+    # setup step that asks where chat runs ignores it, so move its cursor
+    # instead. Either way the frame changes, which is what proves the key
     # reached the model rather than being accepted and dropped.
     before = tui_mcp._screen()["screen"]
-    sent = tui_mcp._send_keys(["d"])
+    key = "down" if "where should chat run?" in before else "d"
+    sent = tui_mcp._send_keys([key])
     assert sent.get("status") != "error", sent
     # The contract that makes "send then read" race-free: the call returns only
     # once the key has been handled AND redrawn.
@@ -310,7 +320,7 @@ def test_stale_control_file_is_rejected_after_the_tui_exits(live_tui):
     info, error = tui_mcp.discover()
     assert info is None
     assert error["status"] == "error"
-    assert "gaia-tui --control" in error["detail"]
+    assert "gaia-cli --control" in error["detail"]
     assert stale["token"] not in error["detail"]
 
 

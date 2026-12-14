@@ -27,7 +27,7 @@ from gaia.agents.base.agent import (
     Agent,
     _ClosingOverflow,
 )
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import tool
 from gaia.agents.base.verification import VERIFICATION_NOTE_OPENER
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 from gaia.llm.providers.lemonade import LemonadeUpstreamTimeoutError
@@ -69,14 +69,6 @@ class _DummyAgent(Agent):
         return AgentConsole()
 
 
-@pytest.fixture
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
-
-
 _TOO_LONG = (
     "Error in chat completions (status 400): "
     '{"error":{"message":"the request (500 tokens) exceeds the available '
@@ -100,7 +92,7 @@ def _make_agent(streaming: bool, model_id=DEFAULT_MODEL_NAME) -> _DummyAgent:
 
 
 @pytest.fixture(params=[False, True], ids=["non-streaming", "streaming"])
-def agent(request, clean_registry):  # pylint: disable=unused-argument
+def agent(request):
     return _make_agent(request.param)
 
 
@@ -195,7 +187,6 @@ def test_step_cap_answer_is_the_models_no_tool_call_reply(agent):
     assert result["max_steps_reached"] is True
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_json_protocol_model_answers_at_the_cap_too():
     """A model without native tool calls replies in the JSON envelope."""
     agent = _make_agent(streaming=False, model_id=None)
@@ -337,7 +328,6 @@ def test_max_steps_message_lists_the_tools_that_ran(agent):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_stop_during_the_closing_reply_cancels_the_turn():
     agent = _make_agent(streaming=True)
     console = MagicMock()
@@ -413,7 +403,6 @@ def test_step_cap_keeps_the_findings_when_a_requested_file_is_missing(agent):
     assert result["completion_gaps"]
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_failed_closing_call_still_carries_the_latest_findings():
     """No closing summary: the model's last write-up goes into the note."""
     agent = _make_agent(streaming=False, model_id=None)
@@ -676,11 +665,10 @@ def _forced_stops(agent, chat) -> list:
         m["content"]
         for m in _model_calls(agent, chat)[-1].kwargs["messages"]
         if isinstance(m.get("content"), str)
-        and m["content"].startswith("Maximum plan iterations")
+        and m["content"].startswith("No room for another plan")
     ]
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_three_short_plans_do_not_force_a_stop_on_a_large_budget():
     """Three plans in ~15 of 50 steps forced "the audit is not done"."""
     agent = _make_agent(streaming=False, model_id=None)
@@ -694,7 +682,6 @@ def test_three_short_plans_do_not_force_a_stop_on_a_large_budget():
     assert result["result"].startswith("Done.")
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_the_plan_cap_still_binds_late_and_asks_for_the_deliverables():
     agent = _make_agent(streaming=False, model_id=None)
     agent.tool_result = {"status": "success", "body": "rows"}
@@ -706,17 +693,25 @@ def test_the_plan_cap_still_binds_late_and_asks_for_the_deliverables():
     assert len(forced) == 1
     assert "write them now from what you already have" in forced[0]
     assert "unverified" in forced[0]
+    # Honest numbers: what is left of the budget, not a plan count it never hit.
+    assert "of 10 steps left after 3 plans" in forced[0]
+    assert "Maximum plan iterations" not in forced[0]
 
 
 @pytest.mark.parametrize(
     "plans, cap, taken, limit, expected",
     [
         (3, 3, 15, 50, False),  # most of the budget left
-        (3, 3, 25, 50, True),  # half spent
+        (3, 3, 29, 50, False),
+        (3, 3, 30, 50, True),  # the first budget notice's 20 steps left
         (2, 3, 49, 50, False),  # under the plan count
         (9, 0, 49, 50, False),  # 0 = unlimited
-        (3, 3, 75, 150, True),
-        (3, 3, 74, 150, False),
+        (3, 3, 129, 150, False),
+        (3, 3, 130, 150, True),
+        # The long-horizon run: 500 of 1000 steps spent is not the end.
+        (9, 3, 530, 1000, False),
+        (9, 3, 979, 1000, False),
+        (9, 3, 980, 1000, True),
     ],
 )
 def test_plan_cap_reached(agent, plans, cap, taken, limit, expected):

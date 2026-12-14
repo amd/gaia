@@ -50,6 +50,7 @@ jobs:
       # `gh workflow run` with GITHUB_TOKEN: workflow_dispatch is the one event a
       # GITHUB_TOKEN may trigger.
       actions: write
+      issues: write
     steps:
       - uses: actions/checkout@v7
 
@@ -63,6 +64,7 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY" | tee -a "$GITHUB_OUTPUT"
 
       - name: Start it
+        id: start
         if: github.event.inputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -70,6 +72,62 @@ jobs:
           NIGHT: ${{ steps.pick.outputs.night }}
         run: |
           set -euo pipefail
-          gh workflow run "$WORKFLOW" --repo "${{ github.repository }}" --ref main \
-            -f rotation_night="$NIGHT"
-          echo "Started \`$WORKFLOW\` for rotation night $NIGHT: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/$WORKFLOW" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/audit/audit_dispatch.py "$GITHUB_REPOSITORY" "$WORKFLOW" "$NIGHT"
+
+      - name: Report missed audit
+        if: failure() && steps.start.outcome == 'failure' && github.event.inputs.dry_run != 'true'
+        uses: ./.github/actions/auto-issue
+        with:
+          mode: report
+          key: claude-audit-not-started
+          legacy-title-prefix: "Nightly audit not confirmed started: "
+          title: "A nightly Claude audit was not confirmed started"
+          body: |
+            The rotation could not dispatch `${{ steps.pick.outputs.workflow }}` for rotation night ${{ steps.pick.outputs.night }}, or could not confirm its run started; the audit may still be running.
+
+            - Rotation run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            This issue closes itself once a later rotation confirms its audit started.
+
+      - name: Close the missed-audit issue once a night starts
+        if: steps.start.outcome == 'success'
+        uses: ./.github/actions/auto-issue
+        with:
+          mode: resolve
+          key: claude-audit-not-started
+          legacy-title-prefix: "Nightly audit not confirmed started: "
+
+      # Starting an audit is not finishing it: the doc walkthrough failed every
+      # rotation night for months with nothing filed (#8575).
+      - name: Check each audit's last rotation run
+        id: health
+        if: ${{ !cancelled() && github.event.inputs.dry_run != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/audit/audit_health.py --repo "$GITHUB_REPOSITORY" \
+            --server "$GITHUB_SERVER_URL" --body-file "$RUNNER_TEMP/audit-health.md" \
+            | tee -a "$GITHUB_OUTPUT"
+
+      # Only a failure the previous check has not seen files or comments, so one
+      # failed night is one notification, not three.
+      - name: File or update the failed-audit issue
+        if: ${{ !cancelled() && steps.health.outputs.new == 'true' }}
+        uses: ./.github/actions/auto-issue
+        with:
+          mode: report
+          key: claude-audit-failed
+          title: "A nightly Claude audit did not finish"
+          body-file: ${{ runner.temp }}/audit-health.md
+          labels: |
+            bug
+            devops
+          assignees: kovtcharov-amd
+
+      - name: Close the failed-audit issue once every audit's last run is green
+        if: ${{ !cancelled() && steps.health.outputs.failed == 'false' }}
+        uses: ./.github/actions/auto-issue
+        with:
+          mode: resolve
+          key: claude-audit-failed

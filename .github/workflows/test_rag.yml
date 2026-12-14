@@ -4,7 +4,6 @@
 name: Test RAG
 
 on:
-  workflow_call:
   push:
     branches: [ main ]
     paths:
@@ -46,6 +45,7 @@ on:
       - 'src/gaia/chat/**'
       - 'src/gaia/agents/tools/rag_tools.py'
       - 'src/gaia/agents/tools/document_text.py'
+      - 'src/gaia/code_index/sdk.py'
       - 'src/gaia/agents/tools/__init__.py'
       - 'src/gaia/agents/base/tools.py'
       - 'src/gaia/ui/routers/sessions.py'
@@ -108,6 +108,7 @@ on:
       - 'src/gaia/chat/**'
       - 'src/gaia/agents/tools/rag_tools.py'
       - 'src/gaia/agents/tools/document_text.py'
+      - 'src/gaia/code_index/sdk.py'
       - 'src/gaia/agents/tools/__init__.py'
       - 'src/gaia/agents/base/tools.py'
       - 'src/gaia/ui/routers/sessions.py'
@@ -184,7 +185,10 @@ jobs:
     # is 200 min; don't let one hold the self-hosted runner for the 6h default.
     timeout-minutes: 60
     needs: test-rag-unit
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    if: >-
+      !cancelled() &&
+      needs.test-rag-unit.result == 'success' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))
 
     steps:
     - uses: actions/checkout@v7

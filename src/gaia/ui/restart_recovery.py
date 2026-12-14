@@ -25,7 +25,7 @@ import json
 import logging
 import sqlite3
 import time
-from typing import Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from gaia.utils.process_owner import owner_is_gone
 
@@ -49,7 +49,7 @@ INTERRUPTED_INDEXING_ERROR = (
 )
 
 #: How often a running turn's streamed text is written to the database.
-PARTIAL_SAVE_INTERVAL = 2.0
+PARTIAL_SAVE_INTERVAL = 0.5
 #: How often a running server looks for work another, ended server left behind.
 SWEEP_INTERVAL = 30.0
 
@@ -58,6 +58,84 @@ def tools_ran_notice(tools: List[str]) -> str:
     """The line a cut-off reply carries about the tools it had started."""
     names = ", ".join(dict.fromkeys(tools))
     return f"Before it stopped, it had started these tools: {names}."
+
+
+# MessageBubble.tsx reads this header to set the record apart; keep them in step.
+COMMANDS_RAN_HEADER = (
+    "Before it stopped, it ran these commands, and what they started may "
+    "still be running:"
+)
+_COMMAND_TOOLS = frozenset({"run_shell_command", "run_command"})
+#: How much of each command's output the record keeps: its last lines.
+_OUTPUT_LINES = 8
+_OUTPUT_CHARS = 800
+
+
+def _output_tail(output: Dict[str, Any]) -> str:
+    text = "\n".join(
+        part.rstrip()
+        for part in (str(output.get("stdout") or ""), str(output.get("stderr") or ""))
+        if part.strip()
+    )
+    tail = "\n".join(text.splitlines()[-_OUTPUT_LINES:])
+    return tail[-_OUTPUT_CHARS:]
+
+
+def commands_ran_notice(steps: List[Dict[str, Any]]) -> str:
+    """The commands a cut-off turn ran and the end of what each printed.
+
+    Kept in the reply so the next turn's model knows what is already under way
+    (a job started in the background, the run it printed) instead of starting
+    it again. Empty when the turn ran no command.
+    """
+    entries = []
+    for step in steps:
+        if step.get("type") != "tool" or step.get("tool") not in _COMMAND_TOOLS:
+            continue
+        output = step.get("commandOutput")
+        if isinstance(output, dict) and str(output.get("command") or "").strip():
+            entry = "$ " + str(output["command"]).strip()
+            tail = _output_tail(output)
+            if tail:
+                entry += "\n" + tail
+        elif str(step.get("command") or "").strip():
+            # Cut off while it ran: nothing printed was kept.
+            entry = (
+                "$ "
+                + str(step["command"]).strip()
+                + "\n(still running when GAIA closed)"
+            )
+        else:
+            continue
+        entries.append(entry)
+    if not entries:
+        return ""
+    body = "\n\n".join(entries)
+    fence = "```"
+    while fence in body:
+        fence += "`"
+    return f"{COMMANDS_RAN_HEADER}\n\n{fence}text\n{body}\n{fence}"
+
+
+def _steps_mark(steps: List[Dict[str, Any]]) -> tuple:
+    """What changes when a step starts, gets its arguments or ends.
+
+    A thought growing word by word doesn't change it, so a long turn's steps
+    are not written out again on every save.
+    """
+    # A tool can finish after a later thought was added, so watch it apart.
+    tool = next((s for s in reversed(steps) if s.get("type") == "tool"), None)
+    return (
+        len(steps),
+        steps[-1].get("active"),
+        tool
+        and (
+            tool.get("active"),
+            "result" in tool,
+            "commandOutput" in tool,
+            tool.get("detail"),
+        ),
+    )
 
 
 class TurnJournal:
@@ -70,6 +148,10 @@ class TurnJournal:
     without saving a reply is closed with that error rather than a generic
     notice.
 
+    *steps*, given, returns the steps the turn has shown so far, as
+    ``messages.agent_steps`` holds them; they are kept too, so a cut-off turn
+    still shows what it ran.
+
     It writes to this process's unfinished turn in the session (see
     :meth:`ChatDatabase.begin_turn`); with none, it records nothing.
     """
@@ -81,8 +163,11 @@ class TurnJournal:
         *,
         clock: Callable[[], float] = time.monotonic,
         interval: Optional[float] = None,
+        steps: Optional[Callable[[], Optional[List[Dict[str, Any]]]]] = None,
     ):
         self._db = db
+        self._steps = steps
+        self._saved_steps: Optional[tuple] = None
         self._session_id = session_id
         self._question_id = db.own_turn(session_id)
         self._tools: List[str] = []
@@ -91,6 +176,7 @@ class TurnJournal:
         self._interval = PARTIAL_SAVE_INTERVAL if interval is None else interval
         self._text = ""
         self._saved = ""
+        self._had_text = False
         self._saved_at = clock()
         self._answered = False
         self.error: Optional[str] = None
@@ -111,6 +197,9 @@ class TurnJournal:
                 continue
             if kind in ("thinking", "status") and event.get("retracts_answer"):
                 self._text = ""
+            elif kind == "commentary" and self._steps is not None:
+                # Those words became a step; kept there, not in the reply too.
+                self._text = ""
             content = event.get("content")
             if not isinstance(content, str):
                 continue
@@ -121,7 +210,11 @@ class TurnJournal:
                 self._answered = True
             elif kind in ("error", "agent_error") and content.strip():
                 self.error = content
-        if self._clock() - self._saved_at >= self._interval:
+        # The answer's first words are saved at once: a thinking model's
+        # last save often holds none.
+        first_text = bool(self._text) and not self._had_text
+        self._had_text = self._had_text or bool(self._text)
+        if first_text or self._clock() - self._saved_at >= self._interval:
             try:
                 self.flush()
             except (sqlite3.Error, RuntimeError) as exc:
@@ -138,13 +231,25 @@ class TurnJournal:
         self._saved_at = self._clock()
         if self._question_id is None:
             return
-        if self._text != self._saved or len(self._tools) != self._saved_tools:
+        steps = self._steps() if self._steps else None
+        mark = _steps_mark(steps) if steps else None
+        new_steps = mark is not None and mark != self._saved_steps
+        if (
+            self._text != self._saved
+            or len(self._tools) != self._saved_tools
+            or new_steps
+        ):
             # Saved cleaned, as a finished reply is, so leaked JSON never shows.
             self._db.save_turn_partial(
-                self._question_id, clean_reply_text(self._text), self._tools
+                self._question_id,
+                clean_reply_text(self._text),
+                self._tools,
+                steps if new_steps else None,
             )
             self._saved = self._text
             self._saved_tools = len(self._tools)
+            if new_steps:
+                self._saved_steps = mark
         else:
             # Still running: a turn cut off later is dated from here.
             self._db.touch_turn(self._question_id)
@@ -181,6 +286,7 @@ def recover_interrupted_work(db: ChatDatabase) -> Dict[str, int]:
             INTERRUPTED_TURN_NOTICE,
             owner=row["owner"],
             tools_notice=tools_ran_notice,
+            steps_notice=commands_ran_notice,
             # Its process ended some unknown time before this ran.
             dated_last_alive=True,
         )

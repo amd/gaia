@@ -7,6 +7,7 @@
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const { runInSandbox } = require("./_helpers/vm-module.cjs");
 const { EventEmitter } = require("events");
 
 const installerPath = path.resolve(__dirname, "../../src/gaia/apps/webui/services/backend-installer.cjs");
@@ -66,6 +67,7 @@ function load({ shipsCore = true, flagship = false, env = {}, files: given = {} 
     process: { platform: "linux", arch: "x64", env, resourcesPath: "/app/resources" },
     setTimeout, clearTimeout, queueMicrotask, URL,
     require: (n) => {
+      if (n === "./gaia-home.cjs") return runInSandbox(path.join(path.dirname(installerPath), n), context);
       if (n === "fs") return fakeFs;
       if (n === "path") return path.posix;
       if (n === "os") return { ...require("os"), homedir: () => "/fixture" };
@@ -99,6 +101,15 @@ describe("a packaged app's bundled core", () => {
     // A fresh install has no state: current unless an agent is waiting to be refreshed.
     expect(load({ flagship: true }).installer.isBackendCurrent()).toBe(false);
     expect(load().installer.isBackendCurrent()).toBe(true);
+  });
+
+  test("a fresh install stays current once first-run setup installs the agent", () => {
+    const { installer, files, spawn, state } = load();
+    expect(installer.isBackendCurrent()).toBe(true);
+    expect(state()).toMatchObject({ state: "ready", version: "0.25.4-rc.3" });
+    files.set("/fixture/.gaia/agents/gaia/.installed", "{}");
+    expect(installer.isBackendCurrent()).toBe(true);
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   test("still updates an installed agent through the core", async () => {

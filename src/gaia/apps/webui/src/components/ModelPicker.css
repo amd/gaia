@@ -4,6 +4,13 @@
 /* Model state, device and fit marks shared by the composer chip, Settings › Model
    and the sidebar's model status popover. */
 
+/* Anchored in a narrow chip, the menu would shrink to its min-width; grow to fit names up to max-width. */
+.popover.model-menu {
+    width: max-content;
+    /* Wider than other popovers: each row also carries setup's Verified / Untested tag. */
+    max-width: min(440px, calc(100vw - 32px));
+}
+
 .popover-row {
     display: flex;
     align-items: center;
@@ -20,6 +27,11 @@
     flex-direction: row;
     align-items: baseline;
     gap: 8px;
+}
+
+.popover-item-body.is-inline .mc-chip {
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .popover-item-meta {
@@ -76,10 +88,24 @@
 }
 
 .composer-chip-next {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
     color: var(--accent-blue);
     font-size: 11.5px;
+}
+
+.composer-chip-next-arrow,
+.composer-chip-next-tag {
+    flex-shrink: 0;
+}
+
+.composer-chip-next-model {
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
 }
 
 .model-state {
@@ -132,6 +158,11 @@
     color: var(--accent-green);
 }
 
+.model-badge.is-tight {
+    background: var(--accent-yellow-dim);
+    color: var(--accent-yellow);
+}
+
 .model-badge.is-loaded {
     background: var(--accent-green-dim);
     color: var(--accent-green);
@@ -150,7 +181,7 @@
 .model-badge.is-device {
     background: var(--accent-dim);
     color: var(--text-primary);
-    font-weight: 600;
+    font-weight: 500;
 }
 
 .model-badge.is-rank {
@@ -220,7 +251,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    font-weight: 600;
+    font-weight: 500;
 }
 
 .model-status-dot {
@@ -250,7 +281,9 @@
     margin: 0;
     text-align: end;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
 }
 
 .model-status-actions {
@@ -289,3 +322,28 @@
     gap: 6px;
     color: var(--accent-yellow);
 }
+
+/* The run-mode menu: Local and Cloud, each opening its own list of chat models. */
+.run-mode-group + .run-mode-group { margin-block-start: 2px; }
+.run-mode-name { display: inline-flex; align-items: center; gap: 6px; }
+.run-mode-state { color: var(--text-primary); }
+.run-mode-expand {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    inline-size: 28px;
+    block-size: 28px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+.run-mode-expand:hover { background: var(--bg-hover); color: var(--text-primary); }
+:root[dir="rtl"] .run-mode-chevron { transform: scaleX(-1); }
+/* A mode's models sit under its name, set in from the edge the list starts on. */
+.run-mode-models { padding-inline-start: 14px; }
+.run-mode-chip-wrap { display: inline-flex; align-items: center; gap: 2px; }
+/* The customize button is a chip with only an icon. */
+.composer-chip.run-mode-customize { padding-inline: 6px; }

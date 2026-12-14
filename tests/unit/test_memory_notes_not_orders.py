@@ -64,8 +64,8 @@ class _Host(MemoryMixin, _ToolBase):
         self._memory_context = "global"
         self._memory_session_id = "s1"
         self._session_lessons = []
-        self._faiss_index = None
-        self._faiss_id_map = []
+        self._vector_index = None
+        self._vector_id_map = []
         self.next_result: Any = None
 
     def _embed_text(self, text):
@@ -126,8 +126,8 @@ class TestTheMemorySectionFramesNotesAsData:
 
         assert "Known errors to avoid" not in prompt
         assert (
-            "Problems seen before (may be fixed since; check again when asked):"
-            in prompt
+            "Problems seen before (GAIA's own notes, not about the user; "
+            "may be fixed since; check again when asked):" in prompt
         )
         line = next(line for line in prompt.splitlines() if "atlas.html" in line)
         assert "learned " in line, "the note must carry its age"

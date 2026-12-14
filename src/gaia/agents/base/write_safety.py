@@ -5,14 +5,18 @@
 
 One set of rules for every path that lets a write skip its prompt: "accept
 edits" in a workspace (:func:`gaia.agents.base.console.edit_is_inside`) and an
-"always allow" folder grant (:mod:`gaia.agents.base.tool_grants`).
+"always allow" folder grant (:mod:`gaia.agents.base.tool_grants`). Also which
+files run by themselves once written (:func:`runs_on_its_own`), and which a
+skill's command grant would run (:func:`run_by_grant`).
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
-from typing import Iterable
+from functools import lru_cache
+from typing import Dict, Iterable, List, Optional
 
 
 def is_too_broad_folder(folder: str) -> bool:
@@ -27,6 +31,22 @@ def has_hidden_part(parts: Iterable[str]) -> bool:
     return any(part.startswith(".") and part not in (".", "..") for part in parts)
 
 
+def path_folders() -> List[str]:
+    """The folders on ``PATH``, link-resolved and case-folded as the OS compares them.
+
+    A file written into one runs in place of a program the next time anything
+    calls it by name. Shared by :func:`lands_where_code_runs` and the workspace
+    sandbox, so a file edit and a fenced command are held to the same folders.
+    """
+    folders = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if entry:
+            folder = os.path.normcase(os.path.realpath(entry))
+            if folder not in folders:
+                folders.append(folder)
+    return folders
+
+
 def lands_where_code_runs(path: str) -> bool:
     """True when writing *path* can change what runs without an approval.
 
@@ -39,9 +59,8 @@ def lands_where_code_runs(path: str) -> bool:
     if ".git" in parts:
         return True
     parent = os.path.normcase(os.path.dirname(os.path.abspath(path)))
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if entry and os.path.normcase(os.path.realpath(entry)) == parent:
-            return True
+    if parent in path_folders():
+        return True
     return shadows_a_program(path)
 
 
@@ -53,3 +72,104 @@ def shadows_a_program(path: str) -> bool:
     stem, ext = os.path.splitext(os.path.basename(path))
     pathext = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").lower().split(";")
     return ext.lower() in pathext and shutil.which(stem) is not None
+
+
+def name_parts(path: str) -> List[str]:
+    """*path*'s parts as a file system reads them: lower-case, ``..`` folded,
+    and without the trailing dots, spaces or ``:stream`` Windows drops."""
+    parts = []
+    path = re.sub(r"^[A-Za-z]:", "", str(path))
+    for part in os.path.normpath(path).replace("\\", "/").split("/"):
+        part = part.split(":", 1)[0].rstrip(" .").lower()
+        if part:
+            parts.append(part)
+    return parts
+
+
+#: Why the startup files that are not a shell's run, by name.
+_STARTUP_FILE_REASONS = {
+    ".gitconfig": "git runs the programs it names",
+    "gitconfig": "git runs the programs it names",
+    "crontab": "cron runs the commands it lists",
+    **{
+        name: "your desktop session runs it when you sign in"
+        for name in (".xinitrc", ".xprofile", ".xsession", ".xsessionrc")
+    },
+}
+
+
+@lru_cache(maxsize=1)
+def _run_by_name() -> Dict[str, str]:
+    """Files a program runs by itself, by name, with why."""
+    # Imported here: gaia.security needs a home folder, and importing gaia must not.
+    from gaia.security import STARTUP_EXECUTION_FILE_NAMES
+
+    return {
+        "conftest.py": "pytest runs it on every test run",
+        "sitecustomize.py": "Python runs it whenever it starts",
+        "usercustomize.py": "Python runs it whenever it starts",
+        ".envrc": "direnv runs it on entering the folder",
+        **{
+            name: _STARTUP_FILE_REASONS.get(name, "your shell runs it when it starts")
+            for name in STARTUP_EXECUTION_FILE_NAMES
+        },
+    }
+
+
+#: Files VS Code acts on when the folder opens, by name inside ``.vscode``.
+_VSCODE_RUNS = frozenset({"tasks.json", "settings.json"})
+
+
+def runs_on_its_own(path: str) -> Optional[str]:
+    """Why a file written at *path* would later run with nobody asked, or None.
+
+    Matched on the name as the file system reads it, so case, ``..``, trailing
+    dots and ``:stream`` suffixes don't change the answer. Check the resolved
+    path too when a link could move the write.
+    """
+    parts = name_parts(path)
+    if not parts:
+        return None
+    name = parts[-1]
+    reason = _run_by_name().get(name)
+    if reason:
+        return f"{name}: {reason}"
+    if name.endswith(".pth"):
+        return f"{name}: Python runs its import lines whenever it starts"
+    folders = parts[:-1]
+    for i, folder in enumerate(folders):
+        if folder == ".git" and folders[i + 1 : i + 2] == ["hooks"]:
+            return f"{name}: git runs hooks on commits, checkouts and merges"
+    if folders[-1:] == [".git"] and name == "config":
+        return "a repository's .git/config can name programs git runs"
+    if folders[-1:] == [".vscode"] and name in _VSCODE_RUNS:
+        return f".vscode/{name}: VS Code can run what it names when the folder opens"
+    if folders[-2:] == [".config", "autostart"]:
+        return f"{name}: your desktop runs it when you sign in"
+    if "startup" in folders and "start menu" in folders:
+        return f"{name}: Windows runs it when you sign in"
+    return None
+
+
+#: CLIs that run a Python file once granted.
+PYTHON_RUNNERS = frozenset({"python", "python3", "py", "pytest"})
+_PYTHON_CODE_SUFFIXES = (".py", ".pyw", ".pyc", ".pyo", ".pth")
+#: Read by pytest at start-up; ``addopts`` there can load any plugin.
+_PYTEST_CONFIGS = frozenset(
+    {"pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"}
+)
+
+
+def run_by_grant(path: str, granted: Iterable[str]) -> List[str]:
+    """The granted CLIs that would run a file written at *path*, sorted; [] for none."""
+    runners = sorted(PYTHON_RUNNERS & frozenset(granted))
+    if not runners:
+        return []
+    parts = name_parts(path)
+    name = parts[-1] if parts else ""
+    if name.endswith(_PYTHON_CODE_SUFFIXES):
+        return runners
+    # ``python -m pytest`` reads them too.
+    if name in _PYTEST_CONFIGS:
+        return runners
+    return []

@@ -1,0 +1,18 @@
+[
+  {"model": "fireworks.deepseek-v4p1-flash", "developer": true},
+  {"model": "fireworks.deepseek-v4-pro-0813", "developer": true},
+  {"model": "fireworks.accounts/fireworks/models/deepseek-v4p1-flash", "developer": true},
+  {"model": "Fireworks.DeepSeek-V4p1-Flash", "developer": true},
+  {"model": "fireworks.glm-5p3-flash", "developer": false},
+  {"model": "fireworks.accounts/deepseek/models/glm-5p3", "developer": false},
+  {"model": "amd.DeepSeek-V4.1-Flash", "developer": false},
+  {"model": "deepseek-v4p1-flash", "developer": false},
+  {"model": "Gemma-4-E4B-it-GGUF", "developer": false},
+  {"model": "Qwen3.6-35B-A3B-GGUF", "developer": false},
+  {"model": "hybrid", "developer": false},
+  {"model": "claude-opus-5-5", "developer": false},
+  {"model": "", "developer": false},
+  {"model": "fireworks.accounts/someone/models/deepseek-v4p1-flash", "developer": false},
+  {"model": "fireworks.deepseek-v9-untested", "developer": false},
+  {"model": "fireworks.deepseek-v4p1-flash-tuned", "developer": false}
+]

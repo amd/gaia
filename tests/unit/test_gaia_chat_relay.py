@@ -3,7 +3,7 @@
 
 """`gaia chat` where the agent ships as its own binary: through the daemon relay.
 
-The frozen gaia the apps ship carries no gaia_agent package, so `gaia chat`
+The frozen gaia the apps ship carries no gaiapy package, so `gaia chat`
 talks to the agent's binary the way the Agent UI does.
 """
 
@@ -48,7 +48,8 @@ def test_the_repl_keeps_one_session_across_turns(calls, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "key, flag", [("index", "--index"), ("use_claude", "--use-claude")]
+    "key, flag",
+    [("index", "--index"), ("use_claude", "--use-claude"), ("device", "--device")],
 )
 def test_options_only_an_in_process_agent_has_are_refused(calls, capsys, key, flag):
     assert cli._gaia_chat_relay({"query": "hi", key: ["x"]}) == 1

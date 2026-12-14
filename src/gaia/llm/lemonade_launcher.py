@@ -17,6 +17,32 @@ How Lemonade Server installs on each platform:
   flag and no environment variable for it. GAIA sends the window with every
   ``/load`` instead.
 
+Detection precedence (the contract the PowerShell mirrors cite):
+
+1. The ``LEMONADE_SERVER_PATH`` env override, used verbatim, with
+   no existence check (a missing file fails launch).
+2. The modern canonical install per OS: Windows
+   ``%LOCALAPPDATA%\\lemonade_server\\bin\\LemonadeServer.exe`` (client
+   ``lemonade.exe`` alongside), Linux ``/usr/bin/lemonade`` (daemon
+   ``/usr/bin/lemond``), macOS ``/usr/local/bin/lemond`` then
+   ``/opt/homebrew/bin/lemond`` (client ``lemonade`` alongside).
+3. macOS only: ``lemond`` on PATH under a non-standard prefix. Windows and
+   Linux have no PATH fallback, and a lone legacy ``lemonade-server``
+   binary is not a supported install.
+
+The PowerShell sites (the install-lemonade CI action,
+``ensure-lemonade-running.ps1`` and ``reset-lemonade.ps1``) mirror steps
+1 and 2 in pure PowerShell, because they run before GAIA is pip-installed
+or on machines where it may not be installed yet. One exception:
+``ensure-lemonade-running.ps1`` falls through to its probes when its
+env-defaulted ``-ServerExe`` override is missing. After the modern
+canonical path they probe documented extra Windows layouts this module
+does not: the MSI dir ``%ProgramFiles%\\Lemonade Server\\bin`` and its
+x86 twin, and the SYSTEM-profile ``lemonade_server\\bin`` used on CI
+runners. Only the CI action then falls back to legacy
+``lemonade-server`` names and PATH, so it can detect a drifted install
+and reconcile it to the pinned version.
+
 This module is the single shared primitive for detecting which tooling is
 installed and how to launch it; the installer
 (`gaia.installer`) and the runtime client (`gaia.llm.lemonade_client`)
@@ -35,9 +61,10 @@ import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 from gaia.env import child_env
+from gaia.llm.surface_hints import APP_OTHER_SERVER_START_HINT
 
 log = logging.getLogger(__name__)
 
@@ -101,6 +128,10 @@ class StartHint:
     # True when ``command`` occupies the terminal until the server stops, so
     # a caller that needs the shell back can append " &".
     foreground: bool = False
+    # Stable code for the start remedies, so the Agent UI words the hint in
+    # its own language; ``instruction`` stays the English fallback.
+    key: Optional[str] = None
+    params: Dict[str, Union[str, int]] = field(default_factory=dict)
 
 
 def resolve_lemonade() -> LemonadeTooling:
@@ -321,23 +352,18 @@ def gaia_runs_lemonade(base_url: Optional[str] = None) -> bool:
     names no other, and *base_url* is unset or is the address GAIA resolves on
     its own. That server is started through the daemon, never by
     :func:`resolve_lemonade` / :func:`build_start_command`, and binds a port
-    chosen at start time -- so a caller holding the stopped-state default URL
-    must re-resolve after starting it.
+    chosen at start time -- so a caller holding its stopped-state address
+    (the port it last ran on) must re-resolve after starting it.
     """
     from gaia.llm.lemonade_client import (
         configured_lemonade_url,
         resolve_lemonade_base_url,
     )
-    from gaia.llm.lemonade_embedded import EmbeddedLemonade
+    from gaia.llm.lemonade_embedded import EmbeddedLemonade, is_gaias_to_start
 
     if configured_lemonade_url():
         return False
-    embedded = EmbeddedLemonade()
-    if not (
-        embedded.is_installed()
-        or embedded.replaces_other_install()
-        or embedded.is_incomplete()
-    ):
+    if not is_gaias_to_start(EmbeddedLemonade()):
         return False
     if base_url is None:
         return True
@@ -348,13 +374,43 @@ def server_down_advice(base_url: Optional[str] = None) -> str:
     """What an app user does about a model server that isn't answering.
 
     GAIA's own server is started by the daemon on the next message; one the
-    user runs needs this machine's start instruction.
+    user runs is theirs to start, and an app never names a terminal command.
     """
-    from gaia.llm.surface_hints import APP_SERVER_DOWN_HINT
+    from gaia.llm.surface_hints import APP_OTHER_SERVER_DOWN_HINT, APP_SERVER_DOWN_HINT
 
     if gaia_runs_lemonade(base_url):
         return APP_SERVER_DOWN_HINT
-    return describe_start_hint().instruction
+    return APP_OTHER_SERVER_DOWN_HINT
+
+
+#: A server the user pointed GAIA at; the Agent UI translates this exact sentence.
+OTHER_SERVER_START_HINT = f"{APP_OTHER_SERVER_START_HINT}."
+
+
+def describe_chosen_server_hint(base_url: str) -> StartHint:
+    """How to start the server at *base_url* the user chose, naming its address."""
+    from gaia.llm.lemonade_client import _endpoint_label
+
+    label = _endpoint_label(base_url)
+    if not label:
+        return StartHint(instruction=OTHER_SERVER_START_HINT, key="other_server")
+    return StartHint(
+        instruction=f"The model server GAIA uses is at {label}. {OTHER_SERVER_START_HINT}",
+        key="chosen_server",
+        params={"address": label},
+    )
+
+
+def chosen_server_start_hint(base_url: str) -> str:
+    """How to start the server at *base_url* the user chose, naming its address."""
+    return describe_chosen_server_hint(base_url).instruction
+
+
+#: No Lemonade install found on this PC.
+NOT_INSTALLED_START_HINT = (
+    "Lemonade Server is not installed. Run `gaia init` to install it, "
+    "or set LEMONADE_SERVER_PATH to an existing install."
+)
 
 
 def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
@@ -367,13 +423,19 @@ def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
     context changes also return manual configuration steps.
     """
     if gaia_runs_lemonade():
+        from gaia.llm.surface_hints import CLI_OWN_SERVER_START_HINT
+
         return StartHint(
-            instruction=(
-                "GAIA starts its Lemonade Server when it needs it. To start it "
-                "now, run: gaia lemonade embedded start"
-            ),
+            instruction=CLI_OWN_SERVER_START_HINT,
             command="gaia lemonade embedded start",
         )
+
+    from gaia.llm.lemonade_client import configured_lemonade_url
+
+    # The tray or an install here starts a different server than the one chosen.
+    chosen = configured_lemonade_url()
+    if chosen:
+        return describe_chosen_server_hint(chosen)
 
     tooling = resolve_lemonade()
     system = platform.system()
@@ -387,17 +449,21 @@ def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
                 instruction=(
                     "Start Lemonade Server from the Lemonade tray icon, or "
                     "search for 'Lemonade' in the Start menu."
-                )
+                ),
+                key="windows_tray",
             )
         spec = build_start_command(tooling)
         if spec.argv[0] == "systemctl" and ctx_size is not None:
+            command = _render_command(spec.argv, spec.env)
             return StartHint(
                 instruction=(
-                    "If Lemonade is stopped, run `systemctl --user start lemond`. "
+                    f"If Lemonade is stopped, run `{command}`. "
                     f"In Lemonade's model settings, set the context size to {ctx_size} "
                     "and reload the model. Starting an already running service "
                     "does not change its context size."
-                )
+                ),
+                key="service_context",
+                params={"context_size": ctx_size, "command": command},
             )
         command = _render_command(spec.argv, spec.env)
         if system == "Windows":
@@ -408,30 +474,32 @@ def describe_start_hint(ctx_size: Optional[int] = None) -> StartHint:
                     instruction=(
                         f"Run in Command Prompt: {command} — or in PowerShell: "
                         f"{powershell}"
-                    )
+                    ),
+                    key="windows_shells",
+                    params={"command": command, "powershell_command": powershell},
                 )
         if system == "Darwin":
             # The app is the normal macOS path; the daemon is the CLI way.
             instruction = f"Start the Lemonade app from Applications, or run: {command}"
+            key = "macos_app_or_command"
         else:
             instruction = f"Run: {command}"
+            key = "run_command"
         return StartHint(
             instruction=instruction,
             command=command,
             foreground=spec.argv[0] != "systemctl",
+            key=key,
+            params={"command": command},
         )
 
     if system == "Darwin" and _macos_app_installed():
         return StartHint(
-            instruction="Start the Lemonade app from Applications, then retry."
+            instruction="Start the Lemonade app from Applications, then retry.",
+            key="macos_app",
         )
 
-    return StartHint(
-        instruction=(
-            "Lemonade Server is not installed. Run `gaia init` to install it, "
-            "or set LEMONADE_SERVER_PATH to an existing install."
-        )
-    )
+    return StartHint(instruction=NOT_INSTALLED_START_HINT, key="not_installed")
 
 
 def describe_upgrade_hint(base_url: Optional[str] = None) -> str:

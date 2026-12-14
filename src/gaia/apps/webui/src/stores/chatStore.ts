@@ -3,27 +3,48 @@
 
 /** Zustand store for GAIA Agent UI state. */
 
+import { isResearchMessage } from '../utils/research';
 import { create } from 'zustand';
+import * as api from '../services/api';
 import type { ActiveRuns, AwaitingUser, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
 import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
 import { log } from '../utils/logger';
-import { DEFAULT_LOCALE, applyLocale, isLocaleCode } from '../i18n/registry';
+import { MOBILE_MAX_PX } from '../utils/constants';
+import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
+import { addCard } from '../utils/connectCards';
+import { DEFAULT_LOCALE, applyLocale, isLocaleCode, matchLocale } from '../i18n/registry';
 import { restore as restoreQueues, type QueuedMessage } from '../utils/messageQueue';
 
 /** Settings sections, in the order the settings nav shows them. */
 export type SettingsSection =
     | 'general'
     | 'setup'
+    | 'mode'
     | 'model'
+    | 'features'
+    | 'images'
     | 'permissions'
     | 'skills'
     | 'connectors'
+    | 'messaging'
+    | 'devices'
+    | 'automations'
     | 'memory'
     | 'privacy'
     | 'notifications'
     | 'voice'
-    | 'advanced';
+    | 'advanced'
+    | 'developer'
+    | 'about';
+
+export interface SettingsJump {
+    section: SettingsSection;
+    /** CSS selector for the setting inside that section. */
+    target: string;
+    /** The tab that sent the user here, offered as the way back; none from outside Settings. */
+    from?: SettingsSection;
+}
 
 /**
  * Read a UI preference, saying so when the store is unreadable.
@@ -88,26 +109,47 @@ export function readLocale(): string {
     }
     const system = typeof navigator === 'undefined' ? [] : (navigator.languages?.length ? navigator.languages : [navigator.language]);
     for (const tag of system) {
-        const code = (tag ?? '').split('-')[0].toLowerCase();
-        if (isLocaleCode(code)) return code;
+        const code = matchLocale(tag ?? '');
+        if (code) return code;
     }
     return DEFAULT_LOCALE;
 }
 
 /** Persist a UI preference. Never throws: a zustand setter must still update state. */
-function writePref(key: string, value: string): void {
+function writePref(key: string, value: string): boolean {
     try {
         localStorage.setItem(key, value);
+        return true;
     } catch (err) {
         log.system.warn(
             `Preference "${key}" not saved -- it will reset on reload. ` +
                 'localStorage is blocked -- check private-browsing or site-data settings.',
             err,
         );
+        return false;
     }
 }
 
 const QUEUES_KEY = 'gaia-chat-message-queues';
+const QUEUES_RETURNING_KEY = 'gaia-chat-queues-returning-to-draft';
+// If saving Stop fails, don't put that chat's sendable queue back on disk.
+const memoryOnlyQueues = new Set<string>();
+
+function writeQueues(queues: Record<string, QueuedMessage[]>): void {
+    const saved = Object.fromEntries(Object.entries(queues).filter(([id]) => !memoryOnlyQueues.has(id)));
+    writePref(QUEUES_KEY, JSON.stringify(saved));
+}
+
+function readQueuesReturningToDraft(): string[] {
+    try {
+        const saved: unknown = JSON.parse(readPref(QUEUES_RETURNING_KEY, '[]'));
+        if (Array.isArray(saved) && saved.every((id) => typeof id === 'string')) return saved;
+        log.system.warn('Saved queue stop requests are not a list of chat IDs.');
+    } catch (err) {
+        log.system.warn('Could not read saved queue stop requests.', err);
+    }
+    return [];
+}
 
 /** Queued messages saved before a reload; unreadable ones are reported, not guessed at. */
 function readQueues(): Record<string, QueuedMessage[]> {
@@ -166,7 +208,7 @@ interface ChatState {
     // Sessions
     sessions: Session[];
     currentSessionId: string | null;
-    /** IDs of sessions with a pending backend delete — filtered from poll results. */
+    /** IDs of sessions whose backend delete is in flight; polls must not resurrect them. */
     pendingDeleteIds: string[];
     setSessions: (sessions: Session[]) => void;
     setCurrentSession: (id: string | null) => void;
@@ -198,6 +240,9 @@ interface ChatState {
     /** Chats whose queued message found the chat busy, waiting a moment before trying again. */
     queueHolds: Record<string, boolean>;
     setQueueHold: (sessionId: string, hold: boolean) => void;
+    /** Stop returns these chats' pending messages to the composer instead of sending them. */
+    queuesReturningToDraft: string[];
+    setQueueReturningToDraft: (sessionId: string, returning: boolean) => boolean;
 
     // Messages (for current session)
     messages: Message[];
@@ -228,9 +273,15 @@ interface ChatState {
     updateLastToolStep: (updates: Partial<AgentStep>) => void;
     /** Note a skill_use event; with a step, add it before the running tool call that brought the skill in. */
     addSkillStep: (step: AgentStep | null) => void;
+    /** Add a finished step before the running tool call it happened inside, so steps stay in time order. */
+    addStepBeforeRunningCall: (step: AgentStep) => void;
     /** Counts skill_use events, so the session panel's Skills section re-reads mid-reply. */
     skillUses: number;
     clearAgentSteps: () => void;
+    /** GAIA's reaction to her latest finished reply, and when it was set. It outlives the reply so a short one can't cut it off; the eyes play it only while fresh. */
+    gaiaMood: { mood: EyesMood; at: number } | null;
+    /** Note the reaction to a finished reply; null or a word the eyes can't draw is ignored. */
+    setGaiaMood: (word: string | null | undefined) => void;
     /** What the model is doing right now, from the latest phase status event; null before one arrives. */
     liveStatus: string | null;
     /** The backend's phase for `liveStatus` (`loading_model`, `reasoning`, `tool`…); null when it sent none. */
@@ -276,7 +327,12 @@ interface ChatState {
     systemStatus: SystemStatus | null;
     backendConnected: boolean;
     setSystemStatus: (status: SystemStatus | null) => void;
+    /** Forget a failed download on the server, then clear it from the status. */
+    dismissDownloadFailure: (modelName: string) => Promise<void>;
     setBackendConnected: (connected: boolean) => void;
+    /** A message got no start from GAIA in time; cleared once a status check answers. */
+    backendStalled: boolean;
+    setBackendStalled: (stalled: boolean) => void;
 
     // UI state
     /** What the user picked; `theme` is what is painted. */
@@ -284,6 +340,8 @@ interface ChatState {
     theme: 'light' | 'dark';
     showDocLibrary: boolean;
     showFileBrowser: boolean;
+    /** The file browser was opened from the document library, so closing it goes back there. */
+    fileBrowserFromLibrary: boolean;
     /** Open settings section, or null when settings is closed. */
     settingsSection: SettingsSection | null;
     /** Setup was asked to run again from Settings. */
@@ -291,7 +349,14 @@ interface ChatState {
     runSetupAgain: (on: boolean) => void;
     /** Provider tab Settings > Model opens on; null follows the active model. */
     settingsProvider: ProviderId | null;
+    /** The connector Settings › Connectors opens at, if one was asked for. */
+    settingsConnector: string | null;
+    /** A setting to scroll to in the open section, and the section that sent the user there. */
+    settingsJump: SettingsJump | null;
+    /** The section Settings was last closed on, so it reopens there this session. */
+    lastSettingsSection: SettingsSection;
     showMemoryDashboard: boolean;
+    showUsageDashboard: boolean;
     showSchedules: boolean;
     /** Permission mode picked on the new-chat screen, applied when the chat is created. */
     draftPermissionMode: PermissionMode;
@@ -305,6 +370,13 @@ interface ChatState {
     draftDocumentIds: string[];
     /** The next new chat is created private, so its first message is never remembered. */
     draftPrivate: boolean;
+    /** The next new chat starts with the internet on; off keeps even its first turn offline. */
+    draftInternet: boolean;
+    /**
+     * Research mode, per chat: while on, each message is sent as a `/research`
+     * turn. The new-chat screen's choice is kept under `NEW_CHAT_RESEARCH`.
+     */
+    research: Record<string, boolean>;
     /** A folder the next new chat may read and write from its first message. */
     draftFolder: string | null;
     sidebarOpen: boolean;
@@ -324,10 +396,19 @@ interface ChatState {
     /** Re-resolve a `system` preference after the OS appearance changed. */
     syncSystemTheme: () => void;
     setShowDocLibrary: (show: boolean) => void;
+    /** Closing returns to the document library when that is where it was opened from. */
     setShowFileBrowser: (show: boolean) => void;
+    /** Swap the document library for the file browser, to come back to on close. */
+    openFileBrowserFromLibrary: () => void;
+    /** Close the file browser without going back to the library, e.g. to start a chat. */
+    leaveFileBrowser: () => void;
     openSettings: (section?: SettingsSection, provider?: ProviderId) => void;
+    /** Open Settings › Connectors with *connectorId*'s tile open. */
+    openConnectorSettings: (connectorId: string) => void;
+    jumpToSetting: (jump: SettingsJump, provider?: ProviderId) => void;
     closeSettings: () => void;
     setShowMemoryDashboard: (show: boolean) => void;
+    setShowUsageDashboard: (show: boolean) => void;
     setShowSchedules: (show: boolean) => void;
     /** The user's pick on the new-chat chip. */
     setDraftPermissionMode: (mode: PermissionMode) => void;
@@ -336,6 +417,14 @@ interface ChatState {
     /** After a chat is created: the next draft starts from the default again. */
     resetDraftPermissionMode: () => void;
     setDraftPrivate: (on: boolean) => void;
+    setDraftInternet: (on: boolean) => void;
+    /** `sessionId` null is the new-chat screen. */
+    setResearch: (sessionId: string | null, on: boolean) => void;
+    /**
+     * A chat just started with *firstMessage*: it takes the new-chat screen's
+     * Research choice only when that message went out as a research turn.
+     */
+    adoptDraftResearch: (sessionId: string, firstMessage: string) => void;
     setDraftFolder: (path: string | null) => void;
     addDraftDocuments: (ids: string[]) => void;
     removeDraftDocument: (id: string) => void;
@@ -347,8 +436,37 @@ interface ChatState {
     setPendingPrompt: (prompt: PendingPrompt | null) => void;
 }
 
-/** The sidebar's Memory, Scheduled tasks and Documents: opening one closes the others. */
-const NO_DESTINATION = { showMemoryDashboard: false, showSchedules: false, showDocLibrary: false };
+const removedListeners = new Set<(id: string) => void>();
+
+/** Run `listener` with each chat's id when the user deletes it. Returns its unsubscribe. */
+export function onSessionRemoved(listener: (id: string) => void): () => void {
+    removedListeners.add(listener);
+    return () => removedListeners.delete(listener);
+}
+
+/** The sidebar's Memory, Usage, Scheduled tasks and Documents: opening one closes the others. */
+const NO_DESTINATION = { showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false, showDocLibrary: false };
+
+/** The key in `research` for the new-chat screen, which has no session yet. */
+export const NEW_CHAT_RESEARCH = '';
+
+/** Whether research mode is on for *sessionId* (null: the new-chat screen). */
+export function researchOn(state: Pick<ChatState, 'research'>, sessionId: string | null): boolean {
+    return !!state.research[sessionId ?? NEW_CHAT_RESEARCH];
+}
+
+/** *steps* with *step* just before the last tool call if it is still running, else at the end. */
+function beforeRunningCall(steps: AgentStep[], step: AgentStep): AgentStep[] {
+    const next = [...steps];
+    let at = next.length;
+    for (let i = next.length - 1; i >= 0; i--) {
+        if (next[i].type !== 'tool') continue;
+        if (next[i].active) at = i;
+        break;
+    }
+    next.splice(at, 0, step);
+    return next;
+}
 
 export const useChatStore = create<ChatState>((set, get) => ({
     agents: [],
@@ -392,7 +510,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             const messageQueues = { ...state.messageQueues };
             if (after.length) messageQueues[sessionId] = after;
             else delete messageQueues[sessionId];
-            writePref(QUEUES_KEY, JSON.stringify(messageQueues));
+            writeQueues(messageQueues);
             return { messageQueues };
         }),
     queueHolds: {},
@@ -404,6 +522,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
             else delete queueHolds[sessionId];
             return { queueHolds };
         }),
+    queuesReturningToDraft: readQueuesReturningToDraft(),
+    setQueueReturningToDraft: (sessionId, returning) => {
+        const state = get();
+        if (state.queuesReturningToDraft.includes(sessionId) === returning) return !memoryOnlyQueues.has(sessionId);
+        const queuesReturningToDraft = returning
+            ? [...state.queuesReturningToDraft, sessionId]
+            : state.queuesReturningToDraft.filter((id) => id !== sessionId);
+        const saved = writePref(QUEUES_RETURNING_KEY, JSON.stringify(queuesReturningToDraft));
+        if (returning && !saved) {
+            memoryOnlyQueues.add(sessionId);
+            writeQueues(state.messageQueues);
+        } else {
+            memoryOnlyQueues.delete(sessionId);
+        }
+        set({ queuesReturningToDraft });
+        return saved;
+    },
     setSessions: (sessions) =>
         set((state) => ({
             // Filter out any sessions that are pending backend deletion so poll
@@ -412,12 +547,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
         })),
     // Opening a chat leaves Memory and closes Scheduled tasks.
     setCurrentSession: (id) => set(id
-        ? { currentSessionId: id, showMemoryDashboard: false, showSchedules: false }
+        ? { currentSessionId: id, showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false }
         : { currentSessionId: id }),
     addSession: (session) =>
         set((state) => ({ sessions: [session, ...state.sessions] })),
-    // The chat's queued messages go with it; the delete button says so first.
-    removeSession: (id) =>
+    // Queued messages go with the chat when its pending delete commits; Undo keeps them queued.
+    removeSession: (id) => {
+        memoryOnlyQueues.delete(id);
         set((state) => {
             const next: Partial<ChatState> = {
                 sessions: state.sessions.filter((s) => s.id !== id),
@@ -427,7 +563,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             if (state.messageQueues[id]) {
                 const messageQueues = { ...state.messageQueues };
                 delete messageQueues[id];
-                writePref(QUEUES_KEY, JSON.stringify(messageQueues));
+                writeQueues(messageQueues);
                 next.messageQueues = messageQueues;
             }
             if (state.queueHolds[id]) {
@@ -435,8 +571,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 delete queueHolds[id];
                 next.queueHolds = queueHolds;
             }
+            if (state.queuesReturningToDraft.includes(id)) {
+                next.queuesReturningToDraft = state.queuesReturningToDraft.filter((sessionId) => sessionId !== id);
+                writePref(QUEUES_RETURNING_KEY, JSON.stringify(next.queuesReturningToDraft));
+            }
             return next;
-        }),
+        });
+        for (const listener of removedListeners) listener(id);
+    },
     updateSessionInList: (id, updates) =>
         set((state) => ({
             sessions: state.sessions.map((s) => (s.id === id ? { ...s, ...updates } : s)),
@@ -467,10 +609,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Streaming
     isStreaming: false,
     streamingContent: '',
-    setStreaming: (streaming) => set({ isStreaming: streaming }),
+    // A new turn starts without the last reply's mood, so its eyes react to the new message.
+    setStreaming: (streaming) => set(streaming ? { isStreaming: true, gaiaMood: null } : { isStreaming: false }),
     setStreamContent: (content) => set({ streamingContent: content }),
     clearStreamContent: () => set({ streamingContent: '' }),
-    resetStreaming: () => set({ isStreaming: false, streamingContent: '', agentSteps: [], cards: [], liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
+    resetStreaming: () => set({ isStreaming: false, streamingContent: '', agentSteps: [], cards: [], gaiaMood: null, liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
 
     // Agent activity
     agentSteps: [],
@@ -498,11 +641,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
             const steps = [...state.agentSteps];
             const last = steps[steps.length - 1];
             if (last.type !== 'thinking') return state;
+            const prior = last.detail ?? '';
+            // Streamed pieces carry their own spacing; a closed thought ends with a break, as in consolidateSteps.
+            const gap = !last.active && last.latencyMs != null && /\S$/.test(prior) && /^\S/.test(content) ? '\n\n' : '';
             steps[steps.length - 1] = {
                 ...last,
-                // Streamed pieces carry their own spacing, as the saved turn joins them.
-                detail: (last.detail ?? '') + content,
+                detail: prior + gap + content,
                 active: true,
+                latencyMs: undefined,
             };
             return { agentSteps: steps };
         }),
@@ -523,18 +669,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
     addSkillStep: (step) =>
         set((state) => {
             if (!step) return { skillUses: state.skillUses + 1 };
-            const steps = [...state.agentSteps];
-            let at = steps.length;
-            for (let i = steps.length - 1; i >= 0; i--) {
-                if (steps[i].type !== 'tool') continue;
-                if (steps[i].active) at = i;
-                break;
-            }
-            steps.splice(at, 0, step);
-            return { agentSteps: steps, skillUses: state.skillUses + 1 };
+            return { agentSteps: beforeRunningCall(state.agentSteps, step), skillUses: state.skillUses + 1 };
         }),
+    addStepBeforeRunningCall: (step) =>
+        set((state) => ({ agentSteps: beforeRunningCall(state.agentSteps, step) })),
     skillUses: 0,
     clearAgentSteps: () => set({ agentSteps: [], liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
+    gaiaMood: null,
+    setGaiaMood: (word) => {
+        const mood = asEyesMood(word);
+        if (mood) set({ gaiaMood: { mood, at: Date.now() } });
+    },
     liveStatus: null,
     livePhase: null,
     setLiveStatus: (status, phase = null) => set({ liveStatus: status, livePhase: phase }),
@@ -587,7 +732,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Streaming cards (#2108)
     cards: [],
     appendCard: (card) =>
-        set((state) => ({ cards: [...state.cards, card] })),
+        set((state) => ({ cards: addCard(state.cards, card) })),
     clearCards: () => set({ cards: [] }),
 
     // Documents
@@ -598,18 +743,33 @@ export const useChatStore = create<ChatState>((set, get) => ({
     systemStatus: null,
     backendConnected: true, // Assume connected until proven otherwise
     setSystemStatus: (status) => set({ systemStatus: status }),
+    dismissDownloadFailure: async (modelName) => {
+        await api.dismissDownloadFailure(modelName);
+        set((state) => {
+            const status = state.systemStatus;
+            if (!status || status.download_progress?.state !== 'error') return state;
+            return { systemStatus: { ...status, download_progress: null } };
+        });
+    },
     setBackendConnected: (connected) => set({ backendConnected: connected }),
+    backendStalled: false,
+    setBackendStalled: (stalled) => set({ backendStalled: stalled }),
 
     // UI
     themePreference: readThemePreference(),
     theme: resolveTheme(readThemePreference()),
     showDocLibrary: false,
     showFileBrowser: false,
+    fileBrowserFromLibrary: false,
     settingsSection: null,
     setupAgain: false,
     runSetupAgain: (on) => set({ setupAgain: on }),
     settingsProvider: null,
+    settingsConnector: null,
+    settingsJump: null,
+    lastSettingsSection: 'general',
     showMemoryDashboard: false,
+    showUsageDashboard: false,
     showSchedules: false,
     draftPermissionMode: 'ask',
     draftPermissionModeChosen: false,
@@ -617,6 +777,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     defaultPermissionModeKnown: false,
     draftDocumentIds: [],
     draftPrivate: false,
+    draftInternet: true,
+    research: {},
     draftFolder: null,
     setThemePreference: (pref) => {
         writePref('gaia-chat-theme', pref);
@@ -652,17 +814,47 @@ export const useChatStore = create<ChatState>((set, get) => ({
         writePref('gaia-chat-palette', 'custom');
         set({ customColors: colors, palette: 'custom' });
     },
-    sidebarOpen: typeof window !== 'undefined' ? window.innerWidth > 768 : true,
+    sidebarOpen: typeof window !== 'undefined' ? window.innerWidth > MOBILE_MAX_PX : true,
     sidebarCollapsed: readPref('gaia-chat-sidebar-collapsed', 'false') === 'true',
     isLoadingMessages: false,
     pendingPrompt: null,
     setShowDocLibrary: (show) =>
         set(show ? { ...NO_DESTINATION, showDocLibrary: true } : { showDocLibrary: false }),
-    setShowFileBrowser: (show) => set({ showFileBrowser: show }),
-    openSettings: (section = 'general', provider) => set({ settingsSection: section, settingsProvider: provider ?? null }),
-    closeSettings: () => set({ settingsSection: null, settingsProvider: null }),
+    setShowFileBrowser: (show) => {
+        if (show) {
+            set({ showFileBrowser: true });
+            return;
+        }
+        const backToLibrary = get().fileBrowserFromLibrary;
+        set({ showFileBrowser: false, fileBrowserFromLibrary: false });
+        if (backToLibrary) get().setShowDocLibrary(true);
+    },
+    openFileBrowserFromLibrary: () => set({ showDocLibrary: false, showFileBrowser: true, fileBrowserFromLibrary: true }),
+    leaveFileBrowser: () => set({ showFileBrowser: false, fileBrowserFromLibrary: false }),
+    openSettings: (section, provider) => set((s) => ({
+        settingsSection: section ?? s.lastSettingsSection,
+        settingsProvider: provider ?? null,
+        settingsConnector: null,
+        settingsJump: null,
+    })),
+    openConnectorSettings: (connectorId) => set({
+        settingsSection: 'connectors',
+        settingsProvider: null,
+        settingsConnector: connectorId,
+        settingsJump: null,
+    }),
+    jumpToSetting: (jump, provider) => set({ settingsSection: jump.section, settingsProvider: provider ?? null, settingsConnector: null, settingsJump: jump }),
+    closeSettings: () => set((s) => ({
+        settingsSection: null,
+        settingsProvider: null,
+        settingsConnector: null,
+        settingsJump: null,
+        lastSettingsSection: s.settingsSection ?? s.lastSettingsSection,
+    })),
     setShowMemoryDashboard: (show) =>
         set(show ? { ...NO_DESTINATION, showMemoryDashboard: true } : { showMemoryDashboard: false }),
+    setShowUsageDashboard: (show) =>
+        set(show ? { ...NO_DESTINATION, showUsageDashboard: true } : { showUsageDashboard: false }),
     setShowSchedules: (show) =>
         set(show ? { ...NO_DESTINATION, showSchedules: true } : { showSchedules: false }),
     setDraftPermissionMode: (mode) => set({ draftPermissionMode: mode, draftPermissionModeChosen: true }),
@@ -679,6 +871,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
     resetDraftPermissionMode: () =>
         set((state) => ({ draftPermissionMode: state.defaultPermissionMode, draftPermissionModeChosen: false })),
     setDraftPrivate: (on) => set({ draftPrivate: on }),
+    setDraftInternet: (on) => set({ draftInternet: on }),
+    adoptDraftResearch: (sessionId, firstMessage) => set((state) => {
+        if (!state.research[NEW_CHAT_RESEARCH] || !isResearchMessage(firstMessage)) return {};
+        const research = { ...state.research, [sessionId]: true };
+        delete research[NEW_CHAT_RESEARCH];
+        return { research };
+    }),
+    setResearch: (sessionId, on) => set((state) => {
+        const research = { ...state.research };
+        const key = sessionId ?? NEW_CHAT_RESEARCH;
+        if (on) research[key] = true;
+        else delete research[key];
+        return { research };
+    }),
     setDraftFolder: (path) => set({ draftFolder: path }),
     addDraftDocuments: (ids) =>
         set((state) => {

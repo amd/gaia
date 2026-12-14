@@ -2,7 +2,7 @@
 name: daily-brief
 description: Compose a short briefing from several sources at once — headlines, tracked topics, and the user's own open items — as one digest instead of separate answers. Use when the user asks for a briefing, a digest, a rundown, or "what do I need to know today".
 license: MIT
-version: 1.0.0
+version: 1.0.1
 metadata:
   gaia:
     security_tier: community
@@ -54,7 +54,7 @@ The user picks the sections. A good default:
 - **It is not delivered to you — you ask for it.** The flagship version of this
   idea (arrives at 7am as a voice note on Telegram) needs two things GAIA does
   not have yet: `gaia schedule add` wired to run a skill directly (the flag
-  exists but is rejected — see [#1019](https://github.com/amd/gaia/issues/1019)),
+  exists but is rejected — see [#6470](https://github.com/amd/gaia/issues/6470)),
   and Telegram voice-note support. Text-to-speech already exists as the
   `text_to_speech` agent tool. See the guide for what would unblock it.
 - Headlines come from `search_web` (DuckDuckGo), not a curated news API, so

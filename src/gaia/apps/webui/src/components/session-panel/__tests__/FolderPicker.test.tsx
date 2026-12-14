@@ -3,13 +3,20 @@
 
 /** GAIA's own folder picker, used by the web version: hidden folders stay out of the way. */
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FolderPicker } from '../FolderPicker';
 import * as api from '../../../services/api';
+import { useChatStore } from '../../../stores/chatStore';
 import type { BrowseResponse, FileEntry } from '../../../types';
 
-vi.mock('../../../services/api');
+vi.mock('../../../services/api', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../../services/api')>();
+    return {
+        ...actual,
+        browseFiles: vi.fn(),
+    };
+});
 
 const folder = (name: string): FileEntry => ({
     name, path: `/home/u/${name}`, type: 'folder', size: 0, extension: null, modified: null,
@@ -22,6 +29,10 @@ const listing = (entries: FileEntry[], current_path = '/home/u'): BrowseResponse
 const list = () => screen.getByRole('list');
 
 beforeEach(() => vi.clearAllMocks());
+afterEach(() => {
+    act(() => useChatStore.getState().setLocale('en'));
+    localStorage.removeItem('gaia-chat-locale');
+});
 
 describe('FolderPicker', () => {
     it('hides dot folders until Show hidden is on', async () => {
@@ -72,6 +83,19 @@ describe('FolderPicker', () => {
         expect(onPick).toHaveBeenCalledWith('/home/u/.ssh');
     });
 
+    it('says why a folder cannot be used and disables Use this folder', async () => {
+        const why = "GAIA can't be given /home/u: it is your home directory. Pick a narrower folder.";
+        vi.mocked(api.browseFiles).mockResolvedValue({ ...listing([folder('Documents')]), folder_refusal: why });
+        const onPick = vi.fn();
+        render(<FolderPicker onPick={onPick} onClose={vi.fn()} />);
+
+        expect(await screen.findByText(why)).toBeInTheDocument();
+        const use = screen.getByRole('button', { name: 'Use this folder' });
+        expect(use).toBeDisabled();
+        fireEvent.click(use);
+        expect(onPick).not.toHaveBeenCalled();
+    });
+
     it('starts with hidden folders tucked away each time it opens', async () => {
         vi.mocked(api.browseFiles).mockResolvedValue(listing([folder('.config'), folder('Documents')]));
         const { unmount } = render(<FolderPicker onPick={vi.fn()} onClose={vi.fn()} />);
@@ -80,5 +104,52 @@ describe('FolderPicker', () => {
 
         render(<FolderPicker onPick={vi.fn()} onClose={vi.fn()} />);
         expect(await screen.findByRole('checkbox', { name: 'Show hidden' })).not.toBeChecked();
+    });
+
+    it('localizes structured browse errors and falls back with dir="auto" in Arabic', async () => {
+        act(() => useChatStore.getState().setLocale('ar'));
+        vi.mocked(api.browseFiles).mockResolvedValueOnce(listing([folder('docs')]));
+        render(<FolderPicker onPick={vi.fn()} onClose={vi.fn()} />);
+        const input = await screen.findByLabelText(/مسار المجلد/);
+
+        vi.mocked(api.browseFiles).mockRejectedValueOnce(
+            new api.ApiError('Directory not found', 404, 'Directory not found', 'directory_not_found'),
+        );
+        fireEvent.change(input, { target: { value: '/home/u/missing' } });
+        fireEvent.click(screen.getByRole('button', { name: /انتقال/ }));
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent('المجلد غير موجود');
+        expect(alert.querySelector('.i18n-gloss')).toHaveTextContent('(Directory not found)');
+
+        vi.mocked(api.browseFiles).mockRejectedValueOnce(
+            new api.ApiError('Access restricted to files under: /home/u', 403, 'Access restricted to files under: /home/u', null),
+        );
+        fireEvent.change(input, { target: { value: '/etc' } });
+        fireEvent.click(screen.getByRole('button', { name: /انتقال/ }));
+
+        const fallback = await screen.findByRole('alert');
+        expect(fallback).toHaveTextContent('Access restricted to files under: /home/u');
+        expect(fallback).toHaveAttribute('dir', 'auto');
+    });
+
+    it('localizes structured folder refusals with LTR-isolated paths in Arabic', async () => {
+        act(() => useChatStore.getState().setLocale('ar'));
+        vi.mocked(api.browseFiles).mockResolvedValue({
+            ...listing([folder('sub')], '/tmp/gaia/home/docs'),
+            folder_refusal: "GAIA can't be given /tmp/gaia/home/docs: it is inside the protected directory '/tmp/gaia/home'. Pick a narrower folder.",
+            folder_refusal_detail: {
+                code: 'inside_protected',
+                target: '/tmp/gaia/home/docs',
+                protected_path: '/tmp/gaia/home',
+            },
+        } as BrowseResponse);
+
+        render(<FolderPicker onPick={vi.fn()} onClose={vi.fn()} />);
+        const status = await screen.findByRole('status');
+        expect(status).toHaveTextContent('لا يمكن منح GAIA المجلد');
+        const bdis = Array.from(status.querySelectorAll('bdi[dir="ltr"]')).map((el) => el.textContent);
+        expect(bdis).toContain('/tmp/gaia/home/docs');
+        expect(bdis).toContain('/tmp/gaia/home');
     });
 });

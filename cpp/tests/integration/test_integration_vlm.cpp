@@ -32,10 +32,10 @@
 #define GAIA_TEST_FIXTURES_DIR "cpp/tests/fixtures"
 #endif
 
-// Pinned Lemonade version — must match src/gaia/version.py::LEMONADE_VERSION.
 // AC-23: integration tests assert server version matches the GAIA-pinned value.
+// CMake reads it from src/gaia/version.py::LEMONADE_VERSION.
 #ifndef GAIA_PINNED_LEMONADE_VERSION
-#define GAIA_PINNED_LEMONADE_VERSION "10.0.0"
+#error "GAIA_PINNED_LEMONADE_VERSION must come from src/gaia/version.py via CMake"
 #endif
 
 namespace {
@@ -49,8 +49,8 @@ std::string testVlmModel() {
 }
 
 int envInt(const char* name, int fallback) {
-    const char* v = std::getenv(name);
-    if (!v || !*v) return fallback;
+    const std::string v = gaia::getEnvVar(name);
+    if (v.empty()) return fallback;
     try {
         return std::stoi(v);
     } catch (const std::invalid_argument&) {

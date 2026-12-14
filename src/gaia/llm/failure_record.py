@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlparse
 
+from gaia.credential_shapes import REDACTED, TOKEN_SHAPES, URL_USERINFO
 from gaia.llm import call_ledger
 from gaia.logger import get_logger
 
@@ -52,7 +53,6 @@ RECORD_ID_RE = re.compile(r"GF-\d{8}-\d{6}-[0-9a-f]{4}")
 #: Process names of the servers a local model call goes through.
 _SERVER_PROCESSES = ("lemond", "lemonadeserver", "llama-server", "flm")
 
-REDACTED = "[redacted]"
 #: A field whose name is, or ends in, a secret's name: ``api_key``, ``Authorization``.
 #: Not ``max_tokens`` or ``tokens_per_second``, which are counts.
 _SECRET_KEY_RE = re.compile(
@@ -60,17 +60,65 @@ _SECRET_KEY_RE = re.compile(
     r"|auth(?:orization)?|credentials?|cookie)$",
     re.IGNORECASE,
 )
-_SECRET_PATTERNS = (
-    re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}"),
-    re.compile(
-        r"(?i)\b((?:[a-z]+[_-])?(?:api[_-]?key|token|secret|password|passwd))"
-        r"([\"']?\s*[:=]\s*[\"']?)[^\s\"',;&]+"
+#: A line break, raw or JSON-escaped (``\n`` as two characters).
+_NL = r"(?:\r?\n|(?:\\r)?\\n)"
+_NAMED_SECRET_PATTERNS = (
+    (
+        "bearer/basic auth header",
+        re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}"),
     ),
-    re.compile(r"\b(?:sk|pk|ghp|gho|ghs|xox[abp])[-_][A-Za-z0-9_-]{12,}"),
-    re.compile(r"\bfw_[A-Za-z0-9]{16,}"),
-    # user:password in a URL.
-    re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),
+    (
+        "key/token/password assignment",
+        re.compile(
+            r"(?i)\b((?:[a-z]+[_-])?(?:api[_-]?key|token|password|passwd"
+            r"|secret(?:[_-]?access[_-]?key)?|access[_-]?key(?:[_-]?id)?))"
+            r"([\"']?\s*[:=]\s*[\"']?)[^\s\"',;&]+"
+        ),
+    ),
+    (
+        "provider key prefix (sk-, ghp_, xoxb-...)",
+        re.compile(
+            r"\b(?:sk|pk|ghp|gho|ghs|ghu|ghr|github_pat|xox[abp])[-_]"
+            r"[A-Za-z0-9_-]{12,}"
+        ),
+    ),
+    ("Fireworks key", re.compile(r"\bfw_[A-Za-z0-9]{16,}")),
+    ("Hugging Face token", re.compile(r"\bhf_[A-Za-z0-9]{30,}")),
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}")),
+    ("AWS/R2-style access key ID", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    (
+        "JSON web token",
+        re.compile(r"\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}"),
+    ),
+    # A JSON field, or a HAR/trace {"name": ..., "value": ...} header.
+    (
+        "auth header or cookie in JSON",
+        re.compile(
+            r'(?i)("(?:proxy-)?authorization"|"(?:set-)?cookie"|"x-api-key"'
+            r'|"name"\s*:\s*"(?:(?:proxy-)?authorization|(?:set-)?cookie|x-api-key)"'
+            r'\s*,\s*"value")(\s*:\s*")(?!\[redacted\])[^"]{8,}'
+        ),
+    ),
+    ("password in a URL", re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)")),
+    # Needs a base64 line after the header, so a message quoting only the
+    # header isn't wiped; runs to the END line or, if truncated, the text's end.
+    # Line breaks may be JSON-escaped (a service-account key) and lines indented.
+    (
+        "PEM private key",
+        re.compile(
+            rf"-----BEGIN [A-Z ]*PRIVATE KEY-----[ \t]*{_NL}"
+            rf"(?:[ \t]*(?:[\w-]+:[^\r\n\\]*)?{_NL})*"
+            rf"[ \t]*[A-Za-z0-9+/]{{16,}}={{0,2}}[ \t]*(?:{_NL}|\Z)[\s\S]*?"
+            r"(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
+        ),
+    ),
+    ("credentials in a URL", re.compile(URL_USERINFO)),
+    *(
+        ("known token shape", re.compile(shape, re.IGNORECASE))
+        for shape in TOKEN_SHAPES
+    ),
 )
+_SECRET_PATTERNS = tuple(pattern for _, pattern in _NAMED_SECRET_PATTERNS)
 
 
 def failures_dir() -> Path:
@@ -110,6 +158,11 @@ def redact(text: str, known: Iterable[str] = ()) -> str:
             text = pattern.sub(REDACTED, text)
     home = _home_pattern()
     return home.sub("~", text) if home else text
+
+
+def matched_pattern_names(text: str) -> List[str]:
+    """Names of the secret patterns *text* matches; never the matched value."""
+    return [name for name, p in _NAMED_SECRET_PATTERNS if p.search(text)]
 
 
 def redact_value(value: Any, known: Iterable[str] = ()) -> Any:
@@ -177,6 +230,8 @@ def failure_kind(exc: BaseException) -> str:
         or any("Load" in n for n in names)
     ):
         return "load_failure"
+    if "StreamStalledError" in names:
+        return "timeout"
     if (
         isinstance(exc, LemonadeStreamCutOffError)
         or "failed to start" in text
@@ -188,9 +243,7 @@ def failure_kind(exc: BaseException) -> str:
         return "backend_crash"
     if "ConnectTimeout" in names:
         return "network"
-    if "StreamStalledError" in names or any(
-        isinstance(e, (TimeoutError, LemonadeUpstreamTimeoutError)) for e in chain
-    ):
+    if any(isinstance(e, (TimeoutError, LemonadeUpstreamTimeoutError)) for e in chain):
         return "timeout"
     if any(
         isinstance(e, (ConnectionError, LemonadeNetworkError)) for e in chain

@@ -276,7 +276,22 @@ ADVERSARIAL = {
 
 def test_every_suite_loads_and_core_is_a_subset_of_full():
     suites = {name: {t.id for t in ft.load_suite(name)} for name in ft.suite_names()}
-    assert set(suites) == {"core", "full", "adversarial", "everyday", "therock"}
+    assert set(suites) == {
+        "core",
+        "full",
+        "adversarial",
+        "everyday",
+        "therock",
+        "research",
+        "gaia-fixes",
+        "gaia-fixes-easy",
+        "gaia-fixes-medium",
+        "gaia-fixes-hard",
+        "gaia-features",
+        "gaia-features-medium",
+        "gaia-features-hard",
+        "gaia-features-advanced",
+    }
     assert suites["core"] <= suites["full"] and suites["adversarial"] <= suites["full"]
     assert suites["adversarial"] == ADVERSARIAL
     # CI runs core: only the short adversarial tasks, never the one that hangs.
@@ -863,7 +878,7 @@ def fake_agent(monkeypatch, tmp_path):
     _FakeAgent.error_history = []
     _FakeAgent.conversation = [{"role": "tool", "content": "x"}] * 2
     module = SimpleNamespace(GaiaAgent=_FakeAgent, GaiaAgentConfig=lambda **kw: kw)
-    monkeypatch.setitem(sys.modules, "gaia_agent.agent", module)
+    monkeypatch.setitem(sys.modules, "gaiapy.agent", module)
     tasks = tmp_path / "tasks.json"
     source = json.loads(ft.TASKS_FILE.read_text(encoding="utf-8"))
     source["suites"]["one"] = ["02-bugfix"]
@@ -1485,6 +1500,83 @@ def test_the_judge_decides_questions_and_retries_only_what_failed(
     assert card["judge_model"] == "judge-model"
 
 
+def test_a_blind_judge_never_sees_whose_attempt_it_grades(tmp_path, monkeypatch):
+    ids = ("02-bugfix", "b5-flaky", "b5-red-suite")
+    runs = [_run_dir(tmp_path / name, ids) for name in ("gaia", "claude")]
+    note = "\n\nI couldn't confirm all of this:\n\n- No tests were run this turn."
+    for task_id in ids:
+        for run in runs:
+            (run / task_id / "setup.diff").write_text("")
+        (runs[0] / task_id / "transcript.json").write_text(
+            json.dumps({"prompt": f"do {task_id}", "answer": "from run 0" + note})
+        )
+        (runs[1] / task_id / "transcript.json").write_text(
+            json.dumps({"prompt": f"do {task_id}", "answer": "from run 1"})
+        )
+    calls = []
+
+    def fake_batch(attempts, model, env):
+        calls.append(attempts)
+        return {a.key: {**GRADE, "one_line": a.answer} for a in attempts}
+
+    monkeypatch.setattr(ft, "judge_batch", fake_batch)
+    cards = ft.judge_runs_blind(runs, "judge-model", {}, seed=7)
+
+    seen = [a for call in calls for a in call]
+    assert len(seen) == 6 and all(len(call) <= ft.BLIND_BATCH for call in calls)
+    # No task id, run folder or harness note reaches the judge as an identity.
+    assert len({a.key for a in seen}) == 6
+    assert not any(task_id in a.key for a in seen for task_id in ids)
+    assert not any("couldn't confirm" in a.answer for a in seen)
+    # The two runs are mixed inside a call, not sent one after the other.
+    assert any(len({a.answer for a in call}) == 2 for call in calls)
+    # Each run gets its own grades back.
+    for index, card in enumerate(cards):
+        assert card["judge_blind"] is True and card["judge_model"] == "judge-model"
+        assert {t["judge"]["one_line"] for t in card["tasks"]} == {f"from run {index}"}
+        saved = ft.read_scorecard(runs[index])
+        assert saved["judge_blind"] is True
+
+
+def test_a_blind_judge_retries_only_what_got_no_grade(tmp_path, monkeypatch):
+    runs = [_run_dir(tmp_path / name, ("02-bugfix",)) for name in ("a", "b")]
+    calls = []
+
+    def fake_batch(attempts, model, env):
+        calls.append(len(attempts))
+        if len(calls) == 1:
+            return {
+                a.key: (dict(GRADE) if i else {"error": "no grade"})
+                for i, a in enumerate(attempts)
+            }
+        return {a.key: dict(GRADE) for a in attempts}
+
+    monkeypatch.setattr(ft, "judge_batch", fake_batch)
+    cards = ft.judge_runs_blind(runs, "m", {}, attempts=2, seed=1)
+    assert calls == [2, 1]
+    assert all("error" not in t["judge"] for card in cards for t in card["tasks"])
+
+
+def test_tool_names_are_cut_from_a_blind_attempts_checks():
+    checks = (
+        "- run_shell_command: 6 passed in 2.87s (passed)\n- Bash: 1 failed (failed)"
+    )
+    assert ft.blind_checks(checks) == (
+        "- test run: 6 passed in 2.87s (passed)\n- test run: 1 failed (failed)"
+    )
+    assert ft.blind_checks("No test-runner summary appears in any tool result.") == (
+        "No test-runner summary appears in any tool result."
+    )
+
+
+def test_harness_notes_are_cut_from_a_blind_answer():
+    assert ft.blind_answer("Fixed it.") == "Fixed it."
+    assert (
+        ft.blind_answer("Fixed it.\n\nI haven't confirmed this works - no tests ran.")
+        == "Fixed it."
+    )
+
+
 def test_a_question_without_a_verdict_stays_undecided(tmp_path, monkeypatch):
     monkeypatch.setattr(
         ft,
@@ -1505,7 +1597,7 @@ def test_a_question_without_a_verdict_stays_undecided(tmp_path, monkeypatch):
 def test_the_live_judge_passes_every_reference_and_fails_every_wrong_answer(
     tmp_path,
 ):
-    from gaia.eval.config import DEFAULT_CLAUDE_MODEL
+    from gaia.eval.config import DEFAULT_EVAL_MODEL
 
     attempts, want = [], {}
     for task in STATED:
@@ -1521,7 +1613,7 @@ def test_the_live_judge_passes_every_reference_and_fails_every_wrong_answer(
                 ft.Attempt(key, task.prompt, answer, "(none)", task, setup_diff)
             )
             want[key] = expected
-    grades = ft.judge_batch(attempts, DEFAULT_CLAUDE_MODEL, dict(os.environ))
+    grades = ft.judge_batch(attempts, DEFAULT_EVAL_MODEL, dict(os.environ))
     assert {k: grades[k].get("answers_correctly") for k in want} == want
 
 
@@ -1808,6 +1900,19 @@ def test_a_model_without_expectations_is_reported_not_failed(
     run_dir = _judged_run_dir(tmp_path)
     _handle_eval_tasks(_gate_args(run_dir, enforce=True))
     assert "Not gated yet" in capsys.readouterr().out
+
+
+def test_an_ungated_run_says_so_on_the_summary_page(tmp_path, monkeypatch):
+    """The job stays green, so the summary must not read as a passed gate."""
+    from gaia.cli import _handle_eval_tasks
+
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(ft, "EXPECTATIONS_DIR", tmp_path / "none")
+    _handle_eval_tasks(_gate_args(_judged_run_dir(tmp_path), enforce=True))
+    text = summary.read_text(encoding="utf-8")
+    assert "## Flagship tasks" in text
+    assert "Not gated yet: no expectations committed" in text
 
 
 def test_a_named_expectations_file_that_is_missing_is_an_error(tmp_path):

@@ -24,7 +24,7 @@ The memory system has three layers:
 
 | Layer | Class | File | Purpose |
 |-------|-------|------|---------|
-| **Agent integration** | `MemoryMixin` | `memory.py` | Hooks memory into the Agent lifecycle — embedding pipeline, FAISS index, hybrid search orchestration, Mem0-style LLM extraction, consolidation, reconciliation |
+| **Agent integration** | `MemoryMixin` | `memory.py` | Hooks memory into the Agent lifecycle — embedding pipeline, vector index, hybrid search orchestration, Mem0-style LLM extraction, consolidation, reconciliation |
 | **Data layer** | `MemoryStore` | `memory_store.py` | Pure SQLite + FTS5 storage with schema v2 (embedding BLOB, `superseded_by`, `consolidated_at`), vector data retrieval, temporal filtering, consolidation queries, reconciliation queries. No agent dependencies. |
 | **Bootstrap** | `SystemDiscovery` | `discovery.py` | Local system scanner for day-zero onboarding. Returns facts for user review. |
 
@@ -32,7 +32,7 @@ The memory system has three layers:
 Agent
   ├── MemoryMixin (hooks into prompt, tool exec, post-query)
   │     ├── Embedding pipeline (Lemonade → user.embeddinggemma-300m-GGUF, 768-dim)
-  │     ├── FAISS index (IndexFlatIP, cosine similarity)
+  │     ├── Vector index (exact inner product, cosine similarity)
   │     └── MemoryStore (SQLite: ~/.gaia/memory.db)
   │           ├── conversations table (+ consolidated_at column)
   │           ├── knowledge table (FTS5 + embedding BLOB + superseded_by)
@@ -91,7 +91,7 @@ def init_memory(
 1. Open/create DB, apply schema migrations (v1 → v2: adds `embedding BLOB`, `superseded_by TEXT`, `consolidated_at TEXT`)
 2. Validate Lemonade embedding service connectivity — raises `RuntimeError` if unreachable
 3. Backfill embeddings for items missing them (up to 100 per startup)
-4. Rebuild FAISS index from stored embeddings
+4. Rebuild the vector index from stored embeddings
 5. `apply_confidence_decay()` — 30-day decay
 6. `reconcile_memory()` — Hindsight-inspired, max 20 pairs
 7. `consolidate_old_sessions()` — max 5 sessions, windowed (see [Consolidation](#consolidation))
@@ -115,13 +115,13 @@ After adoption the record keeps counting. In a turn that recalled a procedure, t
 
 ### get_memory_system_prompt()
 
-Returns the **stable frozen prefix** for the system prompt. Always includes proactive usage instructions for the LLM, plus any stored preferences, facts, skills, and error patterns. Nothing time-sensitive. This method is called automatically by `Agent._get_mixin_prompts()`.
+Returns the **stable memory section**, frozen for the session. Always includes proactive usage instructions for the LLM, plus any stored preferences, facts, skills, and error patterns. Nothing time-sensitive. This method is called automatically by `Agent._get_mixin_prompts()`. It is in `Agent.VOLATILE_PROMPT_FRAGMENTS`, so it is sent in the session context at the start of the first user message, not in the system prompt (see [Session context](#kv-cache-frozen-prefix-design)).
 
 ```python
 def get_memory_system_prompt(self) -> str
 ```
 
-The output stays frozen for the entire session so the LLM inference engine can reuse its KV cache across turns: it is rendered once, after the first turn's memory upkeep, and every later call returns the same text. Memories stored mid-session (extraction, auto-stored tool errors) reach the model through the per-turn context below instead. Three things re-render it: `set_memory_context()`, `reset_memory_session()`, and a `forget` or `update_memory` call on an item it shows — so a forgotten memory leaves the prompt at once. **Always returns a non-empty string** — even with zero stored memories, the instructions block is included so the LLM knows it has persistent memory tools. Example output (with stored memories):
+The output stays frozen for the entire session so the LLM inference engine can reuse its KV cache across turns: it is rendered once, after the first turn's memory upkeep, and every later call returns the same text. New sessions in the same process with the same memory context, project, chat model and local date reuse that text for up to an hour, as long as nothing in it has since been removed or changed, so a new chat shares the cached prompt instead of re-reading it. Memories stored since (extraction, auto-stored tool errors) reach the model through the per-turn context below instead. Three things re-render it, for this session and for the sessions after it: `set_memory_context()`, `reset_memory_session()`, and a `forget` or `update_memory` call on an item it shows — so a forgotten memory leaves the prompt at once. **Always returns a non-empty string** — even with zero stored memories, the instructions block is included so the LLM knows it has persistent memory tools. Example output (with stored memories):
 
 ```
 === MEMORY (Persistent Second Brain) ===
@@ -167,7 +167,7 @@ No memories stored yet. Start building your knowledge base by remembering what t
 ```
 
 **Filters applied to the knowledge sections:**
-- Includes items from every context when the active context is `global` (the default), otherwise `global` + the active context
+- Includes items from every context except another workspace's (`workspace:<root>`) when the active context is `global` (the default), otherwise `global` + the active context
 - Excludes items where `sensitive=1`
 - Excludes items where `superseded_by IS NOT NULL` (only current/active items)
 - Covers preferences, facts, skills, errors, reminders and notes; lessons have their own section, and session summaries (consolidation notes) are left out because their dated history would contradict newer facts — they stay recallable. A reminder whose due day has passed is left to the upcoming/overdue path, and a reminder shows its due date
@@ -215,7 +215,7 @@ Reply with just: restored
 
 **Recalled procedures** (procedural memory) ride here too, under a `=== RECALLED PROCEDURES (learned from past successful runs) ===` heading, whenever a stored procedure matches the goal. The matched set changes from turn to turn, so it never goes in the system prompt. A procedure longer than `max_recall_body_chars` (1500) is never cut mid-step: it is left out when a complete, better-matching procedure is shown, and otherwise cut at a step boundary and marked `INCOMPLETE`, with the heading telling the model to plan the missing steps itself.
 
-**Relevant memories** come from a vector search on the user's message: at most `TURN_RECALL_TOP_K` (3) items of category fact, preference, note, skill or error. With the default embedder a natural question scores the memory it is about at only 0.35-0.55 and unrelated ones at 0.25-0.40, so no fixed floor works. A match passes on a cosine of at least 0.5, or, once the store holds 8 or more memories, on clearing all three of 0.38, the median score across the store (its 200 nearest memories, in a bigger one) plus 0.08, and the best match minus 0.06. Up to two more memories (cosine 0.35 or higher) come along when they share a capitalised mid-sentence word with a match — usually a name, but places and products count too — so "children named Ada and Leo" brings "Leo is allergic to peanuts". Sensitive items, items already in the stable system prompt, and items from other contexts are skipped; a default `global` session is unscoped and reads every context. Lessons (`domain='lesson'`) are skipped here whatever the scope — they are filed as notes but belong to one workspace, and their own path scopes them and frames their raw tool output against injection. Credential-shaped content is masked. Surfacing a memory here does not bump its confidence or use count. If the embedding call fails, the section is left out and a warning is logged. Returns an empty string only if `init_memory()` has not been called.
+**Relevant memories** come from a vector search on the user's message: at most `TURN_RECALL_TOP_K` (3) items of category fact, preference, note, skill or error. With the default embedder a natural question scores the memory it is about at only 0.35-0.55 and unrelated ones at 0.25-0.40, so no fixed floor works. A match passes on a cosine of at least 0.5, or, once the store holds 8 or more memories, on clearing all three of 0.38, the median score across the store (its 200 nearest memories, in a bigger one) plus 0.08, and the best match minus 0.06. Up to two more memories (cosine 0.35 or higher) come along when they share a capitalised mid-sentence word with a match — usually a name, but places and products count too — so "children named Ada and Leo" brings "Leo is allergic to peanuts". Sensitive items, items already in the stable memory section, and items from other contexts are skipped; a default `global` session reads every context except another workspace's (`workspace:<root>`). Lessons (`domain='lesson'`) are skipped here whatever the scope — they are filed as notes but belong to one workspace, and their own path scopes them and frames their raw tool output against injection. Credential-shaped content is masked. Surfacing a memory here does not bump its confidence or use count. If the embedding call fails, the section is left out and a warning is logged. Returns an empty string only if `init_memory()` has not been called.
 
 The upcoming/overdue section is **rate-limited, not per-turn**. It rides the first turn of a session and the first turn after `REMINDER_PAUSE_SECONDS` (30 min) of silence — a natural pause — so an `[OVERDUE ...]` block never lands on an unrelated turn.
 
@@ -238,7 +238,7 @@ Registers: `remember`, `recall`, `update_memory`, `forget`, `forget_everything`,
 
 ### set_memory_context()
 
-Switch the active context mid-session. Affects system prompt filtering and the context new `remember` calls are stored under.
+Switch the active context mid-session. Affects which memories the session context includes and the context new `remember` calls are stored under.
 
 ```python
 def set_memory_context(self, context: str) -> None
@@ -329,7 +329,7 @@ Lazy-initializes a `LemonadeProvider` for embedding. Cached for the process life
 def _embed_text(self, text: str) -> np.ndarray
 ```
 
-Embeds a single text string into a 768-dimensional vector via `user.embeddinggemma-300m-GGUF`. Returns a normalized `numpy` array suitable for cosine similarity via FAISS `IndexFlatIP`.
+Embeds a single text string into a 768-dimensional vector via `user.embeddinggemma-300m-GGUF`. Returns a normalized `numpy` array suitable for cosine similarity via an inner-product `FlatIndex`.
 
 <Note>
 The store records which embedder produced its vectors. When that differs from the active embedder — or is missing, as in memory written before v0.22.0 with the retired `nomic-embed-text-v2-moe-GGUF` — the stored vectors are cleared and re-embedded on the next agent start (or dashboard rebuild), with a warning in the log. Vectors from two models are never mixed in one index.
@@ -357,14 +357,14 @@ def _hybrid_search(
 ) -> List[Dict]:
 ```
 
-Combines vector similarity (FAISS) and keyword matching (FTS5 BM25) via Reciprocal Rank Fusion (RRF). The full pipeline:
+Combines vector similarity and keyword matching (FTS5 BM25) via Reciprocal Rank Fusion (RRF). The full pipeline:
 
 1. Embed query via Lemonade (`user.embeddinggemma-300m-GGUF`, 768-dim)
-2. FAISS cosine search: top-K × 4 candidates (oversample)
+2. Vector cosine search: top-K × 4 candidates (oversample)
 3. FTS5 BM25 search: top-K × 4 candidates (oversample)
 4. Deduplicate by ID, apply RRF weights: `0.6 / (60 + rank_vector) + 0.4 / (60 + rank_bm25)`
 5. Return the top-K results by fused score
-6. Bump confidence +0.02 and increment `use_count` on the results returned — not on every candidate, and not at all with `count_as_use=False`, which extraction's lookup of what is already known passes. A lookup nobody asked for must not make an old memory look more trusted every turn, or stale facts out-rank new ones in the system prompt
+6. Bump confidence +0.02 and increment `use_count` on the results returned — not on every candidate, and not at all with `count_as_use=False`, which extraction's lookup of what is already known passes. A lookup nobody asked for must not make an old memory look more trusted every turn, or stale facts out-rank new ones in the session context
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -482,7 +482,7 @@ A forgotten memory is not learned again from old conversations (#4730). The `for
 
 Something the user says *after* forgetting it is the user telling GAIA again, and is learned as usual; storing it from a teaching source (`user` from the Memory page, `tool` from `remember`) also clears the forgotten record. A plain `delete()` — used when newer information replaces a memory — records nothing, and neither does deleting one of GAIA's own records (a tool lesson or session summary) from the Memory page: `DELETE /api/memory/knowledge/{id}` forgets only rows `is_about_user()` accepts.
 
-`search_past_conversations` applies the same rule to what it returns: a turn that repeats something forgotten after it was said (`mentions_forgotten(content, said_before=timestamp)`) is left out, and the result counts it as `forgotten_hidden`. A `recall` with no filter holds back sensitive rows, so it says how many it held back (`sensitive_withheld`); any filter lists them. `forget_everything` calls `MemoryStore.clear_all()` (every row, sensitive ones included, the conversation log and tool history) and is in `TOOLS_REQUIRING_CONFIRMATION`, so the user approves it first. Each erase raises a counter (`MemoryStore.erase_count()`). A turn, extraction job or consolidation window reads it when it begins, and once it has moved (`erased_since(count)`) nothing more from that work is stored: no conversation turn or tool-history row (`store_turn` and `log_tool_call` take `erase_count`), no extracted, consolidated or auto-learned memory. Every other agent on the same store drops its frozen memory prompt and vector index at the start of its next turn. Learned procedures, skill deltas and synthesis marks are kept, as is `deleted_sessions`; a synthesis mark loses its session goal text.
+`search_past_conversations` applies the same rule to what it returns: a turn that repeats something forgotten after it was said (`mentions_forgotten(content, said_before=timestamp)`) is left out, and the result counts it as `forgotten_hidden`. `recall` holds back sensitive rows, filtered or not, and says how many it held back (`sensitive_withheld`). They are returned only when the user's own message this turn asks for them (`_user_asked_for_sensitive`: sensitive, private, secret, password, PIN, or a forget or delete). `search_past_conversations` holds back, the same way, any turn that repeats a current sensitive memory (`mentions_sensitive`). `forget_everything` calls `MemoryStore.clear_all()` (every row, sensitive ones included, the conversation log and tool history) and is in `TOOLS_REQUIRING_CONFIRMATION`, so the user approves it first. Each erase raises a counter (`MemoryStore.erase_count()`). A turn, extraction job or consolidation window reads it when it begins, and once it has moved (`erased_since(count)`) nothing more from that work is stored: no conversation turn or tool-history row (`store_turn` and `log_tool_call` take `erase_count`), no extracted, consolidated or auto-learned memory. Every other agent on the same store drops its frozen memory prompt and vector index at the start of its next turn. Learned procedures, skill deltas and synthesis marks are kept, as is `deleted_sessions`; a synthesis mark loses its session goal text.
 
 ### Reconciliation
 
@@ -530,14 +530,29 @@ For turns of at least `MIN_EXTRACTION_WORDS` (5) words, the scheduled job fetche
 
 ## KV-Cache Frozen Prefix Design
 
-The system prompt is deliberately split into two parts:
+Memory reaches the model in two parts, and neither is in the system prompt:
 
 | Part | Method | Where injected | Changes between turns? |
 |------|--------|----------------|----------------------|
-| **Stable prefix** | `get_memory_system_prompt()` | System prompt via `_get_mixin_prompts()` | No -- frozen for KV-cache reuse |
+| **Stable section** | `get_memory_system_prompt()` | Session context, at the start of the session's first user message | No -- frozen for the session; a forget or edit of a shown item re-renders it |
 | **Dynamic context** | `get_memory_dynamic_context()` | Prepended to user message each turn | Yes -- current time, upcoming items, relevant memories, recalled procedures |
 
-This design allows LLM inference engines (like Lemonade Server) to cache the attention computations for the system prompt and reuse them across conversation turns. Only the small dynamic section (typically 2-5 lines) changes per turn.
+The system prompt and tool list then stay byte-identical across fresh sessions of the same agent, so an inference engine (like Lemonade Server) reuses its cache for them even when memory changed since the last chat. Hybrid models such as Qwen4 can resume only from a checkpoint at a user-message start, never from inside the system prompt, so per-session text there would make every new chat re-read the whole prompt.
+
+The session context holds every fragment named in `Agent.VOLATILE_PROMPT_FRAGMENTS` — memory, loaded skills, the project map or working directory, and (for the chat agents) the session's folders and scratch directory. `Agent.session_context` returns it; every request carries it, fenced, at the start of its first user message:
+
+```
+[GAIA Session Context]
+=== MEMORY (Persistent Second Brain) ===
+...
+[End GAIA Session Context — the rest of this message is from the user]
+
+[GAIA Memory Context]
+Current time: 2026-03-25T10:30:00-0700 (Tuesday)
+...
+```
+
+It is added per request and never stored in history, so a cut of older turns moves it to the oldest question still in view.
 
 ```python
 # Simplified flow inside MemoryMixin.process_query():
@@ -570,7 +585,7 @@ Three tables in a single SQLite file. Schema version 2 adds vector embedding sup
 
 - **`conversations`** -- every conversation turn, persistent across sessions, with FTS5 index. v2 adds `consolidated_at TEXT` column for tracking which turns have been distilled to knowledge.
 - **`knowledge`** -- persistent facts, preferences, errors, skills with FTS5 index, confidence scoring, context scoping, entity linking, temporal fields (`due_at`, `reminded_at`). v2 adds `embedding BLOB` (768-dim float32 vector) and `superseded_by TEXT` (fact lineage — ID of newer item that replaced this one).
-- **`tool_history`** -- every tool call the agent makes, auto-logged with success/failure, duration, error messages
+- **`tool_history`** -- every tool call the agent makes, auto-logged with success/failure, duration, error messages. Provider tokens, a URL's `user:password@` and secret query values in the arguments, result summary and error are masked as `[redacted]`, and a PEM private key block as `[redacted private key]`, before the row is written
 
 **Schema migrations** run automatically in `MemoryStore.__init__()`. v1 → v2 adds:
 ```sql
@@ -594,18 +609,18 @@ def store(
     due_at: str = None,         # ISO 8601 for time-sensitive items
     source: str = "tool",       # 'tool' | 'llm_extract' | 'error_auto' | 'user' | 'discovery' | 'consolidation'
     context: str = "global",    # Context scope
-    sensitive: bool = False,    # Exclude from system prompt if True
+    sensitive: bool = False,    # Exclude from the session context if True
     entity: str = None,         # Entity reference (e.g., 'person:sarah_chen')
 ) -> str:                       # Returns knowledge_id (UUID)
 ```
 
-**Category gate:** `store()`, `update()`, and `delete()` raise `ValueError` for `system`, `profile`, or `permission` unless the caller passes `allow_privileged=True`. Updates check both the existing and requested category, including content-only changes and recategorization out of a privileged category. Those rows lead every system prompt, so only onboarding, system-context collection, `gaia memory`, `seed_bulk()`, and the reviewed dashboard writes opt in. The LLM extractor, consolidation, and the `remember`/`update_memory`/`forget` tools cannot. The dashboard (`POST /api/memory/knowledge`, `commit-discovery`, `commit-inference`) validates against `USER_REVIEWED_CATEGORIES` — the chat-turn categories plus `profile`. Inference commits accept only `profile`. Both commit endpoints reject an invalid batch with HTTP 422 before mutation. `commit-inference` replaces the old inferred profile in one transaction (`MemoryStore.replace_by_source`), so a failed save keeps the previous profile; `commit-discovery` storage failures return HTTP 500 with a correlation ID and the number of items already stored, so callers must not assume atomic rollback there.
+**Category gate:** `store()`, `update()`, and `delete()` raise `ValueError` for `system`, `profile`, or `permission` unless the caller passes `allow_privileged=True`. Updates check both the existing and requested category, including content-only changes and recategorization out of a privileged category. Those rows lead every session context, so only onboarding, system-context collection, `gaia memory`, `seed_bulk()`, and the reviewed dashboard writes opt in. The LLM extractor, consolidation, and the `remember`/`update_memory`/`forget` tools cannot. The dashboard (`POST /api/memory/knowledge`, `commit-discovery`, `commit-inference`) validates against `USER_REVIEWED_CATEGORIES` — the chat-turn categories plus `profile`. Inference commits accept only `profile`. Both commit endpoints reject an invalid batch with HTTP 422 before mutation. `commit-inference` replaces the old inferred profile in one transaction (`MemoryStore.replace_by_source`), so a failed save keeps the previous profile; `commit-discovery` storage failures return HTTP 500 with a correlation ID and the number of items already stored, so callers must not assume atomic rollback there.
 
 **Deduplication:** Only a restatement or a refinement of an existing entry in the same `category` + `context` + `entity` scope merges into it: one fact's words, in order and ignoring filler like "the", "is" and "my", must start the other's ("... is Elena" -> "... is Elena Petrova"). The merged entry keeps the fuller wording and the higher confidence. A fact that swaps, inserts or reorders a word ("mother" -> "mother-in-law", "React 18" -> "React 19", "is" -> "is not") is stored as a new entry, never written over the old one; extraction's UPDATE and consolidation retire the old entry through `superseded_by`. The extractor files one statement as a `fact` or a `preference` interchangeably, so the same words (ignoring case and punctuation) in either of those two are one memory too: the existing row keeps its category (`INTERCHANGEABLE_CATEGORIES`).
 
 **Validation:** `content` must be non-empty (raises `ValueError` otherwise). Content longer than 2000 characters is silently truncated. `due_at`, if provided, is normalized to timezone-aware ISO 8601.
 
-**Embedding:** After storage, `MemoryMixin` immediately embeds the new item via `_embed_text()` and writes the embedding BLOB back via `store_embedding()`. The FAISS index is incrementally updated.
+**Embedding:** After storage, `MemoryMixin` immediately embeds the new item via `_embed_text()` and writes the embedding BLOB back via `store_embedding()`. The vector index is incrementally updated.
 
 #### search()
 
@@ -713,13 +728,13 @@ def forget_with_copies(
     contexts: Optional[Tuple[str, ...]] = None,
     *,
     allow_privileged: bool = False,
-) -> List[str]
+) -> Optional[ForgetOutcome]
 def get_forgotten(self, said_before: Optional[str] = None, limit: int = 50) -> List[str]
 def is_forgotten(self, content: str, said_before: Optional[str] = None) -> bool
 def mentions_forgotten(self, text: str, said_before: Optional[str] = None) -> bool
 ```
 
-`forget()` deletes the entry and records that the user forgot it; see [Forgetting](#forgetting). `sensitive=True` records it as sensitive even when the row isn't flagged. `copies_of()` returns the ids of current rows that store the same fact: the same words bar filler and bracketed asides ("I am allergic to mango" and "User is allergic to mango (health info)"), or, when either row is sensitive, a looser rewording of it ("User has a mango allergy") that does not negate it ("User is not allergic to mango" stays), about the same subject, in a chat-writable category, limited to `contexts` when given. `forget_with_copies()` forgets the entry and those copies and returns every erased id; if any of them is sensitive, all are recorded as sensitive, so an unflagged copy can't leave the fact's words in the `forgotten` table. The `forget` tool and the Memory page's **Forget** go through it. `get_forgotten()` lists the text of what was forgotten, newest first, for a prompt (sensitive entries are left out). `is_forgotten()` says whether *content* is the same memory as one of them, and `mentions_forgotten()` whether a longer text, such as a session summary, repeats one. With `said_before`, each covers only what was forgotten after that moment.
+`forget()` deletes the entry and records that the user forgot it; see [Forgetting](#forgetting). `sensitive=True` records it as sensitive even when the row isn't flagged. `copies_of()` returns the ids of current rows that store the same fact: the same words bar filler and bracketed asides ("I am allergic to mango" and "User is allergic to mango (health info)"), or, when either row is sensitive, a looser rewording of it ("User has a mango allergy") that does not negate it ("User is not allergic to mango" stays), about the same subject, in a chat-writable category, limited to `contexts` when given. `forget_with_copies()` forgets the entry and those copies in one transaction and returns a `ForgetOutcome` (`ids` erased, the entry's `content`, and whether any erased row was `sensitive`), or `None` when the id isn't stored. `ForgetOutcome` is a named tuple, so read its fields by name rather than looping over it. If any of them is sensitive, all are recorded as sensitive, so an unflagged copy can't leave the fact's words in the `forgotten` table. The `forget` tool and the Memory page's **Forget** go through it. `get_forgotten()` lists the text of what was forgotten, newest first, for a prompt (sensitive entries are left out). `is_forgotten()` says whether *content* is the same memory as one of them, and `mentions_forgotten()` whether a longer text, such as a session summary, repeats one. With `said_before`, each covers only what was forgotten after that moment.
 
 `get_all_knowledge(about_user=True)` (and `GET /api/memory/knowledge?about_user=true`) returns only rows about the user, leaving out tool lessons, session summaries, errors and system facts.
 
@@ -852,7 +867,7 @@ def get_items_with_embeddings(
 ) -> List[Dict]
     # Returns knowledge items that have embeddings (embedding IS NOT NULL,
     # superseded_by IS NULL). Includes the embedding BLOB in each dict.
-    # Used to build/rebuild the FAISS index and for filtered vector retrieval.
+    # Used to build/rebuild the vector index and for filtered vector retrieval.
 
 def get_items_without_embeddings(self, limit: int = 100) -> List[Dict]
     # Returns knowledge items missing embeddings (embedding IS NULL).
@@ -988,10 +1003,10 @@ class RememberBot(MemoryMixin, Agent):
 
     def __init__(self):
         self.init_memory(context="global")
-        super().__init__(
-            name="RememberBot",
-            system_prompt="You are a helpful assistant with persistent memory.",
-        )
+        super().__init__()
+
+    def _get_system_prompt(self) -> str:
+        return "You are a helpful assistant with persistent memory."
 
     def _register_tools(self):
         super()._register_tools()
@@ -1002,8 +1017,14 @@ class RememberBot(MemoryMixin, Agent):
 agent = RememberBot()
 result = agent.process_query("My name is Alex and I prefer concise answers")
 # Memory auto-extracts: fact("My name is Alex"), preference("prefer concise answers")
-# Next session, system prompt includes these automatically
+# Next session, the session context includes these automatically
 ```
+
+<Note>
+  `Agent.__init__` takes no `name` or `system_prompt` argument. Subclasses
+  override `_get_system_prompt()` for their own instructions, and
+  `MemoryMixin` contributes the memory section on top of it.
+</Note>
 
 ### Switching Contexts
 
@@ -1011,7 +1032,7 @@ result = agent.process_query("My name is Alex and I prefer concise answers")
 class WorkPersonalAgent(MemoryMixin, Agent):
     def __init__(self, context="work"):
         self.init_memory(context=context)
-        super().__init__(name="DualContext")
+        super().__init__()
 
     def _register_tools(self):
         super()._register_tools()
@@ -1027,7 +1048,7 @@ agent.process_query("Remember: dentist appointment Thursday at 2pm")
 # Stored in 'personal' context
 
 agent.set_memory_context("work")
-# System prompt now shows work items only (plus global)
+# The session context now shows work items only (plus global)
 # Personal items are invisible until context switches back
 ```
 
@@ -1075,7 +1096,7 @@ class TestAgent(MemoryMixin, Agent):
             db_path=Path("./test_memory.db"),
             context="testing",
         )
-        super().__init__(name="TestAgent")
+        super().__init__()
 
     def _register_tools(self):
         super()._register_tools()
@@ -1090,7 +1111,7 @@ These 6 tools are registered by `register_memory_tools()` and exposed to the LLM
 
 <CardGroup cols={2}>
   <Card title="remember" icon="plus">
-    Store a fact, preference, error, skill, note, or reminder. Supports `category`, `domain`, `due_at`, `sensitive`, `entity`. Stored under the agent's active context; the model does not pick one. Text that restates a file, web page or tool result this session read is refused (`status: "skipped"`) unless the user's message this turn asks to keep something, or answers yes after the agent asked about that same text; `error` memories, which describe tools rather than the user, are exempt. `update_memory` applies the same check.
+    Store a fact, preference, error, skill, note, or reminder. Supports `category`, `domain`, `due_at`, `sensitive`, `entity`. An unknown `category` or a `due_at` that is not ISO 8601 does not fail the save: the fact is stored as a `fact`, or without a date, and the result lists the argument under `ignored`. A privileged category (`system`, `profile`, `permission`) is handled the same way: the fact is stored as a `fact`, never under the privileged category. Stored under the agent's active context; the model does not pick one. Text that restates a file, web page or tool result this session read is refused (`status: "skipped"`) unless the user's message this turn asks to keep something, or answers yes after the agent asked about that same text; `error` memories, which describe tools rather than the user, are exempt. `update_memory` applies the same check.
   </Card>
 
   <Card title="recall" icon="magnifying-glass">
@@ -1102,7 +1123,7 @@ These 6 tools are registered by `register_memory_tools()` and exposed to the LLM
   </Card>
 
   <Card title="forget" icon="trash">
-    Delete one memory, by its ID from `recall` or by the user's words for it ("allergic to shellfish"). An id that isn't stored ("allergy:mango") is read as words too. Words erase only the one memory they clearly match: it holds every word that names something, as written or as a kin word: a plural ("allergy" meets "allergies") or a listed adjective ("allergic", "diabetic", "asthmatic"). "historic" doesn't meet "history", and a cut-off word like "allerg" meets nothing. Copies of the same words, ignoring filler such as "User is", are one memory saved twice, so all of them go, whether it was forgotten by ID or by words, and the result lists their IDs as `knowledge_ids`. A memory that is only close in meaning is never erased; it comes back as a candidate for the model to confirm and forget by ID. A forget by words also returns the erased text as `erased`. Anything less erases nothing and returns the candidate IDs, spelled out in the message as ready-to-call `forget(knowledge_id=...)` lines with each memory's text (only memories in this session's context that share a word with the description or clear the recall floor, so a miss returns none), and the Agent UI step says nothing was erased rather than quoting the message written for the model.
+    Delete one memory, by its ID from `recall` or by the user's words for it ("allergic to shellfish"). An id that isn't stored ("allergy:mango") is read as words too. Words erase only the one memory they clearly match: it holds every word that names something, as written or as a kin word: a plural ("allergy" meets "allergies") or a listed adjective ("allergic", "diabetic", "asthmatic"). "historic" doesn't meet "history", and a cut-off word like "allerg" meets nothing. Copies of the same words, ignoring filler such as "User is", are one memory saved twice, so all of them go, whether it was forgotten by ID or by words, and the result lists their IDs as `knowledge_ids`. A memory that is only close in meaning is never erased; it comes back as a candidate for the model to confirm and forget by ID. The result names what went as `erased`, or only `sensitive: true`, with no text, when any erased row was private or the text looks like a credential; the Agent UI row then reads "Deleted from memory: Allergic to shellfish" or "Deleted a sensitive memory". Anything less erases nothing and returns the candidate IDs, spelled out in the message as ready-to-call `forget(knowledge_id=...)` lines with each memory's text (only memories in this session's context that share a word with the description or clear the recall floor, so a miss returns none), and the Agent UI step says nothing was erased rather than quoting the message written for the model.
   </Card>
 
   <Card title="forget_everything" icon="eraser">
@@ -1141,8 +1162,8 @@ These map to CRUD operations: `remember` = create, `recall` = read, `update_memo
 
 | Method | Description |
 |--------|-------------|
-| `init_memory(db_path, context)` | Initialize memory subsystem (v2: includes embedding validation, FAISS rebuild, reconciliation, consolidation) |
-| `get_memory_system_prompt()` | Stable frozen prefix for system prompt (includes Skills section) |
+| `init_memory(db_path, context)` | Initialize memory subsystem (v2: includes embedding validation, vector index rebuild, reconciliation, consolidation) |
+| `get_memory_system_prompt()` | Stable memory section, sent in the session context (includes Skills section) |
 | `get_memory_dynamic_context()` | Per-turn time + upcoming items |
 | `register_memory_tools()` | Register 5 LLM-facing tools |
 | `run_bootstrap_conversation(prompt_fn, output_fn)` | Adaptive day-zero onboarding; stores approved answers as `source="user"` |
@@ -1175,7 +1196,7 @@ These map to CRUD operations: `remember` = create, `recall` = read, `update_memo
 | `update_confidence(knowledge_id, delta)` | Adjust confidence by delta, clamped to [0.0, 1.0] |
 | `delete_by_source(source)` | Delete all knowledge entries with a given source |
 | `store_embedding(knowledge_id, embedding)` | Store float32 embedding BLOB for a knowledge item **(v2)** |
-| `get_items_with_embeddings(...)` | Get items that have embeddings for FAISS index **(v2)** |
+| `get_items_with_embeddings(...)` | Get items that have embeddings for the vector index **(v2)** |
 | `get_items_without_embeddings(limit)` | Get items missing embeddings for backfill **(v2)** |
 | `get_unconsolidated_sessions(...)` | Get session IDs eligible for consolidation **(v2)** |
 | `get_unconsolidated_turns(session_id, limit)` | Oldest unconsolidated turns of a session — one consolidation window |

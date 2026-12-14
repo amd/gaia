@@ -4,7 +4,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../../../services/api';
-import type { SetupPlan } from '../../../types';
+import type { PreflightReport, SetupPlan } from '../../../types';
 import { DetectedSummary, specText } from '../DetectedSummary';
 import { COLD_BIG } from './fixtures';
 
@@ -48,7 +48,7 @@ describe('what setup found', () => {
         const found = screen.getByRole('region', { name: 'What setup found' });
         expect(found).toHaveTextContent('AMD Radeon(TM) 8060S Graphics');
         expect(found).toHaveTextContent('NPU');
-        expect(found).toHaveTextContent('103.1 GB of 137.4 GB');
+        expect(found).toHaveTextContent('96.0 GB of 128.0 GB');
         expect(found).toHaveTextContent('653.2 GB');
         expect(found).toHaveTextContent('GAIA 0.25.4 · Lemonade 2026.44.1 · llama.cpp b11393 · FastFlowLM v1.0.7');
         // Folders are links that open them; the long path is only in the tooltip.
@@ -95,6 +95,15 @@ describe('what setup found', () => {
         expect(screen.getAllByText('None found').length).toBe(2);
     });
 
+    it('names the chip as the graphics on a Mac, where no separate GPU is listed', () => {
+        const mac = { ...PLAN(), system: { ...PLAN().system!, devices: PLAN().system!.devices.filter((d) => !d.kind.endsWith('gpu')) } };
+        render(<DetectedSummary plan={mac} hardware={{ gpu_name: 'Apple M5 Pro' } as PreflightReport} />);
+        fireEvent.click(screen.getByRole('button', { name: 'All details' }));
+        const graphics = screen.getByText('Graphics').closest('div') as HTMLElement;
+        expect(graphics).toHaveTextContent('Apple M5 Pro');
+        expect(graphics).not.toHaveTextContent('None found');
+    });
+
     it('copies the whole spec as plain English text', async () => {
         const writeText = vi.fn().mockResolvedValue(undefined);
         Object.assign(navigator, { clipboard: { writeText } });
@@ -107,7 +116,7 @@ describe('what setup found', () => {
         const text = writeText.mock.calls[0][0] as string;
         expect(text).toContain("Model server: GAIA's own Lemonade 2026.44.1 at http://127.0.0.1:13305/api/v1");
         expect(text).toContain('llama.cpp: vulkan b11393 (installed)');
-        expect(text).toContain('Memory: 137.4 GB, 103.1 GB for models (AMD iGPU)');
+        expect(text).toContain('Memory: 128.0 GB, 96.0 GB for models (AMD iGPU)');
         expect(text).toContain('Models folder: C:\\Users\\you\\.cache\\huggingface\\hub (653.2 GB free)');
         expect(text).toContain('GAIA data and logs: C:\\Users\\you\\.gaia');
     });
@@ -170,5 +179,17 @@ describe('what setup found', () => {
             fireEvent.click(screen.getByRole('button', { name: 'Copy these details' }));
         });
         expect(screen.getByRole('status')).toHaveTextContent("Couldn't copy");
+    });
+
+    it('says models run on the GPU setup sized them for, not the first one listed', () => {
+        const plan = PLAN();
+        plan.system!.devices = [
+            { kind: 'amd_gpu', name: 'AMD Radeon RX 7900 XTX', family: 'gfx1100', available: true },
+            ...plan.system!.devices,
+        ];
+        render(<DetectedSummary plan={{ ...plan, gpu_name: 'AMD Radeon(TM) 8060S Graphics' }} hardware={null} />);
+        const runsOn = screen.getByText('Runs models on').closest('div') as HTMLElement;
+        expect(runsOn).toHaveTextContent('AMD Radeon(TM) 8060S Graphics');
+        expect(runsOn).not.toHaveTextContent('7900 XTX');
     });
 });

@@ -15,12 +15,12 @@ import pytest
 
 import gaia.ui._chat_helpers as helpers
 from gaia.ui import turn_insights
-from gaia.ui.email_sidecar import relay
-from gaia.ui.email_sidecar.profiles import GAIA_PROFILE, context_supported
 from gaia.ui.routers.chat import get_context_usage
+from gaia.ui.sidecar import relay
+from gaia.ui.sidecar.profiles import GAIA_PROFILE, context_supported
 from gaia.ui.sse_handler import SSEOutputHandler
 
-_USAGE = {"window": 65536, "used": 1234, "model": "Qwen3.6-35B-A3B-GGUF"}
+_USAGE = {"window": 65536, "used": 1234, "model": "Qwen4-35B-A3B-GGUF"}
 
 
 def _events(handler):
@@ -48,6 +48,100 @@ def test_final_context_reaches_the_meter_before_the_answer():
     assert [e["type"] for e in events] == ["context_usage", "answer"]
     assert events[0] == {"type": "context_usage", **_USAGE}
     assert h.relay_context == _USAGE
+
+
+def test_a_live_measurement_reaches_the_meter_before_the_answer():
+    """Contract 2.28: the sidecar measures at turn start; the relay forwards it.
+
+    The relay's own cuts are turns the sidecar never saw, so they are added to
+    its count here, exactly as the ``final`` copy does.
+    """
+    h = SSEOutputHandler()
+    h.relay_hidden_turns = 2
+
+    relay._dispatch_one(
+        h,
+        {
+            "type": "context_usage",
+            "window": 65536,
+            "used": 900,
+            "turns_in_view": 3,
+            "turns_hidden": 0,
+        },
+        GAIA_PROFILE,
+    )
+
+    [meter] = _events(h)
+    assert meter == {
+        "type": "context_usage",
+        "window": 65536,
+        "used": 900,
+        "turns_in_view": 3,
+        "turns_hidden": 2,
+    }
+    assert h.relay_context["turns_hidden"] == 2
+
+
+def test_a_failed_final_does_not_leave_the_live_guess_in_the_meter():
+    """A pre-answer estimate is not the failed turn's usage; ``final`` has none.
+
+    The live event itself stands (it was true when streamed), but the turn's
+    recorded meter must not show the guess as its result.
+    """
+    h = SSEOutputHandler()
+
+    relay._dispatch_one(
+        h,
+        {"type": "context_usage", "window": 65536, "used": 900, "turns_in_view": 3},
+        GAIA_PROFILE,
+    )
+    relay._dispatch_one(
+        h,
+        {"type": "final", "answer": "The model server went away.", "failed": True},
+        GAIA_PROFILE,
+    )
+
+    events = _events(h)
+    assert [e["type"] for e in events] == ["context_usage", "answer"]
+    assert events[1]["failed"] is True
+    assert h.relay_context is None
+
+
+def test_a_live_estimate_does_not_survive_a_context_error():
+    """A live hint is not the turn's result: a failed measurement wins.
+
+    The sequence is the one the reviewer reported: ``context_usage`` first,
+    then ``final`` carrying ``context_error``. The estimate must not outrank
+    the explanation when the turn's meter is recorded.
+    """
+    h = SSEOutputHandler()
+
+    relay._dispatch_one(
+        h,
+        {"type": "context_usage", "window": 65536, "used": 900, "turns_in_view": 3},
+        GAIA_PROFILE,
+    )
+    relay._dispatch_one(
+        h,
+        {"type": "final", "answer": "Paris.", "context_error": "tokenizer exploded"},
+        GAIA_PROFILE,
+    )
+
+    assert [e["type"] for e in _events(h)] == ["context_usage", "answer"]
+    assert h.relay_context is None
+    assert h.relay_context_error == "tokenizer exploded"
+    helpers.record_relayed_context(
+        "s8096",
+        h.relay_context,
+        helpers.relayed_context_reason(GAIA_PROFILE, "2.28", h),
+        helpers.relayed_context_reason_code(GAIA_PROFILE, "2.28", h),
+        helpers.relayed_context_reason_detail(GAIA_PROFILE, "2.28", h),
+    )
+    assert helpers.relayed_context("s8096") == {
+        "reason": "tokenizer exploded",
+        "reason_code": "measurement_failed",
+        "reason_detail": "tokenizer exploded",
+    }
 
 
 def test_a_context_error_is_kept_not_streamed():
@@ -223,13 +317,99 @@ def test_the_endpoint_serves_a_relayed_chats_measurement(monkeypatch):
 
 def test_the_endpoint_names_an_old_agent_instead_of_a_restart(monkeypatch):
     monkeypatch.setattr(helpers, "cached_session_agent", lambda sid: None)
-    helpers.record_relayed_context("s1", None, GAIA_PROFILE.context_upgrade_message)
+    helpers.record_relayed_context(
+        "s1",
+        None,
+        helpers.relayed_context_reason(GAIA_PROFILE, "2.20", SSEOutputHandler()),
+        helpers.relayed_context_reason_code(GAIA_PROFILE, "2.20"),
+    )
 
     body = _get("s1")
 
+    assert body == {
+        "available": False,
+        "reason": GAIA_PROFILE.context_upgrade_message,
+        "reason_code": "agent_too_old",
+    }
+
+
+def test_an_agents_own_error_gets_the_measurement_failed_code(monkeypatch):
+    """An agent's failed measurement is coded, with its text kept as detail."""
+    monkeypatch.setattr(helpers, "cached_session_agent", lambda sid: None)
+    h = SSEOutputHandler()
+    h.relay_context_error = (
+        "GAIA couldn't measure this chat's context: tokenizer exploded"
+    )
+    assert helpers.relayed_context_reason_code(GAIA_PROFILE, "2.21", h) == (
+        "measurement_failed"
+    )
+    assert helpers.relayed_context_reason_detail(GAIA_PROFILE, "2.21", h) == (
+        "tokenizer exploded"
+    )
+    helpers.record_relayed_context(
+        "s1",
+        None,
+        h.relay_context_error,
+        helpers.relayed_context_reason_code(GAIA_PROFILE, "2.21", h),
+        helpers.relayed_context_reason_detail(GAIA_PROFILE, "2.21", h),
+    )
+
+    assert _get("s1") == {
+        "available": False,
+        "reason": "GAIA couldn't measure this chat's context: tokenizer exploded",
+        "reason_code": "measurement_failed",
+        "reason_detail": "tokenizer exploded",
+    }
+
+
+@pytest.mark.parametrize(
+    "error, code, detail",
+    [
+        (None, None, None),
+        (
+            "Not available yet: gaiacpp doesn't report what fills its context.",
+            "not_reported",
+            None,
+        ),
+        (
+            "GAIA couldn't measure this chat's context: it did not finish within 15s.",
+            "measurement_failed",
+            "it did not finish within 15s.",
+        ),
+        ("tokenizer exploded", "measurement_failed", "tokenizer exploded"),
+    ],
+)
+def test_the_relayed_reason_code_names_the_agents_own_error(error, code, detail):
+    h = SSEOutputHandler()
+    h.relay_context_error = error
+
+    assert helpers.relayed_context_reason_code(GAIA_PROFILE, "2.27", h) == code
+    assert helpers.relayed_context_reason_detail(GAIA_PROFILE, "2.27", h) == detail
+
+
+def test_an_old_agent_keeps_the_upgrade_code_over_its_own_error():
+    h = SSEOutputHandler()
+    h.relay_context_error = "tokenizer exploded"
+
+    assert helpers.relayed_context_reason_code(GAIA_PROFILE, "2.20", h) == (
+        "agent_too_old"
+    )
+    assert helpers.relayed_context_reason_detail(GAIA_PROFILE, "2.20", h) is None
+
+
+@pytest.mark.parametrize(
+    "answered, code",
+    [(True, "remeasure_next_turn"), (False, "not_answered_yet")],
+)
+def test_the_endpoints_own_reasons_carry_a_code(monkeypatch, answered, code):
+    """Each reason GAIA writes has a stable code the Agent UI translates."""
+    monkeypatch.setattr(helpers, "cached_session_agent", lambda sid: None)
+
+    body = _get("s1", _DB(answered=answered))
+
     assert body["available"] is False
-    assert body["reason"] == GAIA_PROFILE.context_upgrade_message
-    assert "restarted" not in body["reason"]
+    assert body["reason_code"] == code
+    assert body["reason"]
 
 
 def test_the_sidecar_payload_has_every_field_the_panel_reads(monkeypatch):
@@ -239,7 +419,7 @@ def test_the_sidecar_payload_has_every_field_the_panel_reads(monkeypatch):
         system_prompt = "You are GAIA."
         _openai_tools = [{"type": "function", "function": {"name": "read_file"}}]
         _tools_registry = {"read_file": object(), "write_file": object()}
-        model_id = "Qwen3.6-35B-A3B-GGUF"
+        model_id = "Qwen4-35B-A3B-GGUF"
 
     def no_server(base_url, headers):
         raise ConnectionError("no Lemonade in unit tests")
@@ -263,7 +443,7 @@ def test_the_sidecar_payload_has_every_field_the_panel_reads(monkeypatch):
         "model",
     ):
         assert key in usage, key
-    assert usage["model"] == "Qwen3.6-35B-A3B-GGUF"
+    assert usage["model"] == "Qwen4-35B-A3B-GGUF"
     assert usage["window"] > 0
     assert usage["turns_in_view"] == 1
     assert sum(c["tokens"] for c in usage["categories"]) == usage["used"]
@@ -342,3 +522,130 @@ def test_a_relay_that_left_nothing_out_passes_the_measurement_through():
     )
 
     assert h.relay_context == measured
+
+
+def test_every_reason_code_matches_its_english_in_the_agent_ui(monkeypatch):
+    """The UI translates a code only while its English matches the backend's."""
+    import re
+    from pathlib import Path
+
+    en = (
+        Path(__file__).resolve().parents[4]
+        / "src/gaia/apps/webui/src/i18n/locales/en.ts"
+    ).read_text(encoding="utf-8")
+    monkeypatch.setattr(helpers, "cached_session_agent", lambda sid: None)
+    helpers.record_relayed_context(
+        "old",
+        None,
+        GAIA_PROFILE.context_upgrade_message,
+        helpers.relayed_context_reason_code(GAIA_PROFILE, "2.20"),
+    )
+    bodies = [_get("old"), _get("s1", _DB(answered=True)), _get("s1", _DB(False))]
+
+    for body in bodies:
+        match = re.search(
+            rf"'ctx\.reason\.{body['reason_code']}': '((?:[^'\\]|\\.)*)'", en
+        )
+        assert match, body["reason_code"]
+        assert match.group(1).replace("\\'", "'") == body["reason"]
+
+    native = SSEOutputHandler()
+    native.relay_context_error = (
+        "Not available yet: gaiacpp doesn't report what fills its context."
+    )
+    helpers.record_relayed_context(
+        "native",
+        None,
+        native.relay_context_error,
+        helpers.relayed_context_reason_code(GAIA_PROFILE, "2.27", native),
+        helpers.relayed_context_reason_detail(GAIA_PROFILE, "2.27", native),
+    )
+    assert _get("native")["reason_code"] == "not_reported"
+    assert "'ctx.nativeUnavailable':" in en
+
+    failed = SSEOutputHandler()
+    failed.relay_context_error = (
+        "GAIA couldn't measure this chat's context: tokenizer exploded"
+    )
+    helpers.record_relayed_context(
+        "failed",
+        None,
+        failed.relay_context_error,
+        helpers.relayed_context_reason_code(GAIA_PROFILE, "2.27", failed),
+        helpers.relayed_context_reason_detail(GAIA_PROFILE, "2.27", failed),
+    )
+    body = _get("failed")
+    assert body["reason_code"] == "measurement_failed"
+    assert body["reason_detail"] == "tokenizer exploded"
+    match = re.search(r"'ctx\.reason\.measurement_failed': '((?:[^'\\]|\\.)*)'", en)
+    assert match, "measurement_failed"
+    template = match.group(1).replace("\\'", "'")
+    prefix, _, placeholder = template.partition("{detail}")
+    assert placeholder == ""
+    assert body["reason"] == prefix + body["reason_detail"]
+    assert "'ctx.reason.unavailable':" in en
+
+
+def test_the_native_context_error_matches_gaiacpps_message():
+    """_NATIVE_CONTEXT_ERROR copies gaiacpp's kNoContextMeasure; keep them equal.
+
+    If gaiacpp rewords its message, the relay would label the new text
+    ``measurement_failed`` instead of ``not_reported`` and the panel would
+    report a failure that never happened.
+    """
+    import re
+    from pathlib import Path
+
+    cpp = (
+        Path(__file__).resolve().parents[4] / "cpp/agents/gaiacpp/sidecar.cpp"
+    ).read_text(encoding="utf-8")
+    match = re.search(r'kNoContextMeasure\s*=\s*"((?:[^"\\]|\\.)*)"', cpp)
+    assert (
+        match
+    ), "kNoContextMeasure declaration not found in cpp/agents/gaiacpp/sidecar.cpp"
+    assert match.group(1) == helpers._NATIVE_CONTEXT_ERROR
+
+
+def test_gaiacpps_final_is_priced_on_what_the_model_wrote_and_names_the_missing_meter():
+    """gaiacpp's own ``final``: ``tokens`` is output only, and the meter gets a reason."""
+    h = SSEOutputHandler()
+    reason = "Not available yet: gaiacpp doesn't report what fills its context."
+
+    relay._dispatch_one(
+        h,
+        {
+            "type": "final",
+            "answer": "The launch code is 4471.",
+            "context_error": reason,
+            "usage": {
+                "cached_tokens": 5280,
+                "elapsed": 2.09,
+                "input_tokens": 10938,
+                "steps": 2,
+                "tokens": 221,
+                "tools_used": 1,
+            },
+        },
+        GAIA_PROFILE,
+    )
+
+    [answer] = _events(h)
+    stats = helpers._turn_inference_stats(None, answer)
+    assert stats == {
+        "output_tokens": 221,
+        "input_tokens": 10938,
+        "cached_tokens": 5280,
+        "steps": 2,
+    }
+    helpers.record_relayed_context(
+        "s-cpp",
+        h.relay_context,
+        helpers.relayed_context_reason(GAIA_PROFILE, "2.27", h),
+        helpers.relayed_context_reason_code(GAIA_PROFILE, "2.27", h),
+        helpers.relayed_context_reason_detail(GAIA_PROFILE, "2.27", h),
+    )
+    assert _get("s-cpp") == {
+        "available": False,
+        "reason": reason,
+        "reason_code": "not_reported",
+    }

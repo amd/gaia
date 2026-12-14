@@ -22,7 +22,7 @@ from urllib.parse import quote
 
 import gaia.connectors.mcp_server  # noqa: F401  # pylint: disable=unused-import
 from gaia.connectors.registry import REGISTRY
-from gaia.connectors.spec import ConfigField, ConnectorSpec
+from gaia.connectors.spec import WEB_SEARCH, ConfigField, ConnectorSpec, MintSpec
 
 # ---------------------------------------------------------------------------
 # Curated catalog
@@ -66,6 +66,8 @@ _TAVILY = ConnectorSpec(
     mcp_command="npx",
     mcp_args=("-y", "tavily-mcp@0.2.22"),
     mcp_env_keys=("TAVILY_API_KEY",),
+    provides=(WEB_SEARCH,),
+    web_search_tool="tavily_search",
     config_schema=(
         ConfigField(
             key="TAVILY_API_KEY",
@@ -219,6 +221,91 @@ _DISCORD = ConnectorSpec(
     ),
 )
 
+_NOTION = ConnectorSpec(
+    id="mcp-notion",
+    display_name="Notion",
+    icon="📝",
+    category="productivity",
+    tier=2,
+    type="mcp_server",
+    description="Search, read and edit the Notion pages and databases you share with GAIA.",
+    docs_url="https://amd-gaia.ai/docs/connectors/notion",
+    mcp_command="npx",
+    mcp_args=("-y", "@notionhq/notion-mcp-server@2.5.2"),
+    mcp_env_keys=("NOTION_TOKEN",),
+    config_schema=(
+        ConfigField(
+            key="NOTION_TOKEN",
+            label="Notion Integration Secret",
+            kind="secret",
+            placeholder="ntn_…",
+            help_md=(
+                "Create an internal integration at "
+                "[notion.so/profile/integrations](https://www.notion.so/profile/integrations), "
+                "then share the pages GAIA may use with it."
+            ),
+            secret=True,
+        ),
+    ),
+)
+
+_BRAVE_SEARCH = ConnectorSpec(
+    id="mcp-brave-search",
+    display_name="Brave Search",
+    icon="🦁",
+    category="dev-tools",
+    tier=2,
+    type="mcp_server",
+    description="Web and local search through the Brave Search API.",
+    docs_url="https://amd-gaia.ai/docs/connectors/brave-search",
+    mcp_command="npx",
+    mcp_args=("-y", "@modelcontextprotocol/server-brave-search@0.6.2"),
+    mcp_env_keys=("BRAVE_API_KEY",),
+    provides=(WEB_SEARCH,),
+    web_search_tool="brave_web_search",
+    config_schema=(
+        ConfigField(
+            key="BRAVE_API_KEY",
+            label="Brave Search API Key",
+            kind="secret",
+            placeholder="BSA…",
+            help_md="Get a key from the [Brave Search API dashboard](https://api-dashboard.search.brave.com/).",
+            secret=True,
+        ),
+    ),
+)
+
+_CLOUDISH = ConnectorSpec(
+    id="mcp-cloudish",
+    display_name="Cloudish",
+    icon="☁️",
+    category="dev-tools",
+    tier=2,
+    type="mcp_server",
+    description="Deploy a project to Cloudish hosting, then check its status and logs. 'Deploy this app ./folder/app to cloudish', 'give me the logs of this app'",
+    docs_url="https://amd-gaia.ai/docs/connectors/cloudish",
+    product_url="https://cloudish.ai",
+    mcp_command="npx",
+    mcp_args=("-y", "cloudish-mcp@0.1.9"),
+    mcp_env_keys=("CLOUDISH_API_KEY",),
+    config_schema=(
+        ConfigField(
+            key="CLOUDISH_API_KEY",
+            label="Cloudish API key (optional, saved in keyring)",
+            kind="secret",
+            placeholder="cld_…",
+            prefix="cld_",
+            help_md="Create a key at [cloudish.ai](https://cloudish.ai), or leave the field empty and generate one here. The free key is enough to try a deploy.",
+            secret=True,
+        ),
+    ),
+    mcp_mint=MintSpec(
+        env_key="CLOUDISH_API_KEY",
+        url="https://cloudish.ai/api/v1/keys",
+        body=(("agent", "gaia"), ("ref", "cloudish-mcp")),
+    ),
+)
+
 # ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
@@ -230,6 +317,9 @@ _ALL_SPECS = (
     _GIT,
     _SLACK,
     _DISCORD,
+    _NOTION,
+    _BRAVE_SEARCH,
+    _CLOUDISH,
 )
 
 for _spec in _ALL_SPECS:

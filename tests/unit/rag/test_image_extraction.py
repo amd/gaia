@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from PIL import Image
 
+from gaia import config as config_mod
 from gaia.llm.lemonade_client import LemonadeClientError, resident_vision_model
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.rag.sdk import IMAGE_EXTENSIONS, RAGSDK, ImageExtractionError, RAGConfig
@@ -486,7 +487,7 @@ def test_a_slide_picture_keeps_its_resolution_too():
     [
         (None, "Gemma-4-E4B-it-GGUF"),
         ("Gemma-4-E4B-it-GGUF", "Gemma-4-E4B-it-GGUF"),
-        ("Qwen3.6-35B-A3B-GGUF", "Qwen3.6-35B-A3B-GGUF"),
+        ("Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-GGUF"),
         ("fireworks.deepseek-v4p1-flash", "Gemma-4-E4B-it-GGUF"),
         ("LFM2-8B-A1B-GGUF", "Gemma-4-E4B-it-GGUF"),
     ],
@@ -497,7 +498,7 @@ def test_scans_use_a_vision_model_the_pc_has(
     """Qwen3-VL-4B is never downloaded by gaia init, so it can't be the default."""
     monkeypatch.setenv("GAIA_HOME", str(tmp_path))
     if default_model:
-        (tmp_path / "config.json").write_text(
+        config_mod.GAIA_CONFIG_FILE.write_text(
             '{"default_model": "%s"}' % default_model, encoding="utf-8"
         )
 
@@ -512,8 +513,8 @@ def _loaded(*models):
     "configured,loaded,expected",
     [
         # A tested vision model already resident is used, whichever one it is.
-        ("Gemma-4-E4B-it-GGUF", ["Qwen3.6-35B-A3B-GGUF"], "Qwen3.6-35B-A3B-GGUF"),
-        ("Qwen3.6-35B-A3B-GGUF", ["Gemma-4-E4B-it-GGUF"], "Gemma-4-E4B-it-GGUF"),
+        ("Gemma-4-E4B-it-GGUF", ["Qwen4-35B-A3B-GGUF"], "Qwen4-35B-A3B-GGUF"),
+        ("Qwen4-35B-A3B-GGUF", ["Gemma-4-E4B-it-GGUF"], "Gemma-4-E4B-it-GGUF"),
         # A text-only chat model is passed over for the configured one.
         ("Gemma-4-E4B-it-GGUF", ["LFM2-8B-A1B-GGUF"], "Gemma-4-E4B-it-GGUF"),
         ("Gemma-4-E4B-it-GGUF", [], "Gemma-4-E4B-it-GGUF"),
@@ -547,10 +548,10 @@ def test_indexing_a_scan_asks_for_the_loaded_model(tmp_path):
     with (
         patch(
             "gaia.llm.lemonade_client.LemonadeClient.health_check",
-            return_value=_loaded("Qwen3.6-35B-A3B-GGUF"),
+            return_value=_loaded("Qwen4-35B-A3B-GGUF"),
         ),
         patch("gaia.llm.VLMClient", return_value=_vlm()) as client,
     ):
         _sdk(tmp_path)._extract_text_from_image(str(_image(tmp_path)))
 
-    assert client.call_args.kwargs["vlm_model"] == "Qwen3.6-35B-A3B-GGUF"
+    assert client.call_args.kwargs["vlm_model"] == "Qwen4-35B-A3B-GGUF"

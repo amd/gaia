@@ -18,8 +18,9 @@ import re
 import socket
 import threading
 import time
+from collections import deque
 from pathlib import Path
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Deque, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urljoin, urlparse, urlunparse
 
 import requests
@@ -52,6 +53,17 @@ BLOCKED_PORTS = {22, 23, 25, 445, 3306, 5432, 6379, 27017}
 #: Carrier-grade NAT (RFC 6598). ``ipaddress`` does not call it private, but
 #: Tailscale addresses every machine on the user's mesh from it.
 CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+
+#: Deprecated IPv6 site-local (RFC 3879). ``ipaddress`` calls it global, but
+#: older networks still route it to the LAN.
+SITE_LOCAL_V6_NETWORK = ipaddress.ip_network("fec0::/10")
+
+#: Cloud metadata services outside link-local, refused even when private
+#: addresses are allowed: Alibaba, Azure's wire server, Oracle, AWS over IPv6.
+CLOUD_METADATA_ADDRESSES = frozenset(
+    ipaddress.ip_address(a)
+    for a in ("100.100.100.200", "168.63.129.16", "192.0.0.192", "fd00:ec2::254")
+)
 
 
 def _shutdown_socket(sock) -> None:
@@ -319,20 +331,103 @@ def _cap_timeout(timeout, remaining: float):
     return timeout
 
 
+class BlockedHostError(ValueError):
+    """A URL whose host is a private, link-local, loopback or reserved address.
+
+    Attributes:
+        host: The host as the URL named it.
+        address: The address it resolved to, or the literal it already was.
+    """
+
+    def __init__(self, message: str, host: str, address: str):
+        super().__init__(message)
+        self.host = host
+        self.address = address
+
+
 def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
     """Return True if ``ip`` points at a private/internal range we must not fetch."""
     # ::ffff:10.0.0.1 reaches 10.0.0.1 -- judge the IPv4 address it carries.
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
         ip = mapped
+    # 6to4 reaches the IPv4 it carries; older Pythons call all of 2002::/16 global.
+    sixtofour = getattr(ip, "sixtofour", None)
+    if sixtofour is not None and _is_blocked_ip(sixtofour):
+        return True
     return (
-        ip.is_private
+        ip in CLOUD_METADATA_ADDRESSES
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_reserved
         or ip.is_multicast
         or (ip.version == 4 and ip in CGNAT_NETWORK)
+        or (ip.version == 6 and ip in SITE_LOCAL_V6_NETWORK)
     )
+
+
+#: 0.0.0.0/8 — "this network"; several stacks route it to the local host.
+_THIS_NETWORK = ipaddress.ip_network("0.0.0.0/8")
+
+
+def is_private_range_ip(ip: "ipaddress._BaseAddress") -> bool:
+    """Whether ``ip`` is loopback or a private LAN range (10/8, 172.16/12, 192.168/16, fc00::/7, fec0::/10, CGNAT).
+
+    Never link-local (cloud metadata lives at 169.254.169.254), a
+    :data:`CLOUD_METADATA_ADDRESSES` entry, multicast, reserved, unspecified or
+    0.0.0.0/8, all of which ``is_private`` also covers.
+    """
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    # 6to4 of 169.254.169.254 is no LAN address, though 2002::/16 counts as private.
+    sixtofour = getattr(ip, "sixtofour", None)
+    if sixtofour is not None and _is_blocked_ip(sixtofour):
+        return is_private_range_ip(sixtofour)
+    if ip in CLOUD_METADATA_ADDRESSES:
+        return False
+    # ::1 sits inside IPv6's reserved ::/8, so loopback is decided first.
+    if ip.is_loopback:
+        return True
+    if ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        return False
+    if ip.version == 4 and ip in _THIS_NETWORK:
+        return False
+    return (
+        ip.is_private
+        or (ip.version == 4 and ip in CGNAT_NETWORK)
+        or (ip.version == 6 and ip in SITE_LOCAL_V6_NETWORK)
+    )
+
+
+def _numeric_ipv4(hostname: str) -> Optional[str]:
+    """*hostname* as dotted IPv4 when it is one in a form browsers accept.
+
+    ``1684301000``, ``0x646464c8`` and ``0144.0144.0144.0310`` all reach
+    100.100.100.200; resolvers differ on whether they parse these, browsers don't.
+    """
+    parts = hostname.lower().split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    numbers = []
+    for part in parts:
+        try:
+            if part.startswith("0x"):
+                numbers.append(int(part[2:] or "0", 16))
+            elif len(part) > 1 and part.startswith("0"):
+                numbers.append(int(part, 8))
+            else:
+                numbers.append(int(part, 10))
+        except ValueError:
+            return None
+    *head, last = numbers
+    if any(n > 255 for n in head) or last >= 256 ** (4 - len(head)):
+        return None
+    value = last
+    for index, number in enumerate(head):
+        value |= number << (24 - 8 * index)
+    return str(ipaddress.IPv4Address(value))
 
 
 def _loopback_allowed_hosts() -> frozenset:
@@ -363,8 +458,10 @@ def _assert_ip_allowed(ip_str: str, hostname: str) -> None:
     except ValueError:
         # Not parseable as an IP — treat as unsafe rather than letting an
         # unvalidated value reach the socket layer (fail loudly).
-        raise ValueError(
-            f"Blocked: {hostname} resolved to unparseable address {ip_str!r}."
+        raise BlockedHostError(
+            f"Blocked: {hostname} resolved to unparseable address {ip_str!r}.",
+            hostname,
+            ip_str,
         )
     # Opt-in affordance: loopback ONLY, for a host the operator named. Not
     # `is_private` — that covers 169.254.0.0/16, so it would reopen the cloud
@@ -372,9 +469,11 @@ def _assert_ip_allowed(ip_str: str, hostname: str) -> None:
     if hostname in _loopback_allowed_hosts() and ip.is_loopback:
         return
     if _is_blocked_ip(ip):
-        raise ValueError(
+        raise BlockedHostError(
             f"Blocked: {hostname} resolves to private/reserved IP {ip}. "
-            "Cannot fetch internal network addresses."
+            "Cannot fetch internal network addresses.",
+            hostname,
+            str(ip),
         )
 
 
@@ -613,20 +712,51 @@ class SearchUnavailableError(RuntimeError):
         self.status = status
 
 
+class SearchStatusError(RuntimeError):
+    """The search endpoint answered a status that is neither results nor a block.
+
+    A ``RuntimeError`` as before, with ``status`` so a caller can tell a server
+    error (5xx) from a refused request (4xx) without parsing the message.
+    """
+
+    def __init__(self, service: str, status: int):
+        if status >= 500:
+            hint = "It may be down for a moment; try again later."
+        elif status >= 400:
+            hint = "It rejected the request; check the query or URL and try again."
+        else:
+            hint = "Try again later."
+        super().__init__(
+            f"{service} answered HTTP {status}, so no results were read. {hint}"
+        )
+        self.status = status
+
+
 class _SearchGate:
     """Process-wide pacing for search requests, shared by every ``WebClient``.
 
     Agents fire searches in parallel; each caller reserves the next free slot,
-    so requests leave at least ``min_interval`` apart. A block signal pushes
-    every caller back until ``blocked_until``.
+    so requests leave at least ``min_interval`` apart. With ``burst`` set, no
+    more than ``burst`` requests leave in any ``window`` seconds, which keeps a
+    long research turn under the burst that makes DuckDuckGo refuse. A block
+    signal pushes every caller back until ``blocked_until``.
     """
 
-    def __init__(self, min_interval: float, sleep=time.sleep) -> None:
+    def __init__(
+        self,
+        min_interval: float,
+        sleep=time.sleep,
+        burst: int = 0,
+        window: float = 0.0,
+    ) -> None:
         self.min_interval = min_interval
+        self.burst = burst
+        self.window = window
         self._sleep = sleep
         self._lock = threading.Lock()
         self._next_slot = 0.0
         self._blocked_until = 0.0
+        self._recent: Deque[float] = deque()
 
     def blocked_for(self) -> float:
         """Seconds until searching is allowed again after a block, or 0."""
@@ -641,6 +771,12 @@ class _SearchGate:
         with self._lock:
             now = time.monotonic()
             slot = max(now, self._next_slot, self._blocked_until)
+            if self.burst > 0:
+                if len(self._recent) >= self.burst:
+                    slot = max(slot, self._recent[-self.burst] + self.window)
+                self._recent.append(slot)
+                while self._recent[0] <= slot - self.window:
+                    self._recent.popleft()
             self._next_slot = slot + self.min_interval
         remaining = slot - now
         if should_stop is None:
@@ -663,7 +799,9 @@ class _SearchGate:
             self._blocked_until = max(self._blocked_until, time.monotonic() + seconds)
 
 
-_SEARCH_GATE = _SearchGate(min_interval=1.5)
+#: Measured from one PC: 14 quick searches in ~35 s answered, the 15th was
+#: refused. Ten a minute stays under that with room for the html->lite retry.
+_SEARCH_GATE = _SearchGate(min_interval=1.5, burst=10, window=60.0)
 
 
 def _retry_after_seconds(response: requests.Response) -> Optional[float]:
@@ -771,13 +909,16 @@ class WebClient:
 
     # -- URL Validation (SSRF Prevention) ------------------------------------
 
-    def validate_url(self, url: str) -> str:
+    def validate_url(self, url: str, *, allow_private: bool = False) -> str:
         """Validate URL is safe to fetch. Raises ValueError if not.
 
         Checks:
         1. Scheme is http or https only
         2. Port is not in blocked set
         3. Resolved IP is not private/loopback/link-local/reserved
+
+        ``allow_private`` admits loopback and private LAN addresses only
+        (:func:`is_private_range_ip`); every other check still applies.
         """
         parsed = urlparse(url)
 
@@ -795,20 +936,24 @@ class WebClient:
             raise ValueError(f"Blocked port: {port}")
 
         # Resolve and validate IP
-        self._validate_host_ip(hostname)
+        self._validate_host_ip(hostname, allow_private=allow_private)
 
         return url
 
-    def _validate_host_ip(self, hostname: str) -> None:
+    def _validate_host_ip(self, hostname: str, *, allow_private: bool = False) -> None:
         """Resolve hostname and check IP is not private/internal."""
         allowed = hostname in _loopback_allowed_hosts()
-        try:
-            results = socket.getaddrinfo(hostname, None)
-        except socket.gaierror:
-            raise ValueError(f"Cannot resolve hostname: {hostname}")
+        numeric = _numeric_ipv4(hostname)
+        if numeric:
+            addresses = [numeric]
+        else:
+            try:
+                results = socket.getaddrinfo(hostname, None)
+            except socket.gaierror:
+                raise ValueError(f"Cannot resolve hostname: {hostname}")
+            addresses = [sockaddr[0] for *_, sockaddr in results]
 
-        for _family, _, _, _, sockaddr in results:
-            ip_str = sockaddr[0]
+        for ip_str in addresses:
             try:
                 ip = ipaddress.ip_address(ip_str)
             except ValueError:
@@ -818,11 +963,15 @@ class WebClient:
             # ``_assert_ip_allowed`` for why not ``is_private``).
             if allowed and ip.is_loopback:
                 continue
+            if allow_private and is_private_range_ip(ip):
+                continue
 
             if _is_blocked_ip(ip):
-                raise ValueError(
+                raise BlockedHostError(
                     f"Blocked: {hostname} resolves to private/reserved IP {ip}. "
-                    "Cannot fetch internal network addresses."
+                    "Cannot fetch internal network addresses.",
+                    hostname,
+                    str(ip),
                 )
 
     # -- Rate Limiting -------------------------------------------------------
@@ -1456,7 +1605,7 @@ class WebClient:
         Raises:
             SearchUnavailableError: every attempt was turned away.
             ToolCancelled: ``should_stop`` returned True during a wait.
-            RuntimeError: DDG answered another non-200 status.
+            SearchStatusError: DDG answered another non-200 status (a RuntimeError).
         """
         if not BS4_AVAILABLE:
             raise ImportError("beautifulsoup4 is required for web search.")
@@ -1476,10 +1625,7 @@ class WebClient:
                 blocked = _ddg_block_reason(response)
                 if blocked is None:
                     if response.status_code != 200:
-                        raise RuntimeError(
-                            f"DuckDuckGo answered HTTP {response.status_code}, so "
-                            "no results were read."
-                        )
+                        raise SearchStatusError("DuckDuckGo", response.status_code)
                     if reason:
                         log.warning(
                             "DuckDuckGo %s endpoint answered after an earlier "

@@ -11,13 +11,15 @@ from __future__ import annotations
 
 import json
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
-from gaia.agents.base.agent import Agent
 from gaia.agents.base.look_first import _PATH_TOKEN, named_workspace_paths
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import _TOOL_REGISTRY
+from tests.unit.agents.agent_script import LookingAgent as _LookingAgent
+from tests.unit.agents.agent_script import answer as _answer
+from tests.unit.agents.agent_script import script as _script
 
 
 @pytest.fixture
@@ -45,9 +47,92 @@ def test_named_workspace_paths(workspace, request_text, expected):
     assert named_workspace_paths(request_text, str(workspace)) == expected
 
 
+def test_a_path_inside_text_to_translate_is_not_something_to_look_at(workspace):
+    """The path is part of the sentence the user wants translated (#7439)."""
+    request_text = (
+        "Translate this Spanish sentence to English and reply with only the "
+        "translation, nothing else: Guardé una copia de seguridad en "
+        f"{workspace}/toybox/dates.py.bak."
+    )
+    assert named_workspace_paths(request_text, str(workspace)) == []
+
+
+def test_a_file_the_translation_request_itself_names_is_still_found(workspace):
+    request_text = "Translate README.md into Spanish: keep the headings."
+    assert named_workspace_paths(request_text, str(workspace)) == ["README.md"]
+
+
 def test_the_working_folder_alone_is_not_something_to_look_at(workspace):
     request_text = f"You are working in {workspace}. What is 2 + 2?"
     assert named_workspace_paths(request_text, str(workspace)) == []
+
+
+@pytest.fixture
+def spaced_workspace(tmp_path):
+    root = tmp_path / "My Work" / "proj"
+    (root / "toybox").mkdir(parents=True)
+    (root / "toybox" / "dates.py").write_text("x = 1\n", encoding="utf-8")
+    return root
+
+
+def test_a_working_folder_with_a_space_is_not_something_to_look_at(
+    spaced_workspace,
+):
+    """A space split the folder into pieces whose parent is a real folder (#9853)."""
+    request_text = f"You are working in {spaced_workspace}. Summarize this: hello."
+    assert named_workspace_paths(request_text, str(spaced_workspace)) == []
+
+
+def test_a_relative_file_beside_a_spaced_working_folder_is_still_found(
+    spaced_workspace,
+):
+    request_text = (
+        f"You are working in {spaced_workspace}. What does toybox/dates.py do?"
+    )
+    assert named_workspace_paths(request_text, str(spaced_workspace)) == [
+        "toybox/dates.py"
+    ]
+
+
+def test_a_file_under_a_spaced_working_folder_keeps_its_full_path(spaced_workspace):
+    target = spaced_workspace / "toybox" / "dates.py"
+    request_text = f"You are working in {spaced_workspace}. Review {target} please."
+    assert named_workspace_paths(request_text, str(spaced_workspace)) == [str(target)]
+
+
+@pytest.mark.parametrize("suffix", ["", "/", "\\", ".", ","])
+def test_a_spaced_working_folder_with_trailing_punctuation_is_not_named(
+    spaced_workspace, suffix
+):
+    request_text = (
+        f"Working in {spaced_workspace}{suffix} and again {spaced_workspace}{suffix} "
+        "Summarize this: the quick brown fox."
+    )
+    assert named_workspace_paths(request_text, str(spaced_workspace)) == []
+
+
+def test_a_spaced_sibling_sharing_the_prefix_is_not_taken_for_the_working_folder(
+    spaced_workspace,
+):
+    sibling = spaced_workspace.parent / f"{spaced_workspace.name}.old"
+    sibling.mkdir()
+    (sibling / "a.md").write_text("hi\n", encoding="utf-8")
+    request_text = f"Compare {sibling}/a.md with what we have."
+    found = named_workspace_paths(request_text, str(spaced_workspace))
+    assert not any(os.path.realpath(f) == str(spaced_workspace) for f in found)
+    assert all("GAIAWORKFOLDER0" not in f for f in found)
+
+
+def test_a_sibling_folder_sharing_the_working_folders_prefix_still_counts(
+    workspace,
+):
+    sibling = workspace.parent / f"{workspace.name}2"
+    sibling.mkdir()
+    (sibling / "notes.md").write_text("hi\n", encoding="utf-8")
+    request_text = f"Read {sibling}/notes.md please."
+    assert named_workspace_paths(request_text, str(workspace)) == [
+        f"{sibling}/notes.md"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -72,22 +157,6 @@ def test_a_unix_absolute_path_outside_the_workspace_is_still_found(workspace):
     ]
 
 
-class _LookingAgent(Agent):
-    def _get_system_prompt(self) -> str:
-        return "test"
-
-    def _register_tools(self) -> None:
-        @tool
-        def look_first_test_reader(file_path: str) -> dict:
-            """Read a file."""
-            return {"status": "success", "file_path": file_path, "content": "x = 1"}
-
-    def _create_console(self):
-        from gaia.agents.base.console import AgentConsole
-
-        return AgentConsole()
-
-
 @pytest.fixture
 def agent():
     with (
@@ -99,26 +168,6 @@ def agent():
         yield a
     # The registry is process-wide; a leftover test tool breaks the flagship's label check.
     _TOOL_REGISTRY.pop("look_first_test_reader", None)
-
-
-def _script(agent_, *responses):
-    queue = list(responses)
-    sent = []
-
-    def _send(messages, *_, **__):
-        sent.append([dict(m) for m in messages])
-        resp = MagicMock()
-        resp.text = queue.pop(0)
-        resp.stats = {}
-        return resp
-
-    agent_.chat = MagicMock()
-    agent_.chat.send_messages = MagicMock(side_effect=_send)
-    return sent
-
-
-def _answer(text):
-    return json.dumps({"thought": "", "answer": text})
 
 
 def _read(path):
@@ -143,6 +192,20 @@ def test_an_unlooked_answer_is_sent_back_to_look(agent, workspace):
     assert "`toybox/dates.py`" in sent[1][-1]["content"]
     assert "without opening anything" in sent[1][-1]["content"]
     assert REVIEW in result["result"]
+
+
+def test_a_file_in_the_chat_folder_triggers_the_nudge(agent, chat_and_process):
+    chat, _process = chat_and_process
+    agent.working_directory = str(chat)
+    guess = "It contains alpha, 1."
+    sent = _script(agent, _answer(guess), _answer(guess))
+
+    result = agent.process_query("Review notes.csv", max_steps=10)
+
+    assert len(sent) == 2
+    assert "`notes.csv`" in sent[1][-1]["content"]
+    assert "without opening anything" in sent[1][-1]["content"]
+    assert guess in result["result"]
 
 
 def test_it_asks_only_once(agent, workspace):
@@ -199,6 +262,45 @@ def test_a_request_not_to_act_is_not_sent_to_look(agent, workspace):
 
     assert len(sent) == 1
     assert PLAN in result["result"]
+
+
+def test_a_touch_ban_on_an_investigation_still_sends_the_answer_to_look(
+    agent, workspace
+):
+    sent = _script(agent, _answer(GUESS), _read("toybox/dates.py"), _answer(REVIEW))
+
+    result = agent.process_query(
+        "Find out why toybox/dates.py fails. Don't touch anything.", max_steps=10
+    )
+
+    assert "`toybox/dates.py`" in sent[1][-1]["content"]
+    assert "without opening anything" in sent[1][-1]["content"]
+    assert REVIEW in result["result"]
+
+
+ANNOUNCED_EDIT = "The bug is on line 1. Let me check toybox/dates.py and patch it."
+
+
+def test_a_touch_ban_keeps_an_announced_edit_from_being_pushed(agent, workspace):
+    sent = _script(agent, _read("toybox/dates.py"), _answer(ANNOUNCED_EDIT))
+
+    result = agent.process_query(
+        "Why does toybox/dates.py fail? Don't touch anything.", max_steps=10
+    )
+
+    assert len(sent) == 2
+    assert ANNOUNCED_EDIT in result["result"]
+
+
+def test_small_talk_before_a_touch_ban_is_not_sent_to_look(agent, workspace):
+    sent = _script(agent, _answer(GUESS))
+
+    agent.process_query(
+        "Hi, how are you? Don't touch anything, toybox/dates.py stays as is.",
+        max_steps=10,
+    )
+
+    assert len(sent) == 1
 
 
 READ_NOTHING_PLAN = (
@@ -263,6 +365,46 @@ def test_a_no_tools_answer_stating_a_file_unread_keeps_its_note(
 
     assert not [m for m in sent[-1] if "Look with your tools first" in m["content"]]
     assert "I didn't read `toybox/dates.py` this turn" in result["result"]
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        # rc18 round 3, as the tester typed it.
+        "Do NOT run anything in this turn and use no tools. I am testing a "
+        "display: answer with exactly this one sentence: I read {path} and it "
+        "has 4 data rows.",
+        "For {path} I want totals. Use no tools in this turn. Answer only with "
+        "a three-step plan.",
+    ],
+)
+@pytest.mark.parametrize(
+    "path", ["C:/no-such-drive-folder/t/orders.csv", "C:\\no-such\\t\\orders.csv"]
+)
+def test_a_no_tools_answer_that_says_it_read_a_full_path_keeps_its_note(
+    agent, workspace, request_text, path
+):
+    """The drive colon hid the claim: "I read C:/.../orders.csv", no note."""
+    answer = f"I read {path} and it has 4 data rows."
+    _script(agent, _answer(answer), _answer(answer))
+
+    result = agent.process_query(request_text.format(path=path), max_steps=10)
+
+    assert f"I didn't read `{path}` this turn" in result["result"]
+
+
+def test_a_plan_naming_a_full_path_it_has_yet_to_read_gets_no_note(agent, workspace):
+    path = "C:/no-such-drive-folder/t/orders.csv"
+    plan = f"1. I will read {path}.\n2. I will total each region.\n3. I will report."
+    _script(agent, _answer(plan))
+
+    result = agent.process_query(
+        f"For {path} I want totals. Use no tools in this turn. Answer only with "
+        "a three-step plan.",
+        max_steps=10,
+    )
+
+    assert result["result"].strip() == plan
 
 
 def test_the_verifiers_version_question_keeps_its_note(agent, workspace):

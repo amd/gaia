@@ -8,11 +8,13 @@ import { formatSize } from './format';
 
 type RunState = 'active' | 'done' | 'failed' | undefined;
 
-function stateText(c: SetupComponent, state: RunState, t: Translate): string {
+function stateText(c: SetupComponent, state: RunState, t: Translate, modelFailed = false): string {
     if (state === 'active') return t('setup.contents.working');
     if (state === 'done') return t('setup.contents.ready');
     if (state === 'failed') return t('setup.contents.failed');
-    return c.installed ? t('setup.contents.alreadyHere') : t('setup.contents.waiting');
+    if (c.installed) return t('setup.contents.alreadyHere');
+    // It starts after the models: say so, or a failed model leaves it waiting for no stated reason.
+    return modelFailed ? t('setup.contents.waitingOnModels') : t('setup.contents.waiting');
 }
 
 function sizeText(gb: number | null, t: Translate): string {
@@ -75,11 +77,13 @@ export function DownloadContents({ plan, run, models = [], onRetry, retryDisable
                         <span className="setup-content-main">
                             <span className="setup-content-name">{t(`setup.component.${c.id}`)}</span>
                             <span className="setup-content-note">{t(`setup.component.${c.id}Note`)}</span>
-                            <span className="setup-content-from">{t('setup.contents.from')} <bdi dir="ltr">{c.source}</bdi></span>
+                            {c.bundled
+                                ? <span className="setup-content-from">{t('setup.contents.bundled')}</span>
+                                : <span className="setup-content-from">{t('setup.contents.from')} <bdi dir="ltr">{c.source}</bdi></span>}
                         </span>
                         <span className="setup-content-side">
                             <bdi dir="ltr">{sizeText(c.size_gb, t)}</bdi>
-                            <span>{stateText(c, state, t)}</span>
+                            <span>{stateText(c, state, t, (run?.models ?? []).some((m) => m.state === 'failed'))}</span>
                         </span>
                         {state === 'failed' && ended && !run?.problem && <FailedReason id={c.id} error={run?.error} transient={run?.component_kinds?.[c.id] === 'transient'} onRetry={onRetry} disabled={retryDisabled} />}
                     </li>

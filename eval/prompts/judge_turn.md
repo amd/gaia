@@ -43,6 +43,15 @@ Apply these scoring overrides for `verbatim`-tagged turns:
 For non-verbatim turns (RAG, multi-turn, document Q&A), the existing
 rubric below applies in full.
 
+## CARDS ARE PART OF THE ANSWER
+
+Some tools show the user a card (a checklist, recipe, itinerary, calculator,
+table) instead of writing it out. In `get_messages()` such a tool step carries
+a `card` field with the card's full text. Treat it as part of the agent's
+answer: a packing list in a checklist card counts as the list, even when the
+reply text only adds a tip. Score its content against the ground truth the same
+way as prose.
+
 ## STEP 1 — PRE-CHECK (mandatory, apply before scoring)
 
 If ANY check fails: set correctness=0, completeness=0, tool_selection=0, failure_category as noted.
@@ -108,7 +117,6 @@ Flag any anomalies (informational only):
 - `no_stats`: stats missing or all zeros
 - `low_throughput`: tokens_per_second < 5.0
 - `high_latency`: time_to_first_token > 5.0s
-- `token_explosion`: input_tokens > 4000
 
 ## OUTPUT FORMAT
 
@@ -132,7 +140,7 @@ Flag any anomalies (informational only):
     "time_to_first_token": N.NNN or null,
     "input_tokens": N or null,
     "output_tokens": N or null,
-    "flags": [] or ["no_stats", "low_throughput", "high_latency", "token_explosion"]
+    "flags": [] or ["no_stats", "low_throughput", "high_latency"]
   }
 }
 ```

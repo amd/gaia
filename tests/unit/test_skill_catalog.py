@@ -22,7 +22,6 @@ from gaia.agents.base.skill_catalog import (
     catalog_env_override,
     companions,
     render_catalog,
-    skills_granting,
 )
 from gaia.skills.manager import SkillManager
 
@@ -77,7 +76,7 @@ def test_every_installed_skill_is_listed_with_its_description(starter_pack):
 
 def test_starter_pairs_name_only_skills_or_known_pending_ones(starter_pack):
     """A typo in pairs_with is silently inert at runtime, so catch it here."""
-    pending = {"office-docs"}  # ships separately; the pair lights up once it lands
+    pending = {"slide-decks"}  # ships separately; the pair lights up once it lands
     for skill in starter_pack.values():
         unknown = set(skill.gaia.pairs_with) - set(starter_pack) - pending
         assert not unknown, f"{skill.name} pairs with unknown skill(s) {unknown}"
@@ -90,10 +89,13 @@ def test_catalogue_is_identical_across_renders_so_it_stays_cached(starter_pack):
 
 
 def test_catalogue_cost_stays_bounded(starter_pack):
-    """About one line per skill. A jump here means a skill's description grew
-    into documentation."""
-    tokens = len(render_catalog(starter_pack)) // 4
-    assert tokens < 2000, f"skill catalogue is ~{tokens} tokens"
+    """About one line per skill. A rising average means descriptions are growing
+    into documentation; adding skills is not, so the total isn't capped."""
+    lines = [
+        ln for ln in render_catalog(starter_pack).splitlines() if ln.startswith("- ")
+    ]
+    average = sum(len(ln) for ln in lines) / len(lines) / 4
+    assert average < 90, f"a skill's catalogue line averages ~{average:.0f} tokens"
 
 
 def test_starter_descriptions_fit_under_the_cap_so_none_are_cut(starter_pack):
@@ -125,6 +127,15 @@ def test_header_says_to_load_every_matching_skill_not_just_one():
     assert "load each one before starting" in header
     assert "partway" in header
     assert len(CATALOG_HEADER) // 4 < 150
+
+
+def test_header_says_an_unloaded_skill_is_no_reason_to_refuse():
+    """Told only that an unloaded skill's commands "wait for approval", a model
+    refused to run gh at all on a Full-access session where gh was signed in."""
+    header = " ".join(CATALOG_HEADER.split())
+    assert "Never refuse its commands as unloaded or missing" in header
+    assert "load the skill and check" in header
+    assert "waits for the user's approval" not in header
 
 
 def test_pairs_render_on_both_sides_of_the_pair(tmp_path):
@@ -209,12 +220,6 @@ def test_claude_imports_are_loadable_but_not_listed(tmp_path):
 
 def test_no_listed_skills_renders_nothing():
     assert render_catalog({}) == ""
-
-
-def test_the_skill_that_grants_each_policy_cli_is_found(starter_pack):
-    assert skills_granting(starter_pack, "gh") == ["github-triage"]
-    assert skills_granting(starter_pack, "pytest") == ["coding"]
-    assert skills_granting(starter_pack, "curl") == []
 
 
 def test_grounding_rule_is_about_sourcing_and_short():

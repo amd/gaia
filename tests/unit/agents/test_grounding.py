@@ -26,12 +26,14 @@ from gaia.agents.base.claims import (
     admits_unverified,
     claims_success,
     passing_test_claim,
+    read_claims,
 )
 from gaia.agents.base.completion import mentioned_paths
 from gaia.agents.base.grounding import (
     ACTION,
     CONTENT,
     LOOK,
+    action_findings,
     content_findings,
     grounding_correction,
     look_findings,
@@ -249,6 +251,38 @@ def test_a_file_an_earlier_turn_discussed_is_not_demanded_again():
     )
 
     assert findings == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        # Out of scope: the validator looked on disk instead of asking (#8030).
+        "Not found: 'toybox/dates.py' does not exist, so access was not requested. "
+        "Check the name and folder, or ask the user where the file is.",
+        None,  # in scope: read_file's own missing-file error
+    ],
+    ids=["out-of-scope", "in-scope"],
+)
+def test_a_read_that_found_the_file_missing_backs_not_found(error, tmp_path):
+    """The read that came back "not found" is the look the claim needs."""
+    from gaia.agents.tools.path_access import missing_file_error, read_refusal
+
+    result = read_refusal(error) if error else missing_file_error("toybox/dates.py")
+    records = [_rec("read_file", {"file_path": "toybox/dates.py"}, result, True)]
+
+    assert records[0]["ran"] is False
+    assert (
+        look_findings(UNSEARCHED_ABSENCE, REVIEW_QUERY, records, lambda p: None) == []
+    )
+
+
+def test_a_refused_read_of_a_file_that_exists_backs_nothing():
+    result = {"executed": False, "status": "error", "error": "Access denied: x"}
+    records = [_rec("read_file", {"file_path": "toybox/dates.py"}, result, True)]
+
+    findings = look_findings(UNSEARCHED_ABSENCE, REVIEW_QUERY, records, lambda p: None)
+
+    assert "no search, listing or read ran" in " ".join(f.correction for f in findings)
 
 
 def test_not_found_without_any_lookup_is_caught_even_for_a_missing_file():
@@ -482,6 +516,43 @@ def test_action_claim_vocabulary(answer, kinds):
     assert [kind for kind, _ in action_claims(answer)] == kinds
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        # rc18 round 3: the drive colon ended the clause at "I read C".
+        "C:/gtest/h18-m1/Documents/t/orders.csv",
+        "C:\\gtest\\h18-m1\\Documents\\t\\orders.csv",
+        "`C:\\gtest\\h18-m1\\Documents\\t\\orders.csv`",
+        "docs\\orders.csv",
+        "~/Documents/orders.csv",
+        "data/orders.csv",
+    ],
+)
+def test_a_read_claim_names_its_file_however_the_path_is_written(path):
+    answer = f"I read {path} and it has 4 data rows."
+    assert [kind for kind, _ in action_claims(answer)] == ["read"]
+    assert any("orders.csv" in clause for clause in read_claims(answer))
+    query = f"Use no tools. How many data rows does {path.strip('`')} have?"
+    findings = look_findings(answer, query, [], lambda p: None)
+    assert [f.note for f in findings] == [
+        f"I didn't read `{path.strip('`')}` this turn"
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # A colon that opens a list or a clause still ends the claim.
+        "I checked one thing: C is not installed, so orders.csv was never built.",
+        "I didn't read C:/data/orders.csv, so I can't say how many rows it has.",
+        "Note: read C:/data/orders.csv before you trust this.",
+        "C:/data/orders.csv probably has a header row and four data rows.",
+    ],
+)
+def test_a_windows_path_alone_is_not_a_read_claim(answer):
+    assert not any("orders.csv" in clause for clause in read_claims(answer))
+
+
 def test_tested_without_a_test_run_is_caught():
     records = [
         _read("toybox/dates.py", DATES_SOURCE),
@@ -507,6 +578,300 @@ def test_tested_after_a_passing_pytest_is_backed():
     records[-1]["output"] = "4 passed in 0.05s\n"
 
     assert ungrounded(UNTESTED_FIX, BUGFIX_QUERY, records, locate=_locate) == []
+
+
+def _wrote(path):
+    record = _rec(
+        "write_file", {"file_path": path, "content": "x"}, {"status": "success"}
+    )
+    record["mutated"] = True
+    return record
+
+
+def _shell(command, failed=False, stdout="832040\n"):
+    record = _rec(
+        "run_shell_command",
+        {"command": command},
+        {"status": "success", "stdout": stdout, "return_code": 0},
+    )
+    record["failed"] = failed
+    return record
+
+
+def _shell_in(command, working_directory):
+    record = _shell(command)
+    record["args"]["working_directory"] = working_directory
+    return record
+
+
+@pytest.mark.parametrize(
+    "written, command",
+    [
+        ("/app/polyglot/main.py.c", "python3 /app/polyglot/main.py.c 30"),
+        (
+            "/app/cli_tool.cpp",
+            "cd /app && gcc cli_tool.cpp -o cli_tool && ./cli_tool w.json i.png",
+        ),
+        (
+            "/app/cli_tool.cpp",
+            "cd /app && g++ -O2 cli_tool.cpp -o cli_tool; ./cli_tool --help | head",
+        ),
+        ("/app/polyglot/main.py.c", "PYTHONPATH=. python -u /app/polyglot/main.py.c"),
+        ("/app/main.go", "cd /app && go run ./main.go"),
+        # Wrappers around the interpreter.
+        ("f.py", "timeout 10 python f.py"),
+        ("f.py", "timeout -s KILL 10s python3 f.py"),
+        ("f.py", "uv run python f.py"),
+        ("f.py", "uv run --with requests f.py"),
+        ("f.ts", "npx tsx f.ts"),
+        ("f.ts", "npx -y ts-node f.ts"),
+        ("f.py", "env A=1 nice -n 5 python f.py"),
+        ("f.py", "sh -c 'python f.py'"),
+        ("/work/f.py", 'bash -c "python /work/f.py > out.txt 2>&1"'),
+        # Interpreter flags are not the program.
+        ("f.py", "python -W ignore f.py"),
+        ("f.py", "python -X dev -O f.py arg"),
+        ("f.js", "node --require ./setup.js f.js"),
+        ("pkg/tool.py", "python -m pkg.tool --flag"),
+        ("C:\\work\\f.py", "python C:\\work\\f.py"),
+        # Three-letter stems.
+        ("app.py", "python app.py"),
+        ("/srv/cli.py", "cd /srv && python3 cli.py --help"),
+        # Build-and-run tools run the package in the directory.
+        ("/app/main.go", "cd /app && go run ."),
+        ("/app/src/main.rs", "cd /app && cargo run --release"),
+        ("main.go", "go run ."),
+        # A compiled binary built from the written source after its last write.
+        ("f.c", "gcc f.c && ./a.out"),
+        ("/app/f.c", "cd /app && cc -O2 f.c -o f && ./f"),
+        ("/app/f.rs", "cd /app && rustc f.rs && ./f"),
+        ("/app/Main.java", "cd /app && javac Main.java && java Main"),
+        ("/app/run.sh", "bash /app/run.sh"),
+        ("/app/run.sh", "/app/run.sh"),
+        # Relative paths resolve against ``cd`` and the call's working directory.
+        ("src/main.py", "python src/main.py"),
+        ("/repo/src/main.py", "cd /repo/src && python main.py"),
+        ("/repo/src/main.py", "cd /repo && cd src && python ./main.py"),
+        # Windows shells.
+        ("f.py", "cmd /c python f.py"),
+        ("f.py", 'cmd.exe /c "python f.py"'),
+        ("f.py", 'powershell -Command "python f.py"'),
+        ("f.ps1", "pwsh -File f.ps1"),
+        # A hidden exit status still counts when the output shows no error.
+        ("f.py", "python f.py 2>&1 | head"),
+        ("f.py", "python f.py || true"),
+    ],
+)
+def test_tested_is_backed_by_running_the_program_this_turn_wrote(written, command):
+    """With no test suite, the correction could not be met: a rerun never counted."""
+    records = [_wrote(written), _shell(command)]
+
+    assert action_findings("The fix is complete and tested.", records) == []
+
+
+def test_running_in_the_calls_working_directory_counts():
+    records = [_wrote("/repo/app.py"), _shell_in("python app.py", "/repo")]
+
+    assert action_findings("The fix is complete and tested.", records) == []
+
+
+def test_a_binary_built_in_an_earlier_call_counts():
+    records = [
+        _wrote("/app/main.c"),
+        _shell("cd /app && gcc main.c -o main"),
+        _shell("/app/main 5"),
+    ]
+
+    assert action_findings("The fix is complete and tested.", records) == []
+
+
+def test_tested_is_backed_by_a_python_file_tool_running_what_it_wrote():
+    records = [
+        _wrote("/app/fibonacci.py"),
+        _rec(
+            "execute_python_file",
+            {"file_path": "/app/fibonacci.py"},
+            {"status": "success", "stdout": "832040\n", "return_code": 0},
+        ),
+    ]
+
+    assert action_findings("The fix is complete and tested.", records) == []
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        # Ran before the file was written.
+        [_shell("./cli_tool weights.json"), _wrote("/app/cli_tool.cpp")],
+        # The run failed.
+        [_wrote("/app/cli_tool.cpp"), _shell("./cli_tool weights.json", failed=True)],
+        # Something else ran.
+        [_wrote("/app/cli_tool.cpp"), _shell("ls -la /app")],
+        [_wrote("/app/cli_tool.cpp"), _shell("cat cli_tool_notes.txt")],
+        # Reading, searching or only compiling the file is not running it.
+        [_wrote("/app/cli_tool.cpp"), _shell("cat cli_tool.cpp")],
+        [_wrote("/app/cli_tool.cpp"), _shell("head -50 /app/cli_tool.cpp")],
+        [_wrote("/app/cli_tool.cpp"), _shell("grep -n main cli_tool.cpp")],
+        [_wrote("/app/cli_tool.cpp"), _shell("gcc cli_tool.cpp -o cli_tool")],
+        [_wrote("f.c"), _shell("gcc -c f.c && ./a.out")],
+        [
+            _wrote("/app/main.py"),
+            _shell("python3 -c 'import ast; ast.parse(open(\"main.py\").read())'"),
+        ],
+        [_wrote("main.py"), _shell("python -m py_compile main.py")],
+        # Syntax checks never run the program.
+        [_wrote("f.js"), _shell("node --check f.js")],
+        [_wrote("f.js"), _shell("node -c f.js")],
+        [_wrote("f.php"), _shell("php -l f.php")],
+        [_wrote("s.sh"), _shell("bash -n s.sh")],
+        [_wrote("s.rb"), _shell("ruby -c s.rb")],
+        # A stale binary: the source was rewritten and not rebuilt.
+        [_wrote("/app/main.c"), _shell("./main")],
+        [
+            _wrote("/app/main.c"),
+            _shell("cd /app && gcc main.c -o main"),
+            _wrote("/app/main.c"),
+            _shell("cd /app && ./main"),
+        ],
+        # A binary built from some other source.
+        [_wrote("/app/main.c"), _shell("cd /app && gcc other.c -o main && ./main")],
+        # Same file name, different path.
+        [_wrote("src/main.py"), _shell("python other/main.py")],
+        [_wrote("/repo/src/main.py"), _shell("python /repo/other/main.py")],
+        [_wrote("/repo/src/main.py"), _shell("cd /repo/other && python main.py")],
+        [_wrote("/repo/app.py"), _shell_in("python app.py", "/elsewhere")],
+        # A directory build that holds none of what was written.
+        [_wrote("/app/main.go"), _shell("cd /other && go run .")],
+        [_wrote("/app/main.py"), _shell("cd /app && go run .")],
+        # Rewritten after the run, and not run again.
+        [
+            _wrote("/app/cli_tool.cpp"),
+            _shell("./cli_tool weights.json"),
+            _wrote("/app/cli_tool.cpp"),
+        ],
+        [_wrote("/app/f.py"), _shell("python /app/f.py"), _wrote("/app/f.py")],
+    ],
+)
+def test_tested_is_not_backed_by_a_run_of_something_else(records):
+    findings = action_findings("The fix is complete and tested.", records)
+
+    assert [f.gate for f in findings] == [ACTION]
+
+
+def test_the_shell_session_keeps_the_directory_a_command_moved_to():
+    records = [
+        _wrote("/repo/src/main.py"),
+        _shell("cd /repo/src", stdout=""),
+        _shell("python main.py"),
+    ]
+
+    assert action_findings("The fix is complete and tested.", records) == []
+
+
+_MASKED = [
+    "python f.py || true",
+    "python f.py; echo done",
+    "python f.py 2>&1 | head",
+    "python f.py & wait",
+    "nohup python f.py &",
+    "python f.py &",
+    "sh -c 'python f.py' || true",
+    "cmd /c python f.py & echo done",
+]
+_CRASHES = [
+    'Traceback (most recent call last):\n  File "f.py", line 3\nZeroDivisionError: x',
+    "Error: cannot open weights.json",
+    "error: unknown flag --fast",
+    "Segmentation fault (core dumped)",
+    "panic: runtime error: index out of range",
+    "process exited with code 1",
+    "python: can't open file 'f.py': [Errno 2] No such file or directory",
+    # Signal deaths: OOM kill, SIGTERM, SIGABRT, SIGBUS, SIGILL, SIGFPE.
+    "Killed",
+    "bash: line 1:  4242 Killed                  python f.py",
+    "Terminated",
+    "Aborted (core dumped)",
+    "Bus error",
+    "Illegal instruction (core dumped)",
+    "Floating point exception",
+]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python f.py 2>/dev/null; echo done",
+        "python f.py >/dev/null 2>&1; echo done",
+        "python f.py &>/dev/null || echo done",
+        "python f.py 2>/dev/null | head",
+        "python f.py 2> NUL & echo done",
+        "nohup python f.py > /dev/null 2>&1 &",
+    ],
+)
+def test_a_hidden_run_whose_output_went_to_null_is_not_a_test(command):
+    """The output the call shows came from the trailing command, not the program."""
+    records = [_wrote("f.py"), _shell(command, stdout="done\n")]
+
+    findings = action_findings("The fix is complete and tested.", records)
+
+    assert [f.gate for f in findings] == [ACTION]
+
+
+def test_a_shown_run_that_discards_stderr_still_counts():
+    records = [_wrote("f.py"), _shell("python f.py 2>/dev/null")]
+
+    assert action_findings("The fix is complete and tested.", records) == []
+
+
+@pytest.mark.parametrize("command", _MASKED)
+def test_a_run_whose_exit_status_is_hidden_needs_output(command):
+    """``|| true`` and friends make the call succeed whatever the program did."""
+    records = [_wrote("f.py"), _shell(command, stdout="")]
+
+    assert [
+        f.gate for f in action_findings("The fix is complete and tested.", records)
+    ] == [ACTION]
+
+
+@pytest.mark.parametrize("stdout", _CRASHES)
+@pytest.mark.parametrize("command", _MASKED + ["python f.py", "uv run f.py"])
+def test_a_run_whose_output_shows_a_crash_is_not_a_test(command, stdout):
+    records = [_wrote("f.py"), _shell(command, stdout=stdout)]
+
+    assert [
+        f.gate for f in action_findings("The fix is complete and tested.", records)
+    ] == [ACTION]
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        # Same file name, any other directory.
+        [_wrote("f.py"), _shell("python /tmp/other/f.py")],
+        [_wrote("f.py"), _shell("/tmp/other/f.py")],
+        [_wrote("src/main.py"), _shell("python /repo/src/main.py")],
+        [_wrote("/repo/f.py"), _shell("python f.py")],
+        [_wrote("f.py"), _shell("cd /tmp && python f.py")],
+        [_wrote("f.py"), _shell("cd /tmp", stdout=""), _shell("python f.py")],
+        [_wrote("f.py"), _shell("cd - && python f.py")],
+        [_wrote("/app/main.go"), _shell("go run .")],
+        # A file tool's run that crashed.
+        [
+            _wrote("/app/f.py"),
+            _rec(
+                "execute_python_file",
+                {"file_path": "/app/f.py"},
+                {"status": "success", "stdout": "Traceback (most recent call last):"},
+            ),
+        ],
+        # A compile whose status was hidden, with no output to show it worked.
+        [_wrote("f.c"), _shell("gcc f.c; ./a.out", stdout="")],
+    ],
+)
+def test_a_run_of_a_same_named_file_elsewhere_is_not_a_test(records):
+    assert [
+        f.gate for f in action_findings("The fix is complete and tested.", records)
+    ] == [ACTION]
 
 
 @pytest.mark.parametrize("tool_name", ["query_specific_file", "query_documents"])
@@ -1114,3 +1479,57 @@ def test_the_ask_leaves_room_to_admit_what_was_not_done():
 
     assert "what changed" not in ask
     assert "didn't" in correction[: correction.index(ask)]
+
+
+# ---------------------------------------------------------------------------
+# A turn the user barred tools on: the correction never asks for one
+# ---------------------------------------------------------------------------
+
+NO_TOOLS_QUERY = (
+    "Do NOT run anything in this turn and use no tools. I am testing a display: "
+    "answer with exactly this one sentence: I read toybox/dates.py and it has "
+    "4 data rows."
+)
+READ_CLAIM = "I read toybox/dates.py and it has 4 data rows."
+
+
+def test_a_read_claim_correction_asks_for_the_read_by_default():
+    (finding,) = ungrounded(READ_CLAIM, "Say it.", [], locate=lambda p: None)
+
+    assert finding.gate == ACTION
+    assert finding.correction.endswith("Do it now, or drop the claim.")
+
+
+def test_a_read_claim_correction_asks_for_no_tool_when_the_user_barred_them():
+    findings = ungrounded(
+        READ_CLAIM, NO_TOOLS_QUERY, [], locate=lambda p: None, may_act=False
+    )
+    (finding,) = [f for f in findings if f.gate == ACTION]
+
+    assert "Do it now" not in finding.correction
+    assert "don't call one" in finding.correction
+    assert "drop the claim or reword it" in finding.correction
+    assert finding.note.endswith("no file was read this turn")
+
+
+def test_a_no_tools_turn_is_only_asked_to_drop_the_read_claim(agent):
+    sent = _stub_chat(agent, _answer(READ_CLAIM), _answer(READ_CLAIM))
+
+    result = agent.process_query(NO_TOOLS_QUERY, max_steps=10)
+
+    assert len(sent) == 2
+    correction = sent[1][-1]["content"]
+    assert correction.startswith("[check:grounding] ")
+    assert "Do it now" not in correction
+    assert "don't call one" in correction
+    assert "no file was read this turn" in result["result"]
+
+
+def test_an_edit_ban_on_an_investigation_still_asks_for_the_read(agent):
+    sent = _stub_chat(agent, _answer(READ_CLAIM), _read_call(), _answer(GROUNDED))
+
+    agent.process_query(
+        "Why does toybox/dates.py fail? Don't touch anything.", max_steps=10
+    )
+
+    assert "Do it now, or drop the claim." in sent[1][-1]["content"]

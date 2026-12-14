@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -466,6 +467,162 @@ def test_a_failing_idle_probe_does_not_stop_the_home_checks(registered, caplog):
     assert any("idle check failed" in r.getMessage() for r in caplog.records)
 
 
+# -- one daemon per home -------------------------------------------------------
+
+
+def _record(pid, port=1):
+    instance_mod.write_instance(
+        instance_mod.DaemonInstance(pid=pid, port=port, token="t")
+    )
+
+
+def test_a_daemon_still_recorded_keeps_running(registered):
+    assert lifetime.exit_reason(own_pid=os.getpid()) is None
+
+
+def test_a_daemon_another_one_replaced_in_instance_json_exits(registered, dead_pid):
+    # Dead or alive, the recorded daemon is what every client now reaches.
+    _record(dead_pid)
+    reason = lifetime.exit_reason(own_pid=os.getpid())
+    assert reason is not None and f"another daemon (pid {dead_pid})" in reason
+
+
+def test_without_its_own_pid_the_record_is_not_compared(registered, dead_pid):
+    _record(dead_pid)
+    assert lifetime.exit_reason() is None
+
+
+def test_the_watch_exits_once_another_daemon_takes_the_home(registered, dead_pid):
+    fired = threading.Event()
+    calls = []
+
+    def on_exit(reason):
+        calls.append(reason)
+        fired.set()
+
+    watch = _watch(on_exit, own_pid=os.getpid())
+    watch.start()
+    try:
+        threading.Event().wait(0.1)
+        assert not fired.is_set()
+        _record(dead_pid)
+        assert fired.wait(5), "the watch never noticed it was replaced"
+    finally:
+        watch.stop()
+    assert "another daemon" in calls[0]
+
+
+def test_no_serving_daemon_without_a_record(daemon_home):
+    assert lifetime.serving_daemon(os.getpid()) is None
+
+
+def test_its_own_record_is_not_another_daemon(registered, monkeypatch):
+    monkeypatch.setattr(lifetime, "is_live", lambda _inst: True)
+    assert lifetime.serving_daemon(os.getpid()) is None
+
+
+def test_a_stale_record_is_not_a_serving_daemon(daemon_home, dead_pid):
+    _record(dead_pid)
+    assert lifetime.serving_daemon(os.getpid()) is None
+
+
+def test_a_live_daemon_in_the_record_is_found(daemon_home, monkeypatch):
+    _record(4321, port=5555)
+    monkeypatch.setattr(lifetime, "is_live", lambda inst: inst.pid == 4321)
+    found = lifetime.serving_daemon(os.getpid())
+    assert found is not None and (found.pid, found.port) == (4321, 5555)
+
+
+def test_a_second_daemon_exits_before_binding_a_port(daemon_home, monkeypatch, caplog):
+    _record(4321, port=5555)
+    other = instance_mod.read_instance()
+    monkeypatch.setattr(lifetime, "serving_daemon", lambda _pid: other)
+    # Process-wide setup run() does first; not what this test is about.
+    for target in (
+        "gaia.logger.configure",
+        "gaia.tls.use_os_trust_store",
+        "gaia.login_path.apply_login_path",
+    ):
+        monkeypatch.setattr(target, mock.Mock())
+    for target, what in (
+        ("gaia.daemon.migrate.run_migrations", "migrations ran"),
+        ("gaia.daemon.server._find_free_port", "a port was bound"),
+    ):
+        monkeypatch.setattr(target, mock.Mock(side_effect=AssertionError(what)))
+    with caplog.at_level(logging.WARNING, logger="gaia.daemon.server"):
+        daemon_server.run()
+    assert any(
+        "another daemon (pid 4321, port 5555)" in r.getMessage() for r in caplog.records
+    )
+    assert instance_mod.read_instance() == other  # still the other daemon's
+
+
+# -- exit after the last app closes --------------------------------------------
+
+
+def test_a_daemon_stays_while_an_app_or_other_work_uses_it(registered):
+    assert lifetime.exit_reason(apps_closed_seconds=None) is None
+
+
+def test_a_daemon_stays_through_a_quick_relaunch(registered):
+    almost = lifetime.APPS_CLOSED_GRACE_SECONDS - 1
+    assert lifetime.exit_reason(apps_closed_seconds=almost) is None
+
+
+def test_a_daemon_exits_once_the_last_app_has_been_gone_a_while(registered):
+    reason = lifetime.exit_reason(
+        apps_closed_seconds=lifetime.APPS_CLOSED_GRACE_SECONDS
+    )
+    assert reason is not None and "last GAIA app closed" in reason
+
+
+def test_the_default_home_also_exits_after_the_last_app(registered, monkeypatch):
+    monkeypatch.setattr(lifetime, "is_default_home", lambda: True)
+    reason = lifetime.exit_reason(apps_closed_seconds=600.0)
+    assert reason is not None and "last GAIA app closed" in reason
+
+
+def test_the_watch_shuts_down_a_daemon_its_apps_left(registered):
+    reasons = []
+    done = threading.Event()
+    gone_for = [None]
+
+    def on_exit(reason):
+        reasons.append(reason)
+        done.set()
+
+    watch = lifetime.LifetimeWatch(
+        on_exit, apps_closed=lambda: gone_for[0], interval=0.02
+    )
+    watch.start()
+    try:
+        threading.Event().wait(0.1)
+        assert not done.is_set()
+        gone_for[0] = lifetime.APPS_CLOSED_GRACE_SECONDS
+        assert done.wait(5), "the daemon outlived the app it served"
+    finally:
+        watch.stop()
+    assert "last GAIA app closed" in reasons[0]
+
+
+def test_a_failing_apps_probe_only_delays_the_exit(registered, caplog):
+    calls = []
+
+    def broken():
+        calls.append(1)
+        raise RuntimeError("automations file is locked")
+
+    reasons = []
+    watch = lifetime.LifetimeWatch(reasons.append, apps_closed=broken, interval=0.02)
+    with caplog.at_level(logging.ERROR, logger="gaia.daemon.lifetime"):
+        watch.start()
+        try:
+            threading.Event().wait(0.2)
+        finally:
+            watch.stop()
+    assert calls and reasons == []
+
+
 # -- DaemonIdle: what counts as use --------------------------------------------
 
 
@@ -540,3 +697,97 @@ def test_the_broker_reports_how_long_the_slot_sat_unused():
     broker.release(lease.lease_id)
     now[0] = 110.0
     assert broker.snapshot()["last_activity_s_ago"] == 7.0
+
+
+@pytest.mark.parametrize(
+    "pending,discord_running,paused,keeps_alive",
+    [
+        (1, False, (), True),
+        (0, True, (), True),
+        (0, False, (False,), True),
+        (0, False, (True, False), True),
+        (0, False, (True,), False),
+        (0, False, (), False),
+    ],
+    ids=["pending-job", "discord", "automation", "mixed-automations", "paused", "none"],
+)
+def test_startup_keeps_the_daemon_for_work_after_apps_close(
+    registered, monkeypatch, pending, discord_running, paused, keeps_alive
+):
+    """Exercise run()'s real apps-closed callback, without starting services."""
+    from gaia.automations import store as automations
+    from gaia.daemon.constants import BROKER_URL_ENV_VAR
+    from gaia.messaging.discord import state as discord
+
+    # Startup side effects are outside this test; retain DaemonIdle and the
+    # actual closure passed from run() to LifetimeWatch. No sockets or threads.
+    for target in (
+        "gaia.logger.configure",
+        "gaia.tls.use_os_trust_store",
+        "gaia.login_path.apply_login_path",
+        "gaia.daemon.migrate.run_migrations",
+        "gaia.daemon.retired_agents.clean_up_retired_agents",
+        "gaia.daemon.custody.store.CustodyStore",
+        "gaia.daemon.lemonade.EmbeddedLemonadeOwner",
+        "gaia.daemon.server.LemonadeSupervisor",
+        "gaia.daemon.server.install_supervisor",
+        "uvicorn.Server.run",
+    ):
+        monkeypatch.setattr(target, mock.Mock())
+    monkeypatch.setenv(BROKER_URL_ENV_VAR, "test-before-startup")
+    monkeypatch.setattr(lifetime, "serving_daemon", lambda _pid: None)
+    monkeypatch.setattr(daemon_server, "_find_free_port", lambda _host: 12345)
+    monkeypatch.setattr(daemon_server, "_keychain_auth", mock.Mock())
+    monkeypatch.setattr(daemon_server, "_build_registry", mock.Mock())
+    monkeypatch.setattr(daemon_server, "_load_extra_specs", lambda: {})
+    monkeypatch.setattr("gaia.daemon.sidecars.spec.builtin_specs", lambda: {})
+    monkeypatch.setattr(
+        daemon_server,
+        "create_app",
+        lambda **_kwargs: SimpleNamespace(state=SimpleNamespace()),
+    )
+    counts = {"pending": pending}
+    clock = mock.Mock()
+    clock.job_counts.side_effect = lambda: counts
+    monkeypatch.setattr(daemon_server, "_build_clock", lambda _path: clock)
+    clients = {"idle_seconds": lifetime.APPS_CLOSED_GRACE_SECONDS, "app_seen": True}
+    client_tracker = mock.Mock()
+    client_tracker.snapshot.side_effect = lambda: clients
+    monkeypatch.setattr(
+        "gaia.daemon.lemonade_clients.LemonadeClients",
+        mock.Mock(return_value=client_tracker),
+    )
+    entries = [
+        automations.Automation(id=str(i), name="test", kind="summary", paused=value)
+        for i, value in enumerate(paused)
+    ]
+    monkeypatch.setattr(automations, "snapshot", lambda: entries)
+    bridge = [discord_running]
+    monkeypatch.setattr(discord, "is_running", lambda: bridge[0])
+    watches = []
+    watch_type = lifetime.LifetimeWatch
+
+    def capture_watch(*args, **kwargs):
+        watch = watch_type(*args, **kwargs)
+        watches.append(watch)
+        return watch
+
+    monkeypatch.setattr(lifetime, "LifetimeWatch", capture_watch)
+    daemon_server.run()
+    assert len(watches) == 1
+    probe = watches[0]._apps_closed
+    assert probe is not None
+    reason = lifetime.exit_reason(apps_closed_seconds=probe())
+    if keeps_alive:
+        assert reason is None
+    else:
+        assert reason is not None and "last GAIA app closed" in reason
+
+    # Work finishing must release the daemon, not latch it alive forever.
+    counts["pending"] = 0
+    bridge[0] = False
+    for entry in entries:
+        entry.paused = True
+    assert "last GAIA app closed" in lifetime.exit_reason(apps_closed_seconds=probe())
+    clients["app_seen"] = False
+    assert probe() is None

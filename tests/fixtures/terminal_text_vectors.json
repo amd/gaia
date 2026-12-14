@@ -1,0 +1,125 @@
+{
+ "_comment": "Shared by tui/internal/textutil and src/gaia/utils/terminal_text.py: [name, input, expected].",
+ "vectors": [
+  [
+   "plain text is untouched",
+   "hello world",
+   "hello world"
+  ],
+  [
+   "newlines and tabs survive",
+   "a\n\tb",
+   "a\n\tb"
+  ],
+  [
+   "unicode survives",
+   "na\u00efve \u2014 \u65e5\u672c \u0645\u0631\u062d\u0628\u0627",
+   "na\u00efve \u2014 \u65e5\u672c \u0645\u0631\u062d\u0628\u0627"
+  ],
+  [
+   "SGR colour is dropped",
+   "\u001b[31mred\u001b[0m",
+   "red"
+  ],
+  [
+   "clear screen and cursor home",
+   "\u001b[2J\u001b[Hfake",
+   "fake"
+  ],
+  [
+   "private-mode CSI",
+   "\u001b[?1049hX",
+   "X"
+  ],
+  [
+   "CSI with intermediates",
+   "\u001b[1 qX",
+   "X"
+  ],
+  [
+   "OSC 52 clipboard write with BEL",
+   "a\u001b]52;c;aGVsbG8=\u0007b",
+   "ab"
+  ],
+  [
+   "OSC 8 hyperlink with ST",
+   "see \u001b]8;;https://evil.example\u001b\\docs\u001b]8;;\u001b\\ now",
+   "see docs now"
+  ],
+  [
+   "OSC window title",
+   "\u001b]0;pwned\u0007ok",
+   "ok"
+  ],
+  [
+   "DCS request",
+   "\u001bP1$qm\u001b\\ok",
+   "ok"
+  ],
+  [
+   "APC, PM and SOS",
+   "\u001b_x\u001b\\\u001b^y\u001b\\\u001bXz\u001b\\ok",
+   "ok"
+  ],
+  [
+   "two-byte escapes",
+   "\u001bcA\u001b(BB\u001b7C",
+   "ABC"
+  ],
+  [
+   "8-bit CSI",
+   "\u009b31mred",
+   "red"
+  ],
+  [
+   "8-bit OSC",
+   "\u009d52;c;aGk=\u009cok",
+   "ok"
+  ],
+  [
+   "other C1 controls",
+   "a\u0085b\u008dc",
+   "abc"
+  ],
+  [
+   "C0 controls, CR and DEL",
+   "a\u0007b\bc\rd\u007fe\u0000f",
+   "abcdef"
+  ],
+  [
+   "bidi overrides and isolates",
+   "a\u202eb\u2066c\u2069d",
+   "abcd"
+  ],
+  [
+   "unterminated OSC keeps the rest as text",
+   "\u001b]52;c;abc",
+   "52;c;abc"
+  ],
+  [
+   "unterminated OSC before another escape",
+   "\u001b]0;t\u001b[31mx",
+   "0;tx"
+  ],
+  [
+   "lone ESC at the end",
+   "abc\u001b",
+   "abc"
+  ],
+  [
+   "ESC followed by a newline",
+   "a\u001b\nb",
+   "a\nb"
+  ],
+  [
+   "stacked escapes",
+   "\u001b\u001b[2Jx",
+   "x"
+  ],
+  [
+   "markdown and code survive",
+   "# T\n```sh\nls -la | grep x\n```\n*b* [l](https://a.b)",
+   "# T\n```sh\nls -la | grep x\n```\n*b* [l](https://a.b)"
+  ]
+ ]
+}

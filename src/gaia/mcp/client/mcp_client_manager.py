@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Set
 from gaia.logger import get_logger
 
 from .config import MCPConfig
-from .mcp_client import MCPClient, server_timeout
+from .mcp_client import MCPClient, MCPToolDeclarationError, server_timeout
 
 logger = get_logger(__name__)
 
@@ -116,6 +116,18 @@ class MCPClientManager:
 
         logger.debug(f"Successfully removed MCP server: {name}")
 
+    def refuse_server(self, name: str, error: str) -> None:
+        """Disconnect a connected server and report it failed with ``error``."""
+        logger.error("Refusing MCP server '%s': %s", name, error)
+        client = self._clients.pop(name, None)
+        if client is not None:
+            client.disconnect()
+        self._failed[name] = error
+
+    def failure(self, name: str) -> Optional[str]:
+        """Why ``name`` failed to load, or ``None`` if no failure is recorded."""
+        return self._failed.get(name)
+
     def get_client(self, name: str) -> Optional[MCPClient]:
         """Get a client by name.
 
@@ -139,10 +151,12 @@ class MCPClientManager:
         """Return server names whose tools are visible to *agent_id*.
 
         Per issue #1005 (per-agent activation), an MCP server's tools are
-        only visible to an agent when ``is_agent_active(server_id, agent_id)``
-        is True. With ``agent_id=None`` (CLI/debug context with no agent
-        identity), the unfiltered list is returned — activations only
-        gate the agent-tool path.
+        only visible to an agent when ``is_mcp_server_active(server_id,
+        agent_id)`` is True: activated for it, or a server the user added
+        themselves that the flagship was never told to stop using. With
+        ``agent_id=None`` (CLI/debug context with no agent identity), the
+        unfiltered list is returned — activations only gate the agent-tool
+        path.
 
         Activation lookups are file-backed (``activations.json``) and
         cached by the OS page cache; this method is safe to call in tight
@@ -153,9 +167,9 @@ class MCPClientManager:
         # Local import keeps the manager free of a hard dependency on the
         # connectors package — callers that never use activations don't
         # pay the import cost.
-        from gaia.connectors.activations import is_agent_active
+        from gaia.connectors.activations import is_mcp_server_active
 
-        return [name for name in self._clients if is_agent_active(name, agent_id)]
+        return [name for name in self._clients if is_mcp_server_active(name, agent_id)]
 
     def failed_servers_for_agent(self, agent_id: Optional[str]) -> Dict[str, str]:
         """Return ``{name: error}`` for servers that failed to connect.
@@ -165,12 +179,12 @@ class MCPClientManager:
         """
         if agent_id is None:
             return dict(self._failed)
-        from gaia.connectors.activations import is_agent_active
+        from gaia.connectors.activations import is_mcp_server_active
 
         return {
             name: error
             for name, error in self._failed.items()
-            if is_agent_active(name, agent_id)
+            if is_mcp_server_active(name, agent_id)
         }
 
     def tools_for_agent(self, agent_id: Optional[str]) -> Dict[str, List]:
@@ -179,8 +193,7 @@ class MCPClientManager:
         Returns every connected server's tool list when ``agent_id`` is
         None (CLI/debug callers) so unrelated tooling that walks the full
         registry keeps working. With a real ``agent_id`` the result is
-        filtered to servers that have been explicitly activated for the
-        pair via ``gaia.connectors.activations``.
+        filtered like :meth:`servers_for_agent`.
         """
         names = self.servers_for_agent(agent_id)
         result: Dict[str, List] = {}
@@ -308,9 +321,17 @@ class MCPClientManager:
                 if late:
                     client.disconnect()
                     return name, None, "connected after the deadline; stopped"
-                if connected:
-                    return name, client, None
-                return name, None, client.last_error
+                if not connected:
+                    return name, None, client.last_error
+                # Refused here too, so a reload can't bring a bad server back.
+                for tool in client.list_tools():
+                    try:
+                        tool.declared_dedup_key(name)
+                    except MCPToolDeclarationError as e:
+                        logger.error("Refusing MCP server '%s': %s", name, e)
+                        client.disconnect()
+                        return name, None, str(e)
+                return name, client, None
             except Exception as e:
                 return name, None, str(e)
 

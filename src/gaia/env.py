@@ -10,7 +10,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, Mapping, Optional
+from typing import Dict, Iterable, List, Mapping, Optional
 
 import dotenv
 
@@ -144,6 +144,66 @@ def load_env() -> bool:
     return found
 
 
+# Settings that turn a guard off or widen it. Set, each is named at startup so
+# one left in a .env doesn't weaken GAIA unnoticed. Flags count when truthy,
+# lists and paths when non-empty.
+GUARD_WEAKENING_SWITCHES: Dict[str, str] = {
+    "GAIA_AUTO_APPROVE_TOOLS": "flag",
+    "GAIA_BROWSER_ALLOW_PRIVATE": "flag",
+    "GAIA_AUTONOMOUS_ALLOW_TUNNEL": "flag",
+    "GAIA_SIDECAR_ALLOW_NO_TOKEN": "flag",
+    "GAIA_WEB_ALLOWED_HOSTS": "value",
+    "GAIA_UI_ALLOWED_HOSTS": "value",
+    "GAIA_UI_ALLOWED_ORIGINS": "value",
+    "GAIA_MCP_ALLOWED_ORIGINS": "value",
+    "GAIA_POLICY_FILE": "value",
+    "GAIA_ALWAYS_ALLOW_FILE": "value",
+}
+
+
+def guard_weakening_switches() -> List[str]:
+    """The :data:`GUARD_WEAKENING_SWITCHES` set now, each marked if a ``.env`` set it.
+
+    ``GAIA_AUTO_APPROVE_TOOLS`` is only honored from the real environment, so
+    only that value counts for it.
+    """
+    import gaia  # pylint: disable=import-outside-toplevel
+
+    found = []
+    for name, kind in GUARD_WEAKENING_SWITCHES.items():
+        if name == "GAIA_AUTO_APPROVE_TOOLS":
+            value = gaia.pre_dotenv_env(name)
+        else:
+            value = os.environ.get(name)
+        value = (value or "").strip()
+        on = value.lower() in _TRUTHY if kind == "flag" else bool(value)
+        if not on:
+            continue
+        from_dotenv = gaia.pre_dotenv_env(name) != os.environ.get(name)
+        found.append(f"{name} (from a .env file)" if from_dotenv else name)
+    return found
+
+
+def report_guard_weakening_switches() -> Optional[str]:
+    """Log one warning naming each guard-weakening switch that is set.
+
+    Returns the logged line, or None when none is set.
+    """
+    found = guard_weakening_switches()
+    if not found:
+        return None
+    from gaia.logger import get_logger  # pylint: disable=import-outside-toplevel
+
+    line = (
+        "Security settings loosened by environment: "
+        + ", ".join(found)
+        + ". Unset them unless you meant to; see "
+        "https://amd-gaia.ai/docs/sdk/security#settings-that-loosen-a-guard."
+    )
+    get_logger(__name__).warning(line)
+    return line
+
+
 def credential(name: str) -> Optional[str]:
     """*name* from the environment, else from a working-directory ``.env``.
 
@@ -189,6 +249,31 @@ def is_internal_secret(name: str) -> bool:
 def _configured_deny() -> set:
     raw = os.environ.get(CHILD_ENV_DENY_ENV_VAR, "")
     return {part.upper() for part in re.split(r"[,\s]+", raw) if part}
+
+
+def expose_shipped_gaia(env: Dict[str, str]) -> Dict[str, str]:
+    """Put the frozen ``gaia`` this process runs from at the front of *env*'s PATH.
+
+    The desktop app ships ``gaia`` in its own folder and puts nothing on the
+    user's PATH on Windows, so an agent it starts could not run the ``gaia``
+    command its skills need (automations). Changes and returns *env*; a no-op
+    unless frozen with a ``gaia`` executable beside ``sys.executable``.
+    """
+    if not getattr(sys, "frozen", False):
+        return env
+    folder = Path(sys.executable).parent
+    name = "gaia.exe" if sys.platform == "win32" else "gaia"
+    if not (folder / name).is_file():
+        return env
+    # Windows keeps one PATH under any spelling; reuse the one *env* has.
+    key = next((k for k in env if k.upper() == "PATH"), "PATH")
+    entries = [e for e in env.get(key, "").split(os.pathsep) if e]
+    same = os.path.normcase(os.path.normpath(str(folder)))
+    if entries and os.path.normcase(os.path.normpath(entries[0])) == same:
+        return env
+    rest = [e for e in entries if os.path.normcase(os.path.normpath(e)) != same]
+    env[key] = os.pathsep.join([str(folder), *rest])
+    return env
 
 
 def unfreeze_loader_paths(env: Dict[str, str]) -> Dict[str, str]:

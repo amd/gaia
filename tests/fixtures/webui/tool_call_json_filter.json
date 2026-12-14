@@ -1,0 +1,85 @@
+{
+  "about": "Inputs and expected outputs for stripping raw tool-call JSON from chat text. Run by tests/unit/test_webui_constant_drift.py against _TOOL_CALL_JSON_SUB_RE and by src/gaia/apps/webui/src/utils/__tests__/toolCallJson.test.ts against TOOL_CALL_JSON_SUB_RE.",
+  "cases": [
+    {
+      "name": "flat arguments",
+      "input": "{\"tool\": \"search_file\", \"tool_args\": {\"query\": \"report\"}}",
+      "expected": ""
+    },
+    {
+      "name": "empty arguments",
+      "input": "{\"tool\": \"list_files\", \"tool_args\": {}}",
+      "expected": ""
+    },
+    {
+      "name": "flat arguments inside prose, leading whitespace goes with the call",
+      "input": "Let me look. {\"tool\": \"search_file\", \"tool_args\": {\"query\": \"report\"}} Done.",
+      "expected": "Let me look. Done."
+    },
+    {
+      "name": "arguments nested two levels",
+      "input": "Before {\"tool\": \"write_file\", \"tool_args\": {\"path\": \"a.json\", \"data\": {\"k\": 1}}} after",
+      "expected": "Before after"
+    },
+    {
+      "name": "arguments nested three levels",
+      "input": "Before {\"tool\": \"write_file\", \"tool_args\": {\"data\": {\"user\": {\"name\": \"Ada\"}, \"n\": 2}}} after",
+      "expected": "Before after"
+    },
+    {
+      "name": "sibling objects at each level",
+      "input": "{\"tool\": \"t\", \"tool_args\": {\"a\": {\"x\": {}, \"y\": {}}, \"b\": {\"z\": {}}}}",
+      "expected": ""
+    },
+    {
+      "name": "arguments nested four levels are left alone",
+      "input": "{\"tool\": \"t\", \"tool_args\": {\"a\": {\"b\": {\"c\": {\"d\": 1}}}}}",
+      "expected": "{\"tool\": \"t\", \"tool_args\": {\"a\": {\"b\": {\"c\": {\"d\": 1}}}}}"
+    },
+    {
+      "name": "arguments spread over lines",
+      "input": "Start\n{\n  \"tool\": \"read_file\",\n  \"tool_args\": {\n    \"path\": \"a.txt\"\n  }\n}\nEnd",
+      "expected": "Start\nEnd"
+    },
+    {
+      "name": "two calls in one message",
+      "input": "{\"tool\": \"a\", \"tool_args\": {}} then {\"tool\": \"b\", \"tool_args\": {\"x\": {\"y\": 1}}} end",
+      "expected": " then end"
+    },
+    {
+      "name": "unquoted keys",
+      "input": "{tool: \"search_file\", tool_args: {\"query\": \"report\"}}",
+      "expected": ""
+    },
+    {
+      "name": "a JSON object that is not a tool call",
+      "input": "Use this config: {\"name\": \"demo\", \"options\": {\"depth\": 2}}",
+      "expected": "Use this config: {\"name\": \"demo\", \"options\": {\"depth\": 2}}"
+    },
+    {
+      "name": "a tool key without tool_args",
+      "input": "{\"tool\": \"hammer\", \"size\": 3}",
+      "expected": "{\"tool\": \"hammer\", \"size\": 3}"
+    },
+    {
+      "name": "an empty tool name",
+      "input": "{\"tool\": \"\", \"tool_args\": {}}",
+      "expected": "{\"tool\": \"\", \"tool_args\": {}}"
+    },
+    {
+      "name": "a thought before the tool key",
+      "input": "{\"thought\": \"look it up\", \"tool\": \"search_file\", \"tool_args\": {\"query\": \"x\"}}",
+      "expected": "{\"thought\": \"look it up\", \"tool\": \"search_file\", \"tool_args\": {\"query\": \"x\"}}"
+    },
+    {
+      "name": "a call that has not closed yet",
+      "input": "Working {\"tool\": \"search_file\", \"tool_args\": {\"query\": \"rep",
+      "expected": "Working {\"tool\": \"search_file\", \"tool_args\": {\"query\": \"rep"
+    },
+    {
+      "name": "plain text",
+      "input": "Nothing to strip here.",
+      "expected": "Nothing to strip here."
+    }
+  ]
+}

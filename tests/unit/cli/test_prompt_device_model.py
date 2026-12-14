@@ -38,6 +38,8 @@ def _stub_init_and_client(monkeypatch, calls):
     )
 
     class _StubClient:
+        failed = False
+
         # Mirror the real signature: _gaia_cli_client_params filters kwargs
         # against it, so a stub with only **kwargs would receive nothing.
         def __init__(
@@ -130,7 +132,7 @@ def test_explicit_model_wins_over_device(gaia_home, monkeypatch):
     assert calls["client"]["model"] == GGUF_MODEL
 
 
-SAVED_DEFAULT = "Qwen3.6-35B-A3B-GGUF"
+SAVED_DEFAULT = "Qwen4-35B-A3B-GGUF"
 
 
 @pytest.fixture
@@ -185,6 +187,8 @@ def test_saved_default_model_still_applies_without_device(
 
 def _stub_streaming_client(monkeypatch, stats):
     class _StreamingClient:
+        failed = False
+
         def __init__(self, **_):
             pass
 

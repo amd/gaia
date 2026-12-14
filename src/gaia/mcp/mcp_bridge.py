@@ -19,7 +19,7 @@ import threading
 from contextlib import contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 # Add GAIA to path
@@ -43,6 +43,11 @@ from gaia.llm.retry import (  # pylint: disable=wrong-import-position
     model_retry_notices,
 )
 from gaia.logger import get_logger  # pylint: disable=wrong-import-position
+from gaia.mcp.bind import (  # pylint: disable=wrong-import-position,unused-import
+    AUTH_TOKEN_ENV_VAR,
+    BridgeBindError,
+    resolve_bind_host,
+)
 from gaia.mcp.ports import MCP_BRIDGE_PORT  # pylint: disable=wrong-import-position
 from gaia.mcp.protocol import (  # pylint: disable=wrong-import-position
     MCP_PROTOCOL_VERSION,
@@ -56,9 +61,6 @@ logger = get_logger(__name__)
 # Global verbose flag for request logging
 VERBOSE = False
 
-# Environment variable used to hand the bridge its auth token without exposing
-# it in the process command line.
-AUTH_TOKEN_ENV_VAR = "GAIA_MCP_AUTH_TOKEN"
 
 # Paths reachable without credentials even when a token is configured. /health
 # returns only liveness plus agent/tool counts, so orchestrator probes and
@@ -255,17 +257,20 @@ class GAIAMCPBridge:
             if not self.llm_client:
                 self.llm_client = create_client("lemonade", base_url=self.base_url)
             # Streamed so a hang-up can end the reply: closing it hangs up on Lemonade.
+            model = args.get("model") or resolve_default_chat_model()
             reply = self.llm_client.generate(
                 prompt=args.get("query", ""),
-                model=args.get("model") or resolve_default_chat_model(),
+                model=model,
                 max_tokens=args.get("max_tokens", 500),
                 stream=True,
             )
-            response = self._answer_from(reply, client_gone)
+            response = self._answer_from(reply, client_gone, model)
 
         return {"success": True, "result": response}
 
-    def _answer_from(self, reply, client_gone: Callable[[], bool]) -> str:
+    def _answer_from(
+        self, reply, client_gone: Callable[[], bool], model: Optional[str] = None
+    ) -> str:
         """Read a streamed *reply* into the answer a non-streamed call returns."""
         if isinstance(reply, str):
             return reply
@@ -280,8 +285,13 @@ class GAIAMCPBridge:
             if callable(close):
                 close()
         answer = strip_reasoning("".join(parts))
-        # Matches the unstreamed reply, where a finished answer sent as reasoning wins.
-        if not answer and self.llm_client.get_last_finish_reason() == "stop":
+        # Matches the unstreamed reply: a finished answer a local model sent as
+        # reasoning wins, but a cloud model's reasoning is never the answer.
+        if (
+            not answer
+            and self.llm_client.get_last_finish_reason() == "stop"
+            and not self.llm_client.cloud_model_provider(model)
+        ):
             answer = self.llm_client.get_last_reasoning() or ""
         return answer
 
@@ -828,35 +838,6 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
             super().log_message(format, *args)
 
 
-def resolve_bind_host(host, authenticated=False):
-    """Map the requested host to the address the socket actually binds.
-
-    "localhost" must never widen beyond loopback. On non-Windows it resolves to
-    127.0.0.1 (Python may otherwise bind ::1, which curl can't reach by
-    default). Binding all interfaces requires the caller to pass a wildcard
-    address explicitly, and is logged — as a warning when no auth token is
-    configured, since then anyone on the network can invoke the bridge's tools.
-    """
-    if host == "localhost" and sys.platform != "win32":
-        return "127.0.0.1"
-    if host in ("0.0.0.0", "::"):  # nosec B104 - explicit caller opt-in only
-        if authenticated:
-            logger.info(
-                "MCP bridge binding to ALL network interfaces (%s) with "
-                "authentication enabled.",
-                host,
-            )
-        else:
-            logger.warning(
-                "MCP bridge binding to ALL network interfaces (%s). The bridge is "
-                "UNAUTHENTICATED - anyone on the network can invoke its tools. "
-                "Pass --auth-token, or use --host localhost unless network "
-                "exposure is intentional.",
-                host,
-            )
-    return host
-
-
 def create_server(bridge, bind_host, port):
     """Build the bridge's HTTP server: one thread per request.
 
@@ -881,14 +862,17 @@ def start_server(
     base_url=None,
     verbose=False,
     auth_token=None,
+    allow_remote=False,
 ):
     """Start the HTTP MCP server."""
+    auth_token = auth_token or os.environ.get(AUTH_TOKEN_ENV_VAR) or None
+    bind_host = resolve_bind_host(
+        host, authenticated=bool(auth_token), allow_remote=allow_remote
+    )
+
     # Fix Windows Unicode
     if sys.platform == "win32":
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
-
-    auth_token = auth_token or os.environ.get(AUTH_TOKEN_ENV_VAR) or None
-    bind_host = resolve_bind_host(host, authenticated=bool(auth_token))
 
     logger.info(f"Creating MCP bridge for {host}:{port}")
 
@@ -987,6 +971,11 @@ def build_parser():
             f"/health. Defaults to ${AUTH_TOKEN_ENV_VAR}."
         ),
     )
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Allow a non-loopback --host. Requires an auth token.",
+    )
     return parser
 
 
@@ -1001,9 +990,18 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
     apply_login_path()
-    start_server(
-        args.host, args.port, args.base_url, args.verbose, auth_token=args.auth_token
-    )
+    try:
+        start_server(
+            args.host,
+            args.port,
+            args.base_url,
+            args.verbose,
+            auth_token=args.auth_token,
+            allow_remote=args.allow_remote,
+        )
+    except BridgeBindError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        raise SystemExit(2) from e
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ const customFloorCtx = 32768
 
 // customModel is one entry of config.json's `custom_models`, which
 // gaia.llm.custom_models writes after a pasted Hugging Face link passes its
-// checks. The TUI only reads it; adding and removing go through `gaia model`.
+// checks. Adding goes through `gaia model add`; RemoveCustomModel removes.
 type customModel struct {
 	ID            string  `json:"id"`
 	DisplayName   string  `json:"display_name"`
@@ -36,7 +36,7 @@ type customModel struct {
 // as local recommendations that register on their first pull. A missing file
 // or key is no models; a malformed one is an error, as it is in Python.
 func ReadCustomModels() ([]Recommended, error) {
-	path := ConfigPathFrom(os.Getenv, os.UserHomeDir)
+	path := ConfigPath()
 	if path == "" {
 		return nil, nil
 	}
@@ -48,6 +48,55 @@ func ReadCustomModels() ([]Recommended, error) {
 		return nil, fmt.Errorf("cannot read %s for your added models: %v", path, err)
 	}
 	return parseCustomModels(raw, path)
+}
+
+// ReadChosenModels returns config.json's default_model and last_model, the
+// models the user already chose. A missing file or key is none.
+func ReadChosenModels() ([]string, error) {
+	path := ConfigPath()
+	if path == "" {
+		return nil, nil
+	}
+	raw, err := filelock.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot read %s for the models you chose: %v", path, err)
+	}
+	var doc struct {
+		Default string `json:"default_model"`
+		Last    string `json:"last_model"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("%s cannot be read (%v) — fix the file by hand or delete it", path, err)
+	}
+	var out []string
+	for _, id := range []string{doc.Default, doc.Last} {
+		if id = strings.TrimSpace(id); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// OnlyProvenNPU drops NPU builds GAIA has not run its evals on: an NPU entry
+// stays only when it is recommended (the NPU ladder), added from a link, or in
+// keep, the models the user already chose, so an earlier choice still loads.
+func OnlyProvenNPU(entries []Entry, keep []string) []Entry {
+	out := entries[:0:0]
+	for _, e := range entries {
+		npu := e.OnNPU() || strings.HasSuffix(strings.ToLower(e.Model.ID), "-flm")
+		kept := e.Recommended != nil
+		for _, id := range keep {
+			kept = kept || strings.EqualFold(id, e.Model.ID)
+		}
+		if npu && !kept {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 func parseCustomModels(raw []byte, path string) ([]Recommended, error) {
@@ -106,4 +155,21 @@ func SameLocalID(a, b string) bool {
 		return strings.TrimPrefix(s, "user.")
 	}
 	return a != "" && b != "" && trim(a) == trim(b)
+}
+
+// SameModelID tells whether two ids, local or cloud, name one model: case,
+// surrounding space and a `user.` prefix don't matter, and Fireworks lists
+// `fireworks.x` as `fireworks.accounts/fireworks/models/x` too.
+func SameModelID(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	key := func(id string) string {
+		id = strings.TrimPrefix(strings.TrimSpace(id), "user.")
+		if IsCloudID(id) {
+			return rankKey(id)
+		}
+		return id
+	}
+	return strings.EqualFold(key(a), key(b))
 }

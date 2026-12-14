@@ -126,9 +126,15 @@ const UpgradeCoreHint = "Update GAIA so its core matches this app: re-run the in
 // failure, or it never registered in time).
 type StartError struct {
 	Reason string
+	// NoCLI is set when no `gaia` executable exists to start one, as on a
+	// terminal-only install: `gaia daemon start` is not a remedy there.
+	NoCLI bool
 }
 
 func (e *StartError) Error() string {
+	if e.NoCLI {
+		return "could not start the GAIA daemon: " + e.Reason
+	}
 	return fmt.Sprintf(
 		"could not start the GAIA daemon: %s. Inspect the daemon log at %s, "+
 			"or run `gaia daemon start` in a terminal to see the failure directly.",
@@ -137,6 +143,9 @@ func (e *StartError) Error() string {
 
 // Brief implements Briefer.
 func (e *StartError) Brief() string {
+	if e.NoCLI {
+		return "GAIA's background service isn't part of this install."
+	}
 	return "GAIA's background service would not start. Run `gaia daemon start` to see why."
 }
 
@@ -193,7 +202,7 @@ func IsRouteMissing(path string, status int, detail string) bool {
 }
 
 // RequestError is a transport or protocol failure talking to a live daemon.
-// Op names the call ("ensure the 'email' sidecar", "stream the 'email' query").
+// Op names the call ("ensure the 'gaia' sidecar", "stream the 'gaia' query").
 type RequestError struct {
 	Op     string
 	Detail string
@@ -208,6 +217,37 @@ func (e *RequestError) Error() string {
 }
 
 func (e *RequestError) Unwrap() error { return e.Err }
+
+// ErrorKindHeader carries the daemon's KIND_* name for a refusal.
+const ErrorKindHeader = "X-GAIA-Error-Kind"
+
+// KindProgramConflict: the GAIA agent runs on, or is set to start on, another program.
+const KindProgramConflict = "program_conflict"
+
+// KindProgramBusy: the GAIA agent is answering, so it was not restarted on another program.
+const KindProgramBusy = "program_busy"
+
+// ProgramBusyError is the daemon refusing to restart the GAIA agent on the
+// Python agent while another window's answer is still running on it.
+type ProgramBusyError struct {
+	Detail string
+}
+
+func (e *ProgramBusyError) Error() string { return e.Detail }
+
+// ProgramConflictError is the daemon refusing to hand this session gaiacpp
+// when it talks to the Python agent: someone switched the GAIA agent elsewhere.
+type ProgramConflictError struct {
+	Detail string
+}
+
+func (e *ProgramConflictError) Error() string {
+	return fmt.Sprintf(
+		"this session talks to the Python agent (%s), but the GAIA background service refused it (%s). "+
+			"Nothing was sent. Start the terminal UI again to put the GAIA agent back on %s, "+
+			"or switch this session with /agent gaiacpp",
+		PythonProgram, e.Detail, PythonProgram)
+}
 
 // DaemonRestartedError is a call about a run or session that a daemon restart
 // ended: the new daemon starts fresh sidecars, so there is nothing to send it to.

@@ -5,6 +5,10 @@ description: Test the flagship GAIA agent end-to-end through the Go TUI — laun
 
 # Testing the flagship GAIA agent through the TUI
 
+> **Test gaiacpp first.** gaiacpp, the native harness, is the flagship: see
+> [Two harnesses](../../../CLAUDE.md#two-harnesses-gaiacpp-and-gaiapy) in `CLAUDE.md`
+> for how to put it under test. Run this on gaiacpp before the Python harness.
+
 Companion to `driving-the-tui` (which covers the control API mechanics). This one
 covers **what to test and how to know it actually worked** — written from a full
 session of driving the live agent, including every trap that cost an hour.
@@ -120,7 +124,7 @@ agent — a parallel task, a second harness — the file interleaves, and **a ne
 tool timeout reads as your session's failure**. Set `GAIA_AGENT_LOG` in the launcher:
 
 ```powershell
-$env:GAIA_AGENT_LOG = 'C:\...\gaia-tui-test\logs\agent-session.log'
+$env:GAIA_AGENT_LOG = 'C:\...\gaia-cli-test\logs\agent-session.log'
 ```
 
 Lines also carry `pid:NNNN`, so the shared default is still attributable when you forget.
@@ -135,7 +139,7 @@ user's real `~/.gaia/memory.db`, and everything you plant during a test drive be
 permanent fact about the user:
 
 ```powershell
-$env:GAIA_MEMORY_DB = 'C:\...\gaia-tui-test\memory\test-memory.db'
+$env:GAIA_MEMORY_DB = 'C:\...\gaia-cli-test\memory\test-memory.db'
 ```
 
 This is the eval-runner rule applied to interactive sessions. `gaia eval agent` already
@@ -211,7 +215,7 @@ or the TUI cannot find `gaia-agent`.
 
 ### 1c. The flagship ships with NO skills
 
-`gaia_agent/skills/` holds only `.gitkeep`, nothing stages `hub/skills/` into it, and
+`gaiapy/skills/` holds only `.gitkeep`, nothing stages `hub/skills/` into it, and
 every `skills:` / `skill_sets:` / `default_skill_set:` key in `gaia-agent.yaml` is
 commented out. So **L5–L7 cannot pass on a clean checkout** — not because the agent is
 broken, but because it has nothing to load.
@@ -448,12 +452,14 @@ grep "out=4096" <lemonade log>
 grep "Inference completed" <lemonade log>    # compare in= across turns
 ```
 
-Run each case on both default models. Qwen3.6 reasons before every answer and
-Gemma does not, so a bug often shows up on only one of them. In the Agent UI,
+Run each case on Qwen4-35B-A3B, GAIA's local test model (see CLAUDE.md, "Local model
+testing uses Qwen4"). When the change concerns smaller PCs, run it on Gemma-4-E4B too:
+Qwen4 reasons before every answer and Gemma does not, so a bug often shows up on only
+one of them. In the Agent UI,
 answer every permission prompt within its countdown: a prompt that times out is a
 denial, and the turn that follows tests the denial path, not the feature.
 
-## Known-good baselines (Gemma-4-E4B, GPU, quiet box)
+## Known-good baselines (Gemma-4-E4B, GPU, quiet box; none recorded yet for Qwen4)
 
 | operation | time |
 |---|---|
@@ -477,7 +483,7 @@ and `lemonade.exe` is the *client* and rejects `serve`:
 ```bash
 powershell.exe -NoProfile -Command "Start-Process 'C:\Users\<you>\AppData\Local\lemonade_server\bin\LemonadeServer.exe' -WindowStyle Minimized"
 curl -s -X POST http://127.0.0.1:13305/api/v1/load -H "Content-Type: application/json" \
-     -d '{"model_name":"Gemma-4-E4B-it-GGUF"}'      # pre-warm, or turn 1 pays ~3.5 min
+     -d '{"model_name":"Qwen4-35B-A3B-GGUF"}'       # pre-warm, or turn 1 pays the model load
 ```
 
 A cold first turn is **~240s** (ttft ~228s) while both the LLM and the embedding model

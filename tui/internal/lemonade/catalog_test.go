@@ -65,16 +65,16 @@ func TestQwenFlashDoesNotFitSmallerMachines(t *testing.T) {
 	}
 }
 
-func TestLargeDefaultFitsGPUsWithAbout27GB(t *testing.T) {
+func TestLargeDefaultFitsGPUsWithAbout42GB(t *testing.T) {
 	var qwen *Recommended
 	for _, r := range RecommendedFor("local") {
-		if r.ID == "Qwen3.6-35B-A3B-GGUF" {
+		if r.ID == "Qwen4-35B-A3B-GGUF" {
 			r := r
 			qwen = &r
 		}
 	}
 	if qwen == nil {
-		t.Fatal("Qwen3.6-35B-A3B-GGUF is not a local recommendation")
+		t.Fatal("Qwen4-35B-A3B-GGUF is not a local recommendation")
 	}
 	for name, tc := range map[string]struct {
 		body string
@@ -82,7 +82,8 @@ func TestLargeDefaultFitsGPUsWithAbout27GB(t *testing.T) {
 	}{
 		"strix halo 128": {strixHalo128, true},
 		"strix halo 64":  {strixHalo64, true},
-		"32 GB dGPU":     {`{"Physical Memory":"64 GB","devices":{"amd_dgpu":[{"available":true,"vram_gb":32.0}]}}`, true},
+		"48 GB dGPU":     {`{"Physical Memory":"64 GB","devices":{"amd_dgpu":[{"available":true,"vram_gb":48.0}]}}`, true},
+		"32 GB dGPU":     {`{"Physical Memory":"64 GB","devices":{"amd_dgpu":[{"available":true,"vram_gb":32.0}]}}`, false},
 		"24 GB dGPU":     {`{"Physical Memory":"64 GB","devices":{"nvidia_gpu":[{"available":true,"vram_gb":24.0}]}}`, false},
 	} {
 		if ok, why := capacityOf(t, tc.body).Fit(qwen.SizeGB, qwen.KVCacheGB()); ok != tc.want {
@@ -115,8 +116,8 @@ func TestEntriesPutRecommendationsFirstAndJudgeFit(t *testing.T) {
 		{ID: "Huge-GGUF", Size: 200, Labels: []string{"chat"}},
 		{ID: "Qwen3-Coder-Next-GGUF", Size: 48, Labels: []string{"chat", "coding"}},
 	}
-	entries := BuildEntries("local", models, capacityOf(t, macM4), nil)
-	if entries[0].Model.ID != "Qwen3.6-35B-A3B-GGUF" || entries[0].Listed || entries[0].Selectable() {
+	entries := BuildEntries("local", models, capacityOf(t, macM4), nil, NPUVerdict{})
+	if entries[0].Model.ID != "Qwen4-35B-A3B-GGUF" || entries[0].Listed || entries[0].Selectable() {
 		t.Fatalf("the unlisted default should lead, unselectable on a 12 GB Mac: %+v", entries[0])
 	}
 	if entries[1].Model.ID != "Qwen3.8-Flash-Next-GGUF" || entries[1].Listed || entries[1].Selectable() {
@@ -143,7 +144,7 @@ func TestEntriesPutRecommendationsFirstAndJudgeFit(t *testing.T) {
 
 func TestUnreadableMachineBlocksEveryDownload(t *testing.T) {
 	models := []Model{{ID: "Tiny-GGUF", Size: 0.5, Labels: []string{"chat"}}, {ID: "Have-GGUF", Size: 9, Downloaded: true, Labels: []string{"chat"}}}
-	for _, e := range BuildEntries("local", models, Capacity{}, fmt.Errorf("boom")) {
+	for _, e := range BuildEntries("local", models, Capacity{}, fmt.Errorf("boom"), NPUVerdict{}) {
 		if e.NeedsDownload() && e.Selectable() {
 			t.Fatalf("%s downloadable without a fit check", e.Model.ID)
 		}
@@ -154,11 +155,11 @@ func TestUnreadableMachineBlocksEveryDownload(t *testing.T) {
 }
 
 func TestFireworksKeepsItsSuggestionFirstAndHidesWhatTheAccountLacks(t *testing.T) {
-	entries := BuildEntries("fireworks", []Model{{ID: "fireworks.z", Recipe: "cloud"}, {ID: TopRecommendation().ID, Recipe: "cloud"}}, Capacity{}, nil)
+	entries := BuildEntries("fireworks", []Model{{ID: "fireworks.z", Recipe: "cloud"}, {ID: TopRecommendation().ID, Recipe: "cloud"}}, Capacity{}, nil, NPUVerdict{})
 	if len(entries) != 2 || entries[0].Model.ID != TopRecommendation().ID || !entries[0].Selectable() {
 		t.Fatalf("suggested Fireworks model should lead: %+v", entries)
 	}
-	for _, e := range BuildEntries("fireworks", []Model{{ID: "fireworks.z", Recipe: "cloud"}}, Capacity{}, nil) {
+	for _, e := range BuildEntries("fireworks", []Model{{ID: "fireworks.z", Recipe: "cloud"}}, Capacity{}, nil, NPUVerdict{}) {
 		if e.Model.ID == TopRecommendation().ID {
 			t.Fatal("a Fireworks model the account lacks was listed")
 		}
@@ -236,7 +237,7 @@ func TestCatalogListsUndownloadedChatModelsOnly(t *testing.T) {
 			{"id":"fireworks.glm","recipe":"cloud","labels":["chat"]}]}`)
 	}))
 	defer s.Close()
-	entries, err := New(s.URL).Catalog(context.Background(), "local", capacityOf(t, strixHalo128), nil)
+	entries, err := New(s.URL).Catalog(context.Background(), "local", capacityOf(t, strixHalo128), nil, NPUVerdict{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +253,7 @@ func TestCatalogListsUndownloadedChatModelsOnly(t *testing.T) {
 }
 
 func TestRecommendedBuiltinMissingFromLemonadeIsUnavailableNotTooBig(t *testing.T) {
-	for _, e := range BuildEntries("local", nil, capacityOf(t, strixHalo128), nil) {
+	for _, e := range BuildEntries("local", nil, capacityOf(t, strixHalo128), nil, NPUVerdict{}) {
 		if e.Model.ID != "Qwen3-Coder-Next-GGUF" {
 			continue
 		}
@@ -295,7 +296,7 @@ func TestRealLemonadeReportsMatchThePythonRule(t *testing.T) {
 }
 
 func TestUnknownFitIsLabelledAsSuch(t *testing.T) {
-	for _, e := range BuildEntries("local", []Model{{ID: "Tiny-GGUF", Size: 1, Labels: []string{"chat"}}}, Capacity{}, fmt.Errorf("boom")) {
+	for _, e := range BuildEntries("local", []Model{{ID: "Tiny-GGUF", Size: 1, Labels: []string{"chat"}}}, Capacity{}, fmt.Errorf("boom"), NPUVerdict{}) {
 		if e.Model.ID == "Tiny-GGUF" && (!e.FitUnknown || e.Selectable()) {
 			t.Fatalf("%+v", e)
 		}
@@ -309,7 +310,7 @@ func TestGatewayPickerLeadsWithDeepSeekV41Flash(t *testing.T) {
 		{ID: "amd.DeepSeek-V4-Flash", Recipe: "cloud"},
 		{ID: "amd.DeepSeek-V4.1-Flash", Recipe: "cloud"},
 	}
-	entries := BuildEntries("amd", models, Capacity{}, nil)
+	entries := BuildEntries("amd", models, Capacity{}, nil, NPUVerdict{})
 	if len(entries) != 3 || entries[0].Model.ID != "amd.DeepSeek-V4.1-Flash" ||
 		entries[0].Recommended == nil || !entries[0].Selectable() {
 		t.Fatalf("first gateway row = %+v, want a selectable recommended DeepSeek-V4.1-Flash", entries[0])
@@ -331,22 +332,42 @@ func npuEntry(entries []Entry, id string) *Entry {
 }
 
 func TestAColdNPUPCIsOfferedGemmaBeforeLemonadeListsIt(t *testing.T) {
-	entries := BuildEntries("local", nil, Capacity{MemoryGB: 8, DiskFreeGB: 500, NPUMemoryGB: 32}, nil)
+	entries := BuildEntries("local", nil, Capacity{MemoryGB: 8, DiskFreeGB: 500, NPUMemoryGB: 32}, nil, verdict(true, true, true))
 	e := npuEntry(entries, "gemma4-it-e4b-FLM")
 	if e == nil || !e.Selectable() || e.Listed || e.Featured() {
 		t.Fatalf("cold NPU row: %+v", e)
 	}
 }
 
-func TestAPCWithoutAnNPUIsNotOfferedFLMModels(t *testing.T) {
-	entries := BuildEntries("local", nil, Capacity{MemoryGB: 64, DiskFreeGB: 500}, nil)
+func TestAPCWithoutAnNPUDropsTheUnlistedNPURecommendation(t *testing.T) {
+	entries := BuildEntries("local", nil, Capacity{MemoryGB: 64, DiskFreeGB: 500}, nil, verdict(false, false, true))
 	if e := npuEntry(entries, "gemma4-it-e4b-FLM"); e != nil {
-		t.Fatalf("offered on a PC with no NPU: %+v", e)
+		t.Fatalf("a PC with no NPU must drop the unlisted recommendation: %+v", e)
+	}
+}
+
+// #7975: every FLM build on the PC was offered, though only the ladder is proven.
+func TestOnlyProvenNPUModelsAreOffered(t *testing.T) {
+	flm := func(id string) Model {
+		return Model{ID: id, Recipe: "flm", Downloaded: true, Labels: []string{"chat"}}
+	}
+	models := []Model{flm("gemma4-it-e4b-FLM"), flm("lfm2-1.2b-FLM"), flm("qwen3.5-4b-FLM"),
+		{ID: "Tiny-GGUF", Downloaded: true, Labels: []string{"chat"}}}
+	entries := BuildEntries("local", models, Capacity{MemoryGB: 64, DiskFreeGB: 500, NPUMemoryGB: 32}, nil, verdict(true, true, true))
+
+	kept := OnlyProvenNPU(entries, []string{"QWEN3.5-4B-FLM"})
+
+	for id, want := range map[string]bool{
+		"gemma4-it-e4b-FLM": true, "lfm2-1.2b-FLM": false, "qwen3.5-4b-FLM": true, "Tiny-GGUF": true,
+	} {
+		if got := npuEntry(kept, id) != nil; got != want {
+			t.Errorf("%s offered = %v, want %v", id, got, want)
+		}
 	}
 }
 
 func TestAnFLMModelIsJudgedOnSystemRAM(t *testing.T) {
-	entries := BuildEntries("local", nil, Capacity{MemoryGB: 2, DiskFreeGB: 500, NPUMemoryGB: 32}, nil)
+	entries := BuildEntries("local", nil, Capacity{MemoryGB: 2, DiskFreeGB: 500, NPUMemoryGB: 32}, nil, verdict(true, true, true))
 	if e := npuEntry(entries, "gemma4-it-e4b-FLM"); e == nil || !e.Fits {
 		t.Fatalf("a small GPU pool must not refuse an NPU model: %+v", e)
 	}
@@ -361,11 +382,113 @@ func TestChatLabelWinsOverAudioAndSingleTurnLoses(t *testing.T) {
 	}
 }
 
+// flmServer is Lemonade 2026.50.3's FLM backend: a plain install leaves it
+// in afterPlain (the real one can answer success and keep an older FLM); a
+// forced one leaves it in afterForce, or fails with forceErr. A pull 400s
+// unless FLM is installed.
+type flmServer struct {
+	state, afterPlain, afterForce, forceErr string
+	installs                                []map[string]any
+	pulls                                   int
+}
+
+func (f *flmServer) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/system-info"):
+			fmt.Fprintf(w, `{"recipes":{"flm":{"backends":{"npu":{"state":%q,"version":"v1.0.7",`+
+				`"release_url":"https://github.com/ROCm/FastFlowLM/releases/tag/v1.0.14"}}}}}`, f.state)
+		case strings.HasSuffix(r.URL.Path, "/install"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.installs = append(f.installs, body)
+			if body["force"] == true {
+				if f.forceErr != "" {
+					w.WriteHeader(http.StatusInternalServerError)
+					// The shape Lemonade 2026.50.3 sends for a failed install.
+					fmt.Fprintf(w, `{"error":%q}`, f.forceErr)
+					return
+				}
+				f.state = f.afterForce
+			} else {
+				f.state = f.afterPlain
+			}
+			fmt.Fprint(w, `{"status":"success"}`)
+		case strings.HasSuffix(r.URL.Path, "/pull"):
+			f.pulls++
+			if f.state != "installed" {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":{"message":"the model name must include the user namespace"}}`)
+				return
+			}
+			fmt.Fprint(w, "event: complete\ndata: {\"percent\":100}\n\n")
+		}
+	}
+}
+
+func pullNPU(t *testing.T, f *flmServer) error {
+	t.Helper()
+	s := httptest.NewServer(f.handler(t))
+	defer s.Close()
+	rec := Recommended{ID: "gemma4-it-e4b-FLM", Provider: "local", Device: "npu"}
+	e := Entry{Model: Model{ID: rec.ID}, Recommended: &rec, Fits: true}
+	return New(s.URL).Pull(context.Background(), e, nil)
+}
+
+func TestADeferredNPUUpdateIsForcedSoTheModelDownloads(t *testing.T) {
+	f := &flmServer{state: "update_required", afterPlain: "update_required", afterForce: "installed"}
+	if err := pullNPU(t, f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.installs) != 2 || f.installs[0]["force"] != nil || f.installs[1]["force"] != true {
+		t.Fatalf("want a plain install then a forced one: %v", f.installs)
+	}
+	if f.pulls != 1 {
+		t.Fatalf("pulls = %d", f.pulls)
+	}
+}
+
+func TestAnNPUUpdateThatTakesIsNotForced(t *testing.T) {
+	f := &flmServer{state: "update_required", afterPlain: "installed"}
+	if err := pullNPU(t, f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.installs) != 1 {
+		t.Fatalf("installs: %v", f.installs)
+	}
+}
+
+func TestAnNPURuntimeStillStaleSaysWhyWithoutPulling(t *testing.T) {
+	f := &flmServer{state: "update_required", afterPlain: "update_required", afterForce: "update_required"}
+	err := pullNPU(t, f)
+	if err == nil || !strings.Contains(err.Error(), "couldn't update it") ||
+		!strings.Contains(err.Error(), "releases/tag/v1.0.14") || strings.Contains(err.Error(), "namespace") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.pulls != 0 || len(f.installs) != 2 {
+		t.Fatalf("pulls = %d, installs = %v", f.pulls, f.installs)
+	}
+}
+
+func TestAForcedNPUDownloadFailureNamesTheRealError(t *testing.T) {
+	f := &flmServer{state: "update_required", afterPlain: "update_required",
+		forceErr: "Failed to download flm.exe - Couldn't connect to server (CURL code: 7)"}
+	err := pullNPU(t, f)
+	if err == nil || !strings.Contains(err.Error(), "CURL code: 7") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.pulls != 0 {
+		t.Fatal("pull after a failed install")
+	}
+}
+
 func TestAColdPullInstallsTheBackendFirstThenGoesByName(t *testing.T) {
 	var order []string
 	var install, pull map[string]any
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/system-info"):
+			fmt.Fprint(w, `{"recipes":{"flm":{"backends":{"npu":{"state":"installed"}}}}}`)
 		case strings.HasSuffix(r.URL.Path, "/install"):
 			order = append(order, "install")
 			_ = json.NewDecoder(r.Body).Decode(&install)
@@ -424,7 +547,7 @@ func TestAFailedBackendInstallStopsThePull(t *testing.T) {
 
 func TestAnAddedFLMRowSurvivesAPCWithoutAnNPU(t *testing.T) {
 	rec := Recommended{ID: "qwen3.5-4b-FLM", Provider: "local", Device: "npu", Custom: true, SizeGB: 5}
-	entries := BuildEntries("local", nil, Capacity{MemoryGB: 64, DiskFreeGB: 500}, nil, rec)
+	entries := BuildEntries("local", nil, Capacity{MemoryGB: 64, DiskFreeGB: 500}, nil, NPUVerdict{}, rec)
 	e := npuEntry(entries, rec.ID)
 	if e == nil || e.Fits {
 		t.Fatalf("an added row must stay, so it can be removed, and must not fit: %+v", e)
@@ -433,10 +556,15 @@ func TestAnAddedFLMRowSurvivesAPCWithoutAnNPU(t *testing.T) {
 
 func TestTheBackendInstallIsNotBoundByTheShortClientTimeout(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/install") {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/install"):
 			time.Sleep(150 * time.Millisecond)
+			fmt.Fprint(w, `{"status":"success"}`)
+		case strings.HasSuffix(r.URL.Path, "/system-info"):
+			fmt.Fprint(w, `{"recipes":{"flm":{"backends":{"npu":{"state":"installed"}}}}}`)
+		default:
+			fmt.Fprint(w, "event: complete\ndata: {\"percent\":100}\n\n")
 		}
-		fmt.Fprint(w, "event: complete\ndata: {\"percent\":100}\n\n")
 	}))
 	defer s.Close()
 	c := New(s.URL)
