@@ -16,7 +16,7 @@ import pytest
 
 
 def test_voice_modules_never_load_a_local_model_runtime():
-    """Speech runs in Lemonade; torch's libomp also breaks faiss recall on macOS."""
+    """Speech runs in Lemonade, so the voice modules never import torch."""
     src = Path(__file__).resolve().parents[2] / "src"
     probe = (
         "import sys, gaia.audio.whisper_asr, gaia.audio.kokoro_tts, "
@@ -208,6 +208,65 @@ class TestRecording:
         time.sleep(0.3)
         recorder.stop_recording()
         assert not recorder.is_recording
+
+    def test_stop_recording_leaves_no_orphaned_threads(self, recorder, mock_sd):
+        mock_stream = mock_sd.InputStream.return_value
+        mock_stream.read.return_value = (
+            np.zeros((2048, 1), dtype=np.float32),
+            False,
+        )
+
+        recorder.start_recording()
+        record_thread = recorder.record_thread
+        process_thread = recorder.process_thread
+        # stop_recording joins its workers without a timeout, so bound it here or a hang stalls the suite instead of failing.
+        stopper = threading.Thread(target=recorder.stop_recording, daemon=True)
+        stopper.start()
+        stopper.join(timeout=2.0)
+        assert not stopper.is_alive(), "stop_recording hung joining a worker thread"
+
+        record_thread.join(timeout=2.0)
+        process_thread.join(timeout=2.0)
+        assert not record_thread.is_alive()
+        assert not process_thread.is_alive()
+        assert not recorder.is_recording
+        assert mock_stream.stop.call_count >= 1
+        assert mock_stream.close.call_count >= 1
+
+    def test_stop_recording_is_idempotent(self, recorder, mock_sd):
+        mock_stream = mock_sd.InputStream.return_value
+        mock_stream.read.return_value = (
+            np.zeros((2048, 1), dtype=np.float32),
+            False,
+        )
+
+        recorder.stop_recording()  # never started: a quiet no-op, not an error
+        recorder.start_recording()
+        recorder.stop_recording()
+        recorder.stop_recording()  # second stop joins dead threads and returns
+
+        assert not recorder.is_recording
+        assert not recorder.record_thread.is_alive()
+        assert not recorder.process_thread.is_alive()
+
+    def test_process_thread_drains_the_audio_queue(self, recorder, mock_sd):
+        mock_stream = mock_sd.InputStream.return_value
+        mock_stream.read.return_value = (
+            np.zeros((2048, 1), dtype=np.float32),
+            False,
+        )
+
+        recorder.start_recording()
+        try:
+            recorder.audio_queue.put(np.zeros(16, dtype=np.float32))
+            deadline = time.monotonic() + 2.0
+            while not recorder.audio_queue.empty() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert recorder.audio_queue.empty()
+        finally:
+            recorder.stop_recording()
+
+        assert not recorder.process_thread.is_alive()
 
     def test_double_start_warning(self, recorder, mock_sd):
         """Test that starting recording twice logs a warning."""

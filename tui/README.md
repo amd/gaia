@@ -101,6 +101,20 @@ without leaving the terminal.
 If `gaia-agent` itself is missing, the gate stops there and points you at the
 installer — there is no in-TUI download for the agent binary.
 
+The TUI runs the native agent, `gaiacpp`, where a GAIA release builds it
+(Windows x64, Linux x64, Apple silicon), else `gaia-agent`; `/agent gaiapy` or
+`/agent gaiacpp` switches, and the header shows `(Fast and light)` while gaiacpp
+answers. `GAIA_TUI_AGENT=gaiacpp`
+(or `gaia-agent`, or a path) picks one for a launch; see the
+[developer manual](https://amd-gaia.ai/docs/reference/tui-dev#which-agent-program-runs).
+
+The first start after an update to a final release opens the chat with a short
+"Updated to vX.Y.Z" note: a few lines from the release notes (one group per release
+the update skipped) and a link to the full notes. It shows once, shared with the
+desktop app's What's new list, and never after a release candidate, a dev build or a
+fresh install. See the
+[Terminal UI guide](https://amd-gaia.ai/docs/guides/tui#3-chat).
+
 Colours adapt to your terminal automatically. Some terminals never answer that
 query (SSH, tmux, a CI log) — if the screen comes out hard to read, force it:
 
@@ -110,9 +124,9 @@ GAIA_TUI_THEME=light gaia-cli    # or dark; unset or "auto" = detect
 
 ## Running another agent
 
-`gaia-cli` ships one agent, the flagship. It can also drive a hub-installed
-sidecar agent by id — that launch keeps its own readiness gate (background
-service, sidecar, local model):
+`gaia-cli` ships one agent, the flagship. It can also drive another sidecar
+agent by id — that launch keeps its own readiness gate (background service,
+sidecar, local model):
 
 ```bash
 gaia-cli run <id>                          # chat with it
@@ -120,14 +134,7 @@ gaia-cli run <id> --query "what is new"    # one-shot: answer on stdout
 gaia-cli chat --agent <id>                 # same as `run <id>`
 ```
 
-Installing and uninstalling a hub sidecar agent is the Python CLI's job, not
-the terminal UI's:
-
-```bash
-gaia hub list                 # what the Agent Hub offers, and what you have
-gaia hub install <id>
-gaia hub uninstall <id>
-```
+If the flagship is missing, `gaia init` installs it.
 
 ## Commands worth knowing
 

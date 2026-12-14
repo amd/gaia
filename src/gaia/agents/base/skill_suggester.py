@@ -11,55 +11,57 @@ and, when one or more clearly fit, the user's message gains one line naming
 them.
 
 By default it suggests and never loads. The lexical auto-loader the catalogue
-replaced loaded the right skill on 0 of 24 tasks (#3764); a wrong suggestion
-costs one line the model may ignore, a wrong load costs a skill body and
-possibly a CLI grant. The model still decides.
+replaced loaded the right skill on 0 of 24 tasks (#3764); a wrong load costs a
+skill body and possibly a CLI grant. A wrong suggestion is not free either: a
+model may load the skill anyway, or tell the user about the hint it skipped. So
+a hint needs a clear best match, and says it comes from GAIA, not the user.
+The model still decides.
 
 Auto-load is the opt-in exception (:meth:`SkillSuggester.select`): local models
 often ignore even a correct suggestion, so a host may ask for the matches far
 above the suggestion floor, and clearly ahead of every other skill, to load
 before the turn. Skills that pair with the best match (``pairs_with``) are
-expected to score close to it, so they do not count as a rival, and one of
-them may load with it. Everything below that bar is only suggested.
+expected to score close to it, so they do not count as a rival. Pairing loads
+nothing: a companion loads only when it clears the floor and leads every
+remaining skill itself; otherwise it is named after the loaded skill as
+available. Everything below that bar is only suggested.
 
-Cheap by construction: each skill's ``"name: first line of description"`` is
-embedded once and cached by content, and a turn costs one query embedding. When
-the embedder is unavailable the turn simply gets no suggestion — the catalogue
-is still there — and selection backs off for a minute instead of retrying on
-every turn.
+What is embedded: each skill's description under EmbeddingGemma's document
+prompt (:data:`DOC_PROMPT`) and the request under its classification prompt
+(:data:`QUERY_PROMPT`). The skill's name is left out: a question that merely
+mentions it ("what does a source watch mean?") matched the name.
+
+Cheap by construction: each description is embedded once and cached by
+content, and a turn costs one query embedding. When the embedder is
+unavailable the turn simply gets no suggestion — the catalogue is still there
+— and selection backs off for a minute instead of retrying on every turn.
 
 Calibration set: ``tests/fixtures/skills/skill_suggestion_cases.json`` holds
 invented requests labelled with the hub skills they should suggest; a request
-with no label should match nothing. It has grown since the numbers below were
-taken and now covers every hub skill; ``tests/unit/test_skill_suggester.py``
-reads it as it is.
+with no label should match nothing. ``tests/unit/test_skill_suggester.py``
+splits it in two by a hash of the request: prompts and defaults are chosen on
+the tuning half and reported on the held-out half. The
+measured numbers, and the bar the defaults are held to, are ``AUTOLOAD_BAR``
+and ``SUGGEST_BAR`` in that test.
 
-Old measurement, not repeated on the current set: 54 requests over 20 hub
-skills, 12 of them negatives (5 near misses such as "what is a pivot
-table?"), with ``embeddinggemma-300m``. The best match on a positive request
-scored 0.30-0.67. The suggestion defaults below measured precision 0.84 and
-recall 0.93, and 3 of the 12 negatives got a suggestion — all near misses,
-which score as high as real requests (0.35-0.44), so no threshold separates
-them without losing recall.
+A question *about* a skill's topic ("what is RSS?") scores as high as a real
+request, so no floor removes it without losing recall. It is recognised by its
+form instead (:func:`asks_about_a_topic`) and matches nothing. A wrong load
+costs context, not correctness: at most :data:`MAX_AUTOLOADS_PER_TURN` skills
+load, under the host's share-of-context cap.
 
 Companions from ``pairs_with`` are added only when they score
 :data:`DEFAULT_COMPANION_THRESHOLD` against the request themselves. Pairing is
-mutual, so a hub skill like ``office-docs`` pairs with five others; added
-unconditionally, companions dropped precision to 0.52. Scores are
-embedder-specific: another embedding model needs its own calibration.
-
-Auto-load, also an old measurement: on an earlier 71-request set (26
-negatives) with the same embedder, :data:`DEFAULT_AUTOLOAD_THRESHOLD` and
-:data:`DEFAULT_AUTOLOAD_MARGIN` picked 11 skills on 10 requests, none outside
-a request's labels and none on a negative, for recall 0.21. That was before
-companions stopped counting as rivals, and it has not been re-measured on the
-current set, which is why auto-load is off by default. The opt-in calibration
-test prints a threshold-by-margin table for choosing new defaults.
+mutual, so a hub skill can pair with five others; added unconditionally,
+companions cost a third of the precision. Scores are embedder-specific:
+another embedding model needs its own prompts and its own calibration, which
+is why a host only auto-loads on the calibrated embedder.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import (
@@ -76,7 +78,6 @@ from typing import (
 import numpy as np
 
 from gaia.agents.base.skill_catalog import CATALOG_PAIRS_SHOWN, companions, listed
-from gaia.agents.base.skill_loader import skill_doc_text
 from gaia.logger import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -95,13 +96,18 @@ AUTOLOAD_ENV = "GAIA_SKILL_AUTOLOAD"
 AUTOLOAD_THRESHOLD_ENV = "GAIA_SKILL_AUTOLOAD_TAU"
 AUTOLOAD_MARGIN_ENV = "GAIA_SKILL_AUTOLOAD_MARGIN"
 
-#: Inclusive cosine floor a skill must reach to be suggested: the lowest best
-#: match on a positive request in the calibration set.
-DEFAULT_SUGGEST_THRESHOLD = 0.30
+#: Inclusive cosine floor a skill must reach to be suggested. Chosen on the
+#: tuning half: 0.35 let through hints scoring 0.35-0.37 for shell, TOML and
+#: git requests that no skill covers.
+DEFAULT_SUGGEST_THRESHOLD = 0.37
 
 #: A skill is only suggested when it scores within this much of the best match.
 #: 0.05 measured precision 0.77 against 0.84 at 0.02, for 0.05 more recall.
 DEFAULT_SUGGEST_MARGIN = 0.02
+
+#: The best match must lead every skill it does not pair with by this much, or
+#: nothing is suggested: two unrelated skills scoring alike is a guess.
+DEFAULT_SUGGEST_LEAD = 0.02
 
 #: A ``pairs_with`` companion of a suggested skill joins the line only when it
 #: scores at least this against the request itself.
@@ -111,8 +117,8 @@ DEFAULT_COMPANION_THRESHOLD = 0.40
 DEFAULT_SUGGEST_TOP_K = 3
 
 #: Inclusive cosine floor for loading a skill before the turn, when a host
-#: opts in. The highest negative measured scored 0.524.
-DEFAULT_AUTOLOAD_THRESHOLD = 0.55
+#: opts in. Chosen on the tuning half: 0.45 gave up a fifth of the loads.
+DEFAULT_AUTOLOAD_THRESHOLD = 0.40
 
 #: The best auto-load must lead every skill it does not pair with, loaded or
 #: not, by this much: two unrelated skills scoring alike means the request is
@@ -129,6 +135,79 @@ MAX_AUTOLOADS_PER_TURN = 2
 #: The request is cut to this many characters before embedding. A pasted
 #: document should not blow the embedder's context; the ask usually leads.
 QUERY_CHARS = 4000
+
+#: EmbeddingGemma's prompts for a document with no title and for a text to
+#: classify. On the tuning half, unprefixed text loaded half as many right
+#: skills at the same precision, and its retrieval query prompt fewer still.
+DOC_PROMPT = "title: none | text: "
+QUERY_PROMPT = "task: classification | query: "
+
+
+#: "What is RSS?", "How do mortgages work?": a question about a topic, which a
+#: skill on that topic scores as high as a real request does.
+_TOPIC_QUESTION = re.compile(
+    r"""^\s*(?:
+        (?:what|who)(?:\s+is|\s+are|'s|’s)\s+(?!(?:the|my|our|your|on|in|unread|
+            new|due|left|happening|still|up|next)\b)
+      | what\s+does\s+\S.*\bmean\b
+      | what(?:'s|’s|\s+is)\s+the\s+difference\b
+      | how\s+(?:does|do|did|is|are)\s+(?!(?:i|you|we|my|our)\b)(?:\S+\s+){0,6}?
+            (?:work|works|happen|function)\b
+      | why\s+(?:do|does|did|is|are)\b
+      | (?:can\s+you\s+)?explain\s+(?:to\s+me\s+)?(?:how|what|why)\b
+    )""",
+    re.I | re.X,
+)
+#: "Explain how GitHub issue triage works", asked without a question mark.
+_EXPLAIN = re.compile(
+    r"^\s*(?:can\s+you\s+)?explain\s+(?:to\s+me\s+)?(?:how|what|why)\b", re.I
+)
+#: Anything after the question may only say how to answer it.
+_ANSWER_FORMAT = re.compile(
+    r"^\s*(?:please\s+)?(?:answer|reply|respond|keep\s+it|be\s+brief|briefly|"
+    r"in\s+(?:one|two|three|a\s+few|\d+)\s+(?:sentences?|words?|lines?|"
+    r"paragraphs?|bullets?))\b[^?]*$",
+    re.I,
+)
+#: The user's own things, a file or a link: the question is about their work.
+_THEIR_THINGS = re.compile(
+    r"\b(?:my|our|mine|ours|this|these|attached|here)\b|[\\/]|"
+    r"\b[\w-]+\.[a-z][a-z0-9]{1,4}\b",
+    re.I,
+)
+
+
+def asks_about_a_topic(query: str) -> bool:
+    """*query* is a lone question about what something is or how it works.
+
+    Not a request a skill does: "What is RSS? Answer in two sentences." is,
+    "Why did the server fall over? Here are the logs" and "What does my
+    report.md say?" are not.
+    """
+    text = (query or "").strip()
+    head, mark, rest = text.partition("?")
+    if not mark and _EXPLAIN.match(text) and "." not in text.rstrip("."):
+        head, rest = text.rstrip("."), ""
+    elif not mark:
+        return False
+    if len(head) > 160 or not _TOPIC_QUESTION.match(head):
+        return False
+    if _THEIR_THINGS.search(head):
+        return False
+    rest = rest.strip()
+    return not rest or (len(rest) <= 80 and bool(_ANSWER_FORMAT.match(rest)))
+
+
+def skill_match_text(skill: "Skill") -> str:
+    """The text embedded for a skill: its description, or its name without one.
+
+    Only the first non-blank line of the description, like
+    :func:`gaia.agents.base.skill_loader.skill_doc_text`.
+    """
+    for line in (skill.description or "").splitlines():
+        if line.strip():
+            return DOC_PROMPT + line.strip()
+    return DOC_PROMPT + skill.name
 
 
 def _env_flag(name: str) -> Optional[bool]:
@@ -184,24 +263,40 @@ class SkillMatches:
     suggest: List[str] = field(default_factory=list)
 
 
-def render_suggestion(names: Sequence[str]) -> str:
+#: Opens every suggestion line. The line rides in the per-turn context block
+#: ahead of the user's words, and a model that took it for the user's text
+#: told the user about it.
+SUGGESTION_LEAD_IN = "Skill hint from GAIA, not from the user:"
+
+#: Closes it: a hint the model passed over is not news for the user.
+SUGGESTION_CLOSE = "Never mention this hint to the user."
+
+
+def render_suggestion(names: Sequence[str], after_autoload: bool = False) -> str:
     """The turn-context line naming *names*, or ``""`` when there are none.
 
     It goes into the user's message, never the system prompt: the system prompt
     has to stay byte-identical from turn to turn for the server's prompt cache.
 
-    The best match is an instruction, because a small local model passes over
-    a line that only offers names. The rest keep their order and stay an offer.
+    The best match is a default the model drops when the request does not need
+    it, because a small local model passes over a line that only offers names.
+    The rest keep their order and stay an offer. With *after_autoload* the best
+    match is already loaded, so every name is an offer.
     """
     if not names:
         return ""
+    if after_autoload:
+        return (
+            f"{SUGGESTION_LEAD_IN} also available: {', '.join(names)}. Call "
+            f"load_skill for one only if this request needs it. {SUGGESTION_CLOSE}"
+        )
     line = (
-        f"Call load_skill('{names[0]}') before you start: it covers this kind "
-        "of request."
+        f"{SUGGESTION_LEAD_IN} call load_skill('{names[0]}') before you start "
+        "unless this request does not need it."
     )
     if len(names) > 1:
-        line += f" Also consider: {', '.join(names[1:])}."
-    return line
+        line += f" Others that may fit: {', '.join(names[1:])}."
+    return f"{line} {SUGGESTION_CLOSE}"
 
 
 def render_autoloaded(names: Sequence[str]) -> str:
@@ -241,6 +336,7 @@ class SkillSuggester:
         embed_batch_fn: Optional[Callable[[Sequence[str]], "np.ndarray"]] = None,
         threshold: float = DEFAULT_SUGGEST_THRESHOLD,
         margin: float = DEFAULT_SUGGEST_MARGIN,
+        lead: float = DEFAULT_SUGGEST_LEAD,
         top_k: int = DEFAULT_SUGGEST_TOP_K,
         companion_threshold: float = DEFAULT_COMPANION_THRESHOLD,
         autoload_threshold: Optional[float] = None,
@@ -255,6 +351,8 @@ class SkillSuggester:
                 preferred over per-skill ``embed_fn`` calls when given.
             threshold: Inclusive cosine floor for a suggestion.
             margin: How far below the best score a suggestion may sit.
+            lead: How far the best match must lead every skill it does not
+                pair with for anything to be suggested.
             top_k: Most skills suggested by score (companions come on top).
             companion_threshold: Inclusive cosine floor for a companion.
             autoload_threshold: Inclusive cosine floor for an auto-load, or
@@ -271,6 +369,7 @@ class SkillSuggester:
         self._embed_batch_fn = embed_batch_fn
         self.threshold = float(threshold)
         self.margin = float(margin)
+        self.lead = float(lead)
         self.top_k = int(top_k)
         self.companion_threshold = float(companion_threshold)
         self.autoload_threshold = (
@@ -302,7 +401,9 @@ class SkillSuggester:
         if not candidates:
             return {}
         vectors = self._skill_vectors(candidates)
-        qvec = np.asarray(self._embed_fn(query[:QUERY_CHARS]), dtype=np.float32)
+        qvec = np.asarray(
+            self._embed_fn(QUERY_PROMPT + query[:QUERY_CHARS]), dtype=np.float32
+        )
         return {name: float(np.dot(qvec, vec)) for name, vec in vectors.items()}
 
     def suggest(
@@ -315,7 +416,10 @@ class SkillSuggester:
         """Names to suggest for *query*: clear matches, then their companions.
 
         A skill is a clear match when it scores at least :attr:`threshold` and
-        within :attr:`margin` of the best-scoring skill. Each match's
+        within :attr:`margin` of the best-scoring skill, and that best skill
+        leads every skill it does not pair with by :attr:`lead`. A lone
+        question about a topic (:func:`asks_about_a_topic`) matches nothing.
+        Each match's
         ``pairs_with`` companions follow it when they score at least
         :attr:`companion_threshold`. The best score counts
         loaded skills too, so a request the loaded skill already covers does
@@ -341,8 +445,9 @@ class SkillSuggester:
 
         The best match scoring at least :attr:`autoload_threshold` becomes an
         auto-load when it leads every skill it does not pair with, loaded or
-        not, by :attr:`autoload_margin`. Its best-scoring companion that also
-        clears :attr:`autoload_threshold` loads with it, up to
+        not, by :attr:`autoload_margin`. Its best-scoring companion loads with
+        it only when it clears :attr:`autoload_threshold` and leads every
+        remaining skill by :attr:`autoload_margin` itself, up to
         :attr:`max_autoloads`. The rest stay suggestions, in the same order.
         With no :attr:`autoload_threshold` nothing is ever an auto-load.
         """
@@ -370,7 +475,8 @@ class SkillSuggester:
 
         A companion of the leader is expected to score close to it, so it is
         not a rival: only skills the leader does not pair with are held to the
-        margin.
+        margin. Pairing never loads the companion: it must clear the floor and
+        lead every skill but the leader on its own score.
         """
         if self.autoload_threshold is None or self.max_autoloads == 0:
             return []
@@ -393,8 +499,15 @@ class SkillSuggester:
         if scored[leader] - runner_up + AUTOLOAD_LEAD_EPSILON < self.autoload_margin:
             return []
         # At most one companion: a second body is a lot of prompt to add unasked.
-        mate = [name for name in eligible[1:] if name in mates][:1]
-        return ([leader] + mate)[: self.max_autoloads]
+        for mate in (name for name in eligible[1:] if name in mates):
+            rest = max(
+                (s for name, s in scored.items() if name not in (leader, mate)),
+                default=float("-inf"),
+            )
+            if scored[mate] - rest + AUTOLOAD_LEAD_EPSILON >= self.autoload_margin:
+                return [leader, mate][: self.max_autoloads]
+            break
+        return [leader]
 
     def _match(
         self,
@@ -404,7 +517,7 @@ class SkillSuggester:
         list_project: bool,
     ) -> Tuple[List[str], Dict[str, float]]:
         """The names :meth:`suggest` returns, and every listed skill's score."""
-        if not query.strip() or self.cooling_down:
+        if not query.strip() or self.cooling_down or asks_about_a_topic(query):
             return [], {}
         try:
             scored = self.scores(query, skills, list_project)
@@ -420,9 +533,18 @@ class SkillSuggester:
         if not scored:
             return [], {}
 
-        best = max(scored.values())
-        floor = max(self.threshold, best - self.margin)
         ranked = sorted(scored.items(), key=lambda item: (-item[1], item[0]))
+        leader, best = ranked[0]
+        mates = set(companions(skills, leader, list_project))
+        rival = max(
+            (s for name, s in ranked[1:] if name not in mates), default=float("-inf")
+        )
+        if best - rival + AUTOLOAD_LEAD_EPSILON < self.lead:
+            log.debug(
+                "Skill suggestion: %s leads %.3f by under %.2f", leader, best, self.lead
+            )
+            return [], scored
+        floor = max(self.threshold, best - self.margin)
         picked = [
             name for name, score in ranked if score >= floor and name not in loaded
         ][: self.top_k]
@@ -446,7 +568,7 @@ class SkillSuggester:
         return result, scored
 
     def _skill_vectors(self, skills: Dict[str, "Skill"]) -> Dict[str, "np.ndarray"]:
-        docs = {name: skill_doc_text(skill) for name, skill in skills.items()}
+        docs = {name: skill_match_text(skill) for name, skill in skills.items()}
         missing = [name for name, doc in docs.items() if (name, doc) not in self._cache]
         if missing:
             texts = [docs[name] for name in missing]
@@ -472,17 +594,25 @@ __all__ = [
     "DEFAULT_AUTOLOAD_MARGIN",
     "DEFAULT_AUTOLOAD_THRESHOLD",
     "DEFAULT_COMPANION_THRESHOLD",
+    "DEFAULT_SUGGEST_LEAD",
     "DEFAULT_SUGGEST_MARGIN",
     "DEFAULT_SUGGEST_THRESHOLD",
     "DEFAULT_SUGGEST_TOP_K",
+    "DOC_PROMPT",
     "MAX_AUTOLOADS_PER_TURN",
+    "QUERY_CHARS",
+    "QUERY_PROMPT",
+    "SUGGESTION_CLOSE",
+    "SUGGESTION_LEAD_IN",
     "SUGGEST_ENV",
     "SkillMatches",
     "SkillSuggester",
+    "asks_about_a_topic",
     "autoload_env_override",
     "autoload_margin_env_override",
     "autoload_threshold_env_override",
     "render_autoloaded",
     "render_suggestion",
+    "skill_match_text",
     "suggest_env_override",
 ]

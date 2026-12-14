@@ -5,9 +5,9 @@ icon: "wand-magic-sparkles"
 ---
 
 <Info>
-  **Grounds on (exists today):** [`src/gaia/agents/base/memory_store.py`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/memory_store.py) (`MemoryStore`, `tool_history`, `knowledge`, the schema migration) · [`src/gaia/agents/base/memory.py`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/memory.py) (the embedder, FAISS index, Mem0-style prompts, the consolidation pass) · [`src/gaia/agents/base/agent.py`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/agent.py) (`_compose_system_prompt`, `_select_tools_for_turn`) · [`src/gaia/ui/routers/memory.py`](https://github.com/amd/gaia/blob/main/src/gaia/ui/routers/memory.py) (the `/api/memory/*` router the dashboard reads)
+  **Grounds on (exists today):** [`src/gaia/agents/base/memory_store.py`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/memory_store.py) (`MemoryStore`, `tool_history`, `knowledge`, the schema migration) · [`src/gaia/agents/base/memory.py`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/memory.py) (the embedder, vector index, Mem0-style prompts, the consolidation pass) · [`src/gaia/agents/base/agent.py`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/agent.py) (`_compose_system_prompt`, `_select_tools_for_turn`) · [`src/gaia/ui/routers/memory.py`](https://github.com/amd/gaia/blob/main/src/gaia/ui/routers/memory.py) (the `/api/memory/*` router the dashboard reads)
 
-  **Proposed runtime (not written yet):** `src/gaia/agents/base/skill_synthesis.py` and the new `procedures` table + `MemoryStore` skill methods. Every such symbol is marked **PROPOSED** where it appears.
+  **Shipped runtime:** [`src/gaia/agents/base/skill_synthesis.py`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/skill_synthesis.py) (detect → cluster → distill → reconcile), [`src/gaia/agents/base/procedural_memory.py`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/procedural_memory.py) (`recall_skill`, `_synthesize_skills`, the procedures vector index), and the `procedures` table with `put_skill` / `search_skills` / `supersede_skill` / `iter_sessions` in `memory_store.py`. Code sketches below are the original design; where this page and the code differ, the code wins.
 
   **Sibling specs:** [Skill Format](/plans/skill-format) defines the `SKILL.md` field grammar this spec *emits*; [Dynamic Tool Loader](/plans/tool-loader) Part 3 *consumes* the `recall_skill` / `tools_required` contract.
 </Info>
@@ -15,9 +15,9 @@ icon: "wand-magic-sparkles"
 <Note>
 **Component:** the skill auto-synthesis pipeline — distil recurring successful tool sequences into procedural memory (issue [#887](https://github.com/amd/gaia/issues/887)).
 
-**Module:** `gaia.agents.base.skill_synthesis` — **PROPOSED, greenfield.** No pipeline, `procedures` table, or `recall_skill` exists in code. The contract is grounded on the live memory layer in `gaia.agents.base.memory` / `memory_store`.
+**Module:** `gaia.agents.base.skill_synthesis` (pipeline) + `gaia.agents.base.procedural_memory` (`ProceduralMemoryMixin`: the synthesis pass and `recall_skill`), on the memory layer in `gaia.agents.base.memory` / `memory_store`.
 
-**Status:** **All PROPOSED — design, pending maintainer sign-off.** Nothing in this spec is implemented. PR [#606](https://github.com/amd/gaia/issues/606) (memory v2) is **merged** and provides every primitive the pipeline reuses; the `SKILL.md` format ([#691](https://github.com/amd/gaia/issues/691)) is **authored and locked**, so this spec references a settled format rather than inventing one.
+**Status:** **Phases 0–2 shipped.** The `procedures` table, the detect → cluster → distill → reconcile pipeline, and per-turn `recall_skill` are in code. Two places differ from the design below: the synthesis pass runs on a background thread, and a recalled procedure rides in that turn's memory context rather than the system prompt. The Memory Dashboard "Procedures" tab remains deferred. The `SKILL.md` format ([#691](https://github.com/amd/gaia/issues/691)) is **authored and locked**, so this spec references a settled format rather than inventing one.
 
 **Target agent (v1):** the base `MemoryMixin` (so `ChatAgent` and any memory-bearing agent inherit it). The on-disk default model is `Gemma-4-E4B-it-GGUF`; the embedder is `user.embeddinggemma-300m-GGUF` (768-dim), reused unchanged.
 </Note>
@@ -81,7 +81,7 @@ same embedder, and exposed through the same memory router — no parallel subsys
 
 The pipeline is the maintainer's five-step loop
 ([#887 technical-spec comment](https://github.com/amd/gaia/issues/887#issuecomment-4321407541)),
-landing in a new module `skill_synthesis.py` (PROPOSED) and hooked into the
+in the module `skill_synthesis.py` and hooked into the
 **existing** memory maintenance pass. All five steps reuse #606 primitives — no
 new model, no new store engine.
 
@@ -92,23 +92,23 @@ new model, no new store engine.
 └───────────────────────────────┬─────────────────────────────────────┘
                                  │  NEW additive step: _synthesize_skills
                                  ▼
-  1. DETECT   extract_sequences(store, since)                  PROPOSED
+  1. DETECT   extract_sequences(store, since)                  SHIPPED
      walk tool_history by session; keep successful spans
      of ≥ MIN_STEPS tool calls
                                  │
                                  ▼
-  2. CLUSTER  cluster_by_goal(sequences, embedder)             PROPOSED
+  2. CLUSTER  cluster_by_goal(sequences, embedder)             SHIPPED
      embed each user_goal with the 768-dim memory embedder;
      agglomerate at cosine ≥ SIMILARITY_TAU; keep clusters
      of ≥ MIN_OCCURRENCES
                                  │
                                  ▼
-  3. DISTILL  distill_cluster(cluster, llm) → DistilledProcedure|None PROPOSED
+  3. DISTILL  distill_cluster(cluster, llm) → DistilledProcedure|None SHIPPED
      one low-temp LLM call per cluster (DISTILL_SYSTEM_PROMPT);
      DistilledProcedure.parse() validates; literal "SKIP" → None
                                  │
                                  ▼
-  4. STORE    reconcile_and_store(candidate, store)            PROPOSED
+  4. STORE    reconcile_and_store(candidate, store)            SHIPPED
      Mem0 ADD / UPDATE / NOOP; supersede when the LINEAGE's
      success_count dominates (Zep lineage) → row in procedures.
      The counts are the matched row's plus the episodes it was
@@ -116,7 +116,7 @@ new model, no new store engine.
      re-read history counts each session once.
                                  │
                                  ▼
-  5. RECALL   recall_skill(goal, top_k=2)   (live path)        PROPOSED
+  5. RECALL   recall_skill(goal, top_k=2)   (live path)        SHIPPED
      vector search over procedures.embedding; inject the
      matched procedure body into the planner's system context
 ```
@@ -148,14 +148,14 @@ The pseudocode is illustrative; this spec binds the hook to the real method. See
 [Correcting the original framing](#correcting-the-original-framing).
 </Note>
 
-### The proposed `procedures` table
+### The `procedures` table
 
 Procedural memory gets its **own table**, distinct from `knowledge`. The rationale
 is in [Why procedures is a separate table](#why-procedures-is-a-separate-table);
 the schema:
 
 ```sql
--- PROPOSED — additive v2→v3 migration in MemoryStore (mirrors the v1→v2 ADD COLUMN pattern)
+-- Design sketch — additive v2→v3 migration in MemoryStore (mirrors the v1→v2 ADD COLUMN pattern)
 CREATE TABLE IF NOT EXISTS procedures (
     id              TEXT PRIMARY KEY,
     name            TEXT NOT NULL,              -- kebab-case (→ SKILL.md frontmatter name)
@@ -549,11 +549,11 @@ that synthesises garbage or breaks recall is worse than no loop.
 Ship in reviewable phases; each phase holds the prior floor and earns its place
 with an eval run before merge (per [`CLAUDE.md`](https://github.com/amd/gaia/blob/main/CLAUDE.md)).
 
-### Phase 0 — `procedures` schema + additive migration (PROPOSED)
+### Phase 0 — `procedures` schema + additive migration (SHIPPED)
 
 Add the `procedures` table and a separate FAISS index over `procedures.embedding`;
 extend `MemoryStore` with `put_skill` / `search_skills` / `supersede_skill` /
-`iter_sessions` (all PROPOSED). Migration is additive only — a v2→v3 migration
+`iter_sessions`. Migration is additive only — a v2→v3 migration
 mirroring the v1→v2 `ADD COLUMN` pattern
 ([`memory_store.py:364`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/memory_store.py)).
 
@@ -564,7 +564,7 @@ mirroring the v1→v2 `ADD COLUMN` pattern
 - The procedures FAISS index is independent of the knowledge index — building one
   does not touch the other.
 
-### Phase 1 — Detect → cluster → distill → reconcile/store (PROPOSED)
+### Phase 1 — Detect → cluster → distill → reconcile/store (SHIPPED)
 
 `skill_synthesis.py` with `extract_sequences` / `cluster_by_goal` /
 `distill_cluster` / `DistilledProcedure.parse` / `reconcile_and_store`, hooked into the
@@ -585,7 +585,7 @@ Reuses the 768-dim memory embedder ([`memory.py:148`](https://github.com/amd/gai
 - `gaia eval agent` shows no regression on the affected category vs the committed
   baseline (LLM-affecting change — eval required per `CLAUDE.md`).
 
-### Phase 2 — `recall_skill` + planner injection + disabled-flag (PROPOSED)
+### Phase 2 — `recall_skill` + planner injection + disabled-flag (SHIPPED)
 
 `recall_skill(goal, top_k=2)` as an internal method (vector search over
 `procedures.embedding`); inject the matched body into the system context via
@@ -726,7 +726,7 @@ body is injected into the system context; its `tools_required` feed the
 tool-loader's `CORE ∪ SKILL ∪ SEMANTIC` union ahead of semantic results.
 
 ```python
-# PROPOSED — at turn start, before tool selection (internal method, not an @tool)
+# Design sketch — at turn start, before tool selection (internal method, not an @tool)
 matches = self.recall_skill(user_goal, top_k=2)
 # matches → [
 #   DistilledProcedure(
@@ -787,8 +787,9 @@ maintainer said he will *"steer from the PR"*
 
 ## Current state of the code
 
-The memory layer it builds on is real and merged; the synthesis pipeline is
-**entirely greenfield**.
+The memory layer it builds on and the synthesis pipeline are both in code.
+Line numbers below are from when this spec was written and have drifted; search
+by symbol.
 
 | Area | Symbol / fact | `file:line` | State |
 |---|---|---|---|
@@ -803,7 +804,7 @@ The memory layer it builds on is real and merged; the synthesis pipeline is
 | Prompt composition | `_compose_system_prompt`, `_select_tools_for_turn` | `agent.py:591`, `:786` | **Exists** — injection seam |
 | Memory REST + dashboard | `/api/memory/*`, `X-Gaia-UI` guard, three-tab dashboard | `ui/routers/memory.py:26`, `:29`; `MemoryDashboard.tsx:267` | **Exists** — exposes procedural data |
 | `category='skill'` (a fact, not a procedure) | `VALID_CATEGORIES` includes `"skill"` | `memory_store.py:97` | **Exists** — *different concept* |
-| **`skill_synthesis.py` / `procedures` table / `extract_sequences` / `cluster_by_goal` / `distill_cluster` / `DistilledProcedure.parse` / `SkillProvenance` / `reconcile_and_store` / `recall_skill` / `_synthesize_skills` / `put_skill` / `search_skills` / `supersede_skill` / `iter_sessions`** | — | **NOT FOUND** (verified absent on `main`) | **Greenfield — PROPOSED** |
+| **`skill_synthesis.py` / `procedures` table / `extract_sequences` / `cluster_by_goal` / `distill_cluster` / `DistilledProcedure.parse` / `SkillProvenance` / `reconcile_and_store` / `recall_skill` / `_synthesize_skills` / `put_skill` / `search_skills` / `supersede_skill` / `iter_sessions`** | — | `skill_synthesis.py`, `procedural_memory.py`, `memory_store.py` | **Exists** — the pipeline this spec designed (`SkillProvenance` was not built as a named type) |
 
 ---
 

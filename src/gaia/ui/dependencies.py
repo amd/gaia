@@ -31,3 +31,8 @@ def get_indexing_tasks(request: Request) -> dict:
 def get_upload_locks(request: Request) -> dict:
     """Return the dict of per-file upload locks."""
     return request.app.state.upload_locks
+
+
+def get_document_locks(request: Request) -> dict:
+    """Return the dict of per-chat locks shared by document saves and Undo."""
+    return request.app.state.document_locks

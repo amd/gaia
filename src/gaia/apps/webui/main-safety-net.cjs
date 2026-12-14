@@ -29,6 +29,9 @@ const os = require("os");
 // ── Counter helpers ───────────────────────────────────────────────────────────
 // ~/.gaia/electron-startup-failures.json counts crashes since the last time a
 // window was focused. At SAFE_MODE_THRESHOLD the next launch enters safe mode.
+// The count carries the app version that wrote it: a count from another
+// version, or from one too old to record it, is that version's crash loop,
+// not this one's, so it reads as 0.
 
 /** Crashes in a row, with no focused window between them, that make the next launch start in safe mode. */
 const SAFE_MODE_THRESHOLD = 3;
@@ -41,7 +44,7 @@ function counterPath(homedir) {
   return path.join(homedir(), ".gaia", "electron-startup-failures.json");
 }
 
-function readCount(homedir) {
+function readCount(homedir, version) {
   const p = counterPath(homedir);
   let raw;
   try {
@@ -52,13 +55,15 @@ function readCount(homedir) {
     return 0;
   }
   let count;
+  let written;
   try {
-    count = JSON.parse(raw).count;
+    ({ count, version: written } = JSON.parse(raw));
   } catch (err) {
     warn(`${p} is not valid JSON, treating the crash count as 0: ${err.message}`);
     return 0;
   }
   if (count === undefined) return 0;
+  if (version && written !== version) return 0;
   if (!Number.isInteger(count) || count < 0) {
     warn(`${p} has an invalid count ${JSON.stringify(count)}, treating it as 0`);
     return 0;
@@ -66,11 +71,12 @@ function readCount(homedir) {
   return count;
 }
 
-function writeCount(n, homedir) {
+function writeCount(n, homedir, version) {
   const p = counterPath(homedir);
   try {
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, JSON.stringify({ count: n }), { encoding: "utf8" });
+    const record = version ? { count: n, version } : { count: n };
+    fs.writeFileSync(p, JSON.stringify(record), { encoding: "utf8" });
   } catch (err) {
     try { process.stderr.write(`[safety-net] writeCount failed: ${err.message}\n`); } catch { }
   }
@@ -86,6 +92,9 @@ function appendLog(logPath, msg) {
     try { process.stderr.write(`[safety-net] log append failed: ${err.message}\n`); } catch { }
   }
 }
+
+// Chats live in the backend's database, written as each message is sent.
+const FATAL_MESSAGE = "GAIA ran into a problem and needs to restart. Your chats are saved.";
 
 /** How long a fatal error's quit may take before the process is ended outright (ms). */
 const FATAL_EXIT_GRACE_MS = 25000;
@@ -107,6 +116,9 @@ const FATAL_EXIT_GRACE_MS = 25000;
  *   when a window's page dies while GAIA runs on, e.g. to offer a reload.
  *   Without it, or if it throws synchronously, the crash is fatal; an async
  *   handler must handle its own failures.
+ * @param {Function} [opts.isPanePage] - Called with a webContents whose page
+ *   died; true means it is a browser-pane tab, which shows its own notice, so
+ *   the crash is logged only: no dialog, no quit, no crash count.
  */
 function installSafetyNet({
   logPath,
@@ -117,8 +129,10 @@ function installSafetyNet({
   exitGraceMs = FATAL_EXIT_GRACE_MS,
   holdCrashCount = () => false,
   onRendererGone,
+  isPanePage,
 }) {
   const homedir = homedirFn || (() => os.homedir());
+  const version = typeof appModule.getVersion === "function" ? appModule.getVersion() : undefined;
 
   // Per-handler re-entry guard (closure-scoped — each installSafetyNet
   // call gets its own, intentionally; see test_main_error_handling.js).
@@ -168,7 +182,7 @@ function installSafetyNet({
     appendLog(logPath, `[${ts}] FATAL ${stack}`);
 
     // Increment crash-loop counter.
-    writeCount(readCount(homedir) + 1, homedir);
+    writeCount(readCount(homedir, version) + 1, homedir, version);
 
     // Pre-app.ready on Windows, showMessageBoxSync silently no-ops;
     // showErrorBox is the only dialog that works in that window.
@@ -179,11 +193,12 @@ function installSafetyNet({
         dialogModule.showMessageBoxSync({
           type: "error",
           title: "GAIA crashed",
-          message: stack,
+          message: FATAL_MESSAGE,
+          detail: stack,
           buttons: ["OK"],
         });
       } else {
-        dialogModule.showErrorBox("GAIA failed to start", stack);
+        dialogModule.showErrorBox("GAIA failed to start", `${FATAL_MESSAGE}\n\n${stack}`);
       }
     } catch { } // intentional: fatal path, no upstream
 
@@ -200,7 +215,7 @@ function installSafetyNet({
   // Reset counter on the first successful user interaction. Resetting at
   // loadApp() is too early — the user may crash before their first focus.
   appModule.on("browser-window-focus", () => {
-    if (!holdCrashCount()) writeCount(0, homedir);
+    if (!holdCrashCount()) writeCount(0, homedir, version);
   });
 
   // Renderer and GPU-process crashes don't fire uncaughtException — route
@@ -214,6 +229,21 @@ function installSafetyNet({
       appendLog(logPath, `[${new Date().toISOString()}] RENDER_PROCESS_EXITED reason=${reason}`);
       return;
     }
+    if (typeof isPanePage === "function") {
+      let panePage = false;
+      try {
+        panePage = isPanePage(webContents) === true;
+      } catch (err) {
+        appendLog(logPath, `[${new Date().toISOString()}] RENDER_PROCESS_GONE pane check failed: ${err.stack || err}`);
+      }
+      if (panePage) {
+        appendLog(
+          logPath,
+          `[${new Date().toISOString()}] PANE_PAGE_GONE reason=${reason} exitCode=${details && details.exitCode}`
+        );
+        return;
+      }
+    }
     if (typeof onRendererGone === "function") {
       // Only the page died: the backend and agents still run, so the window can come back.
       appendLog(
@@ -222,7 +252,7 @@ function installSafetyNet({
       );
       try {
         onRendererGone(webContents, details);
-        writeCount(readCount(homedir) + 1, homedir);
+        writeCount(readCount(homedir, version) + 1, homedir, version);
         return;
       } catch (err) {
         appendLog(logPath, `[${new Date().toISOString()}] RENDER_PROCESS_GONE handler failed: ${err.stack || err}`);
@@ -348,6 +378,7 @@ module.exports = {
   installSafetyNet,
   installLogTee,
   FATAL_EXIT_GRACE_MS,
+  FATAL_MESSAGE,
   readCount,
   runSafeModePrompt,
   SAFE_MODE_THRESHOLD,

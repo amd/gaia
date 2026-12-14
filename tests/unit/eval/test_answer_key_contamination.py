@@ -989,7 +989,7 @@ def ctx(tmp_path, monkeypatch):
         write_text=lambda path, text: written.update({Path(path).name: text}),
     )
     config = SimpleNamespace(
-        harness=harness.GAIA, work_root=tmp_path / "work", therock_url=""
+        harness=harness.GAIA, work_root=tmp_path / "work", therock_url="", gaia_url=""
     )
     return SimpleNamespace(
         run=SimpleNamespace(config=config, gateway=None, scrubber=scrubber),

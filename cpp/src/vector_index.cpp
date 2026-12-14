@@ -4,11 +4,13 @@
 #include "gaia/vector_index.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -358,7 +360,11 @@ void VectorIndex::save(const std::string& path) const {
 
     // Write to a sibling temp file and rename, so an interrupted save never
     // leaves a half-written index where a good one used to be.
-    const fs::path tmp = target.string() + ".tmp";
+    // A unique name: two processes saving the same index must not share a temp file.
+    static std::atomic<unsigned> saveCounter{0};
+    std::random_device entropy;
+    const fs::path tmp = target.string() + "." + std::to_string(entropy()) + "-" +
+                         std::to_string(saveCounter.fetch_add(1)) + ".tmp";
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out) {
@@ -404,7 +410,7 @@ void VectorIndex::load(const std::string& path) {
     if (std::memcmp(buf.data(), kMagic, 7) != 0 || buf[7] != '\0') {
         throw std::runtime_error("VectorIndex::load: '" + path +
                                  "' is not a GAIA .vec file (bad magic bytes). Note that C++ "
-                                 "cannot read Python's FAISS index.faiss files.");
+                                 "cannot read Python's index.npy files.");
     }
 
     const uint32_t version = getU32(buf, 8);

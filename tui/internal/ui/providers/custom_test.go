@@ -6,9 +6,13 @@ package providers
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/gaiamodel"
 	"github.com/amd/gaia/tui/internal/lemonade"
 	tea "github.com/charmbracelet/bubbletea"
@@ -100,7 +104,8 @@ func feed[T tea.Msg](t *testing.T, m Model, cmd tea.Cmd) (Model, T) {
 func stubLinks(t *testing.T) *[]string {
 	t.Helper()
 	calls := []string{}
-	oc, oa, or := checkLink, addLink, removeModel
+	oc, oa, or, om := checkLink, addLink, removeModel, linkCLIMissing
+	linkCLIMissing = func() bool { return false }
 	checkLink = func(_ context.Context, url, quant string) (gaiamodel.Report, error) {
 		calls = append(calls, "check "+url+" "+quant)
 		r := passedReport
@@ -113,11 +118,11 @@ func stubLinks(t *testing.T) *[]string {
 		calls = append(calls, "add "+url+" "+quant)
 		return passedReport, nil
 	}
-	removeModel = func(_ context.Context, id string) (gaiamodel.Removed, error) {
+	removeModel = func(_ *lemonade.Client, _ context.Context, id string) (lemonade.CustomRemoved, error) {
 		calls = append(calls, "remove "+id)
-		return gaiamodel.Removed{ID: id, DisplayName: "Qwen3-0.6B Q4_K_M"}, nil
+		return lemonade.CustomRemoved{ID: id, DisplayName: "Qwen3-0.6B Q4_K_M"}, nil
 	}
-	t.Cleanup(func() { checkLink, addLink, removeModel = oc, oa, or })
+	t.Cleanup(func() { checkLink, addLink, removeModel, linkCLIMissing = oc, oa, or, om })
 	return &calls
 }
 
@@ -285,5 +290,58 @@ func TestTheListFocusesTheModelJustAdded(t *testing.T) {
 	m = next.(Model)
 	if m.focus != 1 || m.note != "Added Qwen3-0.6B Q4_K_M." || m.focusID != "" {
 		t.Errorf("focus %d note %q", m.focus, m.note)
+	}
+}
+
+// #7694: with only gaia-cli and gaiacpp installed there is no `gaia` to check a
+// link, so ctrl+a says so and offers the install page instead of a command.
+func TestAddingALinkWithoutTheGaiaCLIOffersTheInstallPage(t *testing.T) {
+	calls := stubLinks(t)
+	linkCLIMissing = func() bool { return true }
+	opened := []string{}
+	origOpen := openInstallPage
+	openInstallPage = func(u string) error { opened = append(opened, u); return nil }
+	t.Cleanup(func() { openInstallPage = origOpen })
+
+	m, cmd := pressKey(localModels(t), "ctrl+a")
+	if m.stage != "add" || cmd != nil {
+		t.Fatalf("ctrl+a opened %q (cmd %v)", m.stage, cmd)
+	}
+	view := ansi.Strip(m.View())
+	for _, want := range []string{"needs GAIA's full install", "enter open install page"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view lacks %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "curl") || strings.Contains(view, "irm ") || strings.Contains(view, "gaia model") {
+		t.Errorf("the screen names a command to run:\n%s", view)
+	}
+	m, _ = pressKey(m, passedReport.URL)
+	if m.addInput.Value() != "" {
+		t.Error("a link was typed into a screen that can't check it")
+	}
+	m, _ = pressKey(m, "enter")
+	if !reflect.DeepEqual(opened, []string{catalog.InstallerURL}) {
+		t.Errorf("opened %q, want the install page", opened)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("a link check ran with no CLI: %q", *calls)
+	}
+	if !strings.Contains(m.View(), "Opened GAIA's install page") {
+		t.Errorf("no word that the page opened:\n%s", m.View())
+	}
+}
+
+// Removing an added model needs no `gaia` CLI.
+func TestRemovingWorksWithoutTheGaiaCLI(t *testing.T) {
+	calls := stubLinks(t)
+	linkCLIMissing = func() bool { return true }
+	m := localModels(t)
+	m.focus = 1
+	m, _ = pressKey(m, "ctrl+x")
+	m, cmd := pressKey(m, "enter")
+	m, _ = feed[customRemovedMsg](t, m, cmd)
+	if !reflect.DeepEqual(*calls, []string{"remove " + addedID}) {
+		t.Errorf("calls = %q", *calls)
 	}
 }

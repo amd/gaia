@@ -24,7 +24,6 @@ OTHER = "The budget review is in March. " * 30
 
 
 def _make(tmp_path):
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
     config = RAGConfig(
         cache_dir=str(tmp_path / "cache"),
         allowed_paths=[str(tmp_path)],
@@ -53,14 +52,6 @@ class _RagHost(RAGToolsMixin):
 
     def _generate_search_keys(self, query):
         return [query]
-
-
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
 
 
 def _age(path: Path, seconds: int = 3600):

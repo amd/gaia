@@ -63,7 +63,7 @@ def test_an_app_is_never_given_a_terminal_command(monkeypatch, no_install_found,
 def test_the_sidecar_never_names_a_command_or_a_missing_install(
     monkeypatch, no_install_found, failure
 ):
-    stdio = pytest.importorskip("gaia_agent.stdio")
+    stdio = pytest.importorskip("gaiapy.stdio")
     monkeypatch.setattr(lemonade_launcher, "gaia_runs_lemonade", lambda *a: False)
 
     message = stdio.model_server_message(failure, "agent_ui")
@@ -75,7 +75,7 @@ def test_the_sidecar_never_names_a_command_or_a_missing_install(
 
 
 def test_the_sidecar_says_a_server_that_refuses_is_not_answering(monkeypatch):
-    stdio = pytest.importorskip("gaia_agent.stdio")
+    stdio = pytest.importorskip("gaiapy.stdio")
     monkeypatch.setattr(lemonade_launcher, "gaia_runs_lemonade", lambda *a: False)
 
     message = stdio.model_server_message(LemonadeServerUnreachableError(), "agent_ui")
@@ -86,7 +86,7 @@ def test_the_sidecar_says_a_server_that_refuses_is_not_answering(monkeypatch):
 def test_a_failed_request_to_a_running_server_says_to_send_again_first(monkeypatch):
     """This error also covers a server that answered with a failure: it is up,
     so "isn't answering, start it" would be wrong."""
-    stdio = pytest.importorskip("gaia_agent.stdio")
+    stdio = pytest.importorskip("gaiapy.stdio")
     monkeypatch.setattr(lemonade_launcher, "gaia_runs_lemonade", lambda *a: False)
 
     message = stdio.model_server_message(LemonadeNetworkError(), "agent_ui")
@@ -105,7 +105,7 @@ def test_a_failed_request_to_a_running_server_says_to_send_again_first(monkeypat
 def test_a_terminal_gets_the_hosts_start_instruction_for_a_server_gaia_cant_own(
     monkeypatch, failure, surface
 ):
-    stdio = pytest.importorskip("gaia_agent.stdio")
+    stdio = pytest.importorskip("gaiapy.stdio")
     resolved = "Run: lemond ./ --port 13399"
     monkeypatch.setattr(
         lemonade_launcher,
@@ -123,7 +123,7 @@ def test_a_terminal_gets_the_hosts_start_instruction_for_a_server_gaia_cant_own(
 
 
 def test_gaias_own_server_gets_no_start_instruction_on_a_terminal(monkeypatch):
-    stdio = pytest.importorskip("gaia_agent.stdio")
+    stdio = pytest.importorskip("gaiapy.stdio")
     monkeypatch.setattr(
         lemonade_launcher,
         "describe_start_hint",
@@ -134,6 +134,30 @@ def test_gaias_own_server_gets_no_start_instruction_on_a_terminal(monkeypatch):
     message = stdio.model_server_message(LemonadeNetworkError(), "tui")
 
     assert message == LemonadeNetworkError.user_message
+
+
+def test_a_server_down_reply_keeps_its_cause_and_text_on_reload(db):
+    """The saved failure code reaches the UI after a reload, with the reply text."""
+    from gaia.llm.providers.lemonade import MODEL_SERVER_DOWN
+    from gaia.ui.utils import message_to_response
+
+    content = (
+        "The local model server at 127.0.0.1:13305 isn't answering. "
+        "Start the model server, then send the message again."
+    )
+    sid = db.create_session(agent_type="gaia")["id"]
+    mid = db.upsert_message(
+        sid, None, "assistant", content, failed=True, failure=MODEL_SERVER_DOWN
+    )
+
+    [saved] = [m for m in db.get_messages(sid) if m["id"] == mid]
+    assert saved["failure"] == MODEL_SERVER_DOWN
+    assert saved["content"] == content
+
+    response = message_to_response(saved)
+    assert response.failed is True
+    assert response.failure == MODEL_SERVER_DOWN
+    assert response.content == content
 
 
 class _RelayedFailure(_StreamAgent):
@@ -155,7 +179,12 @@ class _RelayedFailure(_StreamAgent):
 @pytest.mark.parametrize(
     "model, local", [(FLASH, False), ("Gemma-4-E4B-it-GGUF", True)]
 )
-async def test_a_cloud_chat_is_not_told_its_model_is_local(db, model, local):
+async def test_a_cloud_chat_is_not_told_its_model_is_local(
+    db, model, local, monkeypatch
+):
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_client.configured_lemonade_url", lambda: None
+    )
     events = await _stream_turn(db, model, _RelayedFailure(model, fail=False))
 
     [error] = [e for e in events if e.get("type") == "agent_error"]

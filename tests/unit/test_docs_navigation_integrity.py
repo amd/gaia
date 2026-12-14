@@ -11,10 +11,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCS_ROOT = REPO_ROOT / "docs"
 NAVIGATION = DOCS_ROOT / "docs.json"
-# These historical drafts are deliberately reachable only by URL.
+# Deliberately reachable only by URL: runtime error messages link to it.
 NON_NAVIGATION_PAGES = {
-    "plans/github-agent",
-    "plans/typescript-sdk",
     "spec/agent-hub-restructure",
 }
 

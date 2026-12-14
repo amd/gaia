@@ -258,7 +258,7 @@ func TestRiskTierBadgeWords(t *testing.T) {
 func TestConfirmationViewShowsActionSummaryAndBadge(t *testing.T) {
 	m := NewConfirmationModel("run-1", "share_engineering_context", `Share build.log with reviewer@example.com — "nightly failure"?`, "")
 	view := stripANSI(m.View())
-	for _, want := range []string{"share_engineering_context", "reviewer@example.com", "WRITE"} {
+	for _, want := range []string{"Allow share engineering context?", "reviewer@example.com", "WRITE"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view missing %q:\n%s", want, view)
 		}
@@ -345,6 +345,13 @@ func TestEachOutcomeIsDistinct(t *testing.T) {
 			m := NewConfirmationModel("run-1", "run_shell_command", "x", "").
 				WithLiveChannel("cid-1", "gh issue list")
 			updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.key)})
+			if tc.key == "a" {
+				// "Always" is only highlighted by its letter; Enter grants it.
+				if cmd != nil || !updated.Pending() {
+					t.Fatal("a alone granted always")
+				}
+				updated, cmd = updated.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			}
 			if cmd == nil {
 				t.Fatalf("%q did not resolve the confirmation", tc.key)
 			}
@@ -465,7 +472,8 @@ func TestAlwaysPromisesOnlyTheScopeTheAgentNamed(t *testing.T) {
 		}
 	}
 
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	chosen, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	_, cmd := chosen.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	msg := cmd().(ConfirmationDecidedMsg)
 	if msg.AlwaysScope != "gh issue list" {
 		t.Errorf("the decision carried scope %q, want the one shown", msg.AlwaysScope)
@@ -713,6 +721,30 @@ func TestDestructiveWarningForCodeRunnersPointsAtTheCode(t *testing.T) {
 	}
 }
 
+// The long-turn check-in is a plain question, never a generic tool prompt, and
+// a check-in in a shape this build does not know is still shown as sent.
+func TestTheLongTurnCheckInReadsAsAQuestion(t *testing.T) {
+	m := NewConfirmationModel("r", "continue_long_turn", `{"steps":200,"model":"DeepSeek-V4.1-Flash"}`, "")
+	m.SetWidth(80)
+	view := ansi.Strip(m.View())
+	for _, want := range []string{"Keep going?", "200 steps so far on DeepSeek-V4.1-Flash"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("the check-in lost %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "Allow continue_long_turn") || strings.Contains(view, `"steps"`) {
+		t.Errorf("the check-in reads as a raw tool prompt:\n%s", view)
+	}
+	for _, odd := range []string{"", "steps=200", `{"model":"x"}`, "not json"} {
+		if got := longTurnSummary(odd); got != odd {
+			t.Errorf("longTurnSummary(%q) = %q; an unknown shape must pass through", odd, got)
+		}
+	}
+	if got := longTurnSummary(`{"steps":400}`); got != "400 steps so far" {
+		t.Errorf("a check-in without a model = %q", got)
+	}
+}
+
 // Every prompt carries its own number, so one run's earlier timer cannot
 // resolve a later prompt on the same run.
 func TestATimerOnlyResolvesThePromptItWasArmedFor(t *testing.T) {
@@ -835,14 +867,63 @@ func TestMailThatFitsApprovesAtOnce(t *testing.T) {
 	}
 }
 
-func TestOtherToolsStillApproveWithoutScrolling(t *testing.T) {
-	m := NewConfirmationModel("r", "run_shell_command", longMail(40), "")
-	m.SetMaxRows(8)
-	if !strings.Contains(m.View(), "line-40-end") {
-		t.Error("a shell prompt should still render whole for the caller to clip")
+func TestLongCommandScrollsSoAllOfItCanBeRead(t *testing.T) {
+	m := NewConfirmationModel("r", "run_shell_command", longMail(45), "").WithLiveChannel("c", "")
+	m.SetWidth(130)
+	m.SetMaxRows(12)
+	shown := strings.Builder{}
+	for guard := 0; guard < 100; guard++ {
+		view := m.View()
+		if h := lipgloss.Height(view); h > 12 {
+			t.Fatalf("view is %d rows, over the 12 it was given", h)
+		}
+		for _, want := range []string{"once", "deny"} {
+			if !strings.Contains(view, want) {
+				t.Fatalf("the %q key is off screen:\n%s", want, view)
+			}
+		}
+		shown.WriteString(view)
+		if strings.Contains(view, "line-45-end") {
+			break
+		}
+		m = pressKey(m, "pgdown")
 	}
+	for i := 1; i <= 45; i++ {
+		if want := "line-" + strconv.Itoa(i) + "-end"; !strings.Contains(shown.String(), want) {
+			t.Errorf("%s could not be scrolled into view", want)
+		}
+	}
+	if !strings.Contains(NewConfirmationModelRows(t, 12).View(), "lines 1-") {
+		t.Error("the card does not say how much of the command is showing")
+	}
+}
+
+// NewConfirmationModelRows is a 45-line command prompt given rows rows.
+func NewConfirmationModelRows(t *testing.T, rows int) ConfirmationModel {
+	t.Helper()
+	m := NewConfirmationModel("r", "run_shell_command", longMail(45), "")
+	m.SetWidth(130)
+	m.SetMaxRows(rows)
+	return m
+}
+
+func TestLongCommandCanBeAnsweredWithoutScrolling(t *testing.T) {
+	m := NewConfirmationModelRows(t, 8)
 	if m = pressKey(m, "y"); m.State() != ConfirmationApproved {
 		t.Fatalf("state = %v, want Approved", m.State())
+	}
+}
+
+func TestLongDestructiveCommandKeepsItsWarningWhileScrolling(t *testing.T) {
+	full := NewConfirmationModel("r", "delete_file", longMail(45), "")
+	full.SetWidth(130)
+	warning := destructiveWarning("delete_file", false)
+	if !strings.Contains(full.View(), warning) {
+		t.Skipf("delete_file shows no warning to keep: %q", warning)
+	}
+	full.SetMaxRows(12)
+	if !strings.Contains(full.View(), warning) {
+		t.Errorf("the warning is gone from the scrolling card:\n%s", full.View())
 	}
 }
 
@@ -891,7 +972,7 @@ func TestTheFlagshipSkillsMailPromptsMustBeReadToTheEnd(t *testing.T) {
 		"send-email/discard_draft",
 		"send-email/update_draft",
 	} {
-		if ActionTitle(action) == "Allow "+action+"?" {
+		if strings.HasPrefix(ActionTitle(action), "Allow ") {
 			t.Errorf("%s has no plain-language title", action)
 		}
 		if _, ok := confirmationRiskTiers[action]; !ok {
@@ -934,5 +1015,120 @@ func TestCalendarApprovalNamesTheAccountUnderTheTitle(t *testing.T) {
 		if strings.Contains(ansi.Strip(NewConfirmationModel("r2", "x", other, "").View()), "Calendar:") {
 			t.Errorf("no calendar line without a calendar_account: %q", other)
 		}
+	}
+}
+
+// A highlighted answer says so in words, and Enter is what confirms it.
+func TestAHighlightedChoiceIsMarkedAndNeedsEnter(t *testing.T) {
+	m := NewConfirmationModel("run-1", "run_shell_command", "x", "").
+		WithLiveChannel("cid-1", "gh issue list")
+	if strings.Contains(stripANSI(m.View()), "enter to confirm") {
+		t.Fatal("nothing is highlighted on a fresh prompt")
+	}
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil {
+		t.Fatal("Enter answered a prompt with nothing highlighted")
+	}
+
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	view := stripANSI(m.View())
+	if !strings.Contains(view, "▸ a always: gh issue list (this session) — enter to confirm") {
+		t.Errorf("the highlighted choice is not marked:\n%s", view)
+	}
+
+	m.ClearChoice()
+	if m.Chosen() || strings.Contains(stripANSI(m.View()), "enter to confirm") {
+		t.Error("ClearChoice left the highlight up")
+	}
+}
+
+// Tab walks every answer on offer, in the order shown, and wraps.
+func TestTabWalksTheChoices(t *testing.T) {
+	tab := tea.KeyMsg{Type: tea.KeyTab}
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+
+	scoped := NewConfirmationModel("r", "run_shell_command", "x", "").WithLiveChannel("c", "pwd")
+	unscoped := NewConfirmationModel("r", "run_shell_command", "x", "")
+	for _, tc := range []struct {
+		name string
+		m    ConfirmationModel
+		want []ConfirmState
+	}{
+		{"scoped", scoped, []ConfirmState{ConfirmationApproved, ConfirmationAlways, ConfirmationDenied, ConfirmationApproved}},
+		{"unscoped", unscoped, []ConfirmState{ConfirmationApproved, ConfirmationDenied, ConfirmationApproved}},
+	} {
+		m := tc.m
+		for i, want := range tc.want {
+			m, _ = m.Update(tab)
+			decided, cmd := m.Update(enter)
+			if cmd == nil || decided.State() != want {
+				t.Errorf("%s: tab %d then Enter -> %v, want %v", tc.name, i+1, decided.State(), want)
+			}
+		}
+	}
+}
+
+// A re-run of a declined call says so on the card (#9855). The terminal gets
+// the same permission card as the Agent UI, and its reader used to be told
+// "you declined X earlier" by the question card; the card must not be quieter
+// than what it replaced.
+func TestRerunQuestionIsShownOnTheCard(t *testing.T) {
+	question := "You declined `git fetch origin` earlier in this request.\n\n" +
+		"git fetch origin main\n\n" +
+		"I stopped instead of running it. Allow it once?"
+	m := NewConfirmationModel("run-1", "run_shell_command", "git fetch origin main", "").
+		WithLiveChannel("cid-1", "").
+		WithRerunQuestion(question)
+
+	view := stripANSI(m.View())
+	for _, want := range []string{"You declined `git fetch origin` earlier", "I stopped instead of running it."} {
+		if !strings.Contains(view, want) {
+			t.Errorf("card does not say %q:\n%s", want, view)
+		}
+	}
+	// The command is the card's own line already; repeating it in the question
+	// would show it twice.
+	if strings.Count(view, "git fetch origin main") != 1 {
+		t.Errorf("command shown %d times, want once:\n%s", strings.Count(view, "git fetch origin main"), view)
+	}
+	// What was declined and what is asked stay two paragraphs, as the agent
+	// wrote them: run together they read as one long sentence. The card pads
+	// every line to its width, so the blank line is whitespace, not empty.
+	lines := strings.Split(view, "\n")
+	first := -1
+	for i, l := range lines {
+		if strings.Contains(l, "earlier in this request.") {
+			first = i
+		}
+	}
+	if first == -1 || first+1 >= len(lines) || strings.TrimSpace(lines[first+1]) != "" {
+		t.Errorf("the two paragraphs are not separated by a blank line:\n%s", view)
+	}
+}
+
+// A re-run is allowed once or not at all. The agent sends no scope for it, and
+// the card must not offer "always" even if a scope arrived by mistake.
+func TestRerunNeverOffersAlways(t *testing.T) {
+	m := NewConfirmationModel("run-1", "run_shell_command", "git fetch origin main", "").
+		WithLiveChannel("cid-1", "git fetch").
+		WithRerunQuestion("You declined `git fetch origin` earlier. Allow it once?")
+
+	view := stripANSI(m.View())
+	if strings.Contains(view, "always") {
+		t.Errorf("always offered on a re-run:\n%s", view)
+	}
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	if cmd != nil || !updated.Pending() {
+		t.Error("'a' must be inert on a re-run")
+	}
+}
+
+// An ordinary prompt is untouched: no question, nothing to say.
+func TestAnOrdinaryPromptHasNoRerunLine(t *testing.T) {
+	m := NewConfirmationModel("run-1", "run_shell_command", "ls", "").
+		WithLiveChannel("cid-1", "ls")
+
+	view := stripANSI(m.View())
+	if strings.Contains(view, "declined") || strings.Contains(view, "Allow it once?") {
+		t.Errorf("an ordinary prompt speaks of a re-run:\n%s", view)
 	}
 }

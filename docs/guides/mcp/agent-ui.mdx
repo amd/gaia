@@ -52,7 +52,7 @@ Conversations initiated via MCP appear in the browser UI in real time, so you ca
 | `memory_get_conversation_turns` | Raw turn history for a session |
 | `memory_seed` | Seed knowledge rows directly (for tests/setup) |
 | `memory_clear` | Clear memory rows |
-| `open_session_in_browser` | Open a session in the default browser |
+| `open_session_in_browser` | Open a session in the default browser, signed in through a single-use launch link |
 
 `get_messages` retrieves every page up to the message count reported at the
 start of the call. Messages added during retrieval are available on the next
@@ -118,7 +118,7 @@ same field to its tool steps.
 </Steps>
 
 <Note>
-  The MCP server connects to the Agent UI backend at `http://localhost:4200` by default. If your backend runs on a different port, pass `--backend http://localhost:YOUR_PORT` after `--stdio`.
+  The MCP server connects to the Agent UI backend at `http://localhost:4200` by default. If your backend runs on a different port, pass `--backend http://localhost:YOUR_PORT` after `--stdio`. It sends the backend's [API token](/sdk/sdks/agent-ui#api-token), read from `agent-ui-token` in GAIA's home folder (or `GAIA_UI_TOKEN_FILE`), so start the backend once before calling a tool.
 </Note>
 
 ---
@@ -135,7 +135,16 @@ uv run python -m gaia.mcp.servers.agent_ui_mcp
 uv run python -m gaia.mcp.servers.agent_ui_mcp --port 9000
 ```
 
-Connect your MCP client to `http://localhost:8766/mcp`.
+Connect your MCP client to `http://localhost:8766/mcp` and have it send
+`Authorization: Bearer <token>`. Any process on this PC can reach a loopback
+port, so every HTTP request needs the token. On first start GAIA creates it,
+readable only by you, in `~/.gaia/agent-ui-mcp-token`; the startup banner names
+the file. Set `GAIA_AGENT_UI_MCP_TOKEN` to use your own token of at least 32
+characters instead. stdio needs no token.
+
+```bash
+claude mcp add --transport http gaia-agent-ui http://localhost:8766/mcp   --header "Authorization: Bearer $(cat ~/.gaia/agent-ui-mcp-token)"
+```
 
 ---
 
@@ -266,6 +275,8 @@ own origin. A web page you visit therefore can't drive it. MCP clients send no
 `Origin` and are unaffected. The backend's own `X-Gaia-UI` header and origin
 checks still apply to every call this server makes.
 
+A missing or wrong token gets 401, compared in constant time.
+
 It listens on loopback only. A `--host` that other machines can reach, such as
 `0.0.0.0` or a LAN IP, is refused at startup unless you pass `--allow-remote`
 and put a bearer token of at least 32 characters in `GAIA_AGENT_UI_MCP_TOKEN`.
@@ -314,6 +325,9 @@ The MCP server is a thin wrapper around the Agent UI REST API. When you call `se
 | `--port` | `8766` | HTTP MCP server port |
 | `--host` | `localhost` | HTTP MCP server host |
 | `--allow-remote` | off | Allow a non-loopback `--host`; requires a 32+ character token in `GAIA_AGENT_UI_MCP_TOKEN` |
+
+Over HTTP, clients send `Authorization: Bearer <token>`: `GAIA_AGENT_UI_MCP_TOKEN`
+when set, else the token in `~/.gaia/agent-ui-mcp-token`.
 | `--backend` | `http://localhost:4200` | Agent UI backend URL |
 
 ---

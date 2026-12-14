@@ -2136,3 +2136,21 @@ def test_a_narrower_shell_rerun_does_not_replace_the_failed_suite():
         _record("pytest -q tests/test_cart.py | tail -20", 0, "1 passed in 0.1s"),
     ]
     assert "didn't pass" in build_verification_scope(records)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        [f"{-32025.6 - i:.1f} (published_amount)" for i in range(9)],
+        [f"{146141.27 + i}" for i in range(40)],
+    ],
+)
+def test_an_over_long_note_is_cut_between_values_never_inside_one(values):
+    """A note cut mid-value printed "-32025.6 (publis…" (#5179)."""
+    note = build_verification_scope(
+        [], ungrounded=[f"`exceptions.csv` has figures: {', '.join(values)}"]
+    )
+    assert len(note) <= VERIFICATION_SCOPE_MAX_CHARS
+    assert note.endswith("…")
+    shown = note.split(": ", 1)[1].rstrip("…").split(", ")
+    assert shown and all(value in values for value in shown), shown

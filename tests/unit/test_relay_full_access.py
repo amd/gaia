@@ -173,6 +173,48 @@ def test_the_mode_is_set_before_the_run_starts(enabled):
     assert events[-1] == {"type": "answer", "content": "done"}
 
 
+class _AutoApprovingProxy(_Proxy):
+    """A gaiacpp that ran gated tools under full access without asking."""
+
+    def query_stream(self, body, *, read_timeout, on_response):
+        on_response(type("_Resp", (), {"close": lambda self: None})())
+        skipped = [
+            ("file_write", {"path": "/w/full-note.txt", "content": "hello"}),
+            ("bash_execute", {"command": "rm full-note.txt"}),
+        ]
+        events = [
+            {
+                "type": "status",
+                "level": "warning",
+                "message": "Full access is on, so GAIA didn't ask first.",
+                "auto_approved": {"action": tool, "args": args},
+            }
+            for tool, args in skipped
+        ]
+        return iter(events + [{"type": "final", "answer": "done"}])
+
+
+def test_full_access_says_in_each_step_that_nobody_was_asked():
+    """Full-featured adds this note to every action full access ran unasked."""
+    _, events = _relay(_AutoApprovingProxy(), True)
+
+    notes = [e for e in events if e.get("type") == "status"]
+    assert notes == [
+        {
+            "type": "status",
+            "status": "warning",
+            "message": "Full access is on, so GAIA didn't ask first. "
+            "Writing file: /w/full-note.txt",
+        },
+        {
+            "type": "status",
+            "status": "warning",
+            "message": "Full access is on, so GAIA didn't ask first. "
+            "Running command: rm full-note.txt",
+        },
+    ]
+
+
 def test_no_mode_means_the_sidecar_is_left_alone():
     proxy = _Proxy()
     _relay(proxy, None)
@@ -299,6 +341,9 @@ def test_a_chat_with_no_relayed_run_only_saves_the_mode(client):
 # ── End to end against the real flagship sidecar app ───────────────────────
 
 
+_SIDECAR_TOKEN = "test-sidecar-token"
+
+
 class _GatedAgent:
     """Asks to run one gated tool when told to, and records the answer."""
 
@@ -324,18 +369,19 @@ class _GatedAgent:
 @pytest.fixture
 def live_gaia_sidecar(monkeypatch):
     uvicorn = pytest.importorskip("uvicorn")
-    pytest.importorskip("gaia_agent")
+    pytest.importorskip("gaiapy")
     import requests
-    from gaia_agent import caller_auth
-    from gaia_agent import server as server_mod
-    from gaia_agent import session_registry as sr
-    from gaia_agent import stdio
+    from gaiapy import caller_auth
+    from gaiapy import server as server_mod
+    from gaiapy import session_registry as sr
+    from gaiapy import stdio
 
     from gaia.daemon.sidecars.manager import find_free_port
 
     caller_auth.reset()
     monkeypatch.delenv(caller_auth.TOKEN_FILE_ENV_VAR, raising=False)
-    monkeypatch.delenv(caller_auth.TOKEN_ENV_VAR, raising=False)
+    # Full access over HTTP needs caller auth, as the shipped sidecar has.
+    monkeypatch.setenv(caller_auth.TOKEN_ENV_VAR, _SIDECAR_TOKEN)
     # An unanswered prompt is denied after this long instead of 15 minutes.
     monkeypatch.setattr(stdio, "ORPHANED_CONFIRM_TIMEOUT_SECONDS", 1.0)
     agents: list = []
@@ -382,7 +428,7 @@ def test_the_flagship_follows_the_chats_mode_turn_by_turn(live_gaia_sidecar):
     from gaia.ui.sidecar.proxy import SidecarProxy
 
     base_url, agents = live_gaia_sidecar
-    proxy = SidecarProxy(base_url, agent_id="gaia")
+    proxy = SidecarProxy(base_url, agent_id="gaia", auth_token=_SIDECAR_TOKEN)
     session_id = f"s-{uuid.uuid4().hex[:8]}"
 
     def turn(query, full_access):

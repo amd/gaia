@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from gaia.connectors.providers.base import ConnectorRequirement
-from gaia.daemon.sidecars.errors import DevSrcDirResolutionError
+from gaia.daemon.sidecars.errors import DevSrcDirResolutionError, UnknownAgentError
 
 
 @dataclass(frozen=True)
@@ -100,7 +100,7 @@ class AgentSidecarSpec:
     )
     #: One-line description for the agent's card. A binary install ships no
     #: importable wheel, so the entry point's own registration (e.g.
-    #: ``gaia_agent.build_gaia``) never loads and the UI would otherwise show
+    #: ``gaiapy.build_gaia``) never loads and the UI would otherwise show
     #: a generated "<Name> agent" placeholder. Transcribed from the package's
     #: registration, drift-guarded by
     #: tests/unit/agents/test_sidecar_card_drift.py.
@@ -123,7 +123,7 @@ class AgentSidecarSpec:
 _GAIA_TOKEN_ENV_VAR = "GAIA_GAIA_SIDECAR_TOKEN"
 _GAIA_TOKEN_FILE_ENV_VAR = "GAIA_GAIA_SIDECAR_TOKEN_FILE"
 
-# Mirrors gaia_agent.connectors.MAILBOX_REQUIREMENTS: the shipped flagship is a
+# Mirrors gaiapy.connectors.MAILBOX_REQUIREMENTS: the shipped flagship is a
 # frozen binary, so its own declaration cannot be imported to derive scopes.
 _GAIA_REQUIRED_CONNECTIONS = (
     ConnectorRequirement(
@@ -334,6 +334,19 @@ def resolve_caller_mode(agent_id: str, override: Optional[str] = None) -> str:
     return override or (os.environ.get(env_var) if env_var else None) or "user"
 
 
+def dev_mode_applies(agent_id: str) -> bool:
+    """Whether dev mode's source launch means anything for *agent_id*.
+
+    Not for the flagship while gaiacpp is chosen: it is a program of its own,
+    started the same way in either mode, so no checkout is resolved or compared.
+    """
+    from gaia.daemon.sidecars import fetch
+
+    if agent_id != fetch.FLAGSHIP_AGENT_ID:
+        return True
+    return fetch.saved_flagship() != fetch.NATIVE_FLAGSHIP
+
+
 def _normalize_git_toplevel(raw: str) -> Path:
     """Normalize ``git rev-parse --show-toplevel`` output for the running OS.
 
@@ -493,3 +506,14 @@ def builtin_specs() -> "dict[str, AgentSidecarSpec]":
             consumes_mcp_servers=True,
         ),
     }
+
+
+def spec_for(specs: "dict[str, AgentSidecarSpec]", agent_id: str) -> AgentSidecarSpec:
+    """The registered spec for ``agent_id``; an unknown id names the known ones."""
+    spec = specs.get(agent_id)
+    if spec is None:
+        raise UnknownAgentError(
+            f"unknown agent '{agent_id}'; registered agents: "
+            + ", ".join(sorted(specs))
+        )
+    return spec

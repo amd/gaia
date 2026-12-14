@@ -103,7 +103,7 @@
     border-radius: var(--radius-full);
     font-size: 10px;
     font-weight: 500;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     letter-spacing: 0;
     font-family: var(--font-sans);
 }
@@ -482,17 +482,6 @@
     white-space: nowrap;
 }
 
-.mem-sensitive-blur {
-    filter: blur(4px);
-    cursor: pointer;
-    transition: filter var(--duration) var(--ease);
-    user-select: none;
-}
-.mem-sensitive-blur:hover,
-.mem-sensitive-blur.revealed {
-    filter: none;
-}
-
 .mem-sensitive-badge {
     display: inline-flex;
     align-items: center;
@@ -558,6 +547,7 @@
     transition: all var(--duration-fast) var(--ease);
 }
 .mem-row-action-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+.mem-row-action-btn:disabled { opacity: 0.45; cursor: not-allowed; background: none; color: var(--text-muted); }
 .mem-row-action-btn.delete:hover,
 .mem-row-action-btn.delete.is-confirm { color: var(--danger); }
 .mem-row-action-btn.is-confirm { width: auto; padding: 0 6px; }
@@ -693,25 +683,13 @@
     border-radius: var(--radius-full);
     border: none;
     background: var(--bg-tertiary);
-    color: var(--text-muted);
+    color: var(--text-secondary);
     cursor: pointer;
     transition: all var(--duration) var(--ease);
 }
 .mem-search-clear:hover {
     background: var(--border);
     color: var(--text-primary);
-}
-
-/* Inline delete confirmation */
-.mem-delete-confirm {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-}
-.mem-delete-confirm-label {
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--danger);
-    font-family: var(--font-sans);
-    white-space: nowrap;
 }
 
 .mem-conv-list {
@@ -1202,14 +1180,14 @@
     font-size: 12px;
     font-family: var(--font-sans);
     color: var(--text-primary);
-    animation: toastIn var(--duration) var(--ease);
+    animation: memToastIn var(--duration) var(--ease);
     pointer-events: auto;
 }
 .mem-toast-success { border-inline-start: 3px solid var(--accent-green); }
 .mem-toast-error { border-inline-start: 3px solid var(--danger); }
 .mem-toast-info { border-inline-start: 3px solid var(--accent-blue); }
 
-@keyframes toastIn {
+@keyframes memToastIn {
     from { opacity: 0; transform: translateY(10px) scale(0.96); }
     to { opacity: 1; transform: none; }
 }
@@ -1744,6 +1722,7 @@ textarea.mem-input { resize: vertical; }
 .mem-priority-medium { background: color-mix(in srgb, var(--accent-yellow) 15%, transparent); }
 .mem-priority-low    { background: color-mix(in srgb, var(--accent-blue) 15%, transparent); }
 .mem-goal-cancelled-label { background: var(--bg-hover); border: 1px solid var(--border); }
+.mem-goal-failed-label { background: color-mix(in srgb, var(--danger) 15%, transparent); border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent); }
 
 .mem-goal-source-badge {
     display: flex; align-items: center; gap: 3px;
@@ -2010,4 +1989,11 @@ textarea.mem-input { resize: vertical; }
     /* Four tabs don't fit a phone; let the bar scroll instead of clipping. */
     .mem-tab-bar { overflow-x: auto; padding: 0 12px; }
     .mem-tab-btn { flex-shrink: 0; white-space: nowrap; padding: 10px 12px; }
+}
+
+.mem-store-only {
+    margin-block: 0 20px;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--text-secondary);
 }

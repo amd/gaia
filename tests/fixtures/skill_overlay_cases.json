@@ -1,0 +1,1524 @@
+{
+ "digests": [
+  {
+   "text": "",
+   "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+   "text": "x",
+   "digest": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "digest": "sha256:d5e285683cd4efc02d021a5c62014694958901005d6f71e89e0989fac77e4072"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "digest": "sha256:04c26261370ee7541549d16dee320c723e3fd14671e66a099afe0a377c16888e"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "digest": "sha256:ae14a2563ccf969d99aca69ce6bb74981f734bbf9f655f73b8f06db68cab5217"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "digest": "sha256:75220b47218278e656f2013bb8f0c455a25eaf01e86c64924e9d48d89776d6f2"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "digest": "sha256:7ce100971f64e7001e8fe5a51973ecdfe1ced42befe7ee8d5fd6219506b5393c"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "digest": "sha256:9537c5fdf120482f7d58d25e9ed583f52c02b4e304ea814db1633ad565aed7e9"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "digest": "sha256:000b48d4edf0fa7bee3c6236ecd2785baa5db4eeb8bb54341b029e0d9fa5fb0c"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "digest": "sha256:13f05a0b594787f5ecd315edc96141bd3243203d1b7d4f0836f37308b276ba98"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "digest": "sha256:79072a47bfaa54e6057a9ee21e0dea64b9edbfd160c4ccadbb657e64b6d22ee4"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "digest": "sha256:44f8354494a5ba03ba1792a8d3e9c534c47a9181980fde7a3f44b06ef2ae7c7f"
+  },
+  {
+   "text": "a\r\nb\rc\nd\r\r\ne",
+   "digest": "sha256:99084c1bfc0a1b08f6369e179a667e67b751cecd6539e87e8105d6be9b9a9a23"
+  },
+  {
+   "text": "caf\u00e9 \u65e5\u672c\u8a9e",
+   "digest": "sha256:cb41d6c36fe0e3cdeb63ecf533d73e7ff6f91255adf6839f75ab54faa85c11a9"
+  }
+ ],
+ "sections": [
+  {
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "sections": [
+    {
+     "slug": "_preamble",
+     "level": 0,
+     "heading": "",
+     "text": "Use this when the user asks for a morning brief.\n",
+     "digest": "sha256:0f018be4dfbd5b06ad64df2f561dd92026d89d76fde34eea5d385cfb99454081"
+    },
+    {
+     "slug": "brief-shape",
+     "level": 2,
+     "heading": "Brief shape",
+     "text": "## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n",
+     "digest": "sha256:977e2b6a8527dc4302309c509762bef3d7e59e676c491899f72466e41abd55c5"
+    },
+    {
+     "slug": "commands",
+     "level": 2,
+     "heading": "Commands",
+     "text": "## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n",
+     "digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91"
+    },
+    {
+     "slug": "sign-off",
+     "level": 2,
+     "heading": "Sign-off",
+     "text": "## Sign-off\n\nEnd with one line on what to do next.\n",
+     "digest": "sha256:19d1834afc798a52ccb6dd1038f7006393ec46c861ba901294d2f29f4f67cddc"
+    }
+   ]
+  },
+  {
+   "body": "",
+   "sections": []
+  },
+  {
+   "body": "No headings at all, just a paragraph.\n",
+   "sections": [
+    {
+     "slug": "_preamble",
+     "level": 0,
+     "heading": "",
+     "text": "No headings at all, just a paragraph.\n",
+     "digest": "sha256:bdc4d8d6d4cd4e623b9e66e58474bfd0a32e6123512b63a57f1f2cddf431d608"
+    }
+   ]
+  },
+  {
+   "body": "# Title\n\nIntro.\n\n## Steps\n\n1. One\n\n## Steps\n\n2. Two\n\n### Steps\n\n3. Three\n",
+   "sections": [
+    {
+     "slug": "title",
+     "level": 1,
+     "heading": "Title",
+     "text": "# Title\n\nIntro.\n",
+     "digest": "sha256:88f10775d28b6179400d2b149b54b477bdd909601da87e3aff2d2fbdd9fd767e"
+    },
+    {
+     "slug": "steps",
+     "level": 2,
+     "heading": "Steps",
+     "text": "## Steps\n\n1. One\n",
+     "digest": "sha256:9906ab90b4519691e6ef0771935067408c4d0d73454fea68b7f1668d5045011e"
+    },
+    {
+     "slug": "steps-2",
+     "level": 2,
+     "heading": "Steps",
+     "text": "## Steps\n\n2. Two\n",
+     "digest": "sha256:2d25dc54e5bce7befaedb2e091419209bad885d53aa2ed00d75841bf3727b9f1"
+    },
+    {
+     "slug": "steps-3",
+     "level": 3,
+     "heading": "Steps",
+     "text": "### Steps\n\n3. Three\n",
+     "digest": "sha256:c8e03d04a50dca28d1f5f33bffaccb72ceec0a123789ef8fc778c8a87601bcfa"
+    }
+   ]
+  },
+  {
+   "body": "## `load_skill` and **bold** [docs](https://example.com/x)\n\nBody.\n",
+   "sections": [
+    {
+     "slug": "loadskill-and-bold-docs",
+     "level": 2,
+     "heading": "`load_skill` and **bold** [docs](https://example.com/x)",
+     "text": "## `load_skill` and **bold** [docs](https://example.com/x)\n\nBody.\n",
+     "digest": "sha256:0bc75bd8abd377438718c9485f492ddcc98ec797601c99aca72a1560229a6e48"
+    }
+   ]
+  },
+  {
+   "body": "#NoSpace\n####### seven\n#  \n# \n## Trailing spaces   \n\ttext\n",
+   "sections": [
+    {
+     "slug": "_preamble",
+     "level": 0,
+     "heading": "",
+     "text": "#NoSpace\n####### seven",
+     "digest": "sha256:5542b104e7d88be133a5219371a50703fe61f28fc43bdbfda246f4582cba1620"
+    },
+    {
+     "slug": "section",
+     "level": 1,
+     "heading": " ",
+     "text": "#  \n# ",
+     "digest": "sha256:c5bb820303df602f0aa4dfdf0b74530f736ee547841d426583dcca31c3db86e6"
+    },
+    {
+     "slug": "trailing-spaces",
+     "level": 2,
+     "heading": "Trailing spaces",
+     "text": "## Trailing spaces   \n\ttext\n",
+     "digest": "sha256:df882f368708165ba8b84856b2c852ec44052c8328f0450c3b0c64de4d133be5"
+    }
+   ]
+  },
+  {
+   "body": "Intro\r\n\r\n## Windows heading\r\n\r\nBody line\r\n",
+   "sections": [
+    {
+     "slug": "_preamble",
+     "level": 0,
+     "heading": "",
+     "text": "Intro\r\n\r",
+     "digest": "sha256:b221e10fff815802169abb0f858333be7ecd6109cd8e2bd8b947b0b165e18da2"
+    },
+    {
+     "slug": "windows-heading",
+     "level": 2,
+     "heading": "Windows heading\r",
+     "text": "## Windows heading\r\n\r\nBody line\r\n",
+     "digest": "sha256:95199cd98cfb735d119dfc4b8001888e0ae7d5ea9a32c6521044ebe033971be8"
+    }
+   ]
+  },
+  {
+   "body": "~~~\n# inside tildes\n```\n# still inside\n~~~\n# Outside\n",
+   "sections": [
+    {
+     "slug": "_preamble",
+     "level": 0,
+     "heading": "",
+     "text": "~~~\n# inside tildes\n```\n# still inside\n~~~",
+     "digest": "sha256:2b198fe73741aa756f80977f82687d523d325cce434db89f5a9c9e1b30bd6dd3"
+    },
+    {
+     "slug": "outside",
+     "level": 1,
+     "heading": "Outside",
+     "text": "# Outside\n",
+     "digest": "sha256:d72d2d4beaf8f2dbec4e6eff9a09901af762d3c5987ea3a2da3deef7122f7f2b"
+    }
+   ]
+  },
+  {
+   "body": "```python\n# comment\n",
+   "sections": [
+    {
+     "slug": "_preamble",
+     "level": 0,
+     "heading": "",
+     "text": "```python\n# comment\n",
+     "digest": "sha256:80420c3be7118c271c7023dc806fb6130141a0dc704c20a701c85267b654c169"
+    }
+   ]
+  },
+  {
+   "body": "   ```\n# fenced with indent\n   ```\n    ```\n# After\n",
+   "sections": [
+    {
+     "slug": "_preamble",
+     "level": 0,
+     "heading": "",
+     "text": "   ```\n# fenced with indent\n   ```\n    ```",
+     "digest": "sha256:9d66c1ae4c35932700dd65491ee7397668cdef0b960bf31cd38b814bb0a0cf5c"
+    },
+    {
+     "slug": "after",
+     "level": 1,
+     "heading": "After",
+     "text": "# After\n",
+     "digest": "sha256:89a356a171ec3dfdcfd87c87e24c29f89dd2662930fc3fc4721dfbaed8066fd7"
+    }
+   ]
+  },
+  {
+   "body": "`` ` ``\n# Inline code is not a fence\n```a`b\n# Backtick in info is not a fence\n",
+   "sections": [
+    {
+     "slug": "_preamble",
+     "level": 0,
+     "heading": "",
+     "text": "`` ` ``",
+     "digest": "sha256:d71a36e241ce629ce928cd66d758ccde3289fb5aa041fb0bf471a73d2dd726dc"
+    },
+    {
+     "slug": "inline-code-is-not-a-fence",
+     "level": 1,
+     "heading": "Inline code is not a fence",
+     "text": "# Inline code is not a fence\n```a`b",
+     "digest": "sha256:a4762292678bfafd566fcef154337518e68a1ee768140de958bc503737ded602"
+    },
+    {
+     "slug": "backtick-in-info-is-not-a-fence",
+     "level": 1,
+     "heading": "Backtick in info is not a fence",
+     "text": "# Backtick in info is not a fence\n",
+     "digest": "sha256:b67464d92048b002909df23e4552724d3bafb4fab7db5823f55762a9318e02b7"
+    }
+   ]
+  },
+  {
+   "body": "\u00a0\n## Caf\u00e9 \u2014 r\u00e9sum\u00e9\n\n\u65e5\u672c\u8a9e\u306e\u672c\u6587\u3002\n\n## \u65e5\u672c\u8a9e\n\nMore.\n",
+   "sections": [
+    {
+     "slug": "caf-r-sum",
+     "level": 2,
+     "heading": "Caf\u00e9 \u2014 r\u00e9sum\u00e9",
+     "text": "## Caf\u00e9 \u2014 r\u00e9sum\u00e9\n\n\u65e5\u672c\u8a9e\u306e\u672c\u6587\u3002\n",
+     "digest": "sha256:60d67bd2bd4e83ed1a2087eaf2d591260662bce014a1c179f097e84875cc32a2"
+    },
+    {
+     "slug": "section",
+     "level": 2,
+     "heading": "\u65e5\u672c\u8a9e",
+     "text": "## \u65e5\u672c\u8a9e\n\nMore.\n",
+     "digest": "sha256:080706dcf5b2e903fa2ffa3018a0fc24542ae15fafecc5b776fc57ffec9bd9e7"
+    }
+   ]
+  },
+  {
+   "body": "# \u212aelvin and \u0130stanbul\n\nText.\n",
+   "sections": [
+    {
+     "slug": "kelvin-and-i-stanbul",
+     "level": 1,
+     "heading": "\u212aelvin and \u0130stanbul",
+     "text": "# \u212aelvin and \u0130stanbul\n\nText.\n",
+     "digest": "sha256:8e99def374f71046cbf8a5038e1def16e09b665bcc65338bf728e6c1988c79ea"
+    }
+   ]
+  },
+  {
+   "body": "## Very long heading Very long heading Very long heading Very long heading Very long heading Very long heading Very long heading Very long heading \n\nBody.\n",
+   "sections": [
+    {
+     "slug": "very-long-heading-very-long-heading-very-long-heading-very-long",
+     "level": 2,
+     "heading": "Very long heading Very long heading Very long heading Very long heading Very long heading Very long heading Very long heading Very long heading",
+     "text": "## Very long heading Very long heading Very long heading Very long heading Very long heading Very long heading Very long heading Very long heading \n\nBody.\n",
+     "digest": "sha256:de984fb6f68d205d0d55d2c47c3be9fa5cff486903390f4e18c597e89fd8e222"
+    }
+   ]
+  },
+  {
+   "body": "```\n# in a fence\n```\u00a0\u3000\n# Out\n",
+   "sections": [
+    {
+     "slug": "_preamble",
+     "level": 0,
+     "heading": "",
+     "text": "```\n# in a fence\n```\u00a0\u3000",
+     "digest": "sha256:7e0a310f0ea89a0214a2270692ce05552989e6d84587b596ce957b8c1b9a9e8e"
+    },
+    {
+     "slug": "out",
+     "level": 1,
+     "heading": "Out",
+     "text": "# Out\n",
+     "digest": "sha256:ccb035d9605076f2a932ca2147019368418f7b9400d71b7b6dd15f38032deef7"
+    }
+   ]
+  },
+  {
+   "body": "```\n# in a fence\n```\u200b\n# Still in: a zero-width space is not blank\n",
+   "sections": [
+    {
+     "slug": "_preamble",
+     "level": 0,
+     "heading": "",
+     "text": "```\n# in a fence\n```\u200b\n# Still in: a zero-width space is not blank\n",
+     "digest": "sha256:54e29f1c1c246d43ac3dd0b1b9a6f99fa49445e820e720b0198b912bb1c894aa"
+    }
+   ]
+  },
+  {
+   "body": "\u3000\u2028\u001c\u0085\n# After a preamble of odd blanks\n\nText.\n",
+   "sections": [
+    {
+     "slug": "after-a-preamble-of-odd-blanks",
+     "level": 1,
+     "heading": "After a preamble of odd blanks",
+     "text": "# After a preamble of odd blanks\n\nText.\n",
+     "digest": "sha256:45ae3931238287a833a8646ccd414e5f04a8f7addb18da0223f6895de96e428b"
+    }
+   ]
+  },
+  {
+   "body": "\u200b\n# After a preamble that only looks blank\n",
+   "sections": [
+    {
+     "slug": "_preamble",
+     "level": 0,
+     "heading": "",
+     "text": "\u200b",
+     "digest": "sha256:f4e48e664a603543865edc77bbc76dd1dd53dc9d0c30f651bbad7c8231091348"
+    },
+    {
+     "slug": "after-a-preamble-that-only-looks-blank",
+     "level": 1,
+     "heading": "After a preamble that only looks blank",
+     "text": "# After a preamble that only looks blank\n",
+     "digest": "sha256:29b6ac6212642b499b658cbcacbe513483fff3a812b2829c4497e4c9bb8f4c92"
+    }
+   ]
+  }
+ ],
+ "slugs": [
+  {
+   "heading": "What the grant allows",
+   "slug": "what-the-grant-allows"
+  },
+  {
+   "heading": "Brief_Shape",
+   "slug": "briefshape"
+  },
+  {
+   "heading": "  spaced   out  ",
+   "slug": "spaced-out"
+  },
+  {
+   "heading": "`code` *emph* __strong__",
+   "slug": "code-emph-strong"
+  },
+  {
+   "heading": "[link text](http://x.y/z) tail",
+   "slug": "link-text-tail"
+  },
+  {
+   "heading": "[not a link] (gap)",
+   "slug": "not-a-link-gap"
+  },
+  {
+   "heading": "[open](never closed",
+   "slug": "open-never-closed"
+  },
+  {
+   "heading": "--- dashes ---",
+   "slug": "dashes"
+  },
+  {
+   "heading": "",
+   "slug": ""
+  },
+  {
+   "heading": "\u65e5\u672c\u8a9e",
+   "slug": ""
+  },
+  {
+   "heading": "\u212aelvin \u0130stanbul",
+   "slug": "kelvin-i-stanbul"
+  },
+  {
+   "heading": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+   "slug": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "heading": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-y",
+   "slug": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+ ],
+ "snippets": [
+  {
+   "text": "alpha beta gamma",
+   "snippet": "beta",
+   "spans": [
+    [
+     6,
+     10
+    ]
+   ]
+  },
+  {
+   "text": "aaa",
+   "snippet": "aa",
+   "spans": [
+    [
+     0,
+     2
+    ]
+   ]
+  },
+  {
+   "text": "one two\nthree four",
+   "snippet": "two three",
+   "spans": [
+    [
+     4,
+     13
+    ]
+   ]
+  },
+  {
+   "text": "one  two\t\n three",
+   "snippet": "one two three",
+   "spans": [
+    [
+     0,
+     16
+    ]
+   ]
+  },
+  {
+   "text": "one two three one\ntwo three",
+   "snippet": "one two three",
+   "spans": [
+    [
+     0,
+     13
+    ]
+   ]
+  },
+  {
+   "text": "nothing here",
+   "snippet": "absent words",
+   "spans": []
+  },
+  {
+   "text": "text",
+   "snippet": "",
+   "spans": []
+  },
+  {
+   "text": "text",
+   "snippet": "   ",
+   "spans": []
+  },
+  {
+   "text": "a\u00a0b a b",
+   "snippet": "a b",
+   "spans": [
+    [
+     5,
+     8
+    ]
+   ]
+  },
+  {
+   "text": "a\u00a0b",
+   "snippet": "a b",
+   "spans": [
+    [
+     0,
+     4
+    ]
+   ]
+  },
+  {
+   "text": "caf\u00e9 au\nlait, caf\u00e9  au lait",
+   "snippet": "caf\u00e9 au lait",
+   "spans": [
+    [
+     0,
+     13
+    ],
+    [
+     15,
+     29
+    ]
+   ]
+  },
+  {
+   "text": "x one two",
+   "snippet": "  one   two  ",
+   "spans": [
+    [
+     2,
+     9
+    ]
+   ]
+  },
+  {
+   "text": "ab ab ab",
+   "snippet": "ab ab",
+   "spans": [
+    [
+     0,
+     5
+    ]
+   ]
+  },
+  {
+   "text": "a\u3000b",
+   "snippet": "a b",
+   "spans": [
+    [
+     0,
+     5
+    ]
+   ]
+  },
+  {
+   "text": "a\u2028b\u0085c\u2003d",
+   "snippet": "a b c d",
+   "spans": [
+    [
+     0,
+     12
+    ]
+   ]
+  },
+  {
+   "text": "a\u001cb\u001fc\u000bd\fe",
+   "snippet": "a b c d e",
+   "spans": [
+    [
+     0,
+     9
+    ]
+   ]
+  },
+  {
+   "text": "a\u200bb",
+   "snippet": "a b",
+   "spans": []
+  },
+  {
+   "text": "a\ufeffb a\u180eb",
+   "snippet": "a b",
+   "spans": []
+  }
+ ],
+ "resolve": [
+  {
+   "name": "no deltas",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "applied": [],
+   "notes": []
+  },
+  {
+   "name": "snippet",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "old": "--limit 20",
+      "new": "--limit 50"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    }
+   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 50` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "applied": [
+    "d1"
+   ],
+   "notes": [
+    [
+     "d1",
+     "commands",
+     "applied"
+    ]
+   ]
+  },
+  {
+   "name": "snippet quoted across a line wrap",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "brief-shape",
+     "anchor_digest": "sha256:977e2b6a8527dc4302309c509762bef3d7e59e676c491899f72466e41abd55c5",
+     "payload": {
+      "old": "urgent items, then list the rest",
+      "new": "urgent items, then group the rest"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    }
+   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then group the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "applied": [
+    "d1"
+   ],
+   "notes": [
+    [
+     "d1",
+     "brief-shape",
+     "applied"
+    ]
+   ]
+  },
+  {
+   "name": "whole section, latest wins",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_section",
+     "anchor_section": "sign-off",
+     "anchor_digest": "sha256:19d1834afc798a52ccb6dd1038f7006393ec46c861ba901294d2f29f4f67cddc",
+     "payload": {
+      "body": "## Sign-off\n\nFirst rewrite.\n"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    },
+    {
+     "id": "d2",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_section",
+     "anchor_section": "sign-off",
+     "anchor_digest": "sha256:19d1834afc798a52ccb6dd1038f7006393ec46c861ba901294d2f29f4f67cddc",
+     "payload": {
+      "body": "## Sign-off\n\nSecond rewrite.\n"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-02T00:00:00",
+     "approved_at": "2026-01-02T00:00:00"
+    }
+   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nSecond rewrite.\n",
+   "applied": [
+    "d2"
+   ],
+   "notes": [
+    [
+     "d1",
+     "sign-off",
+     "superseded"
+    ],
+    [
+     "d2",
+     "sign-off",
+     "applied"
+    ]
+   ]
+  },
+  {
+   "name": "same timestamp orders by id",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [
+    {
+     "id": "b",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_section",
+     "anchor_section": "sign-off",
+     "anchor_digest": "sha256:19d1834afc798a52ccb6dd1038f7006393ec46c861ba901294d2f29f4f67cddc",
+     "payload": {
+      "body": "## Sign-off\n\nFrom b.\n"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    },
+    {
+     "id": "a",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_section",
+     "anchor_section": "sign-off",
+     "anchor_digest": "sha256:19d1834afc798a52ccb6dd1038f7006393ec46c861ba901294d2f29f4f67cddc",
+     "payload": {
+      "body": "## Sign-off\n\nFrom a.\n"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    }
+   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nFrom b.\n",
+   "applied": [
+    "b"
+   ],
+   "notes": [
+    [
+     "a",
+     "sign-off",
+     "superseded"
+    ],
+    [
+     "b",
+     "sign-off",
+     "applied"
+    ]
+   ]
+  },
+  {
+   "name": "section then snippet on top",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_section",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "body": "## Commands\n\nRun `gh issue list` only.\n"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    },
+    {
+     "id": "d2",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "old": "only",
+      "new": "first"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-02T00:00:00",
+     "approved_at": "2026-01-02T00:00:00"
+    }
+   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list` first.\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "applied": [
+    "d1",
+    "d2"
+   ],
+   "notes": [
+    [
+     "d1",
+     "commands",
+     "applied"
+    ],
+    [
+     "d2",
+     "commands",
+     "applied"
+    ]
+   ]
+  },
+  {
+   "name": "drop beats everything on its section",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "sign-off",
+     "anchor_digest": "sha256:19d1834afc798a52ccb6dd1038f7006393ec46c861ba901294d2f29f4f67cddc",
+     "payload": {
+      "old": "one line",
+      "new": "two lines"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    },
+    {
+     "id": "d2",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "drop_section",
+     "anchor_section": "sign-off",
+     "anchor_digest": "sha256:19d1834afc798a52ccb6dd1038f7006393ec46c861ba901294d2f29f4f67cddc",
+     "payload": {},
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-02T00:00:00",
+     "approved_at": "2026-01-02T00:00:00"
+    }
+   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n",
+   "applied": [
+    "d2"
+   ],
+   "notes": [
+    [
+     "d2",
+     "sign-off",
+     "applied"
+    ]
+   ]
+  },
+  {
+   "name": "stale drop and stale rewrite keep the authored text",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "drop_section",
+     "anchor_section": "sign-off",
+     "anchor_digest": "sha256:changed",
+     "payload": {},
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    },
+    {
+     "id": "d2",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_section",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:changed",
+     "payload": {
+      "body": "## Commands\n\nGone.\n"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-02T00:00:00",
+     "approved_at": "2026-01-02T00:00:00"
+    }
+   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "applied": [],
+   "notes": [
+    [
+     "d2",
+     "commands",
+     "stale"
+    ],
+    [
+     "d1",
+     "sign-off",
+     "stale"
+    ]
+   ]
+  },
+  {
+   "name": "orphaned, unknown kind, missing snippet",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "no-such-section",
+     "anchor_digest": "sha256:none",
+     "payload": {
+      "old": "a",
+      "new": "b"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    },
+    {
+     "id": "d2",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "append_section",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "body": "x"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-02T00:00:00",
+     "approved_at": "2026-01-02T00:00:00"
+    },
+    {
+     "id": "d3",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "old": "text that is not there",
+      "new": "b"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-03T00:00:00",
+     "approved_at": "2026-01-03T00:00:00"
+    }
+   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "applied": [],
+   "notes": [
+    [
+     "d1",
+     "no-such-section",
+     "orphaned"
+    ],
+    [
+     "d2",
+     "commands",
+     "unknown_kind"
+    ],
+    [
+     "d3",
+     "commands",
+     "snippet_not_found"
+    ]
+   ]
+  },
+  {
+   "name": "staged, archived and superseded rows are inert",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "old": "--limit 20",
+      "new": "--limit 1"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "staged",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    },
+    {
+     "id": "d2",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "old": "--limit 20",
+      "new": "--limit 2"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "archived",
+     "superseded_by": null,
+     "created_at": "2026-01-02T00:00:00",
+     "approved_at": "2026-01-02T00:00:00"
+    },
+    {
+     "id": "d3",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "old": "--limit 20",
+      "new": "--limit 3"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": "d4",
+     "created_at": "2026-01-03T00:00:00",
+     "approved_at": "2026-01-03T00:00:00"
+    }
+   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "applied": [],
+   "notes": []
+  },
+  {
+   "name": "preamble of a body with no headings",
+   "body": "No headings at all, just a paragraph.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_section",
+     "anchor_section": "_preamble",
+     "anchor_digest": "sha256:bdc4d8d6d4cd4e623b9e66e58474bfd0a32e6123512b63a57f1f2cddf431d608",
+     "payload": {
+      "body": "A new paragraph.\n"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    }
+   ],
+   "resolved": "A new paragraph.\n",
+   "applied": [
+    "d1"
+   ],
+   "notes": [
+    [
+     "d1",
+     "_preamble",
+     "applied"
+    ]
+   ]
+  },
+  {
+   "name": "duplicate headings are told apart",
+   "body": "# Title\n\nIntro.\n\n## Steps\n\n1. One\n\n## Steps\n\n2. Two\n\n### Steps\n\n3. Three\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "steps-2",
+     "anchor_digest": "sha256:2d25dc54e5bce7befaedb2e091419209bad885d53aa2ed00d75841bf3727b9f1",
+     "payload": {
+      "old": "2. Two",
+      "new": "2. Deux"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    }
+   ],
+   "resolved": "# Title\n\nIntro.\n\n## Steps\n\n1. One\n\n## Steps\n\n2. Deux\n\n### Steps\n\n3. Three\n",
+   "applied": [
+    "d1"
+   ],
+   "notes": [
+    [
+     "d1",
+     "steps-2",
+     "applied"
+    ]
+   ]
+  },
+  {
+   "name": "snippet replaced everywhere it appears in the section",
+   "body": "## A\n\nrun it, then run it again\n\n## B\n\nrun it\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "a",
+     "anchor_digest": "sha256:dd52e33421da6d442c0858743a094af9ac52b965d496541111da1dd5c04455f8",
+     "payload": {
+      "old": "run it",
+      "new": "try it"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    }
+   ],
+   "resolved": "## A\n\ntry it, then try it again\n\n## B\n\nrun it\n",
+   "applied": [
+    "d1"
+   ],
+   "notes": [
+    [
+     "d1",
+     "a",
+     "applied"
+    ]
+   ]
+  },
+  {
+   "name": "non-ASCII text",
+   "body": "\u00a0\n## Caf\u00e9 \u2014 r\u00e9sum\u00e9\n\n\u65e5\u672c\u8a9e\u306e\u672c\u6587\u3002\n\n## \u65e5\u672c\u8a9e\n\nMore.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "section",
+     "anchor_digest": "sha256:080706dcf5b2e903fa2ffa3018a0fc24542ae15fafecc5b776fc57ffec9bd9e7",
+     "payload": {
+      "old": "More.",
+      "new": "\u3082\u3063\u3068\u3002"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    }
+   ],
+   "resolved": "## Caf\u00e9 \u2014 r\u00e9sum\u00e9\n\n\u65e5\u672c\u8a9e\u306e\u672c\u6587\u3002\n\n## \u65e5\u672c\u8a9e\n\n\u3082\u3063\u3068\u3002\n",
+   "applied": [
+    "d1"
+   ],
+   "notes": [
+    [
+     "d1",
+     "section",
+     "applied"
+    ]
+   ]
+  },
+  {
+   "name": "values that are not text are skipped, numbers included",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_section",
+     "anchor_section": "sign-off",
+     "anchor_digest": "sha256:19d1834afc798a52ccb6dd1038f7006393ec46c861ba901294d2f29f4f67cddc",
+     "payload": {
+      "body": null
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    },
+    {
+     "id": "d2",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "old": "--limit 20",
+      "new": true
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-02T00:00:00",
+     "approved_at": "2026-01-02T00:00:00"
+    },
+    {
+     "id": "d3",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "old": [
+       "--limit 20"
+      ],
+      "new": "x"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-03T00:00:00",
+     "approved_at": "2026-01-03T00:00:00"
+    },
+    {
+     "id": "d4",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "old": "20",
+      "new": 50
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-04T00:00:00",
+     "approved_at": "2026-01-04T00:00:00"
+    },
+    {
+     "id": "d5",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "brief-shape",
+     "anchor_digest": "sha256:977e2b6a8527dc4302309c509762bef3d7e59e676c491899f72466e41abd55c5",
+     "payload": {
+      "old": "three",
+      "new": {
+       "n": 5
+      }
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-05T00:00:00",
+     "approved_at": "2026-01-05T00:00:00"
+    }
+   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "applied": [],
+   "notes": [
+    [
+     "d5",
+     "brief-shape",
+     "malformed_payload"
+    ],
+    [
+     "d2",
+     "commands",
+     "malformed_payload"
+    ],
+    [
+     "d3",
+     "commands",
+     "malformed_payload"
+    ],
+    [
+     "d4",
+     "commands",
+     "malformed_payload"
+    ],
+    [
+     "d1",
+     "sign-off",
+     "malformed_payload"
+    ]
+   ]
+  },
+  {
+   "name": "a payload that is not an object is skipped",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_section",
+     "anchor_section": "sign-off",
+     "anchor_digest": "sha256:19d1834afc798a52ccb6dd1038f7006393ec46c861ba901294d2f29f4f67cddc",
+     "payload": [
+      "not",
+      "an",
+      "object"
+     ],
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    },
+    {
+     "id": "d2",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": "just text",
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-02T00:00:00",
+     "approved_at": "2026-01-02T00:00:00"
+    },
+    {
+     "id": "d3",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "old": "gh pr list",
+      "new": "gh pr status"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-03T00:00:00",
+     "approved_at": "2026-01-03T00:00:00"
+    }
+   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr status` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "applied": [
+    "d3"
+   ],
+   "notes": [
+    [
+     "d1",
+     "sign-off",
+     "malformed_payload"
+    ],
+    [
+     "d2",
+     "commands",
+     "malformed_payload"
+    ],
+    [
+     "d3",
+     "commands",
+     "applied"
+    ]
+   ]
+  },
+  {
+   "name": "a missing key reads as empty text",
+   "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "rows": [
+    {
+     "id": "d1",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "old": " after it"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-01T00:00:00",
+     "approved_at": "2026-01-01T00:00:00"
+    },
+    {
+     "id": "d2",
+     "base_name": "morning-brief",
+     "scope": "installed:gaia",
+     "kind": "replace_snippet",
+     "anchor_section": "commands",
+     "anchor_digest": "sha256:cd9b8f503398efa9db6f61f4130ff00e02d794755a443bb21a6e5815355d9d91",
+     "payload": {
+      "new": "x"
+     },
+     "provenance": {
+      "source": "user_instruction"
+     },
+     "status": "active",
+     "superseded_by": null,
+     "created_at": "2026-01-02T00:00:00",
+     "approved_at": "2026-01-02T00:00:00"
+    }
+   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list`.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "applied": [
+    "d1"
+   ],
+   "notes": [
+    [
+     "d1",
+     "commands",
+     "applied"
+    ],
+    [
+     "d2",
+     "commands",
+     "snippet_not_found"
+    ]
+   ]
+  }
+ ]
+}

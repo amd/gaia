@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
-import { ArrowLeft, ArrowRight, Ellipsis, Eraser, ExternalLink, Lock, LockOpen, MonitorSmartphone, PanelRightClose, Plus, RotateCcwSquare, RotateCw, SquareCode, SquareDashedMousePointer, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Ellipsis, Eraser, ExternalLink, Lock, LockOpen, MonitorSmartphone, PanelRight, Plus, RotateCcwSquare, RotateCw, SquareCode, SquareDashedMousePointer, X } from 'lucide-react';
 import { Popover } from '../Popover';
 import { CLAIMS_ESCAPE } from '../../hooks/useEscapeToClose';
 import { log } from '../../utils/logger';
@@ -154,7 +154,7 @@ export function BrowserToolbar({ pane, api, onClosePane, addressRef }: BrowserTo
                     title={t.hint(t('browserPane.close'), formatShortcut(TOGGLE_SHORTCUT))}
                     onClick={onClosePane}
                 >
-                    <PanelRightClose size={15} />
+                    <PanelRight size={15} />
                 </button>
             </div>
         </div>

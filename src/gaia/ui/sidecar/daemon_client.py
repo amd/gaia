@@ -25,16 +25,27 @@ from typing import Optional
 import requests
 
 from gaia.daemon import paths
-from gaia.daemon.client import UPGRADE_CORE_GUIDANCE, attach, start_or_attach
+from gaia.daemon.client import (
+    UPGRADE_CORE_GUIDANCE,
+    attach,
+    error_detail,
+    start_or_attach,
+)
 from gaia.daemon.errors import DaemonError, DaemonVersionError
 from gaia.daemon.instance import DaemonInstance
 from gaia.daemon.sidecars.errors import (
     ERROR_KIND_HEADER,
+    KIND_PROGRAM_BUSY,
     KIND_SERVICE_OUTDATED,
     KIND_SERVICE_UNREACHABLE,
+    ProgramBusyError,
     SidecarError,
 )
-from gaia.daemon.sidecars.spec import resolve_caller_dev_src_dir, resolve_caller_mode
+from gaia.daemon.sidecars.spec import (
+    dev_mode_applies,
+    resolve_caller_dev_src_dir,
+    resolve_caller_mode,
+)
 from gaia.llm.surface_hints import APP_RESTART_HINT
 from gaia.logger import get_logger
 
@@ -101,16 +112,6 @@ def _check_agents_floor(inst: DaemonInstance) -> None:
         )
 
 
-def _error_detail(response) -> str:
-    try:
-        body = response.json()
-    except ValueError:
-        return f"HTTP {response.status_code}"
-    if isinstance(body, dict) and body.get("detail"):
-        return str(body["detail"])
-    return f"HTTP {response.status_code}"
-
-
 def acquire_handle(agent_id: str) -> SidecarHandle:
     """Spawn-or-attach *agent_id*'s sidecar via the daemon; return a handle.
 
@@ -123,6 +124,43 @@ def acquire_handle(agent_id: str) -> SidecarHandle:
         raise _wrap_daemon_error(e) from e
     _check_agents_floor(inst)
     return _ensure(inst, agent_id)
+
+
+def running_program(agent_id: str) -> Optional[str]:
+    """The program *agent_id*'s running sidecar is (``gaiapy``/``gaiacpp``); ``None`` when none runs.
+
+    Attach-only and blocking, like :func:`running_handle`.
+    """
+    try:
+        inst = attach()
+    except DaemonError as e:
+        raise _wrap_daemon_error(e) from e
+    if inst is None:
+        return None
+    _check_agents_floor(inst)
+    entry = _running_entry(_list_agents(inst), agent_id, inst.base_url)
+    return entry.get("program") if entry is not None else None
+
+
+def _list_agents(inst: DaemonInstance):
+    try:
+        r = requests.get(
+            f"{inst.base_url}/daemon/v1/agents",
+            headers={"Authorization": f"Bearer {inst.token}"},
+            timeout=_STOP_TIMEOUT,
+        )
+    except requests.exceptions.RequestException as e:
+        raise SidecarError(
+            f"could not reach the daemon at {inst.base_url} to list its agents: "
+            f"{e}. {APP_RESTART_HINT} The daemon log is at {paths.log_path()}.",
+            kind=KIND_SERVICE_UNREACHABLE,
+        ) from e
+    if r.status_code != 200:
+        raise SidecarError(
+            f"the daemon could not list its agents: {error_detail(r)}",
+            kind=r.headers.get(ERROR_KIND_HEADER, ""),
+        )
+    return r
 
 
 def running_handle(agent_id: str) -> Optional[SidecarHandle]:
@@ -141,24 +179,7 @@ def running_handle(agent_id: str) -> Optional[SidecarHandle]:
     if inst is None:
         return None
     _check_agents_floor(inst)
-    try:
-        r = requests.get(
-            f"{inst.base_url}/daemon/v1/agents",
-            headers={"Authorization": f"Bearer {inst.token}"},
-            timeout=_STOP_TIMEOUT,
-        )
-    except requests.exceptions.RequestException as e:
-        raise SidecarError(
-            f"could not reach the daemon at {inst.base_url} to list its agents: "
-            f"{e}. {APP_RESTART_HINT} The daemon log is at {paths.log_path()}.",
-            kind=KIND_SERVICE_UNREACHABLE,
-        ) from e
-    if r.status_code != 200:
-        raise SidecarError(
-            f"the daemon could not list its agents: {_error_detail(r)}",
-            kind=r.headers.get(ERROR_KIND_HEADER, ""),
-        )
-    entry = _running_entry(r, agent_id, inst.base_url)
+    entry = _running_entry(_list_agents(inst), agent_id, inst.base_url)
     if entry is None:
         return None
     # The daemon token, not the sidecar's: the relay swaps in the sidecar bearer.
@@ -199,7 +220,7 @@ def _ensure(inst: DaemonInstance, agent_id: str) -> SidecarHandle:
     url = f"{inst.base_url}/daemon/v1/agents/{agent_id}/ensure"
     mode = resolve_caller_mode(agent_id)
     payload = {"mode": mode}
-    if mode == "dev":
+    if mode == "dev" and dev_mode_applies(agent_id):
         # This process's own checkout (issue #2588) — compared, never
         # executed, against the daemon's own configured source.
         payload["dev_src_dir"] = str(resolve_caller_dev_src_dir(agent_id))
@@ -220,7 +241,7 @@ def _ensure(inst: DaemonInstance, agent_id: str) -> SidecarHandle:
     if r.status_code != 200:
         raise SidecarError(
             f"the daemon refused to ensure the '{agent_id}' sidecar: "
-            f"{_error_detail(r)}",
+            f"{error_detail(r)}",
             kind=r.headers.get(ERROR_KIND_HEADER, ""),
         )
     # Never log this body — it carries the sidecar bearer token.
@@ -236,12 +257,15 @@ def _ensure(inst: DaemonInstance, agent_id: str) -> SidecarHandle:
     )
 
 
-def stop_sidecar(agent_id: str) -> None:
+def stop_sidecar(agent_id: str, switch_to: Optional[str] = None) -> None:
     """Stop *agent_id*'s sidecar via the daemon. Attach-only.
 
     No live daemon → genuine no-op (never auto-starts a daemon just to stop
     nothing). A stop-route 500 (the sidecar survived the tree-kill, D-4b)
     raises so callers about to mutate the install dir can abort.
+
+    *switch_to* makes it a switch of the GAIA agent to that program, which the
+    daemon refuses with ``ProgramBusyError`` while the agent is answering.
     """
     try:
         inst = attach()
@@ -255,6 +279,7 @@ def stop_sidecar(agent_id: str) -> None:
         r = requests.post(
             url,
             headers={"Authorization": f"Bearer {inst.token}"},
+            json={"switch_to": switch_to} if switch_to else None,
             timeout=_STOP_TIMEOUT,
         )
     except requests.exceptions.RequestException as e:
@@ -263,8 +288,9 @@ def stop_sidecar(agent_id: str) -> None:
             f"'{agent_id}' sidecar: {e}. {APP_RESTART_HINT} The daemon log is at "
             f"{paths.log_path()}."
         ) from e
+    if r.status_code == 409 and r.headers.get(ERROR_KIND_HEADER) == KIND_PROGRAM_BUSY:
+        raise ProgramBusyError(error_detail(r))
     if r.status_code != 200:
         raise SidecarError(
-            f"the daemon failed to stop the '{agent_id}' sidecar: "
-            f"{_error_detail(r)}"
+            f"the daemon failed to stop the '{agent_id}' sidecar: {error_detail(r)}"
         )

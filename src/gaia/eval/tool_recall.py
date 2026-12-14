@@ -224,29 +224,6 @@ def parse_session_summaries_from_log(text: str) -> List[Dict]:
     return out
 
 
-def aggregate_escape_hatch(summaries: List[Dict]) -> Dict:
-    """Aggregate per-session ``TOOL_LOADER_SESSION`` summaries into a per-turn rate.
-
-    Only ``gaia chat``/CLI logs carry these summaries (they emit on
-    ``reset_session()``). For the canonical τ-tuning path — eval logs — use
-    :func:`escape_hatch_rate_from_log`, which derives the same rate from the raw
-    per-turn lines that are always present. The rate (free non-tool-calling
-    recovery + native ``load_tools``, per turn) is the tuning signal: rising ⇒ τ
-    too strict; the two component counts are kept separate so the tuner sees
-    which path fired.
-    """
-    turns = sum(int(s.get("turns", 0)) for s in summaries)
-    escape = sum(int(s.get("escape_hatch_count", 0)) for s in summaries)
-    loads = sum(int(s.get("load_tools_count", 0)) for s in summaries)
-    return {
-        "sessions": len(summaries),
-        "turns": turns,
-        "escape_hatch_count": escape,
-        "load_tools_count": loads,
-        "escape_hatch_rate": (escape + loads) / max(turns, 1),
-    }
-
-
 def count_recovery_events_from_log(text: str) -> Tuple[int, int]:
     """Count the two escape-hatch recovery paths from raw per-turn log lines.
 
@@ -417,6 +394,36 @@ def measure_mcp_recall(agent, entries: Dict[str, Dict], probes) -> MCPRecallRepo
             else:
                 listed += 1
     return MCPRecallReport(len(probes), listed, jumps, misses)
+
+
+def search_reach(agent, entries: Dict[str, Dict], misses, hits: int) -> int:
+    """How many missed MCP tools ``search_tools`` would return for their request.
+
+    The menu of unlisted MCP tools tells the model to call ``search_tools``
+    when its list lacks a tool. This replays the tool half of that search,
+    ``ToolLoader.rank`` over every tool but ``search_tools``, top *hits*, for
+    each ``(tool, request)`` in *misses*. Whether a model makes the call is
+    model behavior, which only ``gaia eval agent`` measures.
+
+    Raises:
+        ValueError: *agent* has no loader to rank with.
+    """
+    from gaia.eval.tool_cost import with_mcp_tools
+
+    loader = agent.tool_loader
+    if loader is None:
+        raise ValueError("search_reach needs an agent with a tool loader")
+    found = 0
+    with with_mcp_tools(agent, entries):
+        docs = {
+            name: text
+            for name, text in loader.tool_docs(agent._tools_registry).items()
+            if name != "search_tools"
+        }
+        for tool, request in misses:
+            if tool in (name for name, _ in loader.rank(request, docs, hits)):
+                found += 1
+    return found
 
 
 def check_mcp_recall(

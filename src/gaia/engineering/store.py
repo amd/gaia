@@ -14,7 +14,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from gaia.credential_shapes import mask_private_keys
 from gaia.engineering.repository import repository_lock
+from gaia.utils.win_acl import AclMessages, lock_down_to_current_user
 
 BACKENDS = frozenset({"claude", "codex"})
 MAX_CONTEXT_BYTES = 128 * 1024
@@ -45,76 +47,39 @@ def private_directory(path: Path) -> Path:
     return path
 
 
+_ENGINEERING_ACL_MESSAGES = AclMessages(
+    missing_pywin32=(
+        "cannot lock down {path} to the current user: pywin32 is not "
+        "installed. There is no fallback — an engineering directory "
+        "without an owner-only ACL is readable by other local accounts "
+        "on NTFS. Run `pip install pywin32` (it ships as a core "
+        "amd-gaia dependency on Windows). See issue #2250."
+    ),
+    null_dacl=(
+        "{path} has no DACL after lockdown (a null DACL grants "
+        "everyone access on Windows) — refusing to use an "
+        "unprotected engineering directory."
+    ),
+    foreign_sid=(
+        "{path} DACL still grants access to a SID other than "
+        "the current user after lockdown — refusing to use an "
+        "engineering directory other local users could read."
+    ),
+    api_failure=(
+        "could not lock down {path} to the current user via a Windows ACL: {error}"
+    ),
+)
+
+
 def _lock_down_windows_acl(path: Path) -> None:
     """Restrict *path*'s DACL to the current user only — ``chmod 0700`` above
-    is a no-op on NTFS (#2250: the same gap already fixed for the daemon's
-    launch secret in ``gaia.daemon.sidecars.manager``). A shared snapshot or
-    grant left world-readable on a shared Windows box is exactly what this
-    store exists to prevent, so a failure here must not be swallowed.
+    is a no-op on NTFS (#2250). A shared snapshot or grant left world-readable
+    on a shared Windows box is exactly what this store exists to prevent, so a
+    failure raises :class:`RuntimeError` rather than being swallowed.
     """
-    try:
-        import ntsecuritycon
-        import win32api
-        import win32security
-    except ImportError as e:
-        raise RuntimeError(
-            f"cannot lock down {path} to the current user: pywin32 is not "
-            "installed. There is no fallback — an engineering directory "
-            "without an owner-only ACL is readable by other local accounts "
-            "on NTFS. Run `pip install pywin32` (it ships as a core "
-            "amd-gaia dependency on Windows). See issue #2250."
-        ) from e
-
-    try:
-        token = win32security.OpenProcessToken(
-            win32api.GetCurrentProcess(), win32security.TOKEN_QUERY
-        )
-        user_sid, _attributes = win32security.GetTokenInformation(
-            token, win32security.TokenUser
-        )
-
-        dacl = win32security.ACL()
-        dacl.AddAccessAllowedAce(
-            win32security.ACL_REVISION, ntsecuritycon.FILE_ALL_ACCESS, user_sid
-        )
-        win32security.SetNamedSecurityInfo(
-            str(path),
-            win32security.SE_FILE_OBJECT,
-            win32security.DACL_SECURITY_INFORMATION
-            | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            dacl,
-            None,
-        )
-
-        sd = win32security.GetNamedSecurityInfo(
-            str(path),
-            win32security.SE_FILE_OBJECT,
-            win32security.DACL_SECURITY_INFORMATION,
-        )
-        result_dacl = sd.GetSecurityDescriptorDacl()
-        if result_dacl is None:
-            raise RuntimeError(
-                f"{path} has no DACL after lockdown (a null DACL grants "
-                "everyone access on Windows) — refusing to use an "
-                "unprotected engineering directory."
-            )
-        for i in range(result_dacl.GetAceCount()):
-            _ace_type_flags, _mask, ace_sid = result_dacl.GetAce(i)
-            if ace_sid != user_sid:
-                raise RuntimeError(
-                    f"{path} DACL still grants access to a SID other than "
-                    "the current user after lockdown — refusing to use an "
-                    "engineering directory other local users could read."
-                )
-    except RuntimeError:
-        raise
-    except Exception as e:
-        # pywin32 raises pywintypes.error (not OSError) on API failures.
-        raise RuntimeError(
-            f"could not lock down {path} to the current user via a Windows " f"ACL: {e}"
-        ) from e
+    lock_down_to_current_user(
+        path, error_cls=RuntimeError, messages=_ENGINEERING_ACL_MESSAGES
+    )
 
 
 def atomic_json(path: Path, value: dict) -> None:
@@ -158,12 +123,7 @@ def clean_context(text: str) -> str:
         raise ValueError("Select at most 128 KiB of context per snapshot")
     text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", text)
     text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
-    text = re.sub(
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
-        "[REDACTED PRIVATE KEY]",
-        text,
-        flags=re.S,
-    )
+    text = mask_private_keys(text, "[REDACTED PRIVATE KEY]")
     text = re.sub(
         r"(?i)([A-Za-z0-9_.-]*"
         r"(?:api[_-]?key|access[_-]?token|auth[_-]?token|password|passwd|secret|authorization)"

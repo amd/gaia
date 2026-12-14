@@ -20,6 +20,8 @@ export interface Selection {
     chatChosen: boolean;
     /** The model that reads images; null is GAIA's choice, `VISION_NONE` none for now. */
     vision: string | null;
+    /** An image model already on the server to create images with, instead of SDXL-Turbo. */
+    image?: string | null;
 }
 
 export const VISION_NONE = 'none';
@@ -29,6 +31,8 @@ export const catalogOf = (plan: SetupPlan | null): SetupCatalogEntry[] => plan?.
 export const isVision = (e: SetupCatalogEntry) => e.roles.includes('vision');
 export const isEmbedding = (e: SetupCatalogEntry) => e.roles.includes('embedding');
 export const isNpu = (e: SetupCatalogEntry) => e.recipe === 'flm';
+/** No second model loads beside an NPU chat model, so it reads images itself or none do. */
+export const visionOffOnNpu = (chat: SetupCatalogEntry | undefined) => !!chat && isNpu(chat) && !chat.reads_images;
 /** Nothing on this PC can run it, whatever its size: not a choice to confirm. */
 export const cantRunHere = (e: SetupCatalogEntry) => e.fits === false && (e.fit_code === 'npu' || e.fit_code === 'backend');
 export const isOptional = (e: SetupCatalogEntry) => e.support === null;
@@ -38,9 +42,9 @@ export const canCreateImages = (chat: SetupCatalogEntry | undefined) => chat?.fe
  *  when it can, else GAIA's vision model. Null when the user skipped it. */
 export function resolveVision(catalog: SetupCatalogEntry[], sel: Selection): string | null {
     const chat = catalog.find((e) => e.id === sel.defaultChat);
-    // GAIA reads no images while chat runs on the NPU, so nothing else downloads for it.
-    if (chat && isNpu(chat)) return null;
+    if (visionOffOnNpu(chat)) return null;
     if (sel.vision === VISION_NONE) return null;
+    if (chat && isNpu(chat)) return chat.id;
     if (sel.vision) return sel.vision;
     if (chat?.reads_images) return chat.id;
     return catalog.find((e) => isVision(e) && e.gaia_model)?.id ?? null;
@@ -83,6 +87,42 @@ export function pickVision(sel: Selection, catalog: SetupCatalogEntry[], id: str
     return applyVision({ ...sel, vision: id }, catalog);
 }
 
+/** SDXL-Turbo: GAIA's own image model, the one setup can download. */
+export const sdxlOf = (catalog: SetupCatalogEntry[]) => catalog.find((e) => isOptional(e) && e.roles.includes('image_creation') && !e.image_choice);
+
+/** Image models already on the server, offered beside SDXL-Turbo. */
+export const imageChoices = (catalog: SetupCatalogEntry[]) => catalog.filter((e) => e.image_choice);
+
+/** Create images with *id*, one already on the server; null goes back to SDXL-Turbo
+ *  (ticked or not by *sdxlOn*), so it downloads only when picked. */
+export function pickImage(sel: Selection, catalog: SetupCatalogEntry[], id: string | null, sdxlOn = false): Selection {
+    const sdxl = sdxlOf(catalog);
+    const ticked = new Set(sel.ticked);
+    const unticked = new Set(sel.unticked);
+    if (sdxl) {
+        if (id === null && sdxlOn) {
+            ticked.add(sdxl.id);
+            unticked.delete(sdxl.id);
+        } else {
+            ticked.delete(sdxl.id);
+            unticked.add(sdxl.id);
+        }
+    }
+    return { ...sel, ticked, unticked, image: id };
+}
+
+/** The image model to save, or null when the saved one stands. */
+export function savedImage(plan: SetupPlan, sel: Selection): string | null {
+    const catalog = catalogOf(plan);
+    const chat = catalog.find((e) => e.id === sel.defaultChat);
+    if (!canCreateImages(chat)) return null;
+    const saved = plan.image_model ?? null;
+    if (sel.image) return sel.image === saved ? null : sel.image;
+    // Back on SDXL-Turbo after a server model was saved.
+    const sdxl = sdxlOf(catalog);
+    return saved && sdxl && sel.ticked.has(sdxl.id) && catalog.some((e) => e.image_choice && e.id === saved) ? sdxl.id : null;
+}
+
 /** What to save as `vision_model`: nothing when the chat model does the job. */
 export function savedVision(catalog: SetupCatalogEntry[], sel: Selection): string | null {
     if (sel.vision === VISION_NONE) return null;
@@ -117,8 +157,9 @@ export function initialSelection(plan: SetupPlan): Selection {
     );
     const chat = catalog.find((e) => e.id === plan.chat_model.id);
     const visionSkipped = !chat?.reads_images && catalog.some((e) => isVision(e) && e.gaia_model && e.skipped);
+    const image = catalog.find((e) => e.image_choice && e.id === plan.image_model)?.id ?? null;
     return applyVision(
-        { ticked, defaultChat: plan.chat_model.id, unticked: new Set(), chatChosen: plan.chat_model.user_set, vision: plan.vision_model ?? (visionSkipped ? VISION_NONE : null) },
+        { ticked, defaultChat: plan.chat_model.id, unticked: new Set(), chatChosen: plan.chat_model.user_set, vision: plan.vision_model ?? (visionSkipped ? VISION_NONE : null), image },
         catalog,
     );
 }
@@ -173,20 +214,28 @@ export function pendingDownloads(catalog: SetupCatalogEntry[], sel: Selection): 
         .sort((a, b) => (b.size_gb ?? 0) - (a.size_gb ?? 0));
 }
 
+/** A download total: megabytes under 1 GB, where a small agent would otherwise round away. */
+export const roundTotal = (gb: number): number => (gb < 1 ? Math.round(gb * 1000) / 1000 : round1(gb));
+
 export interface Totals {
-    /** GB to download; null when a ticked model's size is unknown. */
+    /** GB to download, the agent's included; null when a ticked model's size is unknown. */
     downloadGb: number | null;
     freeGb: number | null;
     /** Free space after the download; null when either side is unknown. */
     afterGb: number | null;
 }
 
-export function totals(plan: SetupPlan, sel: Selection): Totals {
+/** *agentGb* is an agent still to download: in the total, but not on the model drive. */
+export function totals(plan: SetupPlan, sel: Selection, agentGb = 0): Totals {
     const pending = pendingDownloads(catalogOf(plan), sel);
     const sizes = pending.map((e) => e.size_gb);
-    const downloadGb = sizes.every((s): s is number => s != null) ? round1(sizes.reduce((a, b) => a + b, 0)) : null;
+    const modelsGb = sizes.every((s): s is number => s != null) ? round1(sizes.reduce((a, b) => a + b, 0)) : null;
     const freeGb = plan.disk?.free_gb ?? null;
-    return { downloadGb, freeGb, afterGb: downloadGb != null && freeGb != null ? round1(freeGb - downloadGb) : null };
+    return {
+        downloadGb: modelsGb != null ? roundTotal(modelsGb + agentGb) : null,
+        freeGb,
+        afterGb: modelsGb != null && freeGb != null ? round1(freeGb - modelsGb) : null,
+    };
 }
 
 export interface Shortfall {
@@ -200,6 +249,7 @@ export interface Shortfall {
 
 /** The disk shortfall of the selection, as the backend's `disk_shortfall` words it; null when it fits or is unknown. */
 export function shortfall(plan: SetupPlan, sel: Selection): Shortfall | null {
+    // The model drive only: an agent goes to GAIA's own folder.
     const { downloadGb, freeGb } = totals(plan, sel);
     if (downloadGb == null || freeGb == null || downloadGb <= freeGb) return null;
     const freeUpGb = round1(downloadGb - freeGb);
@@ -207,9 +257,16 @@ export function shortfall(plan: SetupPlan, sel: Selection): Shortfall | null {
     return { needGb: downloadGb, freeGb, freeUpGb, drop };
 }
 
-/** Ticked models (and the default chat model) that may not fit this PC's memory. */
+/** Ticked models (and the default chat model) that may not fit this PC's memory,
+ *  and a chosen chat model that fits but leaves other apps little room: both ask first. */
 export function tooBig(catalog: SetupCatalogEntry[], sel: Selection): SetupCatalogEntry[] {
-    return catalog.filter((e) => e.fits === false && (sel.ticked.has(e.id) || e.id === sel.defaultChat));
+    return catalog.filter((e) => (e.fits === false && (sel.ticked.has(e.id) || e.id === sel.defaultChat))
+        || (e.fits === true && !!e.tight && e.id === sel.defaultChat));
+}
+
+/** Every model in *asks* fits, so the question is about room for other apps. */
+export function onlyTight(asks: SetupCatalogEntry[]): boolean {
+    return asks.length > 0 && asks.every((e) => e.fits === true && !!e.tight);
 }
 
 /** Vision is lost when the vision model is neither ticked nor on disk. */
@@ -221,18 +278,20 @@ export function visionSkipped(catalog: SetupCatalogEntry[], sel: Selection): Set
 export function skipChanges(plan: SetupPlan, sel: Selection): Array<{ id: string; skipped: boolean }> {
     const changes: Array<{ id: string; skipped: boolean }> = [];
     for (const e of catalogOf(plan)) {
-        if (!e.planned) {
+        // The chat model in use is never skipped: setup would then have none.
+        if (e.id === plan.chat_model.id) {
+            if (e.skipped && (e.planned || sel.ticked.has(e.id))) changes.push({ id: e.id, skipped: false });
+            continue;
+        }
+        // Skip for now leaves a vision model on disk ticked, planned or not: say so, or setup tests it.
+        const visionOff = sel.vision === VISION_NONE && isVision(e) && e.downloaded;
+        if (!e.planned && !visionOff) {
             // A model removed earlier is on the skip list, which drops it from
             // every download: ticking it again takes it off.
             if (e.skipped && sel.ticked.has(e.id)) changes.push({ id: e.id, skipped: false });
             continue;
         }
-        // The chat model in use is never skipped: setup would then have none.
-        if (e.id === plan.chat_model.id) {
-            if (e.skipped) changes.push({ id: e.id, skipped: false });
-            continue;
-        }
-        const want = sel.ticked.has(e.id);
+        const want = sel.ticked.has(e.id) && !visionOff;
         if (!want && !e.skipped) changes.push({ id: e.id, skipped: true });
         if (want && e.skipped) changes.push({ id: e.id, skipped: false });
     }
@@ -245,23 +304,20 @@ export function extraModels(plan: SetupPlan, sel: Selection): string[] {
 }
 
 /**
- * The download's overall progress from the same plan the models step totalled:
- * only what was left to download when it started, so the two screens never
- * disagree (a model already on disk adds nothing; a partial one only its rest).
+ * The download's overall progress, from the same bytes the rows show: a model
+ * on disk (ready, being checked, or kept unchecked after Stop) counts whole,
+ * and a partial one counts what it has. The plan supplies a size a row lacks.
  */
 export function overallFromPlan(status: SetupRunStatus, plan: SetupPlan | null): SetupOverall | undefined {
     const rows = (status.models ?? []).filter((m) => m.state !== 'skipped');
-    if (!plan?.catalog || rows.length === 0) return status.overall;
+    if (rows.length === 0) return status.overall;
     let done = 0;
     let total = 0;
     for (const m of rows) {
-        const entry = plan.catalog.find((e) => e.id === m.id);
-        const left = entry?.downloaded ? 0
-            : entry?.size_gb != null ? Math.min(m.bytes_total || Infinity, entry.size_gb * 1e9)
-                : m.bytes_total;
-        const before = Math.max(0, m.bytes_total - left);
-        total += left;
-        done += m.state === 'ready' || m.state === 'verifying' ? left : Math.min(left, Math.max(0, m.bytes_done - before));
+        const entry = plan?.catalog?.find((e) => e.id === m.id);
+        const size = m.bytes_total || (entry?.full_size_gb ?? 0) * 1e9;
+        total += size;
+        done += m.state === 'ready' || m.state === 'verifying' || m.state === 'unchecked' ? size : Math.min(size, m.bytes_done);
     }
     return {
         bytes_done: done,
