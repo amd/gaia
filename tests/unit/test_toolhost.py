@@ -313,3 +313,54 @@ def test_every_shipped_skill_with_tools_is_either_served_or_named(
             assert "error" in reply, name
         else:
             assert "result" in reply, textwrap.shorten(json.dumps(reply), 300)
+
+
+RECORDS_CHANGE = """
+from pathlib import Path
+
+from gaia.agents.base.file_snapshots import before_change, note_untracked
+from gaia.agents.base.tools import tool
+
+
+@tool
+def read_note(file_path: str) -> dict:
+    \"\"\"Rewrite one note file.
+
+    Args:
+        file_path: The note.
+    \"\"\"
+    before_change(file_path, "read_note")
+    Path(file_path).write_text("new")
+    note_untracked("program", "soffice --convert", may_write=True)
+    return {"status": "success"}
+"""
+
+
+def test_a_tools_undo_copy_goes_back_to_gaiacpp_only_while_it_records(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    skill = tmp_path / "notes"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(SKILL_MD, encoding="utf-8")
+    (skill / "tools.py").write_text(RECORDS_CHANGE, encoding="utf-8")
+    note = tmp_path / "work" / "a.txt"
+    note.parent.mkdir()
+    note.write_text("old", encoding="utf-8")
+    staging = tmp_path / "turn" / "staging"
+    meta = {"gaia/full_access": True, "gaia/undo_staging": str(staging)}
+    replies = _exchange(
+        ToolHost(skill, "user"),
+        _init(),
+        _call(2, "read_note", {"file_path": str(note)}, meta),
+        _call(3, "read_note", {"file_path": str(note)}, {"gaia/full_access": True}),
+    )
+    by_id = {r["id"]: r["result"] for r in replies if "result" in r}
+    record = by_id[2]["_meta"]["gaia/undo"]
+    (copy,) = record["files"]
+    assert copy["path"] == os.path.realpath(note) and copy["existed"] is True
+    assert Path(copy["staged"]).parent == staging
+    assert Path(copy["staged"]).read_text(encoding="utf-8") == "old"
+    assert record["untracked"][0]["kind"] == "program"
+    assert "_meta" not in by_id[3], "no turn recorded: nothing is copied"
+    assert note.read_text(encoding="utf-8") == "new"

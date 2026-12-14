@@ -24,6 +24,7 @@
 
 #include "gaia/dictation.h"
 #include "gaia/document_index.h"
+#include "gaia/file_snapshots.h"
 #include "gaia/http_client.h"
 #include "gaia/lemonade_client.h"
 #include "gaia/local_only.h"
@@ -396,6 +397,16 @@ std::string copyExclusive(const fs::path& from, const fs::path& to) {
 
 // Copy the finished audio to `to`, which must not exist yet. "" on success, else why the copy is missing.
 // The write policy is asked again: generation can take many minutes, and a folder may have changed.
+// Keeps `path` for the turn's undo before a tool writes it; "" when kept or no turn is recorded.
+std::string keepForUndo(const fs::path& path, const std::string& tool) {
+    try {
+        beforeChange(path.u8string(), tool);
+        return "";
+    } catch (const SnapshotError& e) {
+        return e.what();
+    }
+}
+
 std::string copyForUser(const MediaToolsOptions& o, const fs::path& from, const fs::path& to) {
     std::string reason;
     std::error_code ec;
@@ -404,6 +415,8 @@ std::string copyForUser(const MediaToolsOptions& o, const fs::path& from, const 
                                              : o.checkPath((ec ? to : resolved).u8string());
     if (!refused.empty() || (!ec && resolved != to)) {
         reason = "the copy to " + to.u8string() + " is no longer allowed" + (refused.empty() ? "" : ": " + refused);
+    } else if (const std::string notKept = keepForUndo(to, "save_to"); !notKept.empty()) {
+        reason = notKept;
     } else {
         reason = copyExclusive(from, to);
         if (reason.empty()) return "";
@@ -483,6 +496,9 @@ json generateAudio(const MediaToolsOptions& o, const std::string& kind, const js
             if (!path.empty()) fs::remove(path, ignored);
         }
     } cleanup{staging};
+    if (const std::string notKept = keepForUndo(destination, "generate_" + kind); !notKept.empty()) {
+        return {{"status", "error"}, {"error", notKept}};
+    }
     try {
         std::ofstream out(staging, std::ios::binary);
         if (!out) return {{"status", "error"}, {"error", "Audio generation failed: can't write " + staging.u8string()}};
@@ -810,6 +826,7 @@ json textToSpeech(const MediaToolsOptions& o, const json& a) {
     double seconds = 0;
     try {
         checkSpeechModel(ep);
+        beforeChange(audio.u8string(), "text_to_speech");
         seconds = synthesizeFile(ep, pieces, audio, voice, speed, format);
     } catch (const HttpError& e) {
         return {{"status", "error"}, {"error", "Speech synthesis failed: " + serverMessage(e)}};
@@ -1074,6 +1091,7 @@ json dictateDocument(const MediaToolsOptions& o, const json& a) {
         while (!hint.empty() && hint.back() == '_') hint.pop_back();
         audio = fs::u8path(dirText) /
                 fs::u8path("dictation_" + (hint.empty() ? "" : hint + "_") + timestampTag() + "_" + secureRandomHex(6) + "." + format);
+        beforeChange(audio.u8string(), "dictate_document");
         seconds = synthesizeFile(ep, pieces, audio, voice, speed, format, [&](size_t index, size_t total) {
             check();
             say("Recording about " + std::to_string(minutes) + " min of audio: part " + std::to_string(index) + " of " +
@@ -1081,6 +1099,7 @@ json dictateDocument(const MediaToolsOptions& o, const json& a) {
         });
         if (script) {
             scriptFile = fs::path(audio).replace_extension(".script.md");
+            beforeChange(scriptFile.u8string(), "dictate_document");
             std::ofstream out(scriptFile, std::ios::binary);
             out << *script;
             out.close();
@@ -1262,6 +1281,9 @@ json exportTranscript(const MediaToolsOptions& o, const json& a) {
     } else {
         for (const std::string& line : transcript::transcriptLines(segments)) rendered += line + "\n";
     }
+    if (const std::string notKept = keepForUndo(destination, "export_transcript"); !notKept.empty()) {
+        return {{"status", "error"}, {"error", notKept}};
+    }
     fs::create_directories(destination.parent_path(), ec);
     std::ofstream file(destination, std::ios::binary | std::ios::trunc);
     file << rendered;
@@ -1390,6 +1412,11 @@ json refineTranscript(const MediaToolsOptions& o, const json& a) {
     const std::vector<std::string> speakers = transcript::speakersIn(named);
     const std::string document = transcript::renderRefined(source.u8string(), source.stem().u8string(), speakers,
                                                            transcript::timedParagraphs(turns, named), acoustic);
+    for (const fs::path& written : {destination, fs::u8path(transcript::timingsPathFor(destination.u8string()))}) {
+        if (const std::string notKept = keepForUndo(written, "refine_transcript"); !notKept.empty()) {
+            return {{"status", "error"}, {"error", notKept}};
+        }
+    }
     fs::create_directories(destination.parent_path(), ec);
     {
         std::ofstream file(destination, std::ios::binary | std::ios::trunc);
@@ -2424,6 +2451,8 @@ json transcribeMedia(const MediaToolsOptions& o, const json& a) {
         if (t.duration <= 0) t.duration = seconds;
 
         const fs::path destination = transcriptDestination(source, outputPath);
+        beforeChange(destination.u8string(), "transcribe");
+        beforeChange(transcript::timingsPathFor(destination.u8string()), "transcribe");
         fs::create_directories(destination.parent_path(), ec);
         const std::string full = t.text();
         {
@@ -2632,6 +2661,9 @@ json analyzeTranscript(const MediaToolsOptions& o, const json& a) {
                               ". Finished sections are saved, so fix the cause and call analyze_transcript with the "
                               "same arguments to continue from where it stopped."}};
     }
+    if (const std::string notKept = keepForUndo(destination, "analyze_transcript"); !notKept.empty()) {
+        return {{"status", "error"}, {"error", notKept}};
+    }
     fs::create_directories(destination.parent_path(), ec);
     {
         std::ofstream file(destination, std::ios::binary | std::ios::trunc);
@@ -2764,6 +2796,9 @@ ToolInfo MediaTools::screenshotTool(std::function<std::string(const std::string&
                                   "or one of ` $ % ; & | < >, which a screenshot path may not contain. Save to a "
                                   "path without them."}};
             }
+        }
+        if (const std::string notKept = keepForUndo(absPath, "take_screenshot"); !notKept.empty()) {
+            return {{"status", "error"}, {"error", notKept}};
         }
         std::vector<std::string> attempts;
 #ifdef _WIN32
@@ -3166,6 +3201,9 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                     }
                 }
 
+                if (const std::string notKept = keepForUndo(targetPath, "generate_image"); !notKept.empty()) {
+                    return {{"status", "error"}, {"error", notKept}};
+                }
                 std::ofstream f(targetPath, std::ios::binary);
                 if (!f) {
                     return {{"status", "error"}, {"error", "Can't write " + targetPath.u8string()}};

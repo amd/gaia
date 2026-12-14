@@ -13,13 +13,15 @@ whose only scope is those folders. It never asks the user anything itself.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
 import os
 import sys
 import traceback
+import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional, TextIO
+from typing import Any, Dict, Iterator, Optional, TextIO
 
 #: Skills whose tools drive the Python agent itself, with what they would need.
 #: gaiacpp names them as not yet available instead of loading half a skill.
@@ -34,10 +36,82 @@ _SERVER_INFO = {"name": "gaia-toolhost", "version": "1"}
 _ALLOWED_PATHS_KEY = "gaia/allowed_paths"
 _FULL_ACCESS_KEY = "gaia/full_access"
 _ASKS_FIRST_KEY = "gaia/asksFirst"
+_UNDO_STAGING_KEY = "gaia/undo_staging"
+_UNDO_RECORD_KEY = "gaia/undo"
 
 
 class _Refused(Exception):
     """A request this host answers with a JSON-RPC error."""
+
+
+class _RelayRecorder:
+    """Stands in for gaiapy's turn recorder while gaiacpp records a turn.
+
+    A tool's ``before_change`` copies the file into the staging folder gaiacpp
+    named; the records go back with the result, and gaiacpp adds them to the
+    turn it records. ``note_untracked`` is relayed the same way.
+    """
+
+    def __init__(self, staging: Path) -> None:
+        self._staging = staging
+        self.files: list = []
+        self.untracked: list = []
+        self._seen: set = set()
+
+    def capture(self, path: Any, tool: Optional[str] = None) -> None:
+        import shutil
+        import stat
+
+        from gaia.agents.base.file_snapshots import SnapshotError, _missing_parents
+        from gaia.utils.hashing import sha256_file
+
+        target = Path(os.path.realpath(os.fspath(path)))
+        key = os.path.normcase(str(target))
+        if key in self._seen:
+            return
+        entry: Dict[str, Any] = {"path": str(target), "tool": tool, "existed": False}
+        try:
+            if target.is_dir():
+                raise SnapshotError(
+                    f"{target} is a folder; only files can be saved for undo."
+                )
+            if target.exists():
+                self._staging.mkdir(parents=True, exist_ok=True)
+                # Unique: several skills' tools may stage into one turn at once.
+                staged = self._staging / f"{uuid.uuid4().hex}.staged"
+                shutil.copyfile(target, staged)
+                entry.update(
+                    existed=True,
+                    staged=str(staged),
+                    before_sha256=sha256_file(staged),
+                    before_size=target.stat().st_size,
+                    mode=stat.S_IMODE(target.stat().st_mode),
+                )
+            else:
+                entry["created_dirs"] = _missing_parents(target)
+        except OSError as exc:
+            raise SnapshotError(
+                f"Could not save a copy of {target} before changing it, so it "
+                f"was left unchanged: {exc}."
+            ) from exc
+        self._seen.add(key)
+        self.files.append(entry)
+
+    def note_untracked(
+        self,
+        kind: str,
+        detail: str,
+        paths: Optional[list] = None,
+        may_write: bool = True,
+    ) -> None:
+        self.untracked.append(
+            {
+                "kind": kind,
+                "detail": detail[:500],
+                "paths": list(paths or []),
+                "may_write": may_write,
+            }
+        )
 
 
 class _HostAgent:
@@ -246,14 +320,17 @@ class ToolHost:
             return _call_result({"status": "error", "error": str(exc)}, is_error=True)
         if refusal is not None:
             return _call_result(refusal, is_error=True)
+        meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+        staging = meta.get(_UNDO_STAGING_KEY)
+        relay = _RelayRecorder(Path(staging)) if isinstance(staging, str) else None
         try:
-            with bind(agent, self._skill) as call:
+            with _relaying(relay), bind(agent, self._skill) as call:
                 result = call.wrap(entry["function"])(**args)
         except SkillPermissionError as exc:
-            return _call_result({"status": "error", "error": str(exc)}, is_error=True)
+            out = _call_result({"status": "error", "error": str(exc)}, is_error=True)
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)
-            return _call_result(
+            out = _call_result(
                 {
                     "status": "error",
                     "error": f"Tool '{name}' of skill '{self._skill.name}' failed: "
@@ -261,7 +338,29 @@ class ToolHost:
                 },
                 is_error=True,
             )
-        return _call_result(result, is_error=_failed(result))
+        else:
+            out = _call_result(result, is_error=_failed(result))
+        if relay is not None and (relay.files or relay.untracked):
+            # Sent even when the tool failed: it may have changed files part-way.
+            out["_meta"] = {
+                _UNDO_RECORD_KEY: {"files": relay.files, "untracked": relay.untracked}
+            }
+        return out
+
+
+@contextlib.contextmanager
+def _relaying(relay: Optional[_RelayRecorder]) -> Iterator[None]:
+    """Make *relay* the turn recorder the skill's ``before_change`` calls reach."""
+    if relay is None:
+        yield
+        return
+    from gaia.agents.base import file_snapshots
+
+    token = file_snapshots._ACTIVE.set(relay)  # pylint: disable=protected-access
+    try:
+        yield
+    finally:
+        file_snapshots._ACTIVE.reset(token)  # pylint: disable=protected-access
 
 
 def serve(host: ToolHost, reader: TextIO, writer: TextIO) -> None:

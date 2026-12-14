@@ -17,6 +17,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include <gaia/file_snapshots.h>
 #include <gaia/json_utils.h>
 #include <gaia/security.h>
 
@@ -534,6 +535,7 @@ json installCli(const std::string& binary, const std::string& command, const Cli
             return out;
         }
         ProcessResult result;
+        noteUntracked("install_cli", expected);
         try {
             result = host.run(expected, kInstallTimeoutMs);
         } catch (const std::exception& e) {

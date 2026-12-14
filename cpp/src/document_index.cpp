@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/document_index.h"
+#include "gaia/file_snapshots.h"
 
 #include <algorithm>
 #include <array>
@@ -2595,6 +2596,11 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         const std::string content = "# Extracted text from " + source.filename().u8string() + "\n\n**Source file:** " +
                                     file + "\n" + (numbered ? "**Pages:** " + std::to_string(numbered) + "\n" : "") +
                                     "\n---\n\n" + text;
+        try {
+            beforeChange(out.u8string(), "dump_document");
+        } catch (const SnapshotError& e) {
+            return {{"status", "error"}, {"error", e.what()}};
+        }
         fs::create_directories(out.parent_path(), ec);
         {
             std::ofstream stream(out, std::ios::binary);

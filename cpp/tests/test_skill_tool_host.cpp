@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include "gaia/file_snapshots.h"
 #include "gaia/render_cards.h"
 #include "gaia/skill.h"
 #include "gaia/skill_library.h"
@@ -171,6 +172,28 @@ TEST(SkillToolHost, ACallPastItsTimeLimitIsStoppedAndTheNextCallStartsAgain) {
     EXPECT_NE(why.find("ran past its 1s time limit"), std::string::npos) << why;
     EXPECT_EQ(why.find("mcp_servers.json"), std::string::npos) << "not a connector: " << why;
     EXPECT_EQ(rig.reg.executeTool("guides/show_recipe", {{"title", "Soup"}})["ok"], true);
+}
+
+TEST(SkillToolHost, AToolCutShortWhileATurnIsRecordedMarksItsUndoIncomplete) {
+    Rig rig;
+    SkillToolHostOptions quick = rig.options();
+    quick.timeoutSec = 1;
+    SkillToolHost host(rig.reg, quick);
+    host.start(rig.skill("guides"));
+    gaia::TurnRecorder rec("chat-1", "turn-1", (rig.root / "snapshots").u8string());
+    {
+        gaia::RecordingScope scope(rec);
+        const json where = rig.reg.executeTool("guides/where", json::object());
+        EXPECT_EQ(where["meta"].value("gaia/undo_staging", ""), rec.stagingDirectory()) << where.dump();
+        EXPECT_EQ(rig.reg.executeTool("guides/hang", json::object())["status"], "error");
+    }
+    rec.finish();
+    std::ifstream in(fs::u8path(rec.directory()) / "manifest.json");
+    ASSERT_TRUE(in) << "a cut-short call left no undo record";
+    const json m = json::parse(in);
+    ASSERT_EQ(m["untracked"].size(), 1u) << m.dump();
+    EXPECT_NE(m["untracked"][0]["detail"].get<std::string>().find("guides/hang ran past its time limit"),
+              std::string::npos);
 }
 
 TEST(SkillToolHost, WithFullAccessNoFolderIsSent) {

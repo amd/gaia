@@ -3,10 +3,13 @@
 
 #include "gaia/skill_tool_host.h"
 
+#include <algorithm>
 #include <set>
 #include <stdexcept>
 
+#include "gaia/file_snapshots.h"
 #include "gaia/mcp_client.h"
+#include "gaia/security.h"
 #include "path_utils.h"
 
 namespace gaia {
@@ -198,6 +201,26 @@ std::vector<std::string> SkillToolHost::started() const {
     return names;
 }
 
+namespace {
+
+// The host reports what its tool changed; only files in the folders the call was given are taken.
+void requireInsideFolders(const json& record, const std::vector<std::string>& folders) {
+    if (!record.is_object() || !record.contains("files") || !record["files"].is_array()) return;
+    for (const auto& file : record["files"]) {
+        const std::string path = file.is_object() ? file.value("path", json()).is_string()
+                                                        ? file["path"].get<std::string>()
+                                                        : std::string()
+                                                  : std::string();
+        const bool inside = !path.empty() && std::any_of(folders.begin(), folders.end(), [&](const std::string& f) {
+                                return validatePath(f, path);
+                            });
+        if (!inside) throw SnapshotError("it named " + (path.empty() ? std::string("no file") : path) +
+                                         ", outside the folders this chat may change");
+    }
+}
+
+}  // namespace
+
 json SkillToolHost::call(const std::shared_ptr<Host>& host, const std::string& tool, const json& args) {
     std::lock_guard<std::mutex> lock(host->callMu);
     const std::string shown = host->skill.name + "/" + tool;
@@ -213,16 +236,35 @@ json SkillToolHost::call(const std::shared_ptr<Host>& host, const std::string& t
     } else {
         meta["gaia/full_access"] = true;
     }
+    const bool recording = !undoStagingDirectory().empty();
+    if (recording) meta["gaia/undo_staging"] = undoStagingDirectory();
+    // A call cut short may have changed files without sending back what it copied.
+    auto cutShort = [&](const std::string& how) {
+        if (recording) noteUntracked("skill_tool", shown + " " + how + " before it said what it changed");
+    };
     try {
-        return toolValue(host->client->callTool(tool, args.is_object() ? args : json::object(), meta));
+        const json r = host->client->callTool(tool, args.is_object() ? args : json::object(), meta);
+        if (const auto m = r.find("_meta"); m != r.end() && m->is_object() && m->contains("gaia/undo")) {
+            try {
+                const json& record = (*m)["gaia/undo"];
+                if (options_.folders) requireInsideFolders(record, options_.folders());
+                adoptUndoRecord(record);
+            } catch (const std::exception& e) {
+                noteUntracked("skill_tool", shown + ": its undo copies were not kept: " + e.what());
+            }
+        }
+        return toolValue(r);
     } catch (const MCPCancelledError&) {
+        cutShort("was stopped");
         return stoppedError(shown);
     } catch (const MCPTimeoutError&) {
+        cutShort("ran past its time limit");
         host->client->disconnect();
         return json{{"status", "error"},
                     {"error", shown + " ran past its " + std::to_string(options_.timeoutSec) +
                                   "s time limit and was stopped. The next call starts the skill's tools again."}};
     } catch (const std::exception& e) {
+        cutShort("stopped");
         host->client->disconnect();
         return json{{"status", "error"},
                     {"error", "The tools of skill '" + host->skill.name + "' stopped during " + shown + ": " +

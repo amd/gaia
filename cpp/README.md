@@ -337,6 +337,7 @@ The public headers, and which ones are stable:
 | `gaia/document_items.h` | Experimental | Listing every item in a long text document: the document is read in small overlapping pages, each page is asked for its items twice (the second pass looks only for what the first missed), every item must quote the page word for word, and the same item found on two pages is merged by where it sits in the source |
 | `gaia/document_summary.h` | Experimental | summarize_document: a summary of a whole indexed document, however long |
 | `gaia/egress.h` | Experimental | Ask before text a turn read from a private source leaves through a web tool |
+| `gaia/file_snapshots.h` | Experimental | Copies of the files a turn changes, so the turn can be undone |
 | `gaia/file_tools.h` | Experimental | Pre-built file I/O tool callbacks for GAIA agents |
 | `gaia/folder_tools.h` | Experimental | Tools that look at folders without reading file contents: list one folder, draw a folder tree, and describe one file or folder |
 | `gaia/git_tools.h` | Experimental | Pre-built read-only git tool callbacks for GAIA agents |

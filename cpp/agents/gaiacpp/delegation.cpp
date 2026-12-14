@@ -12,8 +12,10 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 
+#include <gaia/file_snapshots.h>
 #include <gaia/file_tools.h>
 #include <gaia/model_registry.h>
 #include <gaia/security.h>
@@ -921,7 +923,10 @@ json GaiaAgent::delegateTasks(const json& args) {
             // The record above already holds the outcome; a log line that cannot be written must not end the process.
         }
     };
+    TurnRecorder* const recorder = activeRecorder();
     auto worker = [&] {
+        std::optional<RecordingScope> recording;  // a helper's changes belong to the turn too
+        if (recorder) recording.emplace(*recorder);
         for (size_t i = next++; i < tasks.size(); i = next++) runOne(i);
     };
 

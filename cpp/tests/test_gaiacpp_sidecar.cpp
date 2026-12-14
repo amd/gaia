@@ -7595,3 +7595,49 @@ TEST_F(GaiacppSidecar, AToolsMediaFileIsSentAsACardTheAppsDraw) {
     EXPECT_EQ(card.value("path", ""), card.value("audio_path", ""));
     EXPECT_EQ((*result)["result_data"], card);
 }
+
+TEST_F(GaiacppSidecar, ATurnTheAppAsksToRecordKeepsItsFileChangesForUndo) {
+    const fs::path target = work_ / "notes.txt";
+    {
+        std::ofstream(target, std::ios::binary) << "old";
+    }
+    mock().pushResponse(answerReply("Hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json chat = {{"session_id", "chat-undo"}, {"allowed_paths", json::array({work_.string()})}};
+    Turn hello(port_, queryBody("undo-0", "hello", chat));
+    ASSERT_TRUE(hello.waitDone()) << hello.describe();
+    auto bypass = send("POST", "/v1/gaia/sessions/chat-undo/bypass", bearer(), R"({"enabled":true})");
+    ASSERT_TRUE(bypass && bypass->status == 200) << (bypass ? bypass->body : "no reply");
+
+    mock().pushResponse(toolReply("file_write", writeArgs(target, "new")));
+    mock().pushResponse(answerReply("Written."));
+    json recorded = chat;
+    recorded["changes_turn_id"] = "20261214120000-abcdef01";
+    Turn t(port_, queryBody("undo-1", "rewrite the notes", recorded));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(t.describe().find("Undo may not work"), std::string::npos) << t.describe();
+
+    const fs::path turn = root_ / "home" / "snapshots" / "chat-undo" / "20261214120000-abcdef01";
+    std::ifstream in(turn / "manifest.json", std::ios::binary);
+    ASSERT_TRUE(in) << "no undo record at " << turn.string() << ": " << t.describe();
+    const json m = json::parse(in);
+    ASSERT_EQ(m["files"].size(), 1u) << m.dump();
+    EXPECT_EQ(m["files"][0]["tool"], "file_write");
+    EXPECT_FALSE(m["finished_at"].is_null()) << "saved before the stream ended";
+    std::ifstream before(turn / "blobs" / m["files"][0]["before_blob"].get<std::string>(), std::ios::binary);
+    std::string kept((std::istreambuf_iterator<char>(before)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(kept, "old");
+
+    // A turn id the contract doesn't allow is refused before the turn starts.
+    for (const std::string id : {"../../escape", "abc", "20261214120000-ABCDEF01"}) {
+        json hostile = chat;
+        hostile["changes_turn_id"] = id;
+        hostile["query"] = "hello again";
+        hostile["run_id"] = "undo-bad";
+        hostile["context"] = json::array();
+        auto r = send("POST", "/v1/gaia/query", bearer(), hostile.dump());
+        ASSERT_TRUE(r) << id;
+        EXPECT_EQ(r->status, 422) << id << ": " << r->body;
+    }
+    EXPECT_FALSE(fs::exists(root_ / "home" / "escape"));
+}

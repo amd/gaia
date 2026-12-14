@@ -738,9 +738,12 @@
       }
     },
     "undo of a turn's file changes (changes_turn_id)": {
-      "outcome": "port",
-      "batch": "B",
-      "note": "gaiacpp accepts changes_turn_id but records no file changes yet, and says undo may not work for the turn."
+      "outcome": "ported",
+      "note": "Same snapshot format, so the Agent UI's undo restores either agent's turns. A shell command that may write, a gated MCP tool, and what a skill's tool notes mark the turn's undo incomplete, as on gaiapy.",
+      "evidence": {
+        "file": "cpp/src/file_snapshots.cpp",
+        "text": "TurnRecorder::finish"
+      }
     },
     "a chat's turns handed over by the app (turns_complete)": {
       "outcome": "ported",

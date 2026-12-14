@@ -534,10 +534,7 @@ A request with no `session_id` also takes the `gaia -p` flags, as the Python fla
 
 The daemon's agent takes its model and server from GAIA, so from the settings file (`$GAIACPP_CONFIG`, else the default path) it reads only the role: `skillManifest`, `skillSet`, `disallowedTools` and `allowedTools` (experimental). The skill set loads in every chat; the manifest and the set name are checked at launch, and a skill that isn't installed fails a chat's first turn with the reason. `disallowedTools` is withheld from every chat, and a run's own `disallowed_tools` adds to it: no request can bring a withheld tool back, and `final.withheld_tools` lists both. `allowedTools` keeps every chat to its tools, and a run's own `allowed_tools` narrows it further, never widens it. A chat's tools follow its own switches (`no_web`, the feature tier), so here a config glob that matches no tool is not an error: the agent's log says so once per glob, and the turn runs (an `allowedTools` glob that matches nothing still allows nothing more). A malformed glob still stops the launch, and a run's own `disallowed_tools` is still refused when it matches nothing. A settings file that isn't valid JSON stops the launch with a line naming the file. A request body nested more than 256 levels deep is refused like one that is not a JSON object (400 or 422, as that route answers), and the model is not asked.
 
-A few things answer the way an older flagship would, and the UI copes with each:
-
-- Undo reports "Undo may not work for this turn", because file changes aren't recorded yet.
-- The reply carries no context-window measurement, so the context meter stays empty.
+A turn the UI sends with a `changes_turn_id` keeps a copy of each file before its first change, under `<GAIA home>/snapshots/<session>/<turn>/`, in the Python agent's format, so the Agent UI's undo puts it back whichever agent made it. A shell command that may write, a gated MCP tool, and a skill tool that notes work it can't copy mark that turn's undo as incomplete. When the copy can't be saved, the change isn't made, and a turn whose record can't be kept says "Undo may not work for this turn" with the reason.
 
 Some things differ from the Python agent, and the Agent UI lists them under **Compare the two**:
 

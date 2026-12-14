@@ -28,6 +28,7 @@
 #include <gaia/console.h>
 #include <gaia/context_load.h>
 #include <gaia/document_index.h>
+#include <gaia/file_snapshots.h>
 #include <gaia/file_tools.h>
 #include <gaia/history_summary.h>
 #include <gaia/json_utils.h>
@@ -1944,6 +1945,10 @@ private:
         }
         const bool undoRequested = body.contains("changes_turn_id") && body["changes_turn_id"].is_string();
         if (undoRequested && sid.empty()) throw BadRequest(422, "changes_turn_id needs a session_id");
+        const std::string changesTurnId = undoRequested ? body["changes_turn_id"].get<std::string>() : "";
+        if (undoRequested && !std::regex_match(changesTurnId, std::regex("[0-9]{14}-[0-9a-f]{8}"))) {
+            throw BadRequest(422, "changes_turn_id must be 14 digits, a dash and 8 hex digits");
+        }
         if (turnsComplete && (!hasTurns || sid.empty())) {
             throw BadRequest(422, "turns_complete needs turns and session_id: the agent keeps a chat's summary "
                                   "with its session");
@@ -2136,7 +2141,7 @@ private:
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
-                     reasoning, undoRequested, hasTurns, turnsComplete, workdir]() mutable {
+                     reasoning, changesTurnId, hasTurns, turnsComplete, workdir]() mutable {
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             const auto t0 = std::chrono::steady_clock::now();
@@ -2145,6 +2150,16 @@ private:
             std::vector<std::string> withheld;
             std::string routedModel;
             const bool started = !run->cancelled;
+            // The turn's file changes, kept for the Agent UI's undo.
+            std::unique_ptr<TurnRecorder> recorder;
+            std::string undoProblem;
+            if (started && !changesTurnId.empty()) {
+                try {
+                    recorder = std::make_unique<TurnRecorder>(s->id, changesTurnId, TurnRecorder::defaultRoot());
+                } catch (const SnapshotError& e) {
+                    undoProblem = e.what();
+                }
+            }
             if (!started) {
                 terminal = {{"type", "final"}, {"answer", ""}};
             } else try {
@@ -2232,9 +2247,8 @@ private:
                                   << std::endl;
                     }
                 }
-                if (undoRequested) {
-                    s->console->emit({{"type", "status"},
-                                      {"message", "Undo may not work for this turn: gaiacpp doesn't record file changes yet."}});
+                if (!undoProblem.empty()) {
+                    s->console->emit({{"type", "status"}, {"message", "Undo may not work for this turn: " + undoProblem}});
                 }
                 if (opts_.noVision) {
                     // The UI links a turn's attachments in its text; the chat model here can't take an image.
@@ -2414,7 +2428,10 @@ private:
                         }
                     }
                 } clearFollowupHook{*run, liveAgent};
+                std::optional<RecordingScope> recording;
+                if (recorder) recording.emplace(*recorder);
                 json r = s->agent->processQuery(text, maxSteps);
+                recording.reset();
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.
                 if (r.value("stop_reason", "") == "time_limit_reached") run->timedOut = true;
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -2500,6 +2517,14 @@ private:
             } catch (...) {
                 // Anything else would end the process and every other chat with it.
                 terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}, {"status", 500}};
+            }
+            if (recorder) {
+                // Saved before the terminal event: the UI reads the record as soon as the stream ends.
+                try {
+                    recorder->finish();
+                } catch (const SnapshotError& e) {
+                    run->push({{"type", "status"}, {"message", std::string("Undo may not work for this turn: ") + e.what()}});
+                }
             }
             if (!run->refusedAction.empty()) terminal = unattendedRefusal(*run);
             if (!routedModel.empty() && terminal.value("type", "") == "final") {

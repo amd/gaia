@@ -37,6 +37,7 @@
 #include <sys/socket.h>
 #endif
 
+#include "gaia/file_snapshots.h"
 #include "gaia/file_tools.h"
 #include "gaia/http_client.h"
 #include "gaia/mcp_registry.h"
@@ -2269,6 +2270,11 @@ json WebTools::doDownloadFile(const json& args) {
         return refused("Not saved: " + part.u8string() +
                        " already exists, so another download of this name is running or was cut short. Delete it "
                        "or pass another filename.");
+    }
+    try {
+        beforeChange(target.u8string(), "download_file");
+    } catch (const SnapshotError& e) {
+        return refused(e.what());
     }
     fs::create_directories(folder, ec);
     if (ec) return refused("Could not create the folder " + folder.u8string() + ": " + ec.message());
