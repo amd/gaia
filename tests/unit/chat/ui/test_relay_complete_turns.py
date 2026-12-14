@@ -128,7 +128,7 @@ def test_an_older_flagship_never_gets_the_flag(monkeypatch):
 
 
 def test_a_gaiacpp_that_says_it_summarizes_gets_the_whole_chat(monkeypatch):
-    # gaiacpp stays at contract 2.27 and says so with a capability instead.
+    # A gaiacpp from when it reported contract 2.27 says so with a capability instead.
     monkeypatch.setenv(hc.COMPACTION_ENV_VAR, "on")
     monkeypatch.setattr(
         _Proxy, "capabilities", lambda self: {"turns_complete": True}, raising=False

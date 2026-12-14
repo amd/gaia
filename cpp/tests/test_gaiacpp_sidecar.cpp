@@ -633,17 +633,17 @@ TEST_F(GaiacppSidecar, VersionReportsApi227AndTheBinaryVersion) {
     ASSERT_TRUE(r);
     ASSERT_EQ(r->status, 200);
     const json v = json::parse(r->body);
-    EXPECT_EQ(v["apiVersion"], "2.27");
+    EXPECT_EQ(v["apiVersion"], "2.34");
     EXPECT_EQ(v["version"], binaryVersion);
     EXPECT_EQ(v["agent"], "gaia");
 
     auto daemonView = client().Get("/version");
     ASSERT_TRUE(daemonView);
     const json d = json::parse(daemonView->body);
-    EXPECT_EQ(d["apiVersion"], "2.27");
+    EXPECT_EQ(d["apiVersion"], "2.34");
     EXPECT_EQ(d["agentVersion"], binaryVersion);
 
-    EXPECT_NE(readFile(root_ / "sidecar.stderr").find("gaiacpp " + binaryVersion + " sidecar (api 2.27)"),
+    EXPECT_NE(readFile(root_ / "sidecar.stderr").find("gaiacpp " + binaryVersion + " sidecar (api 2.34)"),
               std::string::npos);
 }
 
@@ -1389,7 +1389,7 @@ TEST_F(GaiacppSidecar, VersionReportsWhatTheLaunchFlagsSet) {
         ASSERT_TRUE(r && r->status == 200) << route;
         const json body = json::parse(r->body);
         EXPECT_EQ(body["harness_settings"], want) << route << ": " << r->body;
-        EXPECT_EQ(body["apiVersion"], "2.27") << "existing fields stay";
+        EXPECT_EQ(body["apiVersion"], "2.34") << "existing fields stay";
     }
 }
 
@@ -4145,7 +4145,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         ASSERT_TRUE(r) << path;
         ASSERT_EQ(r->status, 200) << path;
         const json v = json::parse(r->body);
-        EXPECT_EQ(v["apiVersion"], "2.27") << path;
+        EXPECT_EQ(v["apiVersion"], "2.34") << path;
         ASSERT_TRUE(v.contains("capabilities")) << path << " " << r->body;
         EXPECT_EQ(v["capabilities"]["one_shot_fields"].get<std::vector<std::string>>(), want) << path;
         EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;

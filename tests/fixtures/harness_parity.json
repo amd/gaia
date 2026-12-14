@@ -3,7 +3,7 @@
   "phase": "ports",
   "contract": {
     "gaiapy": "2.35",
-    "gaiacpp": "2.27"
+    "gaiacpp": "2.34"
   },
   "tools": {
     "add_watch_directory": {

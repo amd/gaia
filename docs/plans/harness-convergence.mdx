@@ -43,7 +43,7 @@ moved to the app that hosts the agent.
 | Runs as | `gaiacpp -p`, `--stdio`, sidecar, `serve`, `--mcp` | in-process import, `gaia-agent` stdio child, `gaia-agent` HTTP sidecar |
 | Default | Yes, wherever a release builds it | Only where no gaiacpp build exists |
 | Tools the model can call | About 60 | 108, plus 46 that skills ship as Python and 8 developer tools |
-| Sidecar contract | 2.27 | 2.35 |
+| Sidecar contract | 2.34 | 2.35 |
 | Eval baselines | None captured yet | The only committed scorecards |
 
 Three kinds of code depend on gaiapy, and each needs a different answer:
@@ -171,7 +171,7 @@ Ordered by how many people hit them and how small they are.
 | Batch | What gaiacpp gains | Notes |
 |---|---|---|
 | **A. Small tools** | `sleep`, `forget_everything`, the clipboard tools, `unload_skill`, `skill_status`, `set_reasoning_effort`, `notify_desktop`, `list_windows` and `sign_in_cli`. All done; `answer_question_about_image` is `analyze_image` in gaiacpp, and `app_help` moved to batch J because it reads the guides bundled with the Python package | No new subsystem |
-| **B. Wire gaps** | Done: asking the user mid-turn (`request_user_input` and the `needs_input` event), the `context_usage`, `speed` and `session_created` events, deleting a session, and a `--stdio` session kept on disk in the Python agent's own files (`--history-file`, `--session-kind`), which the terminal app lists and reopens with either agent (`/sessions`, `--resume`, `/context`), and `/skills` listing on stdio. Adding a skill from a link moved to batch E. Still owed: the workspace route, then the contract version | Why the apps still gate features to gaiapy. Ends with the two contract versions equal |
+| **B. Wire gaps** | Done: asking the user mid-turn (`request_user_input` and the `needs_input` event), the `context_usage`, `speed` and `session_created` events, deleting a session, and a `--stdio` session kept on disk in the Python agent's own files (`--history-file`, `--session-kind`), which the terminal app lists and reopens with either agent (`/sessions`, `--resume`, `/context`), and `/skills` listing on stdio. Adding a skill from a link moved to batch E. gaiacpp now reports contract 2.34. Still owed: the workspace route of 2.35, which is workspace mode (batch L) | Why the apps still gate features to gaiapy. Ends with the two contract versions equal |
 | **C. Data** | Scratchpad tables, `analyze_data_file`, file discovery, searching inside files, `download_file` | SQLite is already compiled in |
 | **D. Documents** | `query_specific_file`, `summarize_document`, `dump_document`, `rag_status`, `search_indexed_chunks`, watched folders, embeddings by default, scanned pages read by the vision model | Closes "keyword-only document search" |
 | **E. Skills** | Install, search, capture and remove as tools; `/skills add <link>` on stdio; auto-loading the matching skill; the bundled `document-extract` skill | The commands exist; this gives them to the model |

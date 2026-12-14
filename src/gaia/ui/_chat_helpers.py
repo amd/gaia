@@ -2741,11 +2741,11 @@ _relayed_contexts: dict = {}
 _relayed_contexts_lock = threading.Lock()
 
 
-#: gaiacpp's ``final.context_error``: it never reports what fills its context.
+#: ``final.context_error`` from a gaiacpp older than its context report.
 _NATIVE_CONTEXT_ERROR = (
     "Not available yet: gaiacpp doesn't report what fills its context."
 )
-#: gaiapy's failed-measurement framing; what follows it is the agent's detail.
+#: Both agents' failed-measurement framing; what follows it is the agent's detail.
 _MEASUREMENT_FAILED_PREFIX = "GAIA couldn't measure this chat's context: "
 
 

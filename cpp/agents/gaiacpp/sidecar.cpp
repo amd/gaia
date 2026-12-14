@@ -68,9 +68,9 @@ using wire::randomHex;
 constexpr const char* kService = "gaia-agent-gaia";
 // Every request field and route up to this version is implemented; the Agent
 // UI turns features on by it, so it must never run ahead of the code.
-constexpr const char* kApiVersion = "2.27";
-// The one-shot /query fields of contract 2.32 (the gaia -p flags), advertised apart from the
-// version because the contracts between 2.27 and 2.32 are not all implemented.
+constexpr const char* kApiVersion = "2.34";
+// The one-shot /query fields of contract 2.32 (the gaia -p flags). Still advertised by name:
+// a host that met a gaiacpp reporting 2.27 looks for them here.
 const std::vector<std::string> kOneShotFields = {"time_limit", "disallowed_tools", "allowed_tools", "no_web",
                                                  "no_skills", "skip_permissions", "full_access"};
 // Shown by the Agent UI's context meter when Lemonade counted none of the turn's calls.
