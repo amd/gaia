@@ -475,4 +475,3 @@ def test_qwen4_keeps_only_its_main_table_on_the_gpu(vulkan_gpu, model):
 def test_other_models_keep_their_token_tables_on_the_gpu(vulkan_gpu):
     _, bodies = _load(vulkan_gpu, STOCK, [_entry(STOCK)], ctx_size=65536)
     assert bodies[0]["llamacpp_args"] == lc.with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
-
