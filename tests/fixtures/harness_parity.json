@@ -814,8 +814,11 @@
       "batch": "B"
     },
     "stdio session index (/sessions, /context)": {
-      "outcome": "port",
-      "batch": "B"
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/session_files.cpp",
+        "text": "SessionIndex::turnStarted"
+      }
     },
     "document search with embeddings by default": {
       "outcome": "port",

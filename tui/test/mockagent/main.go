@@ -377,6 +377,11 @@ func main() {
 		if a == "--full-access" {
 			fullAccess.Store(true)
 		}
+		// The terminal UI reads gaiacpp's --help for the flags it takes; this stand-in ignores them all.
+		if a == "--help" {
+			fmt.Println("  --stdio\n  --full-access\n  --history-file PATH\n  --session-kind KIND")
+			return
+		}
 	}
 	if path := os.Getenv("MOCKAGENT_PIDFILE"); path != "" {
 		if err := writePidFile(path); err != nil {

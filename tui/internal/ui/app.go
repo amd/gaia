@@ -706,9 +706,13 @@ func resumeTarget(agent catalog.Agent, resume Resume) (*resumedSession, error) {
 			"this install runs %q over the %s transport, which keeps no sessions to reopen", agent.ID, agent.Transport)
 	}
 	if agent.Native {
-		return nil, fmt.Errorf("--resume needs %s (the Python agent): gaiacpp, the %s agent this launch would run, "+
-			"doesn't keep sessions yet. Start with GAIA_TUI_AGENT=gaia-agent (or --agent-program gaia-agent) to reopen one",
-			catalog.HarnessLabel(catalog.PythonAgentChoice), catalog.HarnessLabel(catalog.NativeAgentBinary))
+		keeps, err := client.GaiacppKeepsSessions(agent)
+		if err != nil {
+			return nil, fmt.Errorf("--resume could not check the agent: %w", err)
+		}
+		if !keeps {
+			return nil, errors.New("--resume cannot reopen a session: " + client.NativeSessionsUnavailable)
+		}
 	}
 	if pinned := os.Getenv(client.HistoryFileEnv); pinned != "" {
 		return nil, fmt.Errorf("--resume cannot be used while %s=%s pins every launch to that "+

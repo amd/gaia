@@ -1247,7 +1247,7 @@ The list shows chats only; `a` in the list (or `/sessions all`) adds eval and
 scheduled runs. Sessions are kept by the GAIA agent the TUI starts itself,
 under `~/.gaia/tui/history/`. When the agent is an installed binary that runs
 through the background service instead, it doesn't keep them yet: `/sessions`
-and `--resume` say so rather than showing an empty list. `gaiacpp`, the Fast and light agent, doesn't keep sessions yet either: `--resume` with it stops and names Full-featured to use instead, and so does `/sessions`.
+and `--resume` say so rather than showing an empty list. Both agent programs keep sessions in the same files, so a session started with one reopens with the other. A `gaiacpp` from before it kept sessions still chats, but `--resume` and reopening from `/sessions` stop and say it needs updating.
 
 ## Which agent program answers
 
@@ -1255,8 +1255,7 @@ GAIA's agent comes as two programs: `gaiacpp`, which is Fast and light, and
 `gaia-agent`, which is Full-featured. The terminal installers and the one-line installers put `gaiacpp` next
 to `gaia-cli` on Windows x64, Linux x64 and Apple silicon, alongside `gaia-agent`. The
 terminal UI runs `gaiacpp` unless you choose `gaia-agent`, the same default as the Agent UI;
-on a PC with no `gaiacpp` build it runs `gaia-agent`. `gaiacpp` has no Claude provider and
-keeps no sessions yet, so for `--use-claude` or `--resume` choose Full-featured first
+on a PC with no `gaiacpp` build it runs `gaia-agent`. `gaiacpp` has no Claude provider, so for `--use-claude` choose Full-featured first
 (`/agent gaiapy`, or `--agent-program gaiapy` for one launch). `gaiacpp` is looked for in `~/.gaia/bin`
 (where GAIA downloads it), next to `gaia-cli`, on your PATH, then in
 `~/.gaia/agents/gaia`. With `GAIA_HOME` set, both `~/.gaia` folders are looked for
@@ -1304,9 +1303,8 @@ When this GAIA release has no `gaiacpp` for your PC, or the release can't be
 reached, `/agent gaiacpp` says which and changes nothing. A `gaiacpp` that fails
 its checksum check is offered as a fresh download the same way.
 
-`/agent gaiacpp` is refused in a session started with `--use-claude` and in one
-reopened with `--resume` or `/sessions`, since `gaiacpp` has no Claude provider
-and keeps no sessions the terminal UI can reopen.
+`/agent gaiacpp` is refused in a session started with `--use-claude`, since
+`gaiacpp` has no Claude provider.
 
 ### When the saved gaiacpp can't start
 

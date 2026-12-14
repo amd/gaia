@@ -196,7 +196,7 @@ When stdin closes, queries already read still run while something reads stdout, 
 
 ### Where gaiacpp differs from the shared fixture
 
-`gaia_stdio_wire.json` describes what the Python agent can send too. gaiacpp sends `context_usage` after each model call Lemonade counted (its `x_lemonade_context`: `used` and `window` are the server's, the parts an estimate at about four bytes a token) and after each turn, just before its last event; the after-turn one is its own estimate of what the next message will find, with the server's count in place of the load when a call this turn was counted, as the Python agent does. It never sends `needs_input`, `draft` or `speed` there; its `error` has no `status`; its `status` events have no `chars`, `level`, `history_cut` or `plan`; and the terminal UI still refuses `/sessions`, `/skills` and `/image` with it.
+`gaia_stdio_wire.json` describes what the Python agent can send too. gaiacpp sends `context_usage` after each model call Lemonade counted (its `x_lemonade_context`: `used` and `window` are the server's, the parts an estimate at about four bytes a token) and after each turn, just before its last event; the after-turn one is its own estimate of what the next message will find, with the server's count in place of the load when a call this turn was counted, as the Python agent does. It never sends `needs_input`, `draft` or `speed` there; its `error` has no `status`; its `status` events have no `chars`, `level`, `history_cut` or `plan`; and the terminal UI still refuses `/skills` and `/workspace` with it.
 
 ### The same protocol from your own C++ program
 
