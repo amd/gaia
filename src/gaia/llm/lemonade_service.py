@@ -594,6 +594,7 @@ def _post_start(payload: dict, timeout: float) -> dict:
     # start that was about to succeed is never aborted here and reported as a
     # different failure.
     try:
+        # nosemgrep: python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http -- loopback only, daemon host is the 127.0.0.1 constant
         resp = requests.post(url, json=payload, headers=headers, timeout=timeout + 30)
     except requests.RequestException as e:
         raise LemonadeStartError(

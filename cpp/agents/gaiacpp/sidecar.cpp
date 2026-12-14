@@ -2105,10 +2105,13 @@ private:
                 cfg.contextSize = ctxSize > 0 ? ctxSize : s->launchCtx;
                 // With no window from the turn or the launch, a hosted model gets its provider's
                 // and a model GAIA lists gets its own smallest one.
-                if (ctxSize <= 0 && opts_.ctxSize <= 0 && gaia::setting(gaia::Setting::ContextSize).empty() &&
-                    gaia::setting(gaia::Setting::CppCtxSize).empty()) {
+                cfg.contextSizeChosen = ctxSize > 0 || opts_.ctxSize > 0 ||
+                                        !gaia::setting(gaia::Setting::ContextSize).empty() ||
+                                        !gaia::setting(gaia::Setting::CppCtxSize).empty();
+                if (!cfg.contextSizeChosen) {
                     cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, cfg.contextSize,
-                                                     !s->agent->resolveCloudProvider(cfg).empty());
+                                                     !s->agent->resolveCloudProvider(cfg).empty(),
+                                                     [&] { return s->agent->hostedContextWindow(cfg); });
                 }
                 if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
                 // Cloud models behind Lemonade speak native tool calls.

@@ -18,6 +18,16 @@ describe('fromApiMessages', () => {
         expect(fromApiMessages([row({ stopped: true })])[0].stopState).toBe('stopped');
     });
 
+    it('keeps the named cause of a failed reply reloaded from the server', () => {
+        const [message] = fromApiMessages([row({
+            failed: true, failure: 'model_server_down',
+            content: "The local model server at 127.0.0.1:13305 isn't answering. Start the model server, then send the message again.",
+        })]);
+        expect(message.failed).toBe(true);
+        expect(message.failure).toBe('model_server_down');
+        expect(message.content).toContain('127.0.0.1:13305');
+    });
+
     it('keeps whether a failed reply can be retried', () => {
         expect(fromApiMessages([row({ failed: true, retryable: false })])[0].retryable).toBe(false);
         expect(fromApiMessages([row({ failed: true, retryable: true })])[0].retryable).toBe(true);
@@ -64,6 +74,17 @@ describe('fromApiMessages', () => {
             model: 'embed-model', detailSuffix: '',
             url: 'https://amd-gaia.ai/docs/reference/troubleshooting',
         });
+    });
+
+    it("keeps a saved step's timestamps and latency so a reopened chat can time it", () => {
+        const [message] = fromApiMessages([row({ agent_steps: [
+            { id: 1, type: 'thinking', label: 'Thinking', detail: 'Looking it up.', timestamp: 10_000 },
+            { id: 2, type: 'tool', label: 'Using slow_lookup', tool: 'slow_lookup', timestamp: 12_500, latencyMs: 355 },
+        ] })]);
+        expect(message.agentSteps?.map((s) => [s.timestamp, s.latencyMs])).toEqual([
+            [10_000, undefined],
+            [12_500, 355],
+        ]);
     });
 
     it('leaves a command step that is already under those names alone', () => {

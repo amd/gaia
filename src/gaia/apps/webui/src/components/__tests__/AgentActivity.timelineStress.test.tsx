@@ -28,34 +28,31 @@ afterEach(() => vi.useRealTimers());
 describe('a long turn', () => {
     it('renders and ticks hundreds of live steps without stalling', () => {
         vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] });
-        // A sixth of the work, timed on this runner first: a shared runner that
-        // is simply slow raises the bound, so a wall clock alone can't call it
-        // a rendering regression. It also warms the JIT before the real run.
-        // Three calibrations, the slowest kept: one sample on a shared Windows
-        // runner varies enough to fail a run that takes the same time twice.
-        const small = Array.from({ length: 100 }, (_, i) => call(i + 1));
-        let base = 0;
-        for (let run = 0; run < 3; run++) {
-            const base0 = performance.now();
-            const warm = render(<AgentActivity steps={small} isActive={true} running={true} />);
-            act(() => { vi.advanceTimersByTime(1000); });
-            warm.unmount();
-            base = Math.max(base, performance.now() - base0);
-        }
+        let shown = 0;
+        // One live turn of n steps: mount, two clock ticks, one more step arriving.
+        const turn = (n: number) => {
+            const steps = Array.from({ length: n }, (_, i) => call(i + 1));
+            steps[n - 1] = call(n, { active: true, success: undefined, result: undefined });
+            const t0 = performance.now();
+            const { container, rerender, unmount } = render(<AgentActivity steps={steps} isActive={true} running={true} />);
+            for (let tick = 0; tick < 2; tick++) act(() => { vi.advanceTimersByTime(1000); });
+            rerender(<AgentActivity steps={[...steps, call(n + 1, { active: true, success: undefined })]} isActive={true} running={true} />);
+            const elapsed = performance.now() - t0;
+            shown = container.querySelectorAll('.flow-steps').length;
+            unmount();
+            return elapsed;
+        };
 
-        const steps = Array.from({ length: 600 }, (_, i) => call(i + 1));
-        steps[steps.length - 1] = call(600, { active: true, success: undefined, result: undefined });
+        // Six times the steps cost six to ten times as much on any runner; a
+        // scan of every step for each step costs thirty-six. The short turn is
+        // timed after a warm-up and keeps its fastest run, so a busy moment on
+        // a shared runner can only make the bound looser.
+        turn(100);
+        const small = Math.min(turn(100), turn(100), turn(100), turn(100));
+        const large = turn(600);
 
-        const t0 = performance.now();
-        const { container, rerender } = render(<AgentActivity steps={steps} isActive={true} running={true} />);
-        for (let tick = 0; tick < 5; tick++) act(() => { vi.advanceTimersByTime(1000); });
-        rerender(<AgentActivity steps={[...steps, call(601, { active: true, success: undefined })]} isActive={true} running={true} />);
-        const elapsed = performance.now() - t0;
-
-        expect(container.querySelectorAll('.flow-steps').length).toBeGreaterThan(0);
-        // Six times the steps: ten times the measured time plus a second, and
-        // never below the original 5s ceiling, so a capable runner keeps it.
-        expect(elapsed).toBeLessThan(Math.max(5000, base * 10 + 1000));
+        expect(shown).toBeGreaterThan(0);
+        expect(large, `600 steps took ${large.toFixed(0)} ms, 100 took ${small.toFixed(0)} ms`).toBeLessThan(small * 20);
     });
 
     it('folds a finished run of hundreds of steps into one line', () => {

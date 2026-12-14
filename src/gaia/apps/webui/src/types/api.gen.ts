@@ -4644,7 +4644,6 @@ export interface TunnelStatus {
   device: TunnelDevice | null;
   error: string | null;
   installCommands: string[];
-  publicIp: string | null;
   reason: "ngrok_not_installed" | null;
   startedAt: string | null;
   token: string | null;

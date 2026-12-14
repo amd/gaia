@@ -102,6 +102,7 @@ NOT_ON_LISTENER = {
     "POST /api/connectors/{connector_id}/authorize-device",
     "POST /api/connectors/{connector_id}/configure",
     "POST /api/connectors/{connector_id}/enable",
+    "POST /api/connectors/{connector_id}/generate",
     "POST /api/connectors/{connector_id}/test",
     "POST /api/documents/index-folder",
     "POST /api/documents/upload-path",

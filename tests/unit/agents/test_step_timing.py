@@ -775,6 +775,36 @@ def test_an_early_exit_on_the_last_step_counts_in_the_step_cap_footer():
     assert _footer_output_tokens(agent) == 40
 
 
+@pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
+def test_the_answer_events_step_count_includes_the_closing_call(streaming):
+    """Step count means the agent's steps taken: loop steps headed live plus
+    the closing call a limit stop makes. The SSE handler only sees headers,
+    so without the agent's own count the footer drops the closing call."""
+    from gaia.ui.sse_handler import SSEOutputHandler
+
+    provider = _FinishPerCall(
+        [_REJECTED_PLAN, json.dumps({"thought": "d", "answer": "Partial."})],
+        ["stop", "stop"],
+        usage=_USAGE,
+    )
+    agent = _cut_off_agent(provider, streaming=streaming)
+    handler = SSEOutputHandler()
+    agent.console = handler
+
+    result = agent.process_query("Go.", max_steps=1)
+
+    assert result["steps_taken"] == 2
+    events = []
+    while not handler.event_queue.empty():
+        event = handler.event_queue.get_nowait()
+        if event:
+            events.append(event)
+    answer = [e for e in events if e.get("type") == "answer"][-1]
+    assert answer["steps"] == 2
+    assert answer["tokens"] == 40
+    assert answer["input_tokens"] == 20
+
+
 def test_a_statless_early_exit_does_not_borrow_the_closing_calls_stats():
     """A rejected step with no stats of its own must not be filled with the
     step-cap call's numbers, which already have their own record."""

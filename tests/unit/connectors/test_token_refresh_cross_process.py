@@ -387,7 +387,19 @@ async def test_the_slot_and_file_lock_waits_share_one_budget(
     _cache[_cache_key("google", "default")] = entry
     await entry.lock.acquire()
 
+    # The peer's 0.6 s counts from when the refresh starts waiting on the slot:
+    # the work before that wait is slow on a loaded runner and isn't budgeted.
+    waiting = asyncio.Event()
+    real_acquire = entry.lock.acquire
+
+    def acquire_and_note():
+        waiting.set()
+        return real_acquire()
+
+    entry.lock.acquire = acquire_and_note
+
     async def peer_finishes_after(seconds):
+        await waiting.wait()
         await asyncio.sleep(seconds)
         entry.lock.release()
 

@@ -2433,6 +2433,27 @@ TEST_F(GaiacppStdio, ModelSwitchSizesAnUnsetWindowToTheModel) {
     finish();
 }
 
+TEST_F(GaiacppStdio, ModelSwitchGivesAHostedModelTheWindowItsCatalogueLists) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"fireworks.small","recipe":"cloud","max_context_window":32768,"context_length":4096},
+        {"id":"venice.big","recipe":"cloud","cloud_provider":"venice","max_context_window":200000,
+         "labels":["cloud","chat"]}]})");
+    Start s;
+    s.unsetWindow = 32768;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model venice.big");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 200000);
+
+    ask("/model fireworks.small");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 32768) << "a provider's 32K is not raised to 131072";
+    finish();
+}
+
 TEST_F(GaiacppStdio, ModelSwitchKeepsAWindowSetAtLaunch) {
     mock_.setModelsList(R"({"data":[
         {"id":"mock-model","downloaded":true,"labels":["chat"]},

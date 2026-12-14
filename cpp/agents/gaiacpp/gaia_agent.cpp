@@ -2547,14 +2547,15 @@ ExtractedPath findNextClaimedPath(const std::string& prose, size_t from) {
         R"(([A-Za-z]:[\\/][^\s`'"*<>|]+?|(?:[A-Za-z0-9_~./\\$&-][A-Za-z0-9_~./\\$&+@#%()-]*)?[A-Za-z0-9_~)&-])\.)" +
             kFileExts + R"(\b)",
         std::regex::icase);
-    std::smatch m;
-    if (std::regex_search(window, m, bare)) {
-        const size_t start = static_cast<size_t>(m.position(0));
-        if (start < best.start) {
-            std::string p = m[0].str();
-            while (!p.empty() && (p.back() == '.' || p.back() == ',')) p.pop_back();
-            best = {start, start + static_cast<size_t>(m.length(0)), std::move(p)};
-        }
+    for (auto it = std::sregex_iterator(window.begin(), window.end(), bare); it != std::sregex_iterator(); ++it) {
+        const size_t start = static_cast<size_t>(it->position(0));
+        if (start >= best.start) break;
+        // The tail of a glob (`*_notes.md`, `[ab]_log.txt`) names files read, not one written.
+        if (start > 0 && std::string("*?[]").find(window[start - 1]) != std::string::npos) continue;
+        std::string p = it->str();
+        while (!p.empty() && (p.back() == '.' || p.back() == ',')) p.pop_back();
+        best = {start, start + static_cast<size_t>(it->length(0)), std::move(p)};
+        break;
     }
 
     return best;
