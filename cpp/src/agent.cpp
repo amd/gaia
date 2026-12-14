@@ -1463,6 +1463,8 @@ bool isContextOverflow(const std::exception& e) {
                                "maximum context length", "context_length_exceeded",
                                "context length", "too many tokens",
                                "exceed_context_size", "got too long",
+                               // llama-server's 500 when a window shared by its slots runs out
+                               "Context size has been exceeded",
                                // FastFlowLM's wording for a full window
                                "Max length reached"}) {
         if (what.find(marker) != std::string::npos) return true;
