@@ -8,10 +8,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ScheduleManager } from '../ScheduleManager';
 import { useChatStore } from '../../stores/chatStore';
 import { useScheduleStore } from '../../stores/scheduleStore';
-import * as api from '../../services/api';
+import * as api from '../../services/scheduleApi';
 import type { Schedule } from '../../types';
 
 vi.mock('../../services/api');
+vi.mock('../../services/scheduleApi');
 
 const base: Schedule = {
     id: 's1',
@@ -33,7 +34,7 @@ const base: Schedule = {
 };
 
 function show(schedule: Schedule) {
-    useScheduleStore.setState({ schedules: [schedule], loading: false, error: null, actionError: null, loadSchedules: vi.fn(async () => {}) });
+    useScheduleStore.setState({ schedules: [schedule], loading: false, error: null, actionError: null, loadSchedules: vi.fn(async () => {}), loadAutomations: vi.fn(async () => {}) });
     render(<ScheduleManager />);
 }
 

@@ -109,7 +109,7 @@ class TestSystemPromptAgreesWithTheToolset:
     def _chat_agent_source(self):
         path = (
             Path(__file__).resolve().parents[2]
-            / "hub/agents/gaia/python/gaia_agent/chat_agent.py"
+            / "hub/agents/gaia/python/gaiapy/chat_agent.py"
         )
         if not path.is_file():
             pytest.skip(f"chat agent not present at {path}")
@@ -1015,7 +1015,7 @@ class TestTimedTranscripts:
         [
             ("fireworks.deepseek-v4p1-flash", 4),
             ("Gemma-4-E4B-it-GGUF", 1),
-            ("Qwen3.6-35B-A3B-GGUF", 1),
+            ("Qwen4-35B-A3B-GGUF", 1),
             (None, 1),
         ],
     )
@@ -1350,48 +1350,10 @@ class TestDegradedSpeakerIdIsVisible:
         assert "speaker_identification" not in result
 
 
-class TestTranscriptionStatus:
-    def test_reports_not_ready_without_ffmpeg_but_does_not_install(self):
-        with (
-            patch("gaia.audio.media.find_ffmpeg", return_value=None),
-            patch("gaia.audio.lemonade_asr.LemonadeASRClient") as client,
-        ):
-            client.return_value.available_models.return_value = ["Whisper-Base"]
-            result = Host()._transcription_status()
-
-        assert result["ready"] is False
-        assert "not installed" in result["ffmpeg"]
-
-    def test_unreachable_lemonade_is_reported_not_raised(self):
-        with (
-            patch("gaia.audio.media.find_ffmpeg", return_value="ffmpeg"),
-            patch("gaia.audio.lemonade_asr.LemonadeASRClient") as client,
-        ):
-            client.return_value.available_models.side_effect = ConnectionError(
-                "not reachable at http://localhost:13305"
-            )
-            result = Host()._transcription_status()
-
-        assert result["ready"] is False
-        assert result["lemonade"] == "unreachable"
-        assert "13305" in result["lemonade_error"]
-
-    def test_ready_when_both_present(self):
-        with (
-            patch("gaia.audio.media.find_ffmpeg", return_value="ffmpeg"),
-            patch("gaia.audio.lemonade_asr.LemonadeASRClient") as client,
-        ):
-            client.return_value.available_models.return_value = ["Whisper-Base"]
-            result = Host()._transcription_status()
-
-        assert result["ready"] is True
-        assert result["available_models"] == ["Whisper-Base"]
-
-
 def _repo_profiles():
     """Load this checkout's chat profiles by path.
 
-    ``import gaia_agent`` can resolve to a different checkout when the hub
+    ``import gaiapy`` can resolve to a different checkout when the hub
     packages are editable-installed elsewhere, which would silently test the
     wrong source.
     """
@@ -1399,7 +1361,7 @@ def _repo_profiles():
 
     path = (
         Path(__file__).resolve().parents[2]
-        / "hub/agents/gaia/python/gaia_agent/profiles.py"
+        / "hub/agents/gaia/python/gaiapy/profiles.py"
     )
     if not path.is_file():
         pytest.skip(f"chat profiles not present at {path}")

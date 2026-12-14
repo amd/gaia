@@ -61,13 +61,27 @@ describe('AdvancedSettings', () => {
     it('offers no local model actions for a cloud model', async () => {
         mockedApi.getSystemStatus.mockResolvedValue(status({ default_model_is_cloud: true }));
         render(<AdvancedSettings />);
-        await screen.findByText('amd.o1-mini');
+        await screen.findByText('DeepSeek-V4.1-Flash');
 
         expect(screen.queryByText('Wrong model loaded.')).not.toBeInTheDocument();
         expect(screen.queryByText('Download again')).not.toBeInTheDocument();
         expect(screen.queryByText('Device')).not.toBeInTheDocument();
         expect(screen.queryByText('Context Size')).not.toBeInTheDocument();
         expect(screen.queryByText(/Expected:/)).not.toBeInTheDocument();
+    });
+
+    it.each([
+        ['another local model is loaded', 'Gemma-4-E4B-it-GGUF'],
+        ['nothing is loaded', null],
+    ])('names the cloud model chats use, not the model server\'s, when %s', async (_name, loaded) => {
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            default_model_is_cloud: true, default_model_name: 'fireworks.deepseek-v4p1-flash', model_loaded: loaded,
+        }));
+        render(<AdvancedSettings />);
+
+        expect(await screen.findByText('deepseek-v4p1-flash')).toBeInTheDocument();
+        expect(screen.queryByText('Gemma-4-E4B-it-GGUF')).not.toBeInTheDocument();
+        expect(screen.queryByText(/loads with the first message/)).not.toBeInTheDocument();
     });
 
     it('rounds the GPU memory Lemonade reports', async () => {
@@ -205,7 +219,7 @@ describe('AdvancedSettings', () => {
     it('a server the user chose that is not answering says so, and never that cloud chats still work', async () => {
         const down = status({
             lemonade_running: false, lemonade_probe: 'down', model_loaded: null, start_command: null,
-            start_instruction: "GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.",
+            start_instruction: "The model server GAIA uses is at 127.0.0.1:4328. GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.",
         });
         mockedApi.getSystemStatus.mockResolvedValue(down);
         useChatStore.getState().setSystemStatus(down);
@@ -214,7 +228,7 @@ describe('AdvancedSettings', () => {
         expect(await screen.findByText('Not answering')).toBeInTheDocument();
         expect(screen.queryByText('Not Installed')).not.toBeInTheDocument();
         expect(screen.queryByText(/Cloud providers still work/)).not.toBeInTheDocument();
-        expect(screen.getByText("GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.")).toBeInTheDocument();
+        expect(screen.getByText("The model server GAIA uses is at 127.0.0.1:4328. GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.")).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Set up local models' })).not.toBeInTheDocument();
     });
 
@@ -241,6 +255,53 @@ describe('AdvancedSettings', () => {
         expect(await screen.findByText('Start Lemonade from the tray icon.')).toBeInTheDocument();
         expect(screen.getByText('Not answering')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Set up local models' })).not.toBeInTheDocument();
+    });
+
+    it('words a no-command start hint by its key, in Arabic too (#8080)', async () => {
+        useChatStore.setState({ locale: 'ar' });
+        onTestFinished(() => useChatStore.setState({ locale: 'en' }));
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            lemonade_running: false, model_loaded: null, start_command: null,
+            start_instruction: "Start Lemonade Server from the Lemonade tray icon, or search for 'Lemonade' in the Start menu.",
+            start_hint_key: 'windows_tray', start_hint_params: {},
+        }));
+        render(<AdvancedSettings />);
+
+        await waitFor(() => expect(document.body.textContent).toContain('شغّل خادم Lemonade من أيقونة Lemonade'));
+    });
+
+    it.each([
+        ['en', 'Run: /usr/bin/lemond', 'Run: /usr/bin/lemond'],
+        ['ar', 'نفّذ:', '/usr/bin/lemond'],
+    ])('words a run-command start hint by its key (%s) (#8080)', async (locale, framing, command) => {
+        useChatStore.setState({ locale });
+        onTestFinished(() => useChatStore.setState({ locale: 'en' }));
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            lemonade_running: false, model_loaded: null, start_command: '/usr/bin/lemond',
+            start_instruction: 'Run: /usr/bin/lemond',
+            start_hint_key: 'run_command', start_hint_params: { command: '/usr/bin/lemond' },
+        }));
+        render(<AdvancedSettings />);
+
+        await waitFor(() => expect(document.body.textContent).toContain(framing));
+        expect(document.body.textContent).toContain(command);
+    });
+
+    it.each([
+        ['en', 'Start the Lemonade app from Applications, or run: /usr/local/bin/lemond'],
+        ['ar', 'شغّل تطبيق Lemonade من مجلد التطبيقات'],
+    ])('words a macOS app-or-command start hint by its key (%s) (#8080)', async (locale, framing) => {
+        useChatStore.setState({ locale });
+        onTestFinished(() => useChatStore.setState({ locale: 'en' }));
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            lemonade_running: false, model_loaded: null, start_command: '/usr/local/bin/lemond',
+            start_instruction: 'Start the Lemonade app from Applications, or run: /usr/local/bin/lemond',
+            start_hint_key: 'macos_app_or_command', start_hint_params: { command: '/usr/local/bin/lemond' },
+        }));
+        render(<AdvancedSettings />);
+
+        await waitFor(() => expect(document.body.textContent).toContain(framing));
+        expect(document.body.textContent).toContain('/usr/local/bin/lemond');
     });
 
     it("GAIA's own server that is not answering says it starts on its own, with no command", async () => {
@@ -407,5 +468,16 @@ describe('AdvancedSettings capabilities', () => {
         render(<AdvancedSettings />);
         const row = await screen.findByText((_, el) => el?.classList.contains('status-value') === true && seen(el.textContent).startsWith('محادثة'));
         expect(seen(row.textContent)).toBe('محادثة، استدعاء الأدوات، mtp (chat, tool calling, mtp)');
+    });
+
+    it('lists every GPU, with memory beside the one it was read for', async () => {
+        mockedApi.getSystemStatus.mockResolvedValue(status({
+            gpu_name: 'AMD Radeon RX 7900 XTX', gpu_vram_gb: 24,
+            gpu_names: ['AMD Radeon RX 7900 XTX', 'AMD Radeon 780M'],
+        }));
+        render(<AdvancedSettings />);
+
+        expect(await screen.findByText('AMD Radeon RX 7900 XTX (24.0 GB)')).toBeInTheDocument();
+        expect(screen.getByText('AMD Radeon 780M')).toBeInTheDocument();
     });
 });

@@ -5,7 +5,6 @@ package preflight
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 
@@ -58,16 +57,12 @@ func readFullAccess(p hostProbe) FullAccessConfig {
 	if path == "" {
 		return FullAccessConfig{}
 	}
-	read := p.readConfig
-	if read == nil {
-		read = p.readFile
-	}
-	raw, err := read(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return FullAccessConfig{Path: path}
-	}
+	raw, ok, err := readSharedConfig(p, path)
 	if err != nil {
-		return FullAccessConfig{Path: path, Err: fmt.Errorf("cannot read %s: %w", path, err)}
+		return FullAccessConfig{Path: path, Err: err}
+	}
+	if !ok {
+		return FullAccessConfig{Path: path}
 	}
 	var cfg struct {
 		FullAccess *bool `json:"full_access"`
@@ -91,6 +86,17 @@ func WriteFullAccess(enabled bool) (string, error) {
 
 // writeConfigKeys sets keys in config.json, leaving every other key as it was.
 func writeConfigKeys(keys map[string]any) (string, error) {
+	return editConfigDoc(func(doc map[string]any) error {
+		for k, v := range keys {
+			doc[k] = v
+		}
+		return nil
+	})
+}
+
+// editConfigDoc applies edit to config.json as one locked read-modify-write,
+// leaving every key edit does not touch as it was.
+func editConfigDoc(edit func(doc map[string]any) error) (string, error) {
 	path := configPath(realHostProbe())
 	if path == "" {
 		return "", fmt.Errorf("cannot locate ~/.gaia/config.json (no home directory)")
@@ -118,8 +124,12 @@ func writeConfigKeys(keys map[string]any) (string, error) {
 		return path, fmt.Errorf("cannot read %s: %w", path, err)
 	}
 
-	for k, v := range keys {
-		doc[k] = v
+	if doc == nil {
+		// A file holding just `null` decodes to no map at all.
+		doc = map[string]any{}
+	}
+	if err := edit(doc); err != nil {
+		return path, err
 	}
 	body, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

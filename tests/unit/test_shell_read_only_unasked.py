@@ -17,6 +17,16 @@ class Host(ShellToolsMixin):
         return False
 
 
+@pytest.fixture(autouse=True)
+def _absolute_path_entries_only(monkeypatch):
+    # Isolated from this PC's PATH; tests that want a non-absolute entry
+    # (a literal %NVM_HOME%) add their own.
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join(e for e in entries if e and os.path.isabs(e))
+    )
+
+
 @pytest.fixture
 def host(tmp_path):
     return Host(tmp_path)
@@ -525,12 +535,11 @@ def test_a_folder_named_like_the_program_does_not_ask(host, tmp_path):
     assert _unasked(host, tmp_path, "ls")
 
 
-@pytest.mark.parametrize("entry", [".", "bin", ""])
-def test_a_relative_path_entry_asks(host, tmp_path, monkeypatch, entry):
-    if entry == "" and os.name == "nt":
-        pytest.skip("cmd.exe skips an empty PATH entry")
+@pytest.mark.parametrize("entry", [".", "bin", "", "%NVM_HOME%"])
+def test_a_relative_path_entry_no_longer_asks(host, tmp_path, monkeypatch, entry):
+    # The run drops it from the child's PATH (test_shell_relative_path_entries).
     monkeypatch.setenv("PATH", entry + os.pathsep + os.environ.get("PATH", ""))
-    assert not _unasked(host, tmp_path, "whoami")
+    assert _unasked(host, tmp_path, "whoami")
 
 
 def test_program_on_path_skips_the_working_folder_and_relative_entries(
@@ -742,3 +751,51 @@ def test_a_shortened_long_option_asks_like_the_full_one(host, tmp_path, command)
 def test_a_git_flag_that_implies_a_diff_asks(host, tmp_path, command):
     _repo(tmp_path)
     assert not _unasked(host, tmp_path, command)
+
+
+# ------------------------------------ a cd into the folder it already runs in
+
+
+@pytest.fixture
+def spaced_repo(tmp_path):
+    root = tmp_path / "my project"
+    root.mkdir()
+    _repo(root)
+    return root
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'cd "{root}" && git log --oneline -3',
+        'cd /d "{root}" && git branch -a',
+        "cd . && git log -1",
+        'cd "{root}" && cd "{root}" && git log -1',
+    ],
+)
+def test_a_cd_to_where_it_runs_changes_nothing(tmp_path, spaced_repo, command):
+    """``cd "<session folder>" && git log`` asked every time for its quotes."""
+    host = Host(spaced_repo)
+    assert _unasked(host, spaced_repo, command.format(root=spaced_repo))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Somewhere else: the folder it reaches is judged as before.
+        'cd "{root}{sep}sub" && git log -1',
+        # Only reads may follow it.
+        'cd "{root}" && git status',
+        'cd "{root}" && rm notes.txt',
+        # A folder the shell would expand is not read as written.
+        'cd "%TEMP%" && git log -1',
+        'cd "$HOME" && git log -1',
+    ],
+)
+def test_a_cd_elsewhere_or_before_anything_else_still_asks(
+    tmp_path, spaced_repo, command
+):
+    (spaced_repo / "sub").mkdir()
+    host = Host(spaced_repo)
+    line = command.format(root=spaced_repo, sep=os.sep)
+    assert not _unasked(host, spaced_repo, line)

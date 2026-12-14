@@ -212,10 +212,57 @@ func TestNewPlanNeedsAVerifiableInstaller(t *testing.T) {
 	if _, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{ui, sums}}, false); err == nil {
 		t.Error("the Agent UI setup was taken for the GAIA setup")
 	}
-	p, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{setup, sums}}, true)
+	p, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{setup, sums, {Name: tuiBinary()}}}, true)
 	if err != nil || p.Kind != KindWindowsSetup || !p.Pin {
 		t.Fatalf("plan = %+v, %v", p, err)
 	}
+}
+
+// A setup or pkg from before the rename writes gaia-tui and leaves this
+// gaia-cli on PATH, still the newer version.
+func TestNewPlanRefusesAPackageFromBeforeGaiaCli(t *testing.T) {
+	home := withHome(t)
+	prevArch := goarch
+	t.Cleanup(func() { goarch = prevArch })
+	for _, c := range []struct {
+		exe, os, installer, legacy string
+	}{
+		{`C:\Programs\GAIA Terminal Hub\gaia-cli.exe`, "windows", "gaia-0.25.4-win-x64-setup.exe", "gaia-windows-amd64.exe"},
+		{"/usr/local/bin/gaia-cli", "darwin", "gaia-0.25.4-darwin-arm64.pkg", "gaia-darwin-arm64"},
+	} {
+		withExecutable(t, c.exe, c.os)
+		if c.os == "darwin" {
+			goarch = "arm64"
+		}
+		old := Release{Tag: "v0.25.4", Assets: []Asset{{Name: c.installer}, {Name: installerSums}, {Name: c.legacy}}}
+		if _, err := NewPlan(old, true); err == nil || !strings.Contains(err.Error(), "uninstall GAIA first") {
+			t.Errorf("%s: a pre-gaia-cli installer must be refused, got %v", c.os, err)
+		}
+		if Installable(old, mustKind(t)) {
+			t.Errorf("%s: a pre-gaia-cli installer must not be offered", c.os)
+		}
+	}
+	// The one-line installer replaces gaia-cli itself, so it can still go back.
+	withExecutable(t, filepath.Join(home, ".gaia", "bin", "gaia-cli.exe"), "windows")
+	goarch = "amd64"
+	old := Release{Tag: "v0.25.4", Assets: []Asset{
+		{Name: tuiSums},
+		{Name: "gaia-windows-amd64.exe"},
+		{Name: installScriptName(), Sums: installerSums},
+		{Name: installerSums},
+	}}
+	if _, err := NewPlan(old, true); err != nil {
+		t.Errorf("a script install must still go back before the rename: %v", err)
+	}
+}
+
+func mustKind(t *testing.T) Kind {
+	t.Helper()
+	k, err := DetectKind()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
 }
 
 // A release after the rename carries both names; one from before it only
@@ -230,7 +277,7 @@ func TestScriptInstallTakesTheGaiaCliBuildAndElseTheOlderName(t *testing.T) {
 	if err != nil || got.Name != renamed.Name {
 		t.Errorf("with both names = %q, %v; want %q", got.Name, err, renamed.Name)
 	}
-	before := Release{Tag: "v0.25.0", Assets: []Asset{older, sums}}
+	before := Release{Tag: "v0.25.0", Assets: []Asset{older, sums, {Name: installScriptName(), Sums: installerSums}, {Name: installerSums}}}
 	got, err = installFile(before, KindScript)
 	if err != nil || got.Name != older.Name {
 		t.Errorf("before the rename = %q, %v; want %q", got.Name, err, older.Name)
@@ -250,8 +297,30 @@ func TestNewPlanNeedsAVerifiableScriptBuild(t *testing.T) {
 	if _, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{build}}, false); err == nil {
 		t.Error("a build with no checksums must be refused")
 	}
-	if p, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{build, sums}}, false); err != nil || p.Kind != KindScript {
+	if _, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{build, sums}}, false); err == nil {
+		t.Error("a script build without its one-line installer must be refused")
+	}
+	if _, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{build, sums, {Name: installScriptName()}}}, false); err == nil {
+		t.Error("a script build whose installer has no checksum must be refused")
+	}
+	if p, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{build, sums, {Name: installScriptName(), Sums: installerSums}, {Name: installerSums}}}, false); err != nil || p.Kind != KindScript {
 		t.Fatalf("plan = %+v, %v", p, err)
+	}
+}
+
+func TestScriptRollbackStopsAtTheFirstScriptThatHonoursTheTag(t *testing.T) {
+	withScriptInstall(t)
+	assets := []Asset{{Name: "gaia-linux-amd64"}, {Name: tuiSums}, {Name: installScriptName(), Sums: installerSums}, {Name: installerSums}}
+	for _, tag := range []string{"v0.25.1-rc3", "v0.25.1", "v0.26.0"} {
+		if _, err := NewPlan(Release{Tag: tag, Assets: assets}, true); err != nil {
+			t.Errorf("%s: %v; its install script honours GAIA_RELEASE_TAG", tag, err)
+		}
+	}
+	for _, tag := range []string{"v0.25.1-rc2", "v0.25.0", "v0.25.0-rc19", "v0.20.0"} {
+		_, err := NewPlan(Release{Tag: tag, Assets: assets}, true)
+		if err == nil || !strings.Contains(err.Error(), "v0.25.1-rc3 is the oldest") {
+			t.Errorf("%s: err = %v; its install script would install the latest release", tag, err)
+		}
 	}
 }
 

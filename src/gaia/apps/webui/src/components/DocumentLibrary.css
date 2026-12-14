@@ -66,8 +66,40 @@
     border-color: var(--accent);
     cursor: default;
 }
+.drop-zone.is-off { cursor: not-allowed; opacity: 0.55; }
+.drop-zone.is-off:hover { border-color: var(--border); background: none; color: var(--text-secondary); transform: none; }
+
+/* Document search is off under Settings › Features. */
+.doc-features-off {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 14px;
+    padding: 12px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-primary);
+    background: var(--bg-card);
+    border: 1px solid var(--accent-yellow);
+    border-radius: var(--radius-md);
+}
+.doc-features-off p { margin: 0; }
 .drop-zone p { margin-top: 10px; font-size: 14px; font-weight: 500; font-family: var(--font-sans); }
 .drop-hint { font-size: 12px; color: var(--text-muted); margin-top: 4px; font-family: var(--font-sans); }
+
+/* Once there are documents, the drop zone is one line so the list gets the room. */
+.drop-zone-compact {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    padding: 12px 16px;
+    margin-bottom: 12px;
+}
+.drop-zone-compact svg { width: 18px; height: 18px; }
+.drop-zone-compact p,
+.drop-zone-compact .drop-hint { margin-top: 0; }
+.drop-zone-compact .upload-spinner { width: 16px; height: 16px; border-width: 2px; }
 
 .upload-spinner {
     width: 28px; height: 28px;
@@ -143,7 +175,9 @@
     font-weight: 500;
     font-size: 13px;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
     white-space: nowrap;
 }
 .doc-meta { font-size: 12px; color: var(--text-muted); }
@@ -156,8 +190,10 @@
 .doc-name-head {
     min-width: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
     white-space: nowrap;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
 }
 .doc-name-tail { flex-shrink: 0; white-space: pre; }
 
@@ -196,6 +232,7 @@
     font-family: var(--font-sans);
 }
 .doc-status-failed { color: var(--danger); background: var(--danger-dim); }
+.doc-status-waiting { color: var(--accent-yellow); background: var(--accent-yellow-dim); }
 .doc-status-cancelled { color: var(--text-muted); background: color-mix(in srgb, var(--text-muted) 8%, transparent); }
 .doc-status-missing { color: var(--accent-yellow); background: var(--accent-yellow-dim); }
 
@@ -219,6 +256,63 @@
 
 .doc-delete { color: var(--text-muted); }
 .doc-delete:hover { color: var(--danger); }
+
+.doc-attach {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: var(--radius-md);
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+.doc-attach:hover:not(:disabled) { background: var(--bg-hover); color: var(--accent); }
+.doc-attach:disabled { cursor: not-allowed; opacity: 0.55; }
+
+.doc-row[hidden] { display: none; }
+
+/* Which chats a document is in */
+.doc-usage {
+    display: inline-block;
+    margin-inline-start: 8px;
+    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 18px;
+    white-space: nowrap;
+}
+.doc-usage.is-here { background: var(--accent-dim2); color: var(--accent); }
+
+.doc-filter {
+    position: relative;
+    margin-bottom: 8px;
+}
+.doc-filter-icon {
+    position: absolute;
+    inset-inline-start: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-muted);
+    pointer-events: none;
+}
+.doc-filter-input {
+    width: 100%;
+    padding: 7px 10px;
+    padding-inline-start: 30px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    font-size: 13px;
+}
+.doc-filter-input:focus { border-color: var(--accent); }
+.doc-filter-empty {
+    margin: 4px 2px 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
 
 /* Empty state */
 .empty-docs {
@@ -284,8 +378,8 @@
 .doc-failure-reason { color: var(--text-muted); }
 .doc-failure-reason summary { cursor: pointer; }
 .doc-failure-reason p { margin: 4px 0 0; white-space: pre-line; }
-/* Retrying a damaged file fails again, so it steps back */
-.btn-retry-quiet { font-size: 10px; opacity: 0.8; }
+/* Retrying a damaged file fails again, so it steps back; 11px keeps its English gloss no larger than the label. */
+.btn-retry-quiet { font-size: 11px; opacity: 0.8; }
 
 /* Result of indexing a folder typed into the path box */
 .doc-folder-notice {
@@ -311,7 +405,7 @@
     padding: 2px 6px;
     border-radius: var(--radius-sm);
     color: var(--accent);
-    font-weight: 600;
+    font-weight: 500;
     white-space: nowrap;
 }
 .doc-undo:hover { background: var(--bg-hover); }

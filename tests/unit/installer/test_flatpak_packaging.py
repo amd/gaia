@@ -182,7 +182,7 @@ class TestBuildWorkflow:
         assert "flatpak-install-smoke" in gate["needs"]
         gate_text = _steps_text(gate)
         assert "needs.flatpak-install-smoke.result" in gate_text
-        assert '"$flatpak_result"' in gate_text
+        assert '"flatpak-install-smoke:${flatpak_result}"' in gate_text
 
 
 class TestReleaseWorkflow:

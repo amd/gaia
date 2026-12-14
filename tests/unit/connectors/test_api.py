@@ -141,17 +141,27 @@ class TestGrantEnforcement:
 class TestScopeCoverage:
     @respx.mock
     async def test_oauth_grant_missing_scope_raises_missing(self, google_provider):
-        # OAuth connection has only readonly; agent tool requests send.
+        # Agent was granted gmail.send while the connection carried it, then
+        # the connection was reconnected with only gmail.readonly.
+        save_connection(
+            provider="google",
+            account_email="a@example.com",
+            refresh_token="rt",
+            scopes=[
+                "https://www.googleapis.com/auth/gmail.readonly",
+                "https://www.googleapis.com/auth/gmail.send",
+            ],
+            client_id_hash=google_provider.client_id_hash,
+        )
+        grant_agent(
+            "google", "builtin:chat", ["https://www.googleapis.com/auth/gmail.send"]
+        )
         save_connection(
             provider="google",
             account_email="a@example.com",
             refresh_token="rt",
             scopes=["https://www.googleapis.com/auth/gmail.readonly"],
             client_id_hash=google_provider.client_id_hash,
-        )
-        # Agent IS granted gmail.send, but the OAuth connection is not.
-        grant_agent(
-            "google", "builtin:chat", ["https://www.googleapis.com/auth/gmail.send"]
         )
 
         respx.post("https://oauth2.googleapis.com/token").mock(return_value=_ok_token())
@@ -179,14 +189,27 @@ class TestPublicSurface:
         # Full scope URLs: grant_agent enforces google's catalog ceiling
         # (#915), so the short "https://www.googleapis.com/auth/gmail.readonly" shorthand is not grantable.
         scope = "https://www.googleapis.com/auth/gmail.readonly"
+        save_connection(
+            provider="google",
+            account_email="a@example.com",
+            refresh_token="rt",
+            scopes=[scope],
+            client_id_hash=google_provider.client_id_hash,
+        )
         grant_agent("google", "builtin:chat", [scope])
         listing = list_agent_grants("google")
         assert listing["builtin:chat"] == [scope]
 
     def test_revoke_agent_grant_via_public_api(self, google_provider):
-        grant_agent(
-            "google", "builtin:chat", ["https://www.googleapis.com/auth/gmail.send"]
+        scope = "https://www.googleapis.com/auth/gmail.send"
+        save_connection(
+            provider="google",
+            account_email="a@example.com",
+            refresh_token="rt",
+            scopes=[scope],
+            client_id_hash=google_provider.client_id_hash,
         )
+        grant_agent("google", "builtin:chat", [scope])
         revoke_agent_grant("google", "builtin:chat")
         assert list_agent_grants("google") == {}
 
@@ -212,8 +235,21 @@ class TestPublicSurface:
         assert result == {
             "revoke_supported": True,
             "revoked_remotely": True,
+            "revoke_attempted": True,
+            "nothing_stored": False,
             "revoke_error": None,
+            "account_id": "default",
+            "account_email": "alice@example.com",
+            "remaining_accounts": 0,
         }
+
+    def test_revoke_connection_with_nothing_stored_reports_it(self, google_provider):
+        result = revoke_connection("google")
+        assert list_connections() == []
+        assert result["revoke_supported"] is True
+        assert result["revoked_remotely"] is False
+        assert result["nothing_stored"] is True
+        assert result["revoke_error"] is None
 
     @respx.mock
     def test_revoke_connection_reports_remote_failure_honestly(self, seeded):
@@ -357,7 +393,7 @@ class TestTenantMismatchThreading:
                 provider="microsoft",
                 scopes=["https://graph.microsoft.com/Mail.ReadWrite"],
                 agent_id=None,
-                account_email="default",
+                slot="default",
             )
         assert exc.value.reason is AuthRequiredError.Reason.TENANT_MISMATCH
 

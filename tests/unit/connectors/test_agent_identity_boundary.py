@@ -133,7 +133,16 @@ class TestGrantScopeCeiling:
         assert list_agent_grants("google") == {}
 
     def test_scope_inside_available_scopes_is_written(self, tmp_path, monkeypatch):
+        from gaia.connectors.store import save_connection
+
         monkeypatch.setattr("gaia.connectors.grants.Path.home", lambda: tmp_path)
+        save_connection(
+            provider="google",
+            account_email="alice@example.com",
+            refresh_token="rt",
+            scopes=[_GMAIL_READ],
+            client_id_hash="h",
+        )
         grant_agent("google", "installed:email", [_GMAIL_READ])
         assert list_agent_grants("google") == {"installed:email": [_GMAIL_READ]}
 
@@ -270,7 +279,7 @@ class TestEveryCredentialDoorIsGuarded:
                 provider="google",
                 scopes=[],
                 agent_id="builtin:chat",
-                account_email="default",
+                slot="default",
             )
         assert "named no scopes" in str(exc.value)
 
@@ -283,7 +292,7 @@ class TestEveryCredentialDoorIsGuarded:
                 provider="google",
                 scopes=[_GMAIL_READ],
                 agent_id="builtin:chat",
-                account_email="default",
+                slot="default",
             )
         assert exc.value.reason is AuthRequiredError.Reason.AGENT_NOT_GRANTED
 
@@ -304,7 +313,7 @@ class TestEveryCredentialDoorIsGuarded:
                 provider="google",
                 scopes=[],
                 agent_id=None,
-                account_email="default",
+                slot="default",
             )
         assert exc.value.reason is AuthRequiredError.Reason.NOT_CONNECTED
 
@@ -320,7 +329,7 @@ class TestEveryCredentialDoorIsGuarded:
                     provider="google",
                     scopes=[_GMAIL_READ],
                     agent_id=None,
-                    account_email="default",
+                    slot="default",
                 )
         assert exc.value.reason is AuthRequiredError.Reason.AGENT_NOT_GRANTED
         assert exc.value.agent_id is None

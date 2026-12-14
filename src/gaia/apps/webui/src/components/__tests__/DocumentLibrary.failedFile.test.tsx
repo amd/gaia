@@ -3,6 +3,7 @@
 
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { stripIsolates } from '../../i18n/registry';
 import { DocumentLibrary } from '../DocumentLibrary';
 import { SessionDocsBar } from '../SessionDocsBar';
 import { useChatStore } from '../../stores/chatStore';
@@ -89,9 +90,10 @@ describe('a file GAIA could not read', () => {
 
         await screen.findByText('notes.txt');
         const stats = document.querySelector('.doc-stats')!;
-        expect(stats).toHaveTextContent('1 document');
-        expect(stats).toHaveTextContent("1 couldn't be read");
-        expect(stats).not.toHaveTextContent('2 documents');
+        const text = stripIsolates(stats.textContent ?? '');
+        expect(text).toContain('1 document');
+        expect(text).toContain("1 couldn't be read");
+        expect(text).not.toContain('2 documents');
     });
 });
 
@@ -168,10 +170,10 @@ describe('a file the model server could not embed', () => {
         render(<DocumentLibrary />);
 
         await screen.findByText('third.md');
-        const stats = document.querySelector('.doc-stats')!;
-        expect(stats).toHaveTextContent('1 document');
-        expect(stats).toHaveTextContent("1 couldn't be read");
-        expect(stats).toHaveTextContent('1 waiting for the model server');
+        const stats = stripIsolates(document.querySelector('.doc-stats')!.textContent ?? '');
+        expect(stats).toContain('1 document');
+        expect(stats).toContain("1 couldn't be read");
+        expect(stats).toContain('1 waiting for the model server');
     });
 
     it('counts a server-down file in Arabic too', async () => {
@@ -197,5 +199,101 @@ describe('a file the model server could not embed', () => {
         const row = document.querySelector('.doc-failure')!;
         expect(row).toHaveTextContent("GAIA's model server isn't answering");
         expect(row.textContent).not.toMatch(/HTTPConnectionPool|WinError|Lemonade/);
+    });
+
+    it('marks its row as waiting, matching the header, not as failed', async () => {
+        mockedApi.listDocuments.mockResolvedValue({ documents: [DOWN], total: 1, total_size_bytes: 1024, total_chunks: 0 });
+        render(<DocumentLibrary />);
+
+        await screen.findByText('third.md');
+        const badge = document.querySelector('.doc-failure .doc-status-badge')!;
+        expect(badge).toHaveTextContent('Waiting');
+        expect(badge).not.toHaveClass('doc-status-failed');
+        expect(badge.getAttribute('aria-label')).toMatch(/^Waiting: /);
+    });
+
+    it('marks it waiting in Arabic too', async () => {
+        useChatStore.setState({ locale: 'ar' });
+        try {
+            mockedApi.listDocuments.mockResolvedValue({ documents: [DOWN], total: 1, total_size_bytes: 1024, total_chunks: 0 });
+            render(<DocumentLibrary />);
+
+            await screen.findByText('third.md');
+            const badge = document.querySelector('.doc-failure .doc-status-badge')!;
+            expect(badge).toHaveTextContent('قيد الانتظار');
+            expect(badge.getAttribute('aria-label')).toContain('قيد الانتظار: ');
+            expect(badge.getAttribute('aria-label')).not.toContain('فشلت');
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
+    // #8814: a file dropped while the server is down is kept as a Waiting row, not lost.
+    it('keeps a file dropped while the server is down as a Waiting row', async () => {
+        const LANTERN: Document = { ...DOWN, id: 'doc-lantern', filename: 'lantern.md', filepath: '/home/you/.gaia/chat/documents/lantern.md' };
+        mockedApi.uploadDocumentBlob.mockResolvedValue(LANTERN);
+        mockedApi.listDocuments
+            .mockResolvedValueOnce({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 })
+            .mockResolvedValue({ documents: [LANTERN], total: 1, total_size_bytes: 1024, total_chunks: 0 });
+        const { container } = render(<DocumentLibrary />);
+
+        const dropped = new File(['# Lantern'], 'lantern.md', { type: 'text/markdown' });
+        fireEvent.drop(container.querySelector('.drop-zone')!, { dataTransfer: { files: [dropped] } });
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('GAIA adds it when the server is back');
+        await screen.findByText('lantern.md');
+        const badge = document.querySelector('.doc-failure .doc-status-badge')!;
+        expect(badge).toHaveTextContent('Waiting');
+        expect(mockedApi.attachDocument).not.toHaveBeenCalled();
+    });
+});
+
+describe('a file the model server was too busy to embed', () => {
+    // GAIA never retries these by itself, so the row and the header must not say it waits.
+    const BUSY: Document = {
+        ...BROKEN,
+        id: 'doc-busy',
+        filename: 'busy.md',
+        filepath: '/tmp/busy.md',
+        error_kind: 'model_server_busy',
+        last_error: 'RAG indexing failed for busy.md: Lemonade Server timed out',
+    };
+
+    it('stays Failed with Retry, not Waiting', async () => {
+        mockedApi.listDocuments.mockResolvedValue({ documents: [BUSY], total: 1, total_size_bytes: 1024, total_chunks: 0 });
+        render(<DocumentLibrary />);
+
+        await screen.findByText('busy.md');
+        const badge = document.querySelector('.doc-failure .doc-status-badge')!;
+        expect(badge).toHaveClass('doc-status-failed');
+        expect(badge).toHaveTextContent('Failed');
+        const row = document.querySelector('.doc-failure')!;
+        expect(row).toHaveTextContent('Retry in a moment');
+        expect(row).not.toHaveTextContent('when the server is back');
+    });
+
+    it('is counted as a file to retry, not as waiting for the model server', async () => {
+        mockedApi.listDocuments.mockResolvedValue({ documents: [BUSY, BROKEN], total: 2, total_size_bytes: 2048, total_chunks: 0 });
+        render(<DocumentLibrary />);
+
+        await screen.findByText('busy.md');
+        const stats = stripIsolates(document.querySelector('.doc-stats')!.textContent ?? '');
+        expect(stats).toContain('1 to retry');
+        expect(stats).not.toContain('waiting for the model server');
+        expect(stats).toContain("1 couldn't be read");
+    });
+
+    it('asks for a Retry when the add fails, instead of promising GAIA adds it later', async () => {
+        mockedApi.uploadDocumentByPath.mockResolvedValue(BUSY);
+        mockedApi.listDocuments
+            .mockResolvedValueOnce({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 })
+            .mockResolvedValue({ documents: [BUSY], total: 1, total_size_bytes: 1024, total_chunks: 0 });
+        render(<DocumentLibrary />);
+
+        addByPath('/tmp/busy.md');
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent("busy.md couldn't be added: GAIA's model server was busy. Retry on its row in a moment.");
+        expect(alert).not.toHaveTextContent('when the server is back');
     });
 });

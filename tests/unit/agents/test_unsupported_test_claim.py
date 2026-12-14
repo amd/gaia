@@ -1298,9 +1298,21 @@ def _linear_bound(source: str) -> float:
 
 
 def _detect_seconds(source: str):
-    started = time.perf_counter()
-    found = _detect_test_runner(source)
-    return found, time.perf_counter() - started
+    """Best of three detector runs, so one stall cannot fail a timing test."""
+    best = float("inf")
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        for _ in range(3):
+            started = time.perf_counter()
+            found = _detect_test_runner(source)
+            best = min(best, time.perf_counter() - started)
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+        else:
+            gc.disable()
+    return found, best
 
 
 @pytest.mark.parametrize(
@@ -1337,22 +1349,29 @@ _PYTEST_ARGV = "subprocess.run([sys.executable, '-m', 'pytest'])\n"
 _PYTEST_IN_A_DEF = "def run_tests():\n    " + _PYTEST_ARGV
 
 
-def _scan_seconds(source: str) -> float:
+def _scan_seconds(source: str, repeats: int = 1) -> float:
     # Times the walk only: CPython's own parse of the f-string storm is itself
     # super-linear, and the walk is where the n**2 / 2 bug lived.
     tree = ast.parse(source)
     with patch("gaia.agents.base.checks.ast.parse", return_value=tree):
-        return _detect_seconds(source)[1]
+        started = time.perf_counter()
+        for _ in range(repeats):
+            _detect_test_runner(source)
+        return time.perf_counter() - started
+
+
+_GROWTH = 8
 
 
 def _growth_seconds(small: str, big: str) -> tuple[float, float]:
-    # Interleaved best-of-5 with GC paused, so neither a load spike nor a
-    # collection can land on one size only.
+    # The small snippet runs _GROWTH times per sample so both samples last about
+    # as long: a busy runner then preempts each alike, rather than sparing the
+    # few-ms one. Interleaved best-of-5 with GC paused.
     small_best = big_best = float("inf")
     gc.disable()
     try:
         for _ in range(5):
-            small_best = min(small_best, _scan_seconds(small))
+            small_best = min(small_best, _scan_seconds(small, _GROWTH))
             big_best = min(big_best, _scan_seconds(big))
     finally:
         gc.enable()
@@ -1360,9 +1379,10 @@ def _growth_seconds(small: str, big: str) -> tuple[float, float]:
 
 
 def _assert_grows_linearly(make_source) -> None:
-    # 8x the launches: linear is ~6-16x the time, the unbounded n**2 / 2 is ~64x.
-    small, big = _growth_seconds(make_source(500), make_source(4000))
-    assert big < 24 * small + 0.02, (small, big)
+    # 8x the launches against 8 runs of the small one: linear is ~1-2x the
+    # time, the unbounded n**2 / 2 is ~8x.
+    small, big = _growth_seconds(make_source(500), make_source(500 * _GROWTH))
+    assert big < 3 * small + 0.02, (small, big)
 
 
 @pytest.mark.parametrize(
@@ -1675,3 +1695,74 @@ def test_a_large_script_without_a_summary_returns_without_parsing():
         # Parsing this source takes ~1 s+; the bound is far below that and far
         # above any scheduling noise on a loaded runner.
         assert big < 50 * trivial + 0.1, (big, trivial)
+
+
+# ---------------------------------------------------------------------------
+# A command after the runner owns the exit code (#9852)
+# ---------------------------------------------------------------------------
+
+PASSING_PYTEST = "....\n4 passed in 0.12s\n"
+
+
+@pytest.mark.parametrize(
+    "command,segments,code",
+    [
+        # `tail` missing: the pipe exits 127 but pytest printed its summary.
+        ("pytest -q | tail -3", [["pytest", "-q"], ["tail", "-3"]], 127),
+        # A `;` chain whose last step exits 4.
+        ("pytest -q; ls missing", [["pytest", "-q"], ["ls", "missing"]], 4),
+    ],
+)
+def test_a_later_commands_exit_does_not_fail_a_passing_run(command, segments, code):
+    check = check_from_command(command, segments, code, PASSING_PYTEST)
+    assert check is not None and check.passed is True
+
+
+def test_a_later_command_failing_with_no_summary_is_no_check():
+    """Nothing shows how the tests went, so it is neither a pass nor a fail."""
+    check = check_from_command(
+        "pytest -q | tail -3",
+        [["pytest", "-q"], ["tail", "-3"]],
+        127,
+        "",
+        "tail: command not found\n",
+    )
+    assert check is None
+
+
+def test_a_later_command_cannot_hide_a_failing_summary():
+    check = check_from_command(
+        "pytest -q; echo done",
+        [["pytest", "-q"], ["echo", "done"]],
+        0,
+        "F...\n1 failed, 3 passed in 0.12s\ndone\n",
+    )
+    assert check is not None and check.passed is False
+
+
+@pytest.mark.parametrize(
+    "command,segments",
+    [
+        ("pytest -q", [["pytest", "-q"]]),
+        ("cd repo && pytest -q", [["cd", "repo"], ["pytest", "-q"]]),
+    ],
+)
+def test_the_runners_own_non_zero_exit_still_fails(command, segments):
+    """pytest exits 1 on --cov-fail-under even when every test passed."""
+    check = check_from_command(command, segments, 1, PASSING_PYTEST)
+    assert check is not None and check.passed is False
+
+
+def test_a_timed_out_piped_run_did_not_pass():
+    check = check_from_command(
+        "pytest -q | tail", [["pytest", "-q"], ["tail"]], None, PASSING_PYTEST
+    )
+    assert check is not None and check.passed is False
+
+
+def test_a_piped_run_finding_nothing_still_passes():
+    """`pytest -q | grep FAILED` finding nothing: the caller passes exit 0."""
+    check = check_from_command(
+        "pytest -q | grep FAILED", [["pytest", "-q"], ["grep", "FAILED"]], 0, ""
+    )
+    assert check is not None and check.passed is True

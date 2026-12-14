@@ -38,17 +38,19 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Union
 
 import keyring
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 import gaia.connectors as connections
 import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+from gaia.connectors.accounts import list_accounts
 from gaia.connectors.activations import (
     ActivationsLedgerCorrupt,
+    effective_activations,
     list_agent_activations,
     load_activations,
 )
@@ -56,25 +58,28 @@ from gaia.connectors.api import activate as activate_connector_for_agent
 from gaia.connectors.api import deactivate as deactivate_connector_for_agent
 from gaia.connectors.api import resolve_declared_scopes
 from gaia.connectors.errors import (
+    AccountChoiceRequiredError,
     AuthRequiredError,
     ConfigurationError,
     ConnectionBusyError,
     ConnectionRevokedError,
     ConnectorsError,
     ConsentDeniedError,
+    CredentialAlreadyExistsError,
     FlowInProgressError,
     FlowTimeoutError,
     InvalidConfigValueError,
     NoDeclaredScopesError,
     ScopeMismatchError,
     ScopeNotAllowedError,
+    UnknownAccountError,
     UnknownAgentError,
     UnknownConnectorError,
 )
 from gaia.connectors.events import set_emitter
 from gaia.connectors.flow import _pending as _flow_pending
 from gaia.connectors.grants import (
-    GRANTS_FILE,
+    _grants_path,
     grant_agent,
     list_agent_grants,
     revoke_agent_grant,
@@ -83,20 +88,24 @@ from gaia.connectors.handler import (
     _HANDLER_REGISTRY,
     configure,
     disconnect,
+    generate,
     health_check,
 )
 from gaia.connectors.mcp_server import (
     _read_mcp_servers_json,
+    custom_mcp_specs,
     is_mcp_server_configured,
 )
 from gaia.connectors.registry import REGISTRY
-from gaia.connectors.spec import ConfigField
+from gaia.connectors.spec import _VALID_KINDS, ConfigField, ConnectorSpec, ConnectorType
 from gaia.connectors.store import (
     peek_connection,
     peek_provider_credentials,
     retry_keyring,
 )
 
+from ..models import WireModel
+from ..security import refuse_on_device_listener
 from ..security import require_ui_header as _require_ui_header
 
 logger = logging.getLogger(__name__)
@@ -107,16 +116,38 @@ router = APIRouter(prefix="/api/connectors", tags=["connectors"])
 # Issue #1292 — forwarded pre-authenticated connections. Separate prefix
 # (``/v1/connections``) per the issue's REST contract: a host app that already
 # authenticated a user POSTs the forwarded grant here; GAIA persists it and
-# acts on the mailbox as the host app's client — no second OAuth. The UI
-# server binds localhost by default and gates remote/tunnel access behind a
-# token (see ``TunnelAuthMiddleware``); mutating routes also require the
-# ``X-Gaia-UI`` CSRF header below.
+# acts on the mailbox as the host app's client — no second OAuth. Every caller
+# presents the Agent UI API token (see ``ApiTokenMiddleware``); mutating routes
+# also require the ``X-Gaia-UI`` CSRF header below.
 forwarded_router = APIRouter(prefix="/v1/connections", tags=["connections"])
 
 
 # ─────────────────────────────────────────────────────────────────
 # CSRF guard (plan amendment A8)
 # ─────────────────────────────────────────────────────────────────
+
+
+def _custom_spec(connector_id: str) -> Optional[ConnectorSpec]:
+    """The spec of a server the user added to ``mcp_servers.json``, if it is one."""
+    if connector_id in REGISTRY:
+        return None
+    try:
+        specs = custom_mcp_specs()
+    except ConnectorsError as e:
+        raise _raise_http_for(e) from e
+    return next((s for s in specs if s.id == connector_id), None)
+
+
+def _spec_for(connector_id: str) -> ConnectorSpec:
+    """Return the catalog spec, or a user-added MCP server's; 404 when neither."""
+    if connector_id in REGISTRY:
+        return REGISTRY.get(connector_id)
+    spec = _custom_spec(connector_id)
+    if spec is None:
+        raise HTTPException(
+            status_code=404, detail=f"Unknown connector: {connector_id!r}"
+        )
+    return spec
 
 
 def _require_mcp_server(connector_id: str) -> None:
@@ -127,12 +158,7 @@ def _require_mcp_server(connector_id: str) -> None:
     agent access is gated by per-scope grants, not by this ledger — so allowing
     a write here would create a switch that does nothing.
     """
-    try:
-        spec = REGISTRY.get(connector_id)
-    except KeyError:
-        raise HTTPException(
-            status_code=404, detail=f"Unknown connector: {connector_id!r}"
-        )
+    spec = _spec_for(connector_id)
     if spec.type != "mcp_server":
         raise HTTPException(
             status_code=400,
@@ -151,12 +177,24 @@ def _require_mcp_server(connector_id: str) -> None:
 
 class AuthorizeRequest(BaseModel):
     scopes: List[str] = Field(default_factory=list)
+    # Show the provider's account picker to sign in to another account.
+    add_account: bool = False
+    # Reconnect this stored account (its account_id or address). Its address
+    # goes to the provider as a sign-in hint.
+    account: Optional[str] = None
     # #2117 — namespaced agent ids to grant this connector once OAuth
     # completes, so connecting a mailbox grants it to the email agent in the
     # same flow. The router resolves each agent's required scopes from its
     # REQUIRED_CONNECTORS declaration (single source of truth) before handing
     # the map to the flow.
     grant_agents: List[str] = Field(default_factory=list)
+
+
+class AccountUpdateRequest(BaseModel):
+    """Body for ``PATCH /api/connectors/{id}/accounts/{account_id}``. Only
+    ``true`` is accepted: to change the default, make another account it."""
+
+    is_default: bool
 
 
 class GrantRequest(BaseModel):
@@ -189,8 +227,9 @@ class ForwardConnectionRequest(BaseModel):
     OAuth, no consent step.
 
     ``refresh_token`` / ``client_secret`` are secret INPUTS — they are never
-    echoed back in any response. ``account_email`` is display-only in v1
-    (the keyring slot is single-account per provider). ``grant_agents`` is
+    echoed back in any response. ``account_email`` picks which stored account
+    the forward replaces (the one with that address); with other accounts
+    stored and no match, the forward is refused. ``grant_agents`` is
     the list of namespaced agent ids (e.g. ``installed:email``) to grant the
     forwarded scopes so they can resolve the connection ambiently.
     """
@@ -201,6 +240,151 @@ class ForwardConnectionRequest(BaseModel):
     scopes: List[str] = Field(default_factory=list)
     account_email: str = Field(default="")
     grant_agents: List[str] = Field(default_factory=list)
+
+
+ConfigFieldKind = Literal[tuple(sorted(_VALID_KINDS))]  # type: ignore[valid-type]
+
+
+class ConnectorFieldSummary(WireModel):
+    """One field of a connector's setup or configure form."""
+
+    key: str
+    label: str
+    kind: ConfigFieldKind
+    required: bool
+    placeholder: str
+    help_md: str
+    prefix: str
+
+
+class ConnectorOAuthClient(WireModel):
+    """Which OAuth client a provider would use; the secret is never included."""
+
+    source: Optional[Literal["keyring", "env"]]
+    client_id: Optional[str]
+    has_secret: bool
+
+
+class ConnectorSummary(WireModel):
+    """A catalog connector merged with its live state."""
+
+    id: str
+    display_name: str
+    icon: str
+    category: str
+    tier: int
+    type: ConnectorType
+    description: str
+    product_url: Optional[str]
+    docs_url: Optional[str]
+    setup_url: Optional[str]
+    configured: bool
+    configurable: bool
+    config_error: Optional[str]
+    oauth_client: Optional[ConnectorOAuthClient]
+    account_id: Optional[str]
+    scopes: List[str]
+    enabled: bool
+    activations: Dict[str, bool]
+    mcp_env_keys: List[str]
+    default_scopes: List[str]
+    available_scopes: List[str]
+    supports_device_code: bool
+    oauth_setup_fields: List[ConnectorFieldSummary]
+    config_fields: List[ConnectorFieldSummary]
+
+
+class ConnectorUnavailable(WireModel):
+    """A catalog connector whose live state could not be read."""
+
+    id: str
+    display_name: str
+    error: Literal["unavailable"]
+    reason: Optional[Literal["activations_unreadable"]] = None
+    path: Optional[str] = None
+
+
+class ConnectorListResponse(WireModel):
+    """Result of ``GET /api/connectors``."""
+
+    connectors: List[Union[ConnectorSummary, ConnectorUnavailable]]
+
+
+class ConnectorGrantsResponse(WireModel):
+    """Result of ``GET /api/connectors/{id}/grants``: scopes per agent id."""
+
+    grants: Dict[str, List[str]]
+
+
+class ConnectorActivationsResponse(WireModel):
+    """Result of ``GET /api/connectors/{id}/activations``: on/off per agent id."""
+
+    activations: Dict[str, bool]
+
+
+class AgentMcpServer(WireModel):
+    """An MCP server a custom agent declares in its own ``mcp_servers.json``."""
+
+    agent_id: str
+    agent_name: str
+    config_path: str
+    server_name: str
+    command: str
+    args: List[str]
+    disabled: bool
+
+
+class AgentMcpsResponse(WireModel):
+    """Result of ``GET /api/connectors/agent-mcps``."""
+
+    agent_mcps: List[AgentMcpServer]
+
+
+class ConnectorConfigureResponse(WireModel):
+    """Result of ``POST /api/connectors/{id}/configure``; the keys set depend on the step.
+
+    ``status``/``connector_id``: OAuth client saved. ``flow_id``/
+    ``authorization_url``: browser sign-in started. ``provider`` through
+    ``connected_at``: sign-in finished. ``configured``/``connector_id``/
+    ``command``/``args``: MCP server written.
+    """
+
+    status: Optional[str] = None
+    connector_id: Optional[str] = None
+    flow_id: Optional[str] = None
+    authorization_url: Optional[str] = None
+    provider: Optional[str] = None
+    account_email: Optional[str] = None
+    scopes: Optional[List[str]] = None
+    connected_at: Optional[float] = None
+    configured: Optional[bool] = None
+    command: Optional[str] = None
+    args: Optional[List[str]] = None
+
+
+class ConnectorTestResponse(WireModel):
+    """Result of ``POST /api/connectors/{id}/test``."""
+
+    ok: bool
+    detail: str
+    reason: Optional[Literal["timeout", "disabled"]] = None
+
+
+class ConnectorAuthorizeResponse(WireModel):
+    """Result of ``POST /api/connectors/{id}/authorize``."""
+
+    flow_id: str
+    authorization_url: str
+
+
+class ConnectorDeviceAuthResponse(WireModel):
+    """Result of ``POST /api/connectors/{id}/authorize-device``."""
+
+    user_code: str
+    verification_uri: str
+    expires_in: int
+    interval: int
+    message: str
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -258,6 +442,19 @@ set_emitter(_emitter)
 
 
 def _raise_http_for(exc: ConnectorsError) -> HTTPException:
+    if isinstance(exc, UnknownAccountError):
+        return HTTPException(
+            status_code=404,
+            detail={
+                "error": "unknown_account",
+                "connector_id": exc.connector_id,
+                "account": exc.account,
+                "choices": exc.choices,
+                "message": str(exc),
+            },
+        )
+    if isinstance(exc, AccountChoiceRequiredError):
+        return HTTPException(status_code=409, detail=exc.http_detail())
     if isinstance(exc, UnknownConnectorError):
         return HTTPException(
             status_code=404,
@@ -275,6 +472,17 @@ def _raise_http_for(exc: ConnectorsError) -> HTTPException:
                 "message": str(exc),
             },
             headers={"Retry-After": "1"},
+        )
+    if isinstance(exc, CredentialAlreadyExistsError):
+        # The connector already holds a credential; minting would re-own the
+        # account. The UI turns this into "Disconnect first".
+        return HTTPException(
+            status_code=409,
+            detail={
+                "error": "credential_already_exists",
+                "connector_id": exc.connector_id,
+                "message": str(exc),
+            },
         )
     if isinstance(exc, ConfigurationError):
         # Tagged, so a client can tell "set up this provider" from other 503s.
@@ -451,16 +659,13 @@ def _connector_summary(connector_id: str) -> Dict[str, Any]:
     so the AgentUI renders a friendly "needs setup" tile rather than
     letting the user click Connect and hit a 503.
     """
-    try:
-        spec = REGISTRY.get(connector_id)
-    except KeyError:
-        raise HTTPException(
-            status_code=404, detail=f"Unknown connector: {connector_id!r}"
-        )
+    spec = _spec_for(connector_id)
+    custom = connector_id not in REGISTRY
 
     configured = False
     account_id: Optional[str] = None
     scopes: list = []
+    accounts: List[Dict[str, Any]] = []
     configurable = True
     config_error: Optional[str] = None
     oauth_client: Optional[Dict[str, Any]] = None
@@ -492,12 +697,19 @@ def _connector_summary(connector_id: str) -> Dict[str, Any]:
                 "This is a catalog/code mismatch; please file a bug."
             )
 
-        # Derive configured/account/scopes from the keyring blob — that
-        # IS the source of truth. peek_connection is read-only and never
-        # raises on missing entries.
-        blob = peek_connection(provider_ref)
+        # Derive configured/account/scopes from the keyring blobs — that IS
+        # the source of truth. ``account_id`` and ``scopes`` describe the
+        # default account; ``accounts`` lists every one. Read-only.
+        stored = list_accounts(provider_ref)
+        accounts = [a.to_dict() for a in stored]
+        default = next((a for a in stored if a.is_default), None)
+        blob = (
+            peek_connection(provider_ref, slot=default.slot)
+            if default is not None and default.status == "ok"
+            else None
+        )
+        configured = any(a.status == "ok" for a in stored)
         if blob is not None:
-            configured = True
             account_id = blob.get("account_email")
             scopes = list(blob.get("scopes", []))
 
@@ -551,7 +763,12 @@ def _connector_summary(connector_id: str) -> Dict[str, Any]:
     # accept ``mcp_server`` connectors only (see ``_require_mcp_server``).
     # The dict is always returned (empty ``{}`` for OAuth) so the response
     # shape stays uniform across connector types.
-    activations = list_agent_activations(spec.id)
+    # A user-added server also shows the flagship's default: on until decided.
+    activations = (
+        effective_activations(spec.id)
+        if spec.type == "mcp_server"
+        else list_agent_activations(spec.id)
+    )
 
     return {
         "id": spec.id,
@@ -565,10 +782,16 @@ def _connector_summary(connector_id: str) -> Dict[str, Any]:
         "docs_url": spec.docs_url,
         "setup_url": spec.setup_url,
         "configured": configured,
+        # A server the user added to mcp_servers.json themselves: it can be
+        # switched on or off, but has no setup form and is removed in that file.
+        "custom": custom,
         "configurable": configurable,
         "config_error": config_error,
         "oauth_client": oauth_client,
+        # The default account's address (the field predates several accounts).
         "account_id": account_id,
+        # Every stored account: {account_id, email, status, is_default}.
+        "accounts": accounts,
         "scopes": scopes,
         "enabled": enabled,
         "activations": activations,
@@ -583,6 +806,9 @@ def _connector_summary(connector_id: str) -> Dict[str, Any]:
         "oauth_setup_fields": [_field_summary(f) for f in spec.oauth_setup_fields],
         # Label, example and help for each ``mcp_env_keys`` entry.
         "config_fields": [_field_summary(f) for f in spec.config_schema],
+        # GAIA can create the credential itself (see the /generate route),
+        # so the tile offers "Generate" beside the paste field.
+        "can_generate": spec.mcp_mint is not None,
     }
 
 
@@ -603,11 +829,18 @@ def _field_summary(f: ConfigField) -> Dict[str, Any]:
 # ─────────────────────────────────────────────────────────────────
 
 
-@router.get("")
-@router.get("/")
+@router.get("", response_model=ConnectorListResponse, response_model_exclude_unset=True)
+@router.get(
+    "/", response_model=ConnectorListResponse, response_model_exclude_unset=True
+)
 async def list_connectors() -> Dict[str, Any]:
     """Return catalog specs merged with live state for all connectors."""
     specs = REGISTRY.all()
+    try:
+        specs = specs + custom_mcp_specs()
+    except ConnectorsError as exc:
+        # An unreadable mcp_servers.json must not hide the catalog.
+        logger.warning("connectors-list: user-added MCP servers not listed: %s", exc)
     # Every summary reads the same ledger; a corrupt one is fixed by deleting it, so name it.
     ledger_cause: Dict[str, Any] = {}
     try:
@@ -643,11 +876,14 @@ async def connector_events() -> StreamingResponse:
 
     Event types:
       - ``connector.configured``        ({connector_id, account_id})
-      - ``connector.disconnected``      ({connector_id})
+      - ``connector.disconnected``      ({connector_id, account_id?,
+        account_email?, remaining_accounts, revoke_*})
+      - ``connector.account.changed``   ({connector_id, account_id, is_default})
       - ``connector.tested``            ({connector_id, ok, detail})
       - ``connector.enabled``           ({connector_id})
       - ``connector.disabled``          ({connector_id})
-      - ``connector.oauth.completed``   ({connector_id, account_email})
+      - ``connector.oauth.completed``   ({connector_id, account_email,
+        account_id, added, is_default, requested_account_id})
       - ``connector.oauth.error``       ({connector_id, error})
       - ``connector.grant.changed``     ({connector_id, agent_id, scopes})
       - ``connector.activation.changed`` ({connector_id, agent_id, active})
@@ -669,7 +905,7 @@ async def connector_events() -> StreamingResponse:
     )
 
 
-@router.get("/_debug")
+@router.get("/_debug", dependencies=[Depends(refuse_on_device_listener)])
 async def debug_state() -> Dict[str, Any]:
     """Diagnostics endpoint, gated by ``GAIA_DEBUG=1``."""
     if os.environ.get("GAIA_DEBUG") != "1":
@@ -677,12 +913,14 @@ async def debug_state() -> Dict[str, Any]:
 
     from gaia.connectors.providers import _registry as provider_registry
 
+    # Resolved now, like every grant write; the import-time constant goes stale.
+    grants_file = _grants_path()
     grants_writable = False
     try:
-        GRANTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        grants_writable = os.access(str(GRANTS_FILE.parent), os.W_OK)
-    except OSError:
-        pass
+        grants_file.parent.mkdir(parents=True, exist_ok=True)
+        grants_writable = os.access(str(grants_file.parent), os.W_OK)
+    except OSError as e:
+        logger.warning("Grants folder %s is not usable: %s", grants_file.parent, e)
 
     # Derive configured ids live by walking the catalog and asking the
     # source-of-truth store for each type.
@@ -696,7 +934,7 @@ async def debug_state() -> Dict[str, Any]:
         "provider_registered": "google" in provider_registry,
         "env_var_present": bool(os.environ.get("GAIA_GOOGLE_CLIENT_ID")),
         "keyring_backend_class": type(keyring.get_keyring()).__name__,
-        "grants_path": str(GRANTS_FILE),
+        "grants_path": str(grants_file),
         "grants_path_writable": grants_writable,
         "in_flight_flow_count": len(_flow_pending),
         "catalog_size": len(REGISTRY.all()),
@@ -704,7 +942,9 @@ async def debug_state() -> Dict[str, Any]:
     }
 
 
-@router.get("/agent-mcps")
+@router.get(
+    "/agent-mcps", response_model=AgentMcpsResponse, response_model_exclude_unset=True
+)
 async def list_agent_mcps(request: Request) -> Dict[str, Any]:
     """Return MCP servers declared by custom-Python agents (#1020).
 
@@ -804,12 +1044,15 @@ def _eval_mailbox_state() -> Dict[str, Any]:
     }
 
 
-@router.get("/eval-mailbox")
+@router.get("/eval-mailbox", dependencies=[Depends(refuse_on_device_listener)])
 async def get_eval_mailbox() -> Dict[str, Any]:
     return _eval_mailbox_state()
 
 
-@router.post("/eval-mailbox", dependencies=[Depends(_require_ui_header)])
+@router.post(
+    "/eval-mailbox",
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+)
 async def set_eval_mailbox(body: EvalMailboxRequest) -> Dict[str, Any]:
     """Attach or detach the fixture for sessions that start reading mail next."""
     from gaia.agents.tools._email import fixture
@@ -819,17 +1062,31 @@ async def set_eval_mailbox(body: EvalMailboxRequest) -> Dict[str, Any]:
     return _eval_mailbox_state()
 
 
-@router.get("/{connector_id}/grants")
+@router.get(
+    "/{connector_id}/grants",
+    response_model=ConnectorGrantsResponse,
+    response_model_exclude_unset=True,
+)
 async def get_grants(connector_id: str) -> Dict[str, Any]:
     return {"grants": list_agent_grants(connector_id)}
 
 
-@router.get("/{connector_id}/activations")
+@router.get(
+    "/{connector_id}/activations",
+    response_model=ConnectorActivationsResponse,
+    response_model_exclude_unset=True,
+)
 async def get_activations(connector_id: str) -> Dict[str, Any]:
+    if _custom_spec(connector_id) is not None:
+        return {"activations": effective_activations(connector_id)}
     return {"activations": list_agent_activations(connector_id)}
 
 
-@router.get("/{connector_id}")
+@router.get(
+    "/{connector_id}",
+    response_model=ConnectorSummary,
+    response_model_exclude_unset=True,
+)
 async def get_connector(connector_id: str) -> Dict[str, Any]:
     try:
         return _connector_summary(connector_id)
@@ -853,7 +1110,12 @@ async def get_connector(connector_id: str) -> Dict[str, Any]:
 # ─────────────────────────────────────────────────────────────────
 
 
-@router.post("/{connector_id}/configure", dependencies=[Depends(_require_ui_header)])
+@router.post(
+    "/{connector_id}/configure",
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=ConnectorConfigureResponse,
+    response_model_exclude_unset=True,
+)
 async def configure_connector(
     request: Request, connector_id: str, body: ConfigureRequest
 ) -> Dict[str, Any]:
@@ -891,12 +1153,59 @@ async def configure_connector(
     return result
 
 
-@router.post("/{connector_id}/test", dependencies=[Depends(_require_ui_header)])
+@router.post(
+    "/{connector_id}/generate",
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+)
+async def generate_connector_credential(connector_id: str) -> Dict[str, Any]:
+    """Create a connector's credential, store it, and return it once.
+
+    The returned ``key`` is the only time it leaves the keyring: the UI shows
+    it for the user to copy, then drops it. Minting over an existing key is
+    refused with 409 — a new key is a new owner.
+    """
+    spec = _spec_for(connector_id)
+    if spec.mcp_mint is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{connector_id!r} does not support generating a credential. "
+                "Paste one instead."
+            ),
+        )
+    # A connect-time mint needs the key store, which may have locked itself.
+    retry_keyring()
+    try:
+        result = await generate(connector_id)
+    except KeyError:
+        raise HTTPException(
+            status_code=404, detail=f"Unknown connector: {connector_id!r}"
+        )
+    except ConnectorsError as e:
+        raise _raise_http_for(e) from e
+
+    await _emitter.emit(
+        "connector.configured",
+        {"connector_id": connector_id, "account_id": None},
+    )
+    return result
+
+
+@router.post(
+    "/{connector_id}/test",
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=ConnectorTestResponse,
+    response_model_exclude_unset=True,
+)
 async def test_connector(connector_id: str) -> Dict[str, Any]:
     """Run the health check for a connector."""
     retry_keyring()
     try:
-        result = await health_check(connector_id)
+        custom = _custom_spec(connector_id)
+        if custom is not None:
+            result = await _HANDLER_REGISTRY["mcp_server"].test(custom)
+        else:
+            result = await health_check(connector_id)
     except KeyError:
         raise HTTPException(
             status_code=404, detail=f"Unknown connector: {connector_id!r}"
@@ -918,10 +1227,19 @@ async def test_connector(connector_id: str) -> Dict[str, Any]:
 @router.delete(
     "/{connector_id}", status_code=204, dependencies=[Depends(_require_ui_header)]
 )
-async def disconnect_connector(connector_id: str) -> Response:
-    """Disconnect a connector — removes credentials and (for MCP) removes from mcp_servers.json."""
+async def disconnect_connector(
+    connector_id: str, all_accounts: bool = Query(False, alias="all")
+) -> Response:
+    """Disconnect a connector — removes credentials and (for MCP) removes it
+    from mcp_servers.json.
+
+    An OAuth connector with several accounts answers 409
+    ``account_choice_required`` with the ``choices``: remove one with
+    ``DELETE /{connector_id}/accounts/{account_id}``, or every one with
+    ``?all=true``.
+    """
     try:
-        revoke_result = await disconnect(connector_id)
+        revoke_result = await disconnect(connector_id, all_accounts=all_accounts)
     except KeyError:
         raise HTTPException(
             status_code=404, detail=f"Unknown connector: {connector_id!r}"
@@ -940,6 +1258,68 @@ async def disconnect_connector(connector_id: str) -> Response:
     return Response(status_code=204)
 
 
+@router.delete(
+    "/{connector_id}/accounts/{account_id}",
+    status_code=204,
+    dependencies=[Depends(_require_ui_header)],
+)
+async def disconnect_account(connector_id: str, account_id: str) -> Response:
+    """Disconnect one account of an OAuth connector (``account_id`` is its
+    stable id or address). The other accounts keep working, and agent grants
+    are kept until the last account goes."""
+    try:
+        revoke_result = await disconnect(connector_id, account_id=account_id)
+    except KeyError:
+        raise HTTPException(
+            status_code=404, detail=f"Unknown connector: {connector_id!r}"
+        )
+    except ConnectorsError as e:
+        raise _raise_http_for(e) from e
+
+    await _emitter.emit(
+        "connector.disconnected",
+        {"connector_id": connector_id, **(revoke_result or {})},
+    )
+    return Response(status_code=204)
+
+
+@router.patch(
+    "/{connector_id}/accounts/{account_id}",
+    dependencies=[Depends(_require_ui_header)],
+)
+async def update_account(
+    connector_id: str, account_id: str, body: AccountUpdateRequest
+) -> Dict[str, Any]:
+    """Make one account the connector's default. Returns ``{"accounts": [...]}``."""
+    if not body.is_default:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "is_default can only be set to true. To change the default, "
+                "make another account the default."
+            ),
+        )
+    if connector_id not in REGISTRY:
+        raise HTTPException(
+            status_code=404, detail=f"Unknown connector: {connector_id!r}"
+        )
+    try:
+        chosen = await asyncio.to_thread(
+            connections.set_default_account, connector_id, account_id
+        )
+    except ConnectorsError as e:
+        raise _raise_http_for(e) from e
+    await _emitter.emit(
+        "connector.account.changed",
+        {
+            "connector_id": connector_id,
+            "account_id": chosen.account_id,
+            "is_default": True,
+        },
+    )
+    return {"accounts": [a.to_dict() for a in list_accounts(connector_id)]}
+
+
 async def _set_connector_enabled(connector_id: str, enabled: bool) -> Dict[str, Any]:
     """Shared implementation for ``POST /{id}/enable`` and ``POST /{id}/disable``.
 
@@ -950,12 +1330,7 @@ async def _set_connector_enabled(connector_id: str, enabled: bool) -> Dict[str, 
     On success, emits ``connector.enabled`` or ``connector.disabled`` on the
     SSE stream and returns the updated connector summary.
     """
-    try:
-        spec = REGISTRY.get(connector_id)
-    except KeyError:
-        raise HTTPException(
-            status_code=404, detail=f"Unknown connector: {connector_id!r}"
-        )
+    spec = _spec_for(connector_id)
 
     if spec.type != "mcp_server":
         raise HTTPException(
@@ -989,19 +1364,34 @@ async def _set_connector_enabled(connector_id: str, enabled: bool) -> Dict[str, 
     return _connector_summary(connector_id)
 
 
-@router.post("/{connector_id}/enable", dependencies=[Depends(_require_ui_header)])
+@router.post(
+    "/{connector_id}/enable",
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=ConnectorSummary,
+    response_model_exclude_unset=True,
+)
 async def enable_connector(connector_id: str) -> Dict[str, Any]:
-    """Enable a previously-disabled MCP connector. Tools materialize live."""
+    """Enable a previously-disabled MCP connector; open chats get it next message."""
     return await _set_connector_enabled(connector_id, True)
 
 
-@router.post("/{connector_id}/disable", dependencies=[Depends(_require_ui_header)])
+@router.post(
+    "/{connector_id}/disable",
+    dependencies=[Depends(_require_ui_header)],
+    response_model=ConnectorSummary,
+    response_model_exclude_unset=True,
+)
 async def disable_connector(connector_id: str) -> Dict[str, Any]:
     """Disable a configured MCP connector without clearing its credentials."""
     return await _set_connector_enabled(connector_id, False)
 
 
-@router.post("/{connector_id}/authorize", dependencies=[Depends(_require_ui_header)])
+@router.post(
+    "/{connector_id}/authorize",
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=ConnectorAuthorizeResponse,
+    response_model_exclude_unset=True,
+)
 async def authorize(
     request: Request, connector_id: str, body: AuthorizeRequest
 ) -> Dict[str, Any]:
@@ -1012,6 +1402,12 @@ async def authorize(
     OAuth exchange succeeds — connecting a mailbox grants it to the email agent
     in the same flow (#2117). Scope resolution happens up front so an unknown
     or non-declaring agent fails the request before any browser step.
+
+    ``add_account: true`` shows the provider's account picker to add another
+    account. ``account: "<account_id or address>"`` reconnects that account.
+    Whichever account signs in, an existing one is updated in place and a new
+    one is added; ``connector.oauth.completed`` names it (``account_id``) and
+    says whether it was ``added``.
     """
     retry_keyring()
     grant_map = _resolve_grant_scopes(request, connector_id, body.grant_agents)
@@ -1020,6 +1416,8 @@ async def authorize(
             connector_id,
             scopes=_signin_scopes(connector_id, body.scopes, grant_map),
             grant_agents=grant_map or None,
+            add_account=body.add_account,
+            account=body.account,
         )
     except ConnectorsError as e:
         raise _raise_http_for(e) from e
@@ -1031,7 +1429,10 @@ _device_poll_tasks: set = set()
 
 
 @router.post(
-    "/{connector_id}/authorize-device", dependencies=[Depends(_require_ui_header)]
+    "/{connector_id}/authorize-device",
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=ConnectorDeviceAuthResponse,
+    response_model_exclude_unset=True,
 )
 async def authorize_device(
     request: Request, connector_id: str, body: AuthorizeRequest
@@ -1053,7 +1454,10 @@ async def authorize_device(
     grant_map = _resolve_grant_scopes(request, connector_id, body.grant_agents)
     try:
         info = await connections.start_device_flow(
-            connector_id, scopes=_signin_scopes(connector_id, body.scopes, grant_map)
+            connector_id,
+            scopes=_signin_scopes(connector_id, body.scopes, grant_map),
+            add_account=body.add_account,
+            account=body.account,
         )
     except ConnectorsError as e:
         raise _raise_http_for(e) from e
@@ -1068,6 +1472,7 @@ async def authorize_device(
                 interval=info["interval"],
                 expires_in=info["expires_in"],
                 grant_agents=grant_map or None,
+                intent=info["intent"],
             )
         except ConnectorsError as e:
             await _emitter.emit(
@@ -1110,8 +1515,28 @@ async def cancel_flow_endpoint(flow_id: str) -> Response:
     return Response(status_code=204)
 
 
+class GrantSaved(WireModel):
+    """The agent's grant on the connector, as saved."""
+
+    connector_id: str
+    agent_id: str
+    scopes: List[str]
+
+
+class ActivationSaved(WireModel):
+    """The agent is active on the connector; ``auto_granted`` when a grant was made too."""
+
+    connector_id: str
+    agent_id: str
+    active: Literal[True]
+    auto_granted: bool
+
+
 @router.put(
-    "/{connector_id}/grants/{agent_id:path}", dependencies=[Depends(_require_ui_header)]
+    "/{connector_id}/grants/{agent_id:path}",
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=GrantSaved,
+    response_model_exclude_unset=True,
 )
 async def put_grant(
     connector_id: str, agent_id: str, body: GrantRequest
@@ -1163,7 +1588,9 @@ async def delete_grant(connector_id: str, agent_id: str) -> Response:
 
 @router.put(
     "/{connector_id}/activations/{agent_id:path}",
-    dependencies=[Depends(_require_ui_header)],
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=ActivationSaved,
+    response_model_exclude_unset=True,
 )
 async def put_activation(
     connector_id: str, agent_id: str, body: ActivationRequest
@@ -1209,7 +1636,7 @@ async def put_activation(
 @router.delete(
     "/{connector_id}/activations/{agent_id:path}",
     status_code=204,
-    dependencies=[Depends(_require_ui_header)],
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
 )
 async def delete_activation(connector_id: str, agent_id: str) -> Response:
     """Deactivate ``agent_id`` for ``connector_id``. Idempotent.
@@ -1238,8 +1665,24 @@ async def delete_activation(connector_id: str, agent_id: str) -> Response:
 # ─────────────────────────────────────────────────────────────────
 
 
+def _require_oauth_provider(provider: str) -> None:
+    """404 for a name that isn't an OAuth connector, before the keyring is touched."""
+    from gaia.connectors.providers import _registry as provider_registry
+
+    known = {s.id for s in REGISTRY.all() if s.type == "oauth_pkce"}
+    known |= set(provider_registry)
+    if provider not in known:
+        shown = provider if len(provider) <= 80 else provider[:80] + "…"
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown OAuth provider {shown!r}. Known: {sorted(known)}",
+        )
+
+
 @forwarded_router.post(
-    "/{provider}", status_code=201, dependencies=[Depends(_require_ui_header)]
+    "/{provider}",
+    status_code=201,
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
 )
 async def forward_connection(
     request: Request, provider: str, body: ForwardConnectionRequest
@@ -1258,6 +1701,7 @@ async def forward_connection(
     requirement for ``provider`` is rejected with 400 ``agent_declares_no_scopes``
     rather than silently granting it zero required scopes.
     """
+    _require_oauth_provider(provider)
     # A host that forwards mail only must keep working without calendar scope.
     grant_map = _resolve_grant_scopes(
         request, provider, body.grant_agents, enforced_only=True
@@ -1298,9 +1742,16 @@ async def list_forwarded_connections() -> Dict[str, Any]:
 
 
 @forwarded_router.get("/{provider}")
-async def get_forwarded_connection(provider: str) -> Dict[str, Any]:
-    """Return one connection's metadata, or 404 — secrets omitted (AC4)."""
-    entry = connections.get_connection(provider)
+async def get_forwarded_connection(
+    provider: str, account: Optional[str] = None
+) -> Dict[str, Any]:
+    """Return one connected account's metadata (the default account unless
+    ``?account=<account_id or address>`` names another), or 404 — secrets
+    omitted (AC4)."""
+    try:
+        entry = connections.get_connection(provider, account)
+    except ConnectorsError as e:
+        raise _raise_http_for(e) from e
     if entry is None:
         raise HTTPException(
             status_code=404, detail=f"No connection for provider {provider!r}"
@@ -1312,18 +1763,21 @@ async def get_forwarded_connection(provider: str) -> Dict[str, Any]:
     "/{provider}", status_code=204, dependencies=[Depends(_require_ui_header)]
 )
 async def revoke_forwarded_connection(provider: str) -> Response:
-    """Revoke a forwarded connection: clear the refresh token, the forwarded
-    OAuth client credentials, every per-agent grant, and the cached provider /
-    token state (AC4). Idempotent."""
+    """Revoke a forwarded connection: clear every account's refresh token, the
+    forwarded OAuth client credentials, every per-agent grant, and the cached
+    provider / token state (AC4). Idempotent."""
     from gaia.connectors.grants import revoke_all_grants_for
     from gaia.connectors.providers import _registry as _provider_registry
     from gaia.connectors.store import clear_provider_credentials
     from gaia.connectors.tokens import _cache as _token_cache
 
+    _require_oauth_provider(provider)
     # #2591: call the async core directly — this handler is already on the
     # event loop, and ``revoke_connection``'s sync wrapper would raise
     # rather than let a nested loop deadlock.
-    revoke_result = await connections.revoke_connection_async(provider)
+    revoke_result = await connections.revoke_connection_async(
+        provider, all_accounts=True
+    )
     clear_provider_credentials(provider)
     revoke_all_grants_for(provider)
     _provider_registry.pop(provider, None)

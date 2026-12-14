@@ -193,6 +193,7 @@ class TestBuildPlan:
             gaia / "core",
             gaia / "app-core",
             gaia / "traces",
+            gaia / "email",
             gaia / "host",
         ]
         assert plan.stop_daemon
@@ -1732,6 +1733,17 @@ class TestInstallerLeftovers:
         assert not (gaia / "traces").exists()
         assert (gaia / "mcp_servers.json").exists()
 
+    def test_purge_removes_the_removed_email_agents_data(self, installer_home):
+        old = installer_home / ".gaia" / "email"
+        old.mkdir()
+        (old / "state.db").write_text("jobs")
+        (old / "memory.db").write_text("memory")
+
+        exit_code = uc.run(_ns(purge=True, yes=True), printer=_Capture())
+
+        assert exit_code == uc.EXIT_OK
+        assert not old.exists()
+
     def test_dry_run_lists_leftovers_and_changes_nothing(self, installer_home):
         zshrc = installer_home / ".zshrc"
         original = _RC_BEFORE + _installer_block(_current_dirs(installer_home))
@@ -2110,6 +2122,7 @@ _USER_DATA_DIRS = (
     "cache/rag",
     "logs",
     "seeder",
+    "backend-pids",
 )
 
 
@@ -2372,6 +2385,29 @@ class TestCredentialStore:
         }
         assert "[removed] GAIA's sign-ins and API keys" in captured.text
 
+    def test_every_connected_account_is_cleared(self, recording_keyring):
+        from gaia.connectors import accounts, store
+
+        backend, _services = recording_keyring
+        for sub, email in (("alice", "alice@example.com"), ("bob", "bob@example.com")):
+            accounts.save_signed_in_account(
+                "google",
+                account_id=sub,
+                email=email,
+                refresh_token=f"rt-{sub}",
+                scopes=["openid"],
+                client_id_hash="h",
+            )
+        assert len(accounts.list_accounts("google")) == 2
+
+        assert _REAL_CLEAR_CREDENTIALS(printer=_Capture()) is True
+
+        assert accounts.list_accounts("google") == []
+        assert not any(
+            service == store.SERVICE_NAME and user.startswith("google:")
+            for service, user in backend._store
+        )
+
     @pytest.mark.parametrize("module", ["fail", "null"])
     def test_no_usable_credential_store_is_a_skip_not_an_error(self, module):
         """Headless Linux has keyring but no backend; nothing was saved there."""
@@ -2393,13 +2429,13 @@ class TestCredentialStore:
     def test_a_store_failure_is_reported_not_swallowed(
         self, recording_keyring, monkeypatch
     ):
-        from gaia.connectors import store
+        from gaia.connectors import accounts
         from gaia.connectors.errors import ConnectorsError
 
         def _boom(provider, **kwargs):
             raise ConnectorsError("keychain locked")
 
-        monkeypatch.setattr(store, "delete_connection", _boom)
+        monkeypatch.setattr(accounts, "delete_connection", _boom)
         captured = _Capture()
 
         assert _REAL_CLEAR_CREDENTIALS(printer=captured) is False
@@ -2470,3 +2506,77 @@ class TestTheLemonadeCheckDidNotRun:
         assert exit_code == uc.EXIT_FS_ERROR, captured.text
         assert "completed with errors" in captured.text
         assert "gaia uninstall: done." not in captured.text
+
+
+class TestPurgeDesktopBrowserData:
+    """The desktop app's browser pane keeps website sign-ins outside ~/.gaia."""
+
+    def _seed(self, fake_home):
+        app_data = uc._desktop_app_data_dirs(fake_home)[0]
+        partition = app_data / "Partitions" / "gaia-browser-pane"
+        (partition / "Network").mkdir(parents=True)
+        (partition / "Network" / "Cookies").write_text("session=abc")
+        recent = app_data / "browser-pane-recent.json"
+        recent.write_text("[]")
+        # The app's own settings in the same folder are not the browser's.
+        (app_data / "Preferences").write_text("{}")
+        return app_data, partition, recent
+
+    def test_purge_removes_the_browser_pane_sign_ins(self, fake_home):
+        _seed_gaia_tree(fake_home)
+        app_data, partition, recent = self._seed(fake_home)
+        captured = _Capture()
+
+        exit_code = uc.run(_ns(purge=True, yes=True), printer=captured, home=fake_home)
+
+        assert exit_code == uc.EXIT_OK, captured.text
+        assert not partition.exists()
+        assert not recent.exists()
+        assert (app_data / "Preferences").exists()
+
+    def test_purge_plan_lists_them_and_venv_does_not(self, fake_home):
+        _, partition, recent = self._seed(fake_home)
+        purge = uc.build_plan(
+            venv=False,
+            purge=True,
+            purge_lemonade=False,
+            purge_models=False,
+            home=fake_home,
+        )
+        assert partition in purge.unique_paths()
+        assert recent in purge.unique_paths()
+        venv = uc.build_plan(
+            venv=True,
+            purge=False,
+            purge_lemonade=False,
+            purge_models=False,
+            home=fake_home,
+        )
+        assert partition not in venv.unique_paths()
+
+    def test_purge_of_another_gaia_home_leaves_them(self, fake_home, monkeypatch):
+        _, partition, _ = self._seed(fake_home)
+        other = fake_home / "portable-gaia"
+        other.mkdir()
+        (other / "config.json").write_text("{}")
+        monkeypatch.setenv("GAIA_HOME", str(other))
+        plan = uc.build_plan(
+            venv=False,
+            purge=True,
+            purge_lemonade=False,
+            purge_models=False,
+            home=fake_home,
+        )
+        assert partition not in plan.unique_paths()
+
+    def test_purge_removes_the_agent_browser_saved_sessions(self, fake_home):
+        sessions = fake_home / ".gaia" / "browser" / "sessions"
+        sessions.mkdir(parents=True)
+        (sessions / "example.com.enc").write_text("ciphertext")
+        _seed_gaia_tree(fake_home)
+
+        assert (
+            uc.run(_ns(purge=True, yes=True), printer=_Capture(), home=fake_home) == 0
+        )
+
+        assert not (fake_home / ".gaia" / "browser").exists()

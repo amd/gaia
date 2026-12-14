@@ -24,6 +24,14 @@ function tool(id: number, name: string, opts: Partial<AgentStep> = {}): Activity
 
 afterEach(() => act(() => useChatStore.getState().setLocale('en')));
 
+describe("GAIA's own steps", () => {
+    it('names the attach step in the UI language, not by its English narration', () => {
+        const step = tool(1, 'index_documents', { narration: 'Indexing documents', active: true, success: undefined, result: undefined });
+        expect(toolRowText(step)).toBe('Adding documents');
+        expect(plain(toolRowText(step, ar))).toBe('إضافة المستندات (Adding documents)');
+    });
+});
+
 describe('folded-run summary', () => {
     const rows = [tool(1, 'index_documents'), tool(2, 'query_specific_file'), tool(3, 'query_specific_file')];
 
@@ -92,6 +100,15 @@ describe('thought label', () => {
     ])('live %s, %s ms', (live, ms, label) => {
         expect(plain(thoughtLabel(live, ms, ar))).toBe(label);
     });
+});
+
+it('renders a failed skill reload in Arabic in the timeline', () => {
+    act(() => useChatStore.getState().setLocale('ar'));
+    const label = "Skill 'meeting-notes' was not restored after settings changed: its files could not be found. Reload it if needed.";
+    const warning: AgentStep = { id: 1, type: 'status', label, success: false, timestamp: 1 };
+    render(<AgentActivity steps={[warning]} isActive={false} />);
+    expect(screen.getByRole('status')).toHaveTextContent('تعذّر العثور على ملفاتها');
+    expect(screen.getByRole('status')).toHaveTextContent('meeting-notes');
 });
 
 describe('tool rows', () => {

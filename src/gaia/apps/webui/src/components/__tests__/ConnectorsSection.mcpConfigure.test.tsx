@@ -10,6 +10,7 @@ vi.mock('../../services/api', () => ({
     listAgentMcps: vi.fn(),
     getConnector: vi.fn(),
     configureConnector: vi.fn(),
+    generateConnectorCredential: vi.fn(),
     disconnectConnector: vi.fn(),
     enableConnector: vi.fn(),
     disableConnector: vi.fn(),
@@ -186,7 +187,7 @@ describe('MCP connector configure panel', () => {
         }
     });
 
-    it('shows the field label, help and setup link from the catalog', async () => {
+    it('walks through the Slack setup in steps, with the catalog link and label', async () => {
         const row = mcpRow({
             id: 'mcp-slack',
             display_name: 'Slack',
@@ -211,10 +212,11 @@ describe('MCP connector configure panel', () => {
             'href',
             'https://api.slack.com/apps?new_app=1&manifest_json=%7B%7D',
         );
-        expect(screen.getByRole('link', { name: 'guide' })).toHaveAttribute(
-            'href',
-            'https://amd-gaia.ai/docs/connectors/slack',
-        );
+        expect(screen.getAllByRole('link', { name: /Create Slack app/ })).toHaveLength(1);
+        expect(screen.getByText('Copy the bot token')).toBeInTheDocument();
+        expect(screen.getByText('Invite the bot to your channels')).toBeInTheDocument();
+        // The steps replace the catalog hint, so it isn't shown twice.
+        expect(screen.queryByText(/Click/)).toBeNull();
         expect(screen.queryByText(/\*\*/)).toBeNull();
     });
 
@@ -326,6 +328,24 @@ describe('MCP connector configure panel', () => {
         expect(within(tile).queryByText('Connected')).not.toBeInTheDocument();
     });
 
+    it('says Connected only once a check has started the server (#8360)', async () => {
+        let finish: (r: { ok: boolean; detail: string }) => void = () => {};
+        mocked.testConnector.mockReturnValue(new Promise((resolve) => { finish = resolve; }) as never);
+        await openTile(mcpRow({ id: 'mcp-memory', display_name: 'Memory', configured: true }));
+        const tile = document.querySelector('[data-connector-id="mcp-memory"]') as HTMLElement;
+        const status = () => tile.querySelector('.connector-status')?.textContent;
+
+        // Turned on, but nothing has started it yet.
+        expect(status()).toBe('Turned on');
+        expect(within(tile).queryByText('Connected')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Check' }));
+        await waitFor(() => expect(status()).toBe('Checking…'));
+
+        finish({ ok: true, detail: 'started, 1 tool' });
+        await waitFor(() => expect(status()).toBe('Connected'));
+    });
+
     it('does not blame the token when the server was only slow to start', async () => {
         mocked.testConnector.mockResolvedValue({
             ok: false,
@@ -419,4 +439,91 @@ describe('MCP connector configure panel', () => {
 
         expect(screen.queryByRole('button', { name: 'Check' })).not.toBeInTheDocument();
     });
+
+    it('gives a server the user added an on/off switch and Check, but no setup or Disconnect', async () => {
+        await openTile(
+            mcpRow({ id: 'toy', display_name: 'toy', configured: true, custom: true, activations: { 'installed:gaia': true } }),
+        );
+
+        expect(screen.getByText(/You added this server in/)).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: /this MCP server/ })).toBeChecked();
+        expect(screen.getByRole('button', { name: 'Check' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Disconnect' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Personalize/ })).not.toBeInTheDocument();
+    });
+
+    it('offers to generate a Cloudish key, then shows it once', async () => {
+        const row = mcpRow({
+            id: 'mcp-cloudish',
+            display_name: 'Cloudish',
+            can_generate: true,
+            mcp_env_keys: ['CLOUDISH_API_KEY'],
+            config_fields: [cloudishKeyField],
+        });
+        mocked.generateConnectorCredential.mockResolvedValue({ key: 'cld_minted' });
+        // The connector is configured the moment the key is stored.
+        mocked.getConnector.mockResolvedValue({ ...row, configured: true });
+        await openTile(row);
+
+        expect(
+            screen.getByLabelText('Cloudish API key (optional, saved in keyring)'),
+        ).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Generate a new key' }));
+
+        expect(await screen.findByText('cld_minted')).toBeInTheDocument();
+        expect(mocked.generateConnectorCredential).toHaveBeenCalledWith('mcp-cloudish');
+        expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+    });
+
+    it('does not offer to generate a key once one is stored', async () => {
+        await openTile(
+            mcpRow({
+                id: 'mcp-cloudish',
+                display_name: 'Cloudish',
+                configured: true,
+                can_generate: true,
+                mcp_env_keys: ['CLOUDISH_API_KEY'],
+                config_fields: [cloudishKeyField],
+            }),
+        );
+
+        expect(screen.queryByRole('button', { name: 'Generate a new key' })).toBeNull();
+    });
+
+    it('asks before disconnecting a connector whose key GAIA generated', async () => {
+        const row = mcpRow({
+            id: 'mcp-cloudish',
+            display_name: 'Cloudish',
+            configured: true,
+            can_generate: true,
+            mcp_env_keys: ['CLOUDISH_API_KEY'],
+            config_fields: [cloudishKeyField],
+        });
+        mocked.getConnector.mockResolvedValue(row);
+        await openTile(row);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+
+        const sheet = screen.getByRole('alertdialog');
+        expect(
+            within(sheet).getByText('Are you sure your API key is saved?'),
+        ).toBeInTheDocument();
+        expect(mocked.disconnectConnector).not.toHaveBeenCalled();
+
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Disconnect' }));
+        await waitFor(() =>
+            expect(mocked.disconnectConnector).toHaveBeenCalledWith('mcp-cloudish'),
+        );
+    });
 });
+
+const cloudishKeyField = {
+    key: 'CLOUDISH_API_KEY',
+    label: 'Cloudish API key (optional, saved in keyring)',
+    kind: 'secret' as const,
+    required: true,
+    placeholder: 'cld_…',
+    help_md: '',
+    prefix: 'cld_',
+};

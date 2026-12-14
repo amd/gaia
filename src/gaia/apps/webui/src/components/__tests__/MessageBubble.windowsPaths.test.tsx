@@ -26,6 +26,23 @@ function textOf(content: string, role: Message['role'] = 'assistant'): string {
     return container.querySelector('.md-content')?.textContent ?? '';
 }
 
+/**
+ * Times *content* against the same text with forward slashes, rendered first
+ * on this runner: that renders as many path chips but never reaches the
+ * backslash restore, so a slow runner raises both and only a backtracking
+ * path scan pulls them apart. The old 2 s ceiling stays as the floor.
+ */
+function expectNoSlowerThanItsControl(content: string, role: Message['role'] = 'assistant'): void {
+    const timed = (text: string) => {
+        const started = performance.now();
+        textOf(text, role);
+        return performance.now() - started;
+    };
+    const control = timed(content.split('\\').join('/'));
+    const elapsed = timed(content);
+    expect(elapsed).toBeLessThan(Math.max(2000, control * 4 + 500));
+}
+
 describe('Windows paths in prose keep their backslashes', () => {
     it('keeps the backslash before a dot-folder', () => {
         expect(textOf('The details are in this log folder: C:\\Users\\me\\.gaia\\logs')).toBe(
@@ -100,9 +117,7 @@ describe('Windows paths in prose keep their backslashes', () => {
         ['unclosed brackets', `C:\\${'a (b '.repeat(2000)}\\_x`],
         ['repeated drive letters', `${'C:\\a b '.repeat(2000)}\\_x`],
     ])('handles 2,000 %s quickly', (_label, content) => {
-        const started = performance.now();
-        textOf(content);
-        expect(performance.now() - started).toBeLessThan(2000);
+        expectNoSlowerThanItsControl(content);
     });
 
     it('ends a path at a space when the next word has no backslash', () => {
@@ -197,13 +212,13 @@ describe('a Windows path is one chip with its exact text', () => {
         expect(textOf(content, 'user')).toBe(content);
     });
 
-    it('keeps the path whole once its file is in the library', () => {
+    it('the whole path becomes one citation once its file is in the library', () => {
         useChatStore.setState({ documents: [{
             id: 'b', filename: 'budget.txt', filepath: PATH, file_size: 1, chunk_count: 1,
             indexed_at: '2026-01-01T00:00:00Z', last_accessed_at: null, sessions_using: 0, indexing_status: 'complete',
         }] });
-        expect(chips(`Please index "${PATH}" into my document library`)).toEqual([PATH]);
-        expect(chips(`Please index ${PATH} now`)).toEqual([PATH]);
+        expect(chips(`Please index "${PATH}" into my document library`)).toEqual(['budget.txt']);
+        expect(chips(`Please index ${PATH} now`)).toEqual(['budget.txt']);
     });
 
     it.each([
@@ -232,8 +247,6 @@ describe('a Windows path is one chip with its exact text', () => {
         ['double-spaced words with no backslash', `C:\\${'OneDrive  -  AMD  '.repeat(2000)}\\_x`],
         ['double-spaced folders', `C:\\${'a  b  -  c\\'.repeat(2000)}_x`],
     ])('handles 2,000 %s quickly', (_label, content) => {
-        const started = performance.now();
-        textOf(content, 'user');
-        expect(performance.now() - started).toBeLessThan(2000);
+        expectNoSlowerThanItsControl(content, 'user');
     });
 });

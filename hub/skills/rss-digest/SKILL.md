@@ -2,7 +2,7 @@
 name: rss-digest
 description: Read an RSS or Atom feed and summarize the newest entries. Use when the user gives a feed URL, asks what a blog or release feed has published lately, or wants a digest of a site that offers a feed.
 license: MIT
-version: 1.0.0
+version: 1.0.1
 metadata:
   gaia:
     security_tier: community
@@ -30,8 +30,8 @@ metadata:
 
 # RSS Digest
 
-The pack's one **tool-providing** skill. Every other starter skill is a
-procedure over tools the agent already has; this one ships its own code in
+A **tool-providing** skill. Most starter skills are procedures over tools
+the agent already has; this one ships its own code in
 `tools.py` and registers it as `rss-digest/fetch_rss`.
 
 It exists to show the shape: a manifest entry per `@tool` function, matching the

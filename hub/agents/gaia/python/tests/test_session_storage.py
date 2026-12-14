@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 import pytest
-from gaia_agent.session import SessionCorruptError, SessionManager
+from gaiapy.session import SessionCorruptError, SessionManager
 
 from gaia import config as gaia_config
 
@@ -105,7 +105,7 @@ def test_failed_write_keeps_previous_file(monkeypatch):
     def boom(*_args, **_kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr("gaia_agent.session.json.dump", boom)
+    monkeypatch.setattr("gaiapy.session.json.dump", boom)
     session.metadata = {"v": 2}
     assert manager.save_session(session) is False
 
@@ -161,21 +161,10 @@ def test_existing_path_permissions_file_is_left_alone(gaia_home):
     assert legacy.read_text(encoding="utf-8") == '{"/docs": {"allowed": true}}'
 
 
-@pytest.fixture
-def isolated_tool_registry():
-    from gaia.agents.base.tools import _TOOL_REGISTRY
-
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
-@pytest.mark.usefixtures("isolated_tool_registry")
 def test_agent_refuses_to_replace_corrupt_ui_session(gaia_home, work_cwd, monkeypatch):
     from unittest.mock import patch
 
-    from gaia_agent.chat_agent import ChatAgent, ChatAgentConfig
+    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
 
     monkeypatch.setenv("HOME", str(work_cwd.parent))
     sessions = gaia_home / "sessions"
@@ -185,8 +174,8 @@ def test_agent_refuses_to_replace_corrupt_ui_session(gaia_home, work_cwd, monkey
     before = path.read_text(encoding="utf-8")
 
     with (
-        patch("gaia_agent.chat_agent.RAGSDK"),
-        patch("gaia_agent.chat_agent.RAGConfig"),
+        patch("gaiapy.chat_agent.RAGSDK"),
+        patch("gaiapy.chat_agent.RAGConfig"),
         pytest.raises(SessionCorruptError),
     ):
         ChatAgent(
@@ -195,4 +184,28 @@ def test_agent_refuses_to_replace_corrupt_ui_session(gaia_home, work_cwd, monkey
             )
         )
 
+    assert path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.usefixtures("gaia_home")
+def test_a_gaiacpp_session_is_named_not_called_corrupt():
+    manager = SessionManager(auto_cleanup=False)
+    sid = "session-20261211-101010"
+    path = manager.session_dir / f"{sid}.json"
+    saved = {
+        "version": 1,
+        "id": sid,
+        "timestamp": "2026-12-11T10:10:10Z",
+        "messages": [{"role": "user", "content": "hello"}],
+    }
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    before = path.read_text(encoding="utf-8")
+
+    with pytest.raises(SessionCorruptError) as raised:
+        manager.load_session(sid)
+
+    message = str(raised.value)
+    assert str(path) in message
+    assert "native agent (gaiacpp)" in message
+    assert "corrupt" not in message and "delete" not in message
     assert path.read_text(encoding="utf-8") == before

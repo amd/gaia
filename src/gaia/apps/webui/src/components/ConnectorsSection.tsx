@@ -10,7 +10,7 @@
  */
 
 import ReactMarkdown from 'react-markdown';
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react';
 import {
     CheckCircle2,
     AlertCircle,
@@ -24,57 +24,23 @@ import * as api from '../services/api';
 import { SAFE_DISALLOWED_ELEMENTS, safeUrlTransform } from '../utils/markdown';
 import { useChatStore } from '../stores/chatStore';
 import { useConnectorsSSE } from '../hooks/useConnectorsSSE';
-import { ref, type MessageKey } from '../i18n/registry';
+import { ref } from '../i18n/registry';
 import { translator, useT, type Translate } from '../i18n/useT';
 import type { AgentMcpServer, ConnectorListEntry, ConnectorRow, UnavailableConnectorRow } from '../types';
+import { ConnectorGuide, hasConnectorGuide, showsFieldHint } from './ConnectorGuide';
 import { connectorDescription, connectorDescriptionBare, fieldHelp, fieldLabel, missingFieldsMessage } from '../utils/connectorText';
 import { personalizeSourceKind, requestPersonalize } from '../utils/connectorPersonalize';
+import { connectScopes, scopeLabel } from '../utils/connectorScopes';
 import { ConnectorTileMenu } from './ConnectorTileMenu';
+import { AccountAddress, ConnectorAccountList } from './ConnectorAccounts';
+import { accountChoices, needsSignIn, showsAccountList } from '../utils/connectorAccounts';
+import { openAuthUrl } from '../utils/openAuthUrl';
+import { ConfirmSheet } from './setup/ConfirmSheet';
 import { SettingsDisclosure } from './settings/SettingsDisclosure';
 import { ltrIn } from './setup/format';
 import './ConnectorsSection.css';
 
-// Human-readable labels for well-known OAuth scope URIs.
-// Unrecognised scopes fall back to the last path segment of the URI.
-const SCOPE_LABELS: Record<string, MessageKey> = {
-    'https://www.googleapis.com/auth/gmail.readonly': 'settings.connectors.scope.gmailRead',
-    'https://www.googleapis.com/auth/gmail.modify': 'settings.connectors.scope.gmailModify',
-    'https://www.googleapis.com/auth/gmail.send': 'settings.connectors.scope.gmailSend',
-    'https://www.googleapis.com/auth/gmail.compose': 'settings.connectors.scope.gmailCompose',
-    'https://www.googleapis.com/auth/calendar.readonly': 'settings.connectors.scope.calendarRead',
-    'https://www.googleapis.com/auth/calendar.events': 'settings.connectors.scope.calendarEvents',
-    'https://www.googleapis.com/auth/drive.readonly': 'settings.connectors.scope.driveRead',
-    'https://www.googleapis.com/auth/drive.file': 'settings.connectors.scope.driveFile',
-    'https://www.googleapis.com/auth/spreadsheets.readonly': 'settings.connectors.scope.sheetsRead',
-    'https://www.googleapis.com/auth/spreadsheets': 'settings.connectors.scope.sheets',
-    'openid': 'settings.connectors.scope.openid',
-    'https://www.googleapis.com/auth/userinfo.email': 'settings.connectors.scope.email',
-    'email': 'settings.connectors.scope.email',
-    'profile': 'settings.connectors.scope.profile',
-    'https://graph.microsoft.com/Mail.Read': 'settings.connectors.scope.gmailRead',
-    'https://graph.microsoft.com/Mail.ReadWrite': 'settings.connectors.scope.outlookMail',
-    'https://graph.microsoft.com/Mail.Send': 'settings.connectors.scope.outlookSend',
-    'https://graph.microsoft.com/Calendars.ReadWrite': 'settings.connectors.scope.outlookCalendar',
-    'https://graph.microsoft.com/Calendars.Read': 'settings.connectors.scope.outlookCalendarRead',
-    'https://graph.microsoft.com/User.Read': 'settings.connectors.scope.microsoftProfile',
-};
-
-/**
- * What Connect asks for. With agents to grant, nothing: the backend asks for
- * what they declare, not the connector's whole list (Drive, mail.modify).
- */
-export function connectScopes(
-    connector: Pick<ConnectorRow, 'available_scopes' | 'default_scopes'>,
-    grantAgents: string[],
-): string[] {
-    if (grantAgents.length > 0) return [];
-    return connector.available_scopes?.length ? connector.available_scopes : connector.default_scopes;
-}
-
-function scopeLabel(scope: string, t: Translate): string {
-    const key = SCOPE_LABELS[scope];
-    return key ? t(key) : scope.split(/[/.:]/).pop() ?? scope;
-}
+export { connectScopes };
 
 const SEARCH_ABOVE = 6;
 
@@ -166,9 +132,15 @@ function PersonalizeButton({ connector, primary, onStarted }: {
  * or ``null`` when the disconnect was a full, confirmed revoke and there is
  * nothing more to say (#2591 review — the Disconnect button previously
  * always implied a full revoke, even when only the local credential was
- * cleared). Mirrors the CLI wording in ``connectors/cli.py::_handle_disconnect``.
+ * cleared). A disconnect with nothing stored says so instead of claiming a
+ * revoke (#8607). An unreadable stored sign-in says so instead of claiming
+ * nothing was stored (#8713). Mirrors the CLI wording in
+ * ``connectors/cli.py::_handle_disconnect``.
  */
 function describeDisconnectOutcome(payload: Record<string, unknown>, t: Translate): string | null {
+    if (payload.nothing_stored) {
+        return t('settings.connectors.nothingStored');
+    }
     if (!('revoke_supported' in payload)) {
         // Handler type with no remote-revoke concept (e.g. MCP servers).
         return null;
@@ -176,7 +148,8 @@ function describeDisconnectOutcome(payload: Record<string, unknown>, t: Translat
     if (payload.revoke_supported && payload.revoked_remotely) {
         return null;
     }
-    if (payload.revoke_supported && !payload.revoked_remotely) {
+    if (payload.revoke_attempted) {
+        // The revoke ran and the provider did not confirm it.
         return t('settings.connectors.notRevoked', { reason: String(payload.revoke_error ?? t.bare('settings.advanced.unknown')) });
     }
     if (payload.revoke_error) {
@@ -245,7 +218,8 @@ export function ConnectorsSection() {
                 api.listAgentMcps(),
             ]);
             setConnectors(rows);
-            setConnectedAtLoad(new Set(rows.filter((c) => !('error' in c) && c.configured).map((c) => c.id)));
+            // An account whose sign-in expired is still the user's: it stays under "Connected".
+            setConnectedAtLoad(new Set(rows.filter((c) => !('error' in c) && (c.configured || !!c.accounts?.length)).map((c) => c.id)));
             setAgentMcps(mcps);
             setError(null);
         } catch (e) {
@@ -258,7 +232,8 @@ export function ConnectorsSection() {
     useEffect(() => { void load(); }, [load]);
 
     // The tile left the group it was in; keep it in view, and keep focus on it if it went with the tile.
-    useEffect(() => {
+    // A layout effect, so focus and scroll land in the commit that moves the tile, before paint.
+    useLayoutEffect(() => {
         if (!movedBack) return;
         const tile = [...document.querySelectorAll<HTMLElement>('.connector-tile')].find((el) => el.dataset.connectorId === movedBack);
         const header = tile?.querySelector<HTMLElement>('.connector-tile-header');
@@ -490,7 +465,33 @@ function ConnectorTile({
     const soleAgent = connector.type === 'mcp_server' ? soleMcpAgent(agents, connector.id) : null;
     // Status for the tile header (#1004): an unconfigured connector's group already says so,
     // so it only flags one that needs setup first.
+    const accounts = connector.accounts ?? [];
     const renderStatus = () => {
+        if (accounts.length > 1) {
+            const attention = accounts.filter(needsSignIn);
+            return (
+                <>
+                    <span className="connector-status ok">
+                        {attention.length === 0 && <CheckCircle2 size={12} />}
+                        {t.plural('settings.connectors.accountCount', accounts.length)}
+                    </span>
+                    {attention.length > 0 && (
+                        <span className="connector-status failed" role="status">
+                            <AlertCircle size={12} />
+                            {t(attention.some((a) => a.status === 'reauth_required') ? 'settings.connectors.signInExpired' : 'settings.connectors.notWorking')}
+                        </span>
+                    )}
+                </>
+            );
+        }
+        if (accounts.length === 1 && needsSignIn(accounts[0])) {
+            return (
+                <span className="connector-status failed" role="status">
+                    <AlertCircle size={12} />
+                    {t(accounts[0].status === 'reauth_required' ? 'settings.connectors.signInExpired' : 'settings.connectors.notWorking')}
+                </span>
+            );
+        }
         if (!connector.configured) {
             // Still in the "Connected" group it was listed in, so the row has to say it left.
             if (wasConnected) return <span className="connector-status idle" role="status">{t('settings.connectors.disconnected')}</span>;
@@ -505,10 +506,18 @@ function ConnectorTile({
         if (check?.state === 'failed' && !check.slow) {
             return <span className="connector-status failed" role="status">{t('settings.connectors.notWorking')}</span>;
         }
+        // An MCP server is only known to work once a check has started it.
+        if (connector.type === 'mcp_server' && check?.state !== 'ok') {
+            return (
+                <span className="connector-status idle" role="status">
+                    {t(check?.state === 'checking' ? 'settings.connectors.checkingShort' : 'settings.connectors.turnedOn')}
+                </span>
+            );
+        }
         return (
             <span className="connector-status ok">
                 <CheckCircle2 size={12} />
-                {connector.account_id ? <bdi dir="ltr">{connector.account_id}</bdi> : t('settings.connectors.connected')}
+                {connector.account_id ? <AccountAddress email={connector.account_id} max={40} /> : t('settings.connectors.connected')}
             </span>
         );
     };
@@ -549,7 +558,7 @@ function ConnectorTile({
                             onClearCheck={onClearCheck}
                         />
                     )}
-                    {connector.configured && connector.enabled !== false && (
+                    {connector.configured && connector.enabled !== false && !connector.custom && (
                         <div className={`connector-personalize${justConnected ? ' connector-personalize--offer' : ''}`} role={justConnected ? 'status' : undefined}>
                             <p>{t(justConnected ? 'settings.connectors.personalize.offer' : 'settings.connectors.personalize.tile', { source: personalizeSourceRef(connector), name: connector.display_name })}</p>
                             <PersonalizeButton connector={connector} primary={justConnected} onStarted={onPersonalizeStarted} />
@@ -623,20 +632,6 @@ function OAuthConfigureBody({
         return () => window.removeEventListener('focus', handleFocus);
     }, [onChanged]);
 
-    // Open the OAuth URL in a real browser (Electron prefers the system
-    // browser via the IPC bridge; fall back to window.open for the
-    // dev-server case).
-    const openAuthUrl = (url: string) => {
-        const anyWindow = window as unknown as {
-            gaia?: { openExternal?: (url: string) => void };
-        };
-        if (anyWindow.gaia?.openExternal) {
-            anyWindow.gaia.openExternal(url);
-        } else {
-            window.open(url, '_blank', 'noopener');
-        }
-    };
-
     const handleConnect = async () => {
         setBusy(true);
         setErr(null);
@@ -707,18 +702,48 @@ function OAuthConfigureBody({
         ),
     );
 
-    const handleDisconnect = async () => {
+    // Accounts the server found when this tile showed one: removed only once the user agrees.
+    const [removeAll, setRemoveAll] = useState<string[] | null>(null);
+    const handleDisconnect = async (all = false) => {
         setBusy(true);
         setErr(null);
         try {
-            await api.disconnectConnector(connector.id);
+            await (all ? api.disconnectConnector(connector.id, { all: true }) : api.disconnectConnector(connector.id));
+            setRemoveAll(null);
             onChanged();
+        } catch (e) {
+            const choices = all ? null : accountChoices(e);
+            if (choices) setRemoveAll(choices);
+            else setErr(e instanceof Error ? e.message : String(e));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const accountList = showsAccountList(connector);
+    const hasAccounts = (connector.accounts?.length ?? 0) > 0;
+    // Another account, or the same one again: access matches what the stored account holds.
+    const signIn = async (target: api.AuthorizeTarget) => {
+        const scopes = connector.scopes.length > 0 ? connector.scopes : connectScopes(connector, []);
+        const r = await api.authorizeConnector(connector.id, scopes, [], target);
+        openAuthUrl(r.authorization_url);
+    };
+    const handleAddAccount = async () => {
+        setBusy(true);
+        setErr(null);
+        try {
+            await signIn({ addAccount: true });
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
         } finally {
             setBusy(false);
         }
     };
+    const addAccountLink = (
+        <button type="button" className="connector-add-account" disabled={busy} onClick={() => void handleAddAccount()}>
+            {t('settings.connectors.addAccount', { name: connector.display_name })}
+        </button>
+    );
 
     // First-time setup: persist the OAuth client credentials, then
     // start the browser flow in one shot. The configure endpoint
@@ -766,6 +791,9 @@ function OAuthConfigureBody({
         connector.configurable === false &&
         !connector.configured &&
         setupFields.length > 0;
+    const guided = hasConnectorGuide(connector.id);
+    // With GAIA the only agent there is nothing to choose: it is granted on connect.
+    const askGrants = grantableAgents.length > 1;
 
     return (
         <div className="configure-body">
@@ -774,7 +802,9 @@ function OAuthConfigureBody({
             )}
             {showSetupForm && (
                 <div className="oauth-setup-form">
-                    <p className="connector-desc">{t('settings.connectors.firstSetup')}</p>
+                    {guided
+                        ? <ConnectorGuide connectorId={connector.id} />
+                        : <p className="connector-desc">{t('settings.connectors.firstSetup')}</p>}
                     {setupFields.map((field) => (
                         <label key={field.key} className="oauth-setup-field">
                             <span className="oauth-setup-label">{fieldLabel(t, connector.id, field)}</span>
@@ -792,14 +822,14 @@ function OAuthConfigureBody({
                                 autoComplete="off"
                                 spellCheck={false}
                             />
-                            {field.help_md && (
+                            {field.help_md && showsFieldHint(connector.id, field.key) && (
                                 <span className="oauth-setup-help"><bdi>{fieldHelp(t, connector.id, field)}</bdi></span>
                             )}
                         </label>
                     ))}
                 </div>
             )}
-            {!connector.configured && grantableAgents.length > 0 && (
+            {!connector.configured && !hasAccounts && askGrants && (
                 <div className="oauth-grant-onconnect">
                     <p className="oauth-grant-onconnect-label">{t('settings.connectors.grantOnConnect')}</p>
                     {grantableAgents.map((a) => (
@@ -821,20 +851,51 @@ function OAuthConfigureBody({
             {!showSetupForm && (
                 <OAuthClientEditor connector={connector} onChanged={onChanged} />
             )}
-            {err && (
+            {accountList && (
+                <ConnectorAccountList connector={connector} onChanged={onChanged} onSignIn={(account) => signIn({ account })} />
+            )}
+            {err && !removeAll && (
                 <div className="configure-error">
                     <AlertCircle size={12} /> {err}
                 </div>
             )}
+            {removeAll && (
+                <ConfirmSheet
+                    title={t('settings.connectors.disconnectAllAsk', { n: removeAll.length, name: connector.display_name })}
+                    confirmLabel={t('settings.connectors.disconnectAll')}
+                    cancelLabel={t('settings.connectors.cancel')}
+                    onConfirm={() => void handleDisconnect(true)}
+                    onCancel={() => {
+                        setRemoveAll(null);
+                        setErr(null);
+                        onChanged();
+                    }}
+                    danger
+                    busy={busy}
+                >
+                    <ul className="confirm-accounts">
+                        {removeAll.map((address) => (
+                            <li key={address}><AccountAddress email={address} /></li>
+                        ))}
+                    </ul>
+                    <p>{t('settings.connectors.disconnectAllBody')}</p>
+                    {err && <p className="configure-error" role="alert">{err}</p>}
+                </ConfirmSheet>
+            )}
             <div className="configure-actions">
-                {connector.configured ? (
-                    <button
-                        className="btn-secondary"
-                        disabled={busy}
-                        onClick={() => void handleDisconnect()}
-                    >
-                        {busy ? <Loader2 size={12} className="spin" /> : t('settings.connectors.disconnect')}
-                    </button>
+                {accountList ? (
+                    addAccountLink
+                ) : connector.configured ? (
+                    <>
+                        <button
+                            className="btn-secondary"
+                            disabled={busy}
+                            onClick={() => void handleDisconnect()}
+                        >
+                            {busy ? <Loader2 size={12} className="spin" /> : t('settings.connectors.disconnect')}
+                        </button>
+                        {hasAccounts && addAccountLink}
+                    </>
                 ) : showSetupForm ? (
                     <button
                         className="btn-primary"
@@ -1095,6 +1156,11 @@ function MCPServerConfigureBody({
     const [busy, setBusy] = useState(false);
     const [saved, setSaved] = useState(false);
     const [err, setErr] = useState<string | null>(null);
+    // The minted key, shown once and dropped when the panel closes.
+    const [revealedKey, setRevealedKey] = useState<string | null>(null);
+    const [copied, setCopied] = useState(false);
+    // A key GAIA generated has no other copy, so removing it asks first.
+    const [disconnectAsk, setDisconnectAsk] = useState(false);
 
     // Reset inputs when the key set changes (e.g. after a server-side update).
     useEffect(() => {
@@ -1103,7 +1169,29 @@ function MCPServerConfigureBody({
 
     // Servers like Git and Memory take no keys: connecting just registers them.
     const keyless = connector.mcp_env_keys.length === 0;
+    const mcpGuided = !connector.configured && !keyless && hasConnectorGuide(connector.id);
     const nothingTyped = Object.values(values).every((v) => v.trim() === '');
+    // GAIA can create the key itself; only offered before one is stored, since
+    // minting again would switch to a new owner.
+    const canGenerate = Boolean(connector.can_generate) && !connector.configured;
+
+    const persist = async (filled: Record<string, string>) => {
+        setBusy(true);
+        setErr(null);
+        setSaved(false);
+        try {
+            await api.configureConnector(connector.id, filled);
+            setSaved(true);
+            onChanged();
+            setTimeout(() => setSaved(false), 2200);
+        } catch (e) {
+            setErr(e instanceof Error ? e.message : String(e));
+            return;
+        } finally {
+            setBusy(false);
+        }
+        onRunCheck();
+    };
 
     const handleSave = async () => {
         const filled = Object.fromEntries(
@@ -1126,21 +1214,33 @@ function MCPServerConfigureBody({
             );
             return;
         }
+        await persist(filled);
+    };
+
+    const handleGenerate = async () => {
         setBusy(true);
         setErr(null);
-        setSaved(false);
         try {
-            await api.configureConnector(connector.id, filled);
-            setSaved(true);
+            const { key } = await api.generateConnectorCredential(connector.id);
+            setRevealedKey(key);
             onChanged();
-            setTimeout(() => setSaved(false), 2200);
+            onRunCheck();
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
-            return;
         } finally {
             setBusy(false);
         }
-        onRunCheck();
+    };
+
+    const handleCopyKey = async () => {
+        if (!revealedKey) return;
+        try {
+            await navigator.clipboard.writeText(revealedKey);
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 2000);
+        } catch (e) {
+            setErr(e instanceof Error ? e.message : String(e));
+        }
     };
 
     const handleDisconnect = async () => {
@@ -1150,6 +1250,8 @@ function MCPServerConfigureBody({
             await api.disconnectConnector(connector.id);
             onClearCheck();
             setValues(Object.fromEntries(connector.mcp_env_keys.map((k) => [k, ''])));
+            setRevealedKey(null);
+            setCopied(false);
             onChanged();
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
@@ -1187,6 +1289,11 @@ function MCPServerConfigureBody({
             {connector.description && (
                 <p className="connector-desc"><bdi>{connectorDescription(t, connector)}</bdi></p>
             )}
+            {connector.custom && (
+                <p className="connector-desc">
+                    {t('settings.connectors.customServer', { file: ltrIn(t.locale, 'mcp_servers.json') })}
+                </p>
+            )}
             {err && (
                 <div className="configure-error">
                     <AlertCircle size={12} /> {err}
@@ -1214,7 +1321,10 @@ function MCPServerConfigureBody({
             {connector.configured && showEnabledToggle && connector.enabled === false && (
                 <p className="connector-toggle-help">{t('settings.connectors.disabledHelp')}</p>
             )}
-            {connector.setup_url && !connector.configured && (
+            {mcpGuided && (
+                <ConnectorGuide connectorId={connector.id} setupUrl={connector.setup_url} />
+            )}
+            {connector.setup_url && !connector.configured && !mcpGuided && (
                 <a
                     href={safeUrlTransform(connector.setup_url) || undefined}
                     target="_blank"
@@ -1249,7 +1359,7 @@ function MCPServerConfigureBody({
                             spellCheck={false}
                             autoComplete="off"
                         />
-                        {field?.help_md && !connector.configured && (
+                        {field?.help_md && !connector.configured && (!mcpGuided || showsFieldHint(connector.id, field.key)) && (
                             <div className="mcp-key-help" dir="auto">
                                 <ReactMarkdown
                                     disallowedElements={[...SAFE_DISALLOWED_ELEMENTS]}
@@ -1269,8 +1379,47 @@ function MCPServerConfigureBody({
                     </div>
                 );
             })}
+            {revealedKey && (
+                <div className="connector-revealed">
+                    <p className="connector-revealed-title">
+                        {t('settings.connectors.revealTitle', { name: connector.display_name })}
+                    </p>
+                    <code className="connector-revealed-key" dir="ltr">{revealedKey}</code>
+                    <p className="connector-revealed-body">{t('settings.connectors.revealBody')}</p>
+                    <button className="btn-secondary" onClick={() => void handleCopyKey()}>
+                        {copied
+                            ? t('settings.connectors.revealCopied')
+                            : t('settings.connectors.revealCopy')}
+                    </button>
+                </div>
+            )}
+            {disconnectAsk && (
+                <ConfirmSheet
+                    title={t('settings.connectors.disconnectGeneratedTitle')}
+                    confirmLabel={t('settings.connectors.disconnect')}
+                    cancelLabel={t('settings.connectors.cancel')}
+                    onConfirm={() => {
+                        setDisconnectAsk(false);
+                        void handleDisconnect();
+                    }}
+                    onCancel={() => setDisconnectAsk(false)}
+                    danger
+                    busy={busy}
+                >
+                    <p>{t('settings.connectors.disconnectGeneratedBody')}</p>
+                </ConfirmSheet>
+            )}
             <div className="configure-actions">
-                {!(keyless && connector.configured) && (
+                {canGenerate && (
+                    <button
+                        className="btn-secondary"
+                        disabled={busy}
+                        onClick={() => void handleGenerate()}
+                    >
+                        {t('settings.connectors.generateKey')}
+                    </button>
+                )}
+                {!(keyless && connector.configured) && !connector.custom && (
                     <button
                         className="btn-primary"
                         disabled={busy || (!keyless && nothingTyped)}
@@ -1296,11 +1445,15 @@ function MCPServerConfigureBody({
                         {t('settings.connectors.check')}
                     </button>
                 )}
-                {connector.configured && (
+                {connector.configured && !connector.custom && (
                     <button
                         className="btn-secondary"
                         disabled={busy}
-                        onClick={() => void handleDisconnect()}
+                        onClick={() => {
+                            // A generated key has no other copy: ask before deleting it.
+                            if (connector.can_generate) setDisconnectAsk(true);
+                            else void handleDisconnect();
+                        }}
                     >
                         {t('settings.connectors.disconnect')}
                     </button>

@@ -1,15 +1,17 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ScheduleManager } from '../ScheduleManager';
 import { useChatStore } from '../../stores/chatStore';
 import { useScheduleStore } from '../../stores/scheduleStore';
-import { ApiError, parseScheduleInput } from '../../services/api';
+import { ApiError } from '../../services/api';
+import { parseScheduleInput } from '../../services/scheduleApi';
 import type { Schedule } from '../../types';
 
 vi.mock('../../services/api');
+vi.mock('../../services/scheduleApi');
 
 const schedule: Schedule = {
     id: 'id-1',
@@ -55,7 +57,7 @@ describe('New schedule form', () => {
         fireEvent.click(screen.getByRole('button', { name: /New schedule/ }));
         expect(screen.getByLabelText('When to run').tagName).toBe('TEXTAREA');
         expect(screen.getByLabelText('Name').tagName).toBe('INPUT');
-        expect(screen.getByLabelText('Prompt').tagName).toBe('TEXTAREA');
+        expect(screen.getByLabelText('What GAIA does').tagName).toBe('TEXTAREA');
     });
 
     it('ties the reason a schedule was rejected to the schedule field', async () => {
@@ -95,7 +97,7 @@ describe('Reusing a schedule name', () => {
         fireEvent.click(screen.getByRole('button', { name: /New schedule/ }));
         fireEvent.change(screen.getByLabelText('When to run'), { target: { value: 'every day' } });
         fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Morning brief' } });
-        fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'Hello' } });
+        fireEvent.change(screen.getByLabelText('What GAIA does'), { target: { value: 'Hello' } });
         fireEvent.click(screen.getByRole('button', { name: 'Create schedule' }));
 
         const name = screen.getByLabelText('Name');
@@ -128,60 +130,50 @@ describe('Schedule card delete', () => {
         useScheduleStore.setState({ schedules: [schedule], selectedSchedule: null });
     });
 
-    const askToDelete = () => fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    const ask = () => screen.getByRole('alertdialog', { name: 'Delete the schedule "morning-brief"?' });
-
-    it('asks in a dialog that names the schedule, with Cancel focused, and deletes nothing yet', () => {
-        render(<ScheduleManager />);
-        askToDelete();
-        expect(ask()).toHaveTextContent("It won't run again");
-        expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
-        // A double-click on Delete no longer deletes.
-        expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument();
-        expect(deleteSchedule).not.toHaveBeenCalled();
+    afterEach(() => {
+        vi.useRealTimers();
     });
 
-    it('Cancel keeps the schedule and the panel open', () => {
+    const deleteCard = () => fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    it('deletes at once, offers Undo, and Undo restores without calling the backend', () => {
         render(<ScheduleManager />);
-        askToDelete();
-        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-        expect(screen.queryByRole('alertdialog')).toBeNull();
+        deleteCard();
+
+        expect(screen.queryByText('morning-brief')).not.toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('Deleted "morning-brief"');
+        expect(screen.getByRole('button', { name: /Undo/ })).toHaveFocus();
         expect(deleteSchedule).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
         expect(screen.getByText('morning-brief')).toBeInTheDocument();
-        expect(useChatStore.getState().showSchedules).toBe(true);
-        // The dialog's click doesn't also open the card's run history.
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        expect(deleteSchedule).not.toHaveBeenCalled();
+        // The delete click doesn't also open the card's run history.
         expect(useScheduleStore.getState().selectedSchedule).toBeNull();
     });
 
-    it('Escape cancels only the dialog, not the Scheduled tasks panel', () => {
+    it('commits the delete when the Undo window runs out', async () => {
+        vi.useFakeTimers();
         render(<ScheduleManager />);
-        askToDelete();
-        fireEvent.keyDown(document, { key: 'Escape' });
-        expect(screen.queryByRole('alertdialog')).toBeNull();
-        expect(deleteSchedule).not.toHaveBeenCalled();
-        expect(useChatStore.getState().showSchedules).toBe(true);
-    });
+        deleteCard();
 
-    it('deletes the schedule when confirmed', () => {
-        render(<ScheduleManager />);
-        askToDelete();
-        fireEvent.click(screen.getByRole('button', { name: 'Delete schedule' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+
         expect(deleteSchedule).toHaveBeenCalledWith('morning-brief');
-        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
     });
 
-    it('says its chat stays, and that a run in progress stops', () => {
-        useScheduleStore.setState({ schedules: [{ ...schedule, session_id: 'chat-1', running: true }] });
-        render(<ScheduleManager />);
-        askToDelete();
-        expect(ask()).toHaveTextContent('Its chat stays, with the answers from past runs.');
-        expect(ask()).toHaveTextContent('The run in progress stops now.');
-    });
+    it('closing the panel commits a delete still waiting on Undo', () => {
+        const { unmount } = render(<ScheduleManager />);
+        deleteCard();
 
-    it('does not mention a chat for a schedule that never ran', () => {
-        render(<ScheduleManager />);
-        askToDelete();
-        expect(ask()).not.toHaveTextContent('chat');
-        expect(ask()).not.toHaveTextContent('in progress');
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(useChatStore.getState().showSchedules).toBe(false);
+        expect(deleteSchedule).not.toHaveBeenCalled();
+
+        // The app unmounts the panel when it closes; that flush commits the delete.
+        unmount();
+        expect(deleteSchedule).toHaveBeenCalledWith('morning-brief');
     });
 });

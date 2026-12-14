@@ -2,14 +2,12 @@
 # SPDX-License-Identifier: MIT
 """Data model and errors for the single daemon-owned clock (V2-15, #2156).
 
-The daemon reconciles the four clocks that used to die with their owning
-process — the UI backend's ``Scheduler``, the ``gaia schedule`` CLI, and the
-email sidecar's two in-process clocks (``BriefingScheduler`` #1918 and
-``EmailJobScheduler`` #1919) — into ONE clock the daemon owns. The pieces here
-are the vocabulary that reconciliation speaks in; they carry no store or driver
-logic so they stay import-cheap and hub-safe (core NEVER imports a hub wheel —
-the email adapter that produces :class:`MigratableJob` records lives in the
-email package and imports *this*, never the other way around).
+The daemon reconciles the clocks that used to die with their owning process —
+the UI backend's ``Scheduler`` and the ``gaia schedule`` CLI — into ONE clock
+the daemon owns. The pieces here are the vocabulary that reconciliation speaks
+in; they carry no store or driver logic so they stay import-cheap and hub-safe
+(core NEVER imports a hub wheel — an adapter that produces
+:class:`MigratableJob` records imports *this*, never the other way around).
 """
 
 from __future__ import annotations
@@ -60,8 +58,8 @@ class MigratableJob:
 
     ``source`` + ``source_job_id`` is the stable identity the migration ledger
     keys on — the same pair reconciled twice migrates exactly once. ``source``
-    names the origin clock (e.g. ``"email"``); ``source_job_id`` is that clock's
-    own primary key for the job (e.g. the email ``schedule_store`` ``job_id``).
+    names the origin clock; ``source_job_id`` is that clock's own primary key
+    for the job.
     """
 
     source: str

@@ -12,15 +12,12 @@ icon: "folder-magnifying-glass"
   **Looking for usage docs?** See the [Code Index guide](/guides/code-index) for the flagship-agent skill walkthrough and architecture overview.
 </Note>
 
-`CodeIndexSDK` indexes **repository files** (no git history, no PRs) using Lemonade Server embeddings and FAISS for vector similarity search. The SDK is exposed to agents via `CodeIndexToolsMixin`, which is already composed into the flagship [`GaiaAgent`](/guides/gaia).
+`CodeIndexSDK` indexes **repository files** (no git history, no PRs) using Lemonade Server embeddings and exact (brute-force) vector search in numpy. The SDK is exposed to agents via `CodeIndexToolsMixin`, which is already composed into the flagship [`GaiaAgent`](/guides/gaia).
 
 ## Installation
 
-```bash
-uv pip install -e '.[rag]'
-```
-
-FAISS and numpy live under the `[rag]` extras. If they're missing the SDK raises:
+No extra is needed: vector search runs on numpy, a core dependency. If numpy is
+missing the SDK raises:
 
 ```
 code_index dependencies missing. Install with: pip install -e '.[rag]'
@@ -62,7 +59,7 @@ sdk = CodeIndexSDK(config)
 
 ### `index_repository() -> IndexResult`
 
-Discover source files, parse them, embed via Lemonade, and persist a FAISS index. Re-runs are incremental — unchanged files (matched by SHA-256) reuse their existing embeddings.
+Discover source files, parse them, embed via Lemonade, and persist the vector index (`index.npy`). Re-runs are incremental — unchanged files (matched by SHA-256) reuse their existing embeddings.
 
 A complete rebuild with no source chunks clears any previous index and disk
 cache. Binary, out-of-scope, and vanished files are intentionally skipped. An
@@ -119,7 +116,7 @@ same message.
 
 ### `clear_index()`
 
-Removes the FAISS index and metadata for this repo from the cache.
+Removes the vector index and metadata for this repo from the cache.
 
 ```python
 sdk.clear_index()
@@ -196,7 +193,7 @@ The mixin lives at `gaia.agents.tools.code_index_tools.CodeIndexToolsMixin`. It 
 
 | Tool | Description |
 |------|-------------|
-| `index_codebase(repo_path="")` | Build / refresh the FAISS index |
+| `index_codebase(repo_path="")` | Build / refresh the vector index |
 | `search_code_index(query, scope="all", top_k=10)` | Semantic search |
 | `get_index_status()` | Report indexed state, chunk counts, embedding model, cache path |
 | `clear_code_index()` | Remove the cached index |

@@ -67,7 +67,7 @@ implementation at all, and the security spine the design rested on — refusing 
 the C++ runtime can't honor — didn't exist in any form.
 
 The work on this branch since then pivoted to **Python**, subclassing the existing
-`ChatAgent` (`hub/agents/gaia/python/gaia_agent/agent.py` → `GaiaAgent`). That
+`ChatAgent` (`hub/agents/gaia/python/gaiapy/agent.py` → `GaiaAgent`). That
 reuses RAG, memory, code-index, and skills wholesale instead of rebuilding them in
 C++ first. I agree with this pivot — the readiness doc's blockers were real and
 would have meant months of prerequisite C++ work before a flagship agent could exist
@@ -267,7 +267,9 @@ of this system was built by other sessions I can't fully audit in the time avail
   and the npm `README.md` claim.
 - A fresh editable install of the flagship's own package —
   `uv pip install -e ".[api]" -e hub/agents/chat/python -e hub/agents/gaia/python
-  pytest` — succeeds, produces a working `gaia-agent` console script with the
+  pytest` (historical: the chat package has since folded into
+  `hub/agents/gaia/python`, [#6099](https://github.com/amd/gaia/issues/6099), so only the
+  second `-e` is needed today) — succeeds, produces a working `gaia-agent` console script with the
   documented `--use-claude`/`--claude-model`/`--dev` CLI surface, and its full test
   suite passes: `hub/agents/gaia/python/tests` — 146 passed. This is complementary
   to the npm/Go coverage above — it's the Python side of the "from source" install
