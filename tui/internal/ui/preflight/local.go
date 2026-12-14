@@ -414,6 +414,11 @@ func (l localRunner) checkLemonade(ctx context.Context, _ Config) Row {
 	if !isLoopback(base) {
 		return remoteLemonadeDownRow(row, base)
 	}
+	// Nor is a local one at an address the user chose: starting the PC's
+	// Lemonade would bring up a server at another address.
+	if chosen := lemonade.UnstartableEnvURL(); chosen != "" {
+		return chosenLemonadeDownRow(row, chosen)
+	}
 
 	// Installed but stopped is the commonest way to land here, and it is the one
 	// case this screen can resolve by itself. Starting is not installing: an
@@ -487,6 +492,22 @@ func remoteLemonadeDownRow(row Row, base string) Row {
 		Action: "Make sure the Lemonade Server at " + base + " is running and reachable " +
 			"from this machine, or fix LEMONADE_BASE_URL (unset it to use a local server). " +
 			"Then press r to re-check.",
+		Where: lemonadeDocs,
+	}
+	return row
+}
+
+// chosenLemonadeDownRow is the row for a LEMONADE_BASE_URL on this machine,
+// at an address no server GAIA starts would answer on.
+func chosenLemonadeDownRow(row Row, base string) Row {
+	row.State = StateFailed
+	row.Disposition = status.DispositionHalt
+	row.Line = "not answering at " + base
+	row.Detail = "LEMONADE_BASE_URL points GAIA at this address, and GAIA doesn't start " +
+		"a model server at an address you chose."
+	row.Remedy = Remedy{
+		Action: "Start the Lemonade Server at " + base + " the way you usually do, or unset " +
+			"LEMONADE_BASE_URL to use GAIA's own. Then press r to re-check.",
 		Where: lemonadeDocs,
 	}
 	return row

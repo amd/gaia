@@ -282,3 +282,46 @@ func TestEmbeddedDirExpandsTildeInGaiaHome(t *testing.T) {
 		t.Errorf("embeddedDir() = %q, %v; want %q", got, ok, want)
 	}
 }
+
+// A LEMONADE_BASE_URL the user chose is theirs to start (#10620): starting the
+// PC's Lemonade or GAIA's own only helps when it names the address they answer on.
+func TestUnstartableEnvURL(t *testing.T) {
+	cases := []struct {
+		env  string
+		want bool
+	}{
+		{"", false},
+		{"http://localhost:13305/api/v1", false},
+		{"http://127.0.0.1:13305", false},
+		{"http://[::1]:13305/api/v1/", false},
+		{"http://localhost:63207/api/v1", false},
+		{"http://127.0.0.1:1/api/v1", true},
+		{"http://localhost:8000/api/v1", true},
+		{"http://localhost:13305/api/v0", false},
+		{"https://localhost:13305/api/v1", true},
+		{"http://192.168.1.50:13305/api/v1", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.env, func(t *testing.T) {
+			dir := isolatedConnection(t)
+			t.Setenv("GAIA_LEMONADE_EMBEDDED", "")
+			writeEmbeddedState(t, dir, 63207, "k")
+			t.Setenv("LEMONADE_BASE_URL", tc.env)
+			got := UnstartableEnvURL()
+			if (got != "") != tc.want {
+				t.Fatalf("UnstartableEnvURL() = %q, want unstartable=%v", got, tc.want)
+			}
+			if tc.want && got != normalizeBaseURL(tc.env) {
+				t.Errorf("got %q, want the configured address %q", got, normalizeBaseURL(tc.env))
+			}
+		})
+	}
+
+	// GAIA's own credentials file exports its server's address: that one is GAIA's to start.
+	isolatedConnection(t)
+	t.Setenv("LEMONADE_BASE_URL", "http://127.0.0.1:1/api/v1")
+	t.Setenv("GAIA_LEMONADE_EMBEDDED", "1")
+	if got := UnstartableEnvURL(); got != "" {
+		t.Errorf("GAIA's own exported address was treated as the user's: %q", got)
+	}
+}

@@ -77,6 +77,28 @@ func TestStartLemonadeRefusesWhatItMayNotStart(t *testing.T) {
 	}
 }
 
+// #10620: with a startable Lemonade installed, a LEMONADE_BASE_URL naming
+// another address must not start it. Reaching the spawn would panic here.
+func TestAutoStartLeavesALemonadeBaseURLOfTheUsersAlone(t *testing.T) {
+	t.Setenv("GAIA_HOME", t.TempDir())
+	t.Setenv("GAIA_LEMONADE_EMBEDDED", "")
+	t.Setenv(lemonadeBaseURLEnv, "http://127.0.0.1:1/api/v1")
+	restore := realHostProbe
+	t.Cleanup(func() { realHostProbe = restore })
+	realHostProbe = func() hostProbe {
+		return fakeHostFor("linux", []string{"systemctl"},
+			[]string{"/usr/bin/lemond", "/usr/lib/systemd/user/lemond.service"}, nil)
+	}
+	if l := resolveLemonade(); !canAutoStart(l) {
+		t.Fatalf("the fake host must offer a startable launcher: %+v", l)
+	}
+
+	started, base, trace := autoStartInstalledLemonade(context.Background())
+	if started || base != "" || trace != "" {
+		t.Fatalf("auto-start ran for the user's server: started=%v base=%q trace=%q", started, base, trace)
+	}
+}
+
 // --- waiting --------------------------------------------------------------
 
 func TestWaitForLemonadeReturnsAsSoonAsItAnswers(t *testing.T) {

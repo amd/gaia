@@ -842,7 +842,9 @@ func exitStub(t *testing.T, code int) string {
 // and cannot be focused. Withholding the setup key here left the screen with
 // nothing to press and a command the user had to go type somewhere else.
 func TestADownLemonadeOffersTheOneKeySetup(t *testing.T) {
-	t.Setenv(lemonadeBaseURLEnv, "http://127.0.0.1:9/api/v1")
+	// The standard address: a LEMONADE_BASE_URL of the user's own is theirs to start.
+	downLemonadeOn(t, fakeHostFor("linux", []string{"systemctl"},
+		[]string{"/usr/bin/lemond", "/usr/lib/systemd/user/lemond.service"}, nil))
 
 	row := localRunner{}.checkLemonade(context.Background(), localCfg())
 	if row.State != StateFailed {
@@ -924,8 +926,8 @@ func TestARemoteLemonadeOffersNoSetupKey(t *testing.T) {
 }
 
 // Starting a local server cannot make one on another machine answer, so a
-// remote LEMONADE_BASE_URL must never trigger the auto-start — while a loopback
-// one still must.
+// remote LEMONADE_BASE_URL must never trigger the auto-start, nor a local one
+// at an address of the user's own — while the standard address still must.
 func TestAutoStartOnlyTargetsThisMachine(t *testing.T) {
 	cases := []struct {
 		base      string
@@ -936,6 +938,10 @@ func TestAutoStartOnlyTargetsThisMachine(t *testing.T) {
 		{"http://localhost:13305/api/v1", true},
 		{"http://127.0.0.1:13305/api/v1", true},
 		{"http://[::1]:13305/api/v1", true},
+		{"http://localhost:13305", true},
+		// #10620: a local address of the user's own is theirs to start too.
+		{"http://127.0.0.1:1/api/v1", false},
+		{"http://localhost:8000/api/v1", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.base, func(t *testing.T) {

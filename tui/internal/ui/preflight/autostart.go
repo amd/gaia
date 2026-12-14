@@ -118,8 +118,10 @@ func waitForLemonade(ctx context.Context, probe func(context.Context) bool) bool
 //
 // A var so a test can exercise the row's three outcomes without a Lemonade on
 // the box.
-var tryAutoStartLemonade = func(ctx context.Context) (bool, string, string) {
-	if lemonade.ExternalModeActive() {
+var tryAutoStartLemonade = autoStartInstalledLemonade
+
+func autoStartInstalledLemonade(ctx context.Context) (bool, string, string) {
+	if lemonade.ExternalModeActive() || lemonade.UnstartableEnvURL() != "" {
 		// The user runs their own server; GAIA starts none.
 		return false, "", ""
 	}

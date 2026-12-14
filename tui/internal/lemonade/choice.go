@@ -228,6 +228,39 @@ func envURL() string {
 	return EnvBaseURL()
 }
 
+// UnstartableEnvURL is the LEMONADE_BASE_URL the user chose when no server
+// GAIA starts would answer there, else "". As in Python's gaia_runs_lemonade,
+// GAIA starts nothing for an address the user chose; one naming the standard
+// address or GAIA's own server's is still GAIA's to start.
+func UnstartableEnvURL() string {
+	env := envURL()
+	if env == "" {
+		return ""
+	}
+	base := normalizeBaseURL(env)
+	own := []string{DefaultBaseURL}
+	if state := ReadEmbedded(); state != nil {
+		own = append(own, fmt.Sprintf("http://localhost:%d/api/v1", state.Port))
+	}
+	if port := stoppedOwnPort(); port > 0 {
+		own = append(own, fmt.Sprintf("http://localhost:%d/api/v1", port))
+	}
+	for _, o := range own {
+		if sameLocalListener(base, o) {
+			return ""
+		}
+	}
+	return base
+}
+
+// sameLocalListener reports whether a and b are one port on this machine.
+func sameLocalListener(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	return errA == nil && errB == nil && isLoopbackHTTP(a) && isLoopbackHTTP(b) &&
+		ua.Port() != "" && ua.Port() == ub.Port()
+}
+
 // EnvBaseURL is LEMONADE_BASE_URL, or "" while it still holds the value the
 // person chose GAIA's own over in the Agent UI. Any other value applies again.
 // Mirrors Python's lemonade_choice._env_url.
