@@ -722,8 +722,15 @@ void GaiaAgent::registerTools() {
             return path.size() > refused.size() && path.compare(0, refused.size(), refused) == 0 &&
                    path[refused.size()] == '/';
         };
+        const auto refusedText = [](const std::string& path, bool again) -> std::string {
+            return "Refused: the user did not allow GAIA to use " + path +
+                   (again ? " (already refused this turn)" : "") +
+                   ". Don't ask again or reach it another way this turn. Tell the user what you "
+                   "could not do without it. That no is for this turn only: if the user asks for it "
+                   "again in a later message, try again so they can be asked.";
+        };
         // Asks the user about each outside place the call names; "" once it may run.
-        const auto openOutside = [this, &ws, normalizeRefusedPath, isSameOrUnder](
+        const auto openOutside = [this, &ws, normalizeRefusedPath, isSameOrUnder, refusedText](
                                      const std::function<Workspace::Outside()>& judge) -> std::string {
             std::string asked;
             for (;;) {
@@ -736,10 +743,7 @@ void GaiaAgent::registerTools() {
                     std::lock_guard<std::mutex> lock(turnListingMu_);
                     for (const auto& refused : turnRefusedPaths_) {
                         if (isSameOrUnder(norm, refused)) {
-                            return "Refused: the user did not allow GAIA to use " + asked +
-                                   " (already refused this turn). Don't ask again or reach it another way this turn. "
-                                   "Tell the user what you could not do without it. That no is for this turn only: "
-                                   "if the user asks for it again in a later message, try again so they can be asked.";
+                            return refusedText(asked, /*again=*/true);
                         }
                     }
                 }
@@ -748,10 +752,7 @@ void GaiaAgent::registerTools() {
                         std::lock_guard<std::mutex> lock(turnListingMu_);
                         turnRefusedPaths_.insert(norm);
                     }
-                    return "Refused: the user did not allow GAIA to use " + asked +
-                           ". Don't ask again or reach it another way this turn. Tell the user what you "
-                           "could not do without it. That no is for this turn only: if the user asks for it "
-                           "again in a later message, try again so they can be asked.";
+                    return refusedText(asked, /*again=*/false);
                 }
                 ws->addRoot(asked);
                 std::lock_guard<std::mutex> lock(turnListingMu_);
