@@ -18,6 +18,7 @@
 #include <gaia/agent.h>
 #include <gaia/automation_store.h>
 #include <gaia/document_index.h>
+#include <gaia/document_items.h>
 #include <gaia/egress.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
@@ -295,6 +296,7 @@ protected:
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
+    std::string answerAppendix() override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 
@@ -616,6 +618,11 @@ private:
     void skillsChanged();
     std::unique_ptr<LemonadeClient> embedClient_;
     std::unique_ptr<DocumentIndex> docs_;
+    DocumentItems items_;  // this turn's "list every item" inventory
+    /// The instructions of each loaded skill built on extract_document_items.
+    std::string extractionInstructions();
+    /// Whether this turn is one the extraction tools are for; shows them to the model when it is.
+    bool offerExtraction();
     std::unique_ptr<DocumentIndex> code_;
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);

@@ -302,6 +302,7 @@ add_library(gaia_core
     src/file_tools.cpp
     src/data_analysis.cpp
     src/document_summary.cpp
+    src/document_items.cpp
     src/folder_tools.cpp
     src/scratchpad.cpp
     src/ignore.cpp
@@ -559,11 +560,21 @@ if(GAIA_BUILD_GAIA_AGENT)
     if(GAIACPP_EMBED_SKILLS)
         set(GAIACPP_SKILLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../hub/skills" CACHE PATH
             "The starter skills gaiacpp carries")
+        # The agent's own skill for listing every item in a document rides along with the starter skills.
+        set(GAIACPP_EXTRA_SKILLS
+            "${CMAKE_CURRENT_SOURCE_DIR}/../hub/agents/gaia/python/gaiapy/skills/document-extract" CACHE STRING
+            "More skill folders gaiacpp carries, separated by |")
         set(_embedded_skills "${CMAKE_CURRENT_BINARY_DIR}/embedded_skills_data.cpp")
         file(GLOB_RECURSE _starter_skill_files CONFIGURE_DEPENDS "${GAIACPP_SKILLS_DIR}/*")
+        string(REPLACE "|" ";" _extra_skill_dirs "${GAIACPP_EXTRA_SKILLS}")
+        foreach(_extra IN LISTS _extra_skill_dirs)
+            file(GLOB_RECURSE _extra_skill_files CONFIGURE_DEPENDS "${_extra}/*")
+            list(APPEND _starter_skill_files ${_extra_skill_files})
+        endforeach()
         add_custom_command(
             OUTPUT "${_embedded_skills}"
-            COMMAND ${CMAKE_COMMAND} "-DSKILLS_DIR=${GAIACPP_SKILLS_DIR}" "-DOUT=${_embedded_skills}"
+            COMMAND ${CMAKE_COMMAND} "-DSKILLS_DIR=${GAIACPP_SKILLS_DIR}" "-DEXTRA_SKILLS=${GAIACPP_EXTRA_SKILLS}"
+                    "-DOUT=${_embedded_skills}"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
             DEPENDS ${_starter_skill_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
             COMMENT "Embedding the starter skills"
@@ -757,6 +768,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_file_tools.cpp
         tests/test_data_analysis.cpp
         tests/test_document_summary.cpp
+        tests/test_document_items.cpp
         tests/test_folder_tools.cpp
         tests/test_scratchpad.cpp
         tests/test_ignore.cpp

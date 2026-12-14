@@ -388,6 +388,8 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "search_indexed_chunks": "Searching documents",
     "list_indexed_documents": "Listing indexed documents",
     "summarize_document": "Summarizing document",
+    "extract_document_items": "Listing every item",
+    "save_extracted_items": "Saving the full list",
     "dump_document": "Exporting document",
     "rag_status": "Checking the document index",
     "evaluate_retrieval": "Checking retrieval quality",

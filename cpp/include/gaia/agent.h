@@ -573,6 +573,10 @@ protected:
         return std::nullopt;
     }
 
+    /// Text a tool produced for the user that goes under the final answer as it stands (a full
+    /// list the model would only shorten if asked to repeat it). "" adds nothing.
+    virtual std::string answerAppendix() { return ""; }
+
     /// Unattended, before the first answer stands: tests this turn that ran only part of a
     /// multi-package project (one Cargo package of a workspace), as a note naming the command for
     /// the whole of it; nullopt when the record shows nothing missing.

@@ -57,7 +57,8 @@ double closingReserveSec(int limitSec) {
 // documents, web research) has no change to check, so its answer is not sent back.
 bool onlyReads(const ToolInfo* tool, const std::string& name, const json& args) {
     static const std::set<std::string> kReading = {
-        "add_watch_directory", "analyze_data_file", "analyze_image", "app_help", "browse_directory", "check_cli_setup", "env_inspect", "file_info", "file_read",
+        "add_watch_directory", "analyze_data_file", "analyze_image", "app_help", "browse_directory", "check_cli_setup", "env_inspect",
+        "extract_document_items", "file_info", "file_read",
         "file_search", "tree",
         "get_index_status", "get_mcp_prompt", "get_shell_state", "get_system_info", "git_diff",
         "git_log", "git_show", "git_status", "index_codebase", "index_document", "list_automations", "list_tables", "query_data",
@@ -4553,6 +4554,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             } else {
                 caveated = true;
             }
+        }
+        const std::string appendix = answerAppendix();
+        if (!appendix.empty()) {
+            if (cfg.streaming && !cfg.structuredEvents) console_->printInfo(appendix);
+            answer += "\n\n" + appendix;
         }
         if (notes.empty()) return answer;
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"unresolved", notes}});

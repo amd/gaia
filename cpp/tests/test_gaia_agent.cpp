@@ -6911,3 +6911,98 @@ TEST(GaiaAgentTest, TheSkillHubToolsFollowTheSkillsAndWebSwitches) {
     const json none = reg.executeTool("remove_skill", {{"name", "not-installed"}});
     EXPECT_NE(none.value("error", "").find("No skill named 'not-installed'"), std::string::npos) << none.dump();
 }
+
+TEST(GaiaAgentTest, AListOfEveryItemIsBuiltPageByPageAndPutUnderTheAnswer) {
+    Workdir w;
+    Workdir home;
+    ScopedEnvVar gaiaHome("GAIA_HOME", home.path.u8string());
+    CwdGuard cwd(w.path);
+    std::ofstream(w.path / "workshop.txt") << "Welcome.\nExercise one: toe taps, thirty seconds.\nExercise two: heel raises, slowly.\n";
+    const auto page = [](const json& items) {
+        json out = json::object();
+        out["items"] = items;
+        out["complete"] = true;
+        return answer(out.dump());
+    };
+    const json found = json::array({{{"text", "Toe taps, thirty seconds"}, {"quote", "toe taps, thirty seconds"}},
+                                    {{"text", "Heel raises, slowly"}, {"quote", "heel raises, slowly"}}});
+    {
+        bench::MockLlmServer mock;
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        auto& reg = agent.toolRegistry();
+        for (const char* name : {"extract_document_items", "save_extracted_items"}) {
+            ASSERT_NE(reg.findTool(name), nullptr) << name;
+            EXPECT_TRUE(reg.findTool(name)->onDemand) << name;
+            EXPECT_FALSE(reg.isListed(name)) << "not shown until a turn asks for a full list: " << name;
+        }
+        mock.pushResponse(answer(R"({"thought":"list them","tool":"extract_document_items","tool_args":{"file_path":"workshop.txt"}})"));
+        mock.pushResponse(page(found));
+        mock.pushResponse(page(json::array()));
+        mock.pushResponse(answer("There are two exercises."));
+        const json r = agent.processQuery("List every exercise in workshop.txt");
+        const std::string result = r.value("result", "");
+        EXPECT_EQ(result.rfind("There are two exercises.", 0), 0u) << result;
+        // The whole list goes under the answer as the tool built it: the model is not asked to repeat it.
+        EXPECT_NE(result.find("### Items in workshop.txt"), std::string::npos) << result;
+        EXPECT_NE(result.find("1. Toe taps, thirty seconds\n   From the text: \"toe taps, thirty seconds\""), std::string::npos) << result;
+        EXPECT_NE(result.find("2. Heel raises, slowly"), std::string::npos) << result;
+        EXPECT_TRUE(reg.isListed("extract_document_items"));
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 4u);
+        const json pageCall = json::parse(bodies[1]);
+        EXPECT_FALSE(pageCall.contains("tools")) << "the page reader is offered no tools";
+        ASSERT_EQ(pageCall["messages"].size(), 2u) << "a system line and one page, no chat history";
+        EXPECT_NE(pageCall["messages"][1]["content"].dump().find("toe taps"), std::string::npos);
+
+        // A later turn that asks for no list is refused the tool, and carries no old list.
+        mock.pushResponse(answer("It is a short exercise class."));
+        const json next = agent.processQuery("What is workshop.txt about?");
+        EXPECT_EQ(next.value("result", ""), "It is a short exercise class.");
+        const json refused = reg.executeTool("extract_document_items", {{"file_path", "workshop.txt"}});
+        EXPECT_NE(refused.value("error", "").find("only for requests to list every item"), std::string::npos) << refused.dump();
+    }
+    {
+        // A page the model can't finish is an unfinished list: the answer goes back once, and says so.
+        bench::MockLlmServer mock;
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        mock.pushResponse(answer(R"({"thought":"list them","tool":"extract_document_items","tool_args":{"file_path":"workshop.txt"}})"));
+        mock.pushResponse(answer("no json here"));
+        mock.pushResponse(answer("still none"));
+        mock.pushResponse(answer("There are two exercises."));
+        mock.pushResponse(answer("I could not read the whole file, so this list may be incomplete."));
+        const json r = agent.processQuery("List every exercise in workshop.txt");
+        const std::string result = r.value("result", "");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 5u) << result;
+        EXPECT_NE(bodies[4].find("Incomplete extraction of"), std::string::npos) << "the first answer was not sent back";
+        EXPECT_NE(result.find("Incomplete extraction of"), std::string::npos) << result;
+        EXPECT_EQ(result.find("### Items in"), std::string::npos) << result;
+    }
+    {
+        // The document-extract skill, once loaded, offers the tools for a request worded any way.
+        const fs::path skill = home.path / "skills" / "document-extract";
+        fs::create_directories(skill);
+        fs::copy_file(fs::path(GAIA_REPO_FIXTURES_DIR) / ".." / ".." / "hub" / "agents" / "gaia" / "python" / "gaiapy" /
+                          "skills" / "document-extract" / "SKILL.md",
+                      skill / "SKILL.md");
+        bench::MockLlmServer mock;
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        GaiaAgent agent(cfgFor(mock), o);
+        auto& reg = agent.toolRegistry();
+        mock.pushResponse(answer("Hello."));
+        agent.processQuery("hello");
+        EXPECT_FALSE(reg.isListed("extract_document_items"));
+        ASSERT_EQ(reg.executeTool("load_skill", {{"name", "document-extract"}}).value("status", ""), "success");
+        mock.pushResponse(answer(R"({"thought":"go","tool":"extract_document_items","tool_args":{"file_path":"workshop.txt"}})"));
+        mock.pushResponse(page(found));
+        mock.pushResponse(page(json::array()));
+        mock.pushResponse(answer("Done."));
+        const json r = agent.processQuery("Go through workshop.txt for the exercises");
+        EXPECT_NE(r.value("result", "").find("### Items in workshop.txt"), std::string::npos) << r.dump();
+        EXPECT_TRUE(reg.isListed("save_extracted_items"));
+        // The page reader is told the skill's own rules with the request.
+        const json pageCall = json::parse(mock.receivedBodies()[2]);
+        EXPECT_NE(pageCall["messages"][1]["content"].dump().find("Active extraction instructions"), std::string::npos);
+    }
+}

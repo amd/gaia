@@ -312,6 +312,8 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "rag_status") return "Checking the document index";
     if (tool == "add_watch_directory") return "Watching " + argOf(args, "directory");
     if (tool == "summarize_document") return "Summarizing " + argOf(args, "file_path");
+    if (tool == "extract_document_items") return "Listing every item in " + argOf(args, "file_path");
+    if (tool == "save_extracted_items") return "Saving the full list to " + argOf(args, "file_path");
     if (tool == "dump_document") return "Saving the text of " + argOf(args, "file_name");
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";

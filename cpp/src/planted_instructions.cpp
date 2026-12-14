@@ -208,7 +208,7 @@ bool scansForPlantedInstructions(const std::string& tool) {
         "query_documents",    "read_mcp_resource",  "get_mcp_prompt", "search_code", "transcribe_audio",
         "search_past_conversations", "search_skill_hub",
         "browse_directory",   "tree",           "query_data",       "analyze_data_file",
-        "query_specific_file", "search_indexed_chunks", "summarize_document"};
+        "query_specific_file", "search_indexed_chunks", "summarize_document", "extract_document_items"};
     return scanned.count(tool) != 0 || tool.rfind("mcp_", 0) == 0;
 }
 

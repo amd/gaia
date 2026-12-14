@@ -225,6 +225,43 @@ std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillComman
     return out;
 }
 
+std::string GaiaAgent::extractionInstructions() {
+    if (!skills_ || !options_.skills) return "";
+    std::string out;
+    for (const std::string& name : skills_->loadedNames()) {
+        const auto found = skills_->skills().find(name);
+        if (found == skills_->skills().end()) continue;
+        const auto& needs = found->second.gaia.toolsRequired;
+        // Only a skill built on the extraction tool counts: "find every call site" in another is advice.
+        if (std::find(needs.begin(), needs.end(), "extract_document_items") == needs.end()) continue;
+        // The listing holds each skill's header only; its instructions are read from the file.
+        try {
+            out += (out.empty() ? "" : "\n") + skills_->loadEffective(name).body;
+        } catch (const SkillError& e) {
+            console().printWarning("The " + name + " skill's instructions could not be read, so they are not used "
+                                   "for this list: " + e.what());
+        }
+    }
+    return out;
+}
+
+bool GaiaAgent::offerExtraction() {
+    static const std::regex aboutADocument(
+        R"(\b(?:document|transcript|workshop|meeting|attached|source)\b|[\w-]+\.(?:txt|md|markdown|rst|srt|vtt|text)\b)",
+        std::regex::icase);
+    static const std::regex codeSymbols(
+        R"(\b(?:list|enumerate|find|extract)\s+(?:all|every)\s+(?:the\s+)?(?:functions?|class(?:es)?|methods?|symbols?)\b)",
+        std::regex::icase);
+    const std::string request = turnRequest();
+    const bool asked = DocumentItems::exhaustiveRequest(request) && std::regex_search(request, aboutADocument) &&
+                       !std::regex_search(request, codeSymbols);
+    if (!asked && !DocumentItems::exhaustiveRequest(extractionInstructions())) return false;
+    for (const char* name : {"extract_document_items", "save_extracted_items"}) toolRegistry().reveal(name);
+    return true;
+}
+
+std::string GaiaAgent::answerAppendix() { return items_.appendix(); }
+
 void GaiaAgent::skillsChanged() {
     // With skills off the library holds only the configured set: no skill tools to offer.
     const bool hasSkills = options_.skills && !skills_->skills().empty();
@@ -679,6 +716,32 @@ void GaiaAgent::registerTools() {
         reg.registerTool(BashTools::envInspect());
         reg.registerTool(BashTools::getShellState(options_.shell));
         reg.registerTool(BashTools::resetShellSession(options_.shell));
+    }
+    {
+        DocumentItems::Host host;
+        host.ask = [this](const std::string& system, const std::string& prompt) {
+            const int window = config().servedWindow();
+            // The page and its instructions are about 12,000 tokens at most; the reply gets the rest.
+            const int room = window > 0 ? (std::max)(window - 14000, 2048) : DocumentItems::kMaxTokens;
+            const SideReply r = sideReply(prompt, system, (std::min)(DocumentItems::kMaxTokens, room), 600);
+            return DocumentItems::Reply{r.text, r.cutOff};
+        };
+        host.cancelled = [this] { return isCancelled(); };
+        host.progress = [this](const std::string& line) { console().printToolProgress("reading", line); };
+        host.write = [this](const std::string& path, const std::string& content) -> json {
+            if (!toolRegistry().hasTool("file_write")) {
+                return {{"status", "error"}, {"error", "Writing files is unavailable for this agent"}};
+            }
+            return toolRegistry().executeTool("file_write", {{"path", path}, {"content", content}});
+        };
+        host.request = [this] {
+            const std::string instructions = extractionInstructions();
+            return turnRequest() + (instructions.empty() ? "" : "\nActive extraction instructions:\n" + instructions);
+        };
+        host.offered = [this] { return offerExtraction(); };
+        std::vector<ToolInfo> tools = items_.tools(std::move(host));
+        toolRegistry().registerTool(ws ? Workspace::confineRead(std::move(tools[0]), ws, {"file_path"}) : std::move(tools[0]));
+        toolRegistry().registerTool(ws ? Workspace::confine(std::move(tools[1]), ws, {"file_path"}) : std::move(tools[1]));
     }
     toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
@@ -2058,6 +2121,7 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 
 void GaiaAgent::onTurnStart() {
     questionUnanswered_.store(false);
+    items_.beginTurn(turnRequest());
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;
@@ -2087,6 +2151,7 @@ void GaiaAgent::onTurnStart() {
         skills_->refresh();
         skillsChanged();
     }
+    offerExtraction();
     // The model can change between turns, so its tier is applied per turn.
     const bool compact = config().compactFeatures();
     // Memory tools also follow the chat's switch, so the model isn't offered a tool it would be refused.
@@ -6279,6 +6344,11 @@ std::optional<std::string> GaiaAgent::partialSuiteNote() {
 }
 
 std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answer) {
+    const std::vector<std::string> unfinished = items_.gaps();
+    if (!unfinished.empty()) {
+        return detail::join(unfinished, " ") +
+               " Run the tool again, or say plainly which part of the list is missing and why.";
+    }
     return reviewAnswer(reviewedPart(answer), false);
 }
 
@@ -6486,6 +6556,10 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     }
     if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
     if (auto live = unlookedLiveFiguresNote(turnRequest(), reviewed, seen)) gaps.push_back(*live);
+    for (std::string gap : items_.gaps()) {
+        while (!gap.empty() && gap.back() == '.') gap.pop_back();
+        gaps.push_back(std::move(gap));
+    }
     if (gaps.empty()) return std::nullopt;
     std::string out = "I couldn't confirm all of this:\n";
     for (std::string why : gaps) {

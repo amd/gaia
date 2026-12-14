@@ -328,6 +328,7 @@ The public headers, and which ones are stable:
 | `gaia/database.h` | Experimental | SQLite-backed structured persistence for GAIA agents |
 | `gaia/desktop_tools.h` | Experimental | notify_desktop and list_windows: a desktop notification, and the titles of the open windows |
 | `gaia/document_index.h` | Experimental | DocumentIndex: index documents into page-tagged chunks and retrieve the ones that answer a question |
+| `gaia/document_items.h` | Experimental | Listing every item in a long text document: the document is read in small overlapping pages, each page is asked for its items twice (the second pass looks only for what the first missed), every item must quote the page word for word, and the same item found on two pages is merged by where it sits in the source |
 | `gaia/document_summary.h` | Experimental | summarize_document: a summary of a whole indexed document, however long |
 | `gaia/egress.h` | Experimental | Ask before text a turn read from a private source leaves through a web tool |
 | `gaia/file_tools.h` | Experimental | Pre-built file I/O tool callbacks for GAIA agents |

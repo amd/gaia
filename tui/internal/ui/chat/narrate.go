@@ -97,6 +97,9 @@ var toolPhrases = map[string]toolPhrase{
 	"dump_document":         {With: "Saving the text of %s", Without: "Saving a document's text", Arg: "file_name"},
 	"index_document":        {With: "Indexing %s", Without: "Indexing a document", Arg: "file_path"},
 
+	"extract_document_items": {With: "Listing every item in %s", Without: "Listing every item in a document", Arg: "file_path"},
+	"save_extracted_items":   {With: "Saving the full list to %s", Without: "Saving the full list", Arg: "file_path"},
+
 	// Files
 	"read_file":        {With: "Reading %s", Without: "Reading a file", Arg: "file_path"},
 	"write_file":       {With: "Writing %s", Without: "Writing a file", Arg: "file_path"},
