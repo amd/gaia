@@ -33,6 +33,7 @@ import { agentName, AgentDownloadRow, useAgentDownload } from './setup/AgentDown
 import { BackendChoice, applyTestedBackend } from './setup/BackendChoice';
 import { ExperimentalBackendsSwitch } from './ExperimentalBackendsSwitch';
 import { DetectedSummary } from './setup/DetectedSummary';
+import { GpuDriverWarning } from './GpuDriverWarning';
 import { ModelsFolderForm } from './setup/ModelsFolderForm';
 import { GoBackOffer } from './setup/GoBackOffer';
 import { SetupChecks } from './setup/SetupChecks';
@@ -1545,6 +1546,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 </>
                             )}
                             {checksDone && plan && <DetectedSummary plan={plan} hardware={hardware} onChangeMemory={showGpu && viewing == null ? () => openGpu('check') : undefined} />}
+                            {checksDone && <GpuDriverWarning variant="setup" />}
                             {checksDone && viewing == null && !choosingServer && (
                                 <SetupFooter>
                                     <button type="button" className="btn-primary" onClick={continueFromChecks}>{t('setup.continue')}</button>
