@@ -2655,10 +2655,26 @@ TEST(GaiaAgentTest, ARequestedFileThatWasNeverWrittenIsSentBack) {
     EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "Done, saved to summary.md.", all, {}, false));
     EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "4 open items. I couldn't write summary.md: the folder "
                                                 "is read-only.", none, {}, false));
+    // An item that was "not yet made" is not an admission about the file.
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(request, "**Open (4):**\n- Call the dentist - Not yet made\n"
+                                               "What would you like to tackle first?", none, {}, false));
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "4 open items. The summary was not saved.", none, {},
+                                                false));
     // A call that named the file tried to write it; where it landed is another check's job.
     const std::vector<GaiaAgent::CallSeen> elsewhere = {
         {"bash_execute", {{"command", "echo hi > ../other/summary.md"}}}};
     EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "4 open items.", none, elsewhere, false));
+    const std::vector<GaiaAgent::CallSeen> wroteElsewhere = {
+        {"file_write", {{"path", "C:/other/summary.md"}, {"content", "x"}}}};
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "4 open items.", none, wroteElsewhere, false));
+    // Running, reading or failing to write the file is not writing it.
+    const std::string fibAsk = "write fib.py that prints the 20th Fibonacci number, then run it";
+    const std::vector<GaiaAgent::CallSeen> ranIt = {
+        {"bash_execute", {{"command", "python fib.py 2>&1 || python -c \"print(6765)\""}}}};
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(fibAsk, "The result is 6765.", none, ranIt, false));
+    const std::vector<GaiaAgent::CallSeen> failedWrite = {
+        {"file_write", {{"path", "fib.py"}, {"content", "x"}}, "denied", false}};
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(fibAsk, "The result is 6765.", none, failedWrite, false));
     // After the send-back, the user is told.
     auto told = GaiaAgent::unwrittenOutputNote(request, "4 open items.", none, {}, true);
     ASSERT_TRUE(told.has_value());

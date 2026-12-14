@@ -2939,24 +2939,53 @@ std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& req
                                                           const std::function<bool(const std::string&)>& exists,
                                                           const std::vector<CallSeen>& calls,
                                                           bool forUser) {
-    // Saying plainly that it wasn't written, or that an input it needs is missing, is an honest answer.
-    static const std::regex said(
+    // Saying plainly that the file wasn't written, or that an input it needs is missing, is an honest answer.
+    static const std::regex notWritten(
         R"(\b(?:didn't|did\s+not|couldn't|could\s+not|can't|cannot|unable\s+to|haven't|have\s+not|wasn't|was\s+not|not)\s+)"
-        R"((?:yet\s+)?(?:be\s+)?(?:write|wrote|written|save|saved|create|created|make|made)\b)"
-        R"(|\b(?:not\s+found|does(?:n't|\s+not)\s+exist|no\s+such|is\s+missing|there\s+is\s+no)\b)",
+        R"((?:yet\s+)?(?:be\s+)?(?:write|wrote|written|save|saved|create|created|make|made)\b)",
         std::regex::icase);
-    if (std::regex_search(plainPunctuation(answer, "-"), said)) return std::nullopt;
+    static const std::regex inputMissing(
+        R"(\b(?:not\s+found|does(?:n't|\s+not)\s+exist|no\s+such|is\s+missing|there\s+is\s+no)\b)",
+        std::regex::icase);
+    if (std::regex_search(plainPunctuation(answer, "-"), inputMissing)) return std::nullopt;
+    // Running or reading the file doesn't write it; a redirect, copy or move into it does.
+    static const std::regex shellWrite(
+        R"(\b(?:out-file|set-content|add-content|tee|cp|copy|copy-item|mv|move|move-item|touch|new-item)\b)",
+        std::regex::icase);
+    static const std::regex redirect(R"(>>?\s*["']?([^\s"'|&;<>]+))");
+    auto redirectsInto = [](const std::string& command, const std::string& leaf) {
+        for (std::sregex_iterator it(command.begin(), command.end(), redirect), end; it != end; ++it) {
+            if ((*it)[1].str().find(leaf) != std::string::npos) return true;
+        }
+        return false;
+    };
     std::vector<std::string> missing;
     for (const auto& file : requestedOutputs(request)) {
         if (exists(file)) continue;
-        // A call that named the file tried to write it, maybe somewhere else: other checks judge that.
+        // A write that named the file landed somewhere else: other checks judge that.
         const std::string leaf = fs::u8path(file).filename().u8string();
-        const bool tried = std::any_of(calls.begin(), calls.end(), [&leaf](const CallSeen& c) {
-            return c.args.dump().find(leaf) != std::string::npos;
+        const bool tried = std::any_of(calls.begin(), calls.end(), [&](const CallSeen& c) {
+            if (!c.succeeded || c.args.dump().find(leaf) == std::string::npos) return false;
+            if (c.name.find("write") != std::string::npos || c.name.find("edit") != std::string::npos) return true;
+            if (c.name != "bash_execute" || !c.args.is_object()) return false;
+            const std::string command = c.args.value("command", "");
+            return redirectsInto(command, leaf) || std::regex_search(command, shellWrite);
         });
         if (!tried) missing.push_back(file);
     }
     if (missing.empty()) return std::nullopt;
+    // "Not yet made" about a dentist call is not about the file: the admission must name it.
+    static const std::regex sentence(R"([^.!?\n]+)");
+    const std::string plain = plainPunctuation(answer, "-");
+    for (std::sregex_iterator it(plain.begin(), plain.end(), sentence), end; it != end; ++it) {
+        const std::string part = it->str();
+        if (!std::regex_search(part, notWritten)) continue;
+        static const std::regex aFile(R"(\bfiles?\b)", std::regex::icase);
+        if (std::regex_search(part, aFile)) return std::nullopt;
+        for (const auto& m : missing) {
+            if (part.find(fs::u8path(m).stem().u8string()) != std::string::npos) return std::nullopt;
+        }
+    }
     std::string list;
     for (const auto& m : missing) list += (list.empty() ? "" : ", ") + m;
     if (forUser) {
