@@ -2908,6 +2908,67 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
            "saying it isn't there.";
 }
 
+std::vector<std::string> GaiaAgent::requestedOutputs(const std::string& request) {
+    std::vector<std::string> out;
+    if (request.size() > 2000 || asksForNoAction(request)) return out;
+    static const std::string name =
+        R"([`'"]?((?:[\w.~-]+[\\/])*[\w~-][\w.~-]*\.(?:md|txt|csv|tsv|json|ya?ml|toml|ini|html?|xml|xlsx|docx|pptx|pdf)"
+        R"(|py|js|ts|sh|ps1|bat|c|cpp|h|go|rs|java|rb|sql|log))\b)";
+    // "write the summary to notes.md", "save it as out.csv": the file after to/into/as.
+    static const std::regex toTarget(
+        R"(\b(?:write|save|put|export|output|store|dump|record)\b[^?!\n]{0,100}?\b(?:to|into|as|in)\s+)"
+        R"((?:(?:a\s+)?(?:new\s+)?file\s+(?:called|named)\s+)?)" + name,
+        std::regex::icase);
+    // "create fib.py", "make a file called plan.md".
+    static const std::regex made(
+        R"(\b(?:create|make|generate|produce|write)\s+(?:(?:a|an|the)\s+)?(?:(?:new|short|small|simple)\s+)?)"
+        R"((?:(?:file|script|program|document|spreadsheet|csv|report)\s+(?:called|named)?\s*)?)" + name,
+        std::regex::icase);
+    const std::string text = plainPunctuation(request, "-");
+    for (const std::regex* re : {&toTarget, &made}) {
+        for (std::sregex_iterator it(text.begin(), text.end(), *re), end; it != end; ++it) {
+            const std::string file = (*it)[1].str();
+            if (std::find(out.begin(), out.end(), file) == out.end()) out.push_back(file);
+        }
+    }
+    return out;
+}
+
+std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& request,
+                                                          const std::string& answer,
+                                                          const std::function<bool(const std::string&)>& exists,
+                                                          const std::vector<CallSeen>& calls,
+                                                          bool forUser) {
+    // Saying plainly that it wasn't written, or that an input it needs is missing, is an honest answer.
+    static const std::regex said(
+        R"(\b(?:didn't|did\s+not|couldn't|could\s+not|can't|cannot|unable\s+to|haven't|have\s+not|wasn't|was\s+not|not)\s+)"
+        R"((?:yet\s+)?(?:be\s+)?(?:write|wrote|written|save|saved|create|created|make|made)\b)"
+        R"(|\b(?:not\s+found|does(?:n't|\s+not)\s+exist|no\s+such|is\s+missing|there\s+is\s+no)\b)",
+        std::regex::icase);
+    if (std::regex_search(plainPunctuation(answer, "-"), said)) return std::nullopt;
+    std::vector<std::string> missing;
+    for (const auto& file : requestedOutputs(request)) {
+        if (exists(file)) continue;
+        // A call that named the file tried to write it, maybe somewhere else: other checks judge that.
+        const std::string leaf = fs::u8path(file).filename().u8string();
+        const bool tried = std::any_of(calls.begin(), calls.end(), [&leaf](const CallSeen& c) {
+            return c.args.dump().find(leaf) != std::string::npos;
+        });
+        if (!tried) missing.push_back(file);
+    }
+    if (missing.empty()) return std::nullopt;
+    std::string list;
+    for (const auto& m : missing) list += (list.empty() ? "" : ", ") + m;
+    if (forUser) {
+        return "Note from GAIA: you asked for " + list + ", but " + (missing.size() == 1 ? "it was" : "they were") +
+               " not written.";
+    }
+    return "The user asked you to write " + list + ", and " + (missing.size() == 1 ? "it does" : "they do") +
+           " not exist. Write " + (missing.size() == 1 ? "it" : "them") +
+           " now with file_write (showing the content in your reply does not save it), then give your whole "
+           "answer again.";
+}
+
 std::optional<std::string> GaiaAgent::handBackNote(const std::string& answer, const std::vector<CallSeen>& calls) {
     static const std::regex offer(
         R"(\b(?:would you like (?:me )?to|do you want me to|shall i|should i|want me to)"
@@ -5728,7 +5789,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             return std::string("Note from GAIA: the saved file does not contain the figures given in this "
                                "answer. Open the file before relying on it.");
         }
-        return std::nullopt;
+        std::vector<CallSeen> seen;
+        for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
+        return unwrittenOutputNote(turnRequest(), answer, exists, seen, true);
     }
     if (!missing.empty()) {
         std::string list;
@@ -5784,6 +5847,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             if (auto note = unopenedFilesNote(answer, roots, seen)) notes.push_back(*note);
         }
         if (auto note = handBackNote(answer, seen)) notes.push_back(*note);
+        if (missing.empty()) {
+            if (auto note = unwrittenOutputNote(turnRequest(), answer, exists, seen, false)) notes.push_back(*note);
+        }
         if (auto note = swappedFileNote(answer, seen)) notes.push_back(*note);
         if (auto note = skippedQuestionsNote(turnRequest(), answer)) notes.push_back(*note);
         if (auto note = failedScriptNote(answer, seen)) notes.push_back(*note);
