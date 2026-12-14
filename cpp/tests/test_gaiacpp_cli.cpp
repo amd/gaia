@@ -1425,6 +1425,28 @@ TEST_F(GaiacppCli, ASchemaThatCantBeCheckedStopsBeforeTheModelIsAsked) {
     EXPECT_NE(stdio.stderr_output.find("--json-schema goes with -p"), std::string::npos) << stdio.stderr_output;
 }
 
+TEST_F(GaiacppCli, TheSavedSessionFlagsGoWithStdioAndAListingNeedsItsTranscript) {
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string rest = " -m mock-model --base-url " + mock.baseUrl();
+    const auto run = [&](const std::string& args) {
+        return gaia::ProcessRunner::run(bin + args + rest, 30000, (dir_ / "work").string(), isolated());
+    };
+    const gaia::ProcessResult print = run(" -p hello --history-file " + (dir_ / "0123456789abcdef.sqlite3").string());
+    EXPECT_EQ(print.exitCode, 2) << print.stderr_output;
+    EXPECT_NE(print.stderr_output.find("--history-file and --session-kind go with --stdio"), std::string::npos)
+        << print.stderr_output;
+    const gaia::ProcessResult bare = run(" --stdio --session-kind chat");
+    EXPECT_EQ(bare.exitCode, 2) << bare.stderr_output;
+    EXPECT_NE(bare.stderr_output.find("--session-kind needs --history-file"), std::string::npos) << bare.stderr_output;
+    // A name a host could not list: said on the wire, where the host reads it.
+    const gaia::ProcessResult named = run(" --stdio --session-kind chat --history-file " + (dir_ / "notes.sqlite3").string());
+    EXPECT_EQ(named.exitCode, 1) << named.stderr_output;
+    EXPECT_NE(named.stdout_output.find("named <id>.sqlite3 with a hex id"), std::string::npos) << named.stdout_output;
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
 TEST_F(GaiacppCli, ContinueMatchesTheFolderHoweverItIsWrittenAndUsesTheFileName) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(finalAnswer("Saved here."), 50, 0, 5));

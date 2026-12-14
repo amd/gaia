@@ -184,6 +184,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "on",
         "`on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run",
     ),
+    "GAIA_HISTORY_FILE": EnvVar(
+        "unset",
+        "The SQLite file a `--stdio` session keeps its conversation in, when "
+        "`--history-file` is not passed",
+    ),
     "GAIA_HUB_URL": EnvVar(
         "`https://hub.amd-gaia.ai`", "Skill hub for `skills install`"
     ),
@@ -231,6 +236,11 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_RESEND_REASONING": EnvVar(
         "`1` under `-p`",
         "`0` stops a `-p` run sending a reply's reasoning back within the turn",
+    ),
+    "GAIA_SESSION_KIND": EnvVar(
+        "unset",
+        "Keeps a listing beside the history file so a host can show and reopen the "
+        "`--stdio` session, when `--session-kind` is not passed",
     ),
     "GAIA_SHELL_STATE": EnvVar(
         "-",

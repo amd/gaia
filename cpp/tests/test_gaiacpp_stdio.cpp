@@ -31,6 +31,8 @@
 
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include <gaia/database.h>
+
 #include "../agents/gaiacpp/stdio_server.h"
 #include "gaia/memory_store.h"
 #include "gaia/process.h"
@@ -391,6 +393,8 @@ struct Start {
     NativeToolCalls nativeTools = NativeToolCalls::Always;
     std::string launchEffort;
     int unsetWindow = 0;
+    std::string historyFile;
+    std::string sessionKind;
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -454,6 +458,8 @@ protected:
         so.log = &log_;
         so.hostAlive = s.hostAlive;
         so.confirmTimeout = s.confirmTimeout;
+        so.historyFile = s.historyFile;
+        so.sessionKind = s.sessionKind;
         server_ = std::make_unique<StdioServer>(*agent_, in_, out_, so);
         thread_ = std::thread([this] {
             exitCode_ = server_->run();
@@ -2753,6 +2759,127 @@ TEST_F(GaiacppStdio, StdinClosingWithTheHostGoneStopsTheRunningTurn) {
     EXPECT_TRUE(logBuf_.contains("stdin and stdout are both closed"));
     EXPECT_FALSE(fs::exists(out));
     EXPECT_EQ(mock_.requestCount(), 1) << "no further model step for a host that left";
+}
+
+// ---- a session kept on disk ----
+
+TEST_F(GaiacppStdio, ASavedSessionIsCarriedOnAndItsNewTurnIsSavedAndListed) {
+    const fs::path file = work_ / "00000000deadbeef.sqlite3";
+    {
+        SessionTranscript earlier(file.u8string());
+        Message q, a;
+        q.role = MessageRole::USER;
+        q.content = "My locker code is 4719.";
+        a.role = MessageRole::ASSISTANT;
+        a.content = "Noted.";
+        earlier.record({q, a});
+    }
+    mock_.pushResponse(answer("It is 4719."));
+    Start s;
+    s.historyFile = file.u8string();
+    s.sessionKind = "chat";
+    start(s);
+    ask("What is my locker code?");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    const std::string sent = mock_.receivedBodies().back();
+    EXPECT_NE(sent.find("My locker code is 4719."), std::string::npos) << "the earlier turn is replayed to the model";
+    EXPECT_NE(sent.find("Noted."), std::string::npos);
+
+    const json listed = json::parse(std::ifstream(work_ / "00000000deadbeef.json"));
+    EXPECT_EQ(listed["title"], "What is my locker code?");
+    EXPECT_EQ(listed["status"], "done");
+    EXPECT_EQ(listed["turns"], 1);
+    EXPECT_THROW(SessionIndex(file.u8string(), "chat"), SessionOpenElsewhere) << "held while the session is open";
+    finish();
+
+    SessionTranscript after(file.u8string());
+    const auto turns = after.turns();
+    ASSERT_EQ(turns.size(), 2u);
+    ASSERT_GE(turns[1].size(), 2u);
+    EXPECT_EQ(turns[1].front().content, "What is my locker code?") << "as said, with nothing GAIA added in front";
+    EXPECT_EQ(turns[1].back().content, "It is 4719.");
+    std::ifstream lines(work_ / "00000000deadbeef.jsonl");
+    std::string line;
+    ASSERT_TRUE(static_cast<bool>(std::getline(lines, line)));
+    EXPECT_EQ(json::parse(line), (json{{"user", "What is my locker code?"}, {"answer", "It is 4719."}}));
+    EXPECT_EQ(json::parse(std::ifstream(work_ / "00000000deadbeef.json"))["pid"], 0) << "closed on the way out";
+    EXPECT_NO_THROW(SessionIndex(file.u8string(), "chat")) << "the session can be opened again";
+}
+
+TEST_F(GaiacppStdio, ClearingTheConversationEmptiesItsSavedSession) {
+    const fs::path file = work_ / "00000000feedf00d.sqlite3";
+    mock_.pushResponse(answer("One."));
+    Start s;
+    s.historyFile = file.u8string();
+    s.sessionKind = "chat";
+    start(s);
+    ask("zebracrossing");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    control({{"gaia_control", "clear_history"}});
+    mock_.pushResponse(answer("Two."));
+    ask("second");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(mock_.receivedBodies().back().find("zebracrossing"), std::string::npos) << "the cleared turn is not replayed";
+    finish();
+    const auto turns = SessionTranscript(file.u8string()).turns();
+    ASSERT_EQ(turns.size(), 1u);
+    EXPECT_EQ(turns[0].front().content, "second");
+    EXPECT_EQ(json::parse(std::ifstream(work_ / "00000000feedf00d.json"))["title"], "second");
+}
+
+TEST_F(GaiacppStdio, ATurnTheModelServerFailedIsListedAsFailedAndLeavesNoHalfSavedRow) {
+    const fs::path file = work_ / "00000000badc0ffe.sqlite3";
+    Start s;
+    s.baseUrl = "http://127.0.0.1:9";  // nothing listens there
+    s.historyFile = file.u8string();
+    s.sessionKind = "chat";
+    start(s);
+    ask("is anyone there?");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    finish();
+    const json listed = json::parse(std::ifstream(work_ / "00000000badc0ffe.json"));
+    EXPECT_EQ(listed["status"], "failed");
+    EXPECT_EQ(listed["turns"], 1);
+    std::ifstream lines(work_ / "00000000badc0ffe.jsonl");
+    std::string line;
+    ASSERT_TRUE(static_cast<bool>(std::getline(lines, line)));
+    EXPECT_EQ(json::parse(line)["user"], "is anyone there?");
+    Database::Options o;
+    o.walMode = false;
+    Database db(file.u8string(), o);
+    auto owned = db.prepare("SELECT COUNT(*) FROM turns WHERE owner IS NOT NULL");
+    ASSERT_TRUE(owned.step());
+    EXPECT_EQ(owned.columnInt64(0), 0) << "no row is left looking like a turn still running";
+}
+
+TEST_F(GaiacppStdio, AListingWithNoTranscriptOrABadNameStopsTheLaunchWithTheReason) {
+    Start s;
+    s.sessionKind = "chat";
+    start(s);
+    ASSERT_EQ(returned_.get_future().wait_for(kWait), std::future_status::ready);
+    EXPECT_EQ(exitCode_, 1);
+    EXPECT_TRUE(logBuf_.contains("--session-kind needs --history-file"));
+    // Said on the wire too: a host shows its user why the agent did not start.
+    ++queries_;
+    const json said = waitFor("error");
+    ASSERT_TRUE(said.is_object());
+    EXPECT_NE(said.value("detail", "").find("gaiacpp could not start: --session-kind needs --history-file"), std::string::npos)
+        << said.dump();
+}
+
+TEST_F(GaiacppStdio, ASessionOpenInAnotherWindowStopsTheLaunchAndSaysSo) {
+    const fs::path file = work_ / "00000000cafef00d.sqlite3";
+    SessionIndex elsewhere(file.u8string(), "chat");
+    Start s;
+    s.historyFile = file.u8string();
+    s.sessionKind = "chat";
+    start(s);
+    ASSERT_EQ(returned_.get_future().wait_for(kWait), std::future_status::ready);
+    EXPECT_EQ(exitCode_, 1);
+    ++queries_;
+    const json said = waitFor("error");
+    ASSERT_TRUE(said.is_object());
+    EXPECT_NE(said.value("detail", "").find("is open in another GAIA window"), std::string::npos) << said.dump();
 }
 
 // ---- the wire contract ----

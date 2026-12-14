@@ -133,6 +133,8 @@ struct Cli {
     std::string promptFile;
     std::optional<std::string> appendSystemPrompt;  // --append-system-prompt
     std::string appendSystemPromptFile;              // --append-system-prompt-file
+    std::string historyFile;                         // --history-file PATH (stdio)
+    std::string sessionKind;                         // --session-kind KIND (stdio)
     std::string resume;                              // --resume ID
     bool resumeGiven = false;                        // --resume was passed, even empty
     bool continueLast = false;                       // --continue
@@ -259,6 +261,11 @@ void printUsage() {
         "                            \"appendSystemPrompt\"; -p only)\n"
         "  --append-system-prompt-file FILE\n"
         "                            The same, read from FILE\n"
+        "  --history-file PATH       Keep this --stdio session's conversation in PATH and\n"
+        "                            carry on from what is already there (GAIA_HISTORY_FILE)\n"
+        "  --session-kind KIND       Also keep a listing beside --history-file, so a host can\n"
+        "                            show and reopen the session: chat, or another word a\n"
+        "                            host hides by default (GAIA_SESSION_KIND)\n"
         "  --resume ID               Carry on the saved session ID: its conversation comes\n"
         "                            first. Every -p run saves one; --output-format json\n"
         "                            reports it as session_id\n"
@@ -557,6 +564,8 @@ Cli parseArgs(int argc, char** argv) {
             }
             cli.appendSystemPromptFile = need(i, a);
         }
+        else if (a == "--history-file") cli.historyFile = need(i, a);
+        else if (a == "--session-kind") cli.sessionKind = need(i, a);
         else if (a == "--resume") {
             cli.resume = need(i, a);
             cli.resumeGiven = true;
@@ -659,6 +668,17 @@ Cli parseArgs(int argc, char** argv) {
         usageError("--resume, --continue and --no-session-persistence go with -p");
     }
     if (cli.mode != Cli::Mode::Print && !cli.jsonSchema.empty()) usageError("--json-schema goes with -p");
+    if (cli.mode != Cli::Mode::Stdio && (!cli.historyFile.empty() || !cli.sessionKind.empty())) {
+        usageError("--history-file and --session-kind go with --stdio");
+    }
+    if (cli.mode == Cli::Mode::Stdio) {
+        // The terminal app may set these for every launch instead of passing the flags.
+        if (cli.historyFile.empty()) cli.historyFile = gaia::getEnvVar("GAIA_HISTORY_FILE");
+        if (cli.sessionKind.empty()) cli.sessionKind = gaia::getEnvVar("GAIA_SESSION_KIND");
+        if (!cli.sessionKind.empty() && cli.historyFile.empty()) {
+            usageError("--session-kind needs --history-file: the listing is kept beside the session's transcript");
+        }
+    }
     for (const char c : cli.resume) {
         if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') {
             usageError("--resume needs a session id as -p reports it (letters, digits, - and _), got '" +
@@ -1521,6 +1541,8 @@ int runStdio(const Cli& cli) {
         so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
+        so.historyFile = cli.historyFile;
+        so.sessionKind = cli.sessionKind;
         gaia::StdioServer server(agent, std::cin, wire, so);
         g_agent = &agent;
         const int code = server.run();

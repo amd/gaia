@@ -545,6 +545,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
+        agents/gaiacpp/session_files.cpp
         agents/gaiacpp/gaia_setup.cpp
         agents/gaiacpp/result_schema.cpp
         agents/gaiacpp/embedded_skills.cpp
@@ -732,6 +733,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         tests/test_cli_setup.cpp
+        agents/gaiacpp/session_files.cpp
+        tests/test_session_files.cpp
         agents/gaiacpp/result_schema.cpp
         tests/test_result_schema.cpp
         tests/test_console.cpp

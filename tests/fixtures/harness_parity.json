@@ -991,12 +991,10 @@
       "gaiacpp": "--stdio"
     },
     "--history-file": {
-      "outcome": "port",
-      "batch": "B"
+      "outcome": "ported"
     },
     "--session-kind": {
-      "outcome": "port",
-      "batch": "B"
+      "outcome": "ported"
     },
     "--developer-mode": {
       "outcome": "port",
