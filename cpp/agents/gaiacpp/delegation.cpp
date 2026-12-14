@@ -238,7 +238,7 @@ std::string fullPath(const std::string& path, const std::string& cwd) {
 }  // namespace
 
 json checkHelperEvidence(const std::string& answer, const std::vector<std::string>& assignedIn,
-                         const std::vector<HelperCall>& calls, const std::string& cwd) {
+                         const std::vector<HelperCall>& calls, const std::string& cwd, const std::string& brief) {
     std::vector<std::string> read, searched;
     for (const auto& call : calls) {
         if (!call.succeeded || !call.args.is_object()) continue;
@@ -300,6 +300,13 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
         return texts.emplace(path, fold(raw)).first->second;
     };
 
+    std::vector<std::string> allFiles, allNames;
+    for (const auto& [name, paths] : byName) {
+        allNames.push_back(fold(name));
+        allFiles.insert(allFiles.end(), paths.begin(), paths.end());
+    }
+    const std::string briefText = fold(brief);
+
     size_t quotes = 0, matched = 0;
     json unmatched = json::array();
     for (const auto& line : evidenceLines(answer)) {
@@ -310,12 +317,22 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
             names.push_back(fold(name));
             files.insert(files.end(), paths.begin(), paths.end());
         }
-        // A quote only counts as evidence when its line says which file it is from.
+        // A line naming no file may quote any file the helper had: a helper given one file rarely names it.
+        const bool unnamed = files.empty();
+        if (unnamed) {
+            files = allFiles;
+            names = allNames;
+        }
         if (files.empty()) continue;
         for (const auto& raw : quotesIn(line)) {
             if (quotes >= kEvidenceQuotes) break;
             const std::string quote = fold(raw);
             if (quote.size() < kEvidenceMinChars) continue;
+            // Unanchored, only prose counts: not a name, path or number, and not the task's own words.
+            if (unnamed && (quote.find(' ') == std::string::npos ||
+                            (!briefText.empty() && briefText.find(quote) != std::string::npos))) {
+                continue;
+            }
             // A file's own name or path in quotes is not a quote from it.
             if (std::any_of(names.begin(), names.end(),
                             [&](const std::string& n) { return quote.find(n) != std::string::npos; })) {
@@ -748,7 +765,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                 const bool answeredFirst = r.value("status", "error") == "success";
                 if (answeredFirst) {
                     const std::string first = detail::trim(stripReasoning(r.value("result", "")));
-                    evidence = checkHelperEvidence(first, tasks[i].paths, calls, cwd);
+                    evidence = checkHelperEvidence(first, tasks[i].paths, calls, cwd, brief);
                     // One more go when the answer quotes words its files lack or says "not found" unlooked.
                     if ((evidence.contains("unmatched") || evidence.contains("unlooked_absence") ||
                          evidence.contains("unread")) && stopReason().empty()) {
@@ -781,7 +798,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                         r = std::move(merged);
                         if (answered) {
                             evidence = checkHelperEvidence(detail::trim(stripReasoning(r.value("result", ""))),
-                                                           tasks[i].paths, calls, cwd);
+                                                           tasks[i].paths, calls, cwd, brief);
                         }
                         evidence["asked_again"] = true;
                     }

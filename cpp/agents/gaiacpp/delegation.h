@@ -73,12 +73,14 @@ struct HelperCall {
 extern const char* const kEvidenceBrief;
 
 /// The evidence check of docs/spec/sub-agents.mdx, without a model call: a quote on a line
-/// that names a file must be in that file, each path the task gave must have been read or
+/// that names a file must be in that file, a quote on a line that names none must be in one of
+/// the files the helper read or was given, each path the task gave must have been read or
 /// searched, and "not found" needs a look first. Returns {quotes, matched} plus unmatched,
 /// unread and unlooked_absence for what it could not confirm. `assigned` are the task's
-/// paths; relative paths resolve against `cwd`.
+/// paths; relative paths resolve against `cwd`. Quotes of `brief` are the task's words, not evidence.
 json checkHelperEvidence(const std::string& answer, const std::vector<std::string>& assigned,
-                         const std::vector<HelperCall>& calls, const std::string& cwd);
+                         const std::vector<HelperCall>& calls, const std::string& cwd,
+                         const std::string& brief = "");
 
 /// True when `evidence` holds something the check could not confirm.
 bool evidenceUnconfirmed(const json& evidence);

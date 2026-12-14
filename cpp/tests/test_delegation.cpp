@@ -441,12 +441,35 @@ TEST(HelperEvidence, AQuoteBesideItsFileIsFoundAndAMadeUpOneIsNot) {
     EXPECT_TRUE(evidenceUnconfirmed(e));
 }
 
-TEST(HelperEvidence, AQuoteOnALineNamingNoFileIsNotCounted) {
+// A helper given one file seldom names it beside each quote; its quotes are still checked.
+TEST(HelperEvidence, AQuoteOnALineNamingNoFileIsCheckedAgainstTheHelpersFiles) {
     Workdir w;
-    const std::string notes = writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\n");
+    const std::string notes =
+        writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\nThe budget is 121,500 dollars.\n");
+    writeFile(w.path, "notes_02.md", "Owner: Mei Tanaka\n");
     const std::vector<HelperCall> calls = {{"file_read", {{"path", notes}}, true}};
-    const json e = checkHelperEvidence("The owner is \"somebody else entirely\".", {notes}, calls, "");
-    EXPECT_EQ(e["quotes"], 0);
+    json e = checkHelperEvidence("Evidence:\n- Line 2: \"The budget is 121,500 dollars.\"", {notes}, calls, "");
+    EXPECT_EQ(e["quotes"], 1);
+    EXPECT_EQ(e["matched"], 1) << e.dump();
+
+    e = checkHelperEvidence("The owner is \"somebody else entirely\".", {notes}, calls, "");
+    EXPECT_EQ(e["quotes"], 1);
+    EXPECT_TRUE(evidenceUnconfirmed(e)) << "a quote in none of its files is made up";
+
+    e = checkHelperEvidence("Owner: \"Owner: Mei Tanaka\"", {notes}, calls, "");
+    EXPECT_TRUE(evidenceUnconfirmed(e)) << "a file the helper neither read nor was given is not its evidence";
+}
+
+TEST(HelperEvidence, AnUnanchoredQuoteOfTheBriefANameOrANumberIsNotEvidence) {
+    Workdir w;
+    const std::string notes = writeFile(w.path, "quarterly_notes_2026.md", "Owner: Diego Alvarez\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", notes}}, true}};
+    const std::string brief = "Find the owner. Other dates and charges in the text don't count.";
+    const json e = checkHelperEvidence(
+        "As asked, \"other dates and charges in the text don't count\". Total `121500.00000`, "
+        "see `C:/work/elsewhere/report_2026.md`.",
+        {notes}, calls, "", brief);
+    EXPECT_EQ(e["quotes"], 0) << e.dump();
     EXPECT_FALSE(evidenceUnconfirmed(e));
 }
 
