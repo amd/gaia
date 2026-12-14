@@ -1669,3 +1669,65 @@ TEST(DocumentWatchTest, AWatchKeepsTheReadCheckForFilesThatArriveLater) {
     EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
     EXPECT_NE(refused.value("error", "").find("outside the folders"), std::string::npos);
 }
+
+TEST(DocumentEmbedderChoiceTest, TheEmbedderIsChosenOnceWhenTheFirstFileIsIndexed) {
+    TempDir d;
+    const std::string a = d.write("a.txt", "Cats sleep most of the day.");
+    const std::string b = d.write("b.txt", "Invoices are due in thirty days.");
+    int chosen = 0, embedded = 0;
+    DocumentIndex idx;
+    idx.chooseEmbedderOnFirstIndex([&]() -> DocumentIndex::EmbedderChoice {
+        ++chosen;
+        return {[&embedded](const std::vector<std::string>& texts) {
+                    ++embedded;
+                    return std::vector<std::vector<float>>(texts.size(), std::vector<float>{1.0f, 0.5f});
+                },
+                "embed-test", ""};
+    });
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    EXPECT_EQ(chosen, 0) << "nothing is asked until documents are used";
+    EXPECT_FALSE(idx.usesEmbeddings());
+    EXPECT_NE(reg.executeTool("rag_status", json::object()).value("retrieval", "").find("chosen then"), std::string::npos);
+
+    const json first = reg.executeTool("index_document", {{"path", a}});
+    ASSERT_EQ(first.value("status", ""), "success") << first.dump();
+    EXPECT_EQ(first.value("retrieval", ""), "hybrid (keyword + embed-test)");
+    idx.indexFile(b);
+    EXPECT_EQ(chosen, 1);
+    EXPECT_TRUE(idx.usesEmbeddings());
+    EXPECT_EQ(idx.embeddingModel(), "embed-test");
+    const int before = embedded;
+    EXPECT_FALSE(idx.query("invoices", 2).empty());
+    EXPECT_EQ(embedded, before + 1) << "a search embeds its question";
+    EXPECT_EQ(reg.executeTool("rag_status", json::object()).value("embedding_model", ""), "embed-test");
+}
+
+TEST(DocumentEmbedderChoiceTest, WithoutAnEmbedderSearchIsKeywordOnlyAndSaysWhy) {
+    TempDir d;
+    const std::string a = d.write("a.txt", "Invoices are due in thirty days.");
+    DocumentIndex missing;
+    missing.chooseEmbedderOnFirstIndex([]() -> DocumentIndex::EmbedderChoice {
+        return {nullptr, "", "the embedding model embed-test is not downloaded"};
+    });
+    missing.indexFile(a);
+    EXPECT_FALSE(missing.usesEmbeddings());
+    EXPECT_EQ(missing.retrievalMode(), "keyword only (the embedding model embed-test is not downloaded)");
+    EXPECT_FALSE(missing.query("invoices", 2).empty()) << "keyword search still finds it";
+
+    // The model server cannot be asked: the file is still indexed, and the reason is reported.
+    DocumentIndex unreachable;
+    int asked = 0;
+    unreachable.chooseEmbedderOnFirstIndex([&asked]() -> DocumentIndex::EmbedderChoice {
+        ++asked;
+        throw std::runtime_error("no answer from http://127.0.0.1:9");
+    });
+    EXPECT_EQ(unreachable.indexFile(a), 1u);
+    unreachable.indexFile(a);
+    EXPECT_EQ(asked, 1) << "it is not asked again on every file";
+    EXPECT_NE(unreachable.retrievalMode().find("could not be chosen: no answer from http://127.0.0.1:9"), std::string::npos)
+        << unreachable.retrievalMode();
+
+    DocumentIndex plain;
+    EXPECT_EQ(plain.retrievalMode(), "keyword only (no embedding model configured)");
+}

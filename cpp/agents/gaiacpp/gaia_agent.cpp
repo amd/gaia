@@ -85,20 +85,45 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     }
     if (options_.documents) {
         EmbedFunction embed;
+        const bool chooseLater = options_.embeddingModel == kAutoEmbeddingModel;
         if (!options_.embeddingModel.empty()) {
             embedClient_ = std::make_unique<LemonadeClient>();
             embedClient_->setAbortCheck([this] { return isCancelled(); });
-            // Follow the agent's endpoint and key as they are when the call is made.
-            embed = [this](const std::vector<std::string>& texts) {
+        }
+        // Follow the agent's endpoint and key as they are when the call is made.
+        const auto embedWith = [this](const std::string& model) -> EmbedFunction {
+            return [this, model](const std::vector<std::string>& texts) {
                 const AgentConfig c = this->config();
                 embedClient_->setBaseUrl(c.baseUrl);
                 embedClient_->setApiKey(resolveApiKey(c), c.apiKeyHeader);
-                return embedClient_->embeddings(options_.embeddingModel, texts);
+                return embedClient_->embeddings(model, texts);
             };
-        }
-        docs_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel);
+        };
+        if (!options_.embeddingModel.empty() && !chooseLater) embed = embedWith(options_.embeddingModel);
+        const std::string fixedModel = chooseLater ? std::string() : options_.embeddingModel;
+        docs_ = std::make_unique<DocumentIndex>(embed, fixedModel);
         // Code gets its own index so a document question never ranks source files.
-        code_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, ChunkingConfig{200, 40});
+        code_ = std::make_unique<DocumentIndex>(embed, fixedModel, ChunkingConfig{200, 40});
+        if (chooseLater) {
+            // GAIA's own embedder, only where it is already downloaded: a document tool never
+            // starts a download, and search says when it is keyword-only for that reason.
+            const auto choose = [this, embedWith]() -> DocumentIndex::EmbedderChoice {
+                const AgentConfig c = this->config();
+                embedClient_->setBaseUrl(c.baseUrl);
+                embedClient_->setApiKey(resolveApiKey(c), c.apiKeyHeader);
+                const json listed = embedClient_->listModels();
+                const json& models = listed.is_object() && listed.contains("data") ? listed["data"] : listed;
+                if (models.is_array()) {
+                    for (const auto& m : models) {
+                        const std::string id = m.is_object() ? m.value("id", "") : std::string();
+                        if (modelIdsMatch(id, kDefaultEmbeddingModel)) return {embedWith(id), id, ""};
+                    }
+                }
+                return {nullptr, "", std::string("the embedding model ") + kDefaultEmbeddingModel + " is not downloaded"};
+            };
+            docs_->chooseEmbedderOnFirstIndex(choose);
+            code_->chooseEmbedderOnFirstIndex(choose);
+        }
     }
     init();
 }

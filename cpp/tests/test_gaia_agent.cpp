@@ -501,6 +501,43 @@ TEST(GaiaAgentTest, ADownloadIsRefusedOutsideTheFoldersBeforeAnyRequest) {
     EXPECT_EQ(offline.toolRegistry().findTool("download_file"), nullptr) << "no web tools, no download";
 }
 
+TEST(GaiaAgentTest, TheAutoEmbedderIsUsedOnlyWhereItIsAlreadyDownloaded) {
+    Workdir w;
+    std::ofstream(w.path / "handbook.txt") << "Leave is twenty days a year.\n";
+    const std::string file = (w.path / "handbook.txt").u8string();
+    {
+        // Not downloaded: nothing is pulled, search is keyword-only and says why.
+        bench::MockLlmServer mock;
+        mock.setModelsList(R"({"object":"list","data":[{"id":"Gemma-4-E4B-it-GGUF"}]})");
+        GaiaAgent::Options o = optionsFor(w);
+        o.embeddingModel = kAutoEmbeddingModel;
+        GaiaAgent agent(cfgFor(mock), o);
+        const int before = mock.requestCount();
+        EXPECT_NE(agent.toolRegistry().executeTool("rag_status", json::object()).value("retrieval", "").find("chosen then"),
+                  std::string::npos);
+        EXPECT_EQ(mock.requestCount(), before) << "the server is not asked until a document is indexed";
+        const json r = agent.toolRegistry().executeTool("index_document", {{"path", file}});
+        ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_EQ(r.value("retrieval", ""),
+                  "keyword only (the embedding model user.embeddinggemma-300m-GGUF is not downloaded)");
+        const json found = agent.toolRegistry().executeTool("query_documents", {{"query", "leave days"}});
+        EXPECT_EQ(found["results"].size(), 1u) << found.dump();
+    }
+    {
+        // Downloaded: it is the embedder, under the id the server lists it by. The mock serves no
+        // embeddings, so the index call fails loudly instead of quietly dropping to keywords.
+        bench::MockLlmServer mock;
+        mock.setModelsList(R"({"object":"list","data":[{"id":"Gemma-4-E4B-it-GGUF"},{"id":"user.embeddinggemma-300m-GGUF"}]})");
+        GaiaAgent::Options o = optionsFor(w);
+        o.embeddingModel = kAutoEmbeddingModel;
+        GaiaAgent agent(cfgFor(mock), o);
+        const json r = agent.toolRegistry().executeTool("index_document", {{"path", file}});
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_EQ(r.value("retrieval", ""), "hybrid (keyword + user.embeddinggemma-300m-GGUF)") << r.dump();
+        EXPECT_TRUE(agent.documents()->files().empty());
+    }
+}
+
 TEST(GaiaAgentTest, ADocumentSummaryAsksTheModelOutsideTheConversation) {
     Workdir w;
     bench::MockLlmServer mock;

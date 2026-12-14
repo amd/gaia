@@ -152,8 +152,25 @@ public:
     /// Indexed files and their chunk counts.
     std::map<std::string, size_t> files() const;
 
-    bool usesEmbeddings() const { return static_cast<bool>(embed_); }
-    const std::string& embeddingModel() const { return embeddingModel_; }
+    bool usesEmbeddings() const;
+    std::string embeddingModel() const;
+
+    /// What an embedder chosen late came to: the function and its model, or an empty function
+    /// and why search stays keyword-only.
+    struct EmbedderChoice {
+        EmbedFunction embed;
+        std::string model;
+        std::string keywordOnlyReason;
+    };
+
+    /// Choose the embedder the first time a file is indexed instead of at construction, so
+    /// asking the model server what it has costs nothing until documents are used. `choose`
+    /// runs once; if it throws, search is keyword-only and says why. Call before indexing.
+    void chooseEmbedderOnFirstIndex(std::function<EmbedderChoice()> choose);
+
+    /// How search works now, for a tool result: "hybrid (keyword + <model>)" or
+    /// "keyword only (<why>)".
+    std::string retrievalMode() const;
 
     /// index_document, query_documents, list_indexed_documents. `checkPath`
     /// (may be empty) returns a refusal for paths the agent may not read.
@@ -190,6 +207,11 @@ private:
         std::function<std::string(const std::string&)> check;
     };
     void syncWatched(WatchedFolder& folder, WatchChange& change);
+    void settleEmbedder();
+    mutable std::mutex embedderMutex_;
+    std::function<EmbedderChoice()> chooseEmbedder_;
+    std::string keywordOnlyReason_ = "no embedding model configured";
+
     mutable std::mutex watchMutex_;
     std::vector<WatchedFolder> watched_;
 };

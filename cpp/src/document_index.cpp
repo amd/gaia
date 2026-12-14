@@ -1767,7 +1767,59 @@ void DocumentIndex::removeFileLocked(const std::string& file) {
     lengths_ = std::move(lens);
 }
 
+bool DocumentIndex::usesEmbeddings() const {
+    std::lock_guard<std::mutex> lock(embedderMutex_);
+    return static_cast<bool>(embed_);
+}
+
+std::string DocumentIndex::embeddingModel() const {
+    std::lock_guard<std::mutex> lock(embedderMutex_);
+    return embeddingModel_;
+}
+
+std::string DocumentIndex::retrievalMode() const {
+    std::lock_guard<std::mutex> lock(embedderMutex_);
+    if (embed_) return "hybrid (keyword + " + embeddingModel_ + ")";
+    if (chooseEmbedder_) return "keyword until a document is indexed (the embedding model is chosen then)";
+    return "keyword only (" + keywordOnlyReason_ + ")";
+}
+
+void DocumentIndex::chooseEmbedderOnFirstIndex(std::function<EmbedderChoice()> choose) {
+    std::lock_guard<std::mutex> lock(embedderMutex_);
+    chooseEmbedder_ = std::move(choose);
+}
+
+void DocumentIndex::settleEmbedder() {
+    std::function<EmbedderChoice()> choose;
+    {
+        std::lock_guard<std::mutex> lock(embedderMutex_);
+        if (!chooseEmbedder_) return;
+        choose = std::move(chooseEmbedder_);
+        chooseEmbedder_ = nullptr;
+    }
+    EmbedderChoice choice;
+    try {
+        choice = choose();  // may ask the model server: outside every lock
+    } catch (const std::exception& e) {
+        choice.embed = nullptr;
+        choice.keywordOnlyReason = std::string("the embedding model could not be chosen: ") + e.what();
+    }
+    std::scoped_lock lock(embedderMutex_, mutex_);
+    if (!choice.embed) {
+        if (!choice.keywordOnlyReason.empty()) keywordOnlyReason_ = choice.keywordOnlyReason;
+        return;
+    }
+    embed_ = std::move(choice.embed);
+    embeddingModel_ = std::move(choice.model);
+    VectorIndexOptions o;
+    o.metric = Metric::InnerProduct;
+    o.normalizeOnAdd = true;
+    o.embeddingModel = embeddingModel_;
+    vectors_ = std::make_unique<VectorIndex>(o);
+}
+
 size_t DocumentIndex::indexFile(const std::string& path) {
+    settleEmbedder();
     const std::string file = fs::absolute(path).lexically_normal().string();
     std::vector<DocumentChunk> fresh;
     for (const auto& [page, text] : extractPages(file)) {
@@ -1780,10 +1832,17 @@ size_t DocumentIndex::indexFile(const std::string& path) {
         }
     }
     std::vector<std::vector<float>> vecs;
-    if (embed_ && !fresh.empty()) {
+    EmbedFunction embed;
+    std::string embedModel;
+    {
+        std::lock_guard<std::mutex> lock(embedderMutex_);
+        embed = embed_;
+        embedModel = embeddingModel_;
+    }
+    if (embed && !fresh.empty()) {
         std::vector<std::string> texts;
         for (const auto& c : fresh) texts.push_back(c.text);
-        vecs = embed_(texts);
+        vecs = embed(texts);
         if (vecs.size() != fresh.size()) {
             throw std::runtime_error("Embedder returned " + std::to_string(vecs.size()) +
                                      " vectors for " + std::to_string(fresh.size()) + " chunks");
@@ -1805,7 +1864,7 @@ size_t DocumentIndex::indexFile(const std::string& path) {
                 std::to_string(dimension) +
                 " finite values that are not all zero); the file was not re-indexed. Check that "
                 "the embedding model" +
-                (embeddingModel_.empty() ? std::string() : " " + embeddingModel_) +
+                (embedModel.empty() ? std::string() : " " + embedModel) +
                 " is loaded and is the one this index was built with.");
         }
     }
@@ -1851,7 +1910,12 @@ size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::s
 std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
                                               const std::string& fileFilter, bool exactFile) const {
     std::vector<float> qvec;
-    if (embed_) qvec = embed_({q}).at(0);  // outside the lock: a network call
+    EmbedFunction embed;
+    {
+        std::lock_guard<std::mutex> lock(embedderMutex_);
+        embed = embed_;
+    }
+    if (embed) qvec = embed({q}).at(0);  // outside the lock: a network call
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (chunks_.empty()) return {};
@@ -2056,8 +2120,6 @@ std::vector<DocumentChunk> DocumentIndex::searchChunks(const std::string& text, 
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath,
                                   OutputCheck checkOutput) {
-    const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
-                                              : "keyword only (no embedding model configured)";
 
     ToolInfo index;
     index.name = "index_document";
@@ -2067,7 +2129,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         "numbers for PDFs and slide numbers for PowerPoint.";
     index.parameters = {{"path", ToolParamType::STRING, true, "File or folder to index."}};
     index.policy = ToolPolicy::ALLOW;
-    index.callback = [this, checkPath, mode](const json& args) -> json {
+    index.callback = [this, checkPath](const json& args) -> json {
         const std::string path = args.value("path", "");
         if (checkPath) {
             const std::string why = checkPath(path);
@@ -2103,7 +2165,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             }
         }
         json out = {{"status", done.empty() ? "error" : "success"}, {"indexed", done},
-                    {"chunks", total}, {"retrieval", mode}};
+                    {"chunks", total}, {"retrieval", retrievalMode()}};
         if (!failed.empty()) out["failed"] = failed;
         if (skipped.total() != 0) {
             out["skipped_files"] = skipped.total();
@@ -2138,7 +2200,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     };
     query.policy = ToolPolicy::ALLOW;
     query.usesWorkingFolder = false;
-    query.callback = [this, mode](const json& args) -> json {
+    query.callback = [this](const json& args) -> json {
         refreshWatched();
         if (files().empty()) {
             // A document taken off the chat lands here too: never steer the model back to it.
@@ -2163,7 +2225,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             if (h.chunk.page > 0) r["page"] = h.chunk.page;
             results.push_back(std::move(r));
         }
-        return {{"status", "success"}, {"retrieval", mode}, {"results", results}};
+        return {{"status", "success"}, {"retrieval", retrievalMode()}, {"results", results}};
     };
     registry.registerTool(std::move(query));
 
@@ -2172,11 +2234,11 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     list.description = "List the documents indexed so far and how many passages each has.";
     list.policy = ToolPolicy::ALLOW;
     list.usesWorkingFolder = false;
-    list.callback = [this, mode](const json&) -> json {
+    list.callback = [this](const json&) -> json {
         refreshWatched();
         json items = json::array();
         for (const auto& [f, n] : files()) items.push_back({{"file", f}, {"chunks", n}});
-        return {{"status", "success"}, {"documents", items}, {"retrieval", mode}};
+        return {{"status", "success"}, {"documents", items}, {"retrieval", retrievalMode()}};
     };
     registry.registerTool(std::move(list));
 
@@ -2211,7 +2273,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     };
     one.policy = ToolPolicy::ALLOW;
     one.onDemand = true;
-    one.callback = [this, mode, oneFile](const json& args) -> json {
+    one.callback = [this, oneFile](const json& args) -> json {
         refreshWatched();
         std::string file;
         json problem = oneFile(args.value("file_path", ""), &file);
@@ -2229,7 +2291,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             if (h.chunk.page > 0) r["page"] = h.chunk.page;
             results.push_back(std::move(r));
         }
-        json out = {{"status", "success"}, {"file", file}, {"retrieval", mode}, {"results", results}};
+        json out = {{"status", "success"}, {"file", file}, {"retrieval", retrievalMode()}, {"results", results}};
         if (results.empty()) out["message"] = "Nothing in this document matched. Say it doesn't cover that.";
         return out;
     };
@@ -2272,7 +2334,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                          "types and size on disk, and whether search uses an embedding model or keywords only.";
     status.policy = ToolPolicy::ALLOW;
     status.onDemand = true;
-    status.callback = [this, mode](const json&) -> json {
+    status.callback = [this](const json&) -> json {
         refreshWatched();
         size_t chunks = 0;
         std::uintmax_t bytes = 0;
@@ -2288,11 +2350,11 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         json out = {{"status", "success"},
                     {"indexed_files", indexed.size()},
                     {"total_chunks", chunks},
-                    {"retrieval", mode},
+                    {"retrieval", retrievalMode()},
                     {"total_index_size_mb", std::round(static_cast<double>(bytes) / (1024.0 * 1024.0) * 100) / 100},
                     {"document_types", types},
                     {"config", {{"chunk_size", chunking_.chunkSize}, {"chunk_overlap", chunking_.chunkOverlap}}}};
-        if (usesEmbeddings()) out["embedding_model"] = embeddingModel_;
+        if (usesEmbeddings()) out["embedding_model"] = embeddingModel();
         out["watched_directories"] = watchedDirectories();
         return out;
     };
@@ -2307,7 +2369,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     watch.parameters = {{"directory", ToolParamType::STRING, true, "The folder to watch."}};
     watch.policy = ToolPolicy::ALLOW;
     watch.onDemand = true;
-    watch.callback = [this, checkPath, mode](const json& args) -> json {
+    watch.callback = [this, checkPath](const json& args) -> json {
         const std::string dir = detail::trim(args.value("directory", ""));
         if (checkPath) {
             const std::string why = checkPath(dir);
@@ -2331,7 +2393,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                     {"files_indexed", change.added.size() + change.updated.size()},
                     {"indexed", change.added},
                     {"watched_directories", after},
-                    {"retrieval", mode}};
+                    {"retrieval", retrievalMode()}};
         if (!change.updated.empty()) out["updated"] = change.updated;
         if (!change.removed.empty()) out["removed"] = change.removed;
         if (!failed.empty()) out["failed"] = failed;

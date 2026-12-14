@@ -51,6 +51,11 @@ struct UserAnswer {
 using AskUserCallback = std::function<UserAnswer(const UserQuestion&)>;
 
 /// Longest request_user_input waits, in seconds.
+/// Options::embeddingModel value that means "GAIA's default embedder, if it is downloaded".
+inline constexpr const char* kAutoEmbeddingModel = "auto";
+/// The embedder the Python agent uses by default (DEFAULT_EMBEDDING_MODEL in lemonade_client.py).
+inline constexpr const char* kDefaultEmbeddingModel = "user.embeddinggemma-300m-GGUF";
+
 inline constexpr int kUserInputMaxWaitSeconds = 600;
 inline constexpr int kUserInputMinWaitSeconds = 10;
 inline constexpr int kUserInputDefaultWaitSeconds = 300;
@@ -82,7 +87,9 @@ public:
         bool unattended = false;
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
-        std::string embeddingModel;  // empty = keyword-only retrieval
+        // Empty = keyword-only retrieval. kAutoEmbeddingModel = GAIA's default embedder when
+        // the model server already has it downloaded, else keyword-only.
+        std::string embeddingModel;
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
         bool scratchpad = true;      // create_table / insert_data / query_data and the rest
