@@ -366,6 +366,14 @@ gaia mcp status
 python -m gaia.mcp.mcp_bridge
 ```
 
+### Local model testing uses Qwen4
+
+**Every local LLM test uses `Qwen4-35B-A3B-GGUF`** (`LARGE_DEFAULT_MODEL_NAME`): real-model
+checks, repros, memory measurements and benchmarks on a developer PC. It is the default a
+64 GB+ Strix Halo runs, so a result on another model measures something those users don't
+run. Add Gemma-4-E4B or Qwen3.5-2B/4B only as extra rows when a change concerns smaller
+PCs, and say so. Cloud-model evals keep their own models.
+
 ### IMPORTANT: Test from the user's real initial state, and verify call *validity* at boundaries — not just invocation
 
 **Two failure modes let bugs pass every "green" test and still break users. They are general — not specific to installers — so guard against both on any change, not just setup/download work.**
