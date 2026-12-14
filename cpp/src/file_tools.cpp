@@ -1502,6 +1502,50 @@ std::string FileIOTools::changeScope(const std::string& path) {
 // fileWrite
 // ---------------------------------------------------------------------------
 
+// Small models copy the working folder's last names into a relative path
+// (todo-3/work/x.md inside …/todo-3/work), which would land a folder too deep.
+static std::string repeatedWorkingFolderReason(const std::string& path) {
+    const fs::path rel = fs::u8path(path);
+    if (rel.is_absolute() || rel.has_root_name() || rel.has_root_directory()) return "";
+    std::error_code ec;
+    const fs::path cwd = fs::current_path(ec);
+    if (ec) return "";
+    const fs::path landed = (cwd / rel).lexically_normal();
+    if (fs::exists(landed.parent_path(), ec) || ec) return "";
+
+    const auto segment = [](const fs::path& p) {
+#ifdef _WIN32
+        return gaia::detail::lowerAscii(p.u8string());
+#else
+        return p.u8string();
+#endif
+    };
+    std::vector<fs::path> relParts;
+    for (const auto& part : rel.lexically_normal()) {
+        if (part.empty() || part == "." || part == "..") return "";
+        relParts.push_back(part);
+    }
+    std::vector<fs::path> cwdParts;
+    for (const auto& part : cwd.relative_path()) {
+        if (!part.empty()) cwdParts.push_back(part);
+    }
+    if (relParts.size() < 2) return "";
+    const size_t most = std::min(relParts.size() - 1, cwdParts.size());
+    for (size_t k = most; k >= 1; --k) {
+        bool repeats = true;
+        for (size_t i = 0; i < k && repeats; ++i) {
+            repeats = segment(relParts[i]) == segment(cwdParts[cwdParts.size() - k + i]);
+        }
+        if (!repeats) continue;
+        fs::path meant = cwd;
+        for (size_t i = k; i < relParts.size(); ++i) meant /= relParts[i];
+        return "Nothing was written: " + path + " repeats the end of the working folder's path (" + cwd.u8string() + "), so it would land in " +
+               landed.u8string() + ", a folder that doesn't exist. You probably meant " +
+               meant.lexically_normal().u8string() + ". Write again with the full path you intend.";
+    }
+    return "";
+}
+
 ToolInfo FileIOTools::fileWrite() {
     ToolInfo info;
     info.name = "file_write";
@@ -1546,6 +1590,8 @@ json FileIOTools::doFileWrite(const json& args) {
         if (!credential.empty()) return json{{"error", credential}};
         const std::string protectedWrite = protectedWriteReason(path);
         if (!protectedWrite.empty()) return json{{"error", protectedWrite}};
+        const std::string repeated = repeatedWorkingFolderReason(path);
+        if (!repeated.empty()) return json{{"error", repeated}};
 
         FileStateTracker& tracker = FileStateTracker::instance();
         bool recreated = false;
