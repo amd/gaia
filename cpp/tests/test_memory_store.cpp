@@ -1616,3 +1616,28 @@ TEST(MemoryToolPolicyParityTest, DecidesAsThePythonAgentDoes) {
         EXPECT_EQ(note.empty(), std::find(writable.begin(), writable.end(), label) != writable.end()) << c.dump();
     }
 }
+
+// A store whose last memory was deleted without its search entry: SQLite hands
+// the next memory that rowid, and the save must not collide with the leftover.
+TEST(MemoryStoreTest, ALeftoverSearchEntryDoesNotBlockTheNextSave) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    {
+        MemoryStore m(db.string());
+        m.remember("The staging gateway runs on port 8080");
+        m.remember("The old build server was called kestrel");
+    }
+    {
+        Database raw(db.string());
+        raw.execute("DELETE FROM knowledge WHERE rowid = (SELECT MAX(rowid) FROM knowledge)");
+    }
+    ASSERT_EQ(rawRowCount(db, "knowledge_fts"), rawRowCount(db, "knowledge") + 1);
+
+    MemoryStore m(db.string());
+    const std::string id = m.remember("Deploys go out on Thursdays");
+    auto hits = m.recall("deploys thursdays");
+    ASSERT_FALSE(hits.empty());
+    EXPECT_EQ(hits[0].id, id);
+    EXPECT_TRUE(m.recall("kestrel").empty()) << "the deleted memory's leftover entry still matches";
+    EXPECT_EQ(rawRowCount(db, "knowledge_fts"), rawRowCount(db, "knowledge"));
+}

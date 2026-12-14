@@ -1882,6 +1882,8 @@ class MemoryStore:
         )
         row = cursor.fetchone()
         if row:
+            # A deleted memory's stale search entry can hold this reused rowid.
+            self._conn.execute("DELETE FROM knowledge_fts WHERE rowid = ?", (row[0],))
             self._conn.execute(
                 "INSERT INTO knowledge_fts (rowid, content, domain, category) "
                 "VALUES (?, ?, ?, ?)",
