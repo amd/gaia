@@ -65,6 +65,23 @@ type Session struct {
 	// Interrupted means the index still said running or waiting when its agent
 	// went away — the turn never finished. Status is then StatusFailed.
 	Interrupted bool
+	// Parent is the id of the session that started this one; empty for a
+	// session the user started.
+	Parent string
+	// TitleCustom marks a title that was given, not taken from the first question.
+	TitleCustom bool
+	// Group is the name the list files the session under; empty for none.
+	Group string
+	// Pinned keeps the session at the top of the list.
+	Pinned bool
+	// Folder is where a started session works; empty for the launch folder.
+	Folder string
+}
+
+// Working reports whether a turn is in flight: an agent holds the session and
+// its status is running or waiting.
+func (s Session) Working() bool {
+	return s.Live && (s.Status == StatusRunning || s.Status == StatusWaiting)
 }
 
 // Turn is one finished exchange, as <id>.jsonl recorded it.
@@ -84,6 +101,13 @@ type indexFile struct {
 	UpdatedAt float64 `json:"updated_at"`
 	PID       int     `json:"pid"`
 	Turns     int     `json:"turns"`
+	// Absent from indexes written before child sessions existed.
+	Parent      string `json:"parent"`
+	TitleCustom bool   `json:"title_custom"`
+	// Absent from indexes written before groups and pins existed.
+	Group  string `json:"group"`
+	Pinned bool   `json:"pinned"`
+	Folder string `json:"folder"`
 }
 
 var idPattern = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
@@ -114,6 +138,11 @@ func HistoryPath(dir, id string) string {
 	return filepath.Join(dir, id+".sqlite3")
 }
 
+// LockPath is the file the agent holding session id keeps locked.
+func LockPath(dir, id string) string {
+	return filepath.Join(dir, id+".lock")
+}
+
 // Held reports whether another process holds a lock file. filelock.Held is
 // the real one; tests pass a fake.
 type Held func(lockPath string) (bool, error)
@@ -136,6 +165,8 @@ type Listing struct {
 // List reads every session index in dir. Sessions waiting on the user come
 // first, then running ones, then the rest, newest first within each group.
 // Sessions with no finished turn are not listed: there is nothing to reopen.
+// A session another one started is always listed, so it does not vanish from
+// under its parent when it is stopped before its first turn ends.
 // A dir that does not exist yet is an empty listing.
 func List(dir string, opts ListOptions) (Listing, error) {
 	if opts.Held == nil {
@@ -159,7 +190,7 @@ func List(dir string, opts ListOptions) (Listing, error) {
 			out.Problems = append(out.Problems, err.Error())
 			continue
 		}
-		if s.Turns == 0 && s.Status != StatusRunning && s.Status != StatusWaiting {
+		if s.Turns == 0 && s.Parent == "" && s.Status != StatusRunning && s.Status != StatusWaiting {
 			continue
 		}
 		if !opts.AllKinds && s.Kind != KindChat {
@@ -188,6 +219,122 @@ func rank(s Status) int {
 		return 1
 	}
 	return 2
+}
+
+// MaxGroupName is the longest group name the agent accepts, in characters.
+const MaxGroupName = 40
+
+// Section is the heading a row is listed under. The zero value is the
+// sessions that are neither pinned nor in a group.
+type Section struct {
+	// NeedsYou holds a session waiting on the user, or one that started such
+	// a session. It comes before everything else, wherever it is filed.
+	NeedsYou bool
+	Pinned   bool
+	Group    string
+}
+
+// Filed reports whether the section has a heading of its own.
+func (s Section) Filed() bool { return s.NeedsYou || s.Pinned || s.Group != "" }
+
+// SectionOf is where a session is filed. A pin wins over a group, and a
+// session another one started has no place of its own.
+func SectionOf(s Session) Section {
+	switch {
+	case s.Parent != "":
+		return Section{}
+	case s.Pinned:
+		return Section{Pinned: true}
+	}
+	return Section{Group: s.Group}
+}
+
+func sectionBefore(a, b Section) bool {
+	if a.NeedsYou != b.NeedsYou {
+		return a.NeedsYou
+	}
+	if a.Pinned != b.Pinned {
+		return a.Pinned
+	}
+	if (a.Group == "") != (b.Group == "") {
+		return a.Group != ""
+	}
+	if fa, fb := strings.ToLower(a.Group), strings.ToLower(b.Group); fa != fb {
+		return fa < fb
+	}
+	return a.Group < b.Group
+}
+
+// Row is one session in a tree-ordered listing. Depth is 0 for a top-level
+// session and 1 for one listed under the session that started it. Section is
+// the top-level session's, shared by everything nested under it.
+type Row struct {
+	Session
+	Depth   int
+	Section Section
+}
+
+// Tree orders a listing into sections: sessions that need the user, pinned
+// sessions, then each group by name, then the rest. Within a section top-level sessions keep the order they
+// came in, and each session sits directly under the one that started it,
+// oldest first. A session whose parent is not in the listing is top-level.
+func Tree(sessions []Session) []Row {
+	listed := make(map[string]bool, len(sessions))
+	for _, s := range sessions {
+		listed[s.ID] = true
+	}
+	children := map[string][]Session{}
+	var top []Session
+	for _, s := range sessions {
+		if s.Parent == "" || s.Parent == s.ID || !listed[s.Parent] {
+			top = append(top, s)
+			continue
+		}
+		children[s.Parent] = append(children[s.Parent], s)
+	}
+	section := func(s Session) Section {
+		if s.Status == StatusWaiting {
+			return Section{NeedsYou: true}
+		}
+		for _, kid := range children[s.ID] {
+			if kid.Status == StatusWaiting {
+				return Section{NeedsYou: true}
+			}
+		}
+		return SectionOf(s)
+	}
+	sort.SliceStable(top, func(i, j int) bool {
+		return sectionBefore(section(top[i]), section(top[j]))
+	})
+	for _, kids := range children {
+		sort.SliceStable(kids, func(i, j int) bool {
+			if !kids[i].CreatedAt.Equal(kids[j].CreatedAt) {
+				return kids[i].CreatedAt.Before(kids[j].CreatedAt)
+			}
+			return kids[i].ID < kids[j].ID
+		})
+	}
+	rows := make([]Row, 0, len(sessions))
+	placed := make(map[string]bool, len(sessions))
+	var place func(s Session, depth int, sec Section)
+	place = func(s Session, depth int, sec Section) {
+		if placed[s.ID] {
+			return
+		}
+		placed[s.ID] = true
+		rows = append(rows, Row{Session: s, Depth: depth, Section: sec})
+		for _, kid := range children[s.ID] {
+			place(kid, depth+1, sec)
+		}
+	}
+	for _, s := range top {
+		place(s, 0, section(s))
+	}
+	// Sessions that name each other as parent have no top-level ancestor.
+	for _, s := range sessions {
+		place(s, 0, Section{})
+	}
+	return rows
 }
 
 // Get reads one session by id, or by a unique prefix of one.
@@ -230,14 +377,19 @@ func readIndex(path string, held Held) (Session, error) {
 		return Session{}, fmt.Errorf("session index %s names session %q, not %q — delete it to drop the session from the list", path, f.ID, want)
 	}
 	s := Session{
-		ID:        f.ID,
-		Title:     f.Title,
-		Kind:      f.Kind,
-		Status:    Status(f.Status),
-		CreatedAt: unixTime(f.CreatedAt),
-		UpdatedAt: unixTime(f.UpdatedAt),
-		PID:       f.PID,
-		Turns:     f.Turns,
+		ID:          f.ID,
+		Title:       f.Title,
+		Kind:        f.Kind,
+		Status:      Status(f.Status),
+		CreatedAt:   unixTime(f.CreatedAt),
+		UpdatedAt:   unixTime(f.UpdatedAt),
+		PID:         f.PID,
+		Turns:       f.Turns,
+		Parent:      f.Parent,
+		TitleCustom: f.TitleCustom,
+		Group:       f.Group,
+		Pinned:      f.Pinned,
+		Folder:      f.Folder,
 	}
 	switch s.Status {
 	case StatusRunning, StatusWaiting, StatusDone, StatusFailed:

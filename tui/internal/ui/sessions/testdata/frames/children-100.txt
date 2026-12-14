@@ -1,0 +1,17 @@
+
+  Sessions
+  Your sessions only. Press a to include eval and scheduled runs.
+
+  Needs you
+  › ● running           Compare the CSV parsers and check the tests        this session · just now
+    ● running           └ Compare CSV parsers                                             just now
+    ! waiting on you    └ Check quoted-field tests                                        just now
+    ✓ done              └ List the vendored licences                                        2m ago
+    ✗ failed            └ Benchmark the fast path                                           1m ago
+
+  Other sessions
+    ✓ done              Summarise the changelog                                             5h ago
+    ✓ done              Plan the offsite                                                    1d ago
+
+  ↑/↓ · enter reopen · n rename · p pin · g group · x stop · a all kinds · r refresh · esc close
+

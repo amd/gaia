@@ -1,10 +1,13 @@
 
   Sessions
-  Chats only. Press a to include eval
-  and scheduled runs.
+  Your sessions only. Press a to
+  include eval and scheduled runs.
 
+  Needs you
   › Clean up ~/Downloads and archive …
     ! waiting on you · open in anothe…
+
+  Other sessions
     Draft the release notes for v0.25…
     ● running · this session · just n…
     Summarise the Q3 board pack into …
@@ -14,5 +17,5 @@
     Find every contract that renews i…
     ✗ stopped mid-turn · 2d ago
 
-  ↑/↓ · enter reopen · a all · esc
+  ↑/↓ · enter · n name · x stop · esc
 

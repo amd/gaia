@@ -14,6 +14,10 @@ export const DEFAULT_MODEL_NAME = 'Gemma-4-E4B-it-GGUF';
  *  Must match `MAX_SESSION_TITLE_CHARS` in `gaia.ui.models`. */
 export const MAX_SESSION_TITLE_CHARS = 200;
 
+/** Longest group name the backend accepts. Must match `MAX_GROUP_NAME_CHARS` in
+ *  `gaia.agents.tools.session_tools`. */
+export const MAX_GROUP_NAME_CHARS = 40;
+
 /** Widest window (px) laid out as a phone. The CSS media queries write the same 768px. */
 export const MOBILE_MAX_PX = 768;
 

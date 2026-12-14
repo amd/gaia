@@ -91,7 +91,7 @@ from gaia.utils import awake_clock as _awake_clock
 from gaia.utils.awake_clock import AwakeClockError
 from gaia.utils.markdown_text import strip_markdown_links
 
-from . import followups
+from . import child_sessions, followups
 from . import permissions as session_permissions
 from . import spending
 from .database import PLACEHOLDER_TITLES, SESSION_DEFAULT_MODEL, ChatDatabase
@@ -2682,6 +2682,7 @@ def _session_agent_kwargs(
         "ui_session_id": session_id,
         "memory_incognito": memory_incognito,
         "surface": "agent_ui",
+        "session_host": child_sessions.host_for(session_id),
     }
 
 
@@ -7422,6 +7423,9 @@ async def _run_chat_lifecycle(
                 # Don't mask the turn's own error; the next start closes the turn.
                 logger.warning("Could not close the finished turn: %s", exc)
         _record_run_outcome(db, session_id, outcome.status())
+        if not shutting_down:
+            # However the turn ended: a started session's report goes back.
+            child_sessions.child_sessions.on_run_finished(db, session_id)
     # Notify the AgentLoop that a user turn completed (best-effort; no-op if
     # the autonomy loop isn't running). Fires on real run completion rather
     # than on subscriber detach.

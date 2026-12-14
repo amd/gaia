@@ -393,7 +393,9 @@ Read this before you design a workflow around it. This section is about the HTTP
 surface — the agent's other transport can collect an approval; see SPEC §5.5.
 
 Nineteen of the agent's 107 tools mutate the machine or reach private data, and
-need explicit approval before they run. (Gemma 4 E4B, on the GPU or the NPU, gets fewer: it is not
+need explicit approval before they run. (Inside GAIA's own apps it has 117: the
+extra ten start, steer and file side sessions, need no approval, and are never
+registered over this surface.) (Gemma 4 E4B, on the GPU or the NPU, gets fewer: it is not
 offered the scratchpad, email, send-email, calendar, image-generation or skill-hub
 tools, so `install_skill` and `remove_skill` never reach it.) Sixteen sit in the base `TOOLS_REQUIRING_CONFIRMATION` set —
 **`write_file`**, **`edit_file`**, **`run_shell_command`**,

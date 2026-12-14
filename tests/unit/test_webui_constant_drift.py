@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from gaia.agents.tools.audio_tools import SPEECH_MODEL_DOWNLOADED_PHASE
+from gaia.agents.tools.session_tools import MAX_GROUP_NAME_CHARS
 from gaia.audio.transcript_analysis import BOUNDARY_GAP_SECONDS
 from gaia.llm.lemonade_client import DEFAULT_CONTEXT_SIZE, DEFAULT_PORT
 from gaia.mcp import ports as mcp_ports
@@ -57,6 +58,14 @@ def test_max_session_title_chars_matches_python():
     assert ts == MAX_SESSION_TITLE_CHARS, (
         f"webui MAX_SESSION_TITLE_CHARS {ts} differs from "
         f"gaia.ui.models.MAX_SESSION_TITLE_CHARS {MAX_SESSION_TITLE_CHARS}."
+    )
+
+
+def test_max_group_name_chars_matches_python():
+    ts = _int_const(f"{WEBUI}/src/utils/constants.ts", "MAX_GROUP_NAME_CHARS")
+    assert ts == MAX_GROUP_NAME_CHARS, (
+        f"webui MAX_GROUP_NAME_CHARS {ts} differs from "
+        f"gaia.agents.tools.session_tools.MAX_GROUP_NAME_CHARS {MAX_GROUP_NAME_CHARS}."
     )
 
 

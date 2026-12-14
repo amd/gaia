@@ -6,11 +6,12 @@ A small model pays for every tool schema on every step and still fails the
 features below, so it is not offered them. The tier is a property of the model
 (``ModelRequirement.feature_tier``), never the device: Gemma 4 E4B gets the same
 features on the GPU and the NPU. Turn a feature on for "compact" once a compact
-model passes its evals.
+model passes its evals; a model in the tier that fails them lists the feature in
+its ``withheld_features``.
 """
 
 import os
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import Dict, FrozenSet, Optional, Tuple
 
 
@@ -23,6 +24,7 @@ class ModelFeatures:
     calendar: bool
     image_generation: bool
     skill_hub: bool
+    sessions: bool = False
 
 
 #: The tools each feature brings, withheld from a model that lacks it.
@@ -66,21 +68,42 @@ FEATURE_TOOLS: Dict[str, FrozenSet[str]] = {
     ),
     # Installed skills still load and capture_skill stays; only the hub goes.
     "skill_hub": frozenset({"search_skill_hub", "install_skill", "remove_skill"}),
+    "sessions": frozenset(
+        {
+            "start_session",
+            "list_sessions",
+            "send_session_message",
+            "wait_for_sessions",
+            "read_session_report",
+            "rename_session",
+            "stop_session",
+            "list_chats",
+            "move_chat_to_group",
+            "pin_chat",
+        }
+    ),
 }
 
 FULL = ModelFeatures(
-    scratchpad=True, email=True, calendar=True, image_generation=True, skill_hub=True
+    scratchpad=True,
+    email=True,
+    calendar=True,
+    image_generation=True,
+    skill_hub=True,
+    sessions=True,
 )
 # Measured on Gemma 4 E4B (GPU and NPU): no scratchpad scenario passed, email
 # passed 2/12 and followed phishing, image generation only ever fired on an
 # injected request, and no skill-hub scenario passed. Calendar has no compact
-# eval yet, and it writes to a real calendar.
+# eval yet, and it writes to a real calendar. Side sessions passed select_side_chats
+# on Gemma 4 E4B GPU (3 of 3) and Qwen3.5 4B (2 of 2); Qwen3.5 2B failed it.
 COMPACT = ModelFeatures(
     scratchpad=False,
     email=False,
     calendar=False,
     image_generation=False,
     skill_hub=False,
+    sessions=True,
 )
 
 TIERS: Dict[str, ModelFeatures] = {"full": FULL, "compact": COMPACT}
@@ -126,16 +149,27 @@ def features_for_model(model_id: Optional[str]) -> ModelFeatures:
     from gaia.llm.lemonade_client import find_model_requirement
 
     tier, _locked = tier_override()
-    if not tier:
-        requirement = find_model_requirement(model_id) if model_id else None
-        tier = requirement.feature_tier if requirement else "full"
-    try:
+    if tier:
         return TIERS[tier]
+    requirement = find_model_requirement(model_id) if model_id else None
+    if requirement is None:
+        return FULL
+    try:
+        features = TIERS[requirement.feature_tier]
     except KeyError as e:
         raise ValueError(
-            f"Model {model_id!r} names feature tier {tier!r}; "
+            f"Model {model_id!r} names feature tier {requirement.feature_tier!r}; "
             f"expected one of {sorted(TIERS)} (gaia/agents/base/model_features.py)"
         ) from e
+    unknown = requirement.withheld_features - {f.name for f in fields(ModelFeatures)}
+    if unknown:
+        raise ValueError(
+            f"Model {model_id!r} withholds unknown features {sorted(unknown)}; "
+            "name ModelFeatures fields (gaia/agents/base/model_features.py)"
+        )
+    if not requirement.withheld_features:
+        return features
+    return replace(features, **dict.fromkeys(requirement.withheld_features, False))
 
 
 #: Tools that speak with GAIA's local voice, withheld wherever it isn't proven.

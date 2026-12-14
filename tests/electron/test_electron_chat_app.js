@@ -978,7 +978,7 @@ describe('Chat App Integration', () => {
 
     it('should have ARIA labels on session actions', () => {
       expectTranslated(sidebarContent, "aria-label={t('row.deleteAria', { title: shownTitle })}", 'row.deleteAria', 'Delete {title}');
-      expectTranslated(sidebarContent, '<nav className="sb-list" id="sb-chat-list" aria-label={t(\'sidebar.recent\')}>', 'sidebar.recent', 'Recent chats');
+      expectTranslated(sidebarContent, '<nav ref={listRef} className="sb-list" id="sb-chat-list" aria-label={t(\'sidebar.recent\')}>', 'sidebar.recent', 'Recent chats');
     });
 
     it('should have aria-current on active session', () => {
