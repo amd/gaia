@@ -15,7 +15,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gaia.agents.base.agent import FILE_CONTENT_TOOLS, Agent
-from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.tools.file_edit import masked_secret_refusal
 from gaia.agents.tools.file_io_tools import FileIOToolsMixin
 from gaia.agents.tools.file_tools import FileSearchToolsMixin
@@ -78,14 +77,6 @@ class _SearchHost(Agent, FileSearchToolsMixin):
 
     def _register_tools(self):
         self.register_file_search_tools()
-
-
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
 
 
 @pytest.fixture(params=[_IOHost, _SearchHost], ids=["file_io", "file_search"])

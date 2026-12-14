@@ -28,17 +28,31 @@ afterEach(() => vi.useRealTimers());
 describe('a long turn', () => {
     it('renders and ticks hundreds of live steps without stalling', () => {
         vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] });
-        const steps = Array.from({ length: 600 }, (_, i) => call(i + 1));
-        steps[steps.length - 1] = call(600, { active: true, success: undefined, result: undefined });
+        let shown = 0;
+        // One live turn of n steps: mount, two clock ticks, one more step arriving.
+        const turn = (n: number) => {
+            const steps = Array.from({ length: n }, (_, i) => call(i + 1));
+            steps[n - 1] = call(n, { active: true, success: undefined, result: undefined });
+            const t0 = performance.now();
+            const { container, rerender, unmount } = render(<AgentActivity steps={steps} isActive={true} running={true} />);
+            for (let tick = 0; tick < 2; tick++) act(() => { vi.advanceTimersByTime(1000); });
+            rerender(<AgentActivity steps={[...steps, call(n + 1, { active: true, success: undefined })]} isActive={true} running={true} />);
+            const elapsed = performance.now() - t0;
+            shown = container.querySelectorAll('.flow-steps').length;
+            unmount();
+            return elapsed;
+        };
 
-        const t0 = performance.now();
-        const { container, rerender } = render(<AgentActivity steps={steps} isActive={true} running={true} />);
-        for (let tick = 0; tick < 5; tick++) act(() => { vi.advanceTimersByTime(1000); });
-        rerender(<AgentActivity steps={[...steps, call(601, { active: true, success: undefined })]} isActive={true} running={true} />);
-        const elapsed = performance.now() - t0;
+        // Six times the steps cost six to ten times as much on any runner; a
+        // scan of every step for each step costs thirty-six. The short turn is
+        // timed after a warm-up and keeps its fastest run, so a busy moment on
+        // a shared runner can only make the bound looser.
+        turn(100);
+        const small = Math.min(turn(100), turn(100), turn(100), turn(100));
+        const large = turn(600);
 
-        expect(container.querySelectorAll('.flow-steps').length).toBeGreaterThan(0);
-        expect(elapsed).toBeLessThan(5000);
+        expect(shown).toBeGreaterThan(0);
+        expect(large, `600 steps took ${large.toFixed(0)} ms, 100 took ${small.toFixed(0)} ms`).toBeLessThan(small * 20);
     });
 
     it('folds a finished run of hundreds of steps into one line', () => {

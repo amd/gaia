@@ -84,6 +84,8 @@ on:
       # Repository files that individual unit tests read.
       - 'scripts/dev/**'
       - 'scripts/audit/**'
+      - 'scripts/testing/**'
+      - 'scripts/video-demo/R2-SETUP.md'
       - 'examples/skill_references_example.py'
       - 'examples/mcp_windows_system_health_agent.py'
       - 'cpp/packaging/package_lemonade.py'
@@ -91,6 +93,8 @@ on:
       - 'eval/ci_tiers.json'
       - 'eval/tasks/tasks.json'
       - 'eval/retrieval/**'
+      # test_agent_corpus.py stages the corpus and checks its manifest stays out.
+      - 'eval/corpus/manifest.json'
       # test_eval_ci_guide_timeouts.py scales the guide's timeouts by these categories' scenario counts.
       - 'eval/scenarios/rag_quality/**'
       - 'eval/scenarios/context_retention/**'
@@ -187,6 +191,8 @@ on:
       # Repository files that individual unit tests read.
       - 'scripts/dev/**'
       - 'scripts/audit/**'
+      - 'scripts/testing/**'
+      - 'scripts/video-demo/R2-SETUP.md'
       - 'examples/skill_references_example.py'
       - 'examples/mcp_windows_system_health_agent.py'
       - 'cpp/packaging/package_lemonade.py'
@@ -194,6 +200,8 @@ on:
       - 'eval/ci_tiers.json'
       - 'eval/tasks/tasks.json'
       - 'eval/retrieval/**'
+      # test_agent_corpus.py stages the corpus and checks its manifest stays out.
+      - 'eval/corpus/manifest.json'
       # test_eval_ci_guide_timeouts.py scales the guide's timeouts by these categories' scenario counts.
       - 'eval/scenarios/rag_quality/**'
       - 'eval/scenarios/context_retention/**'
@@ -398,7 +406,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           prune-cache: true
 
@@ -842,7 +850,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           prune-cache: true
 
@@ -930,7 +938,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           prune-cache: true
 

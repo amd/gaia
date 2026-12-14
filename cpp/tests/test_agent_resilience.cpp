@@ -499,6 +499,30 @@ TEST(AgentResilience, ContextOverflowElidesOldOutputAndRetries) {
     EXPECT_EQ(stubs, 1) << "all but the two newest outputs are elided";
 }
 
+TEST(AgentResilience, LlamaServersFullSharedWindowIsShortenedNotSentAgainAsIs) {
+    // llama-server's own wording when the slots of a --kv-unified window have used it up.
+    const std::string full =
+        R"({"error":{"code":500,"details":{"backend":"llama-server","response":{"error":{"code":500,)"
+        R"("message":"Context size has been exceeded.","type":"server_error"}}},)"
+        R"("message":"Context size has been exceeded.","type":"server_error"}})";
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "big", "{}"));
+    mock.pushResponse(call("c2", "big", "{}"));
+    mock.pushResponse(call("c3", "big", "{}"));
+    mock.pushResponse(full, 500);
+    mock.pushResponse(answer("fits now"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxToolResultChars = 3000;
+    cfg.llmRetries = 3;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "fits now");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u) << "one shortened retry, not the same request three more times";
+    EXPECT_NE(bodies[4].find("removed to fit the context window"), std::string::npos);
+}
+
 TEST(AgentResilience, ARequestTooLargeForTheWindowDoesNotStayInTheChat) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":{"message":"request exceeds the available context size"}})", 400);
@@ -1162,6 +1186,34 @@ TEST(AgentTelemetry, ResultCountsCallsCachedTokensAndPeakContext) {
     EXPECT_EQ(tools[1]["ok"], false);
 }
 
+TEST(AgentTelemetry, ToolCallArgumentsAreMaskedInTheTelemetryAndTheStepLog) {
+    const std::string token = "sk-ant-api03-TELEMETRYSECRET0123456789";
+    bench::MockLlmServer mock;
+    // Nested in an array, and placed past where long strings are clipped.
+    const json args = {{"a", 1}, {"b", 2}, {"notes", json::array({"plain words", "key " + token})},
+                       {"zlong", std::string(5000, 'y') + " " + token}};
+    mock.pushResponse(call("c1", "add", args.dump()));
+    mock.pushResponse(answer("done"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    std::string stepArgs;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "tool") stepArgs = step.value("args", "");
+    });
+    json r = agent.processQuery("go");
+
+    const json& tools = r["telemetry"]["tool_calls"];
+    ASSERT_EQ(tools.size(), 1u);
+    const std::string logged = tools[0]["args"].get<std::string>();
+    EXPECT_EQ(logged.find("TELEMETRYSECRET"), std::string::npos) << logged;
+    EXPECT_NE(logged.find("plain words"), std::string::npos) << "masking hid more than the credential: " << logged;
+    EXPECT_EQ(tools[0]["refused"], false);
+    const std::string sent = "(" + std::to_string(args.dump().size()) + " bytes)";
+    EXPECT_NE(logged.find(sent), std::string::npos) << "the cut names the size sent, not the clipped size: " << logged;
+    EXPECT_FALSE(stepArgs.empty());
+    EXPECT_EQ(stepArgs.find("TELEMETRYSECRET"), std::string::npos) << stepArgs;
+}
+
 TEST(AgentTelemetry, UsageWithoutCacheDetailsReportsZeroCached) {
     bench::MockLlmServer mock;
     json body = json::parse(answer("hi"));
@@ -1754,6 +1806,28 @@ TEST(AgentResilience, StepLoggerSeesEachModelAndToolCallAsItHappens) {
     EXPECT_EQ(r["status"], "error");
     EXPECT_EQ(kinds, (std::vector<std::string>{"llm", "tool", "llm_error"}));
     EXPECT_EQ(toolLine["args"], R"({"a":1,"b":2})") << "the log shows what the tool was asked";
+}
+
+TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", "{}"));
+    mock.pushResponse(answer("ok"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    std::vector<json> llm, tools;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "llm") llm.push_back(step);
+        if (step.value("kind", "") == "tool") tools.push_back(step);
+    });
+    agent.processQuery("go");
+    ASSERT_EQ(llm.size(), 2u);
+    EXPECT_EQ(llm[0]["native_tool_calls"], 1) << "the first reply asked for a tool";
+    EXPECT_EQ(llm[1]["native_tool_calls"], 0);
+    EXPECT_GT(llm[1]["reply_chars"].get<size_t>(), 0u);
+    EXPECT_TRUE(llm[0].contains("finish_reason"));
+    ASSERT_EQ(tools.size(), 1u);
+    EXPECT_FALSE(tools[0]["ok"].get<bool>());
+    EXPECT_FALSE(tools[0].value("error", "").empty()) << "a failed tool keeps what it said";
 }
 
 TEST(AgentResilience, StepLoggerClipsLongArgumentsAndRecordsASendBack) {

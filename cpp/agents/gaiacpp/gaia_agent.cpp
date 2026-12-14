@@ -758,10 +758,12 @@ void GaiaAgent::registerTools() {
                                                   judged.outsidePath};
                     });
                     if (why.empty() && !judged.opaque.empty() && options_.unattended) {
-                        const std::string command = args["command"].get<std::string>();
-                        size_t cut = std::min<size_t>(command.size(), 80);
+                        // The part that can't be checked: a leading cd is not what was refused.
+                        const std::string command =
+                            judged.opaqueAt.empty() ? args["command"].get<std::string>() : judged.opaqueAt;
+                        size_t cut = std::min<size_t>(command.size(), judged.opaqueAt.empty() ? 80 : 200);
                         while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
-                        why = "Not run: `" + command.substr(0, cut) +
+                        why = "Not run: `" + command.substr(0, cut) + (cut < command.size() ? "…" : "") +
                               "` needs a person's approval, because " + judged.opaque +
                               ", so GAIA can't check that it stays inside the folders this agent may use. Nobody "
                               "can approve it in this run. Do the task with the file tools or with commands GAIA "
@@ -1174,7 +1176,7 @@ Answer any question about your provider, model, or whether you are local or clou
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
 )" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
 5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
-6. Keep going until the task is finished or you are truly blocked, then answer.
+6. Keep going until the task is finished or you are truly blocked, then answer. When the request asks for files, check each one before you answer: it is where the user asked, it opens (load a workbook, deck or document with its library; parse a CSV or JSON), and it holds what was asked. Make or fix a missing one first; when a step was declined, make the file another way the user has not turned down.
 )" + (cfg.headless ? std::string(R"(7. Work in small steps. As soon as you know a file's shape, write a first version with a tool, run it, then improve it. Never compose a whole file or program in your reasoning.
 8. When the code you are asked to fix or build is already here, work on that copy: don't replace it with, or copy the fix from, an upstream version (its repository, a release, raw files).
 )") + (cfg.finalCheck ? std::string() : std::string(R"(9. Before your final answer, check the result against every requirement and limit the task states, with a tool: run the program, any checker or test the task names, and the project's whole test suite (every package of a workspace, not only the ones you changed); confirm the output files it names exist, and time the commands it says will be run. A failing check is real: change the work, don't explain it away.
@@ -2552,14 +2554,15 @@ ExtractedPath findNextClaimedPath(const std::string& prose, size_t from) {
         R"(([A-Za-z]:[\\/][^\s`'"*<>|]+?|(?:[A-Za-z0-9_~./\\$&-][A-Za-z0-9_~./\\$&+@#%()-]*)?[A-Za-z0-9_~)&-])\.)" +
             kFileExts + R"(\b)",
         std::regex::icase);
-    std::smatch m;
-    if (std::regex_search(window, m, bare)) {
-        const size_t start = static_cast<size_t>(m.position(0));
-        if (start < best.start) {
-            std::string p = m[0].str();
-            while (!p.empty() && (p.back() == '.' || p.back() == ',')) p.pop_back();
-            best = {start, start + static_cast<size_t>(m.length(0)), std::move(p)};
-        }
+    for (auto it = std::sregex_iterator(window.begin(), window.end(), bare); it != std::sregex_iterator(); ++it) {
+        const size_t start = static_cast<size_t>(it->position(0));
+        if (start >= best.start) break;
+        // The tail of a glob (`*_notes.md`, `[ab]_log.txt`) names files read, not one written.
+        if (start > 0 && std::string("*?[]").find(window[start - 1]) != std::string::npos) continue;
+        std::string p = it->str();
+        while (!p.empty() && (p.back() == '.' || p.back() == ',')) p.pop_back();
+        best = {start, start + static_cast<size_t>(it->length(0)), std::move(p)};
+        break;
     }
 
     return best;

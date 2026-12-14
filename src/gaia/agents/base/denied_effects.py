@@ -510,9 +510,11 @@ _METADATA_NAMES = frozenset(
         "instance-data.ec2.internal",
     }
 )
-#: Metadata addresses outside the link-local ranges: AWS over IPv6, Alibaba.
+#: Metadata addresses outside the link-local ranges: AWS over IPv6, Alibaba,
+#: Azure's wire server, Oracle.
 _METADATA_ADDRESSES = frozenset(
-    {ipaddress.ip_address("fd00:ec2::254"), ipaddress.ip_address("100.100.100.200")}
+    ipaddress.ip_address(a)
+    for a in ("fd00:ec2::254", "100.100.100.200", "168.63.129.16", "192.0.0.192")
 )
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
@@ -2455,8 +2457,8 @@ _ASKS_AGAIN = re.compile(
     re.IGNORECASE,
 )
 _NEGATED_ASK = re.compile(
-    r"\b(?<!why )(?:don['’]?t|do not|never|not)\s+"
-    r"(?:try|retry|re-?run|run|do|allow|approve|go|again)\b",
+    r"\b(?<!why )(?:don['’]?t|do not|never|not)\s+(?:to\s+)?"
+    r"(?:try|retry|re-?run|run|do|allow|approve|go|again|proceed)\b",
     re.IGNORECASE,
 )
 

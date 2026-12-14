@@ -626,6 +626,7 @@ export interface AgentStepResponse {
   fileList?: FileListResponse | null;
   id: number;
   kept?: boolean | null;
+  key?: string | null;
   label: string;
   latencyMs?: number | null;
   mcpOutput?: McpOutputResponse | null;
@@ -634,6 +635,9 @@ export interface AgentStepResponse {
   mcpTool?: string | null;
   narration?: string | null;
   needsModel?: string | null;
+  params?: {
+    [k: string]: string | undefined;
+  } | null;
   planNarrations?: string[] | null;
   planSteps?: string[] | null;
   policyVersion?: string | null;
@@ -4620,7 +4624,6 @@ export interface TunnelStatus {
   device: TunnelDevice | null;
   error: string | null;
   installCommands: string[];
-  publicIp: string | null;
   reason: "ngrok_not_installed" | null;
   startedAt: string | null;
   token: string | null;

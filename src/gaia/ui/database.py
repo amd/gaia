@@ -237,6 +237,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     title_is_custom INTEGER NOT NULL DEFAULT 0,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now')),
+    -- The chat model this chat is set to use; usage_turns.model is the one
+    -- that answered each turn.
     model TEXT NOT NULL DEFAULT '{SESSION_DEFAULT_MODEL}',
     system_prompt TEXT,
     device TEXT DEFAULT 'gpu',

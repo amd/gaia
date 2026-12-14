@@ -640,6 +640,8 @@ class SessionResponse(BaseModel):
     title_is_custom: bool = False
     created_at: str
     updated_at: str
+    # The chat model: what this chat is set to use, not what answered. The
+    # model that answered each turn is in usage_turns.model.
     model: str
     # The model a turn actually runs: custom override, agent preference, device.
     effective_model: Optional[str] = None
@@ -801,6 +803,10 @@ class AgentStepResponse(BaseModel):
     autoDeclined: Optional[bool] = None
     # A memory save was refused (private chat, memory off); nothing was stored, and it did not fail.
     skipped: Optional[bool] = None
+    # A structured warning's locale key and params (#7116), so a reopened chat
+    # renders the saved warning in the reader's language, not its English label.
+    key: Optional[str] = None
+    params: Optional[Dict[str, str]] = None
     active: bool = False
     planSteps: Optional[List[str]] = None
     planNarrations: Optional[List[str]] = None

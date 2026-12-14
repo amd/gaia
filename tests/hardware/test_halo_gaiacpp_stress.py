@@ -57,37 +57,8 @@ STRESS_CASES = {
 }
 
 
-#: Cases that fail until the fix they guard reaches main. Strict, so the lane
-#: says so the day one starts passing: drop its entry when #9897 lands.
-KNOWN_OPEN = {
-    "follow-ups reuse what was read": (
-        "fails until #9945 (open, targets feat/default-model-qwen4) "
-        "reaches main with #9897"
-    ),
-    "the window survives an unload": (
-        "fails until #9948 (merged into feat/default-model-qwen4) "
-        "reaches main with #9897"
-    ),
-    "the model program dies mid-reply": (
-        "fails until #9947 and #9948 (merged into feat/default-model-qwen4) "
-        "reach main with #9897"
-    ),
-}
-
-
-def _stress_params():
-    for case in STRESS_CASES:
-        if case in KNOWN_OPEN:
-            reason = KNOWN_OPEN[case]
-            yield pytest.param(
-                case, marks=pytest.mark.xfail(reason=reason, strict=True)
-            )
-        else:
-            yield case
-
-
 @pytest.mark.timeout(900)
-@pytest.mark.parametrize("case", list(_stress_params()))
+@pytest.mark.parametrize("case", list(STRESS_CASES))
 def test_gaiacpp_behind_the_app_under_stress(installed, case):  # noqa: F811
     """gaiacpp through the Agent UI backend, pushed the way a busy person pushes it."""
     _section(f"gaiacpp under stress: {case}")

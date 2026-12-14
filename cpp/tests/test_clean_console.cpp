@@ -300,6 +300,28 @@ TEST(CleanConsoleTest, PrettyPrintJsonToolResultOutput) {
         << "Expected bottom border of preview box; got: " << out;
 }
 
+TEST(CleanConsoleTest, PrettyPrintJsonShowsAnMcpResultsPlainTextContent) {
+    CleanConsole console;
+    {
+        CoutCapture cap;
+        console.prettyPrintJson(json{{"content", "Sunny in Austin"}}, "Tool Result");
+        const std::string out = cap.str();
+        EXPECT_NE(out.find("Output:"), std::string::npos) << out;
+        EXPECT_NE(out.find("Sunny in Austin"), std::string::npos) << out;
+    }
+    {
+        CoutCapture cap;
+        console.prettyPrintJson(json{{"content", ""}}, "Tool Result");
+        EXPECT_NE(cap.str().find("(no output)"), std::string::npos) << cap.str();
+    }
+    {
+        CoutCapture cap;
+        console.prettyPrintJson(json{{"content", json::array({{{"type", "text"}, {"text", "raw block"}}})}},
+                                "Tool Result");
+        EXPECT_NE(cap.str().find("raw block"), std::string::npos) << "a raw content[] still shows: " << cap.str();
+    }
+}
+
 // ---- 14. prettyPrintJson Tool Result with error ----
 
 TEST(CleanConsoleTest, PrettyPrintJsonToolResultError) {
@@ -898,6 +920,34 @@ TEST(CleanConsoleColour, StdoutSentToStderrFollowsStderr) {
     EXPECT_FALSE(hasEscape(stderrPiped)) << stderrPiped;
     EXPECT_NE(stderrPiped.find("[1/5] file_read"), std::string::npos) << stderrPiped;
     EXPECT_TRUE(hasEscape(stderrTerminal)) << stderrTerminal;
+}
+
+// gaiacpp -p with --output-format json, or its stdout read by a program: no colour even on a terminal.
+TEST(CleanConsoleColour, ColourOffHoldsOnATerminalUntilTurnedBackOn) {
+    testsupport::EnvGuard noColor("NO_COLOR");
+    noColor.clear();
+    struct ColourBackOn {
+        ~ColourBackOn() { ansi::setColourOff(false); }
+    } restore;
+    CleanConsole clean;
+    TerminalConsole plain;
+    std::string off, on;
+    {
+        StdStreamCapture out(STDOUT_FILENO, StdStreamCapture::Kind::Terminal);
+        StdStreamCapture err(STDERR_FILENO, StdStreamCapture::Kind::Terminal);
+        ansi::setColourOff(true);
+        printATurn(clean);
+        printATurn(plain);
+        std::cerr << ansi::Style{"\033[91m"} << "to stderr" << std::endl;
+        off = out.take() + err.take();
+        ansi::setColourOff(false);
+        printATurn(clean);
+        on = out.take();
+    }
+    EXPECT_FALSE(hasEscape(off)) << off;
+    EXPECT_NE(off.find("[1/5] file_read"), std::string::npos) << off;
+    EXPECT_NE(off.find("to stderr"), std::string::npos) << off;
+    EXPECT_TRUE(hasEscape(on)) << on;
 }
 
 #endif  // !_WIN32

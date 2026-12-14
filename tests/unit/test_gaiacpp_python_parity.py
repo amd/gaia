@@ -246,8 +246,8 @@ MIRRORS = [
         "cpp/src/history_summary.cpp",
         r"kRequestsHeader =(" + _C_LITERALS + r");",
         c_text,
-        "the first line _render_summary writes in history_compaction.py",
-        lambda: _source(_COMPACTION, r'lines = \["(What the user asked[^"]*)"\]'),
+        "_REQUESTS_HEADER in history_compaction.py",
+        lambda: history_compaction._REQUESTS_HEADER,
     ),
     Mirror(
         "chat summary: notes header",
@@ -270,9 +270,8 @@ MIRRORS = [
         "cpp/src/history_summary.cpp",
         r'return kept \+ ("[^"]*");',
         c_text,
-        "the notes-cut line in history_compaction.py",
-        lambda: "\n"
-        + _source(_COMPACTION, r'return "\\n"\.join\(kept\) \+ "\\n([^"]+)"'),
+        "_NOTES_CUT in history_compaction.py",
+        lambda: history_compaction._NOTES_CUT,
     ),
     Mirror(
         "chat summary: transcript opening fence",
@@ -289,6 +288,22 @@ MIRRORS = [
         c_text,
         "gaia.agents.base.history_compaction._TRANSCRIPT_CLOSE",
         lambda: history_compaction._TRANSCRIPT_CLOSE,
+    ),
+    Mirror(
+        "chat summary: imitation opening label",
+        "cpp/src/history_summary.cpp",
+        r"kImitationOpen =(" + _C_LITERALS + r");",
+        c_text,
+        "gaia.agents.base.history_compaction._IMITATION_OPEN",
+        lambda: history_compaction._IMITATION_OPEN,
+    ),
+    Mirror(
+        "chat summary: imitation closing label",
+        "cpp/src/history_summary.cpp",
+        r"kImitationClose =(" + _C_LITERALS + r");",
+        c_text,
+        "gaia.agents.base.history_compaction._IMITATION_CLOSE",
+        lambda: history_compaction._IMITATION_CLOSE,
     ),
     Mirror(
         "memory context header",

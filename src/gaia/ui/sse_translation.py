@@ -410,6 +410,10 @@ class CanonicalTranslator:
         if out and event.get("status") == "warning":
             # The one sub-field kept: a client shows a warning, not just a live line.
             out[0]["level"] = "warning"
+            if isinstance(event.get("key"), str):
+                out[0]["key"] = event["key"]
+                if isinstance(event.get("params"), dict):
+                    out[0]["params"] = event["params"]
         phase = event.get("phase")
         if out and isinstance(phase, str) and phase:
             out[0]["phase"] = phase

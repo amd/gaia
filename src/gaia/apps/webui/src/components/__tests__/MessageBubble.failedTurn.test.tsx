@@ -7,6 +7,7 @@ import { MessageBubble } from '../MessageBubble';
 import { useChatStore } from '../../stores/chatStore';
 import { describeFailedTurn, retryWontHelp } from '../../utils/failedTurn';
 import type { AgentStep, Message } from '../../types';
+import { stripIsolates } from '../../i18n/registry';
 
 vi.mock('../../services/api');
 
@@ -114,6 +115,60 @@ describe('describeFailedTurn', () => {
     it('does not hide a long answer that only mentions a command', () => {
         const answer = `${'Here is how the tool works. '.repeat(80)}Then run: gaia chat`;
         expect(describeFailedTurn(answer).raw).toBe(false);
+    });
+});
+
+describe('a turn that failed because the model server is down', () => {
+    afterEach(() => useChatStore.setState({ locale: 'en' }));
+
+    it('reads in the UI language, in the card and its error step', () => {
+        const english = "The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, "
+            + 'so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.';
+        useChatStore.setState({ locale: 'ar' });
+        const { container } = render(
+            <MessageBubble message={{ ...baseMessage, content: english, failed: true }} agentSteps={[errorStep(english)]} />,
+        );
+        expect(container.textContent).toContain('خادم النماذج لا يستجيب، لذلك لا يستطيع GAIA الرد بعد.');
+        // Arabic glosses a label with its English in brackets, so the sentence is only ever that gloss.
+        expect(container.textContent).toContain(`(${english})`);
+        expect(container.textContent?.split("isn't answering").length).toBe(2);
+    });
+
+    it('words a model-server-down reply in the UI language, address and note kept', () => {
+        const reply = 'The model call failed at step 1, so this request is unfinished. '
+            + "The local model server at 127.0.0.1:13305 isn't answering, so the message never reached Fireworks AI."
+            + '\n\nNothing had run yet.\n\nStart the model server, then send the message again.'
+            + '\n\nA problem report for this was saved on this PC as GF-123; nothing was sent anywhere.';
+        useChatStore.setState({ locale: 'ar' });
+        const { container } = render(
+            <MessageBubble message={{ ...baseMessage, content: reply, failed: true, failure: 'model_server_down' }} />,
+        );
+        const text = stripIsolates(container.textContent ?? '');
+        expect(text).toContain('فشل استدعاء النموذج عند الخطوة 1، لذلك هذا الطلب غير مكتمل.');
+        expect(text).toContain('خادم النماذج المحلي على 127.0.0.1:13305 لا يستجيب');
+        expect(container.textContent).toContain('\u2068127.0.0.1:13305\u2069');
+        expect(text).toContain('لم يعمل شيء بعد.');
+        expect(text).toContain('A problem report for this was saved on this PC as GF-123; nothing was sent anywhere.');
+    });
+
+    it('keeps the backend reply word for word in English', () => {
+        const reply = "The local model server at 127.0.0.1:13305 isn't answering. "
+            + 'Start the model server, then send the message again.';
+        const { container } = render(
+            <MessageBubble message={{ ...baseMessage, content: reply, failed: true, failure: 'model_server_down' }} />,
+        );
+        expect(container.textContent).toContain(reply);
+    });
+
+    it('leaves the same reply as sent when no cause names the server down', () => {
+        const reply = "The local model server at 127.0.0.1:13305 isn't answering. "
+            + 'Start the model server, then send the message again.';
+        useChatStore.setState({ locale: 'ar' });
+        const { container } = render(
+            <MessageBubble message={{ ...baseMessage, content: reply, failed: true }} />,
+        );
+        expect(container.textContent).not.toContain('خادم النماذج المحلي على');
+        expect(container.textContent).toContain(reply);
     });
 });
 

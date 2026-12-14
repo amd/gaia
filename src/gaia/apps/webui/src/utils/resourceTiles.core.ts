@@ -5,6 +5,7 @@
 
 import type { Translate } from '../i18n/translator';
 import type { DeviceUsage, NetworkUsage, ResourceUsage } from '../types';
+import { formatBinaryGbNumber } from './sizeUnits.core';
 
 export type TileKind =
     | 'cpu' | 'gpu' | 'npu' | 'memory' | 'network' | 'power' | 'temp'
@@ -22,11 +23,9 @@ export const GRAPH_SLOTS = 60;
 /** Answers a model stat's graph shows. */
 export const ANSWER_SLOTS = 20;
 
-const GIB = 1024 ** 3;
-
-/** Bytes as Task Manager shows them: binary gigabytes, one decimal, labelled GB. */
+/** Bytes in binary GB (1024 cubed bytes), one decimal, labelled GB as Task Manager shows them. */
 export function formatGb(bytes: number): string {
-    return (bytes / GIB).toFixed(1);
+    return formatBinaryGbNumber(bytes);
 }
 
 export function pct(value: number): string {

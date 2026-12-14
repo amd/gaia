@@ -1,17 +1,9 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Cleans an assistant answer of tool-call JSON, think tags and bogus fences before it is rendered. */
+import { stripToolCallJson } from './toolCallJson';
 
-/**
- * Safety-net regex to strip raw tool-call JSON from rendered message content.
- *
- * Primary filtering happens server-side in sse_handler.py (see _TOOL_CALL_JSON_RE
- * and _TOOL_CALL_JSON_SUB_RE). This frontend regex is a secondary safety net for
- * messages that were persisted before the backend filter was in place, or in case
- * any tool-call JSON leaks through. Keep in sync with the server-side pattern.
- */
-const TOOL_CALL_JSON_RE = /\s*\{\s*"?tool"?\s*:\s*"[^"]+"\s*,\s*"?tool_args"?\s*:\s*\{[^}]*\}\s*\}/g;
+/** Cleans an assistant answer of tool-call JSON, think tags and bogus fences before it is rendered. */
 
 /**
  * Keys that belong to the agent's JSON envelope. An object made up only of
@@ -209,7 +201,7 @@ export function cleanToolCallContent(content: string, streaming = false): string
     let cleaned = content;
 
     // Remove all tool-call JSON blocks from the content
-    cleaned = cleaned.replace(TOOL_CALL_JSON_RE, '');
+    cleaned = stripToolCallJson(cleaned);
 
     // Remove/extract LLM JSON blocks (thought, answer, tool) from output.
     // These have nested braces so we use a brace-depth parser instead of regex.
