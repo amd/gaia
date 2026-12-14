@@ -127,6 +127,8 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     EXPECT_EQ(out["cached_tokens"], 900);
     EXPECT_EQ(out["output_tokens"], 60);
     EXPECT_EQ(out["peak_context_tokens"], 1120) << "largest single request, not the sum";
+    EXPECT_EQ(out["cleared_tool_results"], 0) << "always present in the -p JSON, even at zero";
+    EXPECT_EQ(out["cleared_tool_tokens"], 0);
     EXPECT_EQ(out["usage"]["cached_tokens"], 900);
 
     std::ifstream in(log);
@@ -138,7 +140,7 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     EXPECT_FALSE(turn.contains("result")) << "the log keeps counters, not the answer";
     for (const char* key : {"num_steps", "num_llm_calls", "num_tool_calls", "error_count",
                             "input_tokens", "cached_tokens", "output_tokens",
-                            "peak_context_tokens"}) {
+                            "peak_context_tokens", "cleared_tool_results", "cleared_tool_tokens"}) {
         EXPECT_EQ(turn[key], out[key]) << key;
     }
     ASSERT_EQ(turn["llm_calls"].size(), 2u);
