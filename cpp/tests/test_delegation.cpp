@@ -1743,12 +1743,11 @@ TEST(DelegateTask, AMissingPathOrAnUnknownHelperKindIsRefusedBeforeAnythingRuns)
 
 TEST(DelegateTaskStress, StoppedRoundsLeaveNoHelperRunningOnceTheAgentGoes) {
     Workdir w;
-    std::atomic<int> inFlight{0}, served{0};
+    // Counted as each request arrives: a request Stop cut off still runs out its handler here.
+    std::atomic<int> started{0};
     RoutedServer server([&](const json&) {
-        ++inFlight;
+        ++started;
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        --inFlight;
-        ++served;
         return RoutedServer::Reply{answer("done")};
     });
     {
@@ -1769,10 +1768,9 @@ TEST(DelegateTaskStress, StoppedRoundsLeaveNoHelperRunningOnceTheAgentGoes) {
             for (const auto& h : r["helpers"]) EXPECT_EQ(h["reason"], "cancelled") << h.dump();
         }
     }
-    EXPECT_EQ(inFlight.load(), 0) << "the agent waited for its stopped helpers before it went";
-    const int settled = served.load();
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    EXPECT_EQ(served.load(), settled) << "no helper is still sending requests";
+    const int settled = started.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    EXPECT_EQ(started.load(), settled) << "a helper sent a request after the agent went";
 }
 
 TEST(DelegateTask, AConsoleWithoutRowsPrintsTheHelperLineOnlyWhenItChanges) {
