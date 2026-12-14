@@ -5,6 +5,8 @@
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 
+#include <gaia/scratchpad.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -433,6 +435,36 @@ TEST(GaiaAgentTest, AWriteOutsideTheFoldersIsRefusedWithoutAskingTheUser) {
     EXPECT_NE(ok.value("status", ""), "error") << ok.dump();
     EXPECT_EQ(asked, 1);
     EXPECT_TRUE(fs::exists(w.path / "out" / "kept.txt"));
+}
+
+TEST(GaiaAgentTest, TheScratchpadToolsUseTheFileTheOptionsNameAndOnlyWhenCalled) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.scratchpadPath = (w.path / "pad" / "scratchpad.db").u8string();
+    GaiaAgent agent(cfgFor(mock), o);
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    EXPECT_FALSE(fs::exists(w.path / "pad")) << "building the agent opens no scratchpad";
+    auto& reg = agent.toolRegistry();
+    for (const char* tool : {"create_table", "insert_data", "query_data", "list_tables", "drop_table"}) {
+        ASSERT_NE(reg.findTool(tool), nullptr) << tool;
+        EXPECT_TRUE(reg.findTool(tool)->onDemand) << tool;
+    }
+    ASSERT_FALSE(reg.executeTool("create_table", {{"table_name", "t"}, {"columns", "a TEXT, b REAL"}}).contains("error"));
+    EXPECT_EQ(reg.executeTool("insert_data", {{"table_name", "t"}, {"data", R"([["x", 2.5]])"}}).value("rows", 0), 1);
+    EXPECT_EQ(reg.executeTool("query_data", {{"sql", "SELECT a, b FROM scratch_t"}})["rows"],
+              json::array({json::array({"x", 2.5})}));
+    EXPECT_TRUE(fs::exists(w.path / "pad" / "scratchpad.db"));
+    EXPECT_EQ(asked, 0) << "the scratchpad is GAIA's own file, so nothing asks";
+
+    GaiaAgent::Options off = optionsFor(w);
+    off.scratchpad = false;
+    GaiaAgent bare(cfgFor(mock), off);
+    EXPECT_EQ(bare.toolRegistry().findTool("create_table"), nullptr);
 }
 
 TEST(GaiaAgentTest, TheFolderToolsStayInsideTheFoldersAndAskNothingThere) {

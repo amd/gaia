@@ -101,8 +101,7 @@
       "outcome": "ported"
     },
     "create_table": {
-      "outcome": "port",
-      "batch": "C"
+      "outcome": "ported"
     },
     "dictate_document": {
       "outcome": "port",
@@ -113,8 +112,7 @@
       "batch": "C"
     },
     "drop_table": {
-      "outcome": "port",
-      "batch": "C"
+      "outcome": "ported"
     },
     "dump_document": {
       "outcome": "port",
@@ -203,8 +201,7 @@
       "outcome": "ported"
     },
     "insert_data": {
-      "outcome": "port",
-      "batch": "C"
+      "outcome": "ported"
     },
     "install_cli": {
       "outcome": "ported"
@@ -248,8 +245,7 @@
       "outcome": "ported"
     },
     "list_tables": {
-      "outcome": "port",
-      "batch": "C"
+      "outcome": "ported"
     },
     "list_waiting_on_you": {
       "outcome": "port",
@@ -268,8 +264,7 @@
       "outcome": "ported"
     },
     "query_data": {
-      "outcome": "port",
-      "batch": "C"
+      "outcome": "ported"
     },
     "query_documents": {
       "outcome": "ported"

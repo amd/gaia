@@ -173,6 +173,7 @@ struct Cli {
     bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS, read at startup
     bool yes = false;
     bool noWeb = false;
+    bool noScratchpad = false;  // --bare: no scratchpad tables
     bool bareWeb = false;  // --bare: no web_search/web_fetch, shell fetches still allowed
     bool noSkills = false;
     bool noLearnedSkills = false;
@@ -342,7 +343,7 @@ void printUsage() {
         "                            in the folder). Only in a sandbox you can throw away.\n"
         "                            Settings file \"yolo\": true\n"
         "                            does the same for -p runs\n"
-        "  --bare                    No web tools, --no-vision, --no-memory, --no-documents,\n"
+        "  --bare                    No web tools, no scratchpad, --no-vision, --no-memory, --no-documents,\n"
         "                            --no-skills: only the model, files and the shell, as an\n"
         "                            unattended benchmark run wants. Shell commands keep the\n"
         "                            network; add --no-web to refuse it. Settings file\n"
@@ -510,6 +511,7 @@ void applyBare(Cli& cli) {
     cli.noMemory = true;
     cli.noDocuments = true;
     cli.noSkills = true;
+    cli.noScratchpad = true;
 }
 
 Cli parseArgs(int argc, char** argv) {
@@ -1386,6 +1388,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.webTools = !cli.noWeb && !cli.bareWeb;
     o.webOff = cli.noWeb;
     o.skills = !cli.noSkills;
+    o.scratchpad = !cli.noScratchpad;
     o.learnedSkills = !cli.noLearnedSkills;
     o.memory = !cli.noMemory;
     o.documents = !cli.noDocuments;

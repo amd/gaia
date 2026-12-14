@@ -65,6 +65,12 @@ public:
     /// The offending SQL, or empty when the failure was not statement-specific.
     const std::string& sql() const noexcept { return sql_; }
 
+    /// The statement was stopped by Database::interrupt() (SQLITE_INTERRUPT).
+    bool interrupted() const noexcept { return (code_ & 0xFF) == 9; }
+
+    /// The file is damaged or is not a database at all (SQLITE_CORRUPT, SQLITE_NOTADB).
+    bool damagedFile() const noexcept { return (code_ & 0xFF) == 11 || (code_ & 0xFF) == 26; }
+
 private:
     int code_;
     std::string dbPath_;
@@ -403,6 +409,10 @@ public:
 
     /// Whether a transaction (or savepoint) is currently open on this connection.
     bool inTransaction() const;
+
+    /// Stop whatever statement is running on this connection; its step() then throws a
+    /// DatabaseError with interrupted(). Safe to call from another thread; a no-op when closed.
+    void interrupt() noexcept;
 
     /// Compile-time SQLite version linked into gaia_core, e.g. "3.53.4".
     static std::string sqliteVersion();

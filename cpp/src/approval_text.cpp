@@ -262,6 +262,11 @@ std::string toolNarration(const std::string& tool, const json& args) {
         return (tool == "tree" ? "Mapping the folders under " : "Listing ") + folder;
     }
     if (tool == "file_info") return "Inspecting " + argOf(args, "path");
+    if (tool == "create_table") return "Creating the " + argOf(args, "table_name") + " table";
+    if (tool == "insert_data") return "Adding rows to the " + argOf(args, "table_name") + " table";
+    if (tool == "query_data") return "Querying the scratchpad";
+    if (tool == "list_tables") return "Listing the scratchpad tables";
+    if (tool == "drop_table") return "Removing the " + argOf(args, "table_name") + " table";
     if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
     if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";
     if (tool == "get_shell_state") return "Checking the shell session";

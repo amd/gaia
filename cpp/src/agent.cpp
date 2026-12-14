@@ -60,7 +60,7 @@ bool onlyReads(const ToolInfo* tool, const std::string& name, const json& args) 
         "analyze_image", "app_help", "browse_directory", "check_cli_setup", "env_inspect", "file_info", "file_read",
         "file_search", "tree",
         "get_index_status", "get_mcp_prompt", "get_shell_state", "get_system_info", "git_diff",
-        "git_log", "git_show", "git_status", "index_codebase", "index_document", "list_automations",
+        "git_log", "git_show", "git_status", "index_codebase", "index_document", "list_automations", "list_tables", "query_data",
         "list_indexed_documents", "list_mcp_prompts", "list_mcp_resources", "list_skills",
         "load_skill", "query_documents", "read_mcp_resource", "read_tool_output", "recall",
         "search_code", "search_past_conversations", "search_tools", "take_screenshot",

@@ -20,6 +20,7 @@
 
 #include <gaia/file_tools.h>
 #include <gaia/folder_tools.h>
+#include <gaia/scratchpad.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
 #include <gaia/json_utils.h>
@@ -639,6 +640,9 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(sleepTool([this] { return isCancelled(); }));
     registerClipboardTools(toolRegistry());
     registerDesktopTools(toolRegistry());
+    if (options_.scratchpad) {
+        Scratchpad::registerTools(toolRegistry(), std::make_shared<Scratchpad>(options_.scratchpadPath));
+    }
     toolRegistry().registerTool(reasoningEffortTool());
     toolRegistry().registerTool(requestUserInputTool());
     workspace_ = ws;

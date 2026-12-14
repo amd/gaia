@@ -85,6 +85,8 @@ public:
         std::string embeddingModel;  // empty = keyword-only retrieval
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
+        bool scratchpad = true;      // create_table / insert_data / query_data and the rest
+        std::string scratchpadPath;  // empty = Scratchpad::defaultPath(), opened on first use
         bool automations = true;     // scheduled reminders, summaries, alerts and triggers
         std::string automationsPath; // empty = AutomationStore::defaultPath()
         bool vision = true;          // analyze_image

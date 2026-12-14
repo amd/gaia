@@ -730,6 +730,10 @@ void Database::close() {
     db_ = nullptr;
 }
 
+void Database::interrupt() noexcept {
+    if (db_ != nullptr) sqlite3_interrupt(db_);
+}
+
 std::string Database::sqliteVersion() {
     return std::string(sqlite3_libversion());
 }
