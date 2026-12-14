@@ -109,6 +109,14 @@ time.sleep(60)
 """
 
 
+def _gone(pid):
+    # On POSIX a stopped child stays a zombie until its parent reaps it.
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
 def test_stops_its_own_children_but_not_a_shared_server(monkeypatch):
     parent = subprocess.Popen(
         [sys.executable, "-c", _PARENT], stdout=subprocess.PIPE, text=True
@@ -117,7 +125,7 @@ def test_stops_its_own_children_but_not_a_shared_server(monkeypatch):
     try:
         monkeypatch.setattr(app_watch, "_is_shared_server", lambda p: p.pid == shared)
         assert app_watch.stop_own_children(psutil.Process(parent.pid)) >= 1
-        assert _wait_until(lambda: not psutil.pid_exists(own))
+        assert _wait_until(lambda: _gone(own))
         assert psutil.pid_exists(shared)
     finally:
         for pid in (own, shared):
