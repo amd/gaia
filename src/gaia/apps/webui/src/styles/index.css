@@ -136,7 +136,7 @@
     --bg-user-msg: #FFFFFF;          /* your message: a raised bubble */
     --bg-modal-overlay: rgba(31, 29, 26, 0.32);
     --bg-recessed: #F0EEEA;          /* sunk below the canvas: log + detail panes */
-    --switch-knob: #FFFFFF;          /* rides both the off (--border) and on track */
+    --switch-knob: #FFFFFF;          /* rides both the off (--border-control) and on track */
 
     /* Theme-aware overlay tints */
     --tint-subtle: rgba(31, 29, 26, 0.03);
@@ -144,7 +144,7 @@
 
     --text-primary: #1F1D1A;
     --text-secondary: #5C5650;
-    --text-muted: #6E6862;
+    --text-muted: #6B655F;
     --text-inverse: #FFFFFF;
 
     /* Rules, one per surface they are drawn on: --border against the
@@ -154,6 +154,8 @@
     --border: #C4BEB6;
     --border-light: #C4BEB6;
     --border-recessed: #BDB7AF;
+    /* A form control's edge: 3:1 on the input, canvas and card. The rules above stay faint. */
+    --border-control: #95908A;
 
     /* Elevation. Layered: a 1px light rim on top, a hairline edge, then
      * stacked soft shadows. sm rests, md is hover or a popover, lg is a
@@ -220,6 +222,8 @@
     --duration-shimmer: 2.4s; /* the live status sweep */
     --stagger: 80ms;          /* gap between siblings entering together */
     --toast-hold: 2.5s;
+    /* How long an Undo stays offered after the action it reverses. Both apps use 5 s (the phone reads it from the generated tokens). */
+    --undo-hold: 5000ms;
 }
 
 [data-theme="dark"] {
@@ -270,7 +274,7 @@
 
     --text-primary: #EFECE6;
     --text-secondary: #B3ADA5;
-    --text-muted: #958F87;
+    --text-muted: #A9A39C;
     /* Sits on a surface of the opposite polarity, so it flips with the theme:
      * pairing it with a semantic token (--danger, --accent-yellow) stays
      * legible in both, because those tokens flip too. */
@@ -279,6 +283,7 @@
     --border: #4A4740;           /* against the canvas */
     --border-light: #4A4740;     /* against a raised surface */
     --border-recessed: #45423C;  /* against a sunk one */
+    --border-control: #6F6C65;   /* a form control's edge, 3:1 */
 
     --shadow-sm: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 10px rgba(0, 0, 0, 0.25);
     --shadow-md: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.05), 0 2px 6px rgba(0, 0, 0, 0.4), 0 14px 30px rgba(0, 0, 0, 0.4);
@@ -320,7 +325,9 @@ html, body, #root {
 
 button { cursor: pointer; border: none; background: none; font: inherit; color: inherit; }
 input, textarea { font: inherit; color: var(--text-primary); background: var(--bg-input); }
-a { color: var(--accent); text-decoration: none; }
+/* Links are told apart from text by more than color; :where keeps class rules able to override. */
+a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+a:where(.btn-primary, .btn-secondary, .btn-danger) { text-decoration: none; }
 a:hover { text-decoration: underline; }
 
 /* Text selection — the accent carries selection, per the design language. */
@@ -391,7 +398,16 @@ a:hover { text-decoration: underline; }
     }
 }
 
+/* On a tinted notice the lightened gloss falls under 4.5:1; it keeps the notice's own color and differs by size. */
+:is(.app-notice, .connection-banner, .connector-retry-banner, .server-down-notice, .error-banner, .msg-route-notice, .settings-notice, .gpu-notice) .i18n-gloss.i18n-gloss {
+    color: inherit;
+}
+
 .main-content { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow: hidden; position: relative; }
+
+/* The page cross-fade (App.tsx) fills the main area like the page itself did. */
+.main-swap { flex: 1; min-height: 0; min-width: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.main-swap > .presence { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 
 /* ── View transitions ───────────────────────────────────────────── */
 
@@ -764,6 +780,21 @@ textarea:focus-visible {
 
 .composer-chip-wrap { position: relative; }
 
+/* An icon, radio, checkbox, chevron or dot beside text that can wrap sits on the text's first
+   line, never on the whole block. Row: .first-line-row. Icon wrapper: .first-line-icon (1lh tall,
+   so it takes the line height of the text beside it). A bare svg, dot or input of known size:
+   .first-line-mark with --mark-size. Components with their own CSS use the same calc(). */
+.first-line-row {
+    display: flex;
+    align-items: flex-start;
+}
+.first-line-icon {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    block-size: 1lh;
+}
+
 /* One-line notice at the top of the main area (restored model, setup check). */
 .app-notice {
     display: flex;
@@ -792,17 +823,23 @@ textarea:focus-visible {
 .app-notice.is-warning::before {
     content: '';
     flex: none;
+    align-self: flex-start;
     width: 16px;
-    height: 16px;
+    height: 1lh;
     background: var(--accent-yellow);
-    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7.5v5.5M12 16.5v.01'/%3E%3C/svg%3E") center / contain no-repeat;
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7.5v5.5M12 16.5v.01'/%3E%3C/svg%3E") center / contain no-repeat;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7.5v5.5M12 16.5v.01'/%3E%3C/svg%3E") center / 16px 16px no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7.5v5.5M12 16.5v.01'/%3E%3C/svg%3E") center / 16px 16px no-repeat;
 }
 
 /* Too narrow for the words beside the buttons, the buttons wrap under the words. */
 .app-notice > span {
     flex: 1 1 240px;
     min-width: 0;
+}
+
+.app-notice-reason {
+    display: block;
+    overflow-wrap: anywhere;
 }
 
 .app-notice-close {
@@ -894,8 +931,8 @@ textarea:focus-visible {
 }
 /* A Latin name in a right-to-left UI: dir="auto" makes it truncate at its end,
    and this keeps it on the label's own edge. */
-:root[dir="rtl"] :is(.sb-location-name, .composer-chip-label, .new-chat-folder-name, .sp-item-name,
-    .sp-item-detail, .connection-banner__text, .schedule-card-name, .msg-cut-off)[dir="auto"] {
+:root[dir="rtl"] :is(.sb-location-name, .composer-chip-label,
+    .new-chat-folder-name, .sp-item-name, .sp-item-detail, .connection-banner__text, .schedule-card-name, .msg-cut-off)[dir="auto"] {
     text-align: right;
 }
 /* A library name reads left to right so its extension stays last; it still sits on the row's own edge. */
@@ -903,8 +940,8 @@ textarea:focus-visible {
     text-align: right;
 }
 /* The mirror: an Arabic name in a left-to-right UI stays on the left. */
-:root:not([dir="rtl"]) :is(.sb-location-name, .composer-chip-label, .new-chat-folder-name, .sp-item-name,
-    .sp-item-detail, .connection-banner__text, .schedule-card-name, .msg-cut-off)[dir="auto"] {
+:root:not([dir="rtl"]) :is(.sb-location-name, .composer-chip-label,
+    .new-chat-folder-name, .sp-item-name, .sp-item-detail, .connection-banner__text, .schedule-card-name, .msg-cut-off)[dir="auto"] {
     text-align: left;
 }
 /* A clamped block aligned to its end pushes its "…" past the edge, so these keep their own start. */
@@ -920,7 +957,9 @@ textarea:focus-visible {
     padding-right: calc(var(--titlebar-controls-w) + 12px);
 }
 /* Notices above the chat header end before the controls, so their actions stay clickable. */
-:root[data-titlebar="overlay"]:not([dir="rtl"]) .main-content > :is(.app-notice, .connection-banner, .download-chip.is-main) {
+/* A notice may sit inside a Presence wrapper while it fades, so match it there too. */
+:root[data-titlebar="overlay"]:not([dir="rtl"]) .main-content > :is(.app-notice, .connection-banner, .download-chip.is-main),
+:root[data-titlebar="overlay"]:not([dir="rtl"]) .main-content > .presence :is(.app-notice, .connection-banner) {
     inline-size: auto;
     margin-right: calc(var(--titlebar-controls-w) + 8px);
 }

@@ -10,7 +10,8 @@ import { ChangesReview } from '../ChangesReview';
 import { DiffCard } from '../render/DiffCard';
 import { UndoHistorySettings } from '../settings/UndoHistorySettings';
 import { resetTurnChangesCache } from '../../hooks/useTurnChanges';
-import { stripIsolates } from '../../i18n/registry';
+import { isolate, stripIsolates } from '../../i18n/registry';
+import { tEn } from '../../i18n/translator';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
 import type { TurnChanges as Turn } from '../../types/changes';
@@ -52,9 +53,9 @@ describe('TurnChanges', () => {
     it('shows the count and both actions for a turn that changed files', async () => {
         vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [turn()] });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        expect(await screen.findByText('Changed 2 files')).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: /Review changes/ })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: /Undo this turn/ })).toBeInTheDocument();
+        expect(await screen.findByText(tEn.plural('mobileApp.changes.summary', 2))).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: new RegExp(tEn('chg.review')) })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: new RegExp(tEn('mobileApp.changes.undo')) })).toBeInTheDocument();
     });
 
     it('fetches one listing for every message in a chat', async () => {
@@ -66,7 +67,7 @@ describe('TurnChanges', () => {
                 <TurnChanges sessionId="s1" messageId={7} />
             </>,
         );
-        expect(await screen.findByText('Changed 2 files')).toBeInTheDocument();
+        expect(await screen.findByText(tEn.plural('mobileApp.changes.summary', 2))).toBeInTheDocument();
         expect(list).toHaveBeenCalledTimes(1);
     });
 
@@ -79,13 +80,13 @@ describe('TurnChanges', () => {
             kept_folders: [], untracked: [], incomplete: false,
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        fireEvent.click(await screen.findByRole('button', { name: /Undo this turn/ }));
+        fireEvent.click(await screen.findByRole('button', { name: new RegExp(tEn('mobileApp.changes.undo')) }));
         expect(undo).not.toHaveBeenCalled();
-        fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+        fireEvent.click(screen.getByRole('button', { name: tEn('mobileApp.changes.confirmYes') }));
         await waitFor(() => expect(undo).toHaveBeenCalledWith('s1', 't1', false));
         expect(await screen.findByRole('status')).toHaveTextContent('restored 1 file, removed 1 new file');
-        expect(await screen.findByText('Changed 2 files · undone')).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /Undo this turn/ })).not.toBeInTheDocument();
+        expect(await screen.findByText(new RegExp(tEn('mobileApp.changes.undone')))).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: new RegExp(tEn('mobileApp.changes.undo')) })).not.toBeInTheDocument();
     });
 
     it('on a conflict names the problem and offers to undo anyway', async () => {
@@ -100,10 +101,18 @@ describe('TurnChanges', () => {
                 turn_id: 't1', restored: ['C:\\work\\a.txt'], removed: [], kept_folders: [], untracked: [], incomplete: false,
             });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        fireEvent.click(await screen.findByRole('button', { name: /Undo this turn/ }));
-        fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
-        expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was restored');
-        fireEvent.click(screen.getByRole('button', { name: /Undo anyway/ }));
+        fireEvent.click(await screen.findByRole('button', { name: new RegExp(tEn('mobileApp.changes.undo')) }));
+        fireEvent.click(screen.getByRole('button', { name: tEn('mobileApp.changes.confirmYes') }));
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent(tEn('mobileApp.changes.undoTurnConflict'));
+        const details = alert.querySelector('details') as HTMLDetailsElement;
+        expect(details).not.toHaveAttribute('open');
+        expect(details.querySelector('summary')).toHaveTextContent(tEn('failedTurn.details'));
+        expect(details.querySelector('bdi')).toHaveAttribute('dir', 'ltr');
+        expect(details.querySelector('bdi')).toHaveTextContent('Undoing it would overwrite those changes.');
+        // Order: sentence, buttons, Details.
+        expect(alert.querySelector('.turn-changes-confirm')!.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: new RegExp(tEn('chg.undoAnyway')) }));
         await waitFor(() => expect(undo).toHaveBeenLastCalledWith('s1', 't1', true));
     });
 
@@ -118,11 +127,11 @@ describe('TurnChanges', () => {
         expect(chip).toHaveAttribute('aria-expanded', 'false');
         expect(chip).toHaveAttribute('title', full);
         expect(screen.queryByRole('note')).not.toBeInTheDocument();
-        expect(screen.queryByText('Command: npm run build')).not.toBeInTheDocument();
+        expect(screen.queryByText('npm run build')).not.toBeInTheDocument();
         fireEvent.click(chip);
         expect(chip).toHaveAttribute('aria-expanded', 'true');
         expect(screen.getByRole('note')).toHaveTextContent(full);
-        expect(screen.getByText('Command: npm run build')).toBeInTheDocument();
+        expect(screen.getByText('npm run build')).toHaveAttribute('dir', 'ltr');
         fireEvent.click(chip);
         expect(screen.queryByRole('note')).not.toBeInTheDocument();
     });
@@ -148,7 +157,8 @@ describe('TurnChanges', () => {
             "GAIA ran 7 Python snippets. Undo only restores files GAIA edited itself, so anything they changed or installed stays.",
         );
         expect(screen.getAllByRole('listitem')).toHaveLength(1);
-        expect(screen.getByText('Python: reads incident logs, counts errors by hour ×7')).toBeInTheDocument();
+        expect(screen.getByText('reads incident logs, counts errors by hour')).toHaveAttribute('dir', 'ltr');
+        expect(screen.getByText(/Python snippet ×7/)).toBeInTheDocument();
         // Nothing GAIA tracked, so there is nothing to review or undo: the chip is the only button.
         expect(screen.getAllByRole('button')).toEqual([chip]);
     });
@@ -210,17 +220,17 @@ describe('TurnChanges', () => {
         });
         useChatStore.setState({ locale: 'ar' });
         try {
-            render(<TurnChanges sessionId="s1" messageId={7} />);
-            expect(await screen.findByText(/الملفات المُغيَّرة: 2/)).toBeInTheDocument();
+            const { container } = render(<TurnChanges sessionId="s1" messageId={7} />);
+            expect(await screen.findByText(/الملفات التي تغيّرت: 2/)).toBeInTheDocument();
             expect(screen.getByRole('button', { name: /مراجعة التغييرات/ })).toBeInTheDocument();
             fireEvent.click(screen.getByRole('button', { name: /التراجع عن هذا الدور/ }));
-            expect(screen.getByRole('group')).toHaveTextContent('إعادة الملفات إلى ما كانت عليه قبل هذا الدور؟');
+            expect(stripIsolates(screen.getByRole('group').textContent ?? '')).toContain('إعادة الملفات (2) إلى ما كانت عليه قبل هذا الدور؟');
             fireEvent.click(screen.getByRole('button', { name: /\(Undo\)/ }));
             const status = await screen.findByRole('status');
             expect(stripIsolates(status.textContent ?? '')).toBe(
-                'تم التراجع: استُعيد ملف واحد، حُذف ملف جديد واحد. (Undone: restored 1 file, removed 1 new file.)',
+                'تم التراجع: أُعيد ملف واحد، حُذف ملف جديد واحد. (Undone: restored 1 file, removed 1 new file.)',
             );
-            expect(await screen.findByText(/· تم التراجع/)).toBeInTheDocument();
+            await waitFor(() => expect(stripIsolates(container.querySelector('.turn-changes-summary')?.textContent ?? '')).toContain('· تم التراجع'));
         } finally {
             useChatStore.setState({ locale: 'en' });
         }
@@ -232,10 +242,10 @@ describe('TurnChanges', () => {
             new api.ApiError('x', 409, 'The saved copy of a.txt is damaged; nothing was restored.', null),
         );
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        fireEvent.click(await screen.findByRole('button', { name: /Undo this turn/ }));
-        fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+        fireEvent.click(await screen.findByRole('button', { name: new RegExp(tEn('mobileApp.changes.undo')) }));
+        fireEvent.click(screen.getByRole('button', { name: tEn('mobileApp.changes.confirmYes') }));
         expect(await screen.findByRole('alert')).toHaveTextContent('damaged');
-        expect(screen.queryByRole('button', { name: /Undo anyway/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: new RegExp(tEn('chg.undoAnyway')) })).not.toBeInTheDocument();
     });
 
     it('Review changes opens a diff view fed by the saved copies', async () => {
@@ -252,14 +262,14 @@ describe('TurnChanges', () => {
             ],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        fireEvent.click(await screen.findByRole('button', { name: /Review changes/ }));
-        expect(await screen.findByRole('dialog', { name: 'Review changes' })).toBeInTheDocument();
+        fireEvent.click(await screen.findByRole('button', { name: new RegExp(tEn('chg.review')) }));
+        expect(await screen.findByRole('dialog', { name: tEn('chg.review') })).toBeInTheDocument();
         await waitFor(() => expect(diff).toHaveBeenCalledWith('s1', 't1'));
         expect(await screen.findByText('-old')).toHaveClass('render-diff__line--removed');
         expect(screen.getByText('+new')).toHaveClass('render-diff__line--added');
-        expect(screen.getByText(/Binary file: 0 → 120 bytes/)).toBeInTheDocument();
-        expect(screen.getByText(/Too large to show: 9000000 → 9000100 bytes/)).toBeInTheDocument();
-        expect(screen.getAllByText('Edited')).toHaveLength(2);
+        expect(screen.getByText(stripIsolates(tEn('mobileApp.changes.binary', { before: isolate('0', 'ltr'), after: isolate('120', 'ltr') })), { normalizer: stripIsolates })).toBeInTheDocument();
+        expect(screen.getByText(stripIsolates(tEn('mobileApp.changes.tooLarge', { before: isolate('9000000', 'ltr'), after: isolate('9000100', 'ltr') })), { normalizer: stripIsolates })).toBeInTheDocument();
+        expect(screen.getAllByText(tEn('chg.edited'))).toHaveLength(2);
     });
 
     it('the diff view speaks Arabic', async () => {
@@ -275,7 +285,8 @@ describe('TurnChanges', () => {
             render(<ChangesReview sessionId="s1" turn={turn({ restored_at: '2026-10-16T00:01:00+00:00' })} onClose={() => {}} />);
             const dialog = await screen.findByRole('dialog', { name: /مراجعة التغييرات/ });
             expect(dialog.querySelector('h3')).toHaveTextContent('التغييرات في هذه الجولة');
-            await waitFor(() => expect(dialog).toHaveTextContent('ملف ثنائي: 0 ← 120 بايت.'));
+            // Sizes are isolated so they read left to right inside the Arabic line.
+            await waitFor(() => expect(stripIsolates(dialog.textContent ?? '')).toContain('ملف ثنائي: 0 ← 120 بايت.'));
             expect(dialog).toHaveTextContent('منشأ');
             expect(dialog).toHaveTextContent('تم التراجع عن هذه الجولة');
         } finally {
