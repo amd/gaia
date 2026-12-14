@@ -1,9 +1,10 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, FileAudio, FileText, FileVideo, Plus, Square, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { ArrowUp, AudioLines, FileAudio, FileText, FileVideo, Plus, Square, X } from 'lucide-react';
 import type { UseAttachments } from '../hooks/useAttachments';
+import { useDictation } from '../hooks/useDictation';
 import { ElementChips, useElementChipsBlock } from './browser-pane/ElementChip';
 import { useT } from '../i18n/useT';
 import { middleTruncate } from '../utils/format';
@@ -16,6 +17,8 @@ import { SkillTip, useCloseOnScroll, type TipAnchor } from './SkillMention';
 import { useInstalledSkills } from '../utils/installedSkills';
 import { findSkillCommand, namesASkill } from '../utils/skillCommand';
 import type { Attachment } from '../types';
+import { DictationNotice, MicButton } from './voice/MicButton';
+import { LevelMeter } from './voice/LevelMeter';
 import { AnimatedRows, Presence } from './motion';
 import './Composer.css';
 
@@ -48,6 +51,8 @@ interface ComposerProps {
     rightControls?: ReactNode;
     /** Up-arrow in an empty box: open the last sent message for editing. */
     onEditLast?: () => void;
+    /** Opens voice mode; the send button becomes the voice button while the box is empty. */
+    onVoice?: () => void;
 }
 
 const MAX_INPUT_HEIGHT = 240;
@@ -65,7 +70,7 @@ export { MAX_MESSAGE_CHARS };
 
 export function Composer({
     value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, answering = false, disabledReason, attachments,
-    placeholder, autoFocus, inputRef, leftControls, rightControls, onEditLast,
+    placeholder, autoFocus, inputRef, leftControls, rightControls, onEditLast, onVoice,
 }: ComposerProps) {
     const t = useT();
     const ownRef = useRef<HTMLTextAreaElement | null>(null);
@@ -144,6 +149,55 @@ export function Composer({
             return was && was.left === hit.left && was.top === hit.top ? was : { left: hit.left, right: hit.right, top: hit.top, bottom: hit.bottom };
         });
     }, []);
+
+    // Dictation: the words go in where the cursor was when it started.
+    const cursorRef = useRef<[number, number] | null>(null);
+    const valueRef = useRef(value);
+    valueRef.current = value;
+    const dictation = useDictation((heard) => {
+        const current = valueRef.current;
+        const [from, to] = cursorRef.current ?? [current.length, current.length];
+        const before = current.slice(0, from);
+        const after = current.slice(to);
+        const lead = before && !/\s$/.test(before) ? ' ' : '';
+        const trail = after && !/^\s/.test(after) ? ' ' : '';
+        const caret = before.length + lead.length + heard.length;
+        onChange(`${before}${lead}${heard}${trail}${after}`);
+        requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (!el) return;
+            el.focus();
+            el.setSelectionRange(caret, caret);
+        });
+    });
+    const recording = dictation.state !== 'idle';
+    // Where the cursor last was in the box; clicking the mic moves focus off it.
+    const caretRef = useRef<[number, number] | null>(null);
+    const rememberCaret = (e: React.SyntheticEvent<HTMLTextAreaElement>) => {
+        caretRef.current = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd];
+    };
+    const startDictation = useCallback(() => {
+        const end = value.length;
+        const [from, to] = caretRef.current ?? [end, end];
+        cursorRef.current = [Math.min(from, end), Math.min(to, end)];
+        dictation.start();
+    }, [dictation, value.length]);
+
+    // Enter or Esc stops dictation; Enter does not send.
+    const stopDictation = dictation.stop;
+    useEffect(() => {
+        if (!recording) return;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key !== 'Enter' && e.key !== 'Escape') return;
+            e.preventDefault();
+            e.stopPropagation();
+            stopDictation();
+        };
+        window.addEventListener('keydown', onKey, true);
+        return () => window.removeEventListener('keydown', onKey, true);
+    }, [recording, stopDictation]);
+    const showVoice = !!onVoice && !streaming && !hasContent && !recording;
+    const elapsed = `${Math.floor(dictation.elapsed / 60)}:${String(dictation.elapsed % 60).padStart(2, '0')}`;
 
     // Grow with the text, up to a cap; shrink back when it is cleared.
     // Chrome counts the placeholder in scrollHeight, and a narrow first layout
@@ -228,7 +282,7 @@ export function Composer({
 
     return (
         <div
-            className={`composer${disabled ? ' composer-disabled' : ''}`}
+            className={`composer${disabled ? ' composer-disabled' : ''}${recording ? ' is-recording' : ''}`}
             onDrop={handleDrop}
             onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
         >
@@ -279,8 +333,16 @@ export function Composer({
                 </div>
             )}
             <SkillCommandMenu menu={skillMenu} onPick={pickSkill} />
+            {recording && (
+                <div className="composer-livebox" dir="auto" aria-live="polite" aria-label={t('dictation.live')}>
+                    {value && <span>{value} </span>}
+                    {dictation.committed && <span>{dictation.committed} </span>}
+                    <span className="composer-livebox-partial">{dictation.partial}</span>
+                    <span className="composer-livebox-cursor" aria-hidden="true" />
+                </div>
+            )}
             <div className="composer-field">
-                {command && (
+                {command && !recording && (
                     <div ref={mirrorRef} className="composer-mirror" aria-hidden="true" dir="auto">
                         {value.slice(0, command.start)}
                         <span className="skill-word">{value.slice(command.start, command.end)}</span>
@@ -291,10 +353,11 @@ export function Composer({
                 )}
                 <textarea
                     ref={textareaRef}
+                    hidden={recording}
                     className={`composer-input${command ? ' has-skill-word' : ''}`}
                     value={value}
                     onChange={(e) => onChange(e.target.value)}
-                    onSelect={(e) => readCaret(e.currentTarget)}
+                    onSelect={(e) => { readCaret(e.currentTarget); rememberCaret(e); }}
                     onScroll={(e) => { if (mirrorRef.current) mirrorRef.current.scrollTop = e.currentTarget.scrollTop; }}
                     onMouseMove={command ? hoverWord : undefined}
                     onMouseLeave={hideTip}
@@ -315,6 +378,7 @@ export function Composer({
             {tipAt && commandSkill && command && (
                 <SkillTip anchor={tipAt} name={commandSkill.name} description={commandSkill.description} />
             )}
+            <DictationNotice dictation={dictation} />
             <Presence show={tooLong} kind="height">
                 <p className="composer-limit-error" role="alert">
                     {t('composer.tooLong', { sent: sentLength.toLocaleString(), max: MAX_MESSAGE_CHARS.toLocaleString() })}
@@ -346,7 +410,14 @@ export function Composer({
                             e.target.value = '';
                         }}
                     />
-                    {leftControls}
+                    <MicButton dictation={dictation} onStart={startDictation} disabled={disabled} />
+                    {recording && (
+                        <span className="composer-rec">
+                            <LevelMeter level={dictation.level} className="composer-rec-wave" />
+                            <bdi dir="ltr" className="composer-rec-time">{elapsed}</bdi>
+                        </span>
+                    )}
+                    {!recording && leftControls}
                 </div>
                 <div className="composer-row-right">
                     {rightControls}
@@ -373,12 +444,23 @@ export function Composer({
                         >
                             <Square size={12} fill="currentColor" />
                         </button>
+                    ) : showVoice ? (
+                        <button
+                            type="button"
+                            className="composer-send is-voice"
+                            onClick={onVoice}
+                            disabled={disabled}
+                            aria-label={t('voice.open')}
+                            title={t('voice.open')}
+                        >
+                            <AudioLines size={16} />
+                        </button>
                     ) : (
                         <button
                             type="button"
                             className="composer-send"
                             onClick={onSubmit}
-                            disabled={!canSend}
+                            disabled={!canSend || recording}
                             aria-label={t('composer.send')}
                             title={chipsBlock ?? t.hint(t('composer.send'), 'Enter')}
                         >

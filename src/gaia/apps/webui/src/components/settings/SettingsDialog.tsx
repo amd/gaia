@@ -16,7 +16,7 @@ import { PermissionsSettings } from './PermissionsSettings';
 import { MemorySettings } from './MemorySettings';
 import { PrivacySettings } from './PrivacySettings';
 import { NotificationSettings } from './NotificationSettings';
-import { ReadAloudSettings } from './ReadAloudSettings';
+import { VoiceSettings } from './VoiceSettings';
 import '../SettingsModal.css';
 import './SettingsDialog.css';
 import { useT } from '../../i18n/useT';
@@ -155,7 +155,7 @@ export function SettingsDialog() {
             case 'automations': return <AutomationsPane />;
             case 'memory': return <MemorySettings />;
             case 'notifications': return <NotificationSettings />;
-            case 'voice': return <ReadAloudSettings />;
+            case 'voice': return <VoiceSettings />;
             case 'privacy': return <PrivacySettings />;
             case 'advanced': return <AdvancedPane />;
             case 'developer': return <DeveloperPane />;

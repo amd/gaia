@@ -72,8 +72,11 @@ import { findFilePaths } from '../utils/windowsPaths';
 import { cleanToolCallContent } from '../utils/toolCallContent';
 export { cleanToolCallContent, escapeBareNumberLines } from '../utils/toolCallContent';
 import { parseScheduleRunMarker } from '../utils/scheduleRun.core';
+import { leadLine } from '../voice/spoken';
+import { dominantDirection } from '../i18n/textDirection.core';
 import './MessageBubble.css';
 import { visibleName, markStrayDirection } from './CalendarApproval';
+import { Presence } from './motion';
 
 interface MessageBubbleProps {
     message: Message;
@@ -382,7 +385,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     );
     const summaryFiles = message.turnSummary?.files;
     const writtenFiles = useMemo(() => summaryFiles?.map((f) => f.path) ?? [], [summaryFiles]);
-    const readText = cleanedContent;
+    // A voice turn's answer opens with its spoken summary: shown as a lead line, never as tags.
+    const { lead, body } = useMemo(
+        () => (message.role === 'assistant' ? leadLine(cleanedContent) : { lead: '', body: cleanedContent }),
+        [cleanedContent, message.role],
+    );
+    const readText = lead ? `${lead}\n\n${body}`.trim() : cleanedContent;
     const readAloudId = `${message.session_id}:${message.id}`;
     const [copyState, copy] = useCopyFeedback();
     const [confirmDelete, setConfirmDelete] = useState(false);
@@ -604,7 +612,10 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             </details>
                         </>
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
-                        <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, cleanedContent) : cleanedContent} sessionId={message.session_id} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
+                        <>
+                            {lead && <p className="msg-spoken-lead" dir={dominantDirection(lead)}>{lead}</p>}
+                            <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, body) : body} sessionId={message.session_id} showCursor={isStreaming && !!(lead || body) && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
+                        </>
                     )}
                     {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}

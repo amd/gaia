@@ -108,6 +108,7 @@ export interface ApiSchemas {
   DocumentUploadRequest: DocumentUploadRequest;
   DownloadModelResponse: DownloadModelResponse;
   DownloadProgress: DownloadProgress;
+  DownloadRequest: DownloadRequest;
   EditScheduleRequest: EditScheduleRequest;
   EmbedderBody: EmbedderBody;
   EstimatedTokenizer: EstimatedTokenizer;
@@ -416,6 +417,10 @@ export interface ApiSchemas {
   ValidationError: ValidationError;
   VisionModelRequest: VisionModelRequest;
   Voice: Voice;
+  VoiceModel: VoiceModel;
+  VoiceSettings: VoiceSettings;
+  VoiceSettingsUpdate: VoiceSettingsUpdate;
+  VoiceStatus: VoiceStatus;
   WarmUpStatus: WarmUpStatus;
   WindowVisibility: WindowVisibility;
   WorkInProgress: WorkInProgress;
@@ -895,6 +900,7 @@ export interface ChatRequest {
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | null;
+  reply_style?: "text" | "voice";
   session_id: string;
   stream?: boolean;
 }
@@ -1700,6 +1706,9 @@ export interface DownloadProgress {
   state: string;
   total_bytes?: number;
   total_files?: number;
+}
+export interface DownloadRequest {
+  model: string;
 }
 /**
  * Request to change when a scheduled task runs and what it asks.
@@ -4829,6 +4838,51 @@ export interface UserInputResponse {
  */
 export interface VisionModelRequest {
   model_id?: string | null;
+}
+export interface VoiceModel {
+  downloaded: boolean;
+  id: string;
+  purpose: string;
+  size_gb?: number | null;
+}
+export interface VoiceSettings {
+  asr_model?: string;
+  captions?: boolean;
+  chime?: boolean;
+  language?: string | null;
+  silence_ms?: number;
+  status_updates?: boolean;
+  turn_taking?: string;
+  volume?: number;
+  wake_word?: boolean;
+}
+export interface VoiceSettingsUpdate {
+  asr_model?: string | null;
+  captions?: boolean | null;
+  chime?: boolean | null;
+  language?: string | null;
+  silence_ms?: number | null;
+  status_updates?: boolean | null;
+  turn_taking?: string | null;
+  volume?: number | null;
+  wake_word?: boolean | null;
+}
+export interface VoiceStatus {
+  asr_model: string;
+  captions: boolean;
+  chime?: boolean;
+  error?: string | null;
+  error_code?: string | null;
+  language: string;
+  models?: VoiceModel[];
+  ready: boolean;
+  silence_ms: number;
+  speaks: boolean;
+  status_updates: boolean;
+  tts_model: string;
+  turn_taking: string;
+  volume?: number;
+  wake_word?: boolean;
 }
 /**
  * Whether the desktop app's window is out of sight.

@@ -154,6 +154,7 @@ func TestChatHelpNamesEveryChatBinding(t *testing.T) {
 		"KeyCtrlJ":  "Ctrl+J",
 		"KeyEnter":  "Enter",
 		"KeyCtrlT":  "Ctrl+T",
+		"KeyCtrlR":  "Ctrl+R",
 		"KeyCtrlO":  "Ctrl+O",
 		"KeyCtrlF":  "Ctrl+F",
 		"KeyCtrlG":  "Ctrl+G",
@@ -201,6 +202,8 @@ func TestChatHelpNamesEveryChatBinding(t *testing.T) {
 		"/copy all":     "/copy all",
 		"/sessions":     "/sessions",
 		"/sessions all": "/sessions",
+		"/dictate":      "/dictate",
+		"/talk":         "/talk",
 	}
 	for _, cmd := range chatModelCommands(t) {
 		if strings.HasPrefix(cmd, "/bypass") {

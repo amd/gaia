@@ -577,3 +577,41 @@ def test_reading_one_recording_aloud_into_another_is_not_dictation():
 )
 def test_a_name_that_only_looks_like_an_audio_file_is_not_an_output(message):
     assert "dictate_document" not in requested_tools(message, SPEECH_REGISTRY)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Can you change your voice?",
+        "Use a different voice.",
+        "Switch to a British voice.",
+        "Speak a bit slower please.",
+        "Talk louder.",
+        "Can you be quieter?",
+        "Turn the volume down.",
+        "Turn off the captions.",
+        "Stop using the wake word.",
+    ],
+)
+def test_requests_about_her_own_voice_ask_for_the_setting_tool(message):
+    registry = REGISTRY | {"set_voice_setting", "text_to_speech"}
+    assert "set_voice_setting" in requested_tools(message, registry)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "What is the volume of a cylinder?",
+        "Add captions to this video file.",
+        "She has a lovely voice.",
+        "Speed up this query.",
+        "Check my email.",
+    ],
+)
+def test_other_requests_do_not_ask_for_the_setting_tool(message):
+    registry = REGISTRY | {"set_voice_setting", "text_to_speech"}
+    assert "set_voice_setting" not in requested_tools(message, registry)
+
+
+def test_the_setting_tool_is_not_offered_where_it_is_not_registered():
+    assert requested_tools("Change your voice.", REGISTRY) == []

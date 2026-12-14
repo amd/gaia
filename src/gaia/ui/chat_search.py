@@ -8,6 +8,7 @@ import unicodedata
 from typing import Dict, List, Optional, Tuple
 
 from gaia.utils.markdown_text import strip_markdown_links
+from gaia.voice.spoken import without_tags
 
 SNIPPET_BEFORE = 20  # the sidebar shows ~30 chars; keep the hit in view
 SNIPPET_AFTER = 80

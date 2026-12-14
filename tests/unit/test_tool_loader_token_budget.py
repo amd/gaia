@@ -64,12 +64,13 @@ from gaia.eval.tool_cost import (  # noqa: E402
 # Measured on a Windows dev box through the loader-OFF `doc_agent` fixture
 # below. Linux CI measures the native pair ~0.2% higher, well inside the band.
 # Measuring with `dynamic_tools=True` instead gives a different tool count.
-# Re-pinned with `dictate_document` (tool 46: +208 text chars, +1,328 native).
-EXPECTED_DOC_TOOL_COUNT = 46
-BASELINE_TEXT_CHARS = 6648
-BASELINE_NATIVE_CHARS = 29126
-BASELINE_TEXT_TOKENS = 1427
-BASELINE_NATIVE_TOKENS = 7376
+# Re-pinned with `dictate_document` (tool 46) and `set_voice_setting` (tool 47),
+# measured on Linux.
+EXPECTED_DOC_TOOL_COUNT = 47
+BASELINE_TEXT_CHARS = 6803
+BASELINE_NATIVE_CHARS = 31091
+BASELINE_TEXT_TOKENS = 1464
+BASELINE_NATIVE_TOKENS = 7887
 # Band tolerates trivial wording edits; a real tool add/remove blows past it
 # and should bump the baseline deliberately.
 TOLERANCE = 0.10

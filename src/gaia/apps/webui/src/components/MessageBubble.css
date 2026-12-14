@@ -932,3 +932,12 @@
     flex: 1;
     border-block-start: 1px solid var(--border);
 }
+
+/* A voice turn's spoken summary: what GAIA said, above the detail. */
+.msg-spoken-lead {
+    margin: 0 0 6px;
+    color: var(--text-primary);
+    font-size: var(--fs-prose);
+    font-weight: 600;
+    line-height: 1.5;
+}

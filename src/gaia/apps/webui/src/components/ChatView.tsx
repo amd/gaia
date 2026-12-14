@@ -88,6 +88,11 @@ import { stripToolCallJson } from '../utils/toolCallJson';
 import { useOpeningMessage } from '../hooks/useOpeningMessage';
 import { getT, useT } from '../i18n/useT';
 import { STOP_GRACE_MS } from '../utils/turnEnding.core';
+import { withVoiceTap, type VoiceTurnTap } from '../voice/turnTap';
+import { chatIdle, closeVoice, openVoice, type VoiceHost } from '../voice/controller';
+import { useVoiceStore } from '../stores/voiceStore';
+import { useMediaQuery } from '../hooks/useMediaQuery';
+import { VoiceScreen } from './voice/VoiceScreen';
 import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
 import { useTerminalStore } from '../stores/terminalStore';
 
@@ -127,6 +132,8 @@ interface SendOptions {
     reconnect?: number;
     /** Opens the chat, so it goes ahead of anything queued. */
     opening?: boolean;
+    /** A voice turn: sent with `reply_style: "voice"`, and its stream is read aloud. The composer is left alone. */
+    voice?: VoiceTurnTap;
 }
 
 /** Rows a long chat draws in its first frame; the older ones follow in the next task. */
@@ -590,7 +597,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
         const fromQueue = options?.queued === true;
         // reconnect=N re-attaches a stream that went silent, replacing the dead one still marked live.
         const reconnect = reattach ? options?.reconnect ?? 0 : 0;
-        const fromComposer = !reattach && givenText === undefined;
+        const voiceTap = reattach ? undefined : options?.voice;
+        // A voice turn carries only what was said, never the composer's draft.
+        const fromComposer = !reattach && givenText === undefined && !voiceTap;
         const text = (fromComposer ? input : givenText ?? '').trim();
         const hasAttachments = fromComposer && attach.hasUploaded;
         const hasImage = fromComposer && attach.hasImage;
@@ -632,7 +641,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
         // The store, not this render's copy: a resend re-reads the status just before it calls.
         const isInitializing = isStarting(useChatStore.getState().systemStatus);
-        const notTaken = (outcome: SendOutcome) => { if (fromQueue) options?.onQueuedOutcome?.(outcome); };
+        const notTaken = (outcome: SendOutcome) => {
+            if (fromQueue) options?.onQueuedOutcome?.(outcome);
+            voiceTap?.error();
+        };
         if (!reattach && retiredAgent) {
             log.chat.warn(`Send blocked: chat ${sessionId} belongs to the retired "${retiredAgent}" agent`);
             notTaken({ kind: 'failed', error: messageQueue.retiredAgentError(retiredAgent) });
@@ -645,7 +657,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         if (reattach) {
             // Don't double-attach if a stream is already live in this view.
             if (isStreaming && !reconnect) return false;
-        } else if (!fromQueue && (text || hasAttachments) && !isInitializing && (isStreaming || comparingRef.current || waiting)) {
+        } else if (!fromQueue && !voiceTap && (text || hasAttachments) && !isInitializing && (isStreaming || comparingRef.current || waiting)) {
             // Asked now: a queued send skips the check below, and the image would reach a turn that can't see it.
             if (hasImage && !modelKnownReady('vision') && !(await ensureModel('vision'))) return false;
             // Its own turn by default: a model handed a message mid-turn may finish without answering it.
@@ -662,10 +674,13 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
         // Asked here so a send that was going to be queued or refused asks nothing.
         if (!reattach && !fromQueue && !(modelKnownReady('chat') && (!hasImage || modelKnownReady('vision')))) {
-            if (checkingModelRef.current) return false;
+            if (checkingModelRef.current) { voiceTap?.error(); return false; }
             checkingModelRef.current = true;
             try {
-                if (!(await ensureModel('chat')) || (hasImage && !(await ensureModel('vision')))) return false;
+                if (!(await ensureModel('chat')) || (hasImage && !(await ensureModel('vision')))) {
+                    voiceTap?.error();
+                    return false;
+                }
             } finally {
                 checkingModelRef.current = false;
             }
@@ -1369,7 +1384,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
         const controller = reattach
             ? api.attachToRun(sessionId, streamCallbacks)
-            : api.sendMessageStream(sessionId, messageText, { ...streamCallbacks, pageElements: page_elements });
+            : voiceTap
+                ? api.sendMessageStream(sessionId, messageText, { ...withVoiceTap(streamCallbacks, voiceTap), pageElements: page_elements }, undefined, undefined, undefined, undefined, 'voice')
+                : api.sendMessageStream(sessionId, messageText, { ...streamCallbacks, pageElements: page_elements });
 
         streamController = controller;
         abortRef.current = controller;
@@ -1378,6 +1395,29 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     // Keep ref in sync so event listeners always call the latest sendMessage
     sendMessageRef.current = sendMessage;
+
+    // Voice mode: each utterance is this chat's next message; Stop is the chat's own.
+    const handleStopRef = useRef(handleStop);
+    handleStopRef.current = handleStop;
+    const phone = useMediaQuery('(max-width: 640px)');
+    const voiceOpen = useVoiceStore((s) => s.open && s.sessionId === sessionId);
+    const voiceHost = useMemo<VoiceHost>(() => ({
+        sendTurn: (text, tap) => {
+            if (useChatStore.getState().isStreaming) return false;
+            sendMessageRef.current(text, { voice: tap });
+            return true;
+        },
+        stopTurn: () => handleStopRef.current(),
+        answerPermission: (allow) => {
+            const prompt = selectSessionPermissionPrompt(sessionId)(useNotificationStore.getState());
+            if (!prompt) return false;
+            void useNotificationStore.getState().respondToPermission(prompt.id, allow ? 'allow' : 'deny');
+            return true;
+        },
+    }), [sessionId]);
+    const openVoiceMode = useCallback(() => openVoice(sessionId, voiceHost, { phone }), [sessionId, voiceHost, phone]);
+    useEffect(() => () => { if (useVoiceStore.getState().sessionId === sessionId) closeVoice(); }, [sessionId]);
+    useEffect(() => { if (!isStreaming) chatIdle(); }, [isStreaming]);
 
     // Re-attach to a turn still running server-side (#1580), whenever this view
     // isn't streaming it: on open, on reload, and after leaving a chat that was
@@ -2001,6 +2041,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 </div>
             )}
 
+            {voiceOpen && <VoiceScreen phone={phone} prompt={<PermissionPrompt sessionId={sessionId} />} />}
+
             <div className="input-area">
                 {showScrollBtn && (
                     <button className="scroll-bottom-btn" onClick={scrollToBottom} title={t('chat.scrollBottom')} aria-label={t('chat.scrollBottom')}>
@@ -2015,7 +2057,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             <ConnectorRetryBanner key={lastMessage.id} content={lastMessage.content} providers={lastConnectProviders} accounts={lastConnectAccounts} onRetry={handleRetryLast} />
                         ) : null}
                     </Presence>
-                    <PermissionPrompt sessionId={sessionId} />
+                    {!voiceOpen && <PermissionPrompt sessionId={sessionId} />}
                     <ContextWarning usage={contextUsage} sessionId={sessionId} />
                     <OfflineNotice sessionId={sessionId} />
                     {pendingPrompt && initializing && (
@@ -2040,6 +2082,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         onChange={setInput}
                         onSubmit={answeringId ? answerFromComposer : () => sendMessage()}
                         answering={!!answeringId}
+                        onVoice={retiredAgent ? undefined : openVoiceMode}
                         onStop={handleStop}
                         streaming={isStreaming}
                         stopping={stopping}
