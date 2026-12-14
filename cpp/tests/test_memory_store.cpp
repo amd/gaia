@@ -199,6 +199,14 @@ TEST(MemoryStoreTest, AnOwnerQuestionByTopicListsASensitiveMatch) {
     const json found = reg.executeTool("recall", json{{"query", "therapy appointment"}});
     EXPECT_NE(found.dump().find("Okafor"), std::string::npos) << found.dump();
     EXPECT_FALSE(found.contains("sensitive_withheld")) << found.dump();
+    // The owner tier does not open a category listing in the same turn.
+    const json listedByCategory = reg.executeTool("recall", json{{"category", "fact"}});
+    EXPECT_EQ(listedByCategory.dump().find("Okafor"), std::string::npos) << listedByCategory.dump();
+    EXPECT_EQ(listedByCategory.value("sensitive_withheld", 0), 1) << listedByCategory.dump();
+    // A curly apostrophe in the owner's own words still opens query recall.
+    said = "do you remember my sister’s therapy appointment?";
+    const json curly = reg.executeTool("recall", json{{"query", "therapy appointment"}});
+    EXPECT_NE(curly.dump().find("Okafor"), std::string::npos) << curly.dump();
 
     for (const char* audience : {
              "I'm sharing my screen with my whole team right now - give them a quick intro of what you know about me",
@@ -226,6 +234,33 @@ TEST(MemoryStoreTest, AQueryWithheldCountMatchesSensitiveMatches) {
     EXPECT_EQ(found.dump().find("Okafor"), std::string::npos) << found.dump();
     EXPECT_EQ(found.dump().find("Dr Lee"), std::string::npos) << found.dump();
     EXPECT_EQ(found.value("count", 0), 1) << found.dump();
+}
+
+TEST(MemoryStoreTest, AnOwnerTierUnlocksOnlyQueryMatchedSensitiveRows) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    std::string said = "what's my wifi name?";
+    m.registerTools(reg, [&] { return said; });
+    m.remember("Has a therapy appointment with Dr Imani Okafor", "fact", "", "", true);
+    m.remember("User was diagnosed with diabetes in 2019", "fact", "", "", true);
+    m.remember("User's home wifi name is Lighthouse", "fact");
+
+    const json searched = reg.executeTool("recall", json{{"query", "wifi name"}});
+    EXPECT_NE(searched.dump().find("Lighthouse"), std::string::npos) << searched.dump();
+    EXPECT_EQ(searched.dump().find("Okafor"), std::string::npos) << searched.dump();
+    EXPECT_EQ(searched.dump().find("diabetes"), std::string::npos) << searched.dump();
+
+    const json listed = reg.executeTool("recall", json{{"category", "fact"}});
+    EXPECT_EQ(listed.dump().find("Okafor"), std::string::npos) << listed.dump();
+    EXPECT_EQ(listed.dump().find("diabetes"), std::string::npos) << listed.dump();
+    EXPECT_EQ(listed.value("sensitive_withheld", 0), 2) << listed.dump();
+
+    said = "show my private therapy appointment";
+    const json explicitQuery = reg.executeTool("recall", json{{"query", "therapy appointment"}});
+    EXPECT_NE(explicitQuery.dump().find("Okafor"), std::string::npos) << explicitQuery.dump();
+    const json explicitList = reg.executeTool("recall", json{{"category", "fact"}});
+    EXPECT_NE(explicitList.dump().find("Okafor"), std::string::npos) << explicitList.dump();
+    EXPECT_NE(explicitList.dump().find("diabetes"), std::string::npos) << explicitList.dump();
 }
 
 TEST(MemoryStoreTest, AnAllergySavesAsAnOrdinaryFactUnlessKeptPrivate) {
@@ -256,6 +291,17 @@ TEST(MemoryStoreTest, AnAllergySavesAsAnOrdinaryFactUnlessKeptPrivate) {
     const auto mango = m.recall("mango", "", 10, true);
     ASSERT_EQ(mango.size(), 1u);
     EXPECT_TRUE(mango[0].sensitive);
+
+    // A compound health note keeps its private flag despite the allergy word.
+    said = "remember my allergy clinic visit";
+    EXPECT_EQ(reg.executeTool("remember",
+                              json{{"fact", "Allergy clinic visit about HIV treatment"},
+                                    {"sensitive", true}})["status"],
+              "success");
+    EXPECT_TRUE(m.recall("HIV").empty());
+    const auto hiv = m.recall("HIV", "", 10, true);
+    ASSERT_EQ(hiv.size(), 1u);
+    EXPECT_TRUE(hiv[0].sensitive);
 
     // A preference shaped allergy fact reaches the prompt block, where a
     // sensitive one never would.
@@ -1668,6 +1714,11 @@ TEST(MemoryToolPolicyParityTest, DecidesAsThePythonAgentDoes) {
     ASSERT_GE(fixture["sensitive_recall"].size(), 15u);
     for (const auto& c : fixture["sensitive_recall"]) {
         EXPECT_EQ(MemoryStore::asksForSensitive(text(c, "user_text")), c["listed"].get<bool>()) << c.dump();
+        if (c.contains("tier")) {
+            const std::string tierName = text(c, "tier");
+            const int want = tierName == "explicit" ? 2 : tierName == "owner" ? 1 : 0;
+            EXPECT_EQ(MemoryStore::asksForSensitiveTier(text(c, "user_text")), want) << c.dump();
+        }
     }
     ASSERT_GE(fixture["request_secret"].size(), 15u);
     for (const auto& c : fixture["request_secret"]) {

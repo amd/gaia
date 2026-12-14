@@ -161,6 +161,10 @@ public:
 
     /// Whether the user's message asks for memories marked sensitive, by that name or to forget one.
     static bool asksForSensitive(const std::string& userText);
+    /// Gate tier for sensitive rows: 2 explicit (sensitive words or a forget
+    /// ask, opens every recall path), 1 owner (a direct question about their
+    /// own fact, opens query recall only), 0 none.
+    static int asksForSensitiveTier(const std::string& userText);
     /// Whether saving `fact` would keep a detail `userText` said to leave out ("...leave it out").
     static bool userDeclined(const std::string& fact, const std::string& userText);
     /// Why `content` may not be stored when it carries a model's chat-template tokens outside

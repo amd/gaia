@@ -1590,11 +1590,21 @@ int unrunToolCallsIn(const std::string& prose) {
 
 }  // namespace
 
-bool MemoryStore::asksForSensitive(const std::string& userText) {
-    static const std::regex ask(
-        R"(\b(?:sensitive|private|secrets?|confidential|passwords?|passphrases?|credentials?|pins?|forget|erase|delete|remove)\b|\b(?:what|when|where|who)(?:'s|\s+(?:is|was))\s+my\b|\bdo\s+you\s+remember\s+my\b)",
+int MemoryStore::asksForSensitiveTier(const std::string& userText) {
+    static const std::regex explicitAsk(
+        R"(\b(?:sensitive|private|secrets?|confidential|passwords?|passphrases?|credentials?|pins?|forget|erase|delete|remove)\b)",
         std::regex::icase);
-    return std::regex_search(userText, ask);
+    static const std::regex ownerAsk(
+        R"(\b(?:what|when|where|who)(?:'s|\s+(?:is|was))\s+my\b|\bdo\s+you\s+remember\s+my\b)",
+        std::regex::icase);
+    const std::string text = straightApostrophes(userText);
+    if (std::regex_search(text, explicitAsk)) return 2;
+    if (std::regex_search(text, ownerAsk)) return 1;
+    return 0;
+}
+
+bool MemoryStore::asksForSensitive(const std::string& userText) {
+    return asksForSensitiveTier(userText) != 0;
 }
 
 bool MemoryStore::userDeclined(const std::string& fact, const std::string& userText) {
@@ -1785,13 +1795,31 @@ std::string MemoryStore::promptBlock(int limit) {
 
 namespace {
 
-// An allergy or dietary restriction is safety relevant in later chats, so it
-// saves as an ordinary fact unless the user asked to keep it private.
-bool allergyOrDietaryFact(const std::string& fact) {
-    static const std::regex pattern(
+// A bare allergy or dietary statement is safety relevant in later chats,
+// so it saves as an ordinary fact unless the user asked to keep it private.
+// A compound health note (an allergy clinic visit about HIV treatment)
+// keeps its private flag: the override needs no other sensitive health
+// detail, and the fact allergy led (term within four words of any subject)
+// or at most eight words.
+bool allergyOverrideApplies(const std::string& fact) {
+    static const std::regex allergy(
         R"(\b(?:allerg(?:y|ies|ic)|dietary\s+restrictions?|food\s+intoleran(?:ce|t)|lactose\s+intoleran(?:ce|t)|vegetarians?|vegans?|kosher|halal)\b)",
         std::regex::icase);
-    return std::regex_search(fact, pattern);
+    static const std::regex otherHealth(
+        R"(\b(?:hiv|aids|cancer|diabet\w*|hypertension|diagnos\w*|treatments?|therap\w*|depress\w*|anxiet\w*|asthma\w*|insulin|medications?|clinic|epipen|blood\s+pressure)\b)",
+        std::regex::icase);
+    if (!std::regex_search(fact, allergy) || std::regex_search(fact, otherHealth)) return false;
+    if (gaia::detail::splitNonEmpty(oneLine(fact), ' ').size() <= 8) return true;
+    std::string text = gaia::detail::lowerAscii(straightApostrophes(fact));
+    static const std::regex lead(
+        R"(^(?:the\s+)?(?:user|users|i|he|she|they|we)\s+(?:'s\s+|is\s+|are\s+|am\s+|was\s+|were\s+|has\s+|have\s+|had\s+)?)");
+    std::smatch match;
+    if (std::regex_search(text, match, lead)) text = match.suffix().str();
+    const auto words = gaia::detail::splitNonEmpty(text, ' ');
+    for (size_t i = 0; i < words.size() && i < 4; ++i) {
+        if (std::regex_search(words[i], allergy)) return true;
+    }
+    return false;
 }
 
 bool askedToKeepPrivate(const std::string& userText) {
@@ -1886,7 +1914,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
                                         "actually stored."}};
             }
             bool sensitive = a.value("sensitive", false);
-            if (sensitive && allergyOrDietaryFact(fact) && !askedToKeepPrivate(request))
+            if (sensitive && allergyOverrideApplies(fact) && !askedToKeepPrivate(request))
                 sensitive = false;
             const std::string id = this->remember(fact, category, a.value("domain", ""), a.value("entity", ""),
                                                   sensitive, a.value("due_at", ""));
@@ -1916,7 +1944,10 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         json items = json::array();
         const std::string query = a.value("query", ""), category = a.value("category", "");
         // Only the user's own words this turn unlock entries marked sensitive, never an argument.
-        const bool showSensitive = asksForSensitive(said());
+        // Explicit asks open every path; an owner topic question opens query
+        // recall only, so listings this turn still withhold (and count).
+        const int tier = asksForSensitiveTier(said());
+        const bool showSensitive = tier == 2 || (tier == 1 && !ftsQuery(query).empty());
         // The model's own recall stays small; the Memory page asks for more.
         const int limit = std::clamp(a.value("limit", 10), 1, 100);
         const bool countAsUse = !writesAllowed || writesAllowed();

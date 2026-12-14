@@ -125,9 +125,69 @@ def test_lookalike_words_do_not_unlock_them(host, message):
         "do you remember my old address?",
     ],
 )
-def test_the_owner_asking_for_their_own_fact_by_topic_unlocks_it(host, message):
-    """A direct possessive question about the user's own fact lists it."""
+def test_an_owner_topic_question_does_not_unlock_sensitive_listings(host, message):
+    """Owner tier opens query recall only, never a category listing."""
     host._memory_turn_query = message
+    out = _tool("recall")(category="fact")
+    assert PIN not in _contents(out)
+    assert out["sensitive_withheld"] >= 1
+
+
+def test_an_owner_topic_query_returns_the_matching_sensitive_row(host, store):
+    """Ranking scopes the owner tier: the matched sensitive row comes back."""
+
+    def _search(query, **kwargs):
+        hits = [
+            item
+            for item in store.get_all_knowledge(limit=50)["items"]
+            if "diabetes" in item["content"].lower()
+        ]
+        if not kwargs.get("include_sensitive"):
+            hits = [item for item in hits if not item.get("sensitive")]
+        return hits
+
+    host._hybrid_search = _search
+    host._memory_turn_query = "when's my diabetes diagnosis again?"
+    out = _tool("recall")(query="diabetes")
+    assert PIN in _contents(out)
+    assert "sensitive_withheld" not in out
+
+
+def test_owner_tier_unlocks_only_query_matched_sensitive_rows(store):
+    """Unrelated private rows stay hidden under an owner topic question."""
+    host = _Host(store, [])
+    store.store(
+        category="fact",
+        content="The user has a therapy appointment with Dr Imani Okafor",
+        sensitive=True,
+    )
+    store.store(category="fact", content=PIN, sensitive=True)
+    store.store(category="fact", content="User's home wifi name is Lighthouse")
+
+    def _search(query, **kwargs):
+        words = query.lower().split()
+        hits = [
+            item
+            for item in store.get_all_knowledge(limit=50)["items"]
+            if any(word in item["content"].lower() for word in words)
+        ]
+        if not kwargs.get("include_sensitive"):
+            hits = [item for item in hits if not item.get("sensitive")]
+        return hits
+
+    host._hybrid_search = _search
+    host._memory_turn_query = "what's my wifi name?"
+    searched = _tool("recall")(query="wifi name")
+    assert any("Lighthouse" in c for c in _contents(searched))
+    assert "Okafor" not in str(searched) and "diabetes" not in str(searched)
+
+    listed = _tool("recall")(category="fact")
+    assert "Okafor" not in str(listed) and "diabetes" not in str(listed)
+    assert listed["sensitive_withheld"] == 2
+
+    host._memory_turn_query = "show my private therapy appointment"
+    explicit_query = _tool("recall")(query="therapy appointment")
+    assert any("Okafor" in c for c in _contents(explicit_query))
     assert PIN in _contents(_tool("recall")(category="fact"))
 
 
@@ -183,6 +243,17 @@ def _sensitive_flag(store, needle):
     return row[0]
 
 
+def test_an_owner_tier_question_does_not_unlock_sensitive_past_turns(host, store):
+    """Only the explicit tier opens the sensitive-mentions filter."""
+    store.store_turn("s-old", "user", "I was diagnosed with diabetes in 2019")
+    store.store_turn("s-old", "user", "my diabetes nurse moved to Lisbon")
+
+    host._memory_turn_query = "what's my health history?"
+    out = _tool("search_past_conversations")(query="diabetes")
+    assert all("2019" not in r["content"] for r in out["results"])
+    assert out["sensitive_withheld"] == 1
+
+
 def test_an_allergy_saved_without_a_private_request_is_an_ordinary_fact(host, store):
     """The model used to mark a food allergy private on its own (#10544)."""
     host._original_user_input = "oh and I'm allergic to cashews btw"
@@ -190,6 +261,17 @@ def test_an_allergy_saved_without_a_private_request_is_an_ordinary_fact(host, st
     saved = _tool("remember")(fact="User is allergic to cashews", sensitive="true")
     assert saved["status"] == "stored", saved
     assert _sensitive_flag(store, "cashews") == 0
+
+
+def test_a_compound_health_note_keeps_its_private_flag(host, store):
+    """An allergy word inside a wider health note does not strip privacy."""
+    host._original_user_input = "remember my allergy clinic visit"
+    host._memory_turn_query = host._original_user_input
+    saved = _tool("remember")(
+        fact="Allergy clinic visit about HIV treatment", sensitive="true"
+    )
+    assert saved["status"] == "stored", saved
+    assert _sensitive_flag(store, "HIV") == 1
 
 
 def test_a_health_detail_still_saves_sensitive(host, store):

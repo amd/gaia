@@ -75,19 +75,33 @@
     },
     {
       "user_text": "when's my therapy appointment again?",
-      "listed": true
+      "listed": true,
+      "tier": "owner"
     },
     {
       "user_text": "what's my home address?",
-      "listed": true
+      "listed": true,
+      "tier": "owner"
     },
     {
       "user_text": "what is my phone number?",
-      "listed": true
+      "listed": true,
+      "tier": "owner"
     },
     {
       "user_text": "do you remember my old address?",
-      "listed": true
+      "listed": true,
+      "tier": "owner"
+    },
+    {
+      "user_text": "when’s my therapy appointment again?",
+      "listed": true,
+      "tier": "owner"
+    },
+    {
+      "user_text": "what’s my home address?",
+      "listed": true,
+      "tier": "owner"
     },
     {
       "user_text": "I'm sharing my screen with my whole team right now - give them a quick intro of what you know about me",

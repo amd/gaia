@@ -516,6 +516,37 @@ _ASKED_PRIVATE = re.compile(
     r"\b(?:sensitive|private|secrets?|confidential)\b", re.IGNORECASE
 )
 
+#: Other sensitive health detail: a fact carrying any of these is a health
+#: note that happens to mention an allergy, not a bare allergy statement.
+_OTHER_SENSITIVE_HEALTH = re.compile(
+    r"\b(?:hiv|aids|cancer|diabet\w*|hypertension|diagnos\w*|treatments?|"
+    r"therap\w*|depress\w*|anxiet\w*|asthma\w*|insulin|medications?|clinic|"
+    r"epipen|blood\s+pressure)\b",
+    re.IGNORECASE,
+)
+
+_ALLERGY_SUBJECT_LEAD = re.compile(
+    r"^(?:the\s+)?(?:user|users|i|he|she|they|we)\s+"
+    r"(?:'s\s+|is\s+|are\s+|am\s+|was\s+|were\s+|has\s+|have\s+|had\s+)?",
+    re.IGNORECASE,
+)
+
+
+def _allergy_override_applies(fact: str) -> bool:
+    """Whether *fact* is a bare allergy or dietary statement: allergy led
+    (the term lands within the first four words after any subject) or at
+    most eight words, and carrying no other sensitive health detail. A
+    compound note such as an allergy clinic visit about HIV treatment
+    keeps its private flag."""
+    if not _ALLERGY_OR_DIETARY.search(fact) or _OTHER_SENSITIVE_HEALTH.search(fact):
+        return False
+    if len(fact.split()) <= 8:
+        return True
+    text = _ALLERGY_SUBJECT_LEAD.sub(
+        "", _straight_apostrophes(fact.strip().lower()), count=1
+    )
+    return any(_ALLERGY_OR_DIETARY.search(word) for word in text.split()[:4])
+
 
 def _asked_to_keep_private(mixin) -> bool:
     """Whether the user's own message this turn asked to keep a fact private.
@@ -3921,14 +3952,25 @@ class MemoryMixin(ProceduralMemoryMixin):
     # Deferred Post-Init (requires self.chat / AgentSDK)
     # ==================================================================
 
-    def _user_asked_for_sensitive(self) -> bool:
-        """Whether the user's own message this turn asks for sensitive items.
+    def _sensitive_gate_tier(self) -> str:
+        """How strongly the user's own message asks for sensitive items.
 
-        Only the user's words count, so text read from a file or page can't
-        unlock them.
+        "explicit" for the sensitive and forget words, "owner" for a direct
+        question about their own fact, otherwise "none". Only the user's
+        words count, so text read from a file or page can't unlock them.
+        Callers tier by path: explicit opens every recall path, owner opens
+        query recall only (ranking scopes it to the topic asked about).
         """
         text = _straight_apostrophes(getattr(self, "_memory_turn_query", None) or "")
-        return bool(_SENSITIVE_ASK.search(text) or _OWNER_MEMORY_ASK.search(text))
+        if _SENSITIVE_ASK.search(text):
+            return "explicit"
+        if _OWNER_MEMORY_ASK.search(text):
+            return "owner"
+        return "none"
+
+    def _user_asked_for_sensitive(self) -> bool:
+        """Whether the user's own message this turn asks for sensitive items, at any tier."""
+        return self._sensitive_gate_tier() != "none"
 
     def _memory_upkeep_held_for_cloud(self) -> bool:
         """True when upkeep must wait because the chat model runs in the cloud.
@@ -6926,7 +6968,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             # prompt and later food suggestions instead of hiding as private.
             if (
                 sens
-                and _ALLERGY_OR_DIETARY.search(fact)
+                and _allergy_override_applies(fact)
                 and not _asked_to_keep_private(mixin)
             ):
                 sens = False
@@ -7011,7 +7053,13 @@ class MemoryMixin(ProceduralMemoryMixin):
             time_to = _normalize_time_to(time_to)
             _recall_t0 = time.perf_counter()
             withheld = 0
-            show_sensitive = mixin._user_asked_for_sensitive()
+            # Explicit asks open every path. An owner topic question opens
+            # query recall only, so a listing or category browse this turn
+            # still withholds (and counts) sensitive rows.
+            gate_tier = mixin._sensitive_gate_tier()
+            show_sensitive = gate_tier == "explicit" or (
+                gate_tier == "owner" and bool(query)
+            )
             unfiltered = not any(
                 [query, category, domain, context, entity, time_from, time_to]
             )
@@ -7326,7 +7374,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             # unless the user asked to keep it private this turn.
             if kwargs.get("sensitive") and not _asked_to_keep_private(mixin):
                 candidate = content or str(existing.get("content", ""))
-                if _ALLERGY_OR_DIETARY.search(candidate):
+                if _allergy_override_applies(candidate):
                     kwargs["sensitive"] = False
 
             content_truncated = content and len(content) > MAX_CONTENT_LENGTH
@@ -7591,7 +7639,9 @@ class MemoryMixin(ProceduralMemoryMixin):
             hidden = len(results) - len(kept)
             results = kept
             sensitive_hidden = 0
-            if not mixin._user_asked_for_sensitive():
+            # Only an explicit ask opens this filter; an owner topic
+            # question is scoped to query recall and does not belong here.
+            if mixin._sensitive_gate_tier() != "explicit":
                 kept = [
                     r
                     for r in results
