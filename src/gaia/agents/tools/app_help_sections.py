@@ -578,7 +578,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Workspace",
-        "Pick **Workspace** from the shield, or in the session panel, to stop the\nquestions inside the chat's folders only. Add at least one folder to the chat\nfirst; Workspace covers the folders listed in the session panel and follows\nyou as you add or remove them.\n\nWorkspace and Auto stop different questions. Auto asks the chat's model about\neach action, wherever it reaches, and stops before risky ones. Workspace asks\nno model: inside the chat's folders the sandbox, not a check, keeps commands\nfrom writing anywhere else, and everything outside them asks as in Ask.",
+        "Pick **Workspace** from the shield, or in the session panel, to stop the\nquestions inside the chat's folders only. Add at least one folder to the chat\nfirst; Workspace covers the folders listed in the session panel and follows\nyou as you add or remove them.\n\nWorkspace needs the **Full-featured** agent. With **Fast and light** in use it\nisn't listed; switch agents in **Settings → Agent & model** to use it.\n\nWorkspace and Auto stop different questions. Auto asks the chat's model about\neach action, wherever it reaches, and stops before risky ones. Workspace asks\nno model: inside the chat's folders the sandbox, not a check, keeps commands\nfrom writing anywhere else, and everything outside them asks as in Ask.",
     ),
     (
         "agent_ui",
