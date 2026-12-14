@@ -1428,7 +1428,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › Colours (light vs dark terminals) › Motion",
-        "Only what is happening right now moves: the spinner and a soft highlight\nsweeping across the status line, a gentle pulse on a prompt that is waiting for\nyou, and one sweep across the summary line when a turn finishes. To turn all of\nit off:\n\n```bash\ngaia config set reduced_motion true     # every launch\nGAIA_TUI_REDUCED_MOTION=1 gaia-tui      # this launch\n```\n\nMotion is also off when `NO_COLOR` is set or the output is not a terminal.",
+        "Only what is happening right now moves: the spinner and a soft highlight\nsweeping across the status line, a gentle pulse on a prompt that is waiting for\nyou, and one sweep across the summary line when a turn finishes. To turn all of\nit off:\n\n```bash\ngaia config set reduced_motion true     # every launch\nGAIA_TUI_REDUCED_MOTION=1 gaia-cli      # this launch\n```\n\nMotion is also off when `NO_COLOR` is set or the output is not a terminal.",
     ),
     (
         "tui",
