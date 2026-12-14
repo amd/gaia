@@ -468,9 +468,10 @@ The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, 
   the list. To rename a chat, double-click it or click the pencil on its row;
   Enter saves, Escape cancels. Right-click any chat in the sidebar to open its
   menu with **Rename**, **Pin**, **Copy session ID**, **Copy title** and
-  **Delete** (Delete asks for a second click). On a phone, each chat has one
+  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**
+  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one
   **⋯** button instead of the pencil, pin and delete icons; it opens the same
-  menu, and Delete asks for a second tap. At the bottom: where answers are generated
+  menu, and Delete acts at once the same way. At the bottom: where answers are generated
   right now (the place, such as Local or Fireworks AI, above the model's name;
   hover for the full text),
   notifications, mobile access and Settings. Collapse it with `Ctrl+B` (`⌘B` on macOS).
@@ -507,13 +508,16 @@ Sessions let you organize conversations by topic. They sync between the CLI (`ga
 
 ### Delete a chat
 
-Deleting a chat removes its queued messages too; the delete button says how many first.
+Deleting a chat removes its queued messages too. They stay queued while the
+Undo toast is up, and go when the delete commits after 10 seconds, or when you
+close the app inside that window.
 
 <Accordion title="What stays in Memory">
 
 Deleting a chat, one at a time or with **Settings → Privacy → Delete all chats**,
 also removes its conversation and tool calls from Memory. What GAIA learned about
-you from it stays under **About you** in Memory; the delete confirmation says so.
+you from it stays under **About you** in Memory. The chat menus and the
+**Delete all chats** dialog say so.
 
 </Accordion>
 
