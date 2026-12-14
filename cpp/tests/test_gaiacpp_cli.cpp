@@ -1650,10 +1650,12 @@ TEST_F(GaiacppCli, AHelperRunShowsInTheJsonOutputAndTheStepLog) {
 
 TEST_F(GaiacppCli, AHelpersRetriesReachTheTopLevelTotals) {
     bench::MockLlmServer mock;
-    // One helper at a time, so the replies are taken in order: parent, helper 429, helper answer, parent.
+    // One helper at a time, so the replies are taken in order: parent, helper 429, helper read,
+    // helper answer, parent. The helper reads its file, so the evidence check does not ask again.
     mock.pushResponse(withUsage(
         toolCall("delegate_task", R"({"tasks":[{"task":"what does note.txt say","paths":["note.txt"]}]})"), 1000, 0, 40));
     mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 300, 0, 10));
     mock.pushResponse(withUsage(finalAnswer("note.txt says hello"), 350, 0, 15));
     mock.pushResponse(withUsage(finalAnswer("It says hello."), 1200, 0, 20));
 
