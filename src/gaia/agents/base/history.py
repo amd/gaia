@@ -645,15 +645,31 @@ def _budget_in_window(ctx: int, overhead: int, reply_reserve: int) -> int:
     return min(ctx // 2, ctx - overhead - reply_reserve - 2048)
 
 
-def history_budget(agent: Any, query: str) -> int:
-    """Reserve prompt, tools, output and safety margin for any transport."""
-    ctx = context_window(agent)
+def history_overhead(agent: Any, query: str) -> int:
+    """Tokens the prompt, tool schemas and *query* take beside the history."""
     prompt = prompt_text(agent)
     # Looked up on the class so a test double's auto-attributes don't count.
     budgeted = getattr(type(agent), "_history_tool_schemas", None)
     tools = budgeted(agent) if budgeted else getattr(agent, "_openai_tools", [])
-    overhead = count_tokens(json.dumps([prompt, tools, query], ensure_ascii=False))
-    return _budget_in_window(ctx, overhead, _reply_reserve(agent))
+    return count_tokens(json.dumps([prompt, tools, query], ensure_ascii=False))
+
+
+def history_budget(agent: Any, query: str) -> int:
+    """Reserve prompt, tools, output and safety margin for any transport."""
+    ctx = context_window(agent)
+    return _budget_in_window(ctx, history_overhead(agent, query), _reply_reserve(agent))
+
+
+def local_history_budget(ctx: int, overhead: int) -> int:
+    """The history budget a local model's agent gets at a *ctx*-token window.
+
+    The reply reserve is the cap the agent sends per reply at that window, so a
+    caller can size a window before the model is loaded at it.
+    """
+    from gaia.agents.base.agent import local_max_output_tokens
+
+    reserve = min(local_max_output_tokens(ctx), ctx // 2)
+    return max(0, _budget_in_window(ctx, overhead, reserve))
 
 
 def relayed_history_budget(model: Optional[str], query: str, *, cloud: bool) -> int:
@@ -719,16 +735,18 @@ def fit_agent_turns(
     on_cut: Optional[Callable[[Any], None]] = None,
     reporter: Optional[CutReporter] = None,
     cancel: Optional[threading.Event] = None,
+    defer: bool = False,
 ) -> list[list[dict[str, Any]]]:
     """``fit_turns`` over a chat's whole transcript, summarizing when that is on.
 
     Only a caller holding every turn, first turn first, may use this; a
     re-fit of a view already chosen uses ``pin_turns``. *cancel* is this
-    turn's Stop, which ends a summary the turn is waiting for.
+    turn's Stop, which ends a summary the turn is waiting for. *defer* moves
+    a due summary to the background, for a re-fit after the answer.
     """
     from gaia.agents.base.history_compaction import compact_turns
 
-    return compact_turns(agent, turns, budget, on_cut, reporter, cancel)
+    return compact_turns(agent, turns, budget, on_cut, reporter, cancel, defer)
 
 
 def pushed_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -875,8 +893,21 @@ def with_session_context(
     return [*messages[:first_user], framed, *messages[first_user + 1 :]]
 
 
+#: Opens the note GAIA puts before a huge message (``_with_long_message_file``).
+LONG_MESSAGE_NOTE_HEAD = "[GAIA: the user's message is "
+#: Ends it; the user's words follow after a blank line.
+LONG_MESSAGE_NOTE_TAIL = "never copy the message into a tool call.]"
+_LONG_MESSAGE_BREAK = LONG_MESSAGE_NOTE_TAIL + "\n\n"
+
+
 def user_text_of(content: str) -> str:
-    """The user's own words in a message ``frame_user_message`` built."""
+    """The user's own words in a message GAIA framed.
+
+    Drops the note GAIA puts before a huge message, then the per-turn memory
+    block ``frame_user_message`` adds.
+    """
+    if content.startswith(LONG_MESSAGE_NOTE_HEAD) and _LONG_MESSAGE_BREAK in content:
+        content = content.partition(_LONG_MESSAGE_BREAK)[2]
     if content.startswith(MEMORY_CONTEXT_HEADER) and _FOOTER_BREAK in content:
         return content.partition(_FOOTER_BREAK)[2]
     return content
@@ -960,17 +991,48 @@ def context_usage(
         "history_used": 0,
         "turns_in_view": 0,
         "turns_hidden": len(turns),
+        "turns_summarized": 0,
         "at_risk": [],
         "at_risk_tokens": 0,
     }
     if budget > 0:
-        plan = _plan_history(turns, budget)
+        from gaia.agents.base.history_compaction import (
+            CompactionError,
+            stored_summary,
+            strip_summary,
+            summary_cost,
+            with_summary,
+        )
+
+        # Measure what the next turn replays: a stored summary, then the turns after it.
+        record = stored_summary(agent, turns, budget)
+        view = turns
+        plan = None
+        if record is not None and summary_cost(record) < budget:
+            rest = [strip_summary(t) for t in turns[record.boundary :]]
+            plan = _plan_history(rest, budget - summary_cost(record))
+            try:
+                kept = with_summary(
+                    [plan.turn(i) for i, _ in plan.retained], record.text
+                )
+            except CompactionError:
+                # Nothing left carries it, so the next turn drops the summary too.
+                plan = None
+            else:
+                view = rest
+                usage["turns_summarized"] = record.boundary
+                replayed = [(i, turn_cost(t)) for (i, _), t in zip(plan.retained, kept)]
+        if plan is None:
+            plan = _plan_history(turns, budget)
+            kept = [plan.turn(i) for i, _ in plan.retained]
+            replayed = plan.retained
+        turns = view
         usage["turns_in_view"] = len(plan.retained)
         usage["turns_hidden"] = plan.evicted + plan.unreplayable
         texts: dict[str, list[str]] = {"documents": [], "tools": [], "history": []}
-        for index, cost in plan.retained:
+        for (_, cost), turn in zip(replayed, kept):
             usage["history_used"] += cost
-            for message in plan.turn(index):
+            for message in turn:
                 texts[_message_kind(message)].append(_message_text(message))
         # One count per kind: *count* may be a request to the model server.
         for kind, parts in texts.items():
@@ -979,7 +1041,7 @@ def context_usage(
         if usage["history_used"] >= budget * HISTORY_WARN_FRACTION:
             # Overflow evicts the oldest turns down to half the budget.
             remaining = usage["history_used"]
-            for index, cost in plan.retained[:-1]:
+            for index, cost in replayed[:-1]:
                 if remaining <= budget // 2:
                     break
                 remaining -= cost
@@ -1114,8 +1176,14 @@ class SessionHistory(list):
         agent: Any,
         query: str,
         on_cut: Optional[Callable[[HistoryCut], None]] = None,
+        defer: bool = False,
     ) -> None:
-        """Rebuild the bounded view for the currently selected model."""
+        """Rebuild the bounded view for the currently selected model.
+
+        *defer* is for a rebuild nobody watches (after the answer, or when a
+        session opens): a due summary is written in the background and the
+        next turn's rebuild announces it.
+        """
         turns = self.turns(agent)
         agent._history_scope = self.scope
         # Only a reporting rebuild moves the baseline; the others tell nobody.
@@ -1127,6 +1195,7 @@ class SessionHistory(list):
                 history_budget(agent, query),
                 on_cut,
                 self._cuts if on_cut is not None else None,
+                defer=defer,
             )
             for message in turn
         ]

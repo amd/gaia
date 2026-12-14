@@ -74,6 +74,12 @@ jobs:
             exit 1
           fi
 
+      # Railway reuses the cached build when the uploaded files are unchanged,
+      # and the build is what fetches the releases. A new file each run forces it.
+      - name: Stamp the upload so Railway rebuilds
+        working-directory: website
+        run: echo "${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}" > .deploy-stamp
+
       - name: Deploy
         id: deploy
         continue-on-error: true

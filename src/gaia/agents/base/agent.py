@@ -79,8 +79,6 @@ from gaia.agents.base.console import (
 )
 from gaia.agents.base.context_eviction import (
     DEFAULT_EVICT_KEEP_STEPS,
-    DEFAULT_EVICT_MIN_BATCH_TOKENS,
-    DEFAULT_EVICT_THRESHOLD_TOKENS,
     ContextEvictor,
     context_eviction_from_env,
     evict_keep_from_env,
@@ -4043,6 +4041,8 @@ class Agent(metaclass=_AgentMeta):
     _thinking_cut_offs: int = 0
     # Whether this turn's first model call has been made; outside a turn, it has.
     _first_reply_done: bool = True
+    # Whether this turn already spent its one error-recovery thinking reply.
+    _error_recovery_thought: bool = False
 
     # Skills: lazily built manager + the skills loaded into this agent.
     # Instance-level once set, so one agent's skills never leak into a sibling.
@@ -4310,9 +4310,9 @@ Do NOT wrap conversational replies in JSON.
         resend_reasoning_across_requests: bool = False,
         max_output_tokens: Optional[int] = None,
         context_eviction: str = "off",
-        context_eviction_threshold_tokens: int = DEFAULT_EVICT_THRESHOLD_TOKENS,
+        context_eviction_threshold_tokens: Optional[int] = None,
         context_eviction_keep_steps: int = DEFAULT_EVICT_KEEP_STEPS,
-        context_eviction_min_batch_tokens: int = DEFAULT_EVICT_MIN_BATCH_TOKENS,
+        context_eviction_min_batch_tokens: Optional[int] = None,
         tool_scope: Optional[Sequence[str]] = None,
         provider: Optional[str] = None,
         host: str = HOST_WORKSPACE,
@@ -4389,12 +4389,13 @@ Do NOT wrap conversational replies in JSON.
                           results older than ``context_eviction_keep_steps``
                           from the context sent to the model once the last
                           measured prompt exceeds
-                          ``context_eviction_threshold_tokens`` and the
-                          evictable results add up to
-                          ``context_eviction_min_batch_tokens``. Each evicted
-                          result is archived whole and readable through
-                          ``read_tool_output``; the conversation log is not
-                          touched. "auto" is on only for a cloud model whose
+                          ``context_eviction_threshold_tokens`` (None: half
+                          the loaded window) and the evictable results add up
+                          to ``context_eviction_min_batch_tokens`` (None: 15%
+                          of it). Each evicted result is archived whole and
+                          readable through ``read_tool_output``; the
+                          conversation log is not touched. "auto" is on for a
+                          local model, and for a cloud model only when its
                           cached/uncached input price ratio is known and high
                           enough (gaia.llm.cache_pricing). GAIA_CONTEXT_EVICTION,
                           GAIA_EVICT_THRESHOLD, GAIA_EVICT_KEEP and
@@ -4761,11 +4762,21 @@ Do NOT wrap conversational replies in JSON.
         # Note: Context size is configured when starting Lemonade server, not here
         # Every agent resolves the same default so switching agents never evicts
         # and cold-reloads the resident model.
-        for name, value in (
-            ("context_eviction_threshold_tokens", context_eviction_threshold_tokens),
-            ("context_eviction_keep_steps", context_eviction_keep_steps),
-            ("context_eviction_min_batch_tokens", context_eviction_min_batch_tokens),
+        for name, value, optional in (
+            (
+                "context_eviction_threshold_tokens",
+                context_eviction_threshold_tokens,
+                True,
+            ),
+            ("context_eviction_keep_steps", context_eviction_keep_steps, False),
+            (
+                "context_eviction_min_batch_tokens",
+                context_eviction_min_batch_tokens,
+                True,
+            ),
         ):
+            if optional and value is None:
+                continue
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a positive integer, got {value!r}.")
         # Env wins over the arguments; malformed values fail here, not mid-turn.
@@ -4779,7 +4790,7 @@ Do NOT wrap conversational replies in JSON.
         }
         self.context_eviction_enabled = False
         self._context_evictor: Optional[ContextEvictor] = None
-        self.apply_context_eviction(model_id, cloud=model_is_cloud)
+        self.apply_context_eviction(model_id, cloud=use_claude or model_is_cloud)
         # Set by the step head when a batch fires; the step's stats record takes it.
         self._pending_eviction: Optional[Dict[str, int]] = None
         # What the last overflow shrink put away.
@@ -6721,9 +6732,20 @@ Do NOT wrap conversational replies in JSON.
             from gaia.skills import SkillManager
 
             self._skill_manager = SkillManager(
-                agent_skill_dirs=[*self.SKILL_DIRS, *self._bundled_skill_dirs()]
+                agent_skill_dirs=[*self.SKILL_DIRS, *self._bundled_skill_dirs()],
+                project_trusted=self._project_skills_trusted,
             )
         return self._skill_manager
+
+    def _project_skills_trusted(self, folder: Path) -> bool:
+        """Whether *folder*'s ``.claude/skills`` may reach the model.
+
+        Only once the user has trusted the folder (``gaia trust add``), as in
+        gaiacpp. Read from the store every time, so trusting it mid-chat counts.
+        """
+        from gaia.project_trust import TRUSTED, folder_trust
+
+        return folder_trust(folder) == TRUSTED
 
     #: Folder name an agent package ships its own skills in.
     _BUNDLED_SKILLS_DIRNAME: ClassVar[str] = "skills"
@@ -8356,188 +8378,6 @@ Do NOT wrap conversational replies in JSON.
 
         return None
 
-    def validate_json_response(self, response_text: str) -> Dict[str, Any]:
-        """
-        Validates and attempts to fix JSON responses from the LLM.
-
-        Attempts the following fixes in order:
-        1. Parse as-is if valid JSON
-        2. Extract JSON from code blocks
-        3. Truncate after first complete JSON object
-        4. Fix common JSON syntax errors
-        5. Extract JSON-like content using regex
-
-        Args:
-            response_text: The response string from the LLM
-
-        Returns:
-            A dictionary containing the parsed JSON if valid
-
-        Raises:
-            ValueError: If the response cannot be parsed as JSON or is missing required fields
-        """
-        original_response = response_text
-        json_was_modified = False
-
-        # Step 0: Sanitize control characters to ensure proper JSON format
-        def sanitize_json_string(text: str) -> str:
-            """
-            Ensure JSON strings have properly escaped control characters.
-
-            Args:
-                text: JSON text that may contain unescaped control characters
-
-            Returns:
-                Sanitized JSON text with properly escaped control characters
-            """
-
-            def escape_string_content(match):
-                """Ensure control characters are properly escaped in JSON string values."""
-                quote = match.group(1)
-                content = match.group(2)
-                closing_quote = match.group(3)
-
-                # Ensure proper escaping of control characters
-                content = content.replace("\n", "\\n")
-                content = content.replace("\r", "\\r")
-                content = content.replace("\t", "\\t")
-                content = content.replace("\b", "\\b")
-                content = content.replace("\f", "\\f")
-
-                return f"{quote}{content}{closing_quote}"
-
-            # Match JSON strings: "..." handling escaped quotes
-            pattern = r'(")([^"\\]*(?:\\.[^"\\]*)*)(")'
-
-            try:
-                return re.sub(pattern, escape_string_content, text)
-            except Exception as e:
-                logger.debug(
-                    f"[JSON] String sanitization encountered issue: {e}, using original"
-                )
-                return text
-
-        response_text = sanitize_json_string(response_text)
-
-        # Step 1: Try to parse as-is
-        try:
-            json_response = json.loads(response_text)
-            logger.debug("[JSON] Successfully parsed response without modifications")
-        except json.JSONDecodeError as initial_error:
-            # Step 2: Try to extract from code blocks
-            json_match = re.search(
-                r"```(?:json)?\s*({.*?})\s*```", response_text, re.DOTALL
-            )
-            if json_match:
-                try:
-                    response_text = json_match.group(1)
-                    json_response = json.loads(response_text)
-                    json_was_modified = True
-                    logger.warning("[JSON] Extracted JSON from code block")
-                except json.JSONDecodeError as e:
-                    logger.debug(f"[JSON] Code block extraction failed: {e}")
-
-            # Step 3: Try to find and extract first complete JSON object
-            if not json_was_modified:
-                # Find the first '{' and try to match brackets
-                start_idx = response_text.find("{")
-                if start_idx >= 0:
-                    bracket_count = 0
-                    in_string = False
-                    escape_next = False
-
-                    for i, char in enumerate(response_text[start_idx:], start_idx):
-                        if escape_next:
-                            escape_next = False
-                            continue
-                        if char == "\\":
-                            escape_next = True
-                            continue
-                        if char == '"' and not escape_next:
-                            in_string = not in_string
-                        if not in_string:
-                            if char == "{":
-                                bracket_count += 1
-                            elif char == "}":
-                                bracket_count -= 1
-                                if bracket_count == 0:
-                                    # Found complete JSON object
-                                    try:
-                                        truncated = response_text[start_idx : i + 1]
-                                        json_response = json.loads(truncated)
-                                        json_was_modified = True
-                                        logger.warning(
-                                            f"[JSON] Truncated response after first complete JSON object (removed {len(response_text) - i - 1} chars)"
-                                        )
-                                        response_text = truncated
-                                        break
-                                    except json.JSONDecodeError:
-                                        logger.debug(
-                                            "[JSON] Truncated text is not valid JSON, trying next bracket pair"
-                                        )
-                                        continue
-
-            # Step 4: Try to fix common JSON errors
-            if not json_was_modified:
-                fixed_text = response_text
-
-                # Remove trailing commas
-                fixed_text = re.sub(r",\s*}", "}", fixed_text)
-                fixed_text = re.sub(r",\s*]", "]", fixed_text)
-
-                # Fix single quotes to double quotes (carefully)
-                if "'" in fixed_text and '"' not in fixed_text:
-                    fixed_text = fixed_text.replace("'", '"')
-
-                # Remove any text before first '{' or '['
-                json_start = min(
-                    fixed_text.find("{") if "{" in fixed_text else len(fixed_text),
-                    fixed_text.find("[") if "[" in fixed_text else len(fixed_text),
-                )
-                if json_start > 0 and json_start < len(fixed_text):
-                    fixed_text = fixed_text[json_start:]
-
-                # Try to parse the fixed text
-                if fixed_text != response_text:
-                    try:
-                        json_response = json.loads(fixed_text)
-                        json_was_modified = True
-                        logger.warning("[JSON] Applied automatic JSON fixes")
-                        response_text = fixed_text
-                    except json.JSONDecodeError as e:
-                        logger.debug(f"[JSON] Auto-fix failed: {e}")
-
-            # If still no valid JSON, raise the original error
-            if not json_was_modified:
-                raise ValueError(
-                    f"Failed to parse response as JSON: {str(initial_error)}"
-                )
-
-        # Log warning if JSON was modified
-        if json_was_modified:
-            logger.warning(
-                f"[JSON] Response was modified to extract valid JSON. Original length: {len(original_response)}, Fixed length: {len(response_text)}"
-            )
-
-        # Validate required fields
-        # Note: 'goal' is optional for simple answer responses
-        if "answer" in json_response:
-            required_fields = ["thought", "answer"]  # goal is optional
-        elif "tool" in json_response:
-            required_fields = ["thought", "tool", "tool_args"]  # goal is optional
-        else:
-            required_fields = ["thought", "plan"]  # goal is optional
-
-        missing_fields = [
-            field for field in required_fields if field not in json_response
-        ]
-        if missing_fields:
-            raise ValueError(
-                f"Response is missing required fields: {', '.join(missing_fields)}"
-            )
-
-        return json_response
-
     def _build_openai_tool_schemas(self, filter_to: Optional[List[str]] = None) -> list:
         """Build OpenAI-format function-calling schemas from the tool registry.
 
@@ -9854,9 +9694,10 @@ Do NOT wrap conversational replies in JSON.
     def _note_grant_runs_edit(self, tool_name: str, prompt_args: Any) -> Any:
         """*prompt_args*, noting when a loaded skill's command grant would run the file.
 
-        Accept edits never covers such an edit (the note keeps it off), or
-        writing a ``.py`` file and running it under the grant would take no
-        prompt at all. Not added when the user's own message names the file.
+        Accept edits and workspace access never cover such an edit (the note
+        keeps them off), or writing a ``.py`` file and running it under the
+        grant would take no prompt at all. Not added when the user's own message
+        names the file.
         """
         if tool_name not in PATH_TOOLS or not isinstance(prompt_args, dict):
             return prompt_args
@@ -9874,9 +9715,14 @@ Do NOT wrap conversational replies in JSON.
         )
         if user_named_file(target, str(request or "")):
             return prompt_args
+        mode = (
+            "Accept edits"
+            if getattr(console, "accept_edits", False) is True
+            else "Workspace access"
+        )
         note = (
             f"A loaded skill lets GAIA run {', '.join(runners)} without asking, "
-            "which would run this file, so Accept edits doesn't cover it."
+            f"which would run this file, so {mode} doesn't cover it."
         )
         existing = prompt_args.get(RISK_NOTE_ARG)
         logger.info("Asking about %s: %s would run it", target, ", ".join(runners))
@@ -13240,6 +13086,10 @@ Do NOT wrap conversational replies in JSON.
         """
         return answer
 
+    #: Answer problems about style, not substance: they get the repair round
+    #: but are never named to the user when the repair misses them.
+    STYLE_ANSWER_PROBLEMS: FrozenSet[str] = frozenset()
+
     def answer_problems(  # pylint: disable=unused-argument
         self, answer: str
     ) -> List[str]:
@@ -14355,7 +14205,7 @@ Do NOT wrap conversational replies in JSON.
                             "Its answer is not in later turns' context."
                         ) from e
                     # The list itself shows the turn just recorded.
-                    history.prepare(self, "")
+                    history.prepare(self, "", defer=True)
                 return result
         finally:
             # The impl re-raises on purpose (the wrong-ctx reload its caller
@@ -14409,7 +14259,7 @@ Do NOT wrap conversational replies in JSON.
         self.conversation_history = history
         if previous is not None:
             previous.close()
-        history.prepare(self, "")
+        history.prepare(self, "", defer=True)
         return history
 
     def switch_model(
@@ -14912,6 +14762,8 @@ Do NOT wrap conversational replies in JSON.
             # is indistinguishable from the message being dropped.
             self.console.print_info(f"Picked up your follow-up: {text}")
             logger.info("Folded a mid-turn follow-up into the running turn")
+        if taken:
+            self._first_reply_done = False
         return taken
 
     def _with_long_message_file(
@@ -14947,12 +14799,16 @@ Do NOT wrap conversational replies in JSON.
         except OSError as e:
             logger.warning("Could not save a long message to %s: %s", path, e)
             return user_input
+        from gaia.agents.base.history import (
+            LONG_MESSAGE_NOTE_HEAD,
+            LONG_MESSAGE_NOTE_TAIL,
+        )
+
         note = (
-            f"[GAIA: the user's message is {len(raw):,} characters long. Its full "
+            f"{LONG_MESSAGE_NOTE_HEAD}{len(raw):,} characters long. Its full "
             f"text is saved at {path}, exactly as typed: the file holds the "
             "request itself too, not only the text it is about. To count, search "
-            "or process it, read that file with a tool; never copy the message "
-            "into a tool call.]"
+            f"or process it, read that file with a tool; {LONG_MESSAGE_NOTE_TAIL}"
         )
         return f"{note}\n\n{user_input}"
 
@@ -15081,6 +14937,7 @@ Do NOT wrap conversational replies in JSON.
         self._thinking_cut_off = False
         self._thinking_cut_offs = 0
         self._first_reply_done = False
+        self._error_recovery_thought = False
 
         # Store query for error context (used in _execute_tool for error formatting)
         self._current_query = user_input
@@ -15455,9 +15312,14 @@ Do NOT wrap conversational replies in JSON.
                 from gaia.agents.base.artifacts import store_for
 
                 # Only the sent list changes; ``conversation`` keeps every result.
+                from gaia.agents.base.history import context_window
+
                 with turn_metrics.span("context_evict"):
                     self._pending_eviction = self._context_evictor.evict(
-                        messages, steps_taken, store_for(self)
+                        messages,
+                        steps_taken,
+                        store_for(self),
+                        window=context_window(self),
                     )
             if self._turn_recorder is not None and self.chat is not None:
                 self.chat.turn_step = steps_taken
@@ -15751,6 +15613,9 @@ Do NOT wrap conversational replies in JSON.
                     self.console.print_state_info(
                         "ERROR RECOVERY: Handling previous error"
                     )
+                    if not self._error_recovery_thought:
+                        self._error_recovery_thought = True
+                        self._first_reply_done = False
 
                     # Truncate previous outputs if too large to avoid overwhelming the LLM.
                     # Prose call site: spliced into the recovery prompt below,
@@ -18195,7 +18060,10 @@ Do NOT wrap conversational replies in JSON.
                             conversation.append({"role": "user", "content": ran})
                         continue
                     completion_gaps.extend(
-                        p for p in answer_issues if p not in completion_gaps
+                        p
+                        for p in answer_issues
+                        if p not in completion_gaps
+                        and p not in self.STYLE_ANSWER_PROBLEMS
                     )
                 # Validate after subclass rewriting, before console/SSE emission.
                 final_test_claim = (
@@ -18274,6 +18142,7 @@ Do NOT wrap conversational replies in JSON.
                     cached_tokens=_sum_cached_tokens(conversation),
                     ttft_seconds=_query_ttft_seconds(conversation),
                     tok_per_s=_query_tok_per_s(conversation),
+                    steps_taken=steps_taken,
                 )
                 break
 
@@ -18476,6 +18345,7 @@ Do NOT wrap conversational replies in JSON.
                         cached_tokens=_sum_cached_tokens(conversation),
                         ttft_seconds=_query_ttft_seconds(conversation),
                         tok_per_s=_query_tok_per_s(conversation),
+                        steps_taken=steps_taken,
                     )
 
         # Closes the last step, filling its stats record before anyone reads
@@ -18569,6 +18439,7 @@ Do NOT wrap conversational replies in JSON.
                 cached_tokens=_sum_cached_tokens(conversation),
                 ttft_seconds=_query_ttft_seconds(conversation),
                 tok_per_s=_query_tok_per_s(conversation),
+                steps_taken=steps_taken,
             )
 
         # Print completion message

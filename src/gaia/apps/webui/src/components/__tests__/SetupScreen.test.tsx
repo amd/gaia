@@ -451,7 +451,8 @@ describe('SetupScreen: the recommendation', () => {
         expect(cloud).not.toBeChecked();
         expect(screen.getByRole('region', { name: 'Recommended setup' })).toHaveTextContent('Recommended for this PC');
         const cloudCard = screen.getByRole('region', { name: 'Cloud model' });
-        expect(cloudCard).toHaveTextContent('GAIA still sets up graphics support and a small model on this PC');
+        expect(cloudCard).toHaveTextContent('By default GAIA also sets up graphics support and a small model on this PC');
+        expect(cloudCard).toHaveTextContent('you can turn that off on the next screen');
         expect(cloudCard).not.toHaveTextContent('Nothing to download');
         expect(cloudCard).toHaveTextContent('Each message and the chat history are sent to the provider.');
         expect(cloudCard).not.toHaveTextContent('Recommended');
@@ -490,7 +491,7 @@ describe('SetupScreen: the recommendation', () => {
         await open();
         const hero = await planScreen();
         expect(hero).toHaveTextContent("GAIA's tested pick for a PC like this one.");
-        expect(hero).toHaveTextContent('Fits this PC: needs 27.1 GB of memory, and this PC has 96.0 GB for models.');
+        expect(hero).toHaveTextContent('Fits this PC: needs 25.2 GB of memory, and this PC has 89.4 GB for models.');
         expect(hero).toHaveTextContent('Works offline, and your chats stay on this PC.');
     });
 
@@ -517,14 +518,14 @@ describe('SetupScreen: the recommendation', () => {
         const small = { ...GEMMA_CHAT, chat_choice: true };
         mockedApi.getSetupPlan.mockResolvedValue(plan([small, big, EMBED], { chat_model: { id: GEMMA.id, user_set: false, size_gb: 5.97, downloaded: false } }));
         await open();
-        expect(await planScreen()).toHaveTextContent(`${QWEN.name} is a bigger model that answers better, but it needs about 27.1 GB of memory and this PC has 16.0 GB.`);
+        expect(await planScreen()).toHaveTextContent(`${QWEN.name} is a bigger model that answers better, but it needs about 25.2 GB of memory and this PC has 14.9 GB.`);
     });
 
     it('says how much memory the pick leaves for other apps', async () => {
         const small = { ...GEMMA_CHAT, chat_choice: true };
         mockedApi.getSetupPlan.mockResolvedValue(plan([small, EMBED], { left_for_apps_gb: 13.1, chat_model: { id: GEMMA.id, user_set: false, size_gb: 5.97, downloaded: false } }));
         await open();
-        expect(await planScreen()).toHaveTextContent('Leaves 13.1 GB of memory for your other apps, so your PC stays quick while GAIA runs.');
+        expect(await planScreen()).toHaveTextContent('Leaves 12.2 GB of memory for your other apps, so your PC stays quick while GAIA runs.');
     });
 
     it('gives no headroom reason on a discrete GPU or for a pick the user made', async () => {
@@ -552,7 +553,7 @@ describe('SetupScreen: the recommendation', () => {
         const noFit = { ...GEMMA_CHAT, chat_choice: true, fits: false as const, fit_code: 'memory' as const, need_gb: 8.5, capacity_gb: 4.3 };
         mockedApi.getSetupPlan.mockResolvedValue(plan([noFit, EMBED], { chat_model: { id: GEMMA.id, user_set: true, size_gb: 0, downloaded: true } }));
         await open();
-        expect(await planScreen()).toHaveTextContent('Needs about 8.5 GB; this PC has 4.3 GB. It may be very slow or fail to load.');
+        expect(await planScreen()).toHaveTextContent('Needs about 7.9 GB; this PC has 4.0 GB. It may be very slow or fail to load.');
     });
 
     it("calls no model this PC can't run a bigger model", async () => {
@@ -879,7 +880,7 @@ describe('SetupScreen: warnings and confirmations', () => {
         await open();
         clickStart();
         const sheet = await screen.findByRole('alertdialog', { name: 'Qwen3.6-35B-A3B may not fit this PC. Download it anyway?' });
-        expect(sheet).toHaveTextContent('Needs about 27.1 GB; this PC has 16.0 GB.');
+        expect(sheet).toHaveTextContent('Needs about 25.2 GB; this PC has 14.9 GB.');
         expect(within(sheet).getByRole('button', { name: 'Pick a smaller one' })).toHaveFocus();
         expect(mockedApi.startSetup).not.toHaveBeenCalled();
         fireEvent.click(within(sheet).getByRole('button', { name: 'Download anyway' }));
@@ -1169,9 +1170,46 @@ describe('SetupScreen: agent', () => {
         expect(mockedApi.updateSettings).toHaveBeenCalledTimes(1);
     });
 
+    // Only the 300 MB document model is left to download.
+    const MODELS_HERE = () => plan([{ ...QWEN, downloaded: true, size_gb: 0 }, { ...GEMMA, downloaded: true, size_gb: 0 }, EMBED]);
+    const downloadTotal = () => screen.getByRole('group', { name: 'Download total' }).querySelector('.mc-stat-value')?.textContent;
+
+    it('gaiacpp already here: the download total is the models alone', async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(MODELS_HERE());
+        await pick(/gaiacpp/);
+        await waitFor(() => expect(downloadTotal()).toBe('300 MB'));
+    });
+
+    // A fresh PC: setup's run installs the Python agent, so it counts whichever agent is picked.
+    it('gaiapy not on this PC: the download total counts it, and gaiacpp on top when picked', async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(MODELS_HERE());
+        mockedApi.getAgentPrograms.mockResolvedValue({
+            ...withoutGaiacpp(),
+            programs: withoutGaiacpp().programs.map((p) => (p.id === 'gaiapy' ? { ...p, installed: false, size_bytes: 153_000_000 } : p)),
+        });
+        await open();
+        await toModels();
+        const agent = within(await screen.findByRole('region', { name: 'Agent' }));
+        await waitFor(() => expect(downloadTotal()).toBe('453 MB'));
+        fireEvent.click(await agent.findByRole('radio', { name: /gaiacpp/ }));
+        await waitFor(() => expect(downloadTotal()).toBe('460 MB'));
+    });
+
     describe('gaiacpp not on this PC', () => {
         beforeEach(() => {
             mockedApi.getAgentPrograms.mockResolvedValue(withoutGaiacpp());
+        });
+
+        it('counts the agent in the download total, and drops it when gaiapy is picked back', async () => {
+            mockedApi.getSetupPlan.mockResolvedValue(MODELS_HERE());
+            await open();
+            await toModels();
+            const agent = within(await screen.findByRole('region', { name: 'Agent' }));
+            await waitFor(() => expect(downloadTotal()).toBe('300 MB'));
+            fireEvent.click(await agent.findByRole('radio', { name: /gaiacpp/ }));
+            await waitFor(() => expect(downloadTotal()).toBe('307 MB'));
+            fireEvent.click(agent.getByRole('radio', { name: /gaiapy/ }));
+            await waitFor(() => expect(downloadTotal()).toBe('300 MB'));
         });
 
         it('downloads first with the rest waiting, then saves it, then starts the run', async () => {
@@ -1244,9 +1282,9 @@ describe('SetupScreen: GPU memory', () => {
         await open();
         await toModels();
         expect(railLabels()).toEqual(['Check this PC', 'Your setup', 'Download', 'Test', 'Ready']);
-        expect(screen.getByText(/Graphics \(GPU\) memory: 32\.0 GB of this PC's 128\.0 GB/)).toBeInTheDocument();
+        expect(screen.getByText(/Graphics \(GPU\) memory: 29\.8 GB of this PC's 119\.2 GB/)).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Change how memory is split' }));
-        expect(await screen.findByText('With 64.0 GB for the GPU, Qwen3.6-35B-A3B fits.')).toBeInTheDocument();
+        expect(await screen.findByText('With 59.6 GB for the GPU, Qwen3.6-35B-A3B fits.')).toBeInTheDocument();
         expect(railStep('Your setup')).toHaveAttribute('aria-current', 'step');
         fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }));
         expect(await screen.findByRole('heading', { name: 'Choose your agent and models' })).toBeInTheDocument();

@@ -7,7 +7,7 @@
  */
 
 import { expect, type Locator, type Page } from '@playwright/test';
-import { AGENT_DOWNLOAD_FAILED, AGENT_DOWNLOADING, SETTINGS, withAgentPrograms, type AgentProgramsAnswers } from './fixtures';
+import { AGENT_DOWNLOAD_FAILED, AGENT_DOWNLOADING, SETTINGS, shownText, withAgentPrograms, type AgentProgramsAnswers } from './fixtures';
 
 const entry = (over: Record<string, unknown> & { id: string }) => ({
     roles: ['chat'], purpose: 'Answers your chats', if_skipped: null, recipe: 'llamacpp', size_gb: 1, full_size_gb: 1,
@@ -82,6 +82,13 @@ const PLAN_PRESENT = {
     catalog: CATALOG.map((e) => (e.planned ? { ...e, downloaded: true, size_gb: 0 } : e)),
 };
 const PLAN_SHORT = { ...PLAN, disk: { ...PLAN.disk, free_gb: 2.1 } };
+// The chat model is here; the document model's file is too, but the model server hasn't registered it.
+const PLAN_FILE_FOUND = {
+    ...PLAN,
+    catalog: CATALOG.map((e) => (e.id === EMBED_ID
+        ? { ...e, downloaded: false, size_gb: 0, partial: false }
+        : e.planned ? { ...e, downloaded: true, size_gb: 0 } : e)),
+};
 // A 16 GB laptop: GAIA keeps 10.7 GB for other apps, so Qwen3.5 2B is the pick (13.1 GB left) and reads
 // images itself; the 4B and Gemma would load but are tight.
 const QWEN_2B = entry({ id: 'Qwen3.5-2B-GGUF', name: 'Qwen3.5 2B (Multimodal)', roles: ['chat'], size_gb: 2.01, full_size_gb: 2.01, recommended: true, planned: true, selected: true, need_gb: 4.1, capacity_gb: 10.7, reads_images: true, feature_tier: 'compact' });
@@ -183,6 +190,15 @@ const RUN_AGENT_COMING = {
     models: [row(EMBED_ID, ['embedding'], 'verifying', 330e6, 330e6), row(GEMMA_ID, ['chat', 'vision'], 'verifying', 5.97e9, 5.97e9)],
     overall: { bytes_done: 6.3e9, bytes_total: 6.3e9, speed_bps: 0, eta_s: null, percent: 100, failed: 0 },
 };
+// Every byte is in and nothing else is coming; the models wait on their load check.
+const RUN_CHECKING = {
+    ...RUN,
+    components: { server: 'done', backend: 'done' },
+    models: [row(EMBED_ID, ['embedding'], 'verifying', 330e6, 330e6), row(GEMMA_ID, ['chat', 'vision'], 'verifying', 5.97e9, 5.97e9)],
+    overall: { bytes_done: 6.3e9, bytes_total: 6.3e9, speed_bps: 0, eta_s: null, percent: 100, failed: 0 },
+};
+/** The overall line's time estimate, in English or Arabic. */
+const TIME_ESTIMATE = /Estimating|\bleft\b|التقدير|يتبقى/;
 const RUN_LONG = {
     ...RUN,
     models: [row(QWEN_ID, ['chat', 'vision'], 'downloading', 7.6e9, 23.3e9)],
@@ -226,7 +242,7 @@ const RUN_AGENT_FAILED = {
 };
 // The model passed; the real chat ran on the chosen gaiacpp, which could not reach the model server.
 const NATIVE_SAID = 'the model server at http://127.0.0.1:13305/api/v1 did not answer (connection refused).';
-const NATIVE_CHAT_FAILED = `The test chat runs on gaiacpp, the beta agent, and it didn't answer: ${NATIVE_SAID.slice(0, -1)}. Qwen3.6 35B A3B passed its own test, so the model isn't the problem. Finish setup on the Python agent, or test again. The setup report has the details.`;
+const NATIVE_CHAT_FAILED = `The test chat runs on gaiacpp, and it didn't answer: ${NATIVE_SAID.slice(0, -1)}. Qwen3.6 35B A3B passed its own test, so the model isn't the problem. Finish setup on the Python agent, or test again. The setup report has the details.`;
 const RUN_NATIVE_AGENT_FAILED = {
     ...RUN, state: 'failed', error: NATIVE_CHAT_FAILED, models: DONE_ROWS,
     tests: [
@@ -407,6 +423,11 @@ async function toKey(page: Page): Promise<void> {
     await page.locator('.setup-where-card').nth(1).click();
     await page.locator('.setup-footer .btn-primary').click();
     await expect(page.locator('.setup-form')).toBeVisible();
+}
+
+/** The Agent choice row for one agent program, found by its name: the rows' order is not part of the contract. */
+export function agentRow(scope: Locator, id: 'gaiacpp' | 'gaiapy'): Locator {
+    return scope.locator('[role="radio"]').filter({ has: scope.page().locator('.agent-choice-name', { hasText: new RegExp(`^${id}$`) }) });
 }
 
 // A tag hugs its words; a choice card stretches its spans unless told not to.
@@ -719,12 +740,41 @@ export const SETUP_SCENES: SetupScene[] = [
         reach: async (page) => {
             await toModels(page);
             const agent = page.locator('.agent-choice');
-            await agent.locator('[role="radio"]').nth(1).click();
-            await expect(agent.locator('[role="radio"]').nth(1)).toHaveAttribute('aria-checked', 'true');
+            await agentRow(agent, 'gaiacpp').click();
+            await expect(agentRow(agent, 'gaiacpp')).toHaveAttribute('aria-checked', 'true');
             await expect(agent.locator('.agent-choice-off.is-quiet')).toBeVisible();
             await agent.locator('.agent-choice-more').click();
             await expectSnugTags(agent);
             await agent.scrollIntoViewIfNeeded();
+        },
+    },
+    {
+        // A model file already on disk is not a download; a picked agent that isn't here is, in megabytes.
+        name: 'models-file-found',
+        answers: { plan: PLAN_FILE_FOUND, agent: { gaiacpp: 'downloadable' } },
+        reach: async (page) => {
+            await toModels(page);
+            const total = page.locator('.mc-summary .mc-stat-value').first();
+            await expect(total).toHaveText('0.0 GB');
+            await agentRow(page.locator('.agent-choice'), 'gaiacpp').click();
+            await expect(total).toHaveText(/^[0-9]+ MB$/);
+            const found = page.locator('.mc-status').filter({ hasText: /checked during setup|يُفحص أثناء الإعداد/ });
+            await expect(found.first()).toBeVisible();
+            await found.first().scrollIntoViewIfNeeded();
+        },
+    },
+    {
+        // A fresh PC: setup's run installs gaiapy, so both download totals count it.
+        name: 'models-gaiapy-missing',
+        answers: { plan: PLAN_FILE_FOUND, agent: { gaiacpp: 'installed', gaiapy: 'missing' } },
+        reach: async (page) => {
+            await toPlan(page);
+            await expect(page.locator('.setup-facts dd').first()).toHaveText('153 MB');
+            await page.locator('.setup-footer .btn-secondary').click();
+            await expect(page.locator('.mc-list').first()).toBeVisible();
+            const total = page.locator('.mc-summary .mc-stat-value').first();
+            await expect(total).toHaveText('153 MB');
+            await total.scrollIntoViewIfNeeded();
         },
     },
     {
@@ -736,7 +786,7 @@ export const SETUP_SCENES: SetupScene[] = [
             const agent = page.locator('.agent-choice');
             await expect(agent.locator('.agent-choice-why')).toBeVisible();
             await expect(agent.locator('.agent-choice-download')).toBeVisible();
-            await expect(agent.locator('[role="radio"]').nth(1)).not.toHaveAttribute('aria-disabled', 'true');
+            await expect(agentRow(agent, 'gaiacpp')).not.toHaveAttribute('aria-disabled', 'true');
             await agent.scrollIntoViewIfNeeded();
         },
     },
@@ -807,6 +857,18 @@ export const SETUP_SCENES: SetupScene[] = [
         },
     },
     {
+        // Memory and document search turned off: the row says what stays off and where to add it.
+        name: 'key-memory-off',
+        reach: async (page) => {
+            await toKey(page);
+            const memory = page.locator('.setup-local-search input[type="checkbox"]');
+            await expect(memory).toBeChecked();
+            await page.locator('.setup-local-search .mc-row-main').click();
+            await expect(memory).not.toBeChecked();
+            await expect(page.locator('.setup-local-search .mc-note')).toBeVisible();
+        },
+    },
+    {
         name: 'key-env',
         answers: { envKey: true },
         reach: async (page) => {
@@ -867,6 +929,8 @@ export const SETUP_SCENES: SetupScene[] = [
         reach: async (page) => {
             await expect(page.locator('.dl-row').first()).toBeVisible();
             await expect(page.locator('.setup-contents')).toBeVisible();
+            // Mid-download the line estimates the time left, which proves download-checking's absence check can fail.
+            await expect(page.locator('.dl-overall-line')).toContainText(TIME_ESTIMATE);
             await expect(page.getByRole('button', { pressed: false }).first()).toBeVisible();
             // A running download keeps a way out in the same bar every step's actions sit in.
             await expect(page.locator('.setup-footer .btn-secondary')).toBeVisible();
@@ -917,6 +981,17 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'download-agent-coming',
         answers: { status: RUN_AGENT_COMING },
         reach: (page) => expect(page.locator('.dl-overall-line')).toContainText(/GAIA/),
+    },
+    {
+        // At 100% there is no time left to estimate, though the models are still being checked.
+        name: 'download-checking',
+        answers: { status: RUN_CHECKING },
+        reach: async (page) => {
+            const line = page.locator('.dl-overall-line');
+            await expect.poll(() => shownText(line)).toContain('100%');
+            await expect(page.getByRole('progressbar', { name: /Overall|الإجمالي/ })).toHaveAttribute('aria-valuenow', '100');
+            await expect(line).not.toContainText(TIME_ESTIMATE);
+        },
     },
     {
         name: 'download-long',
@@ -1037,7 +1112,7 @@ export const SETUP_SCENES: SetupScene[] = [
 ];
 
 /** The screens whose rows wrap: each must hold together in a narrow window too. */
-export const NARROW_SCENES = ['check-failed', 'plan', 'check-details', 'models', 'models-agent-unavailable-collapsed', 'models-agent-unavailable-expanded', 'models-agent-outdated', 'download-gaiacpp-failed', 'models-npu-not-ready', 'models-long', 'key', 'plan-local-only', 'download-running', 'download-failed', 'download-agent-failed', 'download-cloud-backend-failed', 'ready-cloud-local-missing', 'test-failed-agent-gaiacpp', 'test-failed-agent-gaiacpp-missing', 'test-long', 'ready'];
+export const NARROW_SCENES = ['check-failed', 'plan', 'check-details', 'models', 'models-agent-unavailable-collapsed', 'models-agent-unavailable-expanded', 'models-agent-outdated', 'download-gaiacpp-failed', 'models-npu-not-ready', 'models-long', 'key', 'key-memory-off', 'plan-local-only', 'download-running', 'download-failed', 'download-agent-failed', 'download-cloud-backend-failed', 'ready-cloud-local-missing', 'test-failed-agent-gaiacpp', 'test-failed-agent-gaiacpp-missing', 'test-long', 'ready'];
 
 export const scene = (name: string): SetupScene => {
     const found = SETUP_SCENES.find((s) => s.name === name);

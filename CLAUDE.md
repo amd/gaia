@@ -366,6 +366,16 @@ gaia mcp status
 python -m gaia.mcp.mcp_bridge
 ```
 
+### Local model testing uses Qwen4
+
+**Every local LLM test uses `Qwen4-35B-A3B-GGUF`** (`LARGE_DEFAULT_MODEL_NAME`): real-model
+checks, repros, memory measurements and benchmarks on a developer PC. It is the default a
+64 GB+ Strix Halo runs, so a result on another model measures something those users don't
+run. Add Gemma-4-E4B or Qwen3.5-2B/4B only as extra rows when a change concerns smaller
+PCs, and say so. On a PC that can't hold Qwen4, say so and name the model you used.
+Scenario evals (`gaia eval agent`) compare against the baseline of the model they ran,
+never another model's, and cloud-model evals keep their own models.
+
 ### IMPORTANT: Test from the user's real initial state, and verify call *validity* at boundaries — not just invocation
 
 **Two failure modes let bugs pass every "green" test and still break users. They are general — not specific to installers — so guard against both on any change, not just setup/download work.**
@@ -393,6 +403,10 @@ is not proof, and neither is "it's one more radio button."
   before a choice was withdrawn still loads, so no install stops starting.
 - **To offer something new,** prove it first: evals on the hardware, then the setup
   journey. Then add it to the list in the same change that shows it.
+- **One exception, for testers:** the `experimental_backends` setting (off by default)
+  offers the untested backends and engines too, each tagged "Untested backend". With it
+  off, every picker shows only the proven list. The tested engines live in
+  `TESTED_CHAT_RECIPES` in [`src/gaia/llm/backend_support.py`](src/gaia/llm/backend_support.py).
 
 The canonical miss: setup's Customize screen and Settings offered ROCm, CPU and Auto
 because Lemonade reported them, though GAIA had never evaluated them on any of them.
@@ -418,6 +432,11 @@ skill: run `npm run test:rtl`, then open the screenshots and read them.
 - **New user-facing text goes through `useT`,** including strings from the backend.
   Use logical CSS properties (`margin-inline-start`), and wrap numbers with units in
   `<bdi dir="ltr">`.
+- **Update the user guide in the same change.** Anything a user can now see or do goes
+  into `docs/guides/agent-ui/`, and a new feature also gets a line on its features page,
+  following the [`maintaining-agent-ui-guide`](.claude/skills/maintaining-agent-ui-guide/SKILL.md)
+  skill. GAIA answers users' app questions from these pages, so a missing section is a
+  wrong answer in the product.
 
 v0.25.4's Arabic UI is the canonical miss: it passed 2,100 component tests and a DOM audit
 with filenames floating mid-row, `MB 9.7` backwards and model names cut at the wrong
@@ -487,10 +506,13 @@ python -m gaia.ui.server --port 4200 --host 127.0.0.1
 gaia eval agent --category rag_quality
 # → prints an ABSOLUTE path, e.g.  Output: /…/gaia/eval/results/<run-id>/   ← use it as printed, + /scorecard.json
 
-# Compare to the committed baseline (same agent, same EVAL_MODEL). `--compare`
-# only DIFFS scorecards (BASELINE CURRENT) — it does NOT run an eval.
+# Compare to the committed baseline of the model you ran (same agent, same
+# EVAL_MODEL). `--compare` only DIFFS scorecards (BASELINE CURRENT) — it does NOT
+# run an eval. A local Qwen4 run uses gaia-flagship-qwen/; that baseline is empty
+# until a full sweep fills it, so until then a local Qwen4 run has nothing to compare
+# against. gaia-flagship/ is for a Gemma-4-E4B run only.
 gaia eval agent --compare \
-  tests/fixtures/eval_baselines/gaia-flagship/scorecard_rag_quality.json \
+  tests/fixtures/eval_baselines/gaia-flagship-qwen/scorecard_rag_quality.json \
   <printed-output-path>/scorecard.json
 ```
 
@@ -690,9 +712,10 @@ gaiacpp under test:
   gaiapy scorecard.
 
 `flagship_agent` in `~/.gaia/config.json` (`gaiapy` or `gaiacpp`) picks one.
-Unset, the Python harness still runs (`DEFAULT_HARNESS`), and gaiacpp is still
-labelled "beta" in the apps; both change in the code when the default moves,
-not here. The list lives in one table,
+gaiacpp is the default agent program: unset, it runs wherever a gaiacpp release
+build exists (Windows x64, Linux x64, Apple-silicon macOS), else gaiapy
+(`default_harness()`). gaiapy stays selectable as the full-featured alternative,
+and a missing gaiacpp is an error with a download, never a quiet switch. The list lives in one table,
 [`src/gaia/harnesses.py`](src/gaia/harnesses.py), mirrored for the TUI in
 `tui/internal/catalog/harnesses.json` under a drift test. It also names
 `gaiacode`, a native coding harness in development: known but not yet runnable,
@@ -809,6 +832,7 @@ When adding a new tool mixin, register it in `KNOWN_TOOLS` so other agents can c
 - Feature tier: each `MODELS` entry sets `feature_tier`. Gemma E4B (GPU and FLM) and Qwen3.5 4B/2B are `compact`, which withholds the scratchpad, email, image-generation and skill-hub tools and the skills that need them; everything else is `full`. One table, [`src/gaia/agents/base/model_features.py`](src/gaia/agents/base/model_features.py); `GAIA_FEATURE_TIER` forces a tier. Give a compact model a feature back only once it passes that feature's evals.
 - Agents that leave `model_id` unset call `resolve_default_chat_model()` — `default_model`, else `DEFAULT_MODEL_NAME`. That covers GaiaAgent and ChatAgent. Sharing one model id is what keeps switching agents from evicting and cold-reloading the resident model.
 - Context window: a model that declares `max_ctx_size` and `kv_bytes_per_token` in `MODELS` ([`src/gaia/llm/lemonade_client.py`](src/gaia/llm/lemonade_client.py)) gets the largest window that fits the GPU memory Lemonade reports, less the RAM kept for other apps where the model shares it (`largest_context` in [`src/gaia/llm/model_fit.py`](src/gaia/llm/model_fit.py), after `with_app_headroom`), and the fit check charges the KV cache at that same window. Every other model gets its `min_ctx_size`, else `GPU_CTX_SIZE` (65536). FLM models size the same way, against system RAM (`gemma4-it-e4b-FLM` reaches 128K); `NPU_CTX_SIZE` (32768, FastFlowLM's default) is only the starting window for an FLM build with no memory figures, never a limit. Settings › Agent & model (`context_sizes`) and `GAIA_CTX_SIZE` override it on any device, up to the model's `max_context_window`. Every chat model's `max_ctx_size` is its native window (Gemma-4-E4B 128K, the Qwen3.5 models 256K), so a PC with the memory runs it at full size; `max_context_tokens` in `~/.gaia/config.json` caps every window, local and cloud, and history over it is compacted. Before every load, free memory is checked too (`check_free_memory` in `model_fit.py`): when it is short, the window drops in 8K steps to a 32K floor, and below that the load is refused with how much is needed and free.
+- Cloud window: a hosted model gets the window its provider sets, the `max_context_window` in Lemonade's `/api/v1/models` entry (`cloud_context_window` in [`src/gaia/llm/context_choice.py`](src/gaia/llm/context_choice.py)), capped by `max_context_tokens`. `CLOUD_DEFAULT_CTX` (131,072) is only for a model whose entry lists no window. Never use it as a floor (`max(window, 131072)`), and never as a flat value for every cloud model: a 32K model must not be sent 131K, nor a 1M model cut to it. gaiacpp and gaiapy must both follow it.
 - Vision: `Gemma-4-E4B-it-GGUF` is the default VLM where no vision-capable chat model is the default (`vlm/mixin.py`, `llm/vlm_client.py`, `vlm/structured_extraction.py`); `Qwen3-VL-4B-Instruct-GGUF` also supported. The RAG SDK and the image tools (`analyze_image`, `answer_question_about_image`) read scans and images with a tested vision model already loaded, else the default chat model when it has vision, else Gemma; while chat runs on the NPU, the NPU model itself when it reads images, else none (`resident_vision_model`, `resolve_default_vision_model`). When that pick isn't downloaded and the user chose no `vision_model`, the image tools and RAG read with a downloaded `VISION_CHAT_MODELS` entry, a loaded one first (`downloaded_vision_model`, from the VLM client's `check_availability` and `_refuse_missing_vlm`); with none on disk they ask for the download
 - Image generation (SD): `SDXL-Turbo`
 
@@ -925,7 +949,7 @@ Browse the directory rather than a partial list here.
 **Key architectural decisions (April 2026):**
 - **GaiaAgent** rename (#696) landed, but resolved differently than planned: rather than renaming `ChatAgent`, `GaiaAgent` became the flagship (`hub/agents/gaia/python/gaiapy/agent.py`) and `ChatAgent` (`hub/agents/gaia/python/gaiapy/chat_agent.py`, folded into the flagship package in #6099) was kept as its base class — see [Agent Implementations](#agent-implementations)
 - Voice-first is P0 enabling technology (#702)
-- Context compaction folds a long chat's older turns into a summary instead of dropping them (`src/gaia/agents/base/history_compaction.py`); memory + RAG still carry facts across chats
+- Context compaction folds a long chat's older turns into a summary instead of dropping them (`src/gaia/agents/base/history_compaction.py`, and `cpp/src/history_summary.cpp` for gaiacpp); memory + RAG still carry facts across chats
 - Configuration dashboard + Observability dashboard as separate Agent UI panels
 - MCP servers primary for email/calendar (not browser automation)
 

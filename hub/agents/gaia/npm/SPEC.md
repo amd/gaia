@@ -265,14 +265,14 @@ the header.
 | ------------------ | --------------------------------------- |
 | Default port       | `8141` (`DEFAULT_PORT` in `server.py`)  |
 | Reserved port      | `4001` — refused with a `RangeError`    |
-| Contract version   | `API_VERSION = "2.34"`                  |
+| Contract version   | `API_VERSION = "2.35"`                  |
 | Agent id / prefix  | `gaia` → `/v1/gaia/...`                 |
 
 ### 5.1 Endpoints
 
 | Method | Path                             | Purpose                                        |
 | ------ | -------------------------------- | ---------------------------------------------- |
-| `GET`  | `/health`                        | Liveness. `{ "status": "ok", "service": "gaia-agent-gaia" }` |
+| `GET`  | `/health`                        | Liveness. `{ "status": "ok", "service": "gaia-agent-gaia", "active_runs": 0 }`; `active_runs` counts turns running or waiting on an answer |
 | `GET`  | `/version`                       | Contract probe. `{ "apiVersion", "agentVersion" }` |
 | `GET`  | `/v1/gaia/version`               | The TUI's negotiation probe                    |
 | `GET`  | `/v1/gaia/init`                  | Readiness detail (Lemonade, model, connectors) |
@@ -283,6 +283,7 @@ the header.
 | `POST` | `/v1/gaia/query/{run_id}/respond`| Answer a mid-run question                      |
 | `POST` | `/v1/gaia/query/{run_id}/tool_decision` | Answer a confirmation-gated tool (≥ 2.14) |
 | `POST` | `/v1/gaia/sessions/{session_id}/bypass` | Turn full access on or off for one session (≥ 2.14): gated tools run unasked, the shell runs any command and Python runs any code. On a run the caller can answer, the file tools are granted out-of-scope paths unasked (still inside `GAIA_ALLOWED_PATHS`) |
+| `POST` | `/v1/gaia/sessions/{session_id}/workspace` | Turn workspace access on or off for one session (≥ 2.35): `{ "enabled", "folders" }`. File edits in the folders, and shell commands that start there, run unasked, the commands inside the OS sandbox; everything else still asks. Returns `commands_ask` when the sandbox can't run on this PC. Needs the caller-auth token to turn on; an unknown session is a `404` |
 | `POST` | `/v1/gaia/sessions/{session_id}/internet` | Turn one session's internet on or off from its next tool call, including in a turn already running (≥ 2.23) |
 | `GET`  | `/v1/gaia/sessions/{session_id}/grants` | The session's "always" answers, `{ key, label }` each (≥ 2.26) |
 | `DELETE` | `/v1/gaia/sessions/{session_id}/grants` | Revoke one (`?key=`) or all of them (≥ 2.26) |
@@ -302,7 +303,8 @@ missing required one is `422` before the agent runs. `run_id` must parse as a
 UUID (`uuid.UUID(v)`); a non-UUID string is also `422`. Everything else
 (`model`, `provider`, `max_steps`, `session_id`, `can_answer_questions`,
 `documents`, `allowed_paths`, `working_directory`, `memory`, `internet_off`,
-`changes_turn_id`, `surface`, and the one-shot fields below) is optional.
+`workspace_folders`, `changes_turn_id`, `surface`, and the one-shot fields
+below) is optional.
 
 A `query` that starts with `/research` is a research turn: the agent loads its
 `research-report` skill (or reuses it) and keeps the skill's instructions in the
@@ -415,6 +417,26 @@ own `internet_off` is applied, so a switch posted earlier is replaced by the
 body's value, and on a session's first turn it is a **404** because the
 session does not exist yet. A caller whose user can flip the switch while a
 turn starts re-reads it when `/query` answers and posts it if it changed.
+
+`workspace_folders` (contract ≥ 2.35) is the chat's workspace: absolute folders
+turn workspace access on for them before the turn runs, so its first gated tool
+is already covered, and `[]` turns it off. File edits in the folders run unasked
+(a file that runs code on its own still asks), and so do shell commands that
+start there, inside an OS sandbox (bubblewrap, Linux) with no network that
+can read the PC but write only the folders, the agent's scratch folder and a
+private `/tmp`, and in the folders nothing that runs code on its own (hidden
+files and folders, git's hooks and config, `PATH` folders: what a command
+creates there is set aside into GAIA's home when it exits, and what can't be
+checked or set aside makes the result an error naming it), with GAIA's data,
+credential files and folders, the session sockets and the PC's service sockets
+(`/run` is emptied) hidden. A command that
+names a path outside the folders, installs into the system, pushes, reaches the
+local network or needs the internet (`pip install`, `git fetch`, `curl`) still
+asks, as do Python and every other gated tool; deletes stay refused. Without bubblewrap, and on Windows and macOS, the commands ask.
+It needs `session_id`, and the caller-auth token to turn on; a home folder or a
+drive root is a `422`. A retained session keeps the last value; to reach a turn
+already running, `POST /v1/gaia/sessions/{session_id}/workspace`. Pre-2.35
+binaries `422` the field.
 
 `changes_turn_id` (contract ≥ 2.19) asks the agent to record the turn's file
 changes for undo. Before a tool writes, edits, creates or deletes a file, the
@@ -580,9 +602,12 @@ paths call the same `build_memory_dump()` and return the identical shape.
 `GET /v1/gaia/skills` (contract ≥ 2.17) lists the skills the agent can load:
 `{ "skills": [{ "name", "description", "version", "tier", "tools", "path",
 "source" }], "invalid": { "<folder>": "<why it failed to parse>" } }`. It reads
-the same roots the agent does — its bundled skills, `~/.gaia/skills`, Claude
-Code skill folders — so a host without the Python package (the bundled skills
-live inside the binary) can still show them. `source` names the root a skill
+the agent's roots — its bundled skills, `~/.gaia/skills`, Claude Code skill
+folders — so a host without the Python package (the bundled skills live inside
+the binary) can still show them. In a project folder the user has not trusted,
+the listing still shows that project's `claude-project` skills and the plugins
+its `.claude/settings.json` turns on, but the agent will not load them until the
+user runs `gaia trust add <folder>`; a listed skill is not proof it is loadable. `source` names the root a skill
 came from: `agent-bundled`, `user`, `claude-project` (contract ≥ 2.26: the
 `.claude/skills` of the project the agent works in) or `claude-import` (other
 Claude Code skill folders), or `null` for any other root. An agent that predates
@@ -633,6 +658,8 @@ the counts came from the loaded model's own tokenizer or the shared estimate.
 A caller that sends `turns` gets it measured over those turns plus this turn's
 `model_messages`, tool results included, so `turns_in_view` and `turns_hidden`
 count whole turns; turns the caller left out itself are not in either count.
+Turns a stored chat summary stands in for count in `turns_summarized`, not
+`turns_hidden`, and the history counts the summary in their place.
 A turn that was stopped or ended on a model failure carries no `context`; a
 measurement that failed, or did not finish within 15 s, carries
 `context_error`, one sentence saying why, and the answer still stands. The

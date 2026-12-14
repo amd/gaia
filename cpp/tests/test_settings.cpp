@@ -1,8 +1,9 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 //
-// The settings table in cpp/src/settings.cpp: unset, empty and malformed values,
-// the read-once snapshot, and secrets kept out of it.
+// The settings table in cpp/src/settings.cpp: unset, empty, malformed and
+// non-ASCII values, the read-once snapshot, and secrets kept out of it; and
+// gaia::readEnvVar, the UTF-8 reader beneath it.
 
 #include <gtest/gtest.h>
 
@@ -10,8 +11,13 @@
 #include <stdexcept>
 #include <string>
 
+#include "gaia/types.h"
 #include "settings.h"
 #include "support/env.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 using gaia::EnvSettings;
 using gaia::Setting;
@@ -80,13 +86,87 @@ TEST(Settings, MalformedValuesPassThroughVerbatim) {
     EXPECT_EQ(env[Setting::ContextSize], "  -12 ");
 }
 
-#ifndef _WIN32
-// Windows reads through getEnvVar's narrow _dupenv_s, which converts to the ANSI code page.
+// On Windows this is a value the ANSI code page cannot hold; it must still arrive as UTF-8.
 TEST(Settings, NonAsciiValuesPassThroughVerbatim) {
     EnvGuard url("GAIA_BASE_URL");
+    EnvGuard home("GAIACPP_CONFIG");
     url.set("http://h\xC3\xA9st/\xD0\x96");
+    home.set("C:/Users/J\xC3\xA9r\xC3\xB4me/\xE6\x96\x87\xE6\xA1\xA3/config.json");
     EXPECT_EQ(setting(Setting::BaseUrl), "http://h\xC3\xA9st/\xD0\x96");
     EXPECT_EQ(EnvSettings::read()[Setting::BaseUrl], "http://h\xC3\xA9st/\xD0\x96");
+    EXPECT_EQ(EnvSettings::read()[Setting::GaiacppConfig],
+              "C:/Users/J\xC3\xA9r\xC3\xB4me/\xE6\x96\x87\xE6\xA1\xA3/config.json");
+}
+
+#ifdef _WIN32
+// Set the way a parent process hands it over: wide, with no CRT in between.
+TEST(Settings, NonAsciiValueSetByAnotherProcessArrivesAsUtf8) {
+    EnvGuard url("GAIA_BASE_URL");
+    testsupport::setEnvWideValue(L"GAIA_BASE_URL", L"http://\u00e9\u4e2d/\U0001F600");
+    EXPECT_EQ(setting(Setting::BaseUrl), "http://\xC3\xA9\xE4\xB8\xAD/\xF0\x9F\x98\x80");
+}
+#endif
+
+// ---- gaia::readEnvVar, the one reader every setting goes through ----
+
+TEST(EnvRead, AMissingVariableIsUnsetNotEmpty) {
+    EnvGuard v("GAIA_TEST_ENV_READ");
+    v.clear();
+    std::string value = "untouched";
+    EXPECT_FALSE(gaia::readEnvVar("GAIA_TEST_ENV_READ", value));
+    EXPECT_EQ(value, "untouched");
+    EXPECT_EQ(gaia::getEnvVar("GAIA_TEST_ENV_READ", "fallback"), "fallback");
+}
+
+TEST(EnvRead, AnEmptyOrNullNameIsUnset) {
+    std::string value;
+    EXPECT_FALSE(gaia::readEnvVar("", value));
+    EXPECT_FALSE(gaia::readEnvVar(nullptr, value));
+    EXPECT_EQ(gaia::getEnvVar("", "fallback"), "fallback");
+}
+
+TEST(EnvRead, SetButEmptyIsEmptyNotTheFallback) {
+    EnvGuard v("GAIA_TEST_ENV_READ");
+#ifdef _WIN32
+    // The CRT removes a variable set to "", but a parent process can still pass one empty.
+    ASSERT_TRUE(SetEnvironmentVariableW(L"GAIA_TEST_ENV_READ", L""));
+#else
+    v.set("");
+#endif
+    std::string value = "untouched";
+    EXPECT_TRUE(gaia::readEnvVar("GAIA_TEST_ENV_READ", value));
+    EXPECT_EQ(value, "");
+    EXPECT_EQ(gaia::getEnvVar("GAIA_TEST_ENV_READ", "fallback"), "");
+}
+
+TEST(EnvRead, AVeryLongNonAsciiValueSurvivesWhole) {
+    EnvGuard v("GAIA_TEST_ENV_READ");
+    // Near Windows' 32,767-character limit: 16,000 two-byte characters and 300 CJK ones.
+    std::string expected;
+    for (int i = 0; i < 16000; ++i) expected += "\xC3\xA9";
+    for (int i = 0; i < 300; ++i) expected += "\xE4\xB8\xAD";
+    v.set(expected);
+    std::string value;
+    ASSERT_TRUE(gaia::readEnvVar("GAIA_TEST_ENV_READ", value));
+    EXPECT_EQ(value.size(), expected.size());
+    EXPECT_EQ(value, expected);
+}
+
+#ifdef _WIN32
+TEST(EnvRead, UnpairedSurrogatesBecomeReplacementCharacters) {
+    EnvGuard v("GAIA_TEST_ENV_READ");
+    // A lone high surrogate, a lone low one, and a reversed pair: none is valid UTF-16.
+    testsupport::setEnvWideValue(L"GAIA_TEST_ENV_READ", L"a\xD800" L"b\xDC00" L"c\xDC00\xD800" L"d");
+    std::string value;
+    ASSERT_TRUE(gaia::readEnvVar("GAIA_TEST_ENV_READ", value));
+    const std::string bad = "\xEF\xBF\xBD";
+    EXPECT_EQ(value, "a" + bad + "b" + bad + "c" + bad + bad + "d");
+}
+
+TEST(EnvRead, AValidSurrogatePairIsOneCharacter) {
+    EnvGuard v("GAIA_TEST_ENV_READ");
+    testsupport::setEnvWideValue(L"GAIA_TEST_ENV_READ", L"\xD83D\xDE00");
+    EXPECT_EQ(gaia::getEnvVar("GAIA_TEST_ENV_READ"), "\xF0\x9F\x98\x80");
 }
 #endif
 

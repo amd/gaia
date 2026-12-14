@@ -222,7 +222,7 @@ Agent: "You have a busy afternoon. By the way, your online course
 
 ### forget
 
-Removes one memory, by its ID or by your own words for it ("allergic to shellfish"). Words erase a memory only when exactly one clearly matches, and if that memory was saved more than once, every copy goes; otherwise nothing is erased and GAIA checks which one you meant. GAIA won't learn it again from the old conversations that mentioned it. If you tell GAIA again later, it learns it again.
+Removes one memory, by its ID or by your own words for it ("allergic to shellfish"). Words erase a memory only when exactly one clearly matches, and if that memory was saved more than once, every copy goes; otherwise nothing is erased and GAIA checks which one you meant. The chat's step names the memory that went ("Deleted from memory: Allergic to shellfish"), or reads "Deleted a sensitive memory" for a private one, whose text never leaves the memory store. GAIA won't learn it again from the old conversations that mentioned it. If you tell GAIA again later, it learns it again.
 
 ```
 You: "Forget what you know about the old deployment process"
@@ -433,7 +433,7 @@ The Agent UI has a **Memory** page for seeing and correcting what GAIA knows abo
 gaia chat --ui
 ```
 
-Full-featured (`gaiapy`) and Fast and light (`gaiacpp`, beta) share one memory, so what one remembered the other knows, and the page shows the same memory whichever agent is chosen under **Settings › Agent & model**. Reminders, due dates and where an item came from work the same on both. Switching agents changes nothing on the page.
+Full-featured (`gaiapy`) and Fast and light (`gaiacpp`) share one memory, so what one remembered the other knows, and the page shows the same memory whichever agent is chosen under **Settings › Agent & model**. Reminders, due dates and where an item came from work the same on both. Switching agents changes nothing on the page.
 
 **Goals** run on Full-featured. While Fast and light is the agent, the **Goals** tab says so; the rest of the page works as usual.
 

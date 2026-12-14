@@ -46,6 +46,9 @@ struct GAIA_API HttpResponse {
     std::string body;
     HttpHeaders headers;
 
+    /// True when the body stopped at HttpClientConfig::maxResponseBytes and the rest was not read.
+    bool truncated = false;
+
     bool ok() const { return status >= 200 && status < 300; }
 
     /// Case-insensitive header lookup. Returns `fallback` when absent.
@@ -77,7 +80,8 @@ GAIA_API std::string redactUrlCredentials(const std::string& url);
 class GAIA_API HttpError : public std::runtime_error {
 public:
     HttpError(const std::string& message, std::string url, int status = 0,
-              std::string body = "", bool certificateRejected = false);
+              std::string body = "", bool certificateRejected = false,
+              std::string retryAfter = "");
 
     /// Full URL of the failed request (scheme, host, port, path).
     const std::string& url() const noexcept { return url_; }
@@ -94,11 +98,16 @@ public:
     /// again can't change that.
     bool certificateRejected() const noexcept { return certificateRejected_; }
 
+    /// The Retry-After header of the answer, when the server sent one (429,
+    /// 503); empty otherwise. Unparsed: it is seconds or an HTTP-date.
+    const std::string& retryAfter() const noexcept { return retryAfter_; }
+
 private:
     std::string url_;
     int         status_;
     std::string body_;
     bool        certificateRejected_;
+    std::string retryAfter_;
 };
 
 // ---- Config ----
@@ -152,7 +161,8 @@ struct GAIA_API HttpClientConfig {
     std::map<std::string, std::string> hostAddresses;
 
     /// GET only: stop reading a response body at this many bytes and return what
-    /// arrived, so a huge or endless page can't fill memory. 0 reads it all.
+    /// arrived with HttpResponse::truncated set, so a huge or endless page can't
+    /// fill memory. 0 reads it all.
     std::size_t maxResponseBytes = 0;
 
     /// Asked about ten times a second while a request is in flight. Once it

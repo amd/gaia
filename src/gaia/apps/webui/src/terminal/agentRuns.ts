@@ -130,8 +130,3 @@ export function stopAgentRun(key: string) {
         if (entry.session.key === key && entry.current) void window.gaiaTerminal?.close(entry.current.id);
     }
 }
-
-/** Test seam. */
-export function resetAgentRunsForTests() {
-    tabs.clear();
-}

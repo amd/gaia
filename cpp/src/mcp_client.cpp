@@ -33,6 +33,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include "win_utf8.h"
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -59,6 +61,11 @@ std::string secondsText(std::chrono::milliseconds t) {
     std::ostringstream out;
     out << t.count() / 1000.0;
     return out.str();
+}
+
+// A message as --debug prints it: stderr reaches logs, so every string in it is masked first.
+std::string debugDump(const json& message) {
+    return redactToolOutput(message).dump(2, ' ', false, json::error_handler_t::replace);
 }
 }  // namespace
 
@@ -443,12 +450,7 @@ struct StdioTransport::Impl {
             }
         }
         // Wide: the command line and a resolved path (npm under C:\Users\Jürgen) are UTF-8, not the code page.
-        std::wstring wideCmd(
-            static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, mutableCmd.data(),
-                                                    static_cast<int>(mutableCmd.size()), nullptr, 0)),
-            L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, mutableCmd.data(), static_cast<int>(mutableCmd.size()), wideCmd.data(),
-                            static_cast<int>(wideCmd.size()));
+        std::wstring wideCmd = detail::widen(mutableCmd);
         // Killing the server must also end what it started, as process.cpp does for commands.
         job = CreateJobObjectW(nullptr, nullptr);
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
@@ -854,7 +856,7 @@ bool StdioTransport::connect() {
 #endif
 
     if (debug_) {
-        std::cerr << "[MCP] Starting server: " << cmdLine << std::endl;
+        std::cerr << "[MCP] Starting server: " << redactCredentials(cmdLine) << std::endl;
     }
 
     if (!impl_->launch(cmdLine, envVars_)) {
@@ -896,7 +898,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
     };
 
     if (debug_) {
-        std::cerr << "[MCP] Sending: " << request.dump(2) << std::endl;
+        std::cerr << "[MCP] Sending: " << debugDump(request) << std::endl;
     }
 
     // Send request
@@ -1000,7 +1002,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
                                      ". Servers must log to stderr, never stdout.");
         }
         if (debug_) {
-            std::cerr << "[MCP] Received: " << response.dump(2) << std::endl;
+            std::cerr << "[MCP] Received: " << debugDump(response) << std::endl;
         }
         if (isProgressFor(response, token)) {
             sawProgress = true;
@@ -1026,7 +1028,7 @@ void StdioTransport::sendNotification(const std::string& method, const json& par
     json message = {{"jsonrpc", "2.0"}, {"method", method}};
     if (!params.empty()) message["params"] = params;
     if (debug_) {
-        std::cerr << "[MCP] Notifying: " << message.dump(2) << std::endl;
+        std::cerr << "[MCP] Notifying: " << debugDump(message) << std::endl;
     }
     impl_->writeLine(message.dump());
 }
@@ -1063,8 +1065,8 @@ std::string expandMcpEnvVars(const std::string& value, const std::string& contex
             throw std::invalid_argument(context + " has an empty '${}' reference. "
                                         "Write it as ${VAR_NAME}.");
         }
-        const char* resolved = std::getenv(var.c_str());  // NOLINT(concurrency-mt-unsafe)
-        if (resolved == nullptr) {
+        std::string resolved;
+        if (!readEnvVar(var.c_str(), resolved)) {
             throw std::invalid_argument(
                 context + " references the environment variable " + var +
                 ", which is not set. Set " + var +
@@ -1269,7 +1271,7 @@ std::string HttpTransport::cancelOnServer(int id, const std::string& reason) {
                           {"method", "notifications/cancelled"},
                           {"params", cancelledNotice(id, reason)}};
     if (debug_) {
-        std::cerr << "[MCP] POST " << displayUrl_ << ": " << message.dump(2) << std::endl;
+        std::cerr << "[MCP] POST " << displayUrl_ << ": " << debugDump(message) << std::endl;
     }
     // Sent with the cancel check off: it has already fired and would stop this request too.
     struct Restore {
@@ -1302,7 +1304,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
                           {"method", method},
                           {"params", withProgressToken(params, token)}};
     if (debug_) {
-        std::cerr << "[MCP] POST " << displayUrl_ << ": " << request.dump(2) << std::endl;
+        std::cerr << "[MCP] POST " << displayUrl_ << ": " << debugDump(request) << std::endl;
     }
 
     std::string raw;
@@ -1409,7 +1411,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
     }
 
     if (debug_) {
-        std::cerr << "[MCP] Received: " << reply.dump(2) << std::endl;
+        std::cerr << "[MCP] Received: " << debugDump(reply) << std::endl;
     }
     return reply;
 }
@@ -1421,7 +1423,7 @@ void HttpTransport::sendNotification(const std::string& method, const json& para
     json message = {{"jsonrpc", "2.0"}, {"method", method}};
     if (!params.empty()) message["params"] = params;
     if (debug_) {
-        std::cerr << "[MCP] POST " << displayUrl_ << ": " << message.dump(2) << std::endl;
+        std::cerr << "[MCP] POST " << displayUrl_ << ": " << debugDump(message) << std::endl;
     }
 
     HttpResponse response;
@@ -1726,6 +1728,55 @@ std::vector<MCPToolSchema> MCPClient::listTools(bool refresh) {
     return tools;
 }
 
+namespace {
+std::string stringField(const json& o, const char* key) {
+    const auto it = o.find(key);
+    return it != o.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+std::string contentBlockText(const json& block) {
+    if (!block.is_object()) return block.dump(-1, ' ', false, json::error_handler_t::replace);
+    const std::string type = stringField(block, "type");
+    if (type == "text" && block.contains("text") && block["text"].is_string()) return block["text"].get<std::string>();
+    if (type == "image" || type == "audio") {
+        const std::string mime = stringField(block, "mimeType");
+        return "[" + type + (mime.empty() ? "" : " (" + mime + ")") + " returned by the tool, not shown]";
+    }
+    if (type == "resource_link") {
+        const std::string name = stringField(block, "name");
+        return "[link: " + (name.empty() ? "" : name + " ") + stringField(block, "uri") + "]";
+    }
+    if (type == "resource" && block.contains("resource") && block["resource"].is_object()) {
+        const json& r = block["resource"];
+        if (r.contains("text") && r["text"].is_string()) return r["text"].get<std::string>();
+        return "[binary resource " + stringField(r, "uri") + ", not shown]";
+    }
+    // A block this client doesn't know is passed on whole, not dropped.
+    return block.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+}  // namespace
+
+json mcpToolResultForModel(const json& result) {
+    if (!result.is_object() || !result.contains("content") || !result["content"].is_array()) return result;
+    std::string text;
+    for (const auto& block : result["content"]) {
+        const std::string part = contentBlockText(block);
+        if (part.empty()) continue;
+        if (!text.empty()) text += "\n";
+        text += part;
+    }
+    json out = json::object();
+    const auto isError = result.find("isError");
+    if (isError != result.end() && isError->is_boolean() && isError->get<bool>()) {
+        out["isError"] = true;
+        out["error"] = text.empty() ? "The MCP tool reported an error without a message." : text;
+    } else {
+        out["content"] = text;
+    }
+    if (result.contains("structuredContent")) out["structuredContent"] = result["structuredContent"];
+    return out;
+}
+
 json MCPClient::callTool(const std::string& toolName, const json& arguments) {
     if (!isConnected()) {
         throw std::runtime_error("Not connected to MCP server '" + name_ + "'");
@@ -1734,7 +1785,7 @@ json MCPClient::callTool(const std::string& toolName, const json& arguments) {
 
     if (debug_) {
         std::cerr << "[MCP] Calling tool: " << toolName << std::endl;
-        std::cerr << "[MCP] Arguments: " << arguments.dump(2) << std::endl;
+        std::cerr << "[MCP] Arguments: " << debugDump(arguments) << std::endl;
     }
 
     json response = transport_->sendRequest("tools/call", {
@@ -1753,7 +1804,7 @@ json MCPClient::callTool(const std::string& toolName, const json& arguments) {
         std::cerr << "[MCP] Tool " << toolName << " completed." << std::endl;
     }
 
-    return result;
+    return mcpToolResultForModel(result);
 }
 
 void MCPClient::setCancelCheck(std::function<bool()> check) {

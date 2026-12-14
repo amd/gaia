@@ -100,6 +100,44 @@ high-severity ones ping @kovtcharov-amd. Each night's Claude upload carries forw
 alerts that run didn't re-report, so an alert closes only when its file is deleted or a
 maintainer dismisses it — never because one night's sample missed it.
 
+The semgrep pass keeps packs `p/python`, `p/security-audit`, `p/secrets`, `p/typescript`,
+`p/golang` and `p/github-actions` over `src hub tui installer scripts util
+.github/workflows`. Noise is silenced by two mechanisms. Two rules are excluded rule-wide
+by full namespaced id via `--exclude-rule` (semgrep silently matches nothing on a short
+id): `logger-credential-leak`, whose flagged sites log metadata (provider, agent, path,
+token counts, expiry, exception text) and never a credential value, and
+`dynamic-urllib-use-detected`, an audit-tier inventory rule that fires on any non-literal
+URL and so carries no taint signal. The other three tuned rules stay active and are
+suppressed only at verified sites with inline `# nosemgrep: <full rule id> -- <reason>`
+comments (16 sites at tuning time): `insecure-file-permissions` (9 sites: `0o700` private
+dirs, plus one intentional `0o755` cross-user lock queue directory whose entry files are
+created `0600`), `request-with-http` (2 sites, both loopback only: the localhost API
+health check and the daemon client bound to `127.0.0.1`), and javascript
+`detect-child-process` (5 sites, array-form spawns with `shell: false` explicit or the
+Node default, on resolved or internal binaries). At tuning time the two mechanisms
+silenced 106 findings together (90 rule-wide plus 16 inline). Deliberately NOT silenced:
+`use-defused-xml` and `use-defused-xml-parse`, because current sites include real XML
+parses of feed and document input; only the scorecard JUnit builder is build-only, and no
+path-scoped semgrep exclusion separates it from the parse sites.
+
+That split is the guardrail. The two rule-wide exclusions also hide future findings of
+those two rules, which is accepted for the audit-tier logging and URL inventory rules
+(CodeQL's `py/clear-text-logging-sensitive-data` still covers the credential-logging
+case). The three inline-suppressed rules still report every new site, so a new `0o777`
+chmod, a non-loopback `http://` call or a `shell: true` spawn is still flagged; do not
+convert them to rule-wide exclusions, and do not widen any exclusion to chase the count
+down. An open alert should mean something, and a count below the genuine baseline means
+the config went too far. Two scope boundaries: `tests/` is not a semgrep target (test
+fixtures assert on substring matches, e.g. the hostname cases in
+`tests/unit/test_memory_discovery.py`, whose production counterpart parses the hostname
+with `urlparse` in `discovery.py`), and the incomplete-url-substring, polynomial-redos
+and clear-text-logging clusters are CodeQL queries rather than semgrep rules, so semgrep
+tuning alone cannot clear them; there is no CodeQL workflow or config in this repo to add
+a path filter to. To re-verify, run the workflow's semgrep command locally with
+`--json --output` on the unchanged and tuned trees and compare counts by `check_id`; in
+CI the job runs only on `workflow_dispatch`, so the after-state is visible only on the
+next dispatch against `main` after merge.
+
 ## 6. `claude-weekly-doc-walkthrough.yml` — live "act like a real user" ("Claude Doc Walkthrough")
 
 The code audit only *reads* code; this one *runs* GAIA. Every third night, on a self-hosted

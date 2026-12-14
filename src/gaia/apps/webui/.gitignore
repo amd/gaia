@@ -5,3 +5,5 @@ dist-app/
 # Playwright visual-regression run output (baselines in visual/__screenshots__ are tracked)
 test-results/
 visual/test-results/
+# npm run perf output: timings from this machine
+visual/perf-results/

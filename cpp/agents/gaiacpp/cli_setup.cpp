@@ -15,6 +15,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+
+#include "win_utf8.h"
 #endif
 
 namespace gaia {
@@ -24,6 +26,9 @@ namespace {
 constexpr int kDetectTimeoutMs = 30000;
 // Package managers are slow, and a first winget run refreshes its source index before it does anything.
 constexpr int kInstallTimeoutMs = 600000;
+// What host.run keeps of each stream: its start, and its end, where an installer says why it failed.
+constexpr size_t kCapturedBytes = 65536;
+constexpr size_t kCapturedTailBytes = 8192;
 
 const std::vector<CliPolicy>& policies() {
     static const std::vector<CliPolicy> table = {[] {
@@ -325,7 +330,9 @@ CliSetupHost realCliSetupHost() {
         return ProcessRunner::run("command -v '" + program + "' >/dev/null 2>&1", 5000).exitCode == 0;
     };
 #endif
-    host.run = [](const std::string& line, int timeoutMs) { return ProcessRunner::run(line, timeoutMs); };
+    host.run = [](const std::string& line, int timeoutMs) {
+        return ProcessRunner::run(line, timeoutMs, "", {}, kCapturedBytes, kCapturedTailBytes);
+    };
     host.refreshPath = [] {
         // An installer adds its folder to PATH for new processes only, so read what a new terminal would get.
         std::vector<std::string> candidates;
@@ -351,8 +358,7 @@ CliSetupHost realCliSetupHost() {
         }
         const char sep = ':';
 #endif
-        const char* current = std::getenv("PATH");
-        std::string path = current ? current : "";
+        std::string path = getEnvVar("PATH");
         std::set<std::string> seen;
         std::istringstream have(path);
         for (std::string part; std::getline(have, part, sep);) seen.insert(part);
@@ -367,7 +373,7 @@ CliSetupHost realCliSetupHost() {
             path += (path.empty() ? "" : std::string(1, sep)) + entry;
         }
 #ifdef _WIN32
-        _putenv_s("PATH", path.c_str());
+        _wputenv_s(L"PATH", detail::widen(path).c_str());
 #else
         setenv("PATH", path.c_str(), 1);
 #endif
@@ -430,7 +436,8 @@ json installCli(const std::string& binary, const std::string& command, const Cli
                                      "running in the background \xE2\x80\x94 check with '" + p->binary +
                                      " --version', or install by hand from " + p->installDocsUrl + ".");
         }
-        const std::string output = scrubSecrets(detail::trim(result.stdout_output + "\n" + result.stderr_output));
+        // stdoutText() says where output was cut, counted before Windows folds its line endings.
+        const std::string output = scrubSecrets(detail::trim(result.stdoutText() + "\n" + result.stderrText()));
         if (result.exitCode != 0) {
             const std::string meaning = (*argv)[0] == "winget" ? explainWinget(result.exitCode) : "";
             throw std::runtime_error("Installing '" + p->binary + "' failed (exit " + std::to_string(result.exitCode) +
