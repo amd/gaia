@@ -56,8 +56,15 @@ def find_gaiacpp(binary: Optional[PathLike] = None) -> Path:
 
 
 def child_env(extra: Optional[Dict[str, str]]) -> Dict[str, str]:
-    """This process's environment with *extra* on top."""
+    """This process's environment with *extra* on top.
+
+    gaiacpp runs a loaded skill's own Python tools with this interpreter
+    (``python -m gaia.toolhost``), unless the environment names another. A
+    frozen program can't run ``-m``, so it names none.
+    """
     env = dict(os.environ)
+    if sys.executable and not getattr(sys, "frozen", False):
+        env.setdefault("GAIA_TOOLHOST_PYTHON", sys.executable)
     if extra:
         env.update({str(k): str(v) for k, v in extra.items()})
     return env

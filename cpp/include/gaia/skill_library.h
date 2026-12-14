@@ -121,6 +121,19 @@ public:
     using BodyResolver = std::function<ResolvedSkill(const Skill& authored)>;
     void setBodyResolver(BodyResolver resolver) { resolver_ = std::move(resolver); }
 
+    /// Starts a loaded skill's own tools (its tools.py) and returns the names it registered,
+    /// or throws why they could not start. `stop` ends them when the skill is unloaded.
+    using ToolStarter = std::function<std::vector<std::string>(const Skill&)>;
+    void setToolHost(ToolStarter start, std::function<void(const std::string& name)> stop) {
+        toolStart_ = std::move(start);
+        toolStop_ = std::move(stop);
+    }
+
+    /// Start `s`'s own tools and say what the model should know of them: their names, or
+    /// why they are not available. "" for a skill that has none. The note is also kept
+    /// under the skill's instructions in the prompt while it stays loaded.
+    std::string startOwnTools(const Skill& s);
+
     /// loadFull with the learned changes applied: what the model is given. A
     /// skill held in the prompt is resolved again each time the prompt is built.
     /// `applied` receives how many changes took effect.
@@ -233,11 +246,14 @@ private:
     std::vector<std::string> failures_;
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
+    ToolStarter toolStart_;
+    std::function<void(const std::string&)> toolStop_;
     Skill loadIntoPrompt(const std::string& name, const Skill& meta);
     std::string learnedBody(const Skill& authored, size_t* applied) const;
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam
+    std::map<std::string, std::string> toolNotes_;  // what startOwnTools said, per loaded skill
     std::set<std::string> failedVerification_;  // hub installs that failed their checksum or signature
     std::set<std::string> opened_;         // folders of skills the model opened with load_skill
 };

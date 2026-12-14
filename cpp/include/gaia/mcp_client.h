@@ -85,6 +85,13 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+/// A request the server did not answer within its time limit. A stdio server was
+/// stopped; an HTTP server was told to cancel the request.
+class GAIA_API MCPTimeoutError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 /// Represents an MCP tool with its JSON Schema.
 /// Mirrors Python MCPTool dataclass.
 struct GAIA_API MCPToolSchema {
@@ -319,6 +326,9 @@ public:
     /// @return Tool response as JSON.
     /// @throws std::runtime_error if not connected.
     json callTool(const std::string& toolName, const json& arguments);
+
+    /// callTool() with `meta` sent as the request's `_meta` when it is an object.
+    json callTool(const std::string& toolName, const json& arguments, const json& meta);
 
     /// What the server declared in `initialize` (tools, resources, prompts…).
     const json& capabilities() const { return capabilities_; }

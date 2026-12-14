@@ -669,6 +669,9 @@ std::string SkillLibrary::renderPrompt() const {
                 << " (resolve relative paths in these instructions against it)\n";
         }
         out << learnedBody(skill, nullptr) << "\n";
+        if (const auto note = toolNotes_.find(name); note != toolNotes_.end()) {
+            out << "Own tools: " << note->second << "\n";
+        }
     }
     return out.str();
 }
@@ -762,12 +765,8 @@ void SkillLibrary::registerTools(ToolRegistry& registry, std::function<void()> o
                     {"tier", s.securityTier()},
                     {"instructions", s.body}};
         if (learned) out["learned_changes"] = learned;
-        if (!s.isInstructionOnly()) {
-            out["note"] = "This skill also ships Python tools (" +
-                          json(s.toolNames()).dump() +
-                          "), which need the Python GAIA runtime. Follow the instructions with "
-                          "the tools you have.";
-        }
+        const std::string note = startOwnTools(s);
+        if (!note.empty()) out["note"] = note;
         return out;
     };
     registry.registerTool(std::move(load));
@@ -856,11 +855,37 @@ std::vector<std::string> SkillLibrary::loadedNames() const {
 }
 
 bool SkillLibrary::unloadEverywhere(const std::string& name) {
-    std::lock_guard<std::mutex> lock(loadedMutex_);
-    bool any = loaded_.erase(name) > 0;
-    const auto it = skills_.find(name);
-    if (it != skills_.end()) any = opened_.erase(it->second.directory()) > 0 || any;
+    bool any = false;
+    {
+        std::lock_guard<std::mutex> lock(loadedMutex_);
+        any = loaded_.erase(name) > 0;
+        toolNotes_.erase(name);
+        const auto it = skills_.find(name);
+        if (it != skills_.end()) any = opened_.erase(it->second.directory()) > 0 || any;
+    }
+    if (any && toolStop_) toolStop_(name);
     return any;
+}
+
+std::string SkillLibrary::startOwnTools(const Skill& s) {
+    if (s.isInstructionOnly()) return "";
+    std::string note;
+    if (!toolStart_) {
+        note = "This skill also ships its own tools (" + json(s.toolNames()).dump() +
+               "), which this agent cannot run. Follow the instructions with the tools you have.";
+    } else {
+        try {
+            const std::vector<std::string> names = toolStart_(s);
+            std::string list;
+            for (const auto& n : names) list += (list.empty() ? "" : ", ") + n;
+            note = "Its own tools are ready: " + list + ". Call them by these names.";
+        } catch (const std::exception& e) {
+            note = std::string(e.what()) + " Follow the instructions with the tools you have.";
+        }
+    }
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    if (loaded_.count(s.name)) toolNotes_[s.name] = note;
+    return note;
 }
 
 std::string SkillLibrary::userRoot() {
@@ -1436,13 +1461,19 @@ bool SkillLibrary::loadSkill(const std::string& name) {
     const auto found = skills_.find(name);
     // A role's skills come from what was installed, never from a folder that was only opened.
     if (found == skills_.end() || isClaudeRoot(found->second.root)) return false;
-    loadIntoPrompt(name, found->second);
+    startOwnTools(loadIntoPrompt(name, found->second));
     return true;
 }
 
 bool SkillLibrary::unloadSkill(const std::string& name) {
-    std::lock_guard<std::mutex> lock(loadedMutex_);
-    return loaded_.erase(name) > 0;
+    bool erased = false;
+    {
+        std::lock_guard<std::mutex> lock(loadedMutex_);
+        erased = loaded_.erase(name) > 0;
+        toolNotes_.erase(name);
+    }
+    if (erased && toolStop_) toolStop_(name);
+    return erased;
 }
 
 bool SkillLibrary::isLoaded(const std::string& name) const {

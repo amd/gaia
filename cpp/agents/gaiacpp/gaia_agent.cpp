@@ -201,6 +201,17 @@ std::string GaiaAgent::noToolsLeftWarning(const std::string& where) {
            " withhold every tool, so the agent can only answer in text. Check the names in each list.";
 }
 
+void GaiaAgent::wireSkillToolHost() {
+    // A loaded skill's own tools.py runs in GAIA's Python tool host, inside this run's folders.
+    SkillToolHostOptions host;
+    host.python = SkillToolHost::pythonFromEnv();
+    if (const auto ws = workspace_) host.folders = [ws] { return ws->roots(); };
+    host.cancelled = [this] { return isCancelled(); };
+    skillToolHost_ = std::make_unique<SkillToolHost>(toolRegistry(), std::move(host));
+    skills_->setToolHost([this](const Skill& s) { return skillToolHost_->start(s); },
+                         [this](const std::string& name) { skillToolHost_->stop(name); });
+}
+
 std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::string>& flagDisallowed,
                                                       const std::string& settingsFile,
                                                       std::vector<std::string>* unmatched,
@@ -213,6 +224,7 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
             for (SkillRoot& root : roots) root.listed = false;
             skills_ = std::make_unique<SkillLibrary>(std::move(roots));
             setSkillLoader(skills_.get());
+            wireSkillToolHost();
         }
         loadSkillSet();
     }
@@ -1005,6 +1017,7 @@ void GaiaAgent::registerTools() {
         skills_->registerTools(toolRegistry(), [this] { rebuildSystemPrompt(); });
         skillToolsRegistered_ = true;
     }
+    if (skills_ && options_.skills) wireSkillToolHost();
     // Finding and installing a skill is how the first one arrives, so these need none installed.
     if (skills_ && options_.skills) skills_->registerHubTools(toolRegistry(), [this] { skillsChanged(); });
     if (memory_) {
@@ -2042,11 +2055,7 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
         }
         try {
             const Skill loaded = skills_->activateSkill(cmd->name);
-            std::string note;
-            if (!loaded.isInstructionOnly()) {
-                note = "This skill also ships Python tools (" + json(loaded.toolNames()).dump() +
-                       "), which need the Python GAIA runtime. Follow the instructions with the tools you have.";
-            }
+            const std::string note = skills_->startOwnTools(loaded);
             *textField = skillCommandMessage(*cmd, true, loaded.directory(), note);
             rebuildSystemPrompt();
         } catch (const std::exception& e) {

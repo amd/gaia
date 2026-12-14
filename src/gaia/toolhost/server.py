@@ -1,0 +1,360 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""The tool host: one skill's ``tools.py``, served to gaiacpp over MCP stdio.
+
+One process serves one skill. gaiacpp owns the approval card and the folders a
+call may touch; this side imports the tools through ``register_skill_tools``
+(tier, permissions and manifest checks), refuses a path argument outside the
+folders gaiacpp sends with each call, and runs the tool bound to a stand-in agent
+whose only scope is those folders. It never asks the user anything itself.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import sys
+import traceback
+from pathlib import Path
+from typing import Any, Dict, Optional, TextIO
+
+#: Skills whose tools drive the Python agent itself, with what they would need.
+#: gaiacpp names them as not yet available instead of loading half a skill.
+NEEDS_FULL_AGENT: Dict[str, str] = {
+    "browser-pane": "the live browser pane",
+    "calendar": "a connected calendar account",
+    "send-email": "a connected mailbox",
+    "slide-decks": "the conversation so far, to check a deck's figures against",
+}
+
+_SERVER_INFO = {"name": "gaia-toolhost", "version": "1"}
+_ALLOWED_PATHS_KEY = "gaia/allowed_paths"
+_FULL_ACCESS_KEY = "gaia/full_access"
+_ASKS_FIRST_KEY = "gaia/asksFirst"
+
+
+class _Refused(Exception):
+    """A request this host answers with a JSON-RPC error."""
+
+
+class _HostAgent:
+    """What a skill tool may read of the agent it runs for: its folders.
+
+    One per host, so what a tool keeps on it lasts as long as the chat. An
+    attribute the Python agent has and this host does not raises AttributeError,
+    so ``getattr(agent, name, default)`` gets its default and a direct use fails
+    loudly instead of acting on a made-up value.
+    """
+
+    def __init__(self, skill: Any) -> None:
+        self.path_validator: Any = None
+        self.loaded_skills = {skill.name: skill}
+
+    def __getattr__(self, name: str) -> Any:
+        raise AttributeError(
+            f"'{name}' is not available to a skill tool run by gaiacpp's tool host"
+        )
+
+
+def _input_schema(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The JSON schema the Python agent sends the model for *entry*."""
+    properties: Dict[str, Any] = {}
+    required = []
+    for name, info in (entry.get("parameters") or {}).items():
+        prop: Dict[str, Any] = {"type": info.get("type") or "string"}
+        if info.get("description"):
+            prop["description"] = info["description"]
+        if info.get("enum"):
+            prop["enum"] = list(info["enum"])
+        if prop["type"] == "array":
+            prop["items"] = dict(info.get("items") or {})
+        properties[name] = prop
+        if info.get("required", True):
+            required.append(name)
+    return {"type": "object", "properties": properties, "required": required}
+
+
+def _call_result(result: Any, *, is_error: bool = False) -> Dict[str, Any]:
+    """A ``tools/call`` result: the tool's value as text, and as an object when it is one."""
+    if not isinstance(result, str):
+        try:
+            # Paths and dates become text; NaN has no JSON form and is refused.
+            result = json.loads(json.dumps(result, default=str, allow_nan=False))
+        except ValueError as exc:
+            result = {
+                "status": "error",
+                "error": f"The tool's result is not JSON: {exc}",
+            }
+            is_error = True
+    text = result if isinstance(result, str) else json.dumps(result)
+    out: Dict[str, Any] = {"content": [{"type": "text", "text": text}]}
+    if isinstance(result, dict):
+        out["structuredContent"] = result
+    if is_error:
+        out["isError"] = True
+    return out
+
+
+def _failed(result: Any) -> bool:
+    return isinstance(result, dict) and result.get("status") == "error"
+
+
+class ToolHost:
+    """Serve the tools of the skill in *skill_dir* (found under root *root*)."""
+
+    def __init__(self, skill_dir: Path, root: str) -> None:
+        self._skill_dir = Path(skill_dir)
+        self._root = root
+        self._skill: Any = None
+        self._agent: Optional[_HostAgent] = None
+        self._tools: Dict[str, Dict[str, Any]] = {}
+        self._validators: Dict[tuple, Any] = {}
+
+    # -- loading ---------------------------------------------------------
+
+    def _load(self) -> None:
+        from gaia.skills.capture import code_is_deferred
+        from gaia.skills.format import parse_skill_file
+        from gaia.skills.loader import register_skill_tools
+
+        skill = parse_skill_file(self._skill_dir, root=self._root)
+        # Both refusals come before register_skill_tools: it imports tools.py.
+        if self._root.startswith("claude-"):
+            raise _Refused(
+                f"Skill '{skill.name}' comes from a .claude folder, whose code GAIA "
+                "never checked, so its tools stay off. Its instructions still apply."
+            )
+        if code_is_deferred(skill):
+            raise _Refused(
+                f"Skill '{skill.name}' was captured, not installed, and its code "
+                "stays off until it is promoted. Its instructions still apply."
+            )
+        if skill.name in NEEDS_FULL_AGENT:
+            raise _Refused(
+                f"Skill '{skill.name}' needs {NEEDS_FULL_AGENT[skill.name]}, which "
+                "gaiacpp does not run skill tools with yet. Its instructions still apply."
+            )
+        prefix = f"{skill.name}/"
+        entries = register_skill_tools(skill)
+        self._skill = skill
+        self._agent = _HostAgent(skill)
+        self._tools = {key[len(prefix) :]: entry for key, entry in entries.items()}
+
+    # -- requests --------------------------------------------------------
+
+    def handle(self, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        """The result of one request; raises _Refused for a JSON-RPC error."""
+        if method == "initialize":
+            try:
+                self._load()
+            except _Refused:
+                raise
+            except Exception as exc:  # the reason reaches gaiacpp's load_skill
+                raise _Refused(f"{type(exc).__name__}: {exc}") from exc
+            requested = params.get("protocolVersion")
+            return {
+                "protocolVersion": (
+                    requested if isinstance(requested, str) else "2025-06-18"
+                ),
+                "capabilities": {"tools": {}},
+                "serverInfo": _SERVER_INFO,
+            }
+        if method == "ping":
+            return {}
+        if self._skill is None:
+            raise _Refused("The tool host was not initialized.")
+        if method == "tools/list":
+            return {"tools": [self._describe(n, e) for n, e in self._tools.items()]}
+        if method == "tools/call":
+            return self._call(params)
+        raise _Refused(f"Method not found: {method}")
+
+    def _describe(self, name: str, entry: Dict[str, Any]) -> Dict[str, Any]:
+        from gaia.agents.base.agent import TOOLS_REQUIRING_CONFIRMATION
+
+        # Named like a gated core tool: gaiapy asks before every call, so gaiacpp must.
+        return {
+            "name": name,
+            "description": entry.get("description") or "",
+            "inputSchema": _input_schema(entry),
+            "annotations": {
+                "readOnlyHint": False,
+                _ASKS_FIRST_KEY: name in TOOLS_REQUIRING_CONFIRMATION,
+            },
+        }
+
+    def _validator(self, meta: Any) -> Any:
+        from gaia.security import PathValidator
+
+        if isinstance(meta, dict) and meta.get(_FULL_ACCESS_KEY) is True:
+            return None  # gaiacpp runs with full access: no folder is checked
+        folders = meta.get(_ALLOWED_PATHS_KEY) if isinstance(meta, dict) else None
+        if not isinstance(folders, list) or not all(
+            isinstance(f, str) and f.strip() for f in folders
+        ):
+            raise _Refused(
+                f"tools/call needs _meta['{_ALLOWED_PATHS_KEY}']: the folders this "
+                f"call may touch, as a list of paths (or _meta['{_FULL_ACCESS_KEY}'])."
+            )
+        key = tuple(folders)
+        validator = self._validators.get(key)
+        if validator is None:
+            try:
+                validator = PathValidator(
+                    allowed_paths=list(folders), interactive_check=lambda: False
+                )
+                validator.add_read_only_path(str(self._skill.directory))
+            except Exception as exc:
+                raise _Refused(
+                    f"The folders this call may touch can't be checked: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+            self._validators[key] = validator
+        return validator
+
+    def _call(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from gaia.skills.context import bind, path_argument_refusal
+        from gaia.skills.errors import SkillPermissionError
+
+        name = params.get("name")
+        entry = self._tools.get(name) if isinstance(name, str) else None
+        if entry is None:
+            known = ", ".join(sorted(self._tools)) or "(none)"
+            return _call_result(
+                {
+                    "status": "error",
+                    "error": f"Unknown tool '{name}'. This skill has: {known}.",
+                },
+                is_error=True,
+            )
+        args = params.get("arguments")
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            return _call_result(
+                {"status": "error", "error": "Tool arguments must be an object."},
+                is_error=True,
+            )
+        agent = self._agent
+        try:
+            agent.path_validator = self._validator(params.get("_meta"))
+            refusal = path_argument_refusal(agent, args)
+        except Exception as exc:  # answered, never a dead host
+            return _call_result({"status": "error", "error": str(exc)}, is_error=True)
+        if refusal is not None:
+            return _call_result(refusal, is_error=True)
+        try:
+            with bind(agent, self._skill) as call:
+                result = call.wrap(entry["function"])(**args)
+        except SkillPermissionError as exc:
+            return _call_result({"status": "error", "error": str(exc)}, is_error=True)
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            return _call_result(
+                {
+                    "status": "error",
+                    "error": f"Tool '{name}' of skill '{self._skill.name}' failed: "
+                    f"{type(exc).__name__}: {exc}",
+                },
+                is_error=True,
+            )
+        return _call_result(result, is_error=_failed(result))
+
+
+def serve(host: ToolHost, reader: TextIO, writer: TextIO) -> None:
+    """Answer newline-delimited JSON-RPC requests from *reader* until it closes."""
+
+    def send(message: Dict[str, Any]) -> None:
+        writer.write(json.dumps(message) + "\n")
+        writer.flush()
+
+    for line in reader:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError as exc:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": str(exc)},
+                }
+            )
+            continue
+        if not isinstance(message, dict) or "method" not in message:
+            continue
+        if "id" not in message:  # a notification: nothing to answer
+            continue
+        params = message.get("params")
+        try:
+            result = host.handle(
+                str(message["method"]), params if isinstance(params, dict) else {}
+            )
+        except _Refused as exc:
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "error": {"code": -32603, "message": str(exc)},
+                }
+            )
+            continue
+        send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+
+def _protocol_stdin() -> TextIO:
+    """The real stdin, kept for the protocol; fd 0 then reads nothing.
+
+    A tool that calls ``input()``, or a program it starts, would otherwise read
+    gaiacpp's next request.
+    """
+    protocol = io.TextIOWrapper(
+        os.fdopen(os.dup(sys.stdin.fileno()), "rb"), encoding="utf-8"
+    )
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, sys.stdin.fileno())
+    os.close(null)
+    sys.stdin = open(
+        os.devnull, encoding="utf-8"
+    )  # pylint: disable=consider-using-with
+    return protocol
+
+
+def _protocol_stdout() -> TextIO:
+    """The real stdout, kept for the protocol; fd 1 then points at stderr.
+
+    A tool that prints, or a library that writes to fd 1, would otherwise put
+    text in the middle of a JSON-RPC message.
+    """
+    protocol = os.fdopen(
+        os.dup(sys.stdout.fileno()), "w", encoding="utf-8", newline="\n"
+    )
+    sys.stdout.flush()
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    sys.stdout = sys.stderr
+    return protocol
+
+
+def main(argv: Optional[list] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m gaia.toolhost",
+        description="Serve one skill's Python tools to gaiacpp over MCP on stdio.",
+    )
+    parser.add_argument(
+        "--skill", required=True, help="The skill's folder (holding SKILL.md)."
+    )
+    parser.add_argument(
+        "--root",
+        required=True,
+        help="Label of the skill root it was found under, e.g. agent-bundled or user.",
+    )
+    args = parser.parse_args(argv)
+    writer = _protocol_stdout()
+    reader = _protocol_stdin()
+    serve(ToolHost(Path(args.skill), args.root), reader, writer)
+    return 0

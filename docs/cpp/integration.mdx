@@ -276,6 +276,7 @@ rebuild against each release.
 | `gaia/skill_sets.h` | Experimental | Declarative skill sets |
 | `gaia/skill_signing.h` | Experimental | Verifies a skill bundle's `SIGNATURE.json` as the Python runtime does |
 | `gaia/skill_suggester.h` | Experimental | Naming the installed skills that fit a request, at the start of a turn |
+| `gaia/skill_tool_host.h` | Experimental | A skill's own Python tools (its tools.py), run by GAIA's tool host: one `python -m gaia.toolhost` per loaded skill, spoken to over MCP on stdio (docs/plans/harness-convergence.mdx, section 4.3) |
 | `gaia/speech.h` | Experimental | GAIA's local voice: Lemonade's Kokoro speech model, and the pieces that turn a reply from it into one WAV or MP3 file |
 | `gaia/speech_to_text.h` | Experimental | transcribe_media's engine: the port of gaiapy's gaia.audio.lemonade_asr |
 | `gaia/sse_parser.h` | Experimental | SSE (Server-Sent Events) parser for OpenAI-compatible streaming endpoints |

@@ -7,6 +7,7 @@ The real binary: tests/integration/test_gaiacpp_client.py.
 
 import importlib.util
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -324,3 +325,19 @@ def test_a_bad_decision_is_refused_before_it_is_sent(fake):
     with _session(fake) as agent:
         with pytest.raises(ValueError):
             agent.decide("c-1", "bypass")
+
+
+def test_gaiacpp_runs_skill_tools_with_this_python_unless_told_otherwise(monkeypatch):
+    from gaia.gaiacpp_client._binary import child_env
+
+    monkeypatch.delenv("GAIA_TOOLHOST_PYTHON", raising=False)
+    assert child_env(None)["GAIA_TOOLHOST_PYTHON"] == sys.executable
+    assert (
+        child_env({"GAIA_TOOLHOST_PYTHON": "/other/python"})["GAIA_TOOLHOST_PYTHON"]
+        == "/other/python"
+    )
+    monkeypatch.setenv("GAIA_TOOLHOST_PYTHON", "/set/python")
+    assert child_env(None)["GAIA_TOOLHOST_PYTHON"] == "/set/python"
+    monkeypatch.delenv("GAIA_TOOLHOST_PYTHON")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert "GAIA_TOOLHOST_PYTHON" not in child_env(None)

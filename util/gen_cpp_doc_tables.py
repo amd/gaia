@@ -269,6 +269,12 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_STREAMING": EnvVar(
         "off", "`1` streams replies; the default for `AgentConfig::streaming`"
     ),
+    "GAIA_TOOLHOST_PYTHON": EnvVar(
+        "-",
+        "Python with GAIA installed that runs a loaded skill's own tools "
+        "(`-I -m gaia.toolhost`, so `PYTHONPATH` is ignored); the Python client "
+        "sets it",
+    ),
     "GAIA_TAVILY_SEARCH_URL": EnvVar(
         "`https://api.tavily.com/search`",
         "Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a "

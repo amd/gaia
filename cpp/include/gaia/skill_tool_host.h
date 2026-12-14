@@ -1,0 +1,68 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+//
+// A skill's own Python tools (its tools.py), run by GAIA's tool host: one
+// `python -m gaia.toolhost` per loaded skill, spoken to over MCP on stdio
+// (docs/plans/harness-convergence.mdx, section 4.3).
+
+#pragma once
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "gaia/export.h"
+#include "gaia/skill.h"
+#include "gaia/tool_registry.h"
+
+namespace gaia {
+
+struct SkillToolHostOptions {
+    /// The Python that runs `-m gaia.toolhost`; "" when this install has none.
+    std::string python;
+    /// The folders a call may touch, read at each call. Unset means full access: no folder check.
+    std::function<std::vector<std::string>()> folders;
+    /// Seconds a call (or a host's start) may take before its host is stopped.
+    int timeoutSec = 600;
+    /// True once the user pressed Stop: the call in flight ends and its host is stopped.
+    std::function<bool()> cancelled;
+};
+
+class GAIA_API SkillToolHost {
+public:
+    SkillToolHost(ToolRegistry& registry, SkillToolHostOptions options);
+    ~SkillToolHost();
+    SkillToolHost(const SkillToolHost&) = delete;
+    SkillToolHost& operator=(const SkillToolHost&) = delete;
+
+    /// GAIA_TOOLHOST_PYTHON, the interpreter the apps install the tool host with; "" when unset.
+    static std::string pythonFromEnv();
+
+    /// Start `skill`'s host and register its declared tools as `<skill>/<tool>`. Returns
+    /// their names; a skill already started returns them again.
+    /// @throws std::runtime_error saying why its tools could not start.
+    std::vector<std::string> start(const Skill& skill);
+
+    /// Unregister `skillName`'s tools and stop its host. False when it was not started.
+    bool stop(const std::string& skillName);
+
+    /// Names of the skills whose hosts are running or ready to restart.
+    std::vector<std::string> started() const;
+
+private:
+    struct Host;
+    nlohmann::json call(const std::shared_ptr<Host>& host, const std::string& tool, const nlohmann::json& args);
+    void connect(Host& host);
+
+    ToolRegistry& registry_;
+    SkillToolHostOptions options_;
+    mutable std::mutex mu_;
+    std::map<std::string, std::shared_ptr<Host>> hosts_;
+};
+
+}  // namespace gaia

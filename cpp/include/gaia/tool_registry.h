@@ -94,6 +94,17 @@ public:
     /// Check if a tool is registered.
     bool hasTool(const std::string& name) const;
 
+    /// `name` as a native function name may spell it: a skill's `<skill>/<tool>` goes out as
+    /// `<skill>__<tool>`, since a `/` is not allowed there. Other names are returned unchanged.
+    static std::string wireName(const std::string& name);
+
+    /// Whether `name` can go out as a native function name: letters, digits, `_` and `-`,
+    /// 1 to 64 characters.
+    static bool isSendableName(const std::string& name);
+
+    /// The registered tool whose wireName() is `wire`, else `wire` unchanged.
+    std::string fromWireName(const std::string& wire) const;
+
     /// Remove a tool from the registry.
     bool removeTool(const std::string& name);
 

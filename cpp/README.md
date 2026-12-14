@@ -248,6 +248,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_TIME_LIMIT` | gaiacpp | `0` (none) | The whole task's time limit in seconds, as `--time-limit` |
+| `GAIA_TOOLHOST_PYTHON` | library | - | Python with GAIA installed that runs a loaded skill's own tools (`-I -m gaia.toolhost`, so `PYTHONPATH` is ignored); the Python client sets it |
 | `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
 | `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
 | `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |
@@ -370,6 +371,7 @@ The public headers, and which ones are stable:
 | `gaia/skill_sets.h` | Experimental | Declarative skill sets |
 | `gaia/skill_signing.h` | Experimental | Verifies a skill bundle's `SIGNATURE.json` as the Python runtime does |
 | `gaia/skill_suggester.h` | Experimental | Naming the installed skills that fit a request, at the start of a turn |
+| `gaia/skill_tool_host.h` | Experimental | A skill's own Python tools (its tools.py), run by GAIA's tool host: one `python -m gaia.toolhost` per loaded skill, spoken to over MCP on stdio (docs/plans/harness-convergence.mdx, section 4.3) |
 | `gaia/speech.h` | Experimental | GAIA's local voice: Lemonade's Kokoro speech model, and the pieces that turn a reply from it into one WAV or MP3 file |
 | `gaia/speech_to_text.h` | Experimental | transcribe_media's engine: the port of gaiapy's gaia.audio.lemonade_asr |
 | `gaia/sse_parser.h` | Experimental | SSE (Server-Sent Events) parser for OpenAI-compatible streaming endpoints |

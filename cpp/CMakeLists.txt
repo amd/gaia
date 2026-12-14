@@ -333,6 +333,7 @@ add_library(gaia_core
     src/replace_file.cpp
     src/media_tools.cpp
     src/render_cards.cpp
+    src/skill_tool_host.cpp
     src/speech.cpp
     src/dictation.cpp
     src/transcript.cpp
@@ -744,6 +745,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_transcript.cpp
         tests/test_speech_to_text.cpp
         tests/test_render_cards.cpp
+        tests/test_skill_tool_host.cpp
         tests/test_clipboard_tools.cpp
         tests/test_desktop_tools.cpp
         tests/test_text_util.cpp
@@ -862,6 +864,12 @@ if(GAIA_BUILD_TESTS)
     add_dependencies(tests_mock mcp_hostile_server)
     target_compile_definitions(tests_mock PRIVATE
         MCP_HOSTILE_SERVER_BIN="$<TARGET_FILE:mcp_hostile_server>")
+
+    # Stands in for GAIA's Python tool host in the skill tool host tests.
+    add_executable(fake_toolhost tests/support/fake_toolhost.cpp)
+    target_link_libraries(fake_toolhost PRIVATE nlohmann_json::nlohmann_json)
+    add_dependencies(tests_mock fake_toolhost)
+    target_compile_definitions(tests_mock PRIVATE FAKE_TOOLHOST_BIN="$<TARGET_FILE:fake_toolhost>")
 
     # A program that runs until killed, for the automation check runner's deadline.
     add_executable(check_sleeper tests/support/check_sleeper.cpp)

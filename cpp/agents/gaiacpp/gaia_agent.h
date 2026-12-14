@@ -26,6 +26,7 @@
 #include <gaia/process.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
+#include <gaia/skill_tool_host.h>
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
@@ -298,6 +299,8 @@ public:
 
 protected:
     void registerTools() override;
+    /// Run a loaded skill's own tools.py in GAIA's Python tool host.
+    void wireSkillToolHost();
     std::string getSystemPrompt() const override;
     std::string getSystemPromptTail() const override { return systemContext(); }
 
@@ -617,6 +620,7 @@ private:
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
+    std::unique_ptr<SkillToolHost> skillToolHost_;  // after skills_, so it stops first
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;
     std::vector<std::string> toolMaterial_;  // this session's latest tool results, whitespace folded

@@ -1067,9 +1067,21 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         msgArray.push_back({{"role", "system"}, {"content", sysPrompt}});
     }
 
-    // Add conversation messages
+    // Add conversation messages, each earlier call under the name its tool went out as.
     for (const auto& msg : messages) {
-        msgArray.push_back(msg.toJson());
+        json m = msg.toJson();
+        if (msg.role == MessageRole::TOOL && m.contains("name") && m["name"].is_string()) {
+            m["name"] = ToolRegistry::wireName(m["name"].get<std::string>());
+        }
+        if (m.contains("tool_calls") && m["tool_calls"].is_array()) {
+            for (auto& call : m["tool_calls"]) {
+                if (call.contains("function") && call["function"].contains("name") &&
+                    call["function"]["name"].is_string()) {
+                    call["function"]["name"] = ToolRegistry::wireName(call["function"]["name"].get<std::string>());
+                }
+            }
+        }
+        msgArray.push_back(std::move(m));
     }
 
     requestBody["messages"] = msgArray;
@@ -4808,6 +4820,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         if (!cfg.streaming) console_->stopProgress();
 
+        // A skill's tool went out as <skill>__<tool>; everything past here knows it as <skill>/<tool>.
+        for (auto& call : llmResult.toolCalls) call.name = tools_.fromWireName(call.name);
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
         reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);

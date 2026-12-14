@@ -812,3 +812,18 @@ TEST(OnDemandTools, ClearForgetsWhatWasRevealed) {
     r.registerTool(onDemandTool("rare"));
     EXPECT_FALSE(r.isListed("rare"));
 }
+
+TEST(ToolWireNames, ASkillsToolGoesOutUnderANameTheModelServerTakesAndComesBackUnderItsOwn) {
+    ToolRegistry r;
+    r.registerTool("guides/show_recipe", "Show a recipe.", [](const json&) { return json::object(); });
+    r.registerTool("list__things", "Has a double underscore of its own.", [](const json&) { return json::object(); });
+    const json schemas = r.buildOpenAiToolSchemas();
+    std::vector<std::string> names;
+    for (const auto& s : schemas) names.push_back(s["function"]["name"].get<std::string>());
+    EXPECT_EQ(names, (std::vector<std::string>{"guides__show_recipe", "list__things"}));
+    EXPECT_EQ(r.fromWireName("guides__show_recipe"), "guides/show_recipe");
+    EXPECT_EQ(r.fromWireName("list__things"), "list__things") << "a registered name is never rewritten";
+    EXPECT_EQ(r.fromWireName("guides/show_recipe"), "guides/show_recipe");
+    EXPECT_EQ(r.fromWireName("nobody__here"), "nobody__here");
+    EXPECT_EQ(ToolRegistry::wireName("file_read"), "file_read");
+}

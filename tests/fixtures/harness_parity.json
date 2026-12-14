@@ -492,8 +492,7 @@
       "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
     },
     "chart_into_workbook": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "report-from-sources"
     },
@@ -544,8 +543,7 @@
       "skill": "slide-decks"
     },
     "fetch_rss": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "rss-digest"
     },
@@ -557,8 +555,7 @@
       "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
     },
     "inventory_data_files": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "report-from-sources"
     },
@@ -610,56 +607,47 @@
       "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
     },
     "series_from_workbook": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "report-from-sources"
     },
     "show_checklist": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "guides"
     },
     "show_how_to": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "guides"
     },
     "show_itinerary": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "guides"
     },
     "show_loan_calculator": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "calculators"
     },
     "show_recipe": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "guides"
     },
     "show_tip_calculator": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "calculators"
     },
     "show_workout": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "guides"
     },
     "triage_logs": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "log-triage"
     },
@@ -696,14 +684,12 @@
       "skill": "slide-decks"
     },
     "verify_document": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "office-docs"
     },
     "verify_workbook": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "office-docs"
     }
@@ -752,11 +738,9 @@
       }
     },
     "undo of a turn's file changes (changes_turn_id)": {
-      "outcome": "ported",
-      "evidence": {
-        "file": "cpp/agents/gaiacpp/sidecar.cpp",
-        "text": "changes_turn_id"
-      }
+      "outcome": "port",
+      "batch": "B",
+      "note": "gaiacpp accepts changes_turn_id but records no file changes yet, and says undo may not work for the turn."
     },
     "a chat's turns handed over by the app (turns_complete)": {
       "outcome": "ported",

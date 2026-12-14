@@ -145,6 +145,8 @@ struct GAIA_API SkillTool {
     SkillJson parameters = SkillJson::object();
     std::optional<SkillJson> returns;
     bool atomic = false;
+    /// Asked about on every call, wherever the skill came from.
+    bool requiresConfirmation = false;
 
     /// Serialize back to the frontmatter shape.
     SkillJson toJson() const;

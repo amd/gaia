@@ -936,7 +936,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
         const auto now = std::chrono::steady_clock::now();
         if (now >= totalDeadline) {
             abandon();
-            throw std::runtime_error(
+            throw MCPTimeoutError(
                 "MCP server did not answer '" + method + "' (request id " + std::to_string(id) +
                 ") within the " + secondsText(totalCallLimit(timeout_)) +
                 "s limit on one call, though it kept reporting progress. The server was stopped; "
@@ -945,7 +945,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
         }
         if (now >= deadline) {
             abandon();
-            throw std::runtime_error(
+            throw MCPTimeoutError(
                 "MCP server did not answer '" + method + "' (request id " + std::to_string(id) +
                 ") within " + std::to_string(timeout_) + "s" +
                 (sawProgress ? " of its last progress report" : "") +
@@ -1349,7 +1349,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
     }
     if (overTotal) {
         const std::string failure = cancelOnServer(id, "The client stopped waiting: the call ran too long.");
-        throw std::runtime_error(
+        throw MCPTimeoutError(
             "MCP server at " + displayUrl_ + " did not answer '" + method + "' (request id " + std::to_string(id) +
             ") within the " + secondsText(totalCallLimit(timeout_)) +
             "s limit on one call, though it kept the stream open; it may still have run. " +
@@ -1778,6 +1778,10 @@ json mcpToolResultForModel(const json& result) {
 }
 
 json MCPClient::callTool(const std::string& toolName, const json& arguments) {
+    return callTool(toolName, arguments, json());
+}
+
+json MCPClient::callTool(const std::string& toolName, const json& arguments, const json& meta) {
     if (!isConnected()) {
         throw std::runtime_error("Not connected to MCP server '" + name_ + "'");
     }
@@ -1788,10 +1792,9 @@ json MCPClient::callTool(const std::string& toolName, const json& arguments) {
         std::cerr << "[MCP] Arguments: " << debugDump(arguments) << std::endl;
     }
 
-    json response = transport_->sendRequest("tools/call", {
-        {"name", toolName},
-        {"arguments", arguments}
-    });
+    json params = {{"name", toolName}, {"arguments", arguments}};
+    if (meta.is_object()) params["_meta"] = meta;
+    json response = transport_->sendRequest("tools/call", params);
 
     if (response.contains("error")) {
         auto error = response["error"];

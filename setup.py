@@ -95,6 +95,7 @@ setup(
         "gaia.governance",
         "gaia.factory",
         "gaia.factory.harvest",
+        "gaia.gaiacpp_client",
         "gaia.sd",
         "gaia.vlm",
         "gaia.api",
@@ -112,6 +113,7 @@ setup(
         "gaia.connectors.providers",
         "gaia.skills",
         "gaia.skills.audit",
+        "gaia.toolhost",
     ],
     package_data={
         "gaia": ["harness_modes.json"],

@@ -146,6 +146,27 @@ bool ToolRegistry::hasTool(const std::string& name) const {
     return tools_.count(name) > 0;
 }
 
+std::string ToolRegistry::wireName(const std::string& name) {
+    std::string out;
+    out.reserve(name.size() + 2);
+    for (char c : name) {
+        if (c == '/') {
+            out += "__";
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+std::string ToolRegistry::fromWireName(const std::string& wire) const {
+    if (tools_.count(wire) || wire.find("__") == std::string::npos) return wire;
+    for (const auto& [name, _] : tools_) {
+        if (name.find('/') != std::string::npos && wireName(name) == wire) return name;
+    }
+    return wire;
+}
+
 bool ToolRegistry::removeTool(const std::string& name) {
     preApproved_.erase(name);
     return tools_.erase(name) > 0;
@@ -338,16 +359,19 @@ bool isValidOpenAiFunctionName(const std::string& name) {
 }
 } // namespace
 
+bool ToolRegistry::isSendableName(const std::string& name) { return isValidOpenAiFunctionName(name); }
+
 json ToolRegistry::buildOpenAiToolSchemas(bool includeOnDemand) const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled) continue;
         if (tool.onDemand && !includeOnDemand && revealed_.count(name) == 0) continue;
 
-        if (!isValidOpenAiFunctionName(name)) {
+        const std::string wire = wireName(name);
+        if (!isValidOpenAiFunctionName(wire)) {
             throw std::invalid_argument(
                 "Tool '" + name + "' cannot be sent as an OpenAI function: names must "
-                "match ^[a-zA-Z0-9_-]{1,64}$ (got " + std::to_string(name.size()) +
+                "match ^[a-zA-Z0-9_-]{1,64}$ (got " + std::to_string(wire.size()) +
                 " chars). Rename the tool — or, for an MCP tool, the MCP server whose "
                 "name is prefixed onto it. To keep this tool on the prompt-JSON path "
                 "instead, set AgentConfig::nativeToolCalls = NativeToolCalls::Never.");
@@ -375,7 +399,7 @@ json ToolRegistry::buildOpenAiToolSchemas(bool includeOnDemand) const {
         schemas.push_back(json{
             {"type", "function"},
             {"function",
-             {{"name", name},
+             {{"name", wire},
               {"description", tool.description},
               {"parameters",
                {{"type", "object"},
