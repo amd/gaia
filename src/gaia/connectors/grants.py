@@ -217,6 +217,9 @@ def _check_oauth_connection_scopes(
             agent_id=agent_id,
         )
 
+    # Unioning across active accounts is intentional: grants.json is keyed by
+    # (connector_id, agent_id), and per-account scope enforcement happens at
+    # token fetch time.
     connected_scopes: set[str] = set()
     for blob in active_blobs:
         connected_scopes.update(blob.get("scopes", []))
@@ -262,9 +265,13 @@ def grant_agent(connector_id: str, agent_id: str, scopes: List[str]) -> None:
     if disallowed:
         raise ScopeNotAllowedError(agent_id, connector_id, disallowed)
     if spec.type == "oauth_pkce":
-        _check_oauth_connection_scopes(
-            connector_id, spec.oauth_provider_ref or spec.id, agent_id, scopes
-        )
+        existing = set(list_agent_grants(connector_id).get(agent_id, []))
+        # Narrowing (or keeping) an existing grant only removes access and
+        # should never require a live connection (e.g. while reauth_required).
+        if not (existing and set(scopes) <= existing):
+            _check_oauth_connection_scopes(
+                connector_id, spec.oauth_provider_ref or spec.id, agent_id, scopes
+            )
 
     with _write_lock:
         data = load_grants()

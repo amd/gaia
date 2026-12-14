@@ -348,6 +348,40 @@ class TestConnectionScopeLimit:
         # Prior grant is untouched.
         assert list_agent_grants("google") == {"installed:gaia": [S1, compose]}
 
+    def test_narrowing_grant_allowed_while_reauth_required(self, tmp_path, monkeypatch):
+        from gaia.connectors import accounts
+
+        monkeypatch.setattr("gaia.connectors.grants.Path.home", lambda: tmp_path)
+        monkeypatch.setattr(
+            "gaia.connectors.accounts.index_path",
+            lambda: tmp_path / ".gaia" / "connectors" / "accounts.json",
+        )
+        compose = "https://www.googleapis.com/auth/gmail.compose"
+        save_connection(
+            provider="google",
+            refresh_token="rt",
+            account_email="user@example.com",
+            scopes=[S1, compose],
+            client_id_hash="h",
+        )
+        grant_agent("google", "installed:gaia", [S1, compose])
+
+        # Account drops into reauth_required; removing a scope still succeeds.
+        accounts.record_account(
+            "google",
+            accounts.LEGACY_SLOT,
+            account_id="sub-1",
+            email="user@example.com",
+            state="reauth_required",
+        )
+        grant_agent("google", "installed:gaia", [S1])
+        assert list_agent_grants("google") == {"installed:gaia": [S1]}
+
+        # Widening back while still in reauth_required must fail loudly.
+        with pytest.raises(AuthRequiredError) as exc:
+            grant_agent("google", "installed:gaia", [S1, compose])
+        assert exc.value.reason is AuthRequiredError.Reason.REAUTH_REQUIRED
+
     def test_non_oauth_mcp_connector_does_not_require_oauth_connection(
         self, tmp_path, monkeypatch
     ):
