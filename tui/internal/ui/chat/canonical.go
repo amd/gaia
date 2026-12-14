@@ -133,6 +133,11 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			if m.setHelperProgress(e.Message) {
 				break
 			}
+		} else if e.Phase == phaseUserAction {
+			if msg := strings.TrimSpace(clean(e.Message)); msg != "" && m.lastNote() != msg {
+				m.activity = append(m.activity, ActivityItem{Kind: "note", Content: truncateRunes(msg, narrationMax)})
+			}
+			break
 		} else if e.Phase != "" {
 			// A phase report drives the live line and nothing else: it is not
 			// narration, so it never lands in the work log.

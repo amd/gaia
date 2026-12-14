@@ -360,6 +360,7 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Helpers | `delegate_task` | Free | Not with `--max-helpers 0`, nor on the compact tier unless `--max-helpers` is above 0 |
 | Command-line tools | `check_cli_setup` | Free | Always |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
+| Command-line tools | `sign_in_cli` | Ask, never "always", refused with nobody to ask | Always, on demand |
 | Other | `search_tools`, `read_tool_output` | Free | Always |
 | Other | `app_help` (answers questions about the GAIA app from its guides, compiled in) | Free | Always |
 | Other | `set_loop_state` | Free; refused outside a background goal run | Always |

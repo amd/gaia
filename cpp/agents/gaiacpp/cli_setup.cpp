@@ -5,6 +5,12 @@
 #include "text_util.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <fstream>
+#include <mutex>
+#include <random>
+#include <thread>
 #include <cstdlib>
 #include <filesystem>
 #include <regex>
@@ -12,6 +18,7 @@
 #include <stdexcept>
 
 #include <gaia/json_utils.h>
+#include <gaia/security.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -72,6 +79,28 @@ std::string collapsed(const std::string& s) {
 std::string scrubSecrets(const std::string& text) {
     static const std::regex secret(R"(\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b)");
     return std::regex_replace(text, secret, "[redacted]");
+}
+
+// The one-time code a browser sign-in prints, and the page it is entered on.
+const std::regex& deviceCodePattern() {
+    static const std::regex re(R"(one-time code:\s*([A-Za-z0-9]{4,8}-[A-Za-z0-9]{4,8}))");
+    return re;
+}
+
+// `text` with the code removed: it goes to the user and stops there, never into the model's context.
+std::string withoutCode(std::string text, const std::string& code) {
+    if (code.empty()) return text;
+    for (size_t at = text.find(code); at != std::string::npos; at = text.find(code, at)) {
+        text.replace(at, code.size(), "[one-time code]");
+        at += 15;
+    }
+    return text;
+}
+
+// For output whose code could not be parsed: whatever follows the label is taken to be it.
+std::string redactCodeLines(const std::string& text) {
+    static const std::regex label(R"((one-time code:?)[^\n]*)", std::regex::icase);
+    return std::regex_replace(text, label, "$1 [one-time code]");
 }
 
 std::string noSetupPolicy(const std::string& binary) {
@@ -315,6 +344,84 @@ std::string cliInstallCommand(const std::string& binary, const std::string& plat
     return argv ? joined(*argv) : "";
 }
 
+namespace {
+
+// The real sign-in child: run on its own thread, its output read from a private file as it grows.
+class FileBackedLogin : public CliLogin {
+public:
+    explicit FileBackedLogin(const std::string& commandLine) {
+        std::random_device rd;
+        std::mt19937_64 rng((static_cast<std::uint64_t>(rd()) << 32) ^ rd());
+        dir_ = std::filesystem::temp_directory_path() / ("gaia-signin-" + std::to_string(rng()));
+        // The file holds a live one-time code for a moment, so the folder must be new and this user's alone.
+        if (std::filesystem::exists(dir_)) throw std::runtime_error("the sign-in's work folder already exists");
+        makePrivateDir(dir_.u8string());
+        file_ = dir_ / "output.txt";
+#ifdef _WIN32
+        const std::string line = "(" + commandLine + ") > \"" + file_.u8string() + "\" 2>&1";
+#else
+        const std::string line = "{ " + commandLine + "; } > \"" + file_.u8string() + "\" 2>&1";
+#endif
+        try {
+            worker_ = std::thread([this, line] {
+                try {
+                    CommandCancelScope stop([this] { return cancel_.load(); });
+                    // Empty, so no browser-launch hook from the environment runs under the sign-in.
+                    const ProcessResult r =
+                        ProcessRunner::run(line, 0, "", {{"GH_BROWSER", ""}, {"BROWSER", ""}}, 4096);
+                    if (r.exitCode != 0 && !r.cancelled) setStartError(r.stderr_output);
+                    exitCode_.store(r.cancelled ? -1 : r.exitCode);
+                } catch (const std::exception& e) {
+                    setStartError(e.what());
+                }
+                running_.store(false);
+            });
+        } catch (...) {
+            std::error_code ec;
+            std::filesystem::remove_all(dir_, ec);
+            throw;
+        }
+    }
+    ~FileBackedLogin() override {
+        cancel();
+        std::error_code ec;
+        std::filesystem::remove_all(dir_, ec);
+    }
+    std::string output() override {
+        std::ifstream in(file_, std::ios::binary);
+        std::stringstream text;
+        text << in.rdbuf();
+        std::string out = text.str();
+        // A child that never ran printed nothing: what stopped it is the only account there is.
+        if (detail::trim(out).empty()) {
+            std::lock_guard<std::mutex> lock(errorMutex_);
+            out = startError_;
+        }
+        return out;
+    }
+    bool running() override { return running_.load(); }
+    int exitCode() override { return exitCode_.load(); }
+    void cancel() override {
+        cancel_.store(true);
+        if (worker_.joinable()) worker_.join();
+    }
+
+private:
+    std::filesystem::path dir_, file_;
+    std::atomic<bool> cancel_{false};
+    std::atomic<bool> running_{true};
+    std::atomic<int> exitCode_{-1};
+    std::mutex errorMutex_;
+    std::string startError_;
+    void setStartError(const std::string& text) {
+        std::lock_guard<std::mutex> lock(errorMutex_);
+        startError_ = detail::trim(text);
+    }
+    std::thread worker_;
+};
+
+}  // namespace
+
 CliSetupHost realCliSetupHost() {
     CliSetupHost host;
 #ifdef _WIN32
@@ -330,6 +437,9 @@ CliSetupHost realCliSetupHost() {
         return ProcessRunner::run("command -v '" + program + "' >/dev/null 2>&1", 5000).exitCode == 0;
     };
 #endif
+    host.startLogin = [](const std::string& line) -> std::unique_ptr<CliLogin> {
+        return std::make_unique<FileBackedLogin>(line);
+    };
     host.run = [](const std::string& line, int timeoutMs) {
         return ProcessRunner::run(line, timeoutMs, "", {}, kCapturedBytes, kCapturedTailBytes);
     };
@@ -468,6 +578,154 @@ json installCli(const std::string& binary, const std::string& command, const Cli
     }
 }
 
+json signInCli(const std::string& binary, const std::string& command, const CliSetupHost& host) {
+    const CliPolicy* p = cliPolicy(binary);
+    if (!p) return errorResult(noSetupPolicy(binary));
+    const std::string expected = signInCommand(*p);
+    if (expected.empty()) {
+        return errorResult("GAIA cannot sign in to '" + p->binary + "' for you: it has no sign-in command. " +
+                           p->installHint);
+    }
+    // What the user approved has to be what runs, so this comes before anything that depends on the machine.
+    if (collapsed(command) != collapsed(expected)) {
+        return errorResult("Refusing to sign in: the command shown to the user for approval was '" + command +
+                           "', which is not the command GAIA would run ('" + expected +
+                           "'). Call check_cli_setup and copy 'sign_in_command' exactly.");
+    }
+    const std::string byHand = "To do it by hand, run '" + expected + "' in a terminal.";
+    try {
+        const Status before = detect(*p, host);
+        if (before.state == kMissing) {
+            return errorResult("'" + p->binary + "' is not installed, so there is nothing to sign in. Install it first.");
+        }
+        // A sign-in cannot fix this one: the CLI takes its credential from the environment and stores no other.
+        if (before.state == kEnvToken) {
+            json out = before.asDict();
+            out.update(errorResult(before.detail));
+            return out;
+        }
+        if (before.state == kReady) {
+            json out = statusPayload(before, *p, host);
+            out["signed_in"] = true;
+            out["detail"] = "Already signed in \xE2\x80\x94 nothing to do. " + before.detail;
+            return out;
+        }
+        if (!host.startLogin || !host.tellUser) {
+            return errorResult("GAIA has no way to show a sign-in code here. " + byHand);
+        }
+        const auto pause = [&host](int ms) {
+            if (host.pause) host.pause(ms);
+            else std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        };
+        const auto stopped = [&host] { return host.cancelled && host.cancelled(); };
+        std::unique_ptr<CliLogin> login;
+        try {
+            login = host.startLogin(expected);
+        } catch (const std::exception&) {
+            // The reason can name a private folder, so it is not passed on.
+            return errorResult("GAIA could not start the sign-in on this PC, so nothing was changed. " + byHand);
+        }
+        // Whatever happens next, the child that is polling for the grant is ended here, not left behind.
+        struct Reap {
+            CliLogin* login;
+            ~Reap() { login->cancel(); }
+        } reap{login.get()};
+
+        // The code arrives while the CLI keeps running.
+        std::string code, url;
+        for (int waited = 0; waited <= host.codeWaitMs; waited += 200) {
+            const std::string text = login->output();
+            std::smatch found;
+            if (std::regex_search(text, found, deviceCodePattern())) {
+                static const std::regex address(R"((https://[^\s'"]+))");
+                std::smatch page;
+                const std::string rest = found.suffix().str();
+                if (!std::regex_search(rest, page, address)) {
+                    if (login->running() && !stopped() && waited + 200 <= host.codeWaitMs) {
+                        pause(200);
+                        continue;  // the page's line has not been printed yet
+                    }
+                    if (stopped()) return errorResult("The sign-in was stopped before it began. Nothing was changed.");
+                    return errorResult("'" + p->binary + "' printed a sign-in code but no page to enter it on, so "
+                                       "GAIA cannot hand the sign-in over. " + byHand);
+                }
+                code = found[1].str();
+                url = page[1].str();
+                break;
+            }
+            if (!login->running() || stopped()) break;
+            pause(200);
+        }
+        if (code.empty()) {
+            if (stopped()) return errorResult("The sign-in was stopped before it began. Nothing was changed.");
+            login->cancel();
+            const std::string said = redactCodeLines(scrubSecrets(detail::trim(login->output())));
+            return errorResult("'" + p->binary + "' did not produce a browser sign-in code, so there is nothing to "
+                               "hand over and nothing was changed. " + byHand +
+                               (said.empty() ? "" : " It said: " + said));
+        }
+
+        // To the user only: the code is a live credential for as long as it lasts.
+        host.tellUser("To finish signing in to " + p->binary + ": open " + url + " and enter the one-time code " +
+                      code + ". Waiting for you to approve it in your browser\xE2\x80\xA6");
+
+        // The wait is on the CLI's own exit: it sees the grant complete, which the user saying so would not prove.
+        const long long limitMs = static_cast<long long>(p->authLoginTimeoutSeconds) * 1000;
+        for (long long waited = 0; login->running(); waited += 200) {
+            if (stopped()) {
+                return errorResult("The sign-in was stopped before it finished, and the one-time code no longer "
+                                   "works. Nothing was changed.");
+            }
+            if (waited >= limitMs) {
+                return errorResult("Signing in to '" + p->binary + "' timed out after " +
+                                   std::to_string(p->authLoginTimeoutSeconds) +
+                                   " seconds with no completed browser sign-in, and the one-time code has expired. "
+                                   "Nothing was changed. " + byHand);
+            }
+            pause(200);
+        }
+        if (login->exitCode() != 0) {
+            const std::string said = withoutCode(scrubSecrets(detail::trim(login->output())), code);
+            return errorResult("Signing in to '" + p->binary + "' failed (exit " + std::to_string(login->exitCode()) +
+                               "). " + byHand + " It said: " + (said.empty() ? "(no output)" : said));
+        }
+        // Trust the check, not the exit code: a sign-in without the permissions the skill needs still can't run it.
+        const Status after = detect(*p, host);
+        if (after.state != kReady) {
+            json out = after.asDict();
+            out.update(errorResult("Signing in to '" + p->binary + "' finished, but it is still not usable: " +
+                                   after.detail));
+            return out;
+        }
+        json out = statusPayload(after, *p, host);
+        out["signed_in"] = true;
+        out["detail"] = "Signed in to '" + p->binary + "'. " + after.detail;
+        return out;
+    } catch (const std::exception& e) {
+        return errorResult(e.what());
+    }
+}
+
+ToolInfo signInCliTool(CliSetupHost host) {
+    ToolInfo info;
+    info.name = "sign_in_cli";
+    info.description =
+        "Sign a CLI in to the user's account through their browser. Only call this after check_cli_setup reports "
+        "'unauthenticated' or 'insufficient_scopes'; it is NOT the fix for 'env_token'. GAIA shows the user a "
+        "one-time code to enter in their browser and waits. The user must approve the command first. Copy "
+        "check_cli_setup's sign_in_command verbatim into command; a mismatch is refused.";
+    info.parameters = {{"binary", ToolParamType::STRING, true, "The CLI to sign in, e.g. 'gh'."},
+                       {"command", ToolParamType::STRING, true, "The exact sign_in_command from check_cli_setup."}};
+    info.atomic = true;
+    info.policy = ToolPolicy::CONFIRM;
+    info.allowAlways = false;
+    info.onDemand = true;
+    info.callback = [host = std::move(host)](const json& args) {
+        return signInCli(args.value("binary", ""), args.value("command", ""), host);
+    };
+    return info;
+}
+
 ToolInfo checkCliSetupTool(CliSetupHost host) {
     ToolInfo info;
     info.name = "check_cli_setup";
@@ -475,8 +733,8 @@ ToolInfo checkCliSetupTool(CliSetupHost host) {
         "Check whether a skill's CLI is installed and signed in. Call this BEFORE install_cli or telling the user "
         "anything is missing. State is ready, missing (not installed), unauthenticated, insufficient_scopes (signed "
         "in, lacking a permission), or env_token (signed in via an env var, which signing in will NOT fix). "
-        "Read-only. Signing in from here is not available yet: for unauthenticated or insufficient_scopes, give the "
-        "user the sign_in_command to run themselves.";
+        "Read-only. For unauthenticated or insufficient_scopes, find sign_in_cli with search_tools and call it with "
+        "the sign_in_command.";
     info.parameters = {{"binary", ToolParamType::STRING, true, "The CLI to check, e.g. 'gh'."}};
     info.atomic = true;
     info.policy = ToolPolicy::ALLOW;

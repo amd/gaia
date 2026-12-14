@@ -22,12 +22,14 @@
       "batch": "F"
     },
     "answer_question_about_image": {
-      "outcome": "port",
-      "batch": "A"
+      "outcome": "twin",
+      "gaiacpp": "analyze_image"
     },
     "app_help": {
       "outcome": "port",
-      "batch": "A"
+      "batch": "J",
+      "via": "toolhost",
+      "note": "Reads the app guides bundled with the Python package and builds the Agent UI card."
     },
     "bookmark": {
       "outcome": "retire",
@@ -381,8 +383,7 @@
       "outcome": "ported"
     },
     "sign_in_cli": {
-      "outcome": "port",
-      "batch": "A"
+      "outcome": "ported"
     },
     "skill_status": {
       "outcome": "ported"

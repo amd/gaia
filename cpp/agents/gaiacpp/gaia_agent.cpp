@@ -659,7 +659,12 @@ void GaiaAgent::registerTools() {
     {
         CliSetupHost host = realCliSetupHost();
         host.request = [this] { return turnRequest(); };
+        CliSetupHost signIn = host;
+        // Its own phase, so an app shows it even where it folds ordinary progress lines away.
+        signIn.tellUser = [this](const std::string& text) { console().printToolProgress("user_action", text); };
+        signIn.cancelled = [this] { return isCancelled(); };
         toolRegistry().registerTool(installCliTool(std::move(host)));
+        toolRegistry().registerTool(signInCliTool(std::move(signIn)));
     }
     registerLoopControlTools();
     if (options_.documentsOff) {
@@ -721,6 +726,16 @@ void GaiaAgent::registerTools() {
                         {"has_errors", true},
                         {"executed", false},
                         {"hint", "Tell the user to ask for it in a chat, where they can approve it."}};
+        }
+        // A browser sign-in needs the person who will type the one-time code.
+        if (options_.unattended && tool.name == "sign_in_cli") {
+            const std::string binary = args.value("binary", "");
+            return json{{"status", "error"},
+                        {"error", "Not run: signing in to '" + binary + "' needs a person to approve it and to enter a "
+                                  "one-time code in their browser, and nobody can be asked in this run."},
+                        {"has_errors", true},
+                        {"executed", false},
+                        {"hint", "Tell the user to ask for the sign-in in a chat, where they can approve it."}};
         }
         // Installing software is a person's call: a switch that answers every prompt does not stand in for one.
         if (options_.unattended && tool.name == "install_cli") {

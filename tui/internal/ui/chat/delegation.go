@@ -23,6 +23,10 @@ import (
 // phaseHelpers is the status phase a running delegation reports progress on.
 const phaseHelpers = "helpers"
 
+// phaseUserAction is the status phase for something the user must do now, such as
+// entering a sign-in code: it is always shown, never folded into the work view.
+const phaseUserAction = "user_action"
+
 // maxHelperRows is the most helpers one step lists; a shared-out task can run
 // more, and those are counted on a closing "… N more" line.
 const maxHelperRows = 16

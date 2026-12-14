@@ -1541,6 +1541,9 @@ private:
         if (changesLearnedSkills(run.refusedAction)) {
             answer = "I stopped before changing what GAIA learned about a skill: that needs a person's "
                      "approval, and nobody can be asked in this run. Ask for it in a chat, where you can approve it.";
+        } else if (run.refusedAction == "sign_in_cli") {
+            answer = "I stopped before signing in: that needs a person to approve it and to enter a one-time code in "
+                     "their browser, and nobody can be asked in this run. Ask for it in a chat, where you can approve it.";
         } else if (needsPersonToApprove(run.refusedAction)) {
             // No flag stands in for a person on an install, so none is offered; worded as the -p pre-check.
             const std::string program = run.refusedBinary.empty() ? "it" : "'" + run.refusedBinary + "'";

@@ -1456,6 +1456,7 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
         return why + (binary.empty() ? std::string("the install") : "the install of " + binary.substr(0, 80)) +
                ", which downloads it. Turn the internet on to install it.";
     }
+    if (name == "sign_in_cli") return why + "the sign-in, which happens online. Turn the internet on to sign in.";
     // Tools that fetch whatever URL they're handed.
     if ((name == "transcribe_audio" || name == "analyze_image") && anyRemoteUrl(args)) {
         return why + name + ", which would download from outside this PC.";

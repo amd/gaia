@@ -170,7 +170,7 @@ Ordered by how many people hit them and how small they are.
 
 | Batch | What gaiacpp gains | Notes |
 |---|---|---|
-| **A. Small tools** | `sleep`, `forget_everything`, the clipboard tools, `unload_skill`, `skill_status`, `set_reasoning_effort`, `notify_desktop` and `list_windows` (done), `answer_question_about_image`, `app_help`, `sign_in_cli` | No new subsystem |
+| **A. Small tools** | `sleep`, `forget_everything`, the clipboard tools, `unload_skill`, `skill_status`, `set_reasoning_effort`, `notify_desktop`, `list_windows` and `sign_in_cli`. All done; `answer_question_about_image` is `analyze_image` in gaiacpp, and `app_help` moved to batch J because it reads the guides bundled with the Python package | No new subsystem |
 | **B. Wire gaps** | Asking the user mid-turn on stdio, the `context_usage`, `speed` and `session_created` events, deleting a session, `--history-file`, `--session-kind`, skills and the session index on stdio | Why the apps still gate features to gaiapy. Ends with the two contract versions equal |
 | **C. Data** | Scratchpad tables, `analyze_data_file`, file discovery, searching inside files, `download_file` | SQLite is already compiled in |
 | **D. Documents** | `query_specific_file`, `summarize_document`, `dump_document`, `rag_status`, `search_indexed_chunks`, watched folders, embeddings by default, scanned pages read by the vision model | Closes "keyword-only document search" |
@@ -178,7 +178,7 @@ Ordered by how many people hit them and how small they are.
 | **F. Media** | Speech, dictation, transcript tools, video transcription, music and sound effects | Calls to Lemonade endpoints |
 | **H. Mail and calendar** | The read-only mail tools; calendar and sending through the tool host | **Blocked on a private security review** of how a token reaches the tool. No design is written here on purpose |
 | **I. Running Python** | `run_python`, background jobs, the write scan on code the agent runs | Uses the tool host's interpreter |
-| **J. Tool host** | The host itself, then the live browser tools and every skill's own tools | Section 4.3 |
+| **J. Tool host** | The host itself, then the live browser tools, `app_help` and every skill's own tools | Section 4.3 |
 | **K. Developer mode** | The eight engineering tools and `--developer-mode` | |
 | **L. Sandbox** | Workspace mode | |
 | **M. Run options** | Hybrid local and cloud routing | `--attempts` is a loop in the `gaia` command around whole runs, not a harness feature |

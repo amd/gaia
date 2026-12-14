@@ -530,3 +530,31 @@ func TestConsecutiveDelegationsDoNotFold(t *testing.T) {
 		t.Errorf("the running one lost its progress: %q", line)
 	}
 }
+
+// A sign-in code is something the user must act on: it shows whether or not the
+// work view is expanded, and it is never cut.
+func TestAUserActionStatusIsAlwaysShown(t *testing.T) {
+	notice := "To finish signing in to gh: open https://github.com/login/device and enter the one-time code AB12-CD34. Waiting for you to approve it in your browser…"
+	for _, expanded := range []bool{false, true} {
+		t.Run(fmt.Sprint(expanded), func(t *testing.T) {
+			m := feed(t, modelAt(t, 100, expanded),
+				event.CanonicalStatusEvent{Type: "status", Message: notice, Phase: phaseUserAction},
+				event.CanonicalStatusEvent{Type: "status", Message: notice, Phase: phaseUserAction})
+			notes := 0
+			for _, it := range m.activity {
+				if it.Kind == "note" && it.Content == notice {
+					notes++
+				}
+			}
+			if notes != 1 {
+				t.Fatalf("want the notice kept once as a note, got %d: %+v", notes, m.activity)
+			}
+			shown := strings.Join(strings.Fields(ansi.Strip(m.View())), " ")
+			for _, want := range []string{"AB12-CD34", "https://github.com/login/device"} {
+				if !strings.Contains(shown, want) {
+					t.Errorf("the screen does not show %q:\n%s", want, shown)
+				}
+			}
+		})
+	}
+}
