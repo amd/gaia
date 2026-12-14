@@ -400,10 +400,10 @@ class GaiaConfig:
             only shows the feature; the listener starts when the PC turns it
             on.
         hybrid_cheap_model: Model the ``hybrid`` model id runs a turn on when
-            the classifier judges it routine. ``None`` uses
-            ``amd.DeepSeek-V4.1-Flash``. See :mod:`gaia.llm.hybrid`.
-        hybrid_strong_model: Model ``hybrid`` runs every other turn on.
-            ``None`` uses ``amd.Claude-Opus-5-5``.
+            the classifier judges it routine: Hybrid's weak model. ``None``
+            uses a local ``default_model``, else Gemma. See :mod:`gaia.llm.hybrid`.
+        hybrid_strong_model: Model ``hybrid`` runs every other turn on:
+            Hybrid's strong model. ``None`` uses ``fireworks.deepseek-v4p1-flash``.
         hybrid_classifier_model: Model that labels each turn for ``hybrid``.
             ``None`` uses the cheap model.
         hybrid_classifier_timeout: Seconds ``hybrid`` waits for the label
@@ -411,9 +411,9 @@ class GaiaConfig:
         hybrid_policy: How readily ``hybrid`` uses the cheap model:
             ``quality`` (default) or ``balanced``, which also sends
             medium-difficulty code changes to it.
-        run_mode: Where chat last ran, ``local`` or ``cloud`` (see
+        run_mode: Where chat last ran, ``local``, ``hybrid`` or ``cloud`` (see
             :mod:`gaia.run_modes`). A record: the running chat model decides.
-        run_profiles: The chat model each run mode uses when it differs from
+        run_profiles: Local's and Cloud's chat models when they differ from
             that mode's default (mode -> ``{"chat": model id}``).
         reduced_motion: Turn off the terminal UI's animations — the shimmer on
             the live status line, a pending prompt's pulse, and the spinner.

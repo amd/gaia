@@ -3,7 +3,7 @@
 
 /** AI providers and models, run modes and features (the TUI's /provider). */
 
-import type { ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, ConnectProviderBody, RunModeId, RunModesView, HarnessUpdate, HarnessView } from '../types';
+import type { ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, ConnectProviderBody, HybridPolicy, RunModeId, RunModesView, HarnessUpdate, HarnessView } from '../types';
 import type { ContextCap } from '../types/contextCap';
 import { ApiError, apiFetch } from './api';
 
@@ -92,7 +92,7 @@ export async function selectModel(model: string): Promise<ActiveModel> {
     return apiFetch('POST', '/providers/select', { model });
 }
 
-// -- Run modes: Local or Cloud ---------------------------------------------------
+// -- Run modes: Local, Hybrid or Cloud -------------------------------------------
 
 export async function getRunModes(): Promise<RunModesView> {
     return apiFetch('GET', '/run-modes');
@@ -106,6 +106,11 @@ export async function selectRunMode(mode: RunModeId): Promise<RunModesView> {
 /** Set a mode's chat model; in the mode in use this switches the model now. */
 export async function updateRunMode(mode: RunModeId, chat: string): Promise<RunModesView> {
     return apiFetch('PUT', `/run-modes/${mode}`, { chat });
+}
+
+/** Set Hybrid's weak model, strong model and/or routing policy; each model is checked first. */
+export async function updateHybrid(change: { weak?: string; strong?: string; policy?: HybridPolicy }): Promise<RunModesView> {
+    return apiFetch('PUT', '/run-modes/hybrid', change);
 }
 
 export async function resetRunMode(mode: RunModeId): Promise<RunModesView> {

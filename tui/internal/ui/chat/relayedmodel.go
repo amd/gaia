@@ -223,8 +223,8 @@ func checkHybridSwitch(ctx context.Context, sw client.TurnModelSwitcher, base st
 			provider = strings.SplitN(r.Model, ".", 2)[0]
 		}
 		if _, err := checkRelayedSwitch(ctx, sw, base, provider, r.Model); err != nil {
-			return "", fmt.Errorf("hybrid's %s model %s can't be used: %s. Choose another with "+
-				"`gaia config set %s <id>` — `gaia gateway models` lists the gateway's",
+			return "", fmt.Errorf("hybrid's %s model %s can't be used: %s. Choose another in the "+
+				"Agent UI under Settings › Run mode, or with `gaia config set %s <id>`",
 				r.Role, r.Model, strings.TrimSuffix(err.Error(), "."), r.Key)
 		}
 	}

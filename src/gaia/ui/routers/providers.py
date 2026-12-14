@@ -2392,8 +2392,25 @@ def _local_report(models: List[Dict[str, Any]], db: ChatDatabase) -> Dict[str, A
 def require_runnable(model_id: str) -> bool:
     """Raise the HTTP error that says why *model_id* can't run now.
 
-    Returns whether it runs in the cloud.
+    Returns whether it runs in the cloud. ``hybrid`` can run when every model
+    it routes to can; it "runs in the cloud" when the model it starts on does.
     """
+    if is_hybrid_model(model_id):
+        from gaia.llm.hybrid import HybridSettings
+
+        try:
+            settings = HybridSettings.load()
+        except HybridConfigError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        for routed in dict.fromkeys(
+            (settings.cheap_model, settings.strong_model, settings.classifier_model)
+        ):
+            _require_one_runnable(routed)
+        return _is_cloud(settings.cheap_model)
+    return _require_one_runnable(model_id)
+
+
+def _require_one_runnable(model_id: str) -> bool:
     refuse_blocked_cloud_model(model_id)
     cloud = _is_cloud(model_id)
     from gaia.config import GaiaConfigError
@@ -2428,23 +2445,24 @@ def _save_pick(model_id: str, leaving: Optional[str]) -> None:
     """Remember *model_id* as the model chat reopens on, and the run mode it sets.
 
     *leaving* is the model chat ran until now. When the pick changes the run
-    mode, the mode being left keeps *leaving*, so going back reopens on it.
+    mode, a Local or Cloud mode being left keeps *leaving*, so going back
+    reopens on it.
     """
     from gaia.config import GaiaConfig, GaiaConfigError
-    from gaia.run_modes import mode_for, record_pick, with_chat
+    from gaia.run_modes import PROFILE_MODES, record_pick, with_chat
 
     try:
         try:
-            remote: Optional[bool] = _is_cloud_model(model_id)
+            mode: Optional[str] = _run_mode_of(model_id)
         except ProviderError as e:
             # A Custom model ID saves with no model server up; the mode is read
             # off the model in use, so only its bookkeeping waits.
             logger.info("Saving %s without its run mode: %s", model_id, e)
-            remote = None
+            mode = None
         left = None
-        if leaving and remote is not None:
+        if leaving and mode is not None:
             try:
-                left = _is_cloud_model(leaving)
+                left = _run_mode_of(leaving)
             except ProviderError as e:
                 # Bookkeeping for the mode being left; never a reason to refuse the pick.
                 logger.info("Not remembering %s for its run mode: %s", leaving, e)
@@ -2452,13 +2470,13 @@ def _save_pick(model_id: str, leaving: Optional[str]) -> None:
         def _apply(doc: dict) -> None:
             doc["last_provider"] = provider_of(model_id)
             doc["last_model"] = model_id
-            if remote is None:
+            if mode is None:
                 return
-            if left is not None and left != remote:
+            if left in PROFILE_MODES and left != mode:
                 doc["run_profiles"] = with_chat(
-                    doc.get("run_profiles") or {}, mode_for(left), leaving
+                    doc.get("run_profiles") or {}, left, leaving
                 )
-            record_pick(doc, model_id, remote)
+            record_pick(doc, model_id, mode)
 
         GaiaConfig.edit_doc(_apply)
     except (GaiaConfigError, HybridConfigError) as e:
@@ -2466,6 +2484,15 @@ def _save_pick(model_id: str, leaving: Optional[str]) -> None:
             f"The model choice was not saved: {e} Then pick the model again.",
             500,
         ) from e
+
+
+def _run_mode_of(model_id: str) -> str:
+    """The run mode *model_id* puts GAIA in; ProviderError when that can't be read."""
+    from gaia.run_modes import mode_for, mode_of
+
+    if is_hybrid_model(model_id):
+        return mode_of(model_id, False)
+    return mode_for(_is_cloud_model(model_id))
 
 
 class SelectModelRequest(BaseModel):
@@ -2490,6 +2517,14 @@ def select_model(
         cloud = require_runnable(model_id)
     except GaiaConfigError as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
+    return switch_to(model_id, cloud, db)
+
+
+def switch_to(model_id: str, cloud: bool, db: ChatDatabase) -> Dict[str, Any]:
+    """Make *model_id*, already checked runnable, the model new turns run.
+
+    *cloud* is whether it starts in the cloud; a local one is loaded now.
+    """
     from gaia import harness_modes
 
     from . import harness as features

@@ -631,7 +631,12 @@ function runModeCapabilities(cloud: boolean): unknown[] {
 }
 
 /** GET /api/run-modes: *active* is in use; a *cloudChat* other than GLM counts as customized. */
-export function runModes(active: 'local' | 'cloud', cloudChat = 'fireworks.glm-5p3-flash', localChat = 'Gemma-4-E4B-it-GGUF'): unknown {
+export function runModes(
+    active: 'local' | 'hybrid' | 'cloud',
+    cloudChat = 'fireworks.glm-5p3-flash',
+    localChat = 'Gemma-4-E4B-it-GGUF',
+    hybrid: { unavailable?: 'agent' | null; policy?: 'quality' | 'balanced' } = {},
+): unknown {
     const chat = (model: string, cloud: boolean, fallback: string) => ({
         model,
         display_name: cloud ? model.split('.').slice(1).join('.') : model,
@@ -641,11 +646,28 @@ export function runModes(active: 'local' | 'cloud', cloudChat = 'fireworks.glm-5
         default_display_name: cloud ? fallback.split('.').slice(1).join('.') : fallback,
         customized: model !== fallback,
     });
+    const local = chat(localChat, false, 'Gemma-4-E4B-it-GGUF');
+    const cloud = chat(cloudChat, true, 'fireworks.glm-5p3-flash');
+    const policy = hybrid.policy ?? 'quality';
     return {
         active,
         modes: [
-            { id: 'local', active: active === 'local', chat: chat(localChat, false, 'Gemma-4-E4B-it-GGUF'), capabilities: runModeCapabilities(false) },
-            { id: 'cloud', active: active === 'cloud', chat: chat(cloudChat, true, 'fireworks.glm-5p3-flash'), capabilities: runModeCapabilities(true) },
+            { id: 'local', active: active === 'local', chat: local, unavailable: null, capabilities: runModeCapabilities(false) },
+            {
+                id: 'hybrid',
+                active: active === 'hybrid',
+                chat: { ...chat('hybrid', false, 'hybrid'), display_name: 'Hybrid', customized: policy !== 'quality' },
+                unavailable: hybrid.unavailable ?? null,
+                routing: {
+                    weak: { ...local, remote: false },
+                    strong: { ...cloud, remote: true },
+                    policy,
+                    policies: ['quality', 'balanced'],
+                    default_policy: 'quality',
+                },
+                capabilities: runModeCapabilities(false),
+            },
+            { id: 'cloud', active: active === 'cloud', chat: cloud, unavailable: null, capabilities: runModeCapabilities(true) },
         ],
     };
 }

@@ -257,6 +257,26 @@ def test_a_refused_switch_names_the_setting(monkeypatch):
     assert not agent.hybrid_router.escalated
 
 
+def test_a_switch_that_fails_without_a_status_still_names_hybrid_and_the_fix(
+    monkeypatch,
+):
+    from gaia.llm.hybrid import HybridModelError
+
+    def unknown(target):
+        # What Lemonade says when a cloud model's provider has no key.
+        raise RuntimeError(f"Unknown Lemonade model '{target}'.")
+
+    agent, _, _, _ = _agent(
+        monkeypatch, [_label("find_defects", 4, "high")], switch=unknown
+    )
+    with pytest.raises(HybridModelError) as excinfo:
+        agent.process_query("Review this for SQL injection before I merge it.")
+    message = str(excinfo.value)
+    assert message.startswith(f"Hybrid sent this turn to its strong model {STRONG}")
+    assert "Settings › Run mode" in message
+    assert not agent.hybrid_router.escalated
+
+
 def test_a_degraded_classifier_warns_in_the_turn(monkeypatch):
     for _ in range(hybrid.DEGRADED_AFTER):
         agent, _, _, _ = _agent(monkeypatch, ["not json"])
@@ -362,3 +382,16 @@ def test_an_undecidable_turn_drops_the_previous_route(monkeypatch):
     with pytest.raises(hybrid.HybridConfigError):
         agent.process_query("And again.")
     assert agent.last_route is None
+
+
+def test_a_hybrid_route_failure_reaches_the_user_as_written():
+    from gaiapy import server as server_mod
+
+    from gaia.llm.hybrid import HybridModelError
+
+    message = "Hybrid sent this turn to its strong model x, which can't run: gone. To fix, do y."
+    # Not "HybridModelError: ...": the message is written for the person reading it.
+    assert (
+        server_mod._terminal_error_detail(HybridModelError(message), "agent_ui")
+        == message
+    )

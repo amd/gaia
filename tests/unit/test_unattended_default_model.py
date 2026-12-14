@@ -195,8 +195,9 @@ def test_a_missing_last_model_points_at_the_app_not_default_model(
 
 # --- a ``hybrid`` pick routes each scheduled run, as a chat turn does -------
 
-CHEAP = "amd.DeepSeek-V4.1-Flash"
-STRONG = "amd.Claude-Opus-5-5"
+# hybrid's defaults: this PC's local model, and DeepSeek V4.1 Flash on Fireworks AI.
+CHEAP = "Gemma-4-E4B-it-GGUF"
+STRONG = "fireworks.deepseek-v4p1-flash"
 
 
 @pytest.fixture
@@ -217,6 +218,7 @@ def classifier(monkeypatch):
             "kind": kind,
             "difficulty": difficulty,
             "stakes": stakes,
+            "needs_tools": False,
             "reason": "r",
             "format": hybrid.FORMAT_JSON,
         }

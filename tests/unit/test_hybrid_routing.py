@@ -34,9 +34,15 @@ STRONG = "amd.Claude-Strong"
 CLASSIFIER = "amd.Classifier"
 
 
-def _label(kind="write_prose", difficulty=1, stakes="low", reason="r"):
+def _label(kind="write_prose", difficulty=1, stakes="low", reason="r", **extra):
     return json.dumps(
-        {"kind": kind, "difficulty": difficulty, "stakes": stakes, "reason": reason}
+        {
+            "kind": kind,
+            "difficulty": difficulty,
+            "stakes": stakes,
+            "reason": reason,
+            **extra,
+        }
     )
 
 
@@ -257,8 +263,83 @@ def test_valid_label_parses_and_reason_is_optional():
         "kind": "change_code",
         "difficulty": 2,
         "stakes": "low",
+        "needs_tools": None,
         "reason": "",
     }
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_needs_tools_is_read_when_it_is_a_boolean(value):
+    label = parse_label(_label(needs_tools=value))
+    assert label["needs_tools"] is value
+
+
+@pytest.mark.parametrize("value", ["false", 0, None])
+def test_needs_tools_that_is_not_a_boolean_is_unknown(value):
+    assert parse_label(_label(needs_tools=value))["needs_tools"] is None
+
+
+# --- small weak models -------------------------------------------------------
+
+SMALL = "Qwen3.5-2B-GGUF"
+
+
+@pytest.mark.parametrize(
+    "kind,difficulty,needs_tools,policy,cheap",
+    [
+        ("answer_question", 1, False, "quality", True),
+        ("write_prose", 2, False, "quality", True),
+        ("write_prose", 3, False, "quality", False),
+        ("write_prose", 3, False, "balanced", True),
+        ("answer_question", 1, True, "quality", False),
+        ("answer_question", 1, None, "quality", False),
+        ("operate_tools", 1, False, "balanced", False),
+        ("analyze_data", 1, False, "quality", False),
+        ("change_code", 1, False, "balanced", False),
+    ],
+)
+def test_a_compact_weak_model_keeps_only_talk_and_general_knowledge(
+    kind, difficulty, needs_tools, policy, cheap
+):
+    assert (
+        runs_cheap(
+            kind, difficulty, "low", policy, compact=True, needs_tools=needs_tools
+        )
+        is cheap
+    )
+
+
+def test_a_compact_weak_model_never_takes_high_stakes():
+    assert not runs_cheap(
+        "answer_question", 1, "high", "balanced", compact=True, needs_tools=False
+    )
+
+
+def test_a_full_weak_model_ignores_needs_tools():
+    assert runs_cheap("operate_tools", 2, "low", needs_tools=True)
+
+
+@pytest.mark.parametrize(
+    "cheap_model,needs_tools,expected",
+    [
+        (SMALL, False, SMALL),
+        (SMALL, True, STRONG),
+        ("Qwen4-35B-A3B-GGUF", True, "Qwen4-35B-A3B-GGUF"),
+    ],
+)
+def test_the_router_applies_the_rule_by_the_weak_models_tier(
+    cheap_model, needs_tools, expected
+):
+    client = FakeClient(_label("answer_question", 1, needs_tools=needs_tools))
+    router = HybridRouter(
+        HybridSettings(
+            cheap_model=cheap_model, strong_model=STRONG, classifier_model=CLASSIFIER
+        ),
+        client_factory=lambda m, u: client,
+    )
+    decision = router.decide("What does the handbook say about exits?")
+    assert decision.model == expected
+    assert decision.needs_tools is needs_tools
 
 
 # --- classifier call shape ---------------------------------------------------
@@ -506,7 +587,7 @@ def test_local_only_refuses_before_the_request_leaves(monkeypatch):
 
 def test_local_only_allows_an_all_local_hybrid(monkeypatch):
     monkeypatch.setattr("gaia.llm.local_only.cloud_blocked", lambda: True)
-    client = FakeClient(_label())
+    client = FakeClient(_label(needs_tools=False))
     router = HybridRouter(
         HybridSettings(
             cheap_model="Gemma-4-E4B-it-GGUF",
@@ -583,6 +664,7 @@ def test_route_record_has_every_field():
         "kind": "change_code",
         "difficulty": 2,
         "stakes": "low",
+        "needs_tools": None,
         "reason": "one-line fix",
         "classified": True,
         "seconds": record["seconds"],
@@ -628,10 +710,11 @@ def test_is_not_hybrid_model(value):
     assert not is_hybrid_model(value)
 
 
-def test_settings_default_to_the_gateway_pair():
+def test_settings_default_to_this_pc_and_deepseek():
     settings = HybridSettings.load(GaiaConfig())
-    assert settings.cheap_model == "amd.DeepSeek-V4.1-Flash"
-    assert settings.strong_model == "amd.Claude-Opus-5-5"
+    # Easy turns stay on this PC; harder ones go to DeepSeek V4.1 Flash.
+    assert settings.cheap_model == "Gemma-4-E4B-it-GGUF"
+    assert settings.strong_model == "fireworks.deepseek-v4p1-flash"
     assert settings.classifier_model == settings.cheap_model
     assert settings.classifier_timeout_s == 15
     assert settings.policy == "quality"
@@ -807,6 +890,7 @@ def test_p_hybrid_records_the_route_and_runs_on_its_model(print_mode_doubles, ca
         "kind",
         "difficulty",
         "stakes",
+        "needs_tools",
         "reason",
         "classified",
         "seconds",
@@ -903,7 +987,14 @@ def test_spending_limit_covers_both_hybrid_models(monkeypatch):
 # --- gaia gateway use hybrid -------------------------------------------------
 
 
-def _gateway_use(monkeypatch, tmp_path, listed):
+#: The gateway pair a gateway user sets; hybrid's defaults are a local and a cloud model.
+GATEWAY_PAIR = {
+    "hybrid_cheap_model": "amd.DeepSeek-V4.1-Flash",
+    "hybrid_strong_model": "amd.Claude-Opus-5-5",
+}
+
+
+def _gateway_use(monkeypatch, tmp_path, listed, saved=GATEWAY_PAIR):
     from argparse import Namespace
     from unittest.mock import MagicMock, patch
 
@@ -912,6 +1003,8 @@ def _gateway_use(monkeypatch, tmp_path, listed):
 
     path = tmp_path / "config.json"
     monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", path)
+    if saved:
+        path.write_text(json.dumps(saved), encoding="utf-8")
     manager = MagicMock()
     manager.list_models.return_value = [GatewayModel(id=m) for m in listed]
     with patch("gaia.llm.gateway.GatewayManager", return_value=manager):
@@ -932,6 +1025,16 @@ def test_gateway_use_hybrid_refuses_an_unlisted_model(monkeypatch, tmp_path, cap
     with pytest.raises(SystemExit):
         _gateway_use(monkeypatch, tmp_path, ["amd.DeepSeek-V4.1-Flash"])
     assert "amd.Claude-Opus-5-5" in capsys.readouterr().err
+    saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert "default_model" not in saved
+
+
+def test_gateway_use_hybrid_needs_gateway_models_set(monkeypatch, tmp_path, capsys):
+    # hybrid's defaults are this PC's model and a Fireworks one, which the gateway can't serve.
+    with pytest.raises(SystemExit):
+        _gateway_use(monkeypatch, tmp_path, ["amd.DeepSeek-V4.1-Flash"], saved=None)
+    err = capsys.readouterr().err
+    assert "Gemma-4-E4B-it-GGUF" in err and "hybrid_cheap_model" in err
     assert not (tmp_path / "config.json").exists()
 
 

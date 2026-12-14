@@ -4,6 +4,7 @@
 package chat
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/amd/gaia/tui/internal/event"
+	"github.com/amd/gaia/tui/internal/lemonade"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 )
 
@@ -72,8 +74,10 @@ func TestModeAloneListsBothModesAndWhichIsInUse(t *testing.T) {
 	for _, want := range []string{
 		"Local · " + modeLocalModel + "  (in use)",
 		"Cloud · Fireworks AI · glm-5p3-flash",
-		"Cloud moves chat only",
-		"/mode local or /mode cloud",
+		// Hybrid's own defaults, not Local's or Cloud's models.
+		"Hybrid · " + lemonade.DefaultHybridCheapModel + ", with harder turns on Fireworks AI · deepseek-v4p1-flash",
+		"Cloud and Hybrid move chat only",
+		"/mode local, /mode hybrid or /mode cloud",
 	} {
 		if !strings.Contains(got.Content, want) {
 			t.Errorf("listing lacks %q:\n%s", want, got.Content)
@@ -120,10 +124,10 @@ func TestTheModeInUseIsNotSwitchedAgain(t *testing.T) {
 
 func TestAnUnknownModeNamesTheValidOnes(t *testing.T) {
 	m, c := modeChat(t, modeLocalModel, false, savedModes())
-	updated, _ := m.submit("/mode hybrid")
+	updated, _ := m.submit("/mode turbo")
 	m = updated.(ChatModel)
 	got := lastMessage(m)
-	if got.Role != RoleError || !strings.Contains(got.Content, "/mode local or /mode cloud") || len(c.sent) != 0 {
+	if got.Role != RoleError || !strings.Contains(got.Content, "/mode local, /mode hybrid or /mode cloud") || len(c.sent) != 0 {
 		t.Fatalf("got %q (%s), sent %q", got.Content, got.Role, c.sent)
 	}
 }
@@ -199,5 +203,67 @@ func TestCloudIsRefusedUnderLocalOnly(t *testing.T) {
 	m = updated.(ChatModel)
 	if listing := lastMessage(m).Content; strings.Contains(listing, "/mode cloud") {
 		t.Errorf("the listing still offers /mode cloud under Local only:\n%s", listing)
+	}
+}
+
+// readHybridKeys is what /mode hybrid wrote to the test's config.json.
+func readHybridKeys(t *testing.T) map[string]any {
+	t.Helper()
+	path := lemonade.ConfigPathFrom(os.Getenv, os.UserHomeDir)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("no config.json at %s: %v", path, err)
+	}
+	doc := map[string]any{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+func TestHybridSwitchesThroughModelAndWritesNothingItself(t *testing.T) {
+	t.Setenv("GAIA_HOME", t.TempDir())
+	m, c := modeChat(t, modeLocalModel, false, savedModes())
+	updated, cmd := m.submit("/mode hybrid")
+	m = updated.(ChatModel)
+	dispatch(t, cmd)
+	if len(c.sent) != 1 || c.sent[0] != "/model hybrid" {
+		t.Fatalf("sent %q, want one /model hybrid", c.sent)
+	}
+	// Hybrid's models are its own settings; switching to it doesn't rewrite them.
+	if _, err := os.Stat(lemonade.ConfigPathFrom(os.Getenv, os.UserHomeDir)); err == nil {
+		t.Errorf("/mode hybrid wrote config.json: %v", readHybridKeys(t))
+	}
+}
+
+func TestHybridIsRefusedOnFastAndLight(t *testing.T) {
+	t.Setenv("GAIA_HOME", t.TempDir())
+	m := gaiacppChat(t).WithRunModes(func() (preflight.RunModeState, error) { return savedModes(), nil })
+	m = feed(t, m, event.CanonicalStatusEvent{Type: "status", ModelID: modeLocalModel, ModelDisplay: modeLocalModel, ModelBackend: "lemonade"})
+	updated, _ := m.submit("/mode hybrid")
+	m = updated.(ChatModel)
+	got := lastMessage(m)
+	if got.Role != RoleError || !strings.Contains(got.Content, "Full-featured") || m.streaming {
+		t.Fatalf("got %q (%s), streaming=%v", got.Content, got.Role, m.streaming)
+	}
+	if _, err := os.Stat(lemonade.ConfigPathFrom(os.Getenv, os.UserHomeDir)); err == nil {
+		t.Error("a refused /mode hybrid still wrote config.json")
+	}
+}
+
+func TestTheHeaderSaysHybridAndWhereTheLastTurnRan(t *testing.T) {
+	state := savedModes()
+	state.HybridCheap, state.HybridStrong = "Qwen3.5-4B-GGUF", "fireworks.deepseek-v4p1-flash"
+	m, _ := modeChat(t, "hybrid", true, state)
+	if h := ansi.Strip(m.renderModelChip()); h != " │ Hybrid" {
+		t.Errorf("before a turn, header = %q", h)
+	}
+	updated, _ := m.submit("/mode")
+	if got := lastMessage(updated.(ChatModel)).Content; !strings.Contains(got, "Hybrid · Qwen3.5-4B-GGUF, with harder turns on Fireworks AI · deepseek-v4p1-flash  (in use)") {
+		t.Errorf("listing does not mark Hybrid in use:\n%s", got)
+	}
+	updated, _ = m.submit("/mode hybrid")
+	if got := lastMessage(updated.(ChatModel)).Content; !strings.Contains(got, "Already in Hybrid") {
+		t.Errorf("got %q", got)
 	}
 }

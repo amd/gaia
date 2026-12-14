@@ -9,7 +9,7 @@ You choose which model answers, the app tells you where each chat goes, and GAIA
 
 ## Choose where GAIA runs
 
-Pick **Local** to keep chat on this PC, or **Cloud** to send chat to a provider such as Fireworks AI. The chip beside Send in the message box shows the current choice; click it to switch.
+Pick **Local** to keep chat on this PC, **Cloud** to send chat to a provider such as Fireworks AI, or **Hybrid** to answer here and hand harder turns to the cloud. The chip beside Send in the message box shows the current choice; click it to switch.
 
 <AccordionGroup>
 
@@ -18,16 +18,18 @@ Pick **Local** to keep chat on this PC, or **Cloud** to send chat to a provider 
 | Mode | Chat | Everything else |
 |---|---|---|
 | **Local** | A model on this PC | On this PC |
+| **Hybrid** | Its weak model (by default this PC's), with harder turns on its strong model (by default DeepSeek V4.1 Flash on Fireworks AI) | On this PC |
 | **Cloud** | Fireworks AI, or another provider you connected | On this PC |
 
-Cloud moves chat only. Reading images, transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in both modes: Fireworks AI doesn't offer speech or image creation, and GAIA hasn't tested the rest there yet.
+Cloud and Hybrid move chat only. Reading images, transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in both modes: Fireworks AI doesn't offer speech or image creation, and GAIA hasn't tested the rest there yet.
 
 </Accordion>
 
 <Accordion title="How switching behaves">
 
-- **Each mode remembers its own chat model.** Open a mode in the menu (the arrow beside it) to pick from its models; picking one under the other mode switches to that mode too.
-- **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key; Local needs its model downloaded. The menu says which, and what to do.
+- **Each mode remembers its own models.** Open Local or Cloud in the menu (the arrow beside it) to pick from its models; picking one under another mode switches to that mode too. Hybrid's two models are its own, set in **Settings → Run mode**, and changing Local's or Cloud's model doesn't touch them.
+- **How Hybrid picks a model.** Before each turn, the weak model reads the request and labels it: what kind of work, how hard, and how costly a wrong answer would be. Easy, low-stakes turns stay on the weak model; code changes, investigations, plans and anything high-stakes go to the strong one. A small weak model, such as Qwen3.5 or Gemma 4 E4B, keeps less: only conversation and questions it can answer from general knowledge. A turn that needs your files, documents, the web or a command goes to the strong model. Once a chat sends a turn to the strong model, its later turns stay there, so the conversation isn't split across two models. A request the weak model can't label goes to the strong one. With the weak model on this PC, as by default, the deciding happens here too, so a turn kept here never leaves it. Hybrid needs the Full-featured agent: Fast and light runs one model per chat.
+- **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key; Local needs its model downloaded; Hybrid needs both of its models ready: a key for a cloud one, a download for a local one. The menu says which, and what to do.
 - **GAIA never changes mode on its own.** If a cloud reply fails, it says so; it doesn't answer from a local model instead.
 - While GAIA is answering, a switch waits for your next message, and the chip shows what comes next.
 
@@ -35,9 +37,9 @@ Cloud moves chat only. Reading images, transcribing audio, reading aloud, creati
 
 <Accordion title="Run mode settings and the terminal UI">
 
-**Settings → Run mode** (the sliders button beside the chip, or **Customize…** in the menu) shows both modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC and Cloud back on GAIA's first recommended Fireworks model.
+**Settings → Run mode** (the sliders button beside the chip, or **Customize…** in the menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC and Cloud back on GAIA's first recommended Fireworks model. Hybrid's card has its own settings: a **Weak model** and a **Strong model**, each chosen from every model on this PC and every model your cloud providers offer (GLM 5.3 Flash is there beside DeepSeek), and its **Routing**: **Quality**, the default, sends every code change to the strong model; **Balanced** keeps routine code changes on the weak one too. Its Reset puts back this PC's model as weak, DeepSeek V4.1 Flash as strong, and Quality. A change reaches open chats on their next turn, and starts their routing over: a chat that had moved to the strong model is judged afresh.
 
-The mode follows the model. If you pick a cloud model under **Settings → Agent & model** or in the terminal UI, the chip says Cloud the next time you look. The terminal UI switches modes with `/mode local` and `/mode cloud` and saves the same choice; see [the TUI guide](/guides/tui). [Local only](#privacy) blocks Cloud entirely.
+The mode follows the model. If you pick a cloud model under **Settings → Agent & model** or in the terminal UI, the chip says Cloud the next time you look. The terminal UI switches modes with `/mode local`, `/mode hybrid` and `/mode cloud` and saves the same choice; see [the TUI guide](/guides/tui). [Local only](#privacy) blocks Cloud entirely.
 
 </Accordion>
 

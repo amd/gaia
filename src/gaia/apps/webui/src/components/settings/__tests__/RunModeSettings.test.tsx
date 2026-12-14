@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings › Run mode: both modes, what serves each capability, customize and reset. */
+/** Settings › Run mode: each mode, what serves each capability, customize and reset. */
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,7 +52,7 @@ beforeEach(() => {
     mockedApi.listSessions.mockResolvedValue({ sessions: [], total: 0 });
 });
 
-const card = async (name: 'Local' | 'Cloud') => screen.findByRole('region', { name: new RegExp(`^${name}`) });
+const card = async (name: 'Local' | 'Hybrid' | 'Cloud') => screen.findByRole('region', { name: new RegExp(`^${name}`) });
 
 describe('RunModeSettings', () => {
     it('shows both modes, marks the one in use, and says what serves each capability', async () => {
@@ -275,4 +275,112 @@ describe('RunModeSettings', () => {
             }
         },
     );
+});
+
+describe('RunModeSettings Hybrid', () => {
+    const select = (card: HTMLElement, label: string) => within(card).getByLabelText(label) as HTMLSelectElement;
+
+    it('has its own weak and strong models, each chosen from every local and cloud model', async () => {
+        render(<RunModeSettings />);
+        const hybrid = await card('Hybrid');
+        expect(within(hybrid).getByText(/The weak model decides which/)).toBeInTheDocument();
+        const weak = select(hybrid, 'Weak model');
+        const strong = select(hybrid, 'Strong model');
+        await waitFor(() => expect(weak.value).toBe(GEMMA));
+        expect(strong.value).toBe(DEEPSEEK);
+        // Both lists hold this PC's downloaded models and the cloud provider's.
+        for (const list of [weak, strong]) {
+            const groups = Array.from(list.querySelectorAll('optgroup')).map((g) => g.label);
+            expect(groups).toEqual(['On this PC', 'Fireworks AI']);
+            const values = Array.from(list.querySelectorAll('option')).map((o) => o.value);
+            expect(values).toEqual(expect.arrayContaining([GEMMA, QWEN, DEEPSEEK, GLM]));
+        }
+        expect(within(hybrid).getByText('Takes code changes, investigations, plans and anything high-stakes.')).toBeInTheDocument();
+    });
+
+    it("saves a new strong model as Hybrid's own, leaving Cloud alone", async () => {
+        mockedApi.updateHybrid.mockResolvedValue(
+            runModesView('local', { local: GEMMA, cloud: DEEPSEEK }, {}, { strong: { model: GLM, display_name: GLM, customized: true } }),
+        );
+        render(<RunModeSettings />);
+        const hybrid = await card('Hybrid');
+        await waitFor(() => expect(select(hybrid, 'Strong model').value).toBe(DEEPSEEK));
+        fireEvent.change(select(hybrid, 'Strong model'), { target: { value: GLM } });
+        await waitFor(() => expect(mockedApi.updateHybrid).toHaveBeenCalledWith({ strong: GLM }));
+        expect(mockedApi.updateRunMode).not.toHaveBeenCalled();
+        await waitFor(() => expect(select(hybrid, 'Strong model').value).toBe(GLM));
+    });
+
+    it('lets a cloud model be the weak one', async () => {
+        mockedApi.updateHybrid.mockResolvedValue(runModesView('local', { local: GEMMA, cloud: DEEPSEEK }));
+        render(<RunModeSettings />);
+        const hybrid = await card('Hybrid');
+        await waitFor(() => expect(select(hybrid, 'Weak model').value).toBe(GEMMA));
+        fireEvent.change(select(hybrid, 'Weak model'), { target: { value: GLM } });
+        await waitFor(() => expect(mockedApi.updateHybrid).toHaveBeenCalledWith({ weak: GLM }));
+    });
+
+    it('switches with Use Hybrid through the run-mode switch', async () => {
+        mockedApi.selectRunMode.mockResolvedValue(runModesView('hybrid', { local: GEMMA, cloud: DEEPSEEK }));
+        render(<RunModeSettings />);
+        const hybrid = await card('Hybrid');
+        await waitFor(() => expect(within(hybrid).getByRole('button', { name: 'Use Hybrid' })).toBeEnabled());
+        fireEvent.click(within(hybrid).getByRole('button', { name: 'Use Hybrid' }));
+        await waitFor(() => expect(mockedApi.selectRunMode).toHaveBeenCalledWith('hybrid'));
+        expect(await within(await card('Hybrid')).findByText('In use')).toBeInTheDocument();
+    });
+
+    it('sets the routing policy, and Reset puts every Hybrid setting back', async () => {
+        mockedApi.updateHybrid.mockResolvedValue(
+            runModesView('local', { local: GEMMA, cloud: DEEPSEEK }, {}, { policy: 'balanced' }),
+        );
+        mockedApi.resetRunMode.mockResolvedValue(runModesView('local', { local: GEMMA, cloud: DEEPSEEK }));
+        render(<RunModeSettings />);
+        const hybrid = await card('Hybrid');
+        expect(within(hybrid).getByRole('button', { name: /Reset to defaults/ })).toBeDisabled();
+        fireEvent.change(within(hybrid).getByLabelText('Routing'), { target: { value: 'balanced' } });
+        await waitFor(() => expect(mockedApi.updateHybrid).toHaveBeenCalledWith({ policy: 'balanced' }));
+        const reset = within(await card('Hybrid')).getByRole('button', { name: /Reset to defaults/ });
+        await waitFor(() => expect(reset).toBeEnabled());
+        expect(reset).toHaveAttribute('title', expect.stringContaining('DeepSeek V4.1 Flash as strong'));
+        fireEvent.click(reset);
+        await waitFor(() => expect(mockedApi.resetRunMode).toHaveBeenCalledWith('hybrid'));
+    });
+
+    it('says Hybrid needs the Full-featured agent on Fast and light, and offers no switch', async () => {
+        mockedApi.getRunModes.mockResolvedValue(runModesView('local', { local: GEMMA, cloud: DEEPSEEK }, {}, { unavailable: 'agent' }));
+        render(<RunModeSettings />);
+        const hybrid = await card('Hybrid');
+        expect(within(hybrid).getByText(/Fast and light runs one model per chat/)).toBeInTheDocument();
+        expect(within(hybrid).getByRole('button', { name: 'Use Hybrid' })).toBeDisabled();
+        fireEvent.click(within(hybrid).getByRole('button', { name: 'Open Agent & model' }));
+        expect(useChatStore.getState().settingsSection).toBe('model');
+    });
+
+    it('asks for a Fireworks AI key while a cloud model is in the pair', async () => {
+        serve({ ...FIREWORKS, models_discovered: false });
+        render(<RunModeSettings />);
+        const hybrid = await card('Hybrid');
+        expect(await within(hybrid).findByText('Cloud needs a Fireworks AI key before it can be used.')).toBeInTheDocument();
+        expect(within(hybrid).getByRole('button', { name: 'Use Hybrid' })).toBeDisabled();
+    });
+
+    it('needs no key when both of its models are on this PC', async () => {
+        serve({ ...FIREWORKS, models_discovered: false });
+        mockedApi.getRunModes.mockResolvedValue(runModesView('local', { local: GEMMA, cloud: DEEPSEEK }, {}, {
+            strong: { model: QWEN, display_name: QWEN, provider: 'local', provider_name: null, remote: false },
+        }));
+        render(<RunModeSettings />);
+        const hybrid = await card('Hybrid');
+        await waitFor(() => expect(within(hybrid).getByRole('button', { name: 'Use Hybrid' })).toBeEnabled());
+        expect(within(hybrid).queryByText(/needs a Fireworks AI key/)).not.toBeInTheDocument();
+    });
+
+    it('says a weak model that is not downloaded must be downloaded first', async () => {
+        serve(FIREWORKS, [model(GEMMA, { downloaded: false })]);
+        render(<RunModeSettings />);
+        const hybrid = await card('Hybrid');
+        expect(await within(hybrid).findByText(`${GEMMA} isn't downloaded yet, so Local can't be used.`)).toBeInTheDocument();
+        expect(within(hybrid).getByRole('button', { name: 'Use Hybrid' })).toBeDisabled();
+    });
 });

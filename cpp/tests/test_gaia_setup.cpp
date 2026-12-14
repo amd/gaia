@@ -464,7 +464,7 @@ TEST_F(GaiaSetup, HybridRunsOnItsCheapModel) {
     EXPECT_EQ(resolveHybridModel("hybrid"), "amd.DeepSeek-V4.1-Flash");
 
     writeConfig({{"default_model", "hybrid"}});
-    EXPECT_EQ(resolveGaiaModel(), "amd.DeepSeek-V4.1-Flash");
+    EXPECT_EQ(resolveGaiaModel(), "Gemma-4-E4B-it-GGUF");
     writeConfig({{"default_model", "hybrid"}, {"hybrid_cheap_model", "amd.Other"}});
     EXPECT_EQ(resolveGaiaModel(), "amd.Other");
     EXPECT_EQ(resolveHybridModel(" Hybrid "), "amd.Other");

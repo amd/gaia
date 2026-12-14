@@ -109,14 +109,14 @@ class TestSessionInferenceLocation:
 
 
 class TestHybridSessionLocation:
-    """``hybrid`` is not a local model id: it routes to cloud models by default."""
+    """``hybrid`` is not a local model id: its strong model is a cloud one by default."""
 
     def test_hybrid_session_is_remote(self):
         loc = session_inference_location(
             _session("hybrid"), None, registry=_Registry([])
         )
         assert loc.remote is True
-        assert loc.provider == "amd"
+        assert loc.provider == "fireworks"
         assert loc.model == "hybrid"
 
     def test_hybrid_override_is_remote(self):

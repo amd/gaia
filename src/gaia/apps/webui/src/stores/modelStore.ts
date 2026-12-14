@@ -184,6 +184,13 @@ export const useModelStore = create<ModelState>((set, get) => ({
     select: async (model) => {
         forgetModelChecks();
         clearRestoreRetry();
+        if (isHybridModel(model)) {
+            // Hybrid is a run mode: switching points it at Local's and Cloud's models first.
+            await api.selectRunMode('hybrid');
+            await syncModelAfterSettingChange(get().active?.model);
+            set({ restoreNotice: null });
+            return;
+        }
         const active = await api.selectModel(model);
         dismissedRestore = null;
         // Sessions name the model they run; refetch so the chip doesn't lag a poll behind.
@@ -249,6 +256,13 @@ export const useModelStore = create<ModelState>((set, get) => ({
         set({ pickLoad: null });
     },
 }));
+
+/** gaia.llm.hybrid.HYBRID_MODEL_ID: each turn runs on a local or a cloud model. */
+export const HYBRID_MODEL_ID = 'hybrid';
+
+export function isHybridModel(model: string | null | undefined): boolean {
+    return (model ?? '').trim().toLowerCase() === HYBRID_MODEL_ID;
+}
 
 /**
  * A setting changed the model outside the picker (a custom model id, Local only):

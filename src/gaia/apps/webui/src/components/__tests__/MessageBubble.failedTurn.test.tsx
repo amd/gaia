@@ -107,6 +107,15 @@ describe('describeFailedTurn', () => {
         expect(describeFailedTurn('Turn it off under Settings › Developer › Dynamic tools.').sections).toEqual(['developer']);
     });
 
+    it("shows Hybrid's route failure as written, with a button for Run mode and Agent & model", () => {
+        const text = "Hybrid sent this turn to its strong model fireworks.deepseek-v4p1-flash, which can't be used: "
+            + "Unknown Lemonade model 'fireworks.deepseek-v4p1-flash'. To fix, connect its provider (add the key) under "
+            + 'Settings › Agent & model, or choose another strong model under Settings › Run mode.';
+        const turn = describeFailedTurn(text);
+        expect(turn.raw).toBe(false);
+        expect(turn.sections).toEqual(['model', 'mode']);
+    });
+
     it('puts an exception dump under Details', () => {
         expect(describeFailedTurn('RuntimeError: boom').raw).toBe(true);
         expect(describeFailedTurn('RuntimeError: boom').kind).toBe('unknown');

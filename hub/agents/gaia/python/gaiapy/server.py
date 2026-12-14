@@ -980,9 +980,14 @@ def _terminal_error_detail(exc: BaseException, surface: str) -> str:
     """
     from gaiapy.stdio import model_server_failure, model_server_message
 
+    from gaia.llm.hybrid import HybridModelError
+
     typed = model_server_failure(exc)
     if typed is not None:
         return model_server_message(typed, surface)
+    if isinstance(exc, HybridModelError):
+        # Already says which model hybrid picked and how to fix it.
+        return surface_wording(str(exc), surface)
     return f"{type(exc).__name__}: {exc}"
 
 

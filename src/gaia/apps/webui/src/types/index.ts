@@ -1092,7 +1092,7 @@ export interface ActiveModel {
 }
 
 /** Where GAIA runs: everything on this PC, or chat in the cloud. */
-export type RunModeId = 'local' | 'cloud';
+export type RunModeId = 'local' | 'hybrid' | 'cloud';
 
 /** A capability other than chat, and what serves it in a run mode. */
 export interface RunModeCapability {
@@ -1122,8 +1122,24 @@ export interface RunMode {
         /** The chat model differs from this mode's default. */
         customized: boolean;
     };
+    /** `agent` when the agent in use can't run this mode (Hybrid on Fast and light). */
+    unavailable: 'agent' | null;
+    /** Hybrid only: its own weak and strong models, and how it picks between them. */
+    routing?: RunModeRouting;
     capabilities: RunModeCapability[];
 }
+
+/** Hybrid's own settings: a weak model, a strong one, and the policy that picks between them. */
+export interface RunModeRouting {
+    weak: RunMode['chat'] & { remote: boolean };
+    strong: RunMode['chat'] & { remote: boolean };
+    policy: HybridPolicy;
+    policies: HybridPolicy[];
+    default_policy: HybridPolicy;
+}
+
+/** gaia.llm.hybrid.POLICIES: quality keeps code changes on the cloud model. */
+export type HybridPolicy = 'quality' | 'balanced';
 
 export interface RunModesView {
     active: RunModeId;

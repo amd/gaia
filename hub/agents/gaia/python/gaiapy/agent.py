@@ -114,10 +114,13 @@ from gaia.agents.tools.skill_library_tools import (
 from gaia.config import GaiaConfig
 from gaia.connectors.providers.base import ConnectorRequirement
 from gaia.llm.hybrid import (
+    HybridConfigError,
     HybridModelError,
     HybridRouter,
+    HybridSettings,
     RouteDecision,
     explain_route_failure,
+    explain_unusable_model,
     is_hybrid_model,
 )
 from gaia.logger import get_logger
@@ -748,11 +751,12 @@ class GaiaAgent(
             self._start_engineering_setup()
 
     def built_settings_changed(self) -> bool:
-        """Also true when the Developer mode switch moved since this agent was built."""
+        """Also true when Developer mode, the feature tier or Hybrid's settings moved since build."""
         return (
             super().built_settings_changed()
             or self.developer_mode_changed()
             or self.feature_tier_changed()
+            or self.hybrid_settings_changed()
         )
 
     def feature_tier_changed(self) -> bool:
@@ -798,6 +802,16 @@ class GaiaAgent(
         finally:
             self._research_brief = None
 
+    def hybrid_settings_changed(self) -> bool:
+        router = getattr(self, "hybrid_router", None)
+        if router is None:
+            return False
+        try:
+            return HybridSettings.load() != router.settings
+        except HybridConfigError:
+            # Rebuilding reports the broken setting; this agent can't follow it.
+            return True
+
     def _route_turn(self, user_input: Any) -> Optional[RouteDecision]:
         router = self.hybrid_router
         if router is None:
@@ -818,9 +832,9 @@ class GaiaAgent(
             try:
                 switch_concrete_model(self, route.model)
             except Exception as exc:
-                explained = explain_route_failure(router.settings, route.model, exc)
-                if explained is None:
-                    raise
+                explained = explain_route_failure(
+                    router.settings, route.model, exc
+                ) or explain_unusable_model(router.settings, route.model, exc)
                 raise HybridModelError(explained) from exc
         router.ran(route)
         return route

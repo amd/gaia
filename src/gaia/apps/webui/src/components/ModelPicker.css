@@ -327,6 +327,8 @@
 .run-mode-group + .run-mode-group { margin-block-start: 2px; }
 .run-mode-name { display: inline-flex; align-items: center; gap: 6px; }
 .run-mode-state { color: var(--text-primary); }
+/* A model name in a mode's line breaks before or after, never inside. */
+.run-mode-state bdi { white-space: nowrap; }
 .run-mode-expand {
     display: inline-flex;
     align-items: center;
@@ -341,6 +343,8 @@
     cursor: pointer;
 }
 .run-mode-expand:hover { background: var(--bg-hover); color: var(--text-primary); }
+/* Hybrid has no list to open; this keeps its row as wide as the others. */
+.run-mode-expand-space { flex-shrink: 0; inline-size: 28px; }
 :root[dir="rtl"] .run-mode-chevron { transform: scaleX(-1); }
 /* A mode's models sit under its name, set in from the edge the list starts on. */
 .run-mode-models { padding-inline-start: 14px; }

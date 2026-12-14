@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Cloud, Cpu, HelpCircle, Loader2, RotateCw, ScrollText, Settings } from 'lucide-react';
+import { Cloud, Cpu, HelpCircle, Loader2, RotateCw, ScrollText, Settings, Split } from 'lucide-react';
 import { Popover } from './Popover';
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
 import { useLogsStore } from '../stores/logsStore';
-import { useModelStore, useInferencePlace, displayModelName, sameModelId, UNKNOWN_PLACE_TITLE } from '../stores/modelStore';
+import { useModelStore, useInferencePlace, displayModelName, isHybridModel, sameModelId, UNKNOWN_PLACE_TITLE } from '../stores/modelStore';
 import { ctxLabel } from './modelMeta';
 import { LocalStatusError } from './LocalStatusError';
 import { useT, type Translate } from '../i18n/useT';
@@ -103,9 +103,12 @@ export function ModelStatusPill() {
         : !systemStatus.lemonade_running
             ? 'stopped'
             : sameModelId(systemStatus.model_loaded, active?.model) ? 'loaded' : 'idle';
-    const Icon = place?.remote ? Cloud : place ? Cpu : HelpCircle;
-    const name = active?.model ? displayModelName(active.model) : null;
-    const text = [place?.label, name].filter(Boolean).join(' · ') || t('modelStatus.fallbackName');
+    // Hybrid runs two models, local and cloud, so it is named as the mode it is.
+    const hybrid = isHybridModel(active?.model);
+    const Icon = hybrid ? Split : place?.remote ? Cloud : place ? Cpu : HelpCircle;
+    const placeLabel = hybrid ? null : place?.label;
+    const name = hybrid ? t.bare('runMode.hybrid') : active?.model ? displayModelName(active.model) : null;
+    const text = [placeLabel, name].filter(Boolean).join(' · ') || t('modelStatus.fallbackName');
     const title = !place
         ? UNKNOWN_PLACE_TITLE
         : place.description ?? (place.remote ? t('modelStatus.sentTo', { name: place.label }) : t('modelStatus.runsHere'));
@@ -124,15 +127,15 @@ export function ModelStatusPill() {
                 onClick={() => setOpen((v) => !v)}
                 aria-haspopup="dialog"
                 aria-expanded={open}
-                aria-label={place?.remote ? text : t(PILL_ARIA[dot], { text })}
+                aria-label={place?.remote || hybrid ? text : t(PILL_ARIA[dot], { text })}
                 title={name ? `${text}. ${title}` : title}
             >
                 <Icon size={13} aria-hidden="true" />
                 <span className="sb-location-text">
-                    {place?.label && name && <span className="sb-location-place">{place.label}</span>}
-                    <span className="sb-location-name" dir="auto">{name ?? place?.label ?? t('modelStatus.fallbackName')}</span>
+                    {placeLabel && name && <span className="sb-location-place">{placeLabel}</span>}
+                    <span className="sb-location-name" dir="auto">{name ?? placeLabel ?? t('modelStatus.fallbackName')}</span>
                 </span>
-                {!place?.remote && (
+                {!place?.remote && !hybrid && (
                     <span className={`sb-location-dot is-${dot}`} aria-hidden="true" />
                 )}
             </button>

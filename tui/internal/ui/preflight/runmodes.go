@@ -13,33 +13,38 @@ import (
 	"github.com/amd/gaia/tui/internal/lemonade"
 )
 
-// Run modes: Local or Cloud, the Agent UI's choice of where chat runs, kept in
-// ~/.gaia/config.json as `run_mode` and `run_profiles`. The rules mirror
+// Run modes: Local, Hybrid or Cloud, the Agent UI's choice of where chat runs,
+// kept in ~/.gaia/config.json as `run_mode` and `run_profiles`. The rules mirror
 // src/gaia/run_modes.py; tests/unit/test_run_modes.py pins the constants below.
+// Hybrid has settings of its own, apart from Local's and Cloud's: `hybrid` routes
+// each turn between its weak and strong models, in the hybrid_* keys.
 
 const (
-	LocalMode = "local"
-	CloudMode = "cloud"
+	LocalMode  = "local"
+	HybridMode = "hybrid"
+	CloudMode  = "cloud"
 	// DefaultLocalModel is DEFAULT_MODEL_NAME, Local's chat model when no
 	// local default_model is saved.
 	DefaultLocalModel = "Gemma-4-E4B-it-GGUF"
 )
 
 // RunModes lists the run modes in the order they are shown.
-var RunModes = []string{LocalMode, CloudMode}
+var RunModes = []string{LocalMode, HybridMode, CloudMode}
 
 // RunModeState is what config.json says about the run modes.
 type RunModeState struct {
 	// Saved is each mode's chat model when it differs from that mode's default.
 	Saved map[string]string
-	// DefaultModel is config.json's default_model, and HybridCheap its
-	// hybrid_cheap_model, which a `hybrid` default starts on.
+	// DefaultModel is config.json's default_model; HybridCheap and
+	// HybridStrong its hybrid_cheap_model and hybrid_strong_model.
 	DefaultModel string
 	HybridCheap  string
+	HybridStrong string
 	Path         string
 }
 
-// ModeOf is the mode a chat model puts GAIA in: cloud models are Cloud.
+// ModeOf is the mode a single chat model puts GAIA in: cloud models are Cloud.
+// For `hybrid`, ask RunModeState.ModeOf.
 func ModeOf(model string) string {
 	if isCloudModel(model) {
 		return CloudMode
@@ -50,6 +55,30 @@ func ModeOf(model string) string {
 func isCloudModel(model string) bool {
 	return lemonade.IsCloudID(model) || lemonade.IsHybridID(model) ||
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "claude-")
+}
+
+// ModeOf is the mode model puts GAIA in: `hybrid` is Hybrid, whatever it routes between.
+func (s RunModeState) ModeOf(model string) string {
+	if lemonade.IsHybridID(model) {
+		return HybridMode
+	}
+	return ModeOf(model)
+}
+
+// HybridModels is Hybrid's (weak, strong) pair: its own settings, else this
+// PC's local default model and DeepSeek V4.1 Flash.
+func (s RunModeState) HybridModels() (weak, strong string) {
+	weak, strong = s.HybridCheap, s.HybridStrong
+	if weak == "" {
+		weak = lemonade.DefaultHybridCheapModel
+		if m := s.DefaultModel; m != "" && !isCloudModel(m) {
+			weak = m
+		}
+	}
+	if strong == "" {
+		strong = lemonade.DefaultHybridStrongModel
+	}
+	return weak, strong
 }
 
 // DefaultChat is the chat model mode uses until the user picks another:
@@ -69,8 +98,11 @@ func (s RunModeState) DefaultChat(mode string) string {
 	return DefaultLocalModel
 }
 
-// ChatFor is the chat model switching to mode runs.
+// ChatFor is the chat model switching to mode runs; Hybrid's is `hybrid`.
 func (s RunModeState) ChatFor(mode string) string {
+	if mode == HybridMode {
+		return lemonade.HybridModelID
+	}
 	if m := s.Saved[mode]; m != "" {
 		return m
 	}
@@ -104,6 +136,7 @@ func readRunModeState(p hostProbe) (RunModeState, error) {
 	var cfg struct {
 		DefaultModel *string         `json:"default_model"`
 		HybridCheap  *string         `json:"hybrid_cheap_model"`
+		HybridStrong *string         `json:"hybrid_strong_model"`
 		Profiles     json.RawMessage `json:"run_profiles"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
@@ -114,6 +147,9 @@ func readRunModeState(p hostProbe) (RunModeState, error) {
 	}
 	if cfg.HybridCheap != nil {
 		out.HybridCheap = strings.TrimSpace(*cfg.HybridCheap)
+	}
+	if cfg.HybridStrong != nil {
+		out.HybridStrong = strings.TrimSpace(*cfg.HybridStrong)
 	}
 	saved, err := parseProfiles(cfg.Profiles, path)
 	if err != nil {
@@ -160,6 +196,7 @@ func recordPick(doc map[string]any, model string) error {
 	}
 	state.DefaultModel = str("default_model")
 	state.HybridCheap = str("hybrid_cheap_model")
+	state.HybridStrong = str("hybrid_strong_model")
 	if raw, ok := doc["run_profiles"]; ok {
 		encoded, err := json.Marshal(raw)
 		if err != nil {
@@ -178,18 +215,21 @@ func recordPick(doc map[string]any, model string) error {
 			state.Saved[mode] = chat
 		}
 	}
-	mode := ModeOf(model)
+	mode := state.ModeOf(model)
 	// The model chat ran until now: the last pick, else the default it started on.
 	leaving := str("last_model")
 	if leaving == "" {
 		leaving = str("default_model")
 	}
 	if leaving != "" {
-		if left := ModeOf(leaving); left != mode {
+		// Hybrid stores no model of its own, so leaving it stores nothing.
+		if left := state.ModeOf(leaving); left != mode && left != HybridMode {
 			set(left, leaving)
 		}
 	}
-	set(mode, model)
+	if mode != HybridMode {
+		set(mode, model)
+	}
 	doc["run_mode"] = mode
 	if len(state.Saved) == 0 {
 		delete(doc, "run_profiles")
