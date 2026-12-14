@@ -286,7 +286,9 @@ def test_the_hardware_lane_puts_gaiacpp_under_load_on_a_real_model():
     _loud(job, step)
     suite = (REPO_ROOT / STRESS_SUITE).read_text(encoding="utf-8")
     loose = [m for m in re.findall(r"xfail\([^)]*\)", suite) if "strict=True" not in m]
-    assert not loose, f"a case that is expected to fail must say so (strict=True): {loose}"
+    assert (
+        not loose
+    ), f"a case that is expected to fail must say so (strict=True): {loose}"
 
 
 def test_the_fetched_gaiacpp_is_the_one_build_agents_packages(fetch):
