@@ -7,7 +7,9 @@ reads the committed ``routeAccess.gen.ts`` to show "change this on your PC"
 instead of a control that can only fail. Classes come from each route's guard
 dependencies (``gaia.ui.security``), and a route with none is ``remote`` only
 when ``gaia.ui.devices.routes.DEVICE_ROUTES`` lists it; the listener refuses
-every other one. A check made inside a handler is not seen.
+every other one. A route whose guard lets an allowed device in is listed there
+too, which ``test_route_access`` checks. A check made inside a handler is not
+seen.
 
 Usage::
 
@@ -45,8 +47,10 @@ def _guard_classes():
     # In precedence order: a route with two guards takes the first one's class.
     return (
         (security.require_local_pc, "pc"),
+        (security.require_pc_or_allowed_device, "pc_or_device"),
         (security.refuse_on_device_listener, "not_on_listener"),
         (security.require_device_listener, "pair"),
+        (security.require_allowed_device, "device"),
         (security.require_device, "device_self"),
     )
 
