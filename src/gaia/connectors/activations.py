@@ -109,6 +109,7 @@ def _ensure_parent(path: Path) -> None:
     parent.mkdir(parents=True, exist_ok=True)
     if sys.platform != "win32":
         try:
+            # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- private dir mode 0o700 by design
             os.chmod(parent, 0o700)
         except OSError as e:
             logger.warning("activations: could not chmod %s: %s", parent, e)

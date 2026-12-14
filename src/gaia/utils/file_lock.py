@@ -437,6 +437,7 @@ def _create_entry(path: Path, target: Union[str, Path]) -> Optional[_QueueEntry]
             queue.mkdir()
             if os.name != "nt":
                 # Past the umask: another user must be able to list it.
+                # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- cross-user lock queue dir, entries 0600
                 os.chmod(queue, 0o755)
         except FileExistsError:
             pass

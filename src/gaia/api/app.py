@@ -144,6 +144,7 @@ def check_status(host: str = "localhost", port: int = API_SERVER_PORT) -> None:
 
     url = f"http://{host}:{port}/health"
     try:
+        # nosemgrep: python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http -- loopback health check only
         response = requests.get(url, timeout=5)
     except requests.exceptions.Timeout:
         print(f"❌ API server at http://{host}:{port} did not respond within 5s")
