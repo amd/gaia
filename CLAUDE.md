@@ -372,7 +372,9 @@ python -m gaia.mcp.mcp_bridge
 checks, repros, memory measurements and benchmarks on a developer PC. It is the default a
 64 GB+ Strix Halo runs, so a result on another model measures something those users don't
 run. Add Gemma-4-E4B or Qwen3.5-2B/4B only as extra rows when a change concerns smaller
-PCs, and say so. Cloud-model evals keep their own models.
+PCs, and say so. On a PC that can't hold Qwen4, say so and name the model you used.
+Scenario evals (`gaia eval agent`) compare against the baseline of the model they ran,
+never another model's, and cloud-model evals keep their own models.
 
 ### IMPORTANT: Test from the user's real initial state, and verify call *validity* at boundaries — not just invocation
 
