@@ -214,6 +214,7 @@ def test_the_script_imports_its_own_checkout_when_run_directly(tmp_path):
             capture_output=True,
             text=True,
             check=False,
+            timeout=120,
         )
         assert done.returncode == 0, done.stderr
     assert (tmp_path / "category-home" / "mcp_servers.json").is_file()
