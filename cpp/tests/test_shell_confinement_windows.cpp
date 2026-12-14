@@ -534,4 +534,24 @@ TEST(ShellConfinementWindows, AVenvsScriptsPythonIsAskedAboutAsItsEnvironment) {
     fs::remove_all(base, ec);
 }
 
+// A system program called by its full path is still refused, but the refusal names the checked
+// form: run it by its bare name (#9998, the Windows half of RefusalsNameTheCheckedFormOfAProgram).
+TEST(ShellConfinementWindows, AFullPathTarNamesTheBareNameAsTheAlternative) {
+    const fs::path base = freshBase("gaia-win-tarpath");
+    const fs::path ws = base / "ws";
+    fs::create_directories(ws);
+    fs::create_directories(base / "outside" / "bin");
+    std::ofstream(ws / "a.zip") << "zip";
+    std::ofstream(base / "outside" / "bin" / "tar.exe") << "MZ";
+    gaia::Workspace workspace({ws.u8string()});
+    const std::string tar = forwardSlashes((base / "outside" / "bin" / "tar.exe").u8string());
+    const gaia::ShellJudgement j = gaia::judgeShellCommand(tar + " -tf a.zip", ws.u8string(), {}, &workspace);
+    EXPECT_EQ(j.outsideWord, tar);
+    EXPECT_FALSE(j.opaque.empty()) << "a program file GAIA cannot inspect is still not run unattended";
+    const std::string refusal = workspace.outsideRefusal(j.outsideWord, j.outsideWhy);
+    EXPECT_NE(refusal.find("Run `tar` by name"), std::string::npos) << refusal;
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+
 #endif  // _WIN32
