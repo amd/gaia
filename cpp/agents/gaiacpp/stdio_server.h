@@ -140,6 +140,8 @@ private:
     static json inboxStatus(const std::string& state, const std::string& message);
     json runModelCommand(const std::string& arg);
     json warmUp();
+    /// `/skills`: the installed skills, after sending the refreshed list for the host's palette.
+    json runSkillsCommand(const std::string& arg);
     // Sizes cfg's window to its model when no window was set at launch.
     void resizeUnsetWindow(AgentConfig& cfg, bool cloud) const;
     json memoryDump();

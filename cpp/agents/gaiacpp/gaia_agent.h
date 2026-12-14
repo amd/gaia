@@ -313,6 +313,8 @@ public:
     /// Installed skills available to `/<name>` and `/<plugin>:<name>` commands, sorted by name.
     /// Empty when skills are off (`--no-skills`).
     std::vector<std::pair<std::string, std::string>> availableSkillCommands() const;
+    /// The same list after looking at the skill folders again, so one added since launch shows.
+    std::vector<std::pair<std::string, std::string>> rescanSkillCommands();
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 

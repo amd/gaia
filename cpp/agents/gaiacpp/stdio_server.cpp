@@ -741,6 +741,27 @@ json StdioServer::warmUp() {
     return {{"type", "final"}, {"answer", "warmed_up"}};
 }
 
+json StdioServer::runSkillsCommand(const std::string& arg) {
+    static const std::string usage = "`/skills` lists installed skills. Type `/<skill-name>` to run one.";
+    if (!arg.empty()) {
+        const bool adding = arg == "add" || arg.rfind("add ", 0) == 0;
+        return {{"type", "error"},
+                {"detail", adding ? "gaiacpp does not add a skill from a link yet. " + usage : usage}};
+    }
+    json commands = json::array();
+    std::string listing;
+    size_t count = 0;
+    for (const auto& [name, description] : agent_.rescanSkillCommands()) {
+        commands.push_back({{"name", name}, {"description", description}});
+        listing += (listing.empty() ? "`" : ", `") + name + "`";
+        ++count;
+    }
+    write({{"type", "status"}, {"message", ""}, {"skills", std::move(commands)}});
+    return {{"type", "final"},
+            {"answer", "**Installed skills (" + std::to_string(count) + "):** " + (listing.empty() ? "none" : listing) +
+                           "\n\n" + usage}};
+}
+
 // The store keeps no confidence score and no last-use time, so those keys are
 // left out rather than sent as a number that would read as a measurement.
 json StdioServer::memoryDump() {
@@ -811,6 +832,9 @@ void StdioServer::runQuery(const std::string& query, bool events) {
             if (trimmed == "/model" || trimmed.rfind("/model ", 0) == 0) {
                 const size_t at = trimmed.find_first_not_of(' ', 6);
                 terminal = runModelCommand(at == std::string::npos ? "" : trimmed.substr(at));
+            } else if (trimmed == "/skills" || trimmed.rfind("/skills ", 0) == 0) {
+                const size_t at = trimmed.find_first_not_of(' ', 7);
+                terminal = runSkillsCommand(at == std::string::npos ? "" : trimmed.substr(at));
             } else {
                 declinedPaths_.clear();
                 // One turn's level never carries into the next: with none at launch, the level

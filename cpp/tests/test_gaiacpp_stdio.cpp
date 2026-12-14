@@ -3305,6 +3305,53 @@ TEST_F(GaiacppStdioBinary, StartupStatusListsClaudePluginSkillsAndRunsSlashComma
     EXPECT_NE(bodies[0].find("the user typed /pstack:recall to run the pstack:recall skill"), std::string::npos);
 }
 
+TEST_F(GaiacppStdioBinary, TheSkillsCommandListsWhatIsInstalledWithoutAskingTheModel) {
+    const fs::path fakeHome = dir_ / "fake-home";
+    const fs::path pluginDir = fakeHome / ".claude" / "plugins" / "cache" / "market" / "pstack" / "1.0.0";
+    fs::create_directories(pluginDir / "skills" / "recall");
+    fs::create_directories(fakeHome / ".claude" / "plugins");
+    std::ofstream(pluginDir / "skills" / "recall" / "SKILL.md", std::ios::binary)
+        << "---\nname: recall\ndescription: Rebuild recent working context.\n---\n\nBody.\n";
+    const json registry = {
+        {"version", 2},
+        {"plugins", {{"pstack@market", json::array({{{"scope", "user"}, {"installPath", pluginDir.u8string()}}})}}}};
+    std::ofstream(fakeHome / ".claude" / "plugins" / "installed_plugins.json", std::ios::binary) << registry.dump(2);
+    std::ofstream(fakeHome / ".claude" / "settings.json", std::ios::binary)
+        << R"({"enabledPlugins": {"pstack@market": true}})";
+
+    bench::MockLlmServer mock;
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    homeEnv.set(fakeHome.u8string());
+    profileEnv.set(fakeHome.u8string());
+
+    const std::string flags = "--model mock-model --native-tools always --no-memory --no-web";
+    const ProcessResult r = run(mock.baseUrl(), flags,
+                                {json{{"gaia_query", "  /skills "}}.dump(),
+                                 json{{"gaia_query", "/skills add https://example.com/owner/repo"}}.dump(),
+                                 json{{"gaia_query", "/skills remove recall"}}.dump()});
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0) << "a command is not a question for the model";
+
+    std::vector<json> ends;
+    size_t skillLists = 0;
+    for (const auto& e : parseEvents(splitLines(r.stdout_output))) {
+        const std::string type = e.value("type", "");
+        if (type == "final" || type == "error") ends.push_back(e);
+        if (type == "status" && e.contains("skills") && !e.contains("model_id")) ++skillLists;
+    }
+    ASSERT_EQ(ends.size(), 3u) << r.stdout_output;
+    EXPECT_EQ(skillLists, 1u) << "the list is sent again for the host's palette";
+    const std::string listed = ends[0].value("answer", "");
+    EXPECT_NE(listed.find("**Installed skills ("), std::string::npos) << listed;
+    EXPECT_NE(listed.find("`pstack:recall`"), std::string::npos) << listed;
+    EXPECT_EQ(ends[1].value("type", ""), "error");
+    EXPECT_NE(ends[1].value("detail", "").find("does not add a skill from a link yet"), std::string::npos) << ends[1].dump();
+    EXPECT_EQ(ends[2].value("type", ""), "error");
+    EXPECT_NE(ends[2].value("detail", "").find("`/skills` lists installed skills"), std::string::npos) << ends[2].dump();
+}
+
 // A server connected in GAIA that can't start is named to the user and the model; the turn still runs.
 TEST_F(GaiacppStdioBinary, AnMcpServerConnectedInGaiaThatFailsIsReported) {
     fs::create_directories(dir_ / "gaia-home");

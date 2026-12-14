@@ -809,9 +809,16 @@
         "text": "terminal[\"session_created\"] = true"
       }
     },
-    "/skills on stdio": {
+    "/skills on stdio (list)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/stdio_server.cpp",
+        "text": "StdioServer::runSkillsCommand"
+      }
+    },
+    "/skills add <link> on stdio": {
       "outcome": "port",
-      "batch": "B"
+      "batch": "E"
     },
     "stdio session index (/sessions, /context)": {
       "outcome": "ported",

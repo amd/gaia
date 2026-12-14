@@ -52,7 +52,7 @@ var worksOnGaiacpp = map[string]bool{
 	"/automations": true, "/model": true, "/mode": true, "/provider": true, "/gateway": true, "/cost": true,
 	"/copy": true, "/copy all": true, "/read-aloud": true, "/voice": true, "/agent": true,
 	"/agents": true, "/developer": true, "/update": true, "/quit": true, "/research": true, "/features": true, "/retention": true, "/image": true,
-	"/skills": false, "/context": true,
+	"/skills": true, "/context": true,
 	"/sessions": true, "/sessions all": true,
 	// gaiacpp has no sandbox: workspace mode is the Python agent's (nativeLacks).
 	"/workspace": false,
@@ -116,10 +116,11 @@ func TestTheNativeRefusalNamesTheWayToSwitch(t *testing.T) {
 		"this session runs, doesn't run commands in the workspace sandbox yet. Start gaia-cli with --agent-program gaiapy to use it." {
 		t.Errorf("refusal = %q", got)
 	}
-	if got := m.WithAgentPrograms().nativeUnavailable("/skills"); !strings.HasSuffix(got, "Type /agent gaiapy to switch.") {
+	if got := m.WithAgentPrograms().nativeUnavailable("/skills ADD https://example.com/a/b"); !strings.Contains(got, "doesn't add a skill from a link yet") ||
+		!strings.HasSuffix(got, "Type /agent gaiapy to switch.") {
 		t.Errorf("a chat that can switch does not say how: %q", got)
 	}
-	for _, served := range []string{"/sessions", "/sessions all", "/context"} {
+	for _, served := range []string{"/sessions", "/sessions all", "/context", "/skills"} {
 		if got := m.nativeUnavailable(served); got != "" {
 			t.Errorf("%s is refused on gaiacpp, which serves it: %q", served, got)
 		}
@@ -270,13 +271,31 @@ func TestAnotherAgentKeepsItsOwnSlashCommands(t *testing.T) {
 	}
 }
 
+// gaiacpp lists its skills itself; the other forms of /skills never reach it as chat text.
+func TestSkillsOnGaiacppListsAndRefusesTheRest(t *testing.T) {
+	m := gaiacppChat(t)
+	updated, _ := m.submit("/skills")
+	if next := updated.(ChatModel); !sentToModel(next) {
+		t.Fatalf("/skills was not sent to gaiacpp: %q", gateError(next))
+	}
+	updated, _ = gaiacppChat(t).submit("/skills frobnicate")
+	if next := updated.(ChatModel); next.streaming || gateError(next) != skillsListOnlyUsage {
+		t.Errorf("an unknown form of /skills: streaming=%v, %q", next.streaming, gateError(next))
+	}
+	for _, c := range gaiacppChat(t).paletteFiltered() {
+		if c.Name == skillsCommandPrefix && c.Desc != skillsListOnlyDesc {
+			t.Errorf("the palette promises more than a list: %q", c.Desc)
+		}
+	}
+}
+
 func TestThePaletteOffersOnlyWhatGaiacppRuns(t *testing.T) {
 	m := gaiacppChat(t)
 	var names []string
 	for _, c := range filterPaletteCommands("/", m.availableCommandSet()) {
 		names = append(names, c.Name)
 	}
-	for _, hidden := range []string{"/skills", "/workspace"} {
+	for _, hidden := range []string{"/workspace"} {
 		if slices.Contains(names, hidden) {
 			t.Errorf("gaiacpp's palette offers %s", hidden)
 		}
@@ -284,7 +303,7 @@ func TestThePaletteOffersOnlyWhatGaiacppRuns(t *testing.T) {
 			t.Errorf("gaiacpp's /help lists %s", hidden)
 		}
 	}
-	for _, shown := range []string{"/help", "/model", "/memory", "/research", "/image", "/quit", "/agent", "/sessions", "/sessions all", "/context"} {
+	for _, shown := range []string{"/help", "/model", "/memory", "/research", "/image", "/quit", "/agent", "/sessions", "/sessions all", "/context", "/skills"} {
 		if !slices.Contains(names, shown) {
 			t.Errorf("gaiacpp's palette is missing %s", shown)
 		}

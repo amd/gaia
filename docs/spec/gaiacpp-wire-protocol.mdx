@@ -124,6 +124,7 @@ A control with a field of the wrong type changes nothing and is logged on stderr
 |---|---|
 | `/model` | `final` listing the chat models the server has downloaded |
 | `/model <id>` | Switches model; the id may drop or add a `user.` prefix. A `status` with the new model, then `final`. An unknown id is an `error` and the model stays |
+| `/skills` | A `status` carrying the refreshed `skills` list, then `final` naming the installed skills. `/skills add <link>` is an `error`: gaiacpp does not add a skill from a link yet |
 | `/research <topic>` | A cited web research turn with the `research-report` skill; an `error` when that skill, the web tools or skills are off |
 | `"\u0000gaia:clear_conversation\u0000"` | `final` `conversation_cleared` |
 | `"\u0000gaia:memory_dump\u0000"` | `final` whose answer is JSON text: `available`, `stats`, `contexts`, `shown`, `total`, `items` (or `available: false` and `reason`) |
@@ -196,7 +197,7 @@ When stdin closes, queries already read still run while something reads stdout, 
 
 ### Where gaiacpp differs from the shared fixture
 
-`gaia_stdio_wire.json` describes what the Python agent can send too. gaiacpp sends `context_usage` after each model call Lemonade counted (its `x_lemonade_context`: `used` and `window` are the server's, the parts an estimate at about four bytes a token) and after each turn, just before its last event; the after-turn one is its own estimate of what the next message will find, with the server's count in place of the load when a call this turn was counted, as the Python agent does. It never sends `needs_input`, `draft` or `speed` there; its `error` has no `status`; its `status` events have no `chars`, `level`, `history_cut` or `plan`; and the terminal UI still refuses `/skills` and `/workspace` with it.
+`gaia_stdio_wire.json` describes what the Python agent can send too. gaiacpp sends `context_usage` after each model call Lemonade counted (its `x_lemonade_context`: `used` and `window` are the server's, the parts an estimate at about four bytes a token) and after each turn, just before its last event; the after-turn one is its own estimate of what the next message will find, with the server's count in place of the load when a call this turn was counted, as the Python agent does. It never sends `needs_input`, `draft` or `speed` there; its `error` has no `status`; its `status` events have no `chars`, `level`, `history_cut` or `plan`; and the terminal UI still refuses `/skills add` and `/workspace` with it.
 
 ### The same protocol from your own C++ program
 

@@ -195,6 +195,11 @@ std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillComman
     return out;
 }
 
+std::vector<std::pair<std::string, std::string>> GaiaAgent::rescanSkillCommands() {
+    if (options_.skills && skills_) skills_->setRoots(gaiacppSkillRoots());
+    return availableSkillCommands();
+}
+
 void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
     if (!memory_ || memoryOff() || memoryPrivate()) return;
     memory_->storeTurn(sessionId, "user", request);
