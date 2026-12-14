@@ -805,7 +805,12 @@ void GaiaAgent::registerTools() {
                     std::vector<std::string> places = foldersInUse();
                     std::error_code ec;
                     places.push_back(fs::current_path(ec).u8string());
-                    const std::string table = unreadTable(advised, seen, places);
+                    fs::file_time_type turnBegan;
+                    {
+                        std::lock_guard<std::mutex> lock(turnListingMu_);
+                        turnBegan = turnFileClockAt_;
+                    }
+                    const std::string table = unreadTable(advised, seen, places, turnBegan);
                     std::lock_guard<std::mutex> lock(turnListingMu_);
                     if (!table.empty() && turnTablesPointedAt_.insert(table).second) {
                         redirected = true;
@@ -1713,6 +1718,7 @@ void GaiaAgent::onTurnStart() {
     std::lock_guard<std::mutex> lock(turnListingMu_);
     turnFolderNote_ = std::move(note);
     turnStartedAt_ = std::time(nullptr);
+    turnFileClockAt_ = fs::file_time_type::clock::now();
     turnHostileNames_ = std::move(hostile);
     turnTablesPointedAt_.clear();
     turnIndexedDocsPointedAt_.clear();
@@ -4769,9 +4775,15 @@ std::string GaiaAgent::oneLineBlockRefusal(const std::string& command) {
 }
 
 std::string GaiaAgent::unreadTable(const std::string& command, const std::vector<CallSeen>& calls,
-                                   const std::vector<std::string>& roots) {
+                                   const std::vector<std::string>& roots, fs::file_time_type turnBegan) {
     constexpr std::uintmax_t kWholeRead = 32 * 1024;  // what file_read returns in one piece
     static const std::regex table(R"([\w.&~:/\\-]+\.(?:csv|tsv)\b)", std::regex::icase);
+    static const std::regex script(
+        R"((?:^|[\s;&|(`'"])(?:python[\d.]*|py|node|perl|ruby|Rscript|g?awk|sqlite3|duckdb|mlr|csv\w+)(?:\.exe)?(?=[\s;&|)'"]|$))",
+        std::regex::icase);
+    static const std::regex otherFile(R"([\w.*~/\\-]+\.(?!(?:csv|tsv)\b)[A-Za-z]\w{0,4}\b)", std::regex::icase);
+    // Printing the table beside other files is a look around the folder, not work on the table.
+    if (!std::regex_search(command, script) && std::regex_search(command, otherFile)) return "";
     std::error_code ec;
     for (auto it = std::sregex_iterator(command.begin(), command.end(), table); it != std::sregex_iterator(); ++it) {
         const fs::path named = fs::u8path(it->str());
@@ -4785,6 +4797,9 @@ std::string GaiaAgent::unreadTable(const std::string& command, const std::vector
         for (const auto& r : roots) places.push_back(fs::u8path(r) / named);
         for (const auto& place : places) {
             if (!fs::is_regular_file(place, ec) || fs::file_size(place, ec) > kWholeRead) continue;
+            // One this turn wrote is the agent's own output: checking it is not analysis.
+            const fs::file_time_type written = fs::last_write_time(place, ec);
+            if (!ec && written >= turnBegan && turnBegan != fs::file_time_type::min()) continue;
             return it->str();
         }
     }

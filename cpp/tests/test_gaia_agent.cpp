@@ -2567,6 +2567,28 @@ TEST(GaiaAgentTest, AScriptOnASmallCsvNotYetReadIsNamed) {
     EXPECT_EQ(GaiaAgent::unreadTable(script, {{"file_read", {{"path", (dir / "sales.csv").u8string()}}}}, roots), "");
     EXPECT_EQ(GaiaAgent::unreadTable("wc -l big.csv", {}, roots), "") << "too big for one read";
     EXPECT_EQ(GaiaAgent::unreadTable("python make.py > out.csv", {}, roots), "") << "not there yet";
+    EXPECT_EQ(GaiaAgent::unreadTable("head -5 sales.csv", {}, roots), "sales.csv") << "the table alone";
+    EXPECT_EQ(GaiaAgent::unreadTable("for f in README.md app/*.py sales.csv; do cat \"$f\"; done", {}, roots), "")
+        << "printed beside other files: a look around, not work on the table";
+    EXPECT_EQ(GaiaAgent::unreadTable("cat README.md && python3 -c \"print(open('sales.csv').read())\"", {}, roots),
+              "sales.csv")
+        << "a script still works on it";
+    fs::remove_all(dir);
+}
+
+TEST(GaiaAgentTest, ATableWrittenThisTurnIsNotSentToFileRead) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_unread_table_written");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::ofstream(dir / "sales.csv") << "region,amount\nNorth,5\n";
+    fs::last_write_time(dir / "sales.csv", fs::file_time_type::clock::now() - std::chrono::hours(1));
+    const fs::file_time_type turnBegan = fs::file_time_type::clock::now();
+    std::ofstream(dir / "weekly.csv") << "week,runs\n2026-08-03,2\n";
+    const std::vector<std::string> roots = {dir.u8string()};
+    const std::string check = "python -c \"import csv; print(list(csv.reader(open('weekly.csv'))))\"";
+    EXPECT_EQ(GaiaAgent::unreadTable(check, {}, roots, turnBegan), "") << "the agent's own output";
+    EXPECT_EQ(GaiaAgent::unreadTable("python -c \"print(open('sales.csv').read())\"", {}, roots, turnBegan),
+              "sales.csv");
     fs::remove_all(dir);
 }
 

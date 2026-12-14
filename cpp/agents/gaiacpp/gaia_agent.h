@@ -362,9 +362,12 @@ public:
 
     static std::string pastedDataRefusal(const std::string& command, const std::vector<std::string>& roots);
 
-    /// The small CSV a command names that file_read has not returned this turn; empty when there is none.
+    /// The small CSV a command works on that file_read has not returned this turn; empty when there is
+    /// none. A table only listed among other files a command prints, or one written since `turnBegan`,
+    /// is not one.
     static std::string unreadTable(const std::string& command, const std::vector<CallSeen>& calls,
-                                   const std::vector<std::string>& roots);
+                                   const std::vector<std::string>& roots,
+                                   std::filesystem::file_time_type turnBegan = std::filesystem::file_time_type::min());
 
     /// command with a backslash put before each ${name} or $name that a POSIX shell would
     /// replace, usually with nothing, inside an inline script it expands (python -c "...", or an
@@ -459,6 +462,7 @@ private:
     mutable std::mutex turnListingMu_;
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
+    std::filesystem::file_time_type turnFileClockAt_ = std::filesystem::file_time_type::min();  // the same moment on the file clock
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
