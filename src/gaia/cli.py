@@ -4344,6 +4344,15 @@ afterwards (or `swebench <run_dir>` does, later).
         help="When a download's connection drops, retry it for up to two "
         "minutes before failing.",
     )
+    init_parser.add_argument(
+        "--vulkan-coopmat",
+        choices=["on", "off", "auto"],
+        default=None,
+        help="Save how GAIA's own Lemonade Server runs llama.cpp's Vulkan "
+        "cooperative-matrix kernels: off is the slower, safe setting for a GPU "
+        "driver known to crash with them; auto (the default) turns them off "
+        "only on such a driver. Restarts the server if the setting changed.",
+    )
 
     # Uninstall command: tiered cleanup of the Python-side GAIA install.
     # The actual flag set + handler live in gaia.installer.uninstall_command
@@ -6763,10 +6772,13 @@ Let me know your answer!
             if getattr(args, "json", False):
                 print(json.dumps(status.to_json()))
                 sys.exit(exit_code)
+            gpu_line = (status.gpu_driver or {}).get("summary")
             if status.ready:
                 print(f"READY: profile '{profile}' is already set up")
                 for warning in status.warnings:
                     print(f"  ! {warning}")
+                if gpu_line:
+                    print(f"  {gpu_line}")
                 sys.exit(0)
             if status.stage == "load":
                 print(f"NOT READY: profile '{profile}' is downloaded but will not load")
@@ -6779,6 +6791,8 @@ Let me know your answer!
                 print(f"NOT READY: profile '{profile}' needs setup")
             for reason in status.reasons:
                 print(f"  - {reason}")
+            if gpu_line:
+                print(f"  {gpu_line}")
             sys.exit(exit_code)
 
         from gaia.installer.init_command import run_init
@@ -6803,6 +6817,7 @@ Let me know your answer!
             keep_trying=args.keep_trying,
             extra_models=args.download_model,
             server_only=getattr(args, "server_only", False),
+            vulkan_coopmat=getattr(args, "vulkan_coopmat", None),
         )
         sys.exit(exit_code)
 
@@ -9323,6 +9338,19 @@ def _diag_listeners(system, gaia_dir):
     return parts
 
 
+def _diag_gpu_driver() -> str:
+    """The GPU, its driver and any known driver problem, for the bundle."""
+    from gaia.config import GaiaConfigError
+    from gaia.installer.init_command import gpu_driver_report
+    from gaia.llm.gpu_drivers import DriverVersionError
+
+    try:
+        report = gpu_driver_report(LemonadeClient(verbose=False))
+    except (GaiaConfigError, DriverVersionError) as e:
+        return f"=== gpu driver ===\ncould not check: {e}"
+    return "=== gpu driver ===\n" + json.dumps(report.to_json(), indent=2)
+
+
 def handle_diagnostics_command(args):
     """Handle the 'gaia diagnostics' command.
 
@@ -9342,6 +9370,7 @@ def handle_diagnostics_command(args):
       ``ver`` on Windows)
     - ``env`` entries matching ``gaia|lemonade|xdg|wayland|display`` (case-insensitive)
     - the daemon, Lemonade and UI backend pids and ports, and their listeners
+    - the GPU, its driver and any known driver problem
 
     Args:
         args: Parsed command-line arguments. Supports ``--output`` to override
@@ -9409,6 +9438,7 @@ def handle_diagnostics_command(args):
     )
 
     sysinfo_parts += _diag_listeners(sys.platform, gaia_dir)
+    sysinfo_parts.append(_diag_gpu_driver())
 
     sysinfo_blob = "\n\n".join(sysinfo_parts).encode("utf-8")
 
