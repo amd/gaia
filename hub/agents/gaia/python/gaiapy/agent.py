@@ -751,11 +751,12 @@ class GaiaAgent(
             self._start_engineering_setup()
 
     def built_settings_changed(self) -> bool:
-        """Also true when the Developer mode switch moved since this agent was built."""
+        """Also true when Developer mode, the feature tier or Hybrid's settings moved since build."""
         return (
             super().built_settings_changed()
             or self.developer_mode_changed()
             or self.feature_tier_changed()
+            or self.hybrid_settings_changed()
         )
 
     def feature_tier_changed(self) -> bool:
@@ -800,10 +801,6 @@ class GaiaAgent(
             )
         finally:
             self._research_brief = None
-
-    def built_settings_changed(self) -> bool:
-        """Also True when Hybrid's weak, strong or policy changed since this was built."""
-        return super().built_settings_changed() or self.hybrid_settings_changed()
 
     def hybrid_settings_changed(self) -> bool:
         router = getattr(self, "hybrid_router", None)
