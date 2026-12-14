@@ -883,6 +883,15 @@ struct Field {
     std::string text() const { return unescaped(pattern); }
 };
 
+// True for a certutil invocation hashing a file, by bare name or by path: the caller passes the
+// basename as it computed it (lowercased, .exe set aside).
+bool isCertutilHashfile(const std::string& baseName, const std::vector<Field>& fields, size_t from) {
+    return baseName == "certutil" &&
+           std::any_of(fields.begin() + static_cast<long>(from) + 1, fields.end(), [](const Field& f) {
+               return !f.unknown && gaia::detail::lowerAscii(f.text()) == "-hashfile";
+           });
+}
+
 class Judge {
 public:
     Judge(const Workspace* ws, const std::map<std::string, std::string>& env, ShellJudgement& out)
@@ -1524,10 +1533,7 @@ private:
                 const size_t slashAt = name.find_last_of("/\\");
                 std::string baseName = gaia::detail::lowerAscii(slashAt == std::string::npos ? name : name.substr(slashAt + 1));
                 if (baseName.size() > 4 && baseName.compare(baseName.size() - 4, 4, ".exe") == 0) baseName.resize(baseName.size() - 4);
-                const bool certutilHash = baseName == "certutil" &&
-                    std::any_of(fields.begin() + static_cast<long>(from) + 1, fields.end(), [](const Field& f) {
-                        return !f.unknown && gaia::detail::lowerAscii(f.text()) == "-hashfile";
-                    });
+                const bool certutilHash = isCertutilHashfile(baseName, fields, from);
                 if (!venvPython(name, st)) {
                     // A virtual environment outside the folders is asked about as itself, not
                     // as the interpreter its python links to somewhere else.
@@ -1537,7 +1543,7 @@ private:
                         pathIfLikely(name, st);
                         // The same program by its bare name is one GAIA has a rule for: say so.
                         if (out_.outsideWord == name && out_.outsideWhy.empty() && certutilHash) {
-                            out_.outsideWhy = "For hashing a file, sha256sum is the checked equivalent GAIA allows.";
+                            out_.outsideWhy = "For hashing a file, sha256sum (in Git Bash) is the checked equivalent GAIA allows.";
                         } else if (out_.outsideWord == name && out_.outsideWhy.empty() &&
                                    (pathPrograms().count(baseName) > 0 || inertPrograms().count(baseName) > 0)) {
                             out_.outsideWhy = "Run `" + baseName + "` by name instead. GAIA can check it that way.";
@@ -1545,7 +1551,7 @@ private:
                     }
                 }
                 opaque("it runs the program file " + named(name) + ", which GAIA can't inspect" +
-                       std::string(certutilHash ? "; for hashing a file, sha256sum is the checked equivalent GAIA allows" : ""));
+                       std::string(certutilHash ? "; for hashing a file, sha256sum (in Git Bash) is the checked equivalent GAIA allows" : ""));
                 noteScript("file", first, st);
                 looseOperands(fields, from + 1, st);
                 return;
@@ -1862,13 +1868,8 @@ private:
             return;
         }
         std::string why = "GAIA has no rule for what " + named(name) + " reads or writes";
-        if (name == "certutil") {
-            for (size_t i = from + 1; i < fields.size(); ++i) {
-                if (!fields[i].unknown && gaia::detail::lowerAscii(text(i)) == "-hashfile") {
-                    why += "; for hashing a file, sha256sum is the checked equivalent GAIA allows";
-                    break;
-                }
-            }
+        if (isCertutilHashfile(name, fields, from)) {
+            why += "; for hashing a file, sha256sum (in Git Bash) is the checked equivalent GAIA allows";
         }
         opaque(why);
         looseOperands(fields, from + 1, st);

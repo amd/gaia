@@ -649,6 +649,8 @@ TEST(ShellConfinement, RefusalsNameTheCheckedFormOfAProgram) {
     std::ofstream(base / "outside" / "bin" / "tar") << "tar";
     std::ofstream(base / "outside" / "bin" / "widgetctl") << "widget";
     std::ofstream(base / "outside" / "bin" / "certutil") << "certutil";
+    fs::create_directories(base / "ws" / "bin");
+    std::ofstream(base / "ws" / "bin" / "certutil") << "certutil";
     const std::string ws = fs::canonical(base / "ws").string();
     const gaia::Workspace workspace({ws});
     const auto judge = [&](const std::string& command) { return gaia::judgeShellCommand(command, ws, {}, &workspace); };
@@ -672,14 +674,19 @@ TEST(ShellConfinement, RefusalsNameTheCheckedFormOfAProgram) {
     const gaia::ShellJudgement hashed = judge("certutil -hashfile in.txt SHA256");
     EXPECT_TRUE(hashed.outsideWord.empty());
     EXPECT_FALSE(hashed.opaque.empty()) << "certutil itself stays refused unattended";
-    EXPECT_NE(hashed.opaque.find("sha256sum"), std::string::npos) << hashed.opaque;
+    EXPECT_NE(hashed.opaque.find("sha256sum (in Git Bash)"), std::string::npos) << hashed.opaque;
     const gaia::ShellJudgement hashedUpper = judge("certutil -HASHFILE in.txt SHA256");
-    EXPECT_NE(hashedUpper.opaque.find("sha256sum"), std::string::npos) << hashedUpper.opaque;
+    EXPECT_NE(hashedUpper.opaque.find("sha256sum (in Git Bash)"), std::string::npos) << hashedUpper.opaque;
     const std::string certutil = fs::canonical(base / "outside" / "bin" / "certutil").string();
     const gaia::ShellJudgement pathHashed = judge(certutil + " -hashfile in.txt SHA256");
     EXPECT_EQ(pathHashed.outsideWord, certutil);
-    EXPECT_NE(refusalOf(pathHashed).find("sha256sum"), std::string::npos) << refusalOf(pathHashed);
-    EXPECT_NE(pathHashed.opaque.find("sha256sum"), std::string::npos) << pathHashed.opaque;
+    EXPECT_NE(refusalOf(pathHashed).find("sha256sum (in Git Bash)"), std::string::npos) << refusalOf(pathHashed);
+    EXPECT_NE(pathHashed.opaque.find("sha256sum (in Git Bash)"), std::string::npos) << pathHashed.opaque;
+    const std::string insideCertutil = fs::canonical(base / "ws" / "bin" / "certutil").string();
+    const gaia::ShellJudgement insideHashed = judge(insideCertutil + " -hashfile in.txt SHA256");
+    EXPECT_TRUE(insideHashed.outsideWord.empty());
+    EXPECT_EQ(insideHashed.outsideWhy, "") << "inside the folders there is no outside refusal to carry the hint";
+    EXPECT_NE(insideHashed.opaque.find("sha256sum (in Git Bash)"), std::string::npos) << insideHashed.opaque;
     const gaia::ShellJudgement decoded = judge("certutil -decode in.txt out.txt");
     EXPECT_FALSE(decoded.opaque.empty());
     EXPECT_EQ(decoded.opaque.find("sha256sum"), std::string::npos)

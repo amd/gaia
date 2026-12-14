@@ -554,4 +554,31 @@ TEST(ShellConfinementWindows, AFullPathTarNamesTheBareNameAsTheAlternative) {
     fs::remove_all(base, ec);
 }
 
+// certutil -hashfile stays refused, and the hint names sha256sum as a Git Bash command, true
+// whether the shell is Git Bash or cmd.exe (#9998 review). The guard text is platform
+// independent; this pins it under the Windows judge paths.
+TEST(ShellConfinementWindows, CertutilHashNamesSha256sumInGitBash) {
+    const fs::path base = freshBase("gaia-win-certutil");
+    const fs::path ws = base / "ws";
+    fs::create_directories(ws);
+    fs::create_directories(base / "outside" / "bin");
+    std::ofstream(ws / "in.txt") << "x";
+    std::ofstream(base / "outside" / "bin" / "certutil.exe") << "MZ";
+    gaia::Workspace workspace({ws.u8string()});
+    const auto judge = [&](const std::string& command) {
+        return gaia::judgeShellCommand(command, ws.u8string(), {}, &workspace);
+    };
+    const gaia::ShellJudgement bare = judge("certutil -hashfile in.txt SHA256");
+    EXPECT_FALSE(bare.opaque.empty()) << "certutil itself stays refused unattended";
+    EXPECT_NE(bare.opaque.find("sha256sum (in Git Bash)"), std::string::npos) << bare.opaque;
+    const std::string certutil = forwardSlashes((base / "outside" / "bin" / "certutil.exe").u8string());
+    const gaia::ShellJudgement byPath = judge(certutil + " -hashfile in.txt SHA256");
+    EXPECT_EQ(byPath.outsideWord, certutil);
+    const std::string refusal = workspace.outsideRefusal(byPath.outsideWord, byPath.outsideWhy);
+    EXPECT_NE(refusal.find("sha256sum (in Git Bash)"), std::string::npos) << refusal;
+    EXPECT_NE(byPath.opaque.find("sha256sum (in Git Bash)"), std::string::npos) << byPath.opaque;
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+
 #endif  // _WIN32
