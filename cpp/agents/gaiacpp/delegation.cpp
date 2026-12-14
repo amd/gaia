@@ -169,8 +169,7 @@ std::string unwrapQuote(const std::string& quote) {
 }
 
 bool isHtmlPath(const std::string& path) {
-    std::string ext = fs::u8path(path).extension().u8string();
-    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const std::string ext = detail::lowerAscii(fs::u8path(path).extension().u8string());
     return ext == ".html" || ext == ".htm" || ext == ".xhtml";
 }
 
