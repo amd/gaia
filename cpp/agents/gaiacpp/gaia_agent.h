@@ -416,6 +416,13 @@ public:
     /// Where a bare-named new file belongs when the request says "next to" a file in a folder; empty otherwise.
     static std::string besidePath(const std::string& request, const std::string& writtenPath);
 
+    /// Files the request asks to be written ("write ... to summary.md", "create fib.py"), not the ones it reads.
+    static std::vector<std::string> requestedOutputFiles(const std::string& request);
+
+    /// Requested output files that don't exist, when the answer doesn't say they weren't written.
+    static std::optional<std::string> unwrittenFileNote(const std::string& answer,
+                                                        const std::vector<std::string>& unwritten);
+
     /// The request numbers two or more questions and the answer is too short to cover them.
     static std::optional<std::string> skippedQuestionsNote(const std::string& request, const std::string& answer);
 

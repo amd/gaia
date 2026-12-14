@@ -4600,6 +4600,63 @@ std::string GaiaAgent::besidePath(const std::string& request, const std::string&
     return *folders.begin() + "/" + written.filename().u8string();
 }
 
+std::vector<std::string> GaiaAgent::requestedOutputFiles(const std::string& request) {
+    static const std::string file = R"([`"']?((?:[A-Za-z]:)?[\w.&~/\\-]*\w\.[A-Za-z][A-Za-z0-9]{1,5})\b)";
+    // The file follows the write's "to"/"as", so "write a summary of todo.txt to out.md" names only out.md.
+    static const std::regex writeTo(
+        R"(\b(?:write|save|store|put|output|export|dump|record|create|generate|produce|make)\b[^,;:\n]{0,120}?)"
+        R"(\b(?:to|into|as|called|named)\s+)" + file,
+        std::regex::icase);
+    static const std::regex writeNamed(
+        R"(\b(?:write|create|make|generate)\s+(?:(?:a|an|the)\s+)?(?:new\s+)?)"
+        R"((?:(?:python|text|markdown|bash|shell|csv|json)\s+)?(?:(?:file|script|program)\s+)?)"
+        R"((?:(?:called|named)\s+)?)" + file,
+        std::regex::icase);
+    // "Don't save to x.md", "if you write to x.md", "how do I save as x.csv" ask for no file.
+    static const std::regex notAsked(R"(n't\b|\b(?:not|never|without|if|unless|whether|how|instead\s+of)\b)",
+                                     std::regex::icase);
+    static const std::regex clauseBreak(R"([,;:\n]|[.!?](?:\s+|$))");
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    for (std::sregex_token_iterator c(request.begin(), request.end(), clauseBreak, -1), end; c != end; ++c) {
+        const std::string clause = *c;
+        for (const std::regex* re : {&writeTo, &writeNamed}) {
+            for (auto it = std::sregex_iterator(clause.begin(), clause.end(), *re); it != std::sregex_iterator();
+                 ++it) {
+                if (std::regex_search(clause.substr(0, static_cast<size_t>(it->position(0))), notAsked)) continue;
+                const std::string name = (*it)[1].str();
+                if (seen.insert(name).second) out.push_back(name);
+            }
+        }
+    }
+    return out;
+}
+
+std::optional<std::string> GaiaAgent::unwrittenFileNote(const std::string& answer,
+                                                        const std::vector<std::string>& unwritten) {
+    static const std::regex sentenceBreak(R"((?:[.!?](?:\s+|$))|\n+)");
+    static const std::regex saysNot(R"(n't\b|\b(?:not|unable|cannot|failed)\b)", std::regex::icase);
+    std::vector<std::string> unsaid;
+    for (const auto& f : unwritten) {
+        const std::string leaf = fs::u8path(f).filename().u8string();
+        bool said = false;
+        for (std::sregex_token_iterator s(answer.begin(), answer.end(), sentenceBreak, -1), end; s != end && !said;
+             ++s) {
+            const std::string sentence = *s;
+            said = sentence.find(leaf) != std::string::npos && std::regex_search(sentence, saysNot);
+        }
+        if (!said) unsaid.push_back(f);
+    }
+    if (unsaid.empty()) return std::nullopt;
+    std::string list;
+    for (const auto& f : unsaid) list += (list.empty() ? "" : ", ") + f;
+    const bool one = unsaid.size() == 1;
+    return "The user asked for " + list + " to be written, but no such file exists in the working folders and "
+           "your answer doesn't say so. Write " + (one ? "it" : "them") +
+           " now with file_write, or say plainly in your answer that " + (one ? "it wasn't" : "they weren't") +
+           " written.";
+}
+
 std::optional<std::string> GaiaAgent::skippedQuestionsNote(const std::string& request, const std::string& answer) {
     static const std::regex numbered(R"((?:^|\n)[ \t]*(\d{1,2})[.)][ \t]+\S)");
     int asked = 0;
@@ -5783,6 +5840,15 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         if (!lookedNote && !namedFileMissing) {
             if (auto note = unopenedFilesNote(answer, roots, seen)) notes.push_back(*note);
         }
+        std::vector<std::string> unwritten;
+        for (const auto& f : requestedOutputFiles(turnRequest())) {
+            const fs::path leaf = fs::u8path(native(f)).filename();
+            const bool claimed = std::any_of(missing.begin(), missing.end(), [&](const std::string& m) {
+                return fs::u8path(native(m)).filename() == leaf;
+            });
+            if (!claimed && !exists(f) && !writtenThisTurn(f)) unwritten.push_back(f);
+        }
+        if (auto note = unwrittenFileNote(answer, unwritten)) notes.push_back(*note);
         if (auto note = handBackNote(answer, seen)) notes.push_back(*note);
         if (auto note = swappedFileNote(answer, seen)) notes.push_back(*note);
         if (auto note = skippedQuestionsNote(turnRequest(), answer)) notes.push_back(*note);

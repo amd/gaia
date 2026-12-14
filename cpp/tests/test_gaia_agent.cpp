@@ -2545,6 +2545,33 @@ TEST(GaiaAgentTest, AFileAskedForNextToAnotherIsWrittenThere) {
     EXPECT_EQ(GaiaAgent::besidePath("Put it next to a/x.ini or b/y.ini.", "z.ini"), "") << "two folders";
 }
 
+TEST(GaiaAgentTest, OnlyTheFilesARequestAsksToWriteAreItsOutputs) {
+    using V = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::requestedOutputFiles(
+                  "Read todo.txt, count the open items, and write a short summary of them to summary.md"),
+              V{"summary.md"});
+    EXPECT_EQ(GaiaAgent::requestedOutputFiles("Create fib.py that prints the first 10 Fibonacci numbers and run it."),
+              V{"fib.py"});
+    EXPECT_EQ(GaiaAgent::requestedOutputFiles("Save the errors from app.log as errors.csv."), V{"errors.csv"});
+    EXPECT_EQ(GaiaAgent::requestedOutputFiles("Write a python script called clean_data.py."), V{"clean_data.py"});
+    // Inputs read, read-only questions, and writes the user forbids are not outputs.
+    EXPECT_TRUE(GaiaAgent::requestedOutputFiles("Summarize the errors in server.log.").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputFiles("Read notes.md and tell me what it says about the budget.").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputFiles("Look at report.md but do not write to summary.md.").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputFiles("Don't save anything to out.txt, just answer.").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputFiles("How do I save a dataframe as data.csv?").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputFiles("Create a chart from sales.csv.").empty());
+}
+
+TEST(GaiaAgentTest, AnUnwrittenRequestedFileIsSentBackUnlessTheAnswerSaysSo) {
+    const auto note = GaiaAgent::unwrittenFileNote("You have 4 open items: buy milk, ...", {"summary.md"});
+    ASSERT_TRUE(note);
+    EXPECT_NE(note->find("summary.md"), std::string::npos);
+    EXPECT_FALSE(GaiaAgent::unwrittenFileNote("I couldn't write summary.md: the folder is read-only.", {"summary.md"}));
+    EXPECT_FALSE(GaiaAgent::unwrittenFileNote("summary.md was not written. Here are the items.", {"summary.md"}));
+    EXPECT_FALSE(GaiaAgent::unwrittenFileNote("You have 4 open items.", {}));
+}
+
 TEST(GaiaAgentTest, AOneLineScriptWithABlockAfterASemicolonIsRefused) {
     const std::string bad = "python -c \"import pandas as pd; try: df = pd.read_excel('a.xlsx'); print(df)\"";
     EXPECT_NE(GaiaAgent::oneLineBlockRefusal(bad).find("'try'"), std::string::npos);
