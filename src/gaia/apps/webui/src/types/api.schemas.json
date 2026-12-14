@@ -18618,17 +18618,6 @@
         "title": "Installcommands",
         "type": "array"
       },
-      "publicIp": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "title": "Publicip"
-      },
       "reason": {
         "anyOf": [
           {
@@ -18683,7 +18672,6 @@
       "error",
       "reason",
       "installCommands",
-      "publicIp",
       "device"
     ],
     "title": "TunnelStatus",
