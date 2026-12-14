@@ -3028,6 +3028,8 @@ using ToolCallWindow = std::deque<std::pair<std::string, json>>;
 
 // Longest repeating cycle of calls the loop guard recognises (A, B, A, B, ...).
 constexpr int kMaxLoopPeriod = 3;
+// A model that sends its calls in batches can repeat the whole batch; the cycle grows to it, up to this.
+constexpr int kMaxBatchLoopPeriod = 16;
 
 // Loop detection: the length of the cycle the pending call would close for the
 // maxConsecutiveRepeats-th time back to back (1 = the same call over and over),
@@ -3035,7 +3037,7 @@ constexpr int kMaxLoopPeriod = 3;
 // repeats a call twice in a row, so period 1 alone lets it run on.
 int loopPeriod(const ToolCallWindow& history,
                const std::string& toolName, const json& toolArgs,
-               int maxConsecutiveRepeats) {
+               int maxConsecutiveRepeats, int maxPeriod = kMaxLoopPeriod) {
     const int n = static_cast<int>(history.size()) + 1;  // the pending call is the last
     auto same = [&](int i, int j) {
         const std::string& nameI = i == n - 1 ? toolName : history[static_cast<size_t>(i)].first;
@@ -3045,7 +3047,7 @@ int loopPeriod(const ToolCallWindow& history,
         const json& argsJ = j == n - 1 ? toolArgs : history[static_cast<size_t>(j)].second;
         return argsI == argsJ;
     };
-    for (int period = 1; period <= kMaxLoopPeriod && period <= n; ++period) {
+    for (int period = 1; period <= maxPeriod && period <= n; ++period) {
         bool shorter = false;  // a repeat inside the block is a shorter period
         for (int i = n - period; i < n && !shorter; ++i) {
             for (int j = i + 1; j < n && !shorter; ++j) shorter = same(i, j);
@@ -3068,10 +3070,10 @@ int loopPeriod(const ToolCallWindow& history,
 // Keeps only the calls loopPeriod() reads, so a long query's history
 // does not hold every tool's arguments for its whole lifetime.
 void recordToolCall(ToolCallWindow& history, const std::string& toolName,
-                    const json& toolArgs, int maxConsecutiveRepeats) {
+                    const json& toolArgs, int maxConsecutiveRepeats, int maxPeriod = kMaxLoopPeriod) {
     history.emplace_back(toolName, toolArgs);
     const size_t keep =
-        static_cast<size_t>(std::max(kMaxLoopPeriod * maxConsecutiveRepeats - 1, 0));
+        static_cast<size_t>(std::max(maxPeriod * maxConsecutiveRepeats - 1, 0));
     while (history.size() > keep) history.pop_front();
 }
 
@@ -3730,6 +3732,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     };
     std::string lastError;
     ToolCallWindow toolCallHistory; // recent (name, args) for loop detection
+    int loopCycleCap = kMaxLoopPeriod;  // grows to the largest batch of calls this turn
     UsageStats totalUsage;
     int budgetLevelSent = std::numeric_limits<int>::max();  // this level and every higher one was sent
     std::vector<std::string> budgetNotices;
@@ -4517,6 +4520,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
             bool loopDetected = false;
             bool batchHadRealToolSuccess = false;
+            loopCycleCap = std::max(loopCycleCap, std::min(static_cast<int>(llmResult.toolCalls.size()),
+                                                           kMaxBatchLoopPeriod));
             for (size_t i = 0; i < llmResult.toolCalls.size(); ++i) {
                 const auto& tc = llmResult.toolCalls[i];
                 if (cancelRequested()) break;
@@ -4524,7 +4529,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 const json& toolArgs = decodedArgs[i];
 
                 if (const int period = loopPeriod(toolCallHistory, tc.name, toolArgs,
-                                                  cfg.maxConsecutiveRepeats)) {
+                                                  cfg.maxConsecutiveRepeats, loopCycleCap)) {
                     if (loopWarned) {
                         console_->printWarning("Detected repeated tool call loop. Breaking out.");
                         loopDetected = true;
@@ -4555,7 +4560,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->printToolComplete();
                 console_->prettyPrintJson(toolResult, "Tool Result");
 
-                recordToolCall(toolCallHistory, tc.name, toolArgs, cfg.maxConsecutiveRepeats);
+                recordToolCall(toolCallHistory, tc.name, toolArgs, cfg.maxConsecutiveRepeats, loopCycleCap);
                 announcePushes = 0;  // narration that is followed by the work is progress
 
                 Message toolMsg;
