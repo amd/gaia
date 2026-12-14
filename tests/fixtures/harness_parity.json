@@ -108,8 +108,8 @@
       "batch": "F"
     },
     "download_file": {
-      "outcome": "port",
-      "batch": "C"
+      "outcome": "ported",
+      "note": "gaiacpp saves into the working folder by default, not ~/Downloads, and asks before every download."
     },
     "drop_table": {
       "outcome": "ported"

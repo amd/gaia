@@ -142,6 +142,7 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"list_windows":         RiskRead,
 	"write_clipboard":      RiskWrite,
 	"open_url":             RiskWrite,
+	"download_file":        RiskWrite,
 	"search_documentation": RiskExecute,
 	// gaiacpp's names for its gated tools.
 	"bash_execute":      RiskDestructive,
@@ -195,6 +196,7 @@ var actionTitles = map[string]string{
 	"list_windows":         "List your open windows?",
 	"notify_desktop":       "Show this desktop notification?",
 	"open_url":             "Open this page in your browser?",
+	"download_file":        "Download this file?",
 	"search_documentation": "Search documentation online?",
 	"allow_path_access":    "Allow access to this location?",
 	"trust_project_folder": "Trust this folder's instructions and skills?",

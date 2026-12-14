@@ -120,6 +120,15 @@ public:
     /// Whether `url` appears in `text` as a whole link, not as part of a longer one.
     static bool urlTypedIn(const std::string& text, const std::string& url);
 
+    /// download_file: save the file at a public http(s) URL into a folder, under a name that
+    /// holds no folder part. Never replaces a file; asks every time; on demand. The caller
+    /// confines `save_to` (Workspace::confine) where writes are confined.
+    static ToolInfo downloadFile();
+    /// The largest file download_file saves.
+    static constexpr size_t kMaxDownloadBytes = 100u * 1024u * 1024u;
+    /// How long one download may take, redirects included.
+    static constexpr int kDownloadTimeLimitSec = 600;
+
     /// HTML to readable text: drops script/style/head, turns block tags into
     /// line breaks, decodes common entities, collapses blank runs.
     static std::string htmlToText(const std::string& html);
@@ -184,6 +193,7 @@ private:
     static json doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache);
     static json doWebSearch(const json& args);
     static json doOpenUrl(const json& args, const UrlOpener& opener);
+    static json doDownloadFile(const json& args);
 };
 
 } // namespace gaia

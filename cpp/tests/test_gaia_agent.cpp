@@ -467,6 +467,40 @@ TEST(GaiaAgentTest, TheScratchpadToolsUseTheFileTheOptionsNameAndOnlyWhenCalled)
     EXPECT_EQ(bare.toolRegistry().findTool("create_table"), nullptr);
 }
 
+TEST(GaiaAgentTest, ADownloadIsRefusedOutsideTheFoldersBeforeAnyRequest) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    auto& reg = agent.toolRegistry();
+    ASSERT_NE(reg.findTool("download_file"), nullptr);
+    EXPECT_TRUE(reg.findTool("download_file")->onDemand);
+    // 192.0.2.1 is a documentation address nothing answers on; a refusal must come before it is tried.
+    const std::string url = "http://192.0.2.1/f.txt";
+    const auto entries = [&elsewhere] {
+        size_t n = 0;
+        for (auto it = fs::directory_iterator(elsewhere.path); it != fs::directory_iterator(); ++it) ++n;
+        return n;
+    };
+    const size_t before = entries();
+    for (const std::string& folder : {elsewhere.path.u8string(), std::string("../"), std::string("~")}) {
+        const json r = reg.executeTool("download_file", {{"url", url}, {"save_to", folder}});
+        EXPECT_EQ(r.value("status", ""), "error") << folder << ": " << r.dump();
+        EXPECT_EQ(r.dump().find("192.0.2.1"), std::string::npos) << "refused for the folder, not the site: " << r.dump();
+    }
+    EXPECT_EQ(entries(), before);
+
+    GaiaAgent offline(cfgFor(mock), optionsFor(w));
+    EXPECT_EQ(offline.toolRegistry().findTool("download_file"), nullptr) << "no web tools, no download";
+}
+
 TEST(GaiaAgentTest, TheFolderToolsStayInsideTheFoldersAndAskNothingThere) {
     Workdir w;
     Workdir elsewhere;

@@ -648,7 +648,33 @@ void GaiaAgent::registerTools() {
     workspace_ = ws;
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
-    if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
+    if (options_.webTools) {
+        WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
+        ToolInfo download = WebTools::downloadFile();
+        if (ws) {
+            // Judged on the folder the file really lands in: the first folder when none is named.
+            download.callback = [inner = std::move(download.callback), ws](const json& args) -> json {
+                json named = args.is_object() ? args : json::object();
+                std::string folder = named.contains("save_to") && named["save_to"].is_string()
+                                         ? detail::trim(named["save_to"].get<std::string>())
+                                         : std::string();
+                const std::vector<std::string> roots = ws->roots();
+                const bool relative = folder.empty() || (folder[0] != '~' && fs::u8path(folder).is_relative());
+                if (relative) {
+                    if (roots.empty()) {
+                        return json{{"status", "error"},
+                                    {"error", "There is no folder to save in. Pass save_to with a folder GAIA may use."}};
+                    }
+                    folder = (fs::u8path(roots.front()) / fs::u8path(folder)).lexically_normal().u8string();
+                }
+                const std::string why = ws->checkPath(folder);
+                if (!why.empty()) return json{{"status", "error"}, {"error", why}};
+                named["save_to"] = folder;
+                return inner(named);
+            };
+        }
+        toolRegistry().registerTool(std::move(download));
+    }
     if (docs_) {
         docs_->registerTools(toolRegistry(), ws ? std::function<std::string(const std::string&)>(
                                                       [ws](const std::string& p) { return ws->checkPath(p); })

@@ -395,7 +395,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"query_data", "scratchpad"}, {"list_tables", "scratchpad"}, {"drop_table", "scratchpad"},
         {"bash_execute", "shell"}, {"wait_for_condition", "shell"}, {"env_inspect", "shell"},
         {"get_shell_state", "shell"}, {"reset_shell_session", "shell"},
-        {"web_fetch", "browser"}, {"web_search", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
+        {"web_fetch", "browser"}, {"web_search", "browser"}, {"download_file", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"}, {"transcribe_audio", "audio"},
@@ -1624,6 +1624,7 @@ private:
         if (action == "bash_execute") return "Running a shell command";
         if (action == "wait_for_condition") return "Waiting for a condition";
         if (action == "web_fetch") return "Reading web page";
+        if (action == "download_file") return "Downloading file";
         if (action == "web_search") return "Searching the web";
         if (action == "take_screenshot") return "Taking screenshot";
         if (action == "generate_image") return "Generating image";
@@ -2157,7 +2158,7 @@ private:
                     ensureAgent(*s, server);
                     if (s->temporary) {
                         // A launch flag withholds as much as the run's own.
-                        if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});
+                        if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url", "download_file"});
                         if ((s->noSkills || opts_.noSkills) &&
                             (hasEmbeddedSkills() || !SkillLibrary().skills().empty())) {
                             withheld.insert(withheld.end(), {"list_skills", "load_skill"});

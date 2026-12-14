@@ -81,7 +81,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 | Flag | Modes | What it does |
 |---|---|---|
-| `--no-web` | All, daemon | Leaves out `web_search`, `web_fetch` and `open_url`, and refuses shell commands that go online |
+| `--no-web` | All, daemon | Leaves out `web_search`, `web_fetch`, `open_url` and `download_file`, and refuses shell commands that go online |
 | `--no-skills` | All, daemon | Leaves out the skills the model picks for itself (the catalog, `list_skills`, `load_skill`). A skill set named by `--skill-manifest` or `--skill-set` still loads |
 | `--no-memory` | All, daemon | No memory tools, nothing remembered or recalled |
 | `--no-documents` | All, daemon | No document or code search tools, and the embedding model is never loaded |
@@ -346,6 +346,7 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Shell | `env_inspect` (shell, OS, developer tools, and which Python libraries for documents are installed) | Free | Not on the compact tier |
 | Git | `git_status`, `git_diff`, `git_log`, `git_show` | Free | Not on the compact tier |
 | Web | `web_search`, `web_fetch`, `open_url` (opens a public link in the default browser) | Free | Not with `--no-web`, `--bare` |
+| Web | `download_file` (saves the file at a public link into the working folder or `save_to`; never replaces a file; 100 MB at most) | Asks every time | Not with `--no-web`, `--bare`; on demand |
 | Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |
 | Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | Not with `--no-documents`, `--bare`, or on the compact tier |
 | Memory | `remember`, `recall`, `search_past_conversations` | Free | Not with `--no-memory`, `--bare` |

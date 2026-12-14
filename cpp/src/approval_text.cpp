@@ -48,6 +48,9 @@ std::string outcomeOf(const std::string& tool, const json& r) {
     if (tool == "file_write" && number("bytes_written")) {
         return "Saved " + name + " (" + counted(r["bytes_written"].get<long long>(), "byte", "bytes") + ")";
     }
+    if (tool == "download_file" && number("size")) {
+        return "Saved " + name + " (" + counted(r["size"].get<long long>(), "byte", "bytes") + ")";
+    }
     if (tool == "file_read" && number("lines")) {
         return "Read " + counted(r["lines"].get<long long>(), "line", "lines") + " from " + name;
     }
@@ -168,6 +171,10 @@ std::string promptSummary(const std::string& tool, const json& args) {
         return passed.empty() ? one("url") : "Send " + visible(passed, Shown::Name) + " to another site: " + one("url");
     }
     if (tool == "open_url") return one("url");
+    if (tool == "download_file") {
+        const std::string folder = argOf(args, "save_to");
+        return one("url") + "\n\nSave in: " + (folder.empty() ? std::string("the working folder") : one("save_to"));
+    }
     if (tool == "web_search") return one("query");
     if (tool.rfind("git_", 0) == 0) {
         return "This repository's own git settings name a program for git to start. Run git here anyway?";
@@ -272,6 +279,7 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "get_shell_state") return "Checking the shell session";
     if (tool == "reset_shell_session") return "Resetting the shell session";
     if (tool == "web_fetch") return "Reading " + argOf(args, "url");
+    if (tool == "download_file") return "Downloading " + argOf(args, "url");
     if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
     if (tool == "remember") return "Saving to memory";
     if (tool == "recall") return "Checking memory";

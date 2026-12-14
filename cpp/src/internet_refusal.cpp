@@ -1391,11 +1391,11 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
         return "Web access is off for this run, so GAIA didn't run web_search. "
                "Answer from what is on this PC, or say what you could not check.";
     }
-    if (tool.name == "web_fetch") {
+    if (tool.name == "web_fetch" || tool.name == "download_file") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {
-            return "Web access is off for this run, so GAIA didn't run web_fetch. "
-                   "Answer from what is on this PC, or say what you could not read.";
+            return "Web access is off for this run, so GAIA didn't run " + tool.name +
+                   ". Answer from what is on this PC, or say what you could not read.";
         }
         return "";
     }
@@ -1437,6 +1437,9 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
             return "The internet is off for this chat, so GAIA didn't open that web page. Turn the internet on to read web pages.";
         }
         return "";
+    }
+    if (name == "download_file" && !urlIsLocal(args.value("url", ""))) {
+        return "The internet is off for this chat, so GAIA didn't download that file. Turn the internet on to download files.";
     }
     if (isShellTool(name)) {
         const std::string asked = args.value("command", "");
