@@ -53,6 +53,7 @@ from gaia.ui import saved_grants
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
+    forget_result_narration,
     is_private_memory_write,
     sanitize_memory_args,
     sanitize_memory_result,
@@ -61,6 +62,7 @@ from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
     as_flagship_call,
+    native_command_output,
     native_prompt_summary,
     native_result_summary,
     normalize_native_result,
@@ -485,6 +487,27 @@ def _dispatch_one(
                 request["args"] = args
                 if event.get("args_truncated"):
                     request["args_truncated"] = True
+            # Auto: answer what the check clears; say why on the prompt otherwise.
+            auto_verdict = getattr(handler, "auto_verdict", None)
+            if auto_verdict is not None and "needs_person" not in request:
+                verdict = auto_verdict(
+                    shown_tool,
+                    args,
+                    request.get("risk"),
+                    truncated=bool(event.get("args_truncated")),
+                )
+                if verdict is not None and verdict.allow:
+                    if handler.resolve_relay_confirmation(True, confirm_id):
+                        handler.note_auto_ran(shown_tool, args)
+                        return False
+                    logger.warning(
+                        "Auto mode cleared %s, but prompt %s was no longer "
+                        "pending; showing it",
+                        shown_tool,
+                        confirm_id,
+                    )
+                elif verdict is not None:
+                    request.update(verdict.prompt_fields())
             timeout = getattr(handler, "confirm_timeout_seconds", None)
             if isinstance(timeout, (int, float)) and timeout > 0:
                 request["timeout_seconds"] = timeout
@@ -516,6 +539,10 @@ def _dispatch_one(
             )
         if event.get("level") == "warning":
             status["status"] = "warning"
+            if isinstance(event.get("key"), str):
+                status["key"] = event["key"]
+                if isinstance(event.get("params"), dict):
+                    status["params"] = event["params"]
         # The phase is what makes it the live line ("Reading your request").
         for key in ("phase", "words", "chars", "queue"):
             if key in event:
@@ -554,6 +581,7 @@ def _dispatch_one(
         tool, args = as_flagship_call(sent_tool, event.get("args") or {})
         # The result carries no arguments, so it is named as its call was.
         handler.relay_shown_tool = (sent_tool, tool)
+        handler.relay_command = args.get("command") if isinstance(args, dict) else None
         label = _tool_label(tool, profile)
         # The turn summary and the heartbeat read this state, not the events.
         handler.record_tool_started(tool)
@@ -625,7 +653,7 @@ def _dispatch_one(
         if was_sensitive:
             data = sanitize_memory_result(tool, data)
         success = _derive_success(data)
-        handler.record_tool_result(data, success)
+        latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
@@ -634,8 +662,20 @@ def _dispatch_one(
             "success": success,
             "data": data if data is not None else {},
         }
+        finished = forget_result_narration(tool, data)
+        if finished:
+            out["narration"] = finished
+        # The call's time, so its row shows it live and in a reopened chat.
+        if latency_ms is not None:
+            out["latency_ms"] = latency_ms
         if isinstance(data, dict) and isinstance(data.get("mcp_output"), dict):
             out["mcp_output"] = data["mcp_output"]
+        # The step's detail and summary are cut short; this is the whole command and output.
+        command_output = native_command_output(
+            sent_tool, getattr(handler, "relay_command", None), data
+        )
+        if command_output is not None:
+            out["command_output"] = command_output
         render = event.get("render")
         # "media" is the terminal's card; the Agent UI draws generated media
         # itself (``media_card``) from the path the payload carries.
@@ -912,6 +952,7 @@ def relay_query(
     max_steps: Optional[int] = None,
     read_timeout: float = 300.0,
     full_access: Optional[bool] = None,
+    workspace_folders: Optional[List[str]] = None,
     profile: RelayProfile = GAIA_PROFILE,
     session_id: Optional[str] = None,
     answers_confirmations: bool = False,
@@ -1009,6 +1050,13 @@ def relay_query(
     It is set on the sidecar session before the run starts, and a turn whose
     mode could not be set is stopped rather than run on a mode the user did
     not pick.
+
+    *workspace_folders* is the chat's Workspace mode, for a sidecar that takes
+    it (``profiles.workspace_supported``): its folders when the chat is in
+    Workspace, ``[]`` to turn it off, ``None`` to leave the sidecar alone. It
+    rides on ``/query`` itself, which the sidecar applies before the turn runs,
+    so there is no window where the chat says Workspace and the agent asks;
+    folders the sidecar refuses fail the request like any bad field.
     """
     # A proxy pointed at one agent driven with another's profile would send
     # that agent's body shape to the wrong /v1/<agent> prefix and label its
@@ -1063,6 +1111,10 @@ def relay_query(
         body["memory"] = memory
     if internet_off is not None:
         body["internet_off"] = internet_off
+    if workspace_folders is not None and "session_id" in body:
+        # On the turn itself, so its first gated tool is already covered: the
+        # sidecar applies it before the turn starts, session new or not.
+        body["workspace_folders"] = list(workspace_folders)
     if changes_turn_id is not None:
         body["changes_turn_id"] = changes_turn_id
     if surface is not None:
@@ -1099,12 +1151,15 @@ def relay_query(
             handler._emit(_full_access_error(profile, full_access, exc))
             return
 
+    syncs_workspace = "workspace_folders" in body
+
     # So a later POST /api/chat/user-input can find where to deliver the
     # answer (#2595) — mirrors active_relay_response's lifetime exactly.
     handler.active_relay_proxy = proxy
     handler.active_relay_run_id = rid
     # Lets a mid-run switch of the chat's mode reach this sidecar session too.
     handler.active_relay_mode_session = session_id if syncs_mode else None
+    handler.active_relay_workspace_session = session_id if syncs_workspace else None
     syncs_internet = (
         internet_off is not None
         and "session_id" in body
@@ -1264,6 +1319,7 @@ def relay_query(
         handler.active_relay_proxy = None
         handler.active_relay_run_id = None
         handler.active_relay_mode_session = None
+        handler.active_relay_workspace_session = None
         handler.active_relay_internet_session = None
 
     if handler.cancelled.is_set():

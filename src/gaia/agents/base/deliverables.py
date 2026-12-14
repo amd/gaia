@@ -52,11 +52,12 @@ from typing import (
 )
 
 from gaia.agents.base.claims import admits_unverified
+from gaia.agents.base.egress import arg_strings
 from gaia.agents.base.grounding import (
     _EXEC_WORDS,
+    _MAGNITUDES,
     _TABLE_RULE,
     Finding,
-    _arg_strings,
     _args_text,
     _Corpus,
     _has,
@@ -390,22 +391,6 @@ def input_paths(records: Sequence[Dict[str, Any]]) -> List[str]:
 _NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 _CODES = r"USD|EUR|GBP|CAD|AUD|JPY|CHF|CNY|INR"
 _SYMBOLS = r"US\$|C\$|A\$|\$|€|£|¥"
-#: "$14.5M", "$500k", "$14.5 million", "$2.1bn": the scale after a figure.
-_MAGNITUDES = {
-    "k": 1e3,
-    "thousand": 1e3,
-    "m": 1e6,
-    "mm": 1e6,
-    "mn": 1e6,
-    "mil": 1e6,
-    "million": 1e6,
-    "b": 1e9,
-    "bn": 1e9,
-    "billion": 1e9,
-    "t": 1e12,
-    "tn": 1e12,
-    "trillion": 1e12,
-}
 _MAG = r"(?i:thousand|million|billion|trillion|mil|mn|mm|bn|tn|[kmbt])(?!\w)"
 _MONEY = re.compile(
     rf"(?:{_SYMBOLS}|\b(?:{_CODES})\s?)\s?(?P<a>{_NUM})(?:\s?(?P<ma>{_MAG}))?"
@@ -1484,7 +1469,7 @@ def _may_change(record: Dict[str, Any], name: str) -> bool:
     if not _has(_name(record), _WRITE_WORDS + _EXEC_WORDS):
         return False
     args = record.get("args") or {}
-    if not any(_mentions(text, name) for text in _arg_strings(args)):
+    if not any(_mentions(text, name) for text in arg_strings(args)):
         return False
     code = args.get("code") if isinstance(args, dict) else None
     if _name(record) == "run_python" and isinstance(code, str):
@@ -1877,7 +1862,7 @@ def _typed_numbers(records: Sequence[Dict[str, Any]]) -> FrozenSet[float]:
             suffix = os.path.splitext(str(target or ""))[1].lower()
             if suffix in DELIVERABLE_SUFFIXES:
                 continue
-        for text in _arg_strings(args):
+        for text in arg_strings(args):
             for n in _ANY_NUMBER.findall(_spelled_out(text)):
                 numbers.add(_number(n))
     return frozenset(numbers)

@@ -287,6 +287,12 @@ func installFile(r Release, kind Kind) (Asset, error) {
 	return Asset{}, fmt.Errorf("GAIA %s has no %s for this machine — pick another release at %s", r.Tag, tuiBinary(), ReleasesPage)
 }
 
+// OldestScriptTag is the oldest release whose install script honours
+// GAIA_RELEASE_TAG; an older one installs the latest release whatever is asked.
+const OldestScriptTag = "v0.25.1-rc3"
+
+var oldestScriptTarget, _ = parseVersion(OldestScriptTag)
+
 // NewPlan checks that tag can be installed here, before the TUI exits for it.
 func NewPlan(r Release, pin bool) (Plan, error) {
 	kind, err := DetectKind()
@@ -299,6 +305,9 @@ func NewPlan(r Release, pin bool) (Plan, error) {
 	sums := installerSums
 	if kind == KindScript {
 		sums = tuiSums
+		if v, ok := parseVersion(r.Tag); ok && v.less(oldestScriptTarget) {
+			return Plan{}, fmt.Errorf("GAIA %s's install script can't be pinned to a version, so it would install the latest release instead — %s is the oldest version /update can switch to; for an older one, install it by hand from %s", r.Tag, OldestScriptTag, ReleasesPage)
+		}
 	}
 	if _, ok := r.Asset(sums); !ok {
 		return Plan{}, fmt.Errorf("GAIA %s publishes no %s, so it cannot be verified — pick another release at %s", r.Tag, sums, ReleasesPage)

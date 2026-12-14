@@ -591,3 +591,38 @@ TEST(SkillLibraryTest, ParseSkillCommandHandlesPluginsMidMessageCodeAndPaths) {
     EXPECT_NE(errMsg.find("Do not attempt their request without the skill."), std::string::npos);
     EXPECT_NE(errMsg.find("Their request was: make a report"), std::string::npos);
 }
+
+// tests/fixtures/skill_command_cases.json: the cases the Python agent, the Agent UI and the TUI read too.
+TEST(SkillLibraryTest, ParseSkillCommandReadsTheSharedCasesAsPythonDoes) {
+    // Python splits words at any Unicode space; gaiacpp splits at ASCII ones only.
+    const std::set<std::string> unicodeSpaces = {"nbsp-after", "nbsp-before", "nbsp-leading",
+                                                 "ideographic-space-after"};
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "skill_command_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/skill_command_cases.json is missing";
+    const json fixture = json::parse(in);
+    std::set<std::string> differed;
+    int checked = 0;
+    for (const auto& c : fixture["cases"]) {
+        const std::string id = c["id"].get<std::string>();
+        const auto names = c["installed"].get<std::vector<std::string>>();
+        const auto found = parseSkillCommand(c["text"].get<std::string>(), {names.begin(), names.end()});
+        std::optional<SkillCommand> want;
+        if (!c["name"].is_null()) {
+            want = SkillCommand{c["name"].get<std::string>(), c["request"].get<std::string>(),
+                                c["lead"].get<std::string>()};
+        }
+        if (unicodeSpaces.count(id)) {
+            if (found != want) differed.insert(id);
+            continue;
+        }
+        ASSERT_EQ(found.has_value(), want.has_value()) << id;
+        if (want) {
+            EXPECT_EQ(found->name, want->name) << id;
+            EXPECT_EQ(found->request, want->request) << id;
+            EXPECT_EQ(found->lead, want->lead) << id;
+        }
+        ++checked;
+    }
+    EXPECT_GT(checked, 30);
+    EXPECT_EQ(differed, unicodeSpaces) << "gaiacpp now reads a listed case as Python does: take it off the list";
+}

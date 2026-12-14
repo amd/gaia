@@ -67,7 +67,6 @@ ENTITY_SHARE_MIN_TOTAL = 20
 ENTITY_BASELINE_MIN_SHARE = 0.05
 #: Below this share of parsed lines a file's format was probably misread.
 MIN_PARSED_SHARE = 0.95
-ENTITY_TEMPLATE_SHARE_DROP = 0.50
 #: A steady error in a range this short may be an outage that covers the log.
 PERSISTENT_SHORT_RANGE_S = 2 * 3600.0
 PERSISTENT_READING = (

@@ -25,14 +25,6 @@ from gaia.ui.turn_summary import TurnLedger
 from gaia.ui.utils import message_to_response
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """A user home as the only document root, with GAIA's own folder outside it."""

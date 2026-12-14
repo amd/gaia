@@ -11,19 +11,24 @@ import (
 
 // Permission modes, cycled with Shift+Tab the way Claude Code cycles its own:
 //
-//	ask → accept edits → full access → ask
+//	ask → accept edits → workspace → full access → ask
 //
 // "ask" prompts for every gated tool. "accept edits" lets file edits inside the
-// workspace run unasked; commands and code still ask. "full access" is the
-// existing /full-access mode, and entering it keeps that mode's rule that
-// turning it ON is deliberate: until full access has been confirmed once this
-// session (or the session launched with it), Shift+Tab explains it and drops
-// back to ask instead of switching it on. Leaving a mode is never gated.
+// workspace run unasked; commands and code still ask. "workspace" adds shell
+// commands that start in the workspace, run inside an OS sandbox that can
+// write only the workspace; everything else still asks. It is offered only by
+// an agent that lists it (the status ping's permission_modes), and skipped
+// otherwise. "full access" is the existing /full-access mode, and entering it
+// keeps that mode's rule that turning it ON is deliberate: until full access
+// has been confirmed once this session (or the session launched with it),
+// Shift+Tab explains it and drops back to ask instead of switching it on.
+// Leaving a mode is never gated.
 type permissionMode int
 
 const (
 	modeAsk permissionMode = iota
 	modeAcceptEdits
+	modeWorkspace
 	modeFullAccess
 )
 
@@ -31,6 +36,8 @@ func (p permissionMode) label() string {
 	switch p {
 	case modeAcceptEdits:
 		return "accept edits"
+	case modeWorkspace:
+		return "workspace"
 	case modeFullAccess:
 		return "full access"
 	default:
@@ -38,12 +45,14 @@ func (p permissionMode) label() string {
 	}
 }
 
-// permissionMode is the mode the agent is actually in, derived from the two
-// flags the transport confirmed — never tracked separately, so it cannot drift.
+// permissionMode is the mode the agent is actually in, derived from the flags
+// the transport confirmed — never tracked separately, so it cannot drift.
 func (m ChatModel) permissionMode() permissionMode {
 	switch {
 	case m.fullAccess:
 		return modeFullAccess
+	case m.workspace:
+		return modeWorkspace
 	case m.acceptEdits:
 		return modeAcceptEdits
 	default:
@@ -62,6 +71,8 @@ func (m ChatModel) permissionModeStatus() string {
 	switch m.permissionMode() {
 	case modeAcceptEdits:
 		return "⏵⏵ accept edits (shift+tab)"
+	case modeWorkspace:
+		return "⏵⏵ workspace (shift+tab)"
 	case modeFullAccess:
 		return ""
 	default:
@@ -74,18 +85,37 @@ func (m ChatModel) cyclePermissionMode() (tea.Model, tea.Cmd) {
 	var next tea.Model
 	switch m.permissionMode() {
 	case modeAsk:
-		if m.canAcceptEdits() || !m.canFullAccess() {
+		switch {
+		case m.canAcceptEdits():
+			next, _ = m.setAcceptEdits(true)
+		case m.canWorkspace() && !startedTooBroad():
+			// A transport with no accept-edits step (the daemon) goes on to the
+			// next one it has.
+			next, _ = m.setWorkspace(true)
+		case m.canFullAccess():
+			next, _ = m.toFullAccess()
+		default:
 			// With no control channel at all this reports why nothing changed.
 			next, _ = m.setAcceptEdits(true)
-			break
 		}
-		// A transport with no accept-edits step goes straight to the next one.
-		next, _ = m.toFullAccess()
 	case modeAcceptEdits:
 		updated, _ := m.setAcceptEdits(false)
 		cm := updated.(ChatModel)
 		if cm.acceptEdits {
 			// Could not leave accept edits; setAcceptEdits already said why.
+			next = cm
+			break
+		}
+		if cm.canWorkspace() && !startedTooBroad() {
+			next, _ = cm.setWorkspace(true)
+			break
+		}
+		next, _ = cm.toFullAccess()
+	case modeWorkspace:
+		updated, _ := m.setWorkspace(false)
+		cm := updated.(ChatModel)
+		if cm.workspace {
+			// Could not leave workspace; setWorkspace already said why.
 			next = cm
 			break
 		}
@@ -96,6 +126,9 @@ func (m ChatModel) cyclePermissionMode() (tea.Model, tea.Cmd) {
 		// Out of full access always lands on ask, whatever was on before it.
 		if cm := updated.(ChatModel); !cm.fullAccess && cm.acceptEdits {
 			next, _ = cm.setAcceptEdits(false)
+		}
+		if cm := next.(ChatModel); !cm.fullAccess && cm.workspace {
+			next, _ = cm.setWorkspace(false)
 		}
 	}
 	cm := next.(ChatModel)

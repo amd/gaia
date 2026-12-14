@@ -53,10 +53,12 @@ def _seed_connection(scopes):
 
 def _seed_grant_only():
     from gaia.connectors.grants import grant_agent
+    from gaia.connectors.store import delete_connection
 
-    grant_agent(
-        "google", "installed:email", ["https://www.googleapis.com/auth/gmail.modify"]
-    )
+    scope = "https://www.googleapis.com/auth/gmail.modify"
+    _seed_connection([scope])
+    grant_agent("google", "installed:email", [scope])
+    delete_connection("google")
 
 
 @pytest.fixture(autouse=True)

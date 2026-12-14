@@ -11,6 +11,7 @@ directory name is invalid" for the rest of that chat.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -265,6 +266,19 @@ class TestShellSessionFolder:
         assert str(gone.resolve()) in shell._shell_cwd_note
 
 
+# Windows readlink may return an extended-length path (\\?\...); strip the prefix.
+def _normalised_link_target(path: Path) -> str:
+    text = str(path)
+    unified = text.replace("/", "\\")
+    extended_unc = "\\\\?\\UNC\\"
+    extended = "\\\\?\\"
+    if unified.startswith(extended_unc):
+        text = "\\\\" + unified[len(extended_unc) :]
+    elif unified.startswith(extended):
+        text = unified[len(extended) :]
+    return os.path.normcase(os.path.normpath(text))
+
+
 class TestScratchInTheChatFolder:
     """A chat with a folder keeps its scratch there, so follow-ups stay in scope."""
 
@@ -358,7 +372,9 @@ class TestScratchInTheChatFolder:
         agent.__del__()
 
         assert theirs.is_symlink()
-        assert theirs.readlink() == target
+        assert _normalised_link_target(theirs.readlink()) == _normalised_link_target(
+            target
+        )
         if dangling:
             assert not target.exists()
         else:

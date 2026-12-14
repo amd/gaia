@@ -628,6 +628,13 @@ def test_binaries_for_keeps_shared_grants_apart():
         "home/u/.zshrc",
         "home/u/.profile",
         "home/u/.config/fish/config.fish",
+        "home/u/.bash_aliases",
+        "home/u/.logout",
+        "home/u/.INPUTRC",
+        "home/u/.xsessionrc",
+        "home/u/.gitconfig",
+        "etc/gitconfig",
+        "etc/crontab",
         "Documents/PowerShell/Microsoft.PowerShell_profile.ps1",
         "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/run.bat",
         "home/u/.config/autostart/app.desktop",
@@ -650,11 +657,32 @@ def test_files_that_run_on_their_own_are_recognized(path):
         ".vscode/extensions.json",
         "tasks.json",
         "bashrc",
+        "docs/gitconfig.md",
+        "crontab.txt",
         "",
     ],
 )
 def test_ordinary_files_are_not(path):
     assert runs_on_its_own(path) is None
+
+
+def test_every_startup_file_the_file_tools_refuse_is_asked_about_as_a_download():
+    from gaia.security import STARTUP_EXECUTION_FILE_NAMES
+
+    assert not [n for n in STARTUP_EXECUTION_FILE_NAMES if not runs_on_its_own(n)]
+
+
+@pytest.mark.parametrize(
+    "path,why",
+    [
+        (".bashrc", "your shell runs it when it starts"),
+        (".gitconfig", "git runs the programs it names"),
+        ("crontab", "cron runs the commands it lists"),
+        (".xinitrc", "your desktop session runs it when you sign in"),
+    ],
+)
+def test_a_startup_file_is_named_with_what_runs_it(path, why):
+    assert runs_on_its_own(path) == f"{path}: {why}"
 
 
 def test_name_parts_folds_what_windows_drops():

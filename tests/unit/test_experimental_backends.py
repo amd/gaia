@@ -332,6 +332,52 @@ def test_tui_tested_engines_match_python():
     )
 
 
+def test_cpp_local_recipes_match_python():
+    import re
+    from pathlib import Path
+
+    from gaia.llm.local_only import LOCAL_RECIPES
+
+    rel = Path(__file__).resolve().parents[2] / "cpp/src/local_only.cpp"
+    body = re.findall(
+        r"static const std::set<std::string> local = \{([^}]*)\};",
+        rel.read_text(encoding="utf-8"),
+    )
+    assert len(body) == 1, f"{rel}: isLocalRecipe's set moved; update this pattern"
+    assert set(re.findall(r'"([^"]+)"', body[0])) == set(LOCAL_RECIPES), (
+        "cpp/src/local_only.cpp isLocalRecipe differs from "
+        "gaia.llm.local_only.LOCAL_RECIPES; change both together."
+    )
+
+
+def test_cpp_search_pacing_matches_python():
+    import re
+    from pathlib import Path
+
+    from gaia.web.client import _SEARCH_GATE
+
+    rel = Path(__file__).resolve().parents[2] / "cpp/src/web_tools.cpp"
+    text = rel.read_text(encoding="utf-8")
+    patterns = {
+        "interval_ms": r"std::chrono::milliseconds kSearchInterval\{(\d+)\};",
+        "burst": r"size_t kSearchBurst = (\d+);",
+        "window_s": r"std::chrono::seconds kSearchBurstWindow\{(\d+)\};",
+    }
+    cpp = {}
+    for name, pattern in patterns.items():
+        found = re.findall(pattern, text)
+        assert len(found) == 1, f"{rel}: {name} moved; update this pattern"
+        cpp[name] = int(found[0])
+    assert cpp == {
+        "interval_ms": round(_SEARCH_GATE.min_interval * 1000),
+        "burst": _SEARCH_GATE.burst,
+        "window_s": round(_SEARCH_GATE.window),
+    }, (
+        "cpp/src/web_tools.cpp search pacing differs from "
+        "gaia.web.client._SEARCH_GATE; change both together."
+    )
+
+
 def test_local_only_allows_loom_and_gufo():
     from gaia.llm.local_only import LOCAL_RECIPES
 
@@ -350,12 +396,74 @@ def test_loaded_loom_or_gufo_model_reports_its_recipe_as_backend():
     assert gufo_info["backend"] == "gufo"
 
 
-def test_untested_tool_call_hint_names_backend():
+def test_untested_tool_call_hint_names_backend(config_file):
     from gaia.llm.lemonade_client import _untested_tool_call_hint
 
     assert "gufo backend, which GAIA hasn't tested" in _untested_tool_call_hint("gufo")
+    _save(config_file, experimental_backends=True, llamacpp_backend="rocm")
     assert "rocm backend, which GAIA hasn't tested" in _untested_tool_call_hint(
-        "llamacpp", "rocm"
+        "llamacpp"
     )
-    assert _untested_tool_call_hint("llamacpp", "vulkan") == ""
+    # The saved llama.cpp backend isn't what an NPU, cloud or unknown model runs on.
     assert _untested_tool_call_hint("flm") == ""
+    assert _untested_tool_call_hint("cloud") == ""
+    assert _untested_tool_call_hint(None) == ""
+    _save(config_file, llamacpp_backend="vulkan")
+    assert _untested_tool_call_hint("llamacpp") == ""
+
+
+# ── gaia init keeps the backend the user chose ─────────────────────────────
+
+
+def _init_backend_step(monkeypatch, system_info=SYSINFO):
+    from gaia.installer.init_command import InitCommand
+
+    cmd = InitCommand(profile="gaia", yes=True)
+    monkeypatch.setattr(cmd, "_on_users_server", lambda: False)
+    monkeypatch.setattr(LemonadeClient, "get_system_info", lambda self: system_info)
+    installed, errors = [], []
+    monkeypatch.setattr(
+        cmd, "_install_backend", lambda spec, recipe: installed.append(spec) or True
+    )
+    monkeypatch.setattr(cmd, "_print_error", errors.append)
+    return cmd, installed, errors
+
+
+def test_init_keeps_a_saved_untested_backend_this_pc_runs(monkeypatch, config_file):
+    _save(config_file, llamacpp_backend="rocm")
+    cmd, installed, errors = _init_backend_step(monkeypatch)
+    assert cmd._ensure_llamacpp_backend() is True
+    assert installed == ["llamacpp:rocm"]
+    assert config_mod.GaiaConfig.load().llamacpp_backend == "rocm"
+    assert errors == []
+
+
+def test_init_refuses_a_saved_backend_this_pc_cannot_run(monkeypatch, config_file):
+    _save(config_file, llamacpp_backend="metal")
+    cmd, installed, errors = _init_backend_step(monkeypatch)
+    assert cmd._ensure_llamacpp_backend() is False
+    assert installed == []
+    assert len(errors) == 1
+    assert "'metal'" in errors[0]
+    assert "gaia config set llamacpp_backend auto" in errors[0]
+    assert config_mod.GaiaConfig.load().llamacpp_backend == "metal"
+
+
+@pytest.mark.parametrize(
+    "system_info", [{}, {"recipes": {}}, {"recipes": {"llamacpp": {}}}]
+)
+def test_init_keeps_a_saved_backend_when_lemonade_reports_no_backends(
+    monkeypatch, config_file, system_info
+):
+    _save(config_file, llamacpp_backend="rocm")
+    cmd, installed, errors = _init_backend_step(monkeypatch, system_info)
+    assert cmd._ensure_llamacpp_backend() is True
+    assert installed == ["llamacpp:rocm"]
+    assert errors == []
+
+
+def test_init_with_nothing_saved_chooses_vulkan(monkeypatch, config_file):
+    cmd, installed, _ = _init_backend_step(monkeypatch)
+    assert cmd._ensure_llamacpp_backend() is True
+    assert installed == ["llamacpp:vulkan"]
+    assert config_mod.GaiaConfig.load().llamacpp_backend == "vulkan"

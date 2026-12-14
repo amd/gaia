@@ -420,6 +420,24 @@ def remove_local_work(check: Callable[[], Optional[str]]) -> None:
         _LOCAL_WORK.remove(check)
 
 
+def deferred_notice_still_current() -> bool:
+    """Whether the remembered deferral still describes the running daemon.
+
+    Clears it when the daemon has since been replaced (by another process,
+    or by the restart the notice itself suggests), so a long-lived backend
+    does not keep announcing an update that is no longer pending (#6002).
+    """
+    try:
+        inst = attach()
+    except Exception as e:
+        logger.debug("daemon: could not attach to check deferral freshness: %s", e)
+        inst = None
+    if inst is None or runs_replaced_install(inst) is None:
+        _set_deferred_notice(None)
+        return False
+    return True
+
+
 def deferred_restart_notice() -> Optional[str]:
     """Why the daemon still runs the previous release, or None.
 
@@ -1177,9 +1195,10 @@ def release_lemonade_client(
     """Release a registration from :func:`register_lemonade_client`.
 
     Returns:
-        The daemon's answer (``clients`` left, whether it ``unloaded``), or None
-        when there was nothing to release: the daemon has exited, or already
-        dropped the registration.
+        The daemon's answer (``clients`` left; the agents are stopped and the
+        models unloaded after it answers, ``unloading``), or None when there
+        was nothing to release: the daemon has exited, or already dropped the
+        registration.
 
     Raises:
         DaemonError: The daemon could not be reached or refused the release.
