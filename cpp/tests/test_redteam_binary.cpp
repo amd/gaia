@@ -181,8 +181,8 @@ bool isTerminal(const json& e) {
     return type == "final" || type == "error";
 }
 
-const std::set<std::string> kEventTypes = {"status", "token", "tool_call", "tool_result",
-                                           "needs_confirmation", "final", "error"};
+const std::set<std::string> kEventTypes = {"status", "token", "tool_call", "tool_result", "needs_confirmation",
+                                           "needs_input", "context_usage", "speed", "final", "error"};
 
 // Every stdout line is one JSON object of a known type. Returns the events.
 std::vector<json> parseStream(const std::string& out, bool& ok) {

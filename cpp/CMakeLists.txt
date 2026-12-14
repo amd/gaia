@@ -300,6 +300,7 @@ add_library(gaia_core
     src/sse_parser.cpp
     src/process.cpp
     src/file_tools.cpp
+    src/folder_tools.cpp
     src/ignore.cpp
     src/git_tools.cpp
     src/session.cpp
@@ -750,6 +751,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_process.cpp
         tests/test_process_posix.cpp
         tests/test_file_tools.cpp
+        tests/test_folder_tools.cpp
         tests/test_ignore.cpp
         tests/test_git_tools.cpp
         tests/test_session.cpp

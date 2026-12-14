@@ -435,6 +435,33 @@ TEST(GaiaAgentTest, AWriteOutsideTheFoldersIsRefusedWithoutAskingTheUser) {
     EXPECT_TRUE(fs::exists(w.path / "out" / "kept.txt"));
 }
 
+TEST(GaiaAgentTest, TheFolderToolsStayInsideTheFoldersAndAskNothingThere) {
+    Workdir w;
+    Workdir elsewhere;
+    std::ofstream(elsewhere.path / "private.txt") << "x";
+    std::ofstream(w.path / "note.txt") << "one\n";
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    for (const char* tool : {"browse_directory", "tree", "file_info"}) {
+        const ToolInfo* info = agent.toolRegistry().findTool(tool);
+        ASSERT_NE(info, nullptr) << tool;
+        EXPECT_TRUE(info->onDemand) << tool;
+        const json out = agent.toolRegistry().executeTool(tool, json{{"path", elsewhere.path.string()}});
+        EXPECT_EQ(out.value("status", ""), "error") << tool << ": " << out.dump();
+        EXPECT_EQ(out.dump().find("private.txt"), std::string::npos) << tool << ": " << out.dump();
+        const json in = agent.toolRegistry().executeTool(tool, json{{"path", w.path.string()}});
+        EXPECT_FALSE(in.contains("error")) << tool << ": " << in.dump();
+        EXPECT_NE(in.dump().find(tool == std::string("file_info") ? "\"files\":1" : "note.txt"), std::string::npos)
+            << tool << ": " << in.dump();
+    }
+    EXPECT_EQ(asked, 0) << "looking at a folder inside the workspace needs no approval";
+}
+
 #ifndef _WIN32
 TEST(GaiaAgentTest, ADiskSpaceCommandAsksToRunNotForTheWholeFolder) {
     Workdir w;

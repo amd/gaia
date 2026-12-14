@@ -1810,6 +1810,13 @@ TEST(JsonEventParity, TheLibraryEmitsWhatGaiacppStdioEmitsForTheSameTurn) {
         fromStdio = sink.events();
         ASSERT_FALSE(fromStdio.empty());
         fromStdio.erase(fromStdio.begin());  // the startup line naming the model is the server's own
+        // So are the context meter and the writing speed: the server measures them, not the handler.
+        fromStdio.erase(std::remove_if(fromStdio.begin(), fromStdio.end(),
+                                       [](const json& e) {
+                                           const std::string type = e.value("type", "");
+                                           return type == "context_usage" || type == "speed";
+                                       }),
+                        fromStdio.end());
     }
     EXPECT_TRUE(fs::exists(workA / "out.txt"));
 

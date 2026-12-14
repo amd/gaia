@@ -36,8 +36,7 @@
       "reason": "Marked for deletion in docs/plans/core-tools-to-skills.md."
     },
     "browse_directory": {
-      "outcome": "port",
-      "batch": "C"
+      "outcome": "ported"
     },
     "browser_back": {
       "outcome": "port",
@@ -148,12 +147,11 @@
       "covered_by": "web_fetch"
     },
     "file_info": {
-      "outcome": "port",
-      "batch": "C"
+      "outcome": "ported"
     },
     "find_files": {
-      "outcome": "port",
-      "batch": "C"
+      "outcome": "twin",
+      "gaiacpp": "file_search"
     },
     "forget": {
       "outcome": "ported"
@@ -353,9 +351,9 @@
       "gaiacpp": "file_search"
     },
     "search_file_content": {
-      "outcome": "port",
-      "batch": "C",
-      "note": "file_search matches file names; searching inside files is owed."
+      "outcome": "twin",
+      "gaiacpp": "file_search",
+      "note": "file_search takes content_pattern, a case-sensitive substring, and returns each matching line with its number; it has no ignore-case switch and no context lines."
     },
     "search_indexed_chunks": {
       "outcome": "port",
@@ -407,8 +405,7 @@
       "note": "transcribe_audio reads audio files; video files and video links are owed."
     },
     "tree": {
-      "outcome": "port",
-      "batch": "C"
+      "outcome": "ported"
     },
     "unload_skill": {
       "outcome": "ported"

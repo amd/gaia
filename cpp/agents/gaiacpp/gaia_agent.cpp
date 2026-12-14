@@ -19,6 +19,7 @@
 #include <sstream>
 
 #include <gaia/file_tools.h>
+#include <gaia/folder_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
 #include <gaia/json_utils.h>
@@ -526,6 +527,7 @@ void GaiaAgent::registerTools() {
     ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
     if (options_.fullAccess) {
         FileIOTools::registerAll(toolRegistry());
+        FolderTools::registerAll(toolRegistry());
         GitTools::registerAll(toolRegistry());
         shellTool = BashTools::bashExecute(options_.shell);
         toolRegistry().registerTool(shellTool);
@@ -561,6 +563,9 @@ void GaiaAgent::registerTools() {
         reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}));
         reg.registerTool(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}));
+        reg.registerTool(Workspace::confineRead(FolderTools::browseDirectory(), ws, {"path"}));
+        reg.registerTool(Workspace::confineRead(FolderTools::tree(), ws, {"path"}));
+        reg.registerTool(Workspace::confineRead(FolderTools::fileInfo(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitStatus(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitDiff(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitLog(), ws, {"path"}));
@@ -950,7 +955,8 @@ void GaiaAgent::registerTools() {
                 }
             }
         } else if (args.contains("path") && args["path"].is_string()) {
-            const bool reads = tool.name == "file_read" || tool.name == "file_search";
+            const bool reads = tool.name == "file_read" || tool.name == "file_search" ||
+                               tool.name == "browse_directory" || tool.name == "tree" || tool.name == "file_info";
             why = openOutside([&] {
                 return (reads ? ws->forReading() : std::shared_ptr<const Workspace>(ws))
                     ->judgePath(args["path"].get<std::string>());

@@ -54,6 +54,13 @@ std::string outcomeOf(const std::string& tool, const json& r) {
     if (tool == "file_search" && number("total")) {
         return "Found " + counted(r["total"].get<long long>(), "match", "matches");
     }
+    if (tool == "browse_directory" && number("total")) {
+        return "Listed " + counted(r["total"].get<long long>(), "item", "items") + " in " + name;
+    }
+    if (tool == "tree" && number("folders") && number("files")) {
+        return "Drew " + counted(r["folders"].get<long long>(), "folder", "folders") + " and " +
+               counted(r["files"].get<long long>(), "file", "files");
+    }
     if (tool == "bash_execute" && number("exit_code")) {
         if (r.value("timed_out", false)) return "Timed out";
         std::string said;
@@ -250,6 +257,11 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "file_write") return "Writing " + argOf(args, "path");
     if (tool == "file_edit") return "Editing " + argOf(args, "path");
     if (tool == "file_search") return "Searching files";
+    if (tool == "browse_directory" || tool == "tree") {
+        const std::string folder = argOf(args, "path").empty() ? "this folder" : argOf(args, "path");
+        return (tool == "tree" ? "Mapping the folders under " : "Listing ") + folder;
+    }
+    if (tool == "file_info") return "Inspecting " + argOf(args, "path");
     if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
     if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";
     if (tool == "get_shell_state") return "Checking the shell session";
