@@ -1641,6 +1641,153 @@ TEST_F(GaiacppSidecar, ReadOnlyToolStreamsToolCallThenResultThenFinal) {
 
 // ---- 5. approvals ----
 
+// ---- a question to the user mid-turn ----
+
+namespace {
+// What the model was last sent, with the JSON escaping of quotes removed so a tool result reads plainly.
+std::string lastSent(const std::vector<std::string>& bodies) {
+    std::string text = bodies.back();
+    for (size_t at; (at = text.find("\\\"")) != std::string::npos;) text.erase(at, 1);
+    return text;
+}
+
+httplib::Result answerQuestion(int port, const std::string& run, const json& body) {
+    httplib::Client c("127.0.0.1", port);
+    return c.Post("/v1/gaia/query/" + run + "/respond", {{"Authorization", "Bearer " + std::string(kToken)}},
+                  body.dump(), "application/json");
+}
+}  // namespace
+
+TEST_F(GaiacppSidecar, AQuestionWaitsForTheUsersAnswerAndTheTurnGoesOnWithIt) {
+    mock().pushResponse(toolReply("request_user_input",
+                                  {{"message", "Which folder?"}, {"choices", json::array({"docs", "src"})}}));
+    mock().pushResponse(answerReply("Working in src."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const std::string run = "run-ask";
+    Turn t(port_, queryBody(run, "tidy a folder", {{"session_id", "chat-ask"}}));
+    const auto q = t.waitType("needs_input");
+    ASSERT_TRUE(q.has_value()) << t.describe();
+    EXPECT_EQ(q->value("run_id", ""), run);
+    EXPECT_EQ(q->value("question", ""), "Which folder?");
+    EXPECT_EQ((*q)["options"], json::array({{{"value", "docs"}, {"label", "docs"}},
+                                             {{"value", "src"}, {"label", "src"}}}));
+    EXPECT_TRUE(q->value("allow_free_text", false));
+    EXPECT_EQ(q->value("respond_url", ""), "/v1/gaia/query/" + run + "/respond");
+    EXPECT_EQ(q->value("timeout_seconds", 0), 300);
+    const std::string id = q->value("request_id", "");
+    ASSERT_FALSE(id.empty());
+    EXPECT_EQ(mock().requestCount(), 1) << "the model waits for the user";
+
+    // A wrong id, a body with no answer, both spellings at once, an unknown run: refused, and the wait goes on.
+    auto wrongId = answerQuestion(port_, run, {{"request_id", "0123456789abcdef"}, {"value", "src"}});
+    ASSERT_TRUE(wrongId);
+    EXPECT_EQ(wrongId->status, 409) << wrongId->body;
+    auto noAnswer = answerQuestion(port_, run, {{"request_id", id}});
+    ASSERT_TRUE(noAnswer);
+    EXPECT_EQ(noAnswer->status, 422) << noAnswer->body;
+    auto both = answerQuestion(port_, run, {{"request_id", id}, {"value", "src"}, {"response", "docs"}});
+    ASSERT_TRUE(both);
+    EXPECT_EQ(both->status, 422) << both->body;
+    auto noRun = answerQuestion(port_, "no-such-run", {{"request_id", id}, {"value", "src"}});
+    ASSERT_TRUE(noRun);
+    EXPECT_EQ(noRun->status, 404) << noRun->body;
+    EXPECT_EQ(mock().requestCount(), 1);
+
+    auto ok = answerQuestion(port_, run, {{"request_id", id}, {"value", "src"}});
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(ok->status, 200) << ok->body;
+    const json delivered = json::parse(ok->body);
+    EXPECT_EQ(delivered.value("request_id", ""), id);
+    EXPECT_TRUE(delivered.value("delivered", false));
+    auto twice = answerQuestion(port_, run, {{"request_id", id}, {"value", "docs"}});
+    ASSERT_TRUE(twice);
+    EXPECT_NE(twice->status, 200) << "a second answer must not replace the first";
+
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const std::string sent = lastSent(mock().receivedBodies());
+    EXPECT_NE(sent.find("\"answered\":true"), std::string::npos) << sent;
+    EXPECT_NE(sent.find("\"answer\":\"src\""), std::string::npos) << sent;
+}
+
+TEST_F(GaiacppSidecar, AQuestionNobodyAnswersIsNeverAnAnswerAndStopsFullAccessFromChangingAnything) {
+    const fs::path target = work_ / "guessed.txt";
+    mock().pushResponse(answerReply("Hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json chat = {{"session_id", "chat-silent"}, {"allowed_paths", json::array({work_.string()})}};
+    Turn hello(port_, queryBody("silent-0", "hello", chat));
+    ASSERT_TRUE(hello.waitDone()) << hello.describe();
+    auto bypass = send("POST", "/v1/gaia/sessions/chat-silent/bypass", bearer(), R"({"enabled":true})");
+    ASSERT_TRUE(bypass && bypass->status == 200) << (bypass ? bypass->body : "no reply");
+
+    mock().pushResponse(toolReply("request_user_input", {{"message", "Overwrite the file?"},
+                                                         {"default_if_no_response", "yes"},
+                                                         {"timeout_seconds", 1}}));
+    mock().pushResponse(toolReply("file_write", writeArgs(target, "GUESS")));
+    mock().pushResponse(answerReply("I am waiting on your answer."));
+    Turn t(port_, queryBody("silent-1", "update the file", chat));
+    const auto q = t.waitType("needs_input");
+    ASSERT_TRUE(q.has_value()) << t.describe();
+    EXPECT_EQ(q->value("timeout_seconds", 0), 10) << "the shortest wait is ten seconds";
+
+    // Nobody answers. Full access is on, and the write still asks.
+    const auto card = t.waitType("needs_confirmation", seconds(30));
+    ASSERT_TRUE(card.has_value()) << "full access acted on the model's guess: " << t.describe();
+    EXPECT_EQ(card->value("action", ""), "file_write");
+    {
+        const std::string sent = lastSent(mock().receivedBodies());
+        EXPECT_NE(sent.find("\"answered\":false"), std::string::npos) << sent;
+        EXPECT_EQ(sent.find("\"answer\":"), std::string::npos) << "the default is never returned as the answer";
+        EXPECT_NE(sent.find("did not answer"), std::string::npos) << sent;
+        EXPECT_NE(sent.find("Your default was"), std::string::npos) << "the default is named";
+    }
+    auto late = answerQuestion(port_, "silent-1", {{"request_id", q->value("request_id", "")}, {"value", "yes"}});
+    ASSERT_TRUE(late);
+    EXPECT_EQ(late->status, 409) << "an answer after the wait ended is refused, not kept for later";
+    ASSERT_TRUE(decide("silent-1", "deny", card->value("confirm_id", "")));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_FALSE(fs::exists(target));
+
+    // The next message starts clean: Full access answers again.
+    mock().pushResponse(toolReply("file_write", writeArgs(target, "ASKED")));
+    mock().pushResponse(answerReply("Written."));
+    Turn next(port_, queryBody("silent-2", "yes, overwrite it", chat));
+    ASSERT_TRUE(next.waitDone()) << next.describe();
+    EXPECT_TRUE(fs::exists(target)) << next.describe();
+}
+
+TEST_F(GaiacppSidecar, AQuestionWithNobodyToAskGoesIntoTheReplyInstead) {
+    mock().pushResponse(toolReply("request_user_input", {{"message", "Which folder?"}}));
+    mock().pushResponse(answerReply("Which folder should I use?"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    // No chat to hold the answer.
+    Turn t(port_, queryBody("ask-alone", "tidy a folder"));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(indexOf(t.events(), "needs_input"), -1) << "a question nobody can see was parked";
+    const std::string sent = lastSent(mock().receivedBodies());
+    EXPECT_NE(sent.find("\"answered\":false"), std::string::npos) << sent;
+    EXPECT_NE(sent.find("cannot answer a question mid-run"), std::string::npos) << sent;
+
+    // A caller that says it cannot answer.
+    mock().pushResponse(toolReply("request_user_input", {{"message", "Which folder?"}}));
+    mock().pushResponse(answerReply("Which folder should I use?"));
+    Turn deaf(port_, queryBody("ask-deaf", "tidy a folder",
+                               {{"session_id", "chat-deaf"}, {"can_answer_questions", false}}));
+    ASSERT_TRUE(deaf.waitDone()) << deaf.describe();
+    EXPECT_EQ(indexOf(deaf.events(), "needs_input"), -1);
+}
+
+TEST_F(GaiacppSidecar, StopEndsAWaitForAnAnswer) {
+    mock().pushResponse(toolReply("request_user_input", {{"message", "Which folder?"}}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("ask-stop", "tidy a folder", {{"session_id", "chat-stop-ask"}}));
+    ASSERT_TRUE(t.waitType("needs_input").has_value()) << t.describe();
+    auto cancelled = send("POST", "/v1/gaia/query/ask-stop/cancel", bearer(), "{}");
+    ASSERT_TRUE(cancelled && cancelled->status == 200) << (cancelled ? cancelled->body : "no reply");
+    ASSERT_TRUE(t.waitDone(seconds(20))) << "the turn kept waiting after Stop: " << t.describe();
+    EXPECT_EQ(mock().requestCount(), 1) << "a stopped turn asks the model nothing more";
+}
+
 TEST_F(GaiacppSidecar, ApprovalAllowRunsDenySkipsAndStaleOrUnknownIdsAreRejected) {
     const fs::path allowed = work_ / "allowed.txt";
     const fs::path denied = work_ / "denied.txt";
@@ -2462,9 +2609,9 @@ TEST_F(GaiacppSidecar, SecondQueryWhileOneIsInFlightGets409) {
     auto followupNoRun = send("POST", "/v1/gaia/query/no-run/followup", bearer(), R"({"text":"x"})");
     ASSERT_TRUE(followupNoRun);
     EXPECT_EQ(followupNoRun->status, 404);
-    auto respond = send("POST", "/v1/gaia/query/run-busy-1/respond", bearer(), R"({"answer":"x"})");
+    auto respond = send("POST", "/v1/gaia/query/run-busy-1/respond", bearer(), R"({"request_id":"q","value":"x"})");
     ASSERT_TRUE(respond);
-    EXPECT_EQ(respond->status, 404) << "this agent asks no questions mid-turn";
+    EXPECT_EQ(respond->status, 409) << "no question is waiting";
     auto noPending = decide("run-busy-1", "allow", "");
     ASSERT_TRUE(noPending);
     EXPECT_EQ(noPending->status, 409) << "no approval is waiting";

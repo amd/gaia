@@ -133,6 +133,7 @@ var toolPhrases = map[string]toolPhrase{
 	"read_clipboard":            {Without: "Reading the clipboard"},
 	"notify_desktop":            {With: "Showing a notification: %s", Without: "Showing a notification", Arg: "title"},
 	"list_windows":              {Without: "Listing your open windows"},
+	"request_user_input":        {With: "Asking you: %s", Without: "Asking you a question", Arg: "message"},
 	"set_reasoning_effort":      {With: "Setting reasoning effort to %s", Without: "Setting reasoning effort", Arg: "level"},
 	"write_clipboard":           {Without: "Copying to the clipboard"},
 	"app_help":                  {With: "Checking the app guide for %s", Without: "Checking the app guide", Arg: "topic"},

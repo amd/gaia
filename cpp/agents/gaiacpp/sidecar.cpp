@@ -160,6 +160,7 @@ struct Run {
     bool finished = false;
     std::atomic<bool> cancelled{false};
     std::map<std::string, std::string> decisions;  // confirm_id -> decision ("" while waiting)
+    std::map<std::string, std::optional<std::string>> answers;  // request_id -> the user's answer, once given
     bool unattended = false;     // nobody can answer an approval on this turn
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
@@ -974,6 +975,7 @@ private:
         agent->setAllowedToolsStore(s.grants);
         agent->setToolConfirmCallback(
             [this, raw](const std::string& tool, const json& args) { return confirm(*raw, tool, args); });
+        agent->setAskUser([this, raw](const UserQuestion& question) { return askUser(*raw, question); });
         if (opts_.preApproveTools) {
             agent->setPreApproval([raw] {
                 if (raw->bypass.load()) return false;
@@ -1068,7 +1070,8 @@ private:
         }
         // An MCP server chooses its tools' names: hidden characters are coded before a person reads one.
         const std::string shownTool = visible(tool, Shown::Name);
-        if (s.bypass.load() && !needsPersonToApprove(tool)) {
+        const bool personOnly = s.agent ? s.agent->needsPerson(tool) : needsPersonToApprove(tool);
+        if (s.bypass.load() && !personOnly) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {
                 run->push({{"type", "status"},
@@ -1083,7 +1086,7 @@ private:
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         // Skipping approvals keeps the folders; a command GAIA can't check could leave them, so it still asks.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool) && unchecked.empty()) {
+        if (run->skipPermissions && tool != kPathAccessPrompt && !personOnly && unchecked.empty()) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {
@@ -1194,6 +1197,65 @@ private:
         }
         // Only an answered "deny" is the user's no; a timeout or a stop is nobody's.
         return d == "deny" ? ToolConfirmResult::DENY : ToolConfirmResult::UNATTENDED;
+    }
+
+    // request_user_input: the question goes out on the turn's stream and the turn waits for /respond.
+    UserAnswer askUser(Session& s, const UserQuestion& question) {
+        std::shared_ptr<Run> run;
+        {
+            std::lock_guard<std::mutex> lock(s.currentMu);
+            run = s.current;
+        }
+        // Parking would wait on a question nobody will ever see.
+        if (!run || run->unattended) return {UserAnswer::NO_CHANNEL, ""};
+        const std::string requestId = randomHex(16);
+        {
+            std::lock_guard<std::mutex> lock(run->mu);
+            run->answers[requestId] = std::nullopt;
+        }
+        json options = json::array();
+        for (const std::string& choice : question.choices) {
+            options.push_back({{"value", choice}, {"label", visible(choice, Shown::Line)}});
+        }
+        run->push({{"type", "needs_input"},
+                   {"run_id", run->id},
+                   {"request_id", requestId},
+                   {"question", visible(question.message, Shown::Line)},
+                   {"options", options},
+                   {"allow_free_text", true},
+                   {"sensitive", false},
+                   {"respond_url", "/v1/gaia/query/" + run->id + "/respond"},
+                   {"timeout_seconds", question.timeoutSeconds}});
+        // Other chats may run while this one waits for its user.
+        if (s.agent) s.agent->releaseNpu();
+        if (s.turnLock) s.turnLock->unlock();
+        std::optional<std::string> given;
+        {
+            std::unique_lock<std::mutex> lock(run->mu);
+            run->cv.wait_for(lock, std::chrono::seconds(question.timeoutSeconds),
+                             [&] { return run->cancelled.load() || run->answers[requestId].has_value(); });
+            given = run->answers[requestId];
+            run->answers.erase(requestId);
+        }
+        if (!given && !run->cancelled) {
+            run->push({{"type", "status"},
+                       {"message", "No answer to the question in " +
+                                       wire::waitWords(std::chrono::seconds(question.timeoutSeconds)) + "."}});
+        }
+        if (s.turnLock) {
+            ++approvalsReturning_;
+            while (!s.turnLock->try_lock_for(std::chrono::milliseconds(100))) {
+                if (run->cancelled) {
+                    --approvalsReturning_;
+                    return {UserAnswer::NO_ANSWER, ""};
+                }
+            }
+            --approvalsReturning_;
+            std::error_code ec;
+            if (!s.shellDir.empty()) fs::current_path(s.shellDir, ec);
+        }
+        if (!given) return {UserAnswer::NO_ANSWER, ""};
+        return {UserAnswer::ANSWERED, *given};
     }
 
     std::shared_ptr<Run> findRun(const std::string& id) {
@@ -1371,7 +1433,36 @@ private:
         });
         server_.Post(R"(/v1/gaia/query/([^/]+)/respond)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
-            sendDetail(res, 404, "This agent asks no questions mid-turn");
+            const std::string id = req.matches[1];
+            const json body = parseBoundedJsonOrDiscarded(req.body);
+            if (!body.is_object() || !body.contains("request_id") || !body["request_id"].is_string()) {
+                return sendDetail(res, 422, "request_id must be the id from the needs_input event");
+            }
+            const bool hasValue = body.contains("value") && body["value"].is_string();
+            const bool hasOld = body.contains("response") && body["response"].is_string();
+            if (hasValue == hasOld) {
+                return sendDetail(res, 422, "send the answer in exactly one field: 'value' (preferred) or the "
+                                            "deprecated 'response'");
+            }
+            const std::string requestId = body["request_id"].get<std::string>();
+            const std::string answer = body[hasValue ? "value" : "response"].get<std::string>();
+            auto run = findRun(id);
+            if (!run) {
+                return sendDetail(res, 404, "No run " + id + " is in flight. It may have already finished or been "
+                                            "cancelled; the answer was not delivered.");
+            }
+            {
+                std::lock_guard<std::mutex> lock(run->mu);
+                const auto it = run->answers.find(requestId);
+                // A late answer must not be taken for the next question's.
+                if (it == run->answers.end() || it->second.has_value()) {
+                    return sendDetail(res, 409, "Question " + requestId + " is not pending on run " + id +
+                                                ": it was already answered, timed out, or never asked.");
+                }
+                it->second = answer;
+            }
+            run->cv.notify_all();
+            sendJson(res, 200, {{"run_id", id}, {"request_id", requestId}, {"delivered", true}});
         });
         server_.Post(R"(/v1/gaia/query/([^/]+)/followup)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;

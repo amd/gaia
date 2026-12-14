@@ -48,6 +48,7 @@
     "remove_automation",
     "reset_shell_session",
     "resume_automation",
+    "request_user_input",
     "search_code",
     "search_past_conversations",
     "search_tools",

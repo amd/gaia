@@ -34,8 +34,35 @@
 
 namespace gaia {
 
+/// A question the agent asks the user in the middle of a turn.
+struct UserQuestion {
+    std::string message;
+    std::vector<std::string> choices;  // empty: a free-text question
+    int timeoutSeconds = 300;
+};
+
+/// What came back. Silence is never an answer.
+struct UserAnswer {
+    enum Kind { ANSWERED, NO_ANSWER, NO_CHANNEL } kind = NO_CHANNEL;
+    std::string text;  // for ANSWERED
+};
+
+/// Shows the question to the user and waits for the answer, the timeout or Stop.
+using AskUserCallback = std::function<UserAnswer(const UserQuestion&)>;
+
+/// Longest request_user_input waits, in seconds.
+inline constexpr int kUserInputMaxWaitSeconds = 600;
+inline constexpr int kUserInputMinWaitSeconds = 10;
+inline constexpr int kUserInputDefaultWaitSeconds = 300;
+
 class GaiaAgent : public Agent {
 public:
+    /// How request_user_input reaches the user. Unset: the tool says nobody can be asked here.
+    void setAskUser(AskUserCallback ask) { askUser_ = std::move(ask); }
+    /// True when no switch may answer this tool's approval card: an install, a sign-in, a change to
+    /// what was learned, or any change made after a question this turn went unanswered.
+    bool needsPerson(const std::string& tool) const;
+
     struct Options {
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
@@ -157,6 +184,7 @@ public:
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
     ToolInfo reasoningEffortTool();
+    ToolInfo requestUserInputTool();
 
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;
@@ -588,6 +616,9 @@ private:
     std::string appSurface_;             // see setAppSurface
     std::string turnVisionModel_;        // see setVisionReader
     std::string turnVisionUnavailable_;
+    AskUserCallback askUser_;
+    // A question this turn went unanswered: the model's guess must not become a change nobody agreed to.
+    std::atomic<bool> questionUnanswered_{false};
     // Why MCP servers the user set up have no tools, and the copy the user was last shown.
     std::string mcpNotice_;
     std::string mcpNoticeKey_;  // the Agent UI's translation of mcpNotice_, and its fill-ins

@@ -317,8 +317,7 @@
       "batch": "E"
     },
     "request_user_input": {
-      "outcome": "port",
-      "batch": "B"
+      "outcome": "ported"
     },
     "reset_shell_session": {
       "outcome": "ported"
@@ -783,8 +782,11 @@
       }
     },
     "asking the user mid-turn (needs_input event)": {
-      "outcome": "port",
-      "batch": "B"
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/sidecar.cpp",
+        "text": "\"needs_input\""
+      }
     },
     "context_usage event": {
       "outcome": "port",

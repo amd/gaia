@@ -22,6 +22,7 @@
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
 #include <gaia/json_utils.h>
+#include <gaia/approval_text.h>
 #include <gaia/clipboard_tools.h>
 #include <gaia/desktop_tools.h>
 #include <gaia/media_tools.h>
@@ -629,6 +630,7 @@ void GaiaAgent::registerTools() {
     registerClipboardTools(toolRegistry());
     registerDesktopTools(toolRegistry());
     toolRegistry().registerTool(reasoningEffortTool());
+    toolRegistry().registerTool(requestUserInputTool());
     workspace_ = ws;
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
@@ -1231,7 +1233,7 @@ void GaiaAgent::setPreApproval(std::function<bool()> active) {
         return;
     }
     toolRegistry().setPreApproval([this](const ToolInfo& tool, const json& args) {
-        if (!preApprovalActive() || needsPersonToApprove(tool.name)) return false;
+        if (!preApprovalActive() || needsPerson(tool.name)) return false;
         if (isShellTool(tool.name)) {
             const bool hasCommand = args.is_object() && args.contains("command") && args["command"].is_string();
             if (!hasCommand) return false;
@@ -1775,6 +1777,84 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     flagPlantedInstructions(name, result);
 }
 
+bool GaiaAgent::needsPerson(const std::string& tool) const {
+    if (needsPersonToApprove(tool)) return true;
+    return questionUnanswered_.load() && toolRisk(tool) != "read";
+}
+
+ToolInfo GaiaAgent::requestUserInputTool() {
+    ToolInfo info;
+    info.name = "request_user_input";
+    info.description =
+        "Ask the user a question and wait for their answer. Use it when the work cannot go on without a choice "
+        "only they can make. The result has answered=false when they did not answer: silence is not an answer, so "
+        "then change nothing on an assumption, and say in your reply that you are waiting on them or what you "
+        "assumed.";
+    info.parameters = {
+        {"message", ToolParamType::STRING, true, "The question to show the user."},
+        {"choices", ToolParamType::ARRAY, false, "Optional list of answers to pick from, as strings."},
+        {"default_if_no_response", ToolParamType::STRING, false,
+         "The choice you would pick if nobody answers. It is never returned as the user's answer."},
+        {"timeout_seconds", ToolParamType::INTEGER, false, "How long to wait (10 to 600, default 300)."}};
+    info.policy = ToolPolicy::ALLOW;
+    info.onDemand = true;
+    info.callback = [this](const json& args) -> json {
+        const auto text = [&args](const char* key) {
+            const auto it = args.find(key);
+            return it != args.end() && it->is_string() ? detail::trim(it->get<std::string>()) : std::string();
+        };
+        UserQuestion q;
+        q.message = text("message");
+        if (q.message.empty()) {
+            return {{"status", "error"}, {"error", "request_user_input needs message: the question to ask."}};
+        }
+        if (const auto it = args.find("choices"); it != args.end() && it->is_array()) {
+            for (const auto& choice : *it) {
+                if (choice.is_string() && !detail::trim(choice.get<std::string>()).empty()) {
+                    q.choices.push_back(detail::trim(choice.get<std::string>()));
+                }
+            }
+        }
+        q.timeoutSeconds = kUserInputDefaultWaitSeconds;
+        if (const auto it = args.find("timeout_seconds"); it != args.end() && it->is_number()) {
+            q.timeoutSeconds = static_cast<int>(it->get<double>());
+        }
+        q.timeoutSeconds = std::clamp(q.timeoutSeconds, kUserInputMinWaitSeconds, kUserInputMaxWaitSeconds);
+
+        const auto noChannel = [this]() -> json {
+            questionUnanswered_.store(true);
+            return {{"status", "success"},
+                    {"answered", false},
+                    {"message", "The user cannot answer a question mid-run here, so nothing was chosen; do not act on a "
+                                "default. End your turn by asking the question in your reply, with what they need to "
+                                "decide (such as the list); their next message is the answer."}};
+        };
+        if (!askUser_ || options_.unattended) return noChannel();
+        // Time spent waiting on the person is not tool time.
+        const auto asked = std::chrono::steady_clock::now();
+        const UserAnswer answer = askUser_(q);
+        if (answer.kind == UserAnswer::NO_CHANNEL) return noChannel();
+        addApprovalWait(std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
+        if (answer.kind == UserAnswer::ANSWERED && !detail::trim(answer.text).empty()) {
+            questionUnanswered_.store(false);
+            return {{"status", "success"}, {"answered", true}, {"answer", answer.text}};
+        }
+        questionUnanswered_.store(true);
+        std::string message = "The user did not answer within " + std::to_string(q.timeoutSeconds) +
+                              " seconds, so you have no answer from them. ";
+        const std::string fallback = text("default_if_no_response");
+        if (!fallback.empty()) {
+            message += "Your default was \"" + fallback + "\". You may go on with it only for steps that change "
+                       "nothing, and your reply must say you assumed it because they did not answer. ";
+        }
+        message += "Do not create, change, move or delete anything on that assumption: any such step now needs the "
+                   "user's approval, even with Full access on. If the work needs their choice, stop and end your "
+                   "reply with the question.";
+        return {{"status", "success"}, {"answered", false}, {"message", message}};
+    };
+    return info;
+}
+
 ToolInfo GaiaAgent::reasoningEffortTool() {
     ToolInfo info;
     info.name = "set_reasoning_effort";
@@ -1842,6 +1922,7 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 }
 
 void GaiaAgent::onTurnStart() {
+    questionUnanswered_.store(false);
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;
