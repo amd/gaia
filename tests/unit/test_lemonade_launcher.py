@@ -891,5 +891,214 @@ def test_start_hint_prefers_a_configured_lemonade_base_url_over_embedded(
     assert hint.command != "gaia lemonade embedded start"
 
 
+# ---------------------------------------------------------------------------
+# Windows precedence and PowerShell parity (issue #1941). The Python
+# contract is pinned here; the PowerShell sites are read as text and their
+# probe order checked against the same contract, because PowerShell cannot
+# run on every test host. Windows CI (test_lemonade_server.yml) compares
+# the action and Python resolutions live on a runner.
+# ---------------------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_MODERN_PS_DIR = r"$env:LOCALAPPDATA\lemonade_server\bin"
+_MODERN_PS_EXE = r"$env:LOCALAPPDATA\lemonade_server\bin\LemonadeServer.exe"
+_MSI_PS_EXE = r"$env:ProgramFiles\Lemonade Server\bin\LemonadeServer.exe"
+_STALE_PS_DIR = r"Programs\Lemonade Server\bin"
+_PS_POINTER = "mirrors resolve_lemonade() in src/gaia/llm/lemonade_launcher.py"
+_ACTION_YML = ".github/actions/install-lemonade/action.yml"
+_ENSURE_PS1 = "installer/scripts/ensure-lemonade-running.ps1"
+_RESET_PS1 = "installer/scripts/reset-lemonade.ps1"
+_CLEANUP_PS1 = "installer/scripts/cleanup-lemonade.ps1"
+_SMOKE_WORKFLOW = ".github/workflows/test_lemonade_server.yml"
+
+
+def _read_repo_file(rel_path):
+    return (_REPO_ROOT / rel_path).read_text(encoding="utf-8")
+
+
+def _must_index(text, needle, where):
+    idx = text.find(needle)
+    assert idx != -1, f"{needle!r} not found in {where}"
+    return idx
+
+
+def test_windows_modern_canonical_path_resolves_exactly(mocker):
+    """Windows: the modern canonical install resolves as probe-sourced, and
+    a legacy binary on PATH is never consulted for it."""
+    local_appdata = "/home/test/AppData/Local"
+    modern_server = (
+        Path(local_appdata) / "lemonade_server" / "bin" / "LemonadeServer.exe"
+    )
+    modern_client = Path(local_appdata) / "lemonade_server" / "bin" / "lemonade.exe"
+    mocker.patch.dict(os.environ, {"LOCALAPPDATA": local_appdata}, clear=True)
+    mocker.patch("platform.system", return_value="Windows")
+    mock_which = mocker.patch(
+        "shutil.which", return_value="/usr/local/bin/lemonade-server"
+    )
+    only_these_paths_exist(mocker, modern_server)
+
+    tooling = resolve_lemonade()
+
+    assert tooling.found is True
+    assert tooling.kind == "modern"
+    assert tooling.source == "probe"
+    assert tooling.server_launcher == str(modern_server)
+    assert tooling.client_path == str(modern_client)
+    mock_which.assert_not_called()
+
+
+def test_windows_env_override_beats_modern_canonical(mocker):
+    """Windows: LEMONADE_SERVER_PATH wins verbatim even when the modern
+    canonical install also exists."""
+    local_appdata = "/home/test/AppData/Local"
+    modern_server = (
+        Path(local_appdata) / "lemonade_server" / "bin" / "LemonadeServer.exe"
+    )
+    mocker.patch.dict(
+        os.environ,
+        {
+            "LOCALAPPDATA": local_appdata,
+            "LEMONADE_SERVER_PATH": r"C:\custom\LemonadeServer.exe",
+        },
+        clear=True,
+    )
+    mocker.patch("platform.system", return_value="Windows")
+    only_these_paths_exist(mocker, modern_server)
+
+    tooling = resolve_lemonade()
+
+    assert tooling.found is True
+    assert tooling.source == "env"
+    assert tooling.server_launcher == r"C:\custom\LemonadeServer.exe"
+    assert tooling.client_path == r"C:\custom\LemonadeServer.exe"
+
+
+def test_windows_legacy_on_path_alone_is_not_found(mocker):
+    """Windows: a lone legacy lemonade-server on PATH is not a supported
+    install (the PowerShell legacy fallbacks are a CI-action extra, not
+    part of the Python contract)."""
+    mocker.patch.dict(
+        os.environ, {"LOCALAPPDATA": "/home/test/AppData/Local"}, clear=True
+    )
+    mocker.patch("platform.system", return_value="Windows")
+    mock_which = mocker.patch(
+        "shutil.which", return_value=r"C:\tools\lemonade-server.exe"
+    )
+    only_these_paths_exist(mocker)
+
+    tooling = resolve_lemonade()
+
+    assert tooling.found is False
+    assert tooling.kind == "none"
+    mock_which.assert_not_called()
+
+
+def test_python_contract_is_written_down_in_the_module_docstring():
+    """The single written contract lists the env override and the modern
+    canonical path per OS, as implemented."""
+    import gaia.llm.lemonade_launcher as launcher
+
+    doc = launcher.__doc__ or ""
+    for needle in (
+        "LEMONADE_SERVER_PATH",
+        r"%LOCALAPPDATA%\lemonade_server\bin\LemonadeServer.exe",
+        "/usr/bin/lemonade",
+        "/usr/bin/lemond",
+        "/usr/local/bin/lemond",
+        "/opt/homebrew/bin/lemond",
+    ):
+        assert needle in doc, needle
+
+
+def test_powershell_sites_point_at_the_python_contract():
+    """Each PowerShell detection site cites the contract it mirrors; the
+    ensure launcher cites it at both of its resolution sites."""
+    for rel_path in (_ACTION_YML, _ENSURE_PS1, _RESET_PS1):
+        assert _PS_POINTER.lower() in _read_repo_file(rel_path).lower(), rel_path
+    assert _read_repo_file(_ENSURE_PS1).lower().count(_PS_POINTER.lower()) >= 2
+
+
+def test_stale_programs_probe_is_gone_from_the_action():
+    """The stale per-user Programs probe must not outrank (or sit beside)
+    the modern canonical path in the action."""
+    assert _STALE_PS_DIR not in _read_repo_file(_ACTION_YML)
+
+
+def test_action_env_then_modern_then_msi_then_legacy_then_path():
+    """Find-LemonadeServer order: env override, modern canonical, MSI and
+    other documented dirs, legacy names, then PATH."""
+    action = _read_repo_file(_ACTION_YML)
+    start = _must_index(action, "function Find-LemonadeServer", _ACTION_YML)
+    end = _must_index(action, "function Refresh-EnvPath", _ACTION_YML)
+    block = action[start:end]
+
+    env_i = _must_index(block, "$env:LEMONADE_SERVER_PATH", "Find-LemonadeServer")
+    modern_i = _must_index(block, _MODERN_PS_DIR, "Find-LemonadeServer")
+    msi_i = _must_index(
+        block, r"$env:ProgramFiles\Lemonade Server\bin", "Find-LemonadeServer"
+    )
+    legacy_i = _must_index(
+        block, 'Join-Path $path "lemonade-server.exe"', "Find-LemonadeServer"
+    )
+    path_i = _must_index(block, "Get-Command $name", "Find-LemonadeServer")
+
+    assert env_i < modern_i < msi_i
+    assert modern_i < legacy_i < path_i
+
+
+def test_ensure_env_then_modern_then_msi_at_both_sites():
+    """Both ensure-lemonade-running.ps1 resolution sites keep the ServerExe
+    parameter (defaulting to the env override) and the modern canonical
+    probe ahead of the MSI layouts; the persistent site probes its
+    existing ServerExe before any canonical path."""
+    text = _read_repo_file(_ENSURE_PS1)
+
+    env_i = _must_index(text, "$env:LEMONADE_SERVER_PATH", _ENSURE_PS1)
+    first_modern_i = _must_index(text, _MODERN_PS_EXE, _ENSURE_PS1)
+    first_msi_i = _must_index(text, _MSI_PS_EXE, _ENSURE_PS1)
+    assert env_i < first_modern_i < first_msi_i
+
+    persistent_start = _must_index(
+        text, "if (-not $ServerExe -or -not (Test-Path $ServerExe))", _ENSURE_PS1
+    )
+    persistent = text[persistent_start:]
+    persistent_modern_i = _must_index(persistent, _MODERN_PS_EXE, "persistent site")
+    persistent_glob_i = _must_index(
+        persistent, r"C:\Program Files*\Lemonade Server\bin", "persistent site"
+    )
+    assert persistent_modern_i < persistent_glob_i
+
+
+def test_reset_env_then_modern_then_msi():
+    """reset-lemonade.ps1 verifies the install with the same opening
+    order: env override, modern canonical, then MSI layouts."""
+    text = _read_repo_file(_RESET_PS1)
+
+    env_i = _must_index(text, "$env:LEMONADE_SERVER_PATH", _RESET_PS1)
+    modern_i = _must_index(text, _MODERN_PS_EXE, _RESET_PS1)
+    msi_i = _must_index(text, _MSI_PS_EXE, _RESET_PS1)
+
+    assert env_i < modern_i < msi_i
+
+
+def test_cleanup_lemonade_has_no_binary_detection_to_mirror():
+    """cleanup-lemonade.ps1 only reaps processes by name and frees a port;
+    it resolves no binary path, so there is no probe order to mirror."""
+    text = _read_repo_file(_CLEANUP_PS1)
+
+    assert _MODERN_PS_DIR not in text
+    assert "LEMONADE_SERVER_PATH" not in text
+
+
+def test_windows_smoke_workflow_compares_action_and_python_resolution():
+    """The Windows smoke workflow keeps the live comparison step: the
+    action output against resolve_lemonade() on the same runner."""
+    workflow = _read_repo_file(_SMOKE_WORKFLOW)
+
+    assert "id: install-lemonade" in workflow
+    assert "steps.install-lemonade.outputs.lemonade-path" in workflow
+    assert "from gaia.llm.lemonade_launcher import resolve_lemonade" in workflow
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
