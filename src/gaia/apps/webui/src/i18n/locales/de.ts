@@ -2811,7 +2811,6 @@ const messages: Messages = {
     'setup.agent.gaiapyMore': '„Voll ausgestattet“ ({name}) hat alle Tools und Funktionen und ist am besten getestet. Es braucht mehr Speicher und startet langsamer.',
     'setup.agent.gaiacppMore': '„Schnell und schlank“ ({name}) startet in einem Bruchteil einer Sekunde und braucht nur wenige Megabyte Speicher. Im Vergleich zu „Voll ausgestattet“ ändert sich Folgendes:',
     'setup.agent.diff.undo': 'Dateiänderungen, die es vornimmt, lassen sich im Chat nicht rückgängig machen.',
-    'setup.agent.diff.search': 'Die Dokumentsuche vergleicht Wörter, nicht Bedeutungen.',
     'setup.agent.diff.media': 'Es kann kein Audio transkribieren und kein Dokument in Sprache umwandeln.',
     'setup.agent.diff.context': 'Die Kontextanzeige zeigt nur auf einem Lemonade Server, der jede Anfrage zählt, wie voll die Unterhaltung ist.',
     'setup.agent.notInstalledMore': 'Es ist auf diesem PC nicht installiert und kann daher nicht gewählt werden.',

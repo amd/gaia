@@ -12,6 +12,7 @@
 #include <gaia/memory_store.h>
 #include <httplib.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -7279,4 +7280,144 @@ TEST_F(GaiacppSidecar, AnMcpNoticeIsAKeyedWarning) {
     ASSERT_TRUE((*notice)["params"].is_object()) << notice->dump();
     EXPECT_EQ((*notice)["params"].value("namesSuffix", "?"), "") << notice->dump();
     EXPECT_FALSE((*notice)["params"].value("error", "").empty()) << notice->dump();
+}
+
+// ---- document search by meaning -------------------------------------------------------------
+
+namespace {
+
+// "car" and "automobile" share a direction and no words, so only vectors can match them.
+std::vector<float> topicVector(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (s.find("car") != std::string::npos || s.find("automobile") != std::string::npos) return {1.0f, 0.0f};
+    return {0.0f, 1.0f};
+}
+
+const json* toolResult(const std::vector<json>& events, const std::string& tool) {
+    for (const auto& e : events) {
+        if (e.value("type", "") == "tool_result" && e.value("tool", "") == tool) return &e["data"];
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST_F(GaiacppSidecar, AttachedDocumentsAreSearchedByMeaningWithTheEmbedderGaiaIsSetTo) {
+    std::mutex mu;
+    std::vector<std::string> modelsSeen;
+    mock().setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true},
+        {"id":"user.embeddinggemma-300m-GGUF","downloaded":true},
+        {"id":"embed-gemma-300m-FLM","downloaded":true}
+    ]})");
+    mock().setEmbeddingsHandler([&](const httplib::Request& req, httplib::Response& res) {
+        const json body = json::parse(req.body);
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            modelsSeen.push_back(body.value("model", ""));
+        }
+        json data = json::array();
+        for (size_t i = 0; i < body.at("input").size(); ++i) {
+            data.push_back({{"index", i}, {"embedding", topicVector(body.at("input")[i].get<std::string>())}});
+        }
+        res.set_content(json{{"data", data}}.dump(), "application/json");
+    });
+    const fs::path doc = work_ / "garage.txt";
+    std::ofstream(doc) << "The red car is parked in bay four.";
+    std::ofstream(work_ / "kitchen.txt") << "Mix flour and yeast to bake sourdough bread.";
+    const json chat = {{"session_id", "chat-sem"},
+                       {"documents", json::array({doc.string(), (work_ / "kitchen.txt").string()})},
+                       {"allowed_paths", json::array({work_.string()})}};
+    mock().pushResponse(toolReply("query_documents", {{"query", "automobile"}, {"top_k", 1}}));
+    mock().pushResponse(answerReply("Bay four."));
+    mock().pushResponse(toolReply("query_documents", {{"query", "automobile"}, {"top_k", 1}}));
+    mock().pushResponse(answerReply("Still bay four."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    {
+        Turn t(port_, queryBody("run-sem-doc", "where is my automobile?", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const json* data = toolResult(events, "query_documents");
+        ASSERT_NE(data, nullptr) << t.describe();
+        EXPECT_EQ(data->value("status", ""), "success") << data->dump();
+        EXPECT_NE(data->value("retrieval", "").find("user.embeddinggemma-300m-GGUF"), std::string::npos) << data->dump();
+        ASSERT_FALSE((*data)["results"].empty()) << data->dump();
+        EXPECT_NE((*data)["results"][0].dump().find("bay four"), std::string::npos) << data->dump();
+    }
+
+    // The embedder chosen in GAIA's settings is followed from the next turn.
+    std::ofstream(root_ / "home" / "config.json") << json{{"embedding_device", "npu"}}.dump();
+    {
+        Turn t(port_, queryBody("run-sem-npu", "check my automobile again", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const json* data = toolResult(events, "query_documents");
+        ASSERT_NE(data, nullptr) << t.describe();
+        EXPECT_NE(data->value("retrieval", "").find("embed-gemma-300m-FLM"), std::string::npos) << data->dump();
+    }
+    std::lock_guard<std::mutex> lk(mu);
+    EXPECT_NE(std::find(modelsSeen.begin(), modelsSeen.end(), "user.embeddinggemma-300m-GGUF"), modelsSeen.end());
+    EXPECT_NE(std::find(modelsSeen.begin(), modelsSeen.end(), "embed-gemma-300m-FLM"), modelsSeen.end());
+}
+
+TEST_F(GaiacppSidecar, WithoutADownloadedEmbedderDocumentSearchIsKeywordAndSaysWhy) {
+    std::atomic<int> embedCalls{0};
+    mock().setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true},
+        {"id":"user.embeddinggemma-300m-GGUF","downloaded":false}
+    ]})");
+    mock().setEmbeddingsHandler([&](const httplib::Request&, httplib::Response& res) {
+        ++embedCalls;
+        res.set_content(R"({"data":[]})", "application/json");
+    });
+    const fs::path doc = work_ / "garage.txt";
+    std::ofstream(doc) << "The red car is parked in bay four.";
+    mock().pushResponse(toolReply("query_documents", {{"query", "red car"}}));
+    mock().pushResponse(answerReply("Bay four."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-kw-doc", "where is the red car?",
+                            {{"session_id", "chat-kw"},
+                             {"documents", json::array({doc.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const json* data = toolResult(events, "query_documents");
+    ASSERT_NE(data, nullptr) << t.describe();
+    const std::string retrieval = data->value("retrieval", "");
+    EXPECT_NE(retrieval.find("keyword only"), std::string::npos) << data->dump();
+    EXPECT_NE(retrieval.find("is not downloaded"), std::string::npos) << data->dump();
+    EXPECT_NE((*data)["results"].dump().find("bay four"), std::string::npos) << data->dump();
+    EXPECT_EQ(embedCalls.load(), 0) << "no text goes to an embedder that isn't there";
+}
+
+TEST_F(GaiacppSidecar, AnEmbedderThatFailsIsReportedAndNotSwappedForKeywordSearch) {
+    mock().setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true},
+        {"id":"user.embeddinggemma-300m-GGUF","downloaded":true}
+    ]})");
+    mock().setEmbeddingsHandler([](const httplib::Request&, httplib::Response& res) {
+        res.status = 500;
+        res.set_content(R"({"error":"embedding backend unavailable"})", "application/json");
+    });
+    const fs::path doc = work_ / "garage.txt";
+    std::ofstream(doc) << "The red car is parked in bay four.";
+    mock().pushResponse(answerReply("I couldn't index the file."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-embed-500", "where is the red car?",
+                            {{"session_id", "chat-embed-500"},
+                             {"documents", json::array({doc.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    const json* data = toolResult(events, "index_documents");
+    ASSERT_NE(data, nullptr) << t.describe();
+    EXPECT_EQ(data->value("status", ""), "error") << data->dump();
+    EXPECT_TRUE((*data)["indexed"].empty()) << data->dump();
+    EXPECT_NE(data->dump().find("the embedding model failed"), std::string::npos) << data->dump();
 }

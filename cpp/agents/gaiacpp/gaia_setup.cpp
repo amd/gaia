@@ -746,6 +746,79 @@ std::string resolveGaiaModel(ModelOrder order) {
     return kGaiaFallbackModel;
 }
 
+std::string resolveGaiaEmbeddingModel() {
+    const fs::path path = gaiaConfigFile();
+    const json cfg = readJsonObject(path);
+    const std::string dev = gaia::detail::lowerAscii(stringSetting(cfg, "embedding_device", path));
+    if (dev.empty() || dev == "auto" || dev == "gpu") return kGaiaGpuEmbeddingModel;
+    if (dev == "npu") return kGaiaNpuEmbeddingModel;
+    throw std::runtime_error("GAIA's settings at " + path.u8string() +
+                             ": \"embedding_device\" must be auto, gpu or npu, got '" + dev +
+                             "'. Fix it with `gaia config set embedding_device auto`.");
+}
+
+std::string resolveServerEmbeddingModel(LemonadeClient& client, const std::string& wanted,
+                                        std::string* reasonOut) {
+    auto setReason = [reasonOut](std::string msg) {
+        if (reasonOut) *reasonOut = std::move(msg);
+    };
+    if (wanted.empty()) {
+        setReason("no embedding model configured");
+        return "";
+    }
+    if (!isLemonadeUrl(client.baseUrl())) {
+        setReason("embedding model " + wanted + " is only probed on Lemonade endpoints");
+        return "";
+    }
+    auto stripUser = [](std::string id) {
+        id = gaia::detail::lowerAscii(std::move(id));
+        if (id.rfind("user.", 0) == 0) id.erase(0, 5);
+        return id;
+    };
+    const std::string target = stripUser(wanted);
+    json catalog;
+    try {
+        catalog = client.listModels(true);
+    } catch (const HttpError& e) {
+        // An unreachable server is left to the turn's own server-down check; auth errors and 5xx throw.
+        if (e.status() == 0 || e.status() == 404) {
+            std::cerr << "gaiacpp: skipped embedding model probe at " << client.displayUrl() << ": " << e.what()
+                      << std::endl;
+            setReason(wanted + " could not be checked (" + client.displayUrl() + " unreachable)");
+            return "";
+        }
+        throw;
+    }
+    if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
+        throw std::runtime_error("Model catalog at " + client.displayUrl() +
+                                 "/models did not return a JSON object with a \"data\" array.");
+    }
+    bool foundNotDownloaded = false;
+    for (const auto& m : catalog["data"]) {
+        if (!m.is_object()) continue;
+        const std::string id = m.value("id", "");
+        if (id.empty() || stripUser(id) != target) continue;
+        const bool downloaded = !m.contains("downloaded") || m.value("downloaded", false) == true;
+        if (downloaded) {
+            setReason("");
+            return id;
+        }
+        foundNotDownloaded = true;
+    }
+    const bool isGpuEmbedder = target == stripUser(kGaiaGpuEmbeddingModel);
+    const bool isNpuEmbedder = target == stripUser(kGaiaNpuEmbeddingModel);
+    const std::string remedy =
+        isGpuEmbedder   ? "download it with `gaia download --agent rag`"
+        : isNpuEmbedder ? "run `gaia config set embedding_device auto` to use the GPU embedding model"
+                        : "download it on the model server";
+    if (foundNotDownloaded) {
+        setReason(wanted + " is not downloaded; " + remedy);
+    } else {
+        setReason(wanted + " is not available on " + client.displayUrl() + "; " + remedy);
+    }
+    return "";
+}
+
 std::string fireworksModelId(const std::string& model) {
     const std::string native = "accounts/fireworks/models/";
     if (model.rfind(native, 0) == 0) return model.size() > native.size() ? model : "";

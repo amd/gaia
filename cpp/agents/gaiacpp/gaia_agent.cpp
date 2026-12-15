@@ -89,6 +89,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
             };
         }
         docs_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel);
+        docs_->setKeywordReason(options_.embeddingNote);
         // Code gets its own index so a document question never ranks source files.
         code_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, ChunkingConfig{200, 40});
     }

@@ -340,7 +340,7 @@ constexpr SectionEntry kSections[] = {
          "gaiacpp build (an Intel Mac, Windows or Linux on ARM), Full-featured is the default.\n"
          "**Compare the two** under the choice lists what changes on Fast and light: its\n"
          "file changes can't be undone from the\n"
-         "chat, document search matches words and not meaning, it can't\n"
+         "chat, it can't\n"
          "transcribe audio or turn a document into speech, and the context meter shows",
      "",
      ""},
@@ -3268,7 +3268,7 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Agent & model",
      "The model in use, context size, the models on this PC, cloud providers and keys, and this month's cloud spend. See Choose a model.\n"
          "\n"
-         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio or turn a document into speech, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
+         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, it can't transcribe audio or turn a document into speech, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
      "settings.model",
      "settings.model"},
     {"agent_ui",

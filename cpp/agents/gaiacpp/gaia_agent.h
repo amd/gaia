@@ -56,6 +56,7 @@ public:
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         std::string embeddingModel;  // empty = keyword-only retrieval
+        std::string embeddingNote;   // why document search is keyword-only, when embeddingModel is empty
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
         bool automations = true;     // scheduled reminders, summaries, alerts and triggers

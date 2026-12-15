@@ -2266,6 +2266,7 @@ int main(int argc, char** argv) {
             so.port = cli.port;
             so.baseUrl = cli.baseUrl;
             so.defaultModel = cli.model.empty() ? startupEnv()[gaia::Setting::ModelId] : cli.model;
+            so.embeddingModel = cli.embeddingModel;
             so.maxHelpers = cli.maxHelpers >= 0 ? cli.maxHelpers : maxHelpersFromEnv();
             std::string tier = cli.featureTier.empty() ? startupEnv()[gaia::Setting::FeatureTier] : cli.featureTier;
             const size_t first = tier.find_first_not_of(" \t\r\n");

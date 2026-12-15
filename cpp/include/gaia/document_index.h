@@ -105,6 +105,9 @@ public:
     bool usesEmbeddings() const { return static_cast<bool>(embed_); }
     const std::string& embeddingModel() const { return embeddingModel_; }
 
+    /// Why there is no embedder, reported by the tools. Set before registerTools.
+    void setKeywordReason(std::string reason) { keywordReason_ = std::move(reason); }
+
     /// index_document, query_documents, list_indexed_documents. `checkPath`
     /// (may be empty) returns a refusal for paths the agent may not read.
     /// index_document also refuses a credential file, as file_read does.
@@ -117,6 +120,7 @@ private:
 
     EmbedFunction embed_;
     std::string embeddingModel_;
+    std::string keywordReason_;
     ChunkingConfig chunking_;
 
     mutable std::mutex mutex_;

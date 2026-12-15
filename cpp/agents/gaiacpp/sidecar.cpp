@@ -343,6 +343,7 @@ struct Session {
     std::set<std::string> fileRoots;    // allowed files, e.g. images and recordings (synced each turn)
     std::set<std::string> detached;     // files once attached to this chat and since removed
     std::set<std::string> builtWith;    // combined roots the agent was built with
+    std::string builtEmbeddingModel;    // the embedder the agent was built with
     std::string launchEffort;           // the thinking level a turn gets when its request names none
     int launchCtx = 0;                  // the context window a turn gets when its request names none
     std::set<std::string> approved;     // outside paths the user let in at a card, or full access opened
@@ -589,6 +590,8 @@ std::string plainIndexFailure(const std::string& name, const std::string& path, 
         reason = "it isn't a valid Excel workbook; it looks damaged";
     } else if (has("Can't read PowerPoint file")) {
         reason = "it isn't a valid PowerPoint file; it looks damaged";
+    } else if (has("/embeddings") || has("Embeddings from") || has("Embedder returned")) {
+        reason = "the embedding model failed on the model server; try again, or restart the model server";
     } else {
         for (size_t at; !path.empty() && (at = err.find(path)) != std::string::npos;) err.replace(at, path.size(), name);
         if (err.rfind(prefix, 0) == 0) return err.substr(0, err.find('\n'));
@@ -854,12 +857,24 @@ private:
                                           : resolveHybridModel(opts_.defaultModel);
     }
 
-    // Build (or rebuild, when the chat's folders or attached documents changed) the session's agent.
+    // The embedder for document search: the one named at launch, else GAIA's own when the server
+    // has it downloaded. "" is keyword search, with why in `reason`.
+    std::string resolveEmbeddingModel(const ModelServer& server, std::string& reason) const {
+        if (opts_.noDocuments) return "";
+        if (!opts_.embeddingModel.empty()) return opts_.embeddingModel;
+        LemonadeClient client(server.baseUrl);
+        client.setApiKey(server.apiKey);
+        return resolveServerEmbeddingModel(client, resolveGaiaEmbeddingModel(), &reason);
+    }
+
+    // Build (or rebuild, when the chat's folders, attached documents or embedder changed) the session's agent.
     // Only called while the session holds its busy flag.
-    void ensureAgent(Session& s, const ModelServer& server) {
+    void ensureAgent(Session& s, const ModelServer& server, const std::string& embeddingModel,
+                     const std::string& embeddingNote) {
         const std::set<std::string> roots = s.effectiveRoots();
         // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
-        if (s.agent && s.builtWith == roots && !s.agent->mcpSettingsChanged()) {
+        if (s.agent && s.builtWith == roots && s.builtEmbeddingModel == embeddingModel &&
+            !s.agent->mcpSettingsChanged()) {
             AgentConfig cfg = s.agent->config();
             cfg.baseUrl = server.baseUrl;
             cfg.usersServer = server.usersServer;
@@ -889,6 +904,8 @@ private:
         cfg.disallowedTools = opts_.disallowedTools;
         cfg.allowedTools = opts_.allowedTools;
         GaiaAgent::Options o;
+        o.embeddingModel = embeddingModel;
+        o.embeddingNote = embeddingNote;
         o.maxHelpers = opts_.maxHelpers;
         if (roots.empty() && s.scoped) {
             // Detaching a chat's last file must not widen it to home: a folder GAIA owns grants nothing else.
@@ -1001,6 +1018,7 @@ private:
         s.agent = std::move(agent);
         s.console = consolePtr;
         s.builtWith = roots;
+        s.builtEmbeddingModel = embeddingModel;
         s.indexed.clear();  // a new agent has a new document index
     }
 
@@ -2041,6 +2059,9 @@ private:
                     if (!down.empty()) throw ServerDown(down, nothing);
                 }
                 if (run->cancelled) throw std::runtime_error("cancelled");
+                // A catalog request, so made before folderMu_ is taken.
+                std::string embeddingNote;
+                const std::string embeddingModel = resolveEmbeddingModel(server, embeddingNote);
                 // Hold folderMu_ only for setup that reads or changes fs::current_path
                 // (SkillLibrary discovery and enterWorkingDirectory).
                 {
@@ -2052,7 +2073,7 @@ private:
                         const std::string folder = chatFolder(*s, workdir);
                         if (!folder.empty()) fs::current_path(folder, moveEc);
                     }
-                    ensureAgent(*s, server);
+                    ensureAgent(*s, server, embeddingModel, embeddingNote);
                     if (s->temporary) {
                         // A launch flag withholds as much as the run's own.
                         if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});

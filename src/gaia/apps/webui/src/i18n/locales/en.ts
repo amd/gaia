@@ -2944,7 +2944,6 @@ export const enMessages = {
     'setup.agent.gaiapyMore': 'Full-featured ({name}) has every tool and feature, and is the most tested. It uses more memory and starts more slowly.',
     'setup.agent.gaiacppMore': 'Fast and light ({name}) starts in a fraction of a second and uses a few megabytes of memory. Compared with Full-featured, it changes these things:',
     'setup.agent.diff.undo': "File changes it makes can't be undone from the chat.",
-    'setup.agent.diff.search': 'Document search matches words, not meaning.',
     'setup.agent.diff.media': "It can't transcribe audio or turn a document into speech.",
     'setup.agent.diff.context': 'The context meter shows how full the conversation is only on a Lemonade Server that counts each request.',
     'setup.agent.notInstalledMore': "It isn't installed on this PC, so it can't be picked.",

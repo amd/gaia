@@ -2897,7 +2897,6 @@ const messages: Messages = {
     'setup.agent.gaiapyMore': 'O Completo ({name}) tem todas as ferramentas e recursos e é o mais testado. Ele usa mais memória e inicia mais devagar.',
     'setup.agent.gaiacppMore': 'O Rápido e leve ({name}) inicia em uma fração de segundo e usa poucos megabytes de memória. Comparado com a versão Completa, ele altera estas coisas:',
     'setup.agent.diff.undo': 'As alterações de arquivos que ele faz não podem ser desfeitas pela conversa.',
-    'setup.agent.diff.search': 'A pesquisa em documentos encontra palavras, não significados.',
     'setup.agent.diff.media': 'Ele não consegue transcrever áudio nem transformar um documento em fala.',
     'setup.agent.diff.context': 'O medidor de contexto mostra quão cheia está a conversa apenas em um Lemonade Server que conta cada solicitação.',
     'setup.agent.notInstalledMore': 'Ele não está instalado neste PC, então não pode ser escolhido.',

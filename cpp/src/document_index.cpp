@@ -1823,8 +1823,19 @@ size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::s
 
 std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
                                               const std::string& fileFilter) const {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (chunks_.empty()) return {};
+    }
     std::vector<float> qvec;
-    if (embed_) qvec = embed_({q}).at(0);  // outside the lock: a network call
+    if (embed_) {
+        const auto vecs = embed_({q});  // outside the lock: a network call
+        if (vecs.size() != 1) {
+            throw std::runtime_error("Embedder returned " + std::to_string(vecs.size()) +
+                                     " vectors for query (expected 1)");
+        }
+        qvec = vecs[0];
+    }
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (chunks_.empty()) return {};
@@ -1884,8 +1895,11 @@ std::map<std::string, size_t> DocumentIndex::files() const {
 
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath) {
-    const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
-                                              : "keyword only (no embedding model configured)";
+    const std::string mode =
+        usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
+                         : "keyword only (" +
+                               (keywordReason_.empty() ? std::string("no embedding model configured") : keywordReason_) +
+                               ")";
 
     ToolInfo index;
     index.name = "index_document";

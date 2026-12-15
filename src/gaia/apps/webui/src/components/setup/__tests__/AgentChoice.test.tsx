@@ -82,7 +82,6 @@ describe('AgentChoice', () => {
         const differences = within(screen.getByRole('list')).getAllByRole('listitem').map((li) => stripIsolates(li.textContent ?? ''));
         expect(differences).toEqual([
             "File changes it makes can't be undone from the chat.",
-            'Document search matches words, not meaning.',
             "It can't transcribe audio or turn a document into speech.",
             'The context meter shows how full the conversation is only on a Lemonade Server that counts each request.',
         ]);
