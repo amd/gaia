@@ -3143,11 +3143,18 @@ std::string budgetNotice(int level, int used, int total, int left) {
            "last step no tool can be called and anything not already written is lost.";
 }
 
-// Reads whose answer changes with no call in between, so asking again is not a repeat.
-bool readChangesByItself(const std::string& name) {
-    static const std::set<std::string> kChanging = {"get_index_status", "get_shell_state", "get_system_info",
-                                                    "take_screenshot"};
-    return kChanging.count(name) > 0;
+// Reads that return the same answer when repeated with nothing changed in between. A list, not
+// onlyReads(): that also counts calls that make things (an image, a memory) as reads.
+bool repeatableRead(const ToolInfo* tool, const std::string& name, const json& args) {
+    static const std::set<std::string> kStable = {
+        "analyze_image", "check_cli_setup", "env_inspect", "file_read", "file_search", "get_mcp_prompt",
+        "git_diff", "git_log", "git_show", "git_status", "list_automations", "list_indexed_documents",
+        "list_mcp_prompts", "list_mcp_resources", "list_skills", "query_documents", "read_mcp_resource",
+        "read_tool_output", "recall", "search_code", "search_past_conversations", "search_tools",
+        "transcribe_audio", "web_fetch", "web_search",
+    };
+    if (kStable.count(name)) return true;
+    return name == "bash_execute" && onlyReads(tool, name, args);
 }
 
 std::string repeatedReadNote(const std::string& toolName) {
@@ -3825,7 +3832,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 tool = tools_.findTool(named);
             }
         }
-        if (!onlyReads(tool, named, args) || readChangesByItself(named)) return "";
+        if (!repeatableRead(tool, named, args)) return "";
         return named + '\n' + args.dump(-1, ' ', false, json::error_handler_t::replace);
     };
     auto noteCallRan = [&](const std::string& key, const json& result, bool failed) {

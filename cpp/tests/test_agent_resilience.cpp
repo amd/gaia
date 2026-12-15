@@ -4228,6 +4228,18 @@ protected:
             return json{{"stdout", c == "ls" ? "a.txt" : ""}, {"exit_code", 0}, {"cwd", cwd}};
         };
         toolRegistry().registerTool(std::move(sh));
+        // Asks no approval, like generate_image without a save path, yet makes something new each time.
+        ToolInfo pic;
+        pic.name = "generate_image";
+        pic.description = "Make a picture";
+        pic.parameters = {{"prompt", ToolParamType::STRING, true, "What to draw"}};
+        pic.policy = ToolPolicy::CONFIRM;
+        pic.needsConfirm = [](const json&) { return false; };
+        pic.callback = [ran](const json& args) -> json {
+            ran("generate_image", args);
+            return json{{"status", "success"}};
+        };
+        toolRegistry().registerTool(std::move(pic));
         toolRegistry().registerTool(
             "add", "Add two numbers",
             [ran](const json& args) -> json {
@@ -4449,4 +4461,21 @@ TEST(RepeatedReads, ARepeatInsideOneBatchIsNotRunAndEveryCallIsAnswered) {
     EXPECT_EQ(ranCount(agent, "file_read"), 2);
     EXPECT_EQ(refusals(mock), 1);
     expectToolCallsPaired(json::parse(mock.receivedBodies().back())["messages"]);
+}
+
+TEST(RepeatedReads, ACallThatAsksNoApprovalButMakesSomethingRunsEachTimeAndLetsAReadRunAgain) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("1", "file_read", R"({"path":"a.txt"})"));
+    mock.pushResponse(call("2", "generate_image", R"({"prompt":"a cat"})"));
+    mock.pushResponse(call("3", "generate_image", R"({"prompt":"a cat"})"));
+    mock.pushResponse(call("4", "file_read", R"({"path":"a.txt"})"));
+    mock.pushResponse(answer("two cats"));
+    RepeatAgent agent(cfgFor(mock));
+    agent.initForTest();
+
+    json r = agent.processQuery("make two pictures of a cat");
+    EXPECT_EQ(ranCount(agent, "generate_image"), 2);
+    EXPECT_EQ(ranCount(agent, "file_read"), 2);
+    EXPECT_EQ(refusals(mock), 0);
+    EXPECT_EQ(r["result"], "two cats");
 }
