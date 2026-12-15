@@ -679,6 +679,12 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
         }
         cap.slots = slotsInFlags(launch);
         if (cap.slots <= 0) cap.slots = slotsInFlags(args);
+        cap.contextSize = loadedContextSize(*entry);
+        for (const auto* flags : {&launch, &args}) {
+            for (const auto& flag : *flags) {
+                if (flag == "--kv-unified" || flag == "-kvu") cap.sharedWindow = true;
+            }
+        }
         // llama.cpp serves one request at a time unless told otherwise.
         if (cap.slots <= 0 && cap.recipe == "llamacpp") cap.slots = 1;
         if (cap.slots <= 0) cap.unknown = "the server reports no slot count for " + modelId;

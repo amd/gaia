@@ -106,6 +106,7 @@ def make_private_dir(path) -> Path:
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
     if _posix() and not path.is_symlink():
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- PRIVATE_DIR_MODE is 0o700 by design
         os.chmod(path, PRIVATE_DIR_MODE)
     return path
 

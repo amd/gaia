@@ -189,7 +189,7 @@ Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is typ
 | `llmRetries` | integer ≥ 0 | 3; 6 for `-p` | Extra tries after a failed model call. A server that can't be reached gets 3 whatever this says |
 | `maxToolResultChars` | integer ≥ 1000 | 16000 | Longer tool output is clipped; the model reads the rest with `read_tool_output` |
 | `maxHistoryMessages` | integer ≥ 0 | 0 (40) | Message cap between turns; 0 = none. History is fitted to the window either way |
-| `maxConsecutiveRepeats` | integer ≥ 2 | 4 | Repeats of one call, or a cycle of two or three, before the loop guard trips |
+| `maxConsecutiveRepeats` | integer ≥ 2 | 4 | Repeats of one call, or a cycle of two or three (or of a whole batch of up to 16), before the loop guard trips |
 | `maxPlanIterations` | integer above 0 | 3 | Plan and replan cycles on the planning reply shape |
 | `stepBudgetNotices` | boolean | `true` | Tells the model when steps run low |
 | `streaming` | boolean | `false`, or `GAIA_STREAMING=1` | Streams replies from the server |

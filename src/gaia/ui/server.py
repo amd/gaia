@@ -43,7 +43,7 @@ from gaia.listener_guard import keep_listening_after_client_resets
 from gaia.ports import AGENT_UI_PORT
 from gaia.security import AllowedPathsEnvError, env_allowed_paths
 
-from . import api_token
+from . import api_token, app_watch
 
 # ── Backward-compatible re-exports ──────────────────────────────────────────
 # Tests use @patch("gaia.ui.server._get_chat_response") etc., so we must
@@ -125,6 +125,9 @@ from .utils import sanitize_static_path as _sanitize_static_path
 from .utils import uploads_dir
 
 logger = logging.getLogger(__name__)
+
+# Read now: registering with the daemon removes it from the environment.
+_APP_PID = app_watch.app_pid_from_env()
 
 # Default port for agent UI server
 DEFAULT_PORT = AGENT_UI_PORT
@@ -791,6 +794,10 @@ def create_app(
 
         # The listener for paired devices, if the PC left it on.
         await app.state.devices.resume()
+
+        # An app that dies without quitting must not leave this backend behind.
+        if _APP_PID is not None:
+            app_watch.watch_app(_APP_PID)
 
         yield
 

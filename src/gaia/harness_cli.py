@@ -472,6 +472,7 @@ def run_print(args, harness: str) -> int:
         PrintModeError,
         _emit_failure,
         _start_server,
+        failure_kind,
         read_prompt,
     )
 
@@ -488,9 +489,9 @@ def run_print(args, harness: str) -> int:
             vision = vision_reader_switch(args, reached or args.base_url)
         return run_program(print_argv(binary, args, vision))
     except KeyboardInterrupt:
-        return _emit_failure(output_format, "interrupted", code=130)
+        return _emit_failure(output_format, "interrupted", code=130, kind="cancelled")
     except (HarnessLaunchError, PrintModeError, ValueError) as e:
-        return _emit_failure(output_format, str(e))
+        return _emit_failure(output_format, str(e), kind=failure_kind(e))
 
 
 def run_interactive(args, harness: str) -> int:

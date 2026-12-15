@@ -365,8 +365,11 @@ std::string insertKnowledge(Database& db, const std::string& category, const std
     ins.bindText(7, createdAt).bindText(8, updatedAt).bindText(9, updatedAt);
     bindTextOrNull(ins, 10, dueAt);
     ins.execute();
+    const int64_t rowid = db.lastInsertRowId();
+    // A store can hold a search entry whose memory is gone; SQLite reuses that rowid.
+    db.prepare("DELETE FROM knowledge_fts WHERE rowid = ?").bindAll(rowid).execute();
     db.prepare("INSERT INTO knowledge_fts (rowid, content, domain, category) VALUES (?, ?, ?, ?)")
-        .bindAll(db.lastInsertRowId(), content, domain, category)
+        .bindAll(rowid, content, domain, category)
         .execute();
     return id;
 }
