@@ -6623,10 +6623,6 @@ class LemonadeClient:
                 return users_llamacpp_args(entry), saved_llamacpp_backend(entry)
         return None, None
 
-    def _users_llamacpp_args(self, model_name: str) -> Optional[str]:
-        """The llama.cpp args the user saved for *model_name*, read fresh."""
-        return self._saved_llamacpp_options(model_name)[0]
-
     def slot_count(self, model_name: str) -> int:
         """How many llama.cpp slots the loaded *model_name* serves.
 
@@ -7325,6 +7321,8 @@ class LemonadeClient:
                 url, request_data, timeout, model_name, min(load_retries, 1)
             )
         except Exception as e:
+            # Deterministic CLI arg errors are not transient and raise immediately;
+            # GAIA no longer adds Vulkan0 to embedders, so only explicit caller args reach here.
             if not self._is_transient_load_error(e):
                 raise
             backend = request_data.get("llamacpp_backend") or "default"
@@ -11377,11 +11375,26 @@ class LemonadeClient:
                         f"Failed to load {model_name}: {original_error}. "
                         f"{_embedder_on_cpu_remedy(model_name)}"
                     ) from e
-                if self._is_transient_load_error(e) or (
-                    not isinstance(e, LemonadeAuthError)
-                    and self._is_cli_arg_load_error(e)
+                if not isinstance(e, LemonadeAuthError) and self._is_cli_arg_load_error(
+                    e
                 ):
-                    # Outlived any retries (or deterministic CLI arg rejection), so name the likely cause.
+                    # Deterministic CLI arg rejection: lead with the flag hint, not GPU-crash advice.
+                    engine_hint = _untested_engine_hint(
+                        recipe or self._known_recipe(model_name)
+                    )
+                    message = (
+                        f"Failed to load {model_name}: {original_error}."
+                        f"{_load_args_hint(llamacpp_args, users_args)}"
+                        f"{_chosen_backend_hint(chosen_backend)}"
+                        f"{engine_hint}"
+                    )
+                    _remember_crashed_load(
+                        _crashed_load_key(self.base_url, request_data, users_args),
+                        message,
+                    )
+                    raise LemonadeClientError(message) from e
+                if self._is_transient_load_error(e):
+                    # Outlived any retries, so name the likely cause.
                     engine_hint = _untested_engine_hint(
                         recipe or self._known_recipe(model_name)
                     )

@@ -503,3 +503,4 @@ def test_unknown_buffer_type_fails_loudly_without_transient_retries(vulkan_gpu, 
     assert error is not None
     assert "--override-tensor token_embd=Vulkan0" in str(error)
     assert "save them for the model in Lemonade" in str(error)
+    assert "GGML_VK_DISABLE_COOPMAT" not in str(error)
