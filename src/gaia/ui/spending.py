@@ -31,7 +31,7 @@ ALLOWED_MONTH_SETTING = "cloud_spend_allowed_month"
 #: Share of the limit at which the UI warns.
 WARN_FRACTION = 0.8
 #: Where the prices come from, shown next to them.
-PRICE_SOURCE = "Fireworks AI list price, checked 2026-09-19"
+PRICE_SOURCE = "Fireworks AI list price, checked 2026-12-14"
 
 
 def current_month(now: Optional[dt.datetime] = None) -> str:

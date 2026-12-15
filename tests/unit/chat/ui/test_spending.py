@@ -63,7 +63,7 @@ def test_an_unknown_price_is_none_never_zero(model):
 def test_prices_before_connecting(client):
     body = client.get("/api/spending/prices/fireworks").json()
     names = [m["name"] for m in body["models"]]
-    assert names[:3] == ["deepseek-v4p1-flash", "hy4-flash", "glm-5p3-flash"]
+    assert names[:3] == ["hy4-flash", "deepseek-v4p1-flash", "glm-5p3-flash"]
     # A retired dated snapshot priced only for old comparisons is not offered.
     assert "deepseek-v4-flash-0731" not in names
     assert all(m["price"]["output_per_million"] > 0 for m in body["models"])

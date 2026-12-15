@@ -58,12 +58,12 @@ type Recommendation struct {
 // and update EvidenceSource below in the same edit; TestEvidenceIsTranscribed
 // fails when a figure here drifts from it.
 var RecommendedModels = []Recommendation{
+	{ID: "fireworks.hy4-flash", Note: "best quality, cheapest"},
 	{
 		ID:       "fireworks.deepseek-v4p1-flash",
 		Note:     "fastest",
 		Evidence: "14/14 tasks · quality 4.92/5 · $0.10 per 14-task run",
 	},
-	{ID: "fireworks.hy4-flash", Note: "best quality, cheapest"},
 	{
 		ID:       "fireworks.glm-5p3-flash",
 		Note:     "fast and low-cost",

@@ -123,16 +123,16 @@
       "label": "Qwen3 Coder Next"
     },
     {
-      "id": "fireworks.deepseek-v4p1-flash",
-      "provider": "fireworks",
-      "label": "DeepSeek V4.1 Flash",
-      "note": "fastest"
-    },
-    {
       "id": "fireworks.hy4-flash",
       "provider": "fireworks",
       "label": "HY4 Flash",
       "note": "best quality, cheapest"
+    },
+    {
+      "id": "fireworks.deepseek-v4p1-flash",
+      "provider": "fireworks",
+      "label": "DeepSeek V4.1 Flash",
+      "note": "fastest"
     },
     {
       "id": "fireworks.glm-5p3-flash",
