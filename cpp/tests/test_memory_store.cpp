@@ -129,6 +129,19 @@ TEST(MemoryStoreTest, SensitiveEntriesStayOutOfDefaultListings) {
     EXPECT_EQ(m.recall("dentist", "", 10, true).size(), 1u);
 }
 
+// Said again as private, a memory already saved becomes private; said again plainly, it stays so.
+TEST(MemoryStoreTest, RememberingAFactAgainAsSensitiveMakesItSensitive) {
+    MemoryStore m(":memory:");
+    const std::string id = m.remember("My bike lock code is 4471");
+    ASSERT_EQ(m.recall("bike lock").size(), 1u);
+    EXPECT_EQ(m.remember("My bike lock code is 4471", "fact", "cycling", "", true), id);
+    EXPECT_TRUE(m.recall("bike lock").empty());
+    EXPECT_EQ(m.recall("cycling", "", 10, true).size(), 1u) << "its new domain is searchable";
+    EXPECT_EQ(m.remember("My bike lock code is 4471"), id);
+    EXPECT_TRUE(m.recall("bike lock").empty()) << "never lowered";
+    EXPECT_EQ(m.recall("cycling", "", 10, true).size(), 1u) << "a domain not given is kept";
+}
+
 // A memory marked sensitive reaches the model only when the user's own message this turn asks
 // for it; nothing the model passes can list it.
 TEST(MemoryStoreTest, ASensitiveMemoryIsListedOnlyWhenTheUsersMessageAsksForIt) {

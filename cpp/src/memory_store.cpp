@@ -375,6 +375,18 @@ std::string insertKnowledge(Database& db, const std::string& category, const std
     return id;
 }
 
+// Writes a row's search entry again after its text or domain changed.
+void refreshSearchEntry(Database& db, const std::string& id) {
+    db.prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
+        .bindAll(id)
+        .execute();
+    db.prepare(
+          "INSERT INTO knowledge_fts (rowid, content, domain, category) "
+          "SELECT rowid, content, COALESCE(domain, ''), category FROM knowledge WHERE id = ?")
+        .bindAll(id)
+        .execute();
+}
+
 void ensureSchema(Database& db) {
     if (db.tableExists("schema_version")) {
         auto v = db.prepare("SELECT MAX(version) FROM schema_version");
@@ -619,10 +631,16 @@ std::string MemoryStore::remember(const std::string& rawContent, const std::stri
         if (dup.step()) existing = dup.columnText(0);
     }
     if (!existing.empty()) {
-        auto up = db_->prepare("UPDATE knowledge SET updated_at = ?, due_at = COALESCE(?, due_at) WHERE id = ?");
+        // As the Python store does: said again as private it becomes private, and never the reverse.
+        auto up = db_->prepare(
+            "UPDATE knowledge SET updated_at = ?, due_at = COALESCE(?, due_at), domain = COALESCE(?, domain), "
+            "entity = COALESCE(?, entity), sensitive = MAX(COALESCE(sensitive, 0), ?) WHERE id = ?");
         up.bindText(1, now);
         bindTextOrNull(up, 2, dueAt);
-        up.bindText(3, existing).execute();
+        bindTextOrNull(up, 3, domain);
+        bindTextOrNull(up, 4, entity);
+        up.bindInt64(5, sensitive ? 1 : 0).bindText(6, existing).execute();
+        refreshSearchEntry(*db_, existing);
         txn.commit();
         return existing;
     }
@@ -826,14 +844,7 @@ bool MemoryStore::update(const std::string& id, const std::string& rawContent) {
     db_->prepare("UPDATE knowledge SET content = ?, updated_at = ?, embedding = NULL WHERE id = ?")
         .bindAll(content, nowIso(), id)
         .execute();
-    db_->prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
-        .bindAll(id)
-        .execute();
-    db_->prepare(
-           "INSERT INTO knowledge_fts (rowid, content, domain, category) "
-           "SELECT rowid, content, COALESCE(domain, ''), category FROM knowledge WHERE id = ?")
-        .bindAll(id)
-        .execute();
+    refreshSearchEntry(*db_, id);
     txn.commit();
     return true;
 }
