@@ -101,6 +101,10 @@ func (m ChatModel) statusHints() []hint {
 		hints = append(hints, hint{text: mode, rank: rank})
 	}
 
+	if goal := m.goalHint(); goal != "" {
+		hints = append(hints, hint{text: goal, rank: rankMode + 2})
+	}
+
 	if !m.followTail {
 		hints = append(hints, hint{text: "End to jump to latest", rank: rankOrient})
 	}

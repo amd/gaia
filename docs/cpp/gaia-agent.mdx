@@ -595,6 +595,20 @@ A control with a field of the wrong type is rejected with a line on stderr and c
 - A `status` with `event_inbox` answers a `post_event` or `process_events`, or says that events wait; it is sent only to a host that posts events.
 - A turn with a time limit (`maxTurnSeconds` in the settings file) ends at that limit even while an approval waits: the card is refused, never approved.
 
+- A `status` with `goal` says where a [goal](#goals) stands; the opening `status` carries `goal_mode: true`.
+
+<a id="goals"></a>
+**Goals.** `/goal <condition>` runs turns until a check says the condition holds. The whole run is one query: `status` events between the rounds, one `final` or `error` at the end.
+
+| Query | Effect |
+|---|---|
+| `/goal <condition> [--check "command"]... [--max-rounds N]` | Sets the goal, replacing any other, and works on it. Each `--check` command must exit 0; quote it unless it is one word. It runs in the working folder after every round, in a fresh copy of the shell `bash_execute` uses, for up to 10 minutes, with no approval card. `N` is 1 to 200, 20 by default; a run also stops after two hours |
+| `/goal` | Answers with the goal and what is missing |
+| `/goal resume` | Goes on with an unfinished goal, with a fresh round and time limit |
+| `/goal clear` | Drops it |
+
+`goal` is an object: `state`, `condition`, `round` (of this run), `max_rounds` and `missing` (strings). `state` is `working`, `checking` or `not_met` while it runs, then one of `met`, `needs_user`, `stalled` (three rounds without progress), `budget`, `paused` (cancelled, failed, or its check could not be read) or `cleared`. Only `met` means done, and the `final` answer says the same in words. `cancel` pauses a goal; `clear_history` drops it. It is kept in memory only.
+
 **Queries it answers itself.** `/model` lists the models the server can run now, and `/model <id>` switches to one, or ends in `error` and keeps the current model. The `model_id` it reports is the server's own spelling, so `Foo` becomes `user.Foo` when that is how the server lists it. Three sentinel queries never reach the model:
 
 | Query | `final` answer |

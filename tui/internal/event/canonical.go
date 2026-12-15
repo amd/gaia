@@ -100,6 +100,33 @@ type CanonicalStatusEvent struct {
 	// PC ("unsupported_os", "not_installed", "blocked"); empty when they run
 	// in the sandbox, or when not reported.
 	CommandsAsk string `json:"commands_ask,omitempty"`
+	// GoalMode says the agent takes `/goal`; sent with the model ping.
+	GoalMode bool `json:"goal_mode,omitempty"`
+	// Goal is where a goal run stands: sent as it moves, and with the model
+	// ping while one is set.
+	Goal *GoalState `json:"goal,omitempty"`
+}
+
+// The states of a goal run. Working, checking and not-met are a run under way.
+const (
+	GoalWorking   = "working"
+	GoalChecking  = "checking"
+	GoalNotMet    = "not_met"
+	GoalMet       = "met"
+	GoalNeedsUser = "needs_user"
+	GoalStalled   = "stalled"
+	GoalBudget    = "budget"
+	GoalPaused    = "paused"
+	GoalCleared   = "cleared"
+)
+
+// GoalState is a goal run as the agent reports it.
+type GoalState struct {
+	State     string   `json:"state"`
+	Condition string   `json:"condition"`
+	Round     int      `json:"round"`
+	MaxRounds int      `json:"max_rounds"`
+	Missing   []string `json:"missing"`
 }
 
 // PlanState is a plan as the agent runs it.

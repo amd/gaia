@@ -80,6 +80,10 @@ func (m ChatModel) availableCommandSet() map[string]bool {
 			continue
 		}
 		switch c.Name {
+		case goalCommand:
+			if m.goalUnavailable() != "" {
+				continue
+			}
 		case "/memory":
 			// known && !supported is the only case worth hiding for: a peer
 			// that has actually answered and is below the memory contract.

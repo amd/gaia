@@ -32,6 +32,8 @@
 #include <filesystem>
 #include <functional>
 
+#include "goal_run.h"
+
 namespace gaia {
 
 class GaiaAgent : public Agent {
@@ -156,6 +158,9 @@ public:
 
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
+
+    /// The last turn's tool calls, for the check of a goal. Read between turns.
+    std::vector<GoalCall> lastTurnCalls() const;
 
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;

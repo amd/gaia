@@ -273,7 +273,7 @@ json wireFixture() {
 std::set<std::string> allowedKeys(const json& spec) {
     std::set<std::string> keys = {"type"};
     for (const char* list : {"fields", "stdio_extension", "phase_extension", "history_cut_extension",
-                             "retracts_answer_extension", "event_inbox_extension"}) {
+                             "retracts_answer_extension", "event_inbox_extension", "goal_extension"}) {
         if (!spec.contains(list)) continue;
         for (const auto& k : spec[list]) keys.insert(k.get<std::string>());
     }
@@ -4463,4 +4463,259 @@ TEST_F(GaiacppStdio, WithoutFullAccessChangingAMemoryAsksFirst) {
     ASSERT_TRUE(waitTerminal(1).is_object());
     stop();
     EXPECT_EQ(MemoryStore((work_ / "memory.db").string()).count(), 1u);
+}
+
+// ---- /goal ----
+
+namespace {
+
+// The goal check's request is the only one that asks for a "goal_verdict".
+bool isGoalCheck(const std::string& body) { return body.find("goal_verdict") != std::string::npos; }
+
+std::string verdict(bool met, const std::vector<std::string>& missing, const std::vector<std::string>& evidence,
+                    bool blocked = false, const std::string& question = "") {
+    return answer(json{{"met", met}, {"missing", missing}, {"evidence", evidence}, {"blocked", blocked},
+                       {"question", question}}.dump());
+}
+
+std::vector<json> goalEvents(const std::vector<json>& events) {
+    std::vector<json> out;
+    for (const auto& e : events) {
+        if (e.is_object() && e.contains("goal")) out.push_back(e["goal"]);
+    }
+    return out;
+}
+
+std::vector<std::string> goalStates(const std::vector<json>& events) {
+    std::vector<std::string> out;
+    for (const auto& g : goalEvents(events)) out.push_back(g["state"]);
+    return out;
+}
+
+}  // namespace
+
+TEST_F(GaiacppStdio, AGoalRunsRoundsUntilAToolShowsItHoldsAndEndsInOneFinal) {
+    std::ofstream(work_ / "log.txt") << "conversion finished: 300 of 300 files";
+    mock_.pushResponse(answer("All done, I checked everything."));
+    mock_.pushResponse(verdict(true, {}, {"I checked everything"}));  // only the agent's claim
+    mock_.pushResponse(toolCall("file_read", {{"path", (work_ / "log.txt").string()}}));
+    mock_.pushResponse(answer("The log shows every file was converted."));
+    mock_.pushResponse(verdict(true, {}, {"300 of 300 files"}));
+    start();
+    ask("/goal every file is converted");
+    const json final = waitTerminal(1);
+    ASSERT_EQ(final.value("type", ""), "final") << final.dump();
+    const std::string text = final["answer"];
+    EXPECT_NE(text.find("The log shows every file was converted."), std::string::npos) << text;
+    EXPECT_NE(text.find("**Goal met** after 2 rounds"), std::string::npos) << text;
+    EXPECT_EQ(goalStates(events()), (std::vector<std::string>{"working", "checking", "not_met", "working", "checking",
+                                                              "met"}));
+    EXPECT_EQ(final["usage"]["input_tokens"], 500) << "two rounds, three turn calls and two checks at 100 each";
+
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u);
+    const json check = json::parse(bodies[1]);
+    EXPECT_TRUE(isGoalCheck(bodies[1]));
+    EXPECT_FALSE(check.contains("tools"));
+    EXPECT_EQ(check["temperature"], 0);
+    EXPECT_EQ(check["response_format"]["type"], "json_schema");
+    ASSERT_EQ(check["messages"].size(), 2u) << "the check sees no chat history";
+    const json second = json::parse(bodies[2]);
+    EXPECT_FALSE(second.contains("response_format"));
+    const std::string prompt = typed(second["messages"].back()["content"]);
+    EXPECT_EQ(prompt.rfind("[Written by GAIA's goal check, not by the user]", 0), 0u) << prompt;
+    EXPECT_NE(prompt.find("every file is converted"), std::string::npos);
+
+    ask("/goal");
+    const json none = waitTerminal(2);
+    EXPECT_NE(none["answer"].get<std::string>().find("No goal is set"), std::string::npos) << "a met goal is over";
+}
+
+TEST_F(GaiacppStdio, AFailingCheckCommandKeepsAGoalOpenWithoutAskingTheModel) {
+    mock_.pushResponses(answer("Done, everything passes."), 2);
+    start();
+    ask("/goal the build is green --check \"exit 3\" --max-rounds 2");
+    const json final = waitTerminal(1);
+    const std::string text = final.value("answer", "");
+    EXPECT_NE(text.find("Goal not done: stopped after 2 rounds"), std::string::npos) << text;
+    EXPECT_NE(text.find("`exit 3` fails (exit 3)"), std::string::npos) << text;
+    EXPECT_EQ(text.find("Goal met"), std::string::npos) << text;
+    for (const auto& body : mock_.receivedBodies()) EXPECT_FALSE(isGoalCheck(body));
+    EXPECT_EQ(goalStates(events()).back(), "budget");
+}
+
+TEST_F(GaiacppStdio, APassingCheckStillNeedsTheRestOfTheGoalShown) {
+    mock_.pushResponse(answer("Done."));
+    mock_.pushResponse(verdict(true, {}, {"all-good-marker"}));
+    start();
+    ask("/goal the marker prints --check \"echo all-good-marker\"");
+    const std::string text = waitTerminal(1).value("answer", "");
+    EXPECT_NE(text.find("**Goal met** after 1 round. Your check passed"), std::string::npos) << text;
+}
+
+TEST_F(GaiacppStdio, ABlockedGoalAsksAndResumeGoesOnWithTheAnswerInView) {
+    mock_.pushResponse(answer("I can't tell which month you mean."));
+    mock_.pushResponse(verdict(false, {"the month"}, {}, true, "Which month should it cover?"));
+    start();
+    ask("/goal the monthly report is right");
+    const std::string text = waitTerminal(1).value("answer", "");
+    EXPECT_NE(text.find("Goal not done: it needs you.** Which month should it cover?"), std::string::npos) << text;
+    EXPECT_EQ(goalStates(events()).back(), "needs_user");
+
+    mock_.pushResponse(answer("March, understood."));
+    ask("March");
+    waitTerminal(2);
+    const auto seen = mock_.receivedBodies().back();
+    EXPECT_NE(seen.find("Which month should it cover?"), std::string::npos)
+        << "the model must see the question the user is answering";
+    EXPECT_EQ(seen.find("goal check"), std::string::npos) << "a paused goal takes no part in an ordinary message";
+
+    mock_.pushResponse(answer("Still looking."));
+    mock_.pushResponse(verdict(false, {"the totals"}, {}, true, "Where are the totals?"));
+    ask("/goal resume");
+    EXPECT_NE(waitTerminal(3).value("answer", "").find("Where are the totals?"), std::string::npos);
+}
+
+TEST_F(GaiacppStdio, CancelPausesAGoalAndClearDropsIt) {
+    Release hold;
+    mock_.holdNextResponse(hold.promise.get_future().share(), answer("late"));
+    start();
+    ask("/goal the tests pass");
+    ASSERT_TRUE(waitRequests(mock_, 1));
+    control({{"gaia_control", "cancel"}});
+    const json final = waitTerminal(1);
+    hold.now();
+    EXPECT_EQ(final.value("answer", "x"), "");
+    EXPECT_EQ(goalStates(events()).back(), "paused");
+
+    ask("/goal");
+    EXPECT_NE(waitTerminal(2).value("answer", "").find("the tests pass"), std::string::npos);
+    ask("/goal clear");
+    EXPECT_EQ(waitTerminal(3).value("answer", ""), "Goal cleared.");
+    EXPECT_EQ(goalStates(events()).back(), "cleared");
+    ask("/goal resume");
+    EXPECT_NE(waitTerminal(4).value("answer", "").find("No goal is set"), std::string::npos);
+}
+
+TEST_F(GaiacppStdio, CancelDuringTheGoalCheckPausesTheGoal) {
+    Release hold;
+    mock_.pushResponse(answer("Done."));
+    mock_.holdNextResponse(hold.promise.get_future().share(), verdict(false, {"x"}, {}));
+    start();
+    ask("/goal the tests pass");
+    ASSERT_TRUE(waitRequests(mock_, 2));
+    control({{"gaia_control", "cancel"}});
+    const json final = waitTerminal(1);
+    hold.now();
+    EXPECT_EQ(final.value("answer", "x"), "");
+    EXPECT_EQ(goalStates(events()).back(), "paused");
+}
+
+TEST_F(GaiacppStdio, ADeclinedStepStopsAGoalInsteadOfTryingAnotherWay) {
+    mock_.pushResponse(toolCall("file_write", {{"path", (work_ / "out.txt").string()}, {"content", "hi"}}));
+    mock_.pushResponse(answer("You said no, so I stopped."));
+    mock_.pushResponse(verdict(false, {"the file"}, {}));
+    start();
+    ask("/goal the note is saved");
+    const json card = waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object());
+    decide("deny", card["confirm_id"]);
+    const std::string text = waitTerminal(1).value("answer", "");
+    EXPECT_NE(text.find("it needs you"), std::string::npos) << text;
+    EXPECT_EQ(mock_.requestCount(), 3) << "no second round";
+    EXPECT_FALSE(fs::exists(work_ / "out.txt"));
+}
+
+TEST_F(GaiacppStdio, AVerdictThatCannotBeReadClaimsNothing) {
+    mock_.pushResponse(answer("Done."));
+    mock_.pushResponse(answer("Sure! Looks met to me."));
+    start();
+    ask("/goal the tests pass");
+    const std::string text = waitTerminal(1).value("answer", "");
+    EXPECT_NE(text.find("**Goal not checked:**"), std::string::npos) << text;
+    EXPECT_EQ(text.find("Goal met"), std::string::npos) << text;
+    EXPECT_EQ(goalStates(events()).back(), "paused");
+}
+
+TEST_F(GaiacppStdio, AModelFailureInAGoalIsAnErrorAndPausesIt) {
+    mock_.pushResponse(R"({"error":{"message":"boom"}})", 500);
+    start();
+    ask("/goal the tests pass");
+    EXPECT_EQ(waitTerminal(1).value("type", ""), "error");
+    EXPECT_EQ(goalStates(events()).back(), "paused");
+}
+
+TEST_F(GaiacppStdio, ClearingTheConversationDropsTheGoal) {
+    mock_.pushResponse(answer("?"));
+    mock_.pushResponse(verdict(false, {"x"}, {}, true, "Which one?"));
+    start();
+    ask("/goal the tests pass");
+    waitTerminal(1);
+    control({{"gaia_control", "clear_history"}});
+    ask("/goal resume");
+    EXPECT_NE(waitTerminal(2).value("answer", "").find("No goal is set"), std::string::npos);
+}
+
+TEST_F(GaiacppStdio, GoalEventsMatchTheContract) {
+    mock_.pushResponse(answer("?"));
+    mock_.pushResponse(verdict(false, {"x"}, {}, true, "Which one?"));
+    start();
+    ask("/goal the tests pass");
+    waitTerminal(1);
+    ask("/goal clear");
+    waitTerminal(2);
+    const json spec = wireFixture()["events"]["status"];
+    const std::set<std::string> fields = spec["goal_fields"].get<std::set<std::string>>();
+    const std::set<std::string> states = spec["goal_states"].get<std::set<std::string>>();
+    const auto seen = goalEvents(events());
+    ASSERT_FALSE(seen.empty());
+    for (const auto& g : seen) {
+        std::set<std::string> keys;
+        for (const auto& [key, value] : g.items()) keys.insert(key);
+        EXPECT_EQ(keys, fields);
+        EXPECT_TRUE(states.count(g["state"])) << g["state"];
+    }
+    EXPECT_EQ(waitFor("status").value("goal_mode", false), true);
+}
+
+TEST_F(GaiacppStdio, AStepDeclinedBeforeStopsAResumedGoalToo) {
+    const json write = {{"path", (work_ / "out.txt").string()}, {"content", "hi"}};
+    mock_.pushResponse(toolCall("file_write", write));
+    mock_.pushResponse(answer("You said no."));
+    mock_.pushResponse(verdict(false, {"the file"}, {}));
+    start();
+    ask("/goal the note is saved");
+    const json card = waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object());
+    decide("deny", card["confirm_id"]);
+    waitTerminal(1);
+    mock_.pushResponse(toolCall("file_write", write));
+    mock_.pushResponse(answer("Still no."));
+    mock_.pushResponse(verdict(false, {"the file"}, {}));
+    ask("/goal resume");
+    EXPECT_NE(waitTerminal(2).value("answer", "").find("it needs you"), std::string::npos);
+    EXPECT_EQ(mock_.requestCount(), 6) << "refused without a card, so the goal must not try on";
+}
+
+TEST_F(GaiacppStdio, TheEndingReachesAModelOnTheJsonReplyFormat) {
+    mock_.pushResponse(answer(R"({"thought": "t", "answer": "Which one?"})"));
+    mock_.pushResponse(verdict(false, {"the month"}, {}, true, "Which month should it cover?"));
+    mock_.pushResponse(answer(R"({"thought": "t", "answer": "March."})"));
+    start();
+    ask("/goal the monthly report is right");
+    waitTerminal(1);
+    ask("March");
+    waitTerminal(2);
+    EXPECT_NE(mock_.receivedBodies().back().find("Which month should it cover?"), std::string::npos);
+}
+
+TEST_F(GaiacppStdio, ACheckRunsInTheShellTheAgentUses) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell here";
+    std::ofstream(work_ / "out.csv") << "a";
+    mock_.pushResponse(answer("Done."));
+    mock_.pushResponse(verdict(true, {}, {"exit code 0"}));
+    start();
+    ask("/goal\tthe export exists --check \"test -f '" + (work_ / "out.csv").generic_string() + "'\"");
+    const std::string text = waitTerminal(1).value("answer", "");
+    EXPECT_NE(text.find("**Goal met**"), std::string::npos) << text;
 }

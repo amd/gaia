@@ -485,6 +485,11 @@ type ChatModel struct {
 	// goalFresh says the agent announced a goal since the last tool call, so
 	// the next call is the one it describes (takeGoal).
 	goalFresh bool
+
+	// goalRun is the `/goal` the agent holds, as it last reported it; goalMode
+	// is whether it takes one at all.
+	goalRun  *event.GoalState
+	goalMode bool
 	// clock is time.Now, swappable so a frame test can pin elapsed times.
 	clock func() time.Time
 	// motion is what the animation tick draws — see motion.go.
@@ -1599,6 +1604,9 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if isCopyCommand(query) || isReadAloudCommand(query) || isVoiceCommand(query) {
 			return m.submit(query)
 		}
+		if next, cmd, done := m.runGoalCommandMidTurn(query); done {
+			return next, cmd
+		}
 
 		// The agent is still working. Where this goes depends on what the
 		// agent on the other end can take:
@@ -1915,6 +1923,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	}
 	if isResearchCommand(query) {
 		return m.runResearchCommand(query)
+	}
+	if isGoalCommand(query) {
+		return m.runGoalCommand(query)
 	}
 	if req, ok := parseConnectorsCommand(query); ok {
 		return m.startConnectorsCommand(req)

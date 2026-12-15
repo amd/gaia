@@ -38,6 +38,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace gaia {
 
@@ -1077,6 +1078,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         }
     }
 
+    if (!sideResponseFormat_.is_null()) requestBody["response_format"] = sideResponseFormat_;
+
     if (cfg.debug) {
         std::cerr << "[LLM] POST /chat/completions, messages=" << msgArray.size()
                   << ", native_tools=" << (requestBody.contains("tools") ? "yes" : "no")
@@ -2051,6 +2054,37 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
     while (!notes.empty() && std::isspace(static_cast<unsigned char>(notes.back()))) notes.pop_back();
     if (notes.empty()) throw std::runtime_error("the model returned an empty summary");
     return hs::fitNotes(notes, notesCap);
+}
+
+std::string Agent::askAside(const std::string& system, const std::string& user, const json& responseFormat,
+                            int maxTokens, UsageStats* usage) {
+    AgentConfig sc = config();
+    sc.streaming = false;
+    sc.nativeToolCalls = NativeToolCalls::Never;
+    sc.maxTokens = maxTokens;
+    sc.maxTokensFromWindow = false;
+    sc.temperature = 0.0;
+    sc.cardSampling = false;
+    sc.reasoningEffort.clear();
+    struct SideCall {
+        Agent& agent;
+        ~SideCall() {
+            agent.sideCallTimeoutSec_ = 0;
+            agent.sideResponseFormat_ = nullptr;
+        }
+    } sideCall{*this};
+    turnDeadline_.reset();  // the last turn's time limit is not this call's
+    sideCallTimeoutSec_ = LEMONADE_REQUEST_TIMEOUT;
+    sideResponseFormat_ = responseFormat;
+    Message ask;
+    ask.role = MessageRole::USER;
+    ask.content = user;
+    const LlmResult r = callLlm({ask}, system, sc, false);
+    if (usage) *usage = r.usage;
+    if (r.finishReason == "length") {
+        throw std::runtime_error("the model's reply was cut off at " + std::to_string(maxTokens) + " tokens");
+    }
+    return stripReasoning(r.content);
 }
 
 bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
@@ -3648,6 +3682,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // A cancel ends a shell command a tool is running, not only the next step.
     CommandCancelScope stopCommands([this] { return cancelRequested(); });
     turnToolCalls_.clear();
+    const std::optional<std::string> hostWritten = std::exchange(nextTurnRequest_, std::nullopt);
     turnStep_ = 0;
     turnLlmRetries_ = 0;
     turnRateLimited_ = 0;
@@ -3664,8 +3699,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 if (part.kind == ContentPart::Kind::TEXT) asked += part.text + " ";
             }
         }
-        // An event's text can't re-offer a call the user declined.
-        tools_.beginTurn(EventInbox::isFramed(asked) ? std::string() : asked);
+        // Text the user didn't write (an event, a host's message) can't re-offer a call they declined.
+        tools_.beginTurn(hostWritten || EventInbox::isFramed(asked) ? std::string() : asked);
     }
 
     // Snapshot config at start of query for thread-safe consistency throughout.
@@ -3798,7 +3833,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
 
     const std::string userInput = summarizeUserInput(turnMessages);
-    turnRequest_ = textForChecks(userInput);
+    turnRequest_ = textForChecks(hostWritten.value_or(userInput));
     onTurnStart();
     frameTurnContext(messages, turnStart, turnContext());
 

@@ -123,6 +123,7 @@ A control with a field of the wrong type changes nothing and is logged on stderr
 | Query | Answer |
 |---|---|
 | `/model` | `final` listing the chat models the server has downloaded |
+| `/goal …` | Works in rounds until a check says a condition holds: many turns, one `final`. Also `/goal`, `/goal resume` and `/goal clear`. See [Goals](/cpp/gaia-agent#goals) |
 | `/model <id>` | Switches model; the id may drop or add a `user.` prefix. A `status` with the new model, then `final`. An unknown id is an `error` and the model stays |
 | `/research <topic>` | A cited web research turn with the `research-report` skill; an `error` when that skill, the web tools or skills are off |
 | `"\u0000gaia:clear_conversation\u0000"` | `final` `conversation_cleared` |
@@ -135,7 +136,7 @@ Only these event types are written, one JSON object per line:
 
 | `type` | Fields |
 |---|---|
-| `status` | `message`. The first line of the session, and the line after a `/model` switch, also carry `model_id`, `model_display`, `model_backend` (`lemonade`, `fireworks` or `amd`), `model_remote`, `lemonade_reachable`, `lemonade_base_url`, `lemonade_version` (when the server reports one), `agent_version`, `gaia_version` (both gaiacpp's version) and `skills` (always empty). A `status` answering an event control, or saying events wait, carries `event_inbox` (`queued`, `refused`, `waiting`, `empty`, `busy`). Progress lines may carry `phase`; `phase: "reasoning"` adds a running `words` count (never the reasoning itself); `phase: "answer_check"` with `retracts_answer: true` means the streamed answer is being sent back for another try |
+| `status` | `message`. The first line of the session, and the line after a `/model` switch, also carry `model_id`, `model_display`, `model_backend` (`lemonade`, `fireworks` or `amd`), `model_remote`, `lemonade_reachable`, `lemonade_base_url`, `lemonade_version` (when the server reports one), `agent_version`, `gaia_version` (both gaiacpp's version) `skills` (always empty) and `goal_mode` (`true`: it takes `/goal`). A `status` with a `goal` object reports a [goal](/cpp/gaia-agent#goals)'s progress. A `status` answering an event control, or saying events wait, carries `event_inbox` (`queued`, `refused`, `waiting`, `empty`, `busy`). Progress lines may carry `phase`; `phase: "reasoning"` adds a running `words` count (never the reasoning itself); `phase: "answer_check"` with `retracts_answer: true` means the streamed answer is being sent back for another try |
 | `token` | `delta`: answer text, batched about 30 ms apart, `<think>` blocks removed. Only when the model calls tools natively; otherwise the answer arrives whole in `final` |
 | `tool_call` | `tool`, `args`, and `narration` when there is one |
 | `tool_result` | `tool`, `data` (over 20,000 bytes it becomes `{"truncated": true, "text": …}`), `preview` |

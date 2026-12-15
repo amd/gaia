@@ -33,6 +33,8 @@
 #include <gaia/types.h>
 #include <gaia/visible_text.h>
 
+#include "goal_run.h"
+
 namespace gaia {
 
 class GaiaAgent;
@@ -133,6 +135,17 @@ private:
     void eventsWaiting();
     static json inboxStatus(const std::string& state, const std::string& message);
     json runModelCommand(const std::string& arg);
+    /// What each turn starts from: the saved thinking level and the chat-summary switch.
+    void prepareTurn();
+    /// `/goal ...`: the text to answer with, or the result of the rounds it ran.
+    json runGoalCommand(const std::string& arg);
+    /// Run rounds of `goal_` until it holds or stops, and return them as one turn's result.
+    json runGoal();
+    GoalVerdict checkRound(const std::string& answer, json& total);
+    /// Tell the host where the goal stands.
+    void goalStatus(const std::string& state, const std::string& message);
+    json goalEvent() const;
+    std::string goalSummary() const;
     json warmUp();
     // Sizes cfg's window to its model when no window was set at launch.
     void resizeUnsetWindow(AgentConfig& cfg, bool cloud) const;
@@ -174,6 +187,15 @@ private:
     int openCards_ = 0;     // approvals this server let through to a card, for the log
     std::string answered_;  // the last decision a card took, for the log
     std::set<std::string> declinedPaths_;  // folder prompts answered no in this turn
+    std::string refusedTool_;  // the last tool the user declined, or nobody approved, in this round of a goal
+
+    // The goal, touched only by the thread that runs turns. Kept until it is met, cleared or replaced.
+    struct GoalRun {
+        GoalSpec spec;
+        GoalLedger ledger;
+        std::string state;
+    };
+    std::optional<GoalRun> goal_;
 };
 
 }  // namespace gaia

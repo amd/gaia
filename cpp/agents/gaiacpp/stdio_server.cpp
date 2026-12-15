@@ -27,6 +27,7 @@
 #include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
 
+#include "bash_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
 #include "gaia_agent.h"
@@ -117,6 +118,19 @@ public:
 private:
     const bool dev_;
 };
+
+// Add one turn's counts to a run of several, so the run reports them as one.
+void addTurn(json& total, const json& turn) {
+    for (const char* key : {"steps_taken", "tool_calls", "cleared_tool_results", "cleared_tool_tokens"}) {
+        if (turn.contains(key) && turn[key].is_number()) total[key] = total.value(key, 0LL) + turn[key].get<long long>();
+    }
+    if (!turn.contains("usage") || !turn["usage"].is_object()) return;
+    json& usage = total["usage"];
+    if (!usage.is_object()) usage = json::object();
+    for (const char* key : {"prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens"}) {
+        usage[key] = usage.value(key, 0LL) + turn["usage"].value(key, 0LL);
+    }
+}
 
 }  // namespace
 
@@ -295,7 +309,9 @@ json StdioServer::statusEvent() {
                   // No sandbox here, so workspace is never offered (applyControl says so if sent anyway);
                   // commands_ask stays null because there are no sandboxed commands to explain.
                   {"permission_modes", json::array({"ask", "accept_edits", "full_access"})},
-                  {"commands_ask", nullptr}};
+                  {"commands_ask", nullptr},
+                  {"goal_mode", true}};
+    if (goal_) event["goal"] = goalEvent();
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
@@ -555,6 +571,7 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
         }
         if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
         if (cancelled_ || inputClosed_ || hostGone_) {
+            refusedTool_ = tool;
             note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
             return ToolConfirmResult::UNATTENDED;
         }
@@ -566,6 +583,7 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     const ToolConfirmResult result = ask();
     std::lock_guard<std::mutex> lock(mutex_);
     --openCards_;
+    if (result == ToolConfirmResult::DENY || result == ToolConfirmResult::UNATTENDED) refusedTool_ = tool;
     if (result == ToolConfirmResult::ALLOW_ONCE && answered_ == "always" && !pathAccess) {
         note("'always' was not offered for " + tool + ": allowed this one call");
     } else if (result == ToolConfirmResult::UNATTENDED) {
@@ -746,6 +764,220 @@ json StdioServer::memoryDump() {
 void StdioServer::clearConversation() {
     agent_.clearHistory();
     grants_->clearAll();
+    goal_.reset();
+}
+
+void StdioServer::prepareTurn() {
+    declinedPaths_.clear();
+    // One turn's level never carries into the next: with none at launch, the level
+    // saved for this model in Settings.
+    if (options_.launchEffort.empty()) {
+        AgentConfig cfg = agent_.config();
+        const std::string saved = savedThinkingLevel(cfg.modelId);
+        if (cfg.reasoningEffort != saved) {
+            cfg.reasoningEffort = saved;
+            agent_.setConfig(cfg);
+        }
+    }
+    // The apps' Summarize long chats switch takes effect on the next message.
+    if (AgentConfig cfg = agent_.config(); cfg.historyCompaction != historyCompactionEnabled()) {
+        cfg.historyCompaction = !cfg.historyCompaction;
+        agent_.setConfig(cfg);
+    }
+}
+
+json StdioServer::goalEvent() const {
+    const auto& last = goal_->ledger.last();
+    const bool running = goal_->state == "working" || goal_->state == "checking";
+    return {{"state", goal_->state},
+            {"condition", goal_->spec.condition},
+            {"round", goal_->ledger.roundsThisBudget() + (running ? 1 : 0)},
+            {"max_rounds", goal_->spec.maxRounds},
+            {"missing", last ? json(last->missing) : json::array()}};
+}
+
+void StdioServer::goalStatus(const std::string& state, const std::string& message) {
+    goal_->state = state;
+    write({{"type", "status"}, {"message", message}, {"goal", goalEvent()}});
+}
+
+std::string StdioServer::goalSummary() const {
+    const GoalLedger& ledger = goal_->ledger;
+    std::string text = "**Goal:** " + goal_->spec.condition;
+    for (const auto& c : goal_->spec.checks) text += "\n\nCheck: `" + c + "`";
+    text += "\n\n" + std::to_string(ledger.rounds()) + (ledger.rounds() == 1 ? " round" : " rounds") + " done.";
+    if (ledger.last() && !ledger.last()->missing.empty()) {
+        text += " Still missing:";
+        for (const auto& item : ledger.last()->missing) text += "\n- " + item;
+    }
+    return text + "\n\n`/goal resume` continues it, `/goal clear` drops it.";
+}
+
+json StdioServer::runGoalCommand(const std::string& arg) {
+    const auto say = [](const std::string& text) { return json{{"result", text}, {"status", "success"}}; };
+    const GoalCommand cmd = parseGoalCommand(arg);
+    if (cmd.kind == GoalCommand::Kind::Invalid) return say(cmd.problem);
+    if (cmd.kind == GoalCommand::Kind::Set) {
+        goal_ = GoalRun{cmd.spec, {}, ""};
+        return runGoal();
+    }
+    if (!goal_) {
+        return say("No goal is set. Type `/goal` and what must be true, and GAIA works until it checks that it is. "
+                   "For example: `/goal every test in tests/unit passes --check \"pytest tests/unit\"`.");
+    }
+    if (cmd.kind == GoalCommand::Kind::Show) return say(goalSummary());
+    if (cmd.kind == GoalCommand::Kind::Clear) {
+        goalStatus("cleared", "");
+        goal_.reset();
+        return say("Goal cleared.");
+    }
+    goal_->ledger.renewBudget();
+    return runGoal();
+}
+
+GoalVerdict StdioServer::checkRound(const std::string& answer, json& total) {
+    const std::string folder = agent_.workingFolder();
+    GoalCheckHost host;
+    host.runCheck = [this, &folder](const std::string& command) {
+        constexpr int kCheckTimeoutMs = 10 * 60 * 1000;
+        constexpr size_t kKeep = 2000;
+        const CommandCancelScope stop([this] { return cancelled_.load(); });
+        // The shell the agent's own commands run in, fresh each time.
+        const ProcessResult r = BashTools::newSession(folder)->run(command, kCheckTimeoutMs, kKeep, kKeep);
+        std::string text = r.stdoutText() + (r.stderr_output.empty() ? "" : "\n" + r.stderrText());
+        if (r.timedOut) text += "\nstopped: it ran longer than 10 minutes";
+        return GoalCheckRun{command, r.timedOut && r.exitCode == 0 ? -1 : r.exitCode, std::move(text)};
+    };
+    host.exists = [&folder](const std::string& path) {
+        std::error_code ec;
+        return fs::exists(fs::u8path(folder) / fs::u8path(path), ec);
+    };
+    host.namedOutputs = [](const std::string& condition) { return GaiaAgent::requestedOutputs(condition); };
+    host.ask = [this, &total](const std::string& system, const std::string& user, const json& format) {
+        UsageStats used;
+        const std::string reply = agent_.askAside(system, user, format, 4096, &used);
+        addTurn(total, json{{"usage", used.toJson()}});
+        return reply;
+    };
+    return checkGoal(goal_->spec, goal_->ledger, agent_.lastTurnCalls(), answer, host);
+}
+
+json StdioServer::runGoal() {
+    GoalRun& goal = *goal_;
+    json total = {{"status", "success"}};
+    const auto roundsDone = [&goal] {
+        const size_t n = goal.ledger.rounds();
+        return std::to_string(n) + (n == 1 ? " round" : " rounds");
+    };
+    // The answer the user sees is the one the next turn's model sees.
+    const auto finish = [&](const std::string& answer, const std::string& ending) {
+        std::vector<Message> history = agent_.history();
+        if (!history.empty() && history.back().role == MessageRole::ASSISTANT && history.back().toolCalls.empty()) {
+            Message& last = history.back();
+            // A model on the JSON reply format keeps its answer in a field.
+            json reply = parseBoundedJsonOrDiscarded(last.content);
+            if (reply.is_object() && reply.contains("answer") && reply["answer"].is_string()) {
+                reply["answer"] = reply["answer"].get<std::string>() + "\n\n" + ending;
+                last.content = dumps(reply);
+            } else {
+                last.content += "\n\n" + ending;
+            }
+            agent_.setHistory(std::move(history));
+        }
+        total["result"] = answer.empty() ? ending : answer + "\n\n" + ending;
+        return total;
+    };
+    try {
+        for (;;) {
+            const auto began = std::chrono::steady_clock::now();
+            goalStatus("working", "Goal: round " + std::to_string(goal.ledger.roundsThisBudget() + 1) + " of at most " +
+                                      std::to_string(goal.spec.maxRounds));
+            prepareTurn();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                refusedTool_.clear();
+            }
+            // The first round is the user's own words; the later ones are the goal check's.
+            if (goal.ledger.last()) agent_.setNextTurnRequest(goal.spec.condition);
+            const json result = agent_.processQuery(goalRoundPrompt(goal.spec, goal.ledger));
+            addTurn(total, result);
+            const std::string status = result.value("status", "");
+            const std::string answer = result.value("result", "");
+            if (cancelled_ || status == "cancelled") {
+                goalStatus("paused", "Goal paused after " + roundsDone() + ". /goal resume continues it.");
+                total["status"] = "cancelled";
+                return total;
+            }
+            if (status == "error") {
+                goalStatus("paused", "Goal paused: the round failed. /goal resume continues it.");
+                total["status"] = status;
+                total["result"] = answer;
+                return total;
+            }
+            goalStatus("checking", "Checking the goal");
+            GoalVerdict verdict;
+            try {
+                verdict = checkRound(answer, total);
+            } catch (const GoalCheckError& e) {
+                goalStatus("paused", cancelled_ ? "Goal paused. /goal resume continues it." : "");
+                if (!cancelled_) {
+                    return finish(answer, std::string("**Goal not checked:** ") + e.what() +
+                                              "\n\nNothing says it is done. Type `/goal resume` to go on.");
+                }
+                total["status"] = "cancelled";
+                return total;
+            }
+            if (cancelled_) {
+                goalStatus("paused", "Goal paused after " + roundsDone() + ". /goal resume continues it.");
+                total["status"] = "cancelled";
+                return total;
+            }
+            std::string refused;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                refused = refusedTool_;
+            }
+            const std::vector<GoalCall> calls = agent_.lastTurnCalls();
+            // A call the user declined before is refused without a card.
+            for (const auto& call : calls) {
+                if (refused.empty() && !call.executed &&
+                    call.output.find("\"already_declined\"") != std::string::npos) {
+                    refused = call.name;
+                }
+            }
+            // A no is the user's to revisit: the next round must not look for a way around it.
+            if (!refused.empty() && !verdict.met) {
+                verdict.blocked = true;
+                const std::string step = refused == "allow_path_access" ? "using another folder" : "`" + refused + "`";
+                verdict.question = "A step it wanted was not approved (" + step +
+                                   "). Say how to go on without it, or that it may ask again.";
+            }
+            std::vector<std::string> written;
+            for (const auto& call : calls) {
+                if (!call.executed || (call.name != "file_write" && call.name != "file_edit")) continue;
+                if (call.args.is_object() && call.args.contains("path") && call.args["path"].is_string()) {
+                    written.push_back(call.args["path"].get<std::string>());
+                }
+            }
+            goal.ledger.noteTyped(calls);
+            goal.ledger.record(
+                verdict, written,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+            const auto end = goalEnd(goal.spec, goal.ledger);
+            if (!end) {
+                goalStatus("not_met", "Goal not met yet");
+                continue;
+            }
+            const std::string ending = goalEndText(*end, goal.ledger);
+            goalStatus(goalEndName(*end), *end == GoalEnd::Met ? "Goal met" : "Goal not done");
+            const json out = finish(answer, ending);
+            if (*end == GoalEnd::Met) goal_.reset();
+            return out;
+        }
+    } catch (...) {
+        goalStatus("paused", "Goal paused: the round failed. /goal resume continues it.");
+        throw;
+    }
 }
 
 void StdioServer::runQuery(const std::string& query, bool events) {
@@ -772,23 +1004,12 @@ void StdioServer::runQuery(const std::string& query, bool events) {
             if (trimmed == "/model" || trimmed.rfind("/model ", 0) == 0) {
                 const size_t at = trimmed.find_first_not_of(' ', 6);
                 terminal = runModelCommand(at == std::string::npos ? "" : trimmed.substr(at));
+            } else if (trimmed.rfind("/goal", 0) == 0 &&
+                       (trimmed.size() == 5 || std::isspace(static_cast<unsigned char>(trimmed[5])))) {
+                const TurnMarker busy;
+                turn = runGoalCommand(trimmed.substr(5));
             } else {
-                declinedPaths_.clear();
-                // One turn's level never carries into the next: with none at launch, the level
-                // saved for this model in Settings.
-                if (options_.launchEffort.empty()) {
-                    AgentConfig cfg = agent_.config();
-                    const std::string saved = savedThinkingLevel(cfg.modelId);
-                    if (cfg.reasoningEffort != saved) {
-                        cfg.reasoningEffort = saved;
-                        agent_.setConfig(cfg);
-                    }
-                }
-                // The apps' Summarize long chats switch takes effect on the next message.
-                if (AgentConfig cfg = agent_.config(); cfg.historyCompaction != historyCompactionEnabled()) {
-                    cfg.historyCompaction = !cfg.historyCompaction;
-                    agent_.setConfig(cfg);
-                }
+                prepareTurn();
                 const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
                 turn = agent_.processQuery(query);
             }

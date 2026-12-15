@@ -23,6 +23,9 @@ type canonicalEventsFixture struct {
 		HistoryCut     []string `json:"history_cut_extension"`
 		Plan           []string `json:"plan_extension"`
 		RetractsAnswer []string `json:"retracts_answer_extension"`
+		Goal           []string `json:"goal_extension"`
+		GoalFields     []string `json:"goal_fields"`
+		GoalStates     []string `json:"goal_states"`
 	} `json:"events"`
 }
 
@@ -81,10 +84,24 @@ func TestCanonicalEventStructsMatchTheSharedFixture(t *testing.T) {
 		}
 		want := append(append(append([]string(nil), spec.Fields...), spec.StdioExtension...), spec.PhaseExtension...)
 		want = append(append(append(want, spec.HistoryCut...), spec.Plan...), spec.Warning...)
-		want = append(want, spec.RetractsAnswer...)
+		want = append(append(want, spec.RetractsAnswer...), spec.Goal...)
 		sort.Strings(want)
 		if got := jsonFields(v); strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("%s decodes %v, fixture says %v", etype, got, want)
 		}
+	}
+}
+
+func TestGoalStateMatchesTheSharedFixture(t *testing.T) {
+	spec := loadCanonicalEventsFixture(t).Events[CanonicalTypeStatus]
+	sort.Strings(spec.GoalFields)
+	if got := jsonFields(GoalState{}); strings.Join(got, ",") != strings.Join(spec.GoalFields, ",") {
+		t.Errorf("a goal decodes %v, fixture says %v", got, spec.GoalFields)
+	}
+	states := []string{
+		GoalWorking, GoalChecking, GoalNotMet, GoalMet, GoalNeedsUser, GoalStalled, GoalBudget, GoalPaused, GoalCleared,
+	}
+	if strings.Join(states, ",") != strings.Join(spec.GoalStates, ",") {
+		t.Errorf("the TUI knows states %v, fixture says %v", states, spec.GoalStates)
 	}
 }

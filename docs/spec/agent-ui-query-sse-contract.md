@@ -970,6 +970,14 @@ does not list them. A plain progress `status` omits them.
 | `gaia_version` | string | The GAIA core version the running agent has loaded. |
 | `permission_modes` | string[] | The permission modes the agent can be put in (`ask`, `accept_edits`, `workspace`, `full_access`). A receiver offers `workspace` only when it is listed; a missing field offers none of the newer modes. |
 | `commands_ask` | string? | Why workspace mode's shell commands still ask on this PC: `unsupported_os`, `not_installed` (no bubblewrap) or `blocked` (the sandbox can't start). Absent when they run in the sandbox. |
+| `goal_mode` | bool | `true` when the agent takes `/goal` (gaiacpp). A receiver refuses `/goal` without it, because the agent would read the line as a question. |
+| `goal` | object | The goal the agent holds, if any (below). |
+
+A goal run is one query of many rounds. It reports its progress on `status`
+events that carry `goal`: `state` (`working`, `checking`, `not_met`, `met`,
+`needs_user`, `stalled`, `budget`, `paused`, `cleared`), `condition`, `round`,
+`max_rounds` and `missing`. None is terminal: the query still ends in one
+`final` or `error`, and only `met` means the goal was reached.
 
 A turn whose history no longer fits the model's context sends one more `status`
 before it starts: `history_cut` is `{"turns": N, "tokens": T}`, the completed
