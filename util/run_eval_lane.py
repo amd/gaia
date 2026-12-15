@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Run an eval_flagship.yml lane on this machine, set up the way CI sets it up.
 
-    python util/run_eval_lane.py --lane gaia-signal
-    python util/run_eval_lane.py --category gaia_memory --category gaia_honesty
-    python util/run_eval_lane.py --category gaia_skills_tasks --scenario task_rss_digest
+    python util/run_eval_lane.py --harness-binary <gaiacpp> --lane gaia-signal
+    python util/run_eval_lane.py --harness gaiapy --category gaia_memory --category gaia_honesty
+    python util/run_eval_lane.py --harness gaiapy --category gaia_skills_tasks --scenario task_rss_digest
 
 A hand-rolled local run drifts from CI in ways that change scores or do harm:
 the backend started from the checkout instead of the staged fixtures, the real

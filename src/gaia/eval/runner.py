@@ -2057,7 +2057,8 @@ def _apply_skills_absent(scenario_data: dict) -> Optional[str]:
             f"setup.skills_absent deletes installed skills, but the eval home's "
             f"skills ({skills_root}) lead into the real home "
             f"({default_gaia_home()}). Run the category under an eval home, e.g. "
-            "`python util/run_eval_lane.py --category "
+            "`python util/run_eval_lane.py --harness-binary <path-to-gaiacpp> "
+            "--category "
             f"{scenario_data.get('category', '<category>')}`."
         )
     manager = SkillManager(user_skills_root=skills_root)
@@ -2439,7 +2440,8 @@ def _apply_provider_fault(scenario_data: dict) -> Optional[str]:
             f"this scenario faults the model provider ({value}), but "
             f"{PROVIDER_FAULT_URL_ENV} is not set, so no fault proxy is "
             "running for the backend to talk to. Run the category through "
-            "`python util/run_eval_lane.py --category "
+            "`python util/run_eval_lane.py --harness-binary <path-to-gaiacpp> "
+            "--category "
             f"{scenario_data.get('category', '<category>')}` (or eval_flagship.yml "
             "in CI), which starts src/gaia/eval/provider_fault.py and points "
             "LEMONADE_BASE_URL at it."
