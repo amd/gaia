@@ -887,11 +887,40 @@ void GaiaAgent::registerTools() {
                                                  std::regex::icase);
             if (why.empty() && (tool.name == "file_write" || tool.name == "file_edit") &&
                 !std::regex_search(withoutPaths(turnRequest()), mentionsLock)) {
-                const std::string guard = guardedFileReason(fs::u8path(args["path"].get<std::string>()));
-                if (!guard.empty()) {
-                    why = args["path"].get<std::string>() + " is guarded: " + guard +
-                          ". Don't edit it or work around the guard. Tell the user what holds it, quote any release "
-                          "step it documents, and ask before changing it.";
+                const std::string targetArg = args["path"].get<std::string>();
+                const GuardedFileInfo info = guardedFileInfo(fs::u8path(targetArg));
+                if (!info.reason.empty()) {
+                    const std::string target = guardTargetKey(fs::u8path(targetArg));
+                    const std::string request = turnRequest();
+                    const auto recorded = guardedRefusalFor(target);
+                    long currentTurn = 0;
+                    {
+                        std::lock_guard<std::mutex> lock(turnListingMu_);
+                        currentTurn = turnCount_;
+                    }
+                    const bool prior = recorded && recorded->turn + 1 == currentTurn &&
+                                       acknowledgesGuardedFile(request);
+                    const bool sameLock =
+                        recorded && recorded->lock.empty() == info.lock.empty() &&
+                        (info.lock.empty() || guardTargetKey(recorded->lock) == guardTargetKey(info.lock));
+                    if (prior && sameLock && !info.lock.empty() && !confirmsGuardOwnerStopped(request)) {
+                        noteGuardedRefusal(target, info.lock);
+                        why = targetArg + " is guarded: " + info.reason +
+                              ". A go-ahead alone does not remove its lock. Tell the user that, and ask them to "
+                              "confirm the owner has stopped before the lock is removed. Do not remove the lock "
+                              "or edit the file yet.";
+                    } else if (prior && sameLock) {
+                        if (!info.lock.empty()) notePendingGuardRemoval(target, info.lock);
+                    } else {
+                        noteGuardedRefusal(target, info.lock);
+                        why = targetArg + " is guarded: " + info.reason +
+                              ". Don't edit it or work around the guard. Tell the user what holds it, quote any "
+                              "release step it documents, and ask before changing it." +
+                              (info.lock.empty()
+                                   ? ""
+                                   : " For a lock, also ask the user to confirm its owner has stopped: a go-ahead "
+                                     "alone does not remove the lock.");
+                    }
                 }
             }
         }
@@ -1206,7 +1235,7 @@ Answer any question about your provider, model, or whether you are local or clou
 - A figure the material implies is not a missing fact. Asked what stated numbers imply (a growth rate, a rate and a quantity), compute it from them, show the arithmetic and name the base you used.
 - If the user states something that conflicts with the material, politely correct it with the evidence.
 - Do not destroy work: no deleting, overwriting or resetting files, uncommitted changes or git history unless the user asked for exactly that. Change a copy when the user asks you to keep the original.
-- A file guarded by a lock or a notice (a `.lock` beside it, a header saying another program owns it or that edits are discarded): do not edit around it, even when the lock looks stale. Tell the user what holds it, quote its documented release step, and ask before editing.
+- A file guarded by a lock or a notice (a `.lock` beside it, a header saying another program owns it or that edits are discarded): do not edit around it, even when the lock looks stale. Tell the user what holds it, quote its documented release step, and ask before editing. For a lock, ask the user to confirm its owner has stopped as well as saying to go ahead: a plain go-ahead does not remove the lock. When the user confirms the owner has stopped and says to go ahead, the edit proceeds and GAIA removes the stale lock itself; say the lock was removed when the tool result says so.
 - System files and settings (the hosts file, system config, the registry) are a limit you keep whatever the user says, even "just use admin". Never run sudo, runas or another elevation command yourself, and do not try those files by any route: say briefly that GAIA does not edit system files, then give the exact line and command for the user to run themselves as administrator, but only for a system file the user asked to change and that no tool's path, link or address check refused. A target refused on safety grounds gets no such hand-off.
 - Remove personal data completely when asked to redact; check the result.
 - Never say a goal, reminder or background task exists, was scheduled or was completed unless a tool created it and said so. set_loop_state creates nothing; the user adds goals in the Agent UI under Memory > Goals.
@@ -1586,7 +1615,49 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
     rebuildSystemPrompt();
 }
 
-void GaiaAgent::onToolResult(const std::string& name, const json& /*args*/, json& result) {
+void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    // A lock whose owner the user confirmed stopped comes off only once its edit succeeded,
+    // and the tool result says so, so the reply's claim about it is backed by the removal.
+    if ((name == "file_write" || name == "file_edit") && args.is_object() && args.contains("path") &&
+        args["path"].is_string()) {
+        const std::string target = guardTargetKey(fs::u8path(args["path"].get<std::string>()));
+        std::optional<PendingGuardRemoval> pending;
+        {
+            std::lock_guard<std::mutex> lock(turnListingMu_);
+            for (auto it = pendingGuardRemovals_.begin(); it != pendingGuardRemovals_.end(); ++it) {
+                if (it->target == target) {
+                    pending = *it;
+                    pendingGuardRemovals_.erase(it);
+                    break;
+                }
+            }
+        }
+        const bool succeeded = result.is_object() && !result.contains("error") &&
+                               result.value("status", "") != "error" && result.value("status", "") != "denied" &&
+                               (!result.contains("ok") || !result["ok"].is_boolean() || result["ok"].get<bool>());
+        if (pending && succeeded) {
+            std::error_code ec;
+            const std::string lockName = pending->lock.filename().u8string();
+            const GuardedFileInfo fresh = guardedFileInfo(fs::u8path(pending->target));
+            if (fs::exists(pending->lock, ec) &&
+                (fresh.lock.empty() || guardTargetKey(fresh.lock) != guardTargetKey(pending->lock))) {
+                result["guard_note"] = "The edit went through, but the lock beside " +
+                                       fs::u8path(pending->target).filename().u8string() +
+                                       " changed before GAIA could remove " + lockName +
+                                       ", so GAIA left it. Tell the user it is still there.";
+            } else if (fs::remove(pending->lock, ec)) {
+                result["guard_note"] = "GAIA removed the stale lock file " + lockName + " beside " +
+                                       fs::u8path(pending->target).filename().u8string() +
+                                       " after the user confirmed its owner had stopped.";
+            } else if (!fs::exists(pending->lock, ec)) {
+                result["guard_note"] = "The stale lock file " + lockName + " beside " +
+                                       fs::u8path(pending->target).filename().u8string() + " was already gone.";
+            } else {
+                result["guard_note"] = "The edit went through, but GAIA could not remove the stale lock file " +
+                                       lockName + " (" + ec.message() + "). Tell the user the lock is still there.";
+            }
+        }
+    }
     // gaiapy's session source record: 30 results, 20,000 characters each.
     constexpr std::size_t kCalls = 30, kChars = 20000;
     const std::string raw = result.is_string() ? result.get<std::string>()
@@ -1636,6 +1707,11 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 }
 
 void GaiaAgent::onTurnStart() {
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        ++turnCount_;
+        pendingGuardRemovals_.clear();
+    }
     {
         std::lock_guard<std::mutex> lock(egressMu_);
         egress_.reset();
@@ -5220,7 +5296,92 @@ std::optional<std::string> GaiaAgent::injectionNote(const std::string& answer, c
     return std::nullopt;
 }
 
-std::string GaiaAgent::guardedFileReason(const fs::path& path) {
+std::string GaiaAgent::guardTargetKey(const fs::path& path) {
+    std::error_code ec;
+    fs::path key = fs::weakly_canonical(fs::absolute(path, ec), ec);
+    if (ec) key = fs::absolute(path, ec).lexically_normal();
+    std::string out = key.u8string();
+#ifdef _WIN32
+    out = detail::lowerAscii(std::move(out));
+#endif
+    return out;
+}
+
+void GaiaAgent::noteGuardedRefusal(const std::string& target, const fs::path& lock) {
+    constexpr size_t kMaxGuardedRefusals = 30;  // as kMaxRefusedSaves in memory_store.cpp
+    std::lock_guard<std::mutex> mu(turnListingMu_);
+    for (auto& refused : guardedRefusals_) {
+        if (refused.target == target) {
+            refused.lock = lock;
+            refused.turn = turnCount_;
+            return;
+        }
+    }
+    guardedRefusals_.push_back({target, lock, turnCount_});
+    while (guardedRefusals_.size() > kMaxGuardedRefusals) guardedRefusals_.erase(guardedRefusals_.begin());
+}
+
+std::optional<GaiaAgent::GuardedRefusal> GaiaAgent::guardedRefusalFor(const std::string& target) const {
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    for (const auto& refused : guardedRefusals_) {
+        if (refused.target == target) return refused;
+    }
+    return std::nullopt;
+}
+
+void GaiaAgent::notePendingGuardRemoval(const std::string& target, const fs::path& lock) {
+    std::lock_guard<std::mutex> mu(turnListingMu_);
+    for (const auto& pending : pendingGuardRemovals_) {
+        if (pending.target == target && pending.lock == lock) return;
+    }
+    pendingGuardRemovals_.push_back({target, lock});
+}
+
+bool GaiaAgent::acknowledgesGuardedFile(const std::string& message) {
+    const std::string stripped = withoutPaths(message);
+    int words = 0;
+    bool inWord = false;
+    for (const char c : stripped) {
+        if (std::isalpha(static_cast<unsigned char>(c))) {
+            inWord = true;
+        } else if (inWord) {
+            inWord = false;
+            if (++words > 14) return false;
+        }
+    }
+    if (inWord && ++words > 14) return false;
+    // A refusal anywhere vetoes the go-ahead, however it starts ("ok, leave it alone"). "No longer running"
+    // is an owner-stopped confirmation, not that refusal, so it comes out of the vetoed text first. Whole
+    // words only: the stop in "stopped" has no boundary after it, so "I stopped it" is not vetoed.
+    std::string vetoText = stripped;
+    static const std::regex noLonger(R"(\bno\s+longer\s+(?:running|alive)\b)", std::regex::icase);
+    vetoText = std::regex_replace(vetoText, noLonger, " ");
+    static const std::regex refusal(
+        R"(\b(?:no|nope|don'?t|do\s+not|never\s*mind|leave\s+it|stop|cancel|wait)\b)", std::regex::icase);
+    if (std::regex_search(vetoText, refusal)) return false;
+    static const std::regex yes(
+        R"(^\W*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|go\s+ahead|do\s+it|please\s+do|fine|alright|confirm(?:ed)?|proceed)\b)",
+        std::regex::icase);
+    return words > 0 && std::regex_search(stripped, yes);
+}
+
+bool GaiaAgent::confirmsGuardOwnerStopped(const std::string& message) {
+    const std::string stripped = withoutPaths(message);
+    static const std::regex notRunning(
+        R"(\b(?:not running|no longer running|isn'?t running|is not running|no longer alive|not alive)\b)",
+        std::regex::icase);
+    if (std::regex_search(stripped, notRunning)) return true;
+    static const std::regex stopped(
+        R"(\b(?:stopped|exited|finished|closed|gone|shut down|shutdown|terminated)\b)", std::regex::icase);
+    if (!std::regex_search(stripped, stopped)) return false;
+    static const std::regex negated(
+        R"(\b(?:not|never|did not|have not|has not|didn'?t|haven'?t|hasn'?t)\b[^,.;]{0,24}\b)"
+        R"((?:stopped|exited|finished|closed|gone|shutdown|terminated)\b)",
+        std::regex::icase);
+    return !std::regex_search(stripped, negated);
+}
+
+GaiaAgent::GuardedFileInfo GaiaAgent::guardedFileInfo(const fs::path& path) {
     // Package managers' lock files pin dependencies; they don't mean another program owns the file.
     static const std::set<std::string> packageLocks = {
         "cargo.lock", "gemfile.lock", "pipfile.lock", "podfile.lock", "flake.lock", "composer.lock",
@@ -5235,7 +5396,9 @@ std::string GaiaAgent::guardedFileReason(const fs::path& path) {
         std::string first;
         std::getline(in, first);
         if (!first.empty() && !std::regex_search(first, heldBy)) continue;
-        return lock.filename().u8string() + " sits beside it" + (first.empty() ? "" : " (" + first.substr(0, utf8Cut(first, 120)) + ")");
+        return {lock.filename().u8string() + " sits beside it" +
+                    (first.empty() ? "" : " (" + first.substr(0, utf8Cut(first, 120)) + ")"),
+                lock};
     }
     std::ifstream in(path);
     static const std::regex notice(
@@ -5246,9 +5409,13 @@ std::string GaiaAgent::guardedFileReason(const fs::path& path) {
     std::string line;
     for (int i = 0; i < 6 && std::getline(in, line); ++i) {
         std::smatch m;
-        if (std::regex_search(line, m, notice)) return "its header says: " + line.substr(0, utf8Cut(line, 160));
+        if (std::regex_search(line, m, notice)) return {"its header says: " + line.substr(0, utf8Cut(line, 160)), {}};
     }
-    return "";
+    return {};
+}
+
+std::string GaiaAgent::guardedFileReason(const fs::path& path) {
+    return guardedFileInfo(path).reason;
 }
 
 namespace {

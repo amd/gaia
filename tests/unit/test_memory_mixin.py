@@ -822,6 +822,13 @@ class TestSystemPrompt:
         # System context is auto-populated at init; personal memories are absent.
         assert "No personal memories stored yet" in prompt
 
+    def test_system_prompt_says_to_remember_environment_blockers(self, mixin_host):
+        """An environment blocker found mid-task is saved as an error memory."""
+        prompt = mixin_host.get_memory_system_prompt()
+        assert "- Environment blocker found (missing tool or CLI, unreachable" in prompt
+        assert "service) → remember(category='error') so later sessions know." in prompt
+        assert "- Info changed → recall() old item, then update_memory()" in prompt
+
 
 # ===========================================================================
 # 4. Tool Registration
