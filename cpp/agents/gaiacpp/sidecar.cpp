@@ -275,6 +275,9 @@ public:
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
     void printWarning(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
+    void printKeyedWarning(const std::string& m, const std::string& key, const json& params) override {
+        emit({{"type", "status"}, {"message", m}, {"level", "warning"}, {"key", key}, {"params", params}});
+    }
     void printInfo(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
     void printToolProgress(const std::string& phase, const std::string& m) override {
         emit({{"type", "status"}, {"message", m}, {"phase", phase}});

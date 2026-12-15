@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <regex>
 #include <set>
@@ -99,8 +100,33 @@ namespace {
 
 struct WarningCapture : SilentConsole {
     std::vector<std::string> warnings;
+    std::vector<std::string> keys;
+    std::vector<json> params;
     void printWarning(const std::string& m) override { warnings.push_back(m); }
+    void printKeyedWarning(const std::string& m, const std::string& key, const json& p) override {
+        printWarning(m);
+        keys.push_back(key);
+        params.push_back(p);
+    }
 };
+
+// The English the Agent UI's en.ts renders for `key` from `params`.
+std::string renderEnglish(const std::string& key, const json& params) {
+    const std::map<std::string, std::string> en = {
+        {"chat.mcpLoadFailed", "MCP servers not loaded{namesSuffix}. Loading them failed: {error}"},
+        {"chat.mcpFailedBothOne",
+         "MCP servers that could not start: {reasons}. Check {connectors} in Settings > Connectors. "
+         "{handAdded} is set up in {configPath}: check the command and settings there."},
+    };
+    std::string out = en.at(key);
+    for (const auto& [name, value] : params.items()) {
+        const std::string slot = "{" + name + "}";
+        for (size_t at = out.find(slot); at != std::string::npos; at = out.find(slot)) {
+            out.replace(at, slot.size(), value.get<std::string>());
+        }
+    }
+    return out;
+}
 
 void writeText(const fs::path& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary);
@@ -148,6 +174,12 @@ TEST(GaiaAgentTest, ConnectsTheUsersMcpServersByThePythonFlagshipsRules) {
     agent.processQuery("again");
     ASSERT_EQ(seen->warnings.size(), 1u) << "shown once, not every turn";
     EXPECT_EQ(seen->warnings[0], notice);
+    // Keyed as the Python flagship keys it, so the Agent UI shows it in the reader's language.
+    ASSERT_EQ(seen->keys.size(), 1u);
+    EXPECT_EQ(seen->keys[0], "chat.mcpFailedBothOne");
+    EXPECT_EQ(seen->params[0].value("connectors", ""), "mcp-git") << seen->params[0].dump();
+    EXPECT_EQ(seen->params[0].value("handAdded", ""), "added") << seen->params[0].dump();
+    EXPECT_EQ(renderEnglish(seen->keys[0], seen->params[0]), notice);
     const auto bodies = mock.receivedBodies();
     ASSERT_FALSE(bodies.empty());
     EXPECT_NE(bodies.back().find("MCP servers the user set up that have no tools this session"), std::string::npos);
@@ -169,9 +201,18 @@ TEST(GaiaAgentTest, ABrokenServerFileIsReportedNotFatal) {
     const fs::path servers = w.path / "mcp_servers.json";
     writeText(servers, "{not json");
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    auto capture = std::make_unique<WarningCapture>();
+    WarningCapture* seen = capture.get();
+    agent.setOutputHandler(std::move(capture));
     const std::string notice = agent.connectUserMcpServers(servers.u8string(), (w.path / "a.json").u8string());
     EXPECT_NE(notice.find("MCP servers not loaded. Loading them failed:"), std::string::npos) << notice;
     EXPECT_NE(notice.find("not valid JSON"), std::string::npos) << notice;
+
+    mock.pushResponse(answer("ok"));
+    agent.processQuery("hi");
+    ASSERT_EQ(seen->keys.size(), 1u);
+    EXPECT_EQ(seen->keys[0], "chat.mcpLoadFailed");
+    EXPECT_EQ(renderEnglish(seen->keys[0], seen->params[0]), notice);
 }
 
 TEST(GaiaAgentTest, ClaimedFilesAreFound) {

@@ -7233,3 +7233,23 @@ TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
     EXPECT_EQ(ij["model"]["present"], true) << ij.dump();
     EXPECT_EQ(ij["model"]["ctx_size"], 65536) << ij.dump();
 }
+
+// The MCP notice reaches the Agent UI marked as a warning with its translation key, as the
+// Python flagship sends it, so a reader in another language doesn't get English.
+TEST_F(GaiacppSidecar, AnMcpNoticeIsAKeyedWarning) {
+    std::ofstream(root_ / "home" / "mcp_servers.json") << "{not json";
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("mcp-notice", "hi"));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    std::optional<json> notice;
+    for (const auto& e : t.events()) {
+        if (e.value("type", "") == "status" && e.value("message", "").find("MCP servers not loaded") == 0) notice = e;
+    }
+    ASSERT_TRUE(notice) << t.describe();
+    EXPECT_EQ(notice->value("level", ""), "warning") << notice->dump();
+    EXPECT_EQ(notice->value("key", ""), "chat.mcpLoadFailed") << notice->dump();
+    ASSERT_TRUE((*notice)["params"].is_object()) << notice->dump();
+    EXPECT_EQ((*notice)["params"].value("namesSuffix", "?"), "") << notice->dump();
+    EXPECT_FALSE((*notice)["params"].value("error", "").empty()) << notice->dump();
+}

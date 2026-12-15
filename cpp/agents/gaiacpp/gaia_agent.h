@@ -576,6 +576,8 @@ private:
     std::string turnVisionUnavailable_;
     // Why MCP servers the user set up have no tools, and the copy the user was last shown.
     std::string mcpNotice_;
+    std::string mcpNoticeKey_;  // the Agent UI's translation of mcpNotice_, and its fill-ins
+    json mcpNoticeParams_;
     std::string mcpNoticeShown_;
     std::vector<std::string> mcpSettingsPaths_;
     std::string mcpSettingsAtConnect_;

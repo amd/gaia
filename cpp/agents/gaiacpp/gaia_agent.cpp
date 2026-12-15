@@ -440,6 +440,8 @@ std::string GaiaAgent::connectUserMcpServers() {
         mcpNotice_ = fs::exists(fs::u8path(servers), ec) ? "MCP servers not loaded. Loading them failed: " +
                                                                std::string(e.what())
                                                          : "";
+        mcpNoticeKey_ = mcpNotice_.empty() ? "" : "chat.mcpLoadFailed";
+        mcpNoticeParams_ = {{"namesSuffix", ""}, {"error", e.what()}};
         return mcpNotice_;
     }
     return connectUserMcpServers(servers, activations);
@@ -447,6 +449,8 @@ std::string GaiaAgent::connectUserMcpServers() {
 
 std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, const std::string& activationsPath) {
     mcpNotice_.clear();
+    mcpNoticeKey_.clear();
+    mcpNoticeParams_ = json::object();
     mcpSettingsPaths_ = {serversPath, activationsPath};
     mcpSettingsAtConnect_ = fileStamps(mcpSettingsPaths_);
     std::error_code ec;
@@ -473,9 +477,20 @@ std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, con
             mcpNotice_ += " " + joinNames(handAdded) + (handAdded.size() == 1 ? " is" : " are") + " set up in " +
                           serversPath + ": check the command and settings there.";
         }
+        // The same keys the Python flagship sends (chat_agent.py _mcp_failed_key).
+        const std::string many = handAdded.size() == 1 ? "One" : "Many";
+        mcpNoticeKey_ = handAdded.empty()    ? "chat.mcpFailedConnectors"
+                        : connectors.empty() ? "chat.mcpFailedHandAdded" + many
+                                             : "chat.mcpFailedBoth" + many;
+        mcpNoticeParams_ = {{"reasons", reasons},
+                            {"connectors", joinNames(connectors)},
+                            {"handAdded", joinNames(handAdded)},
+                            {"configPath", serversPath}};
     } catch (const MCPRegistryError& e) {
-        mcpNotice_ = "MCP servers not loaded" + (names.empty() ? std::string() : ": " + joinNames(names)) +
-                     ". Loading them failed: " + e.what();
+        const std::string suffix = names.empty() ? std::string() : ": " + joinNames(names);
+        mcpNotice_ = "MCP servers not loaded" + suffix + ". Loading them failed: " + e.what();
+        mcpNoticeKey_ = "chat.mcpLoadFailed";
+        mcpNoticeParams_ = {{"namesSuffix", suffix}, {"error", e.what()}};
     }
     return mcpNotice_;
 }
@@ -1736,7 +1751,7 @@ void GaiaAgent::onTurnStart() {
         egressNoted_ = 0;
     }
     if (!mcpNotice_.empty() && mcpNotice_ != mcpNoticeShown_) {
-        console().printWarning(mcpNotice_);
+        console().printKeyedWarning(mcpNotice_, mcpNoticeKey_, mcpNoticeParams_);
         mcpNoticeShown_ = mcpNotice_;
     }
     turnEraseCount_.reset();
