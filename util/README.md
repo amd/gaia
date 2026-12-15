@@ -16,7 +16,7 @@ to users. Each script's own docstring says what it does and how to call it
 | Releases | `release_tag.py`, `release_versions.py`, `release_train.py`, `release_promote.py`, `check_release_ci.py`, `check_release_assets.py`, `check_flagship_release.py`, `gaiapy_rc_assets.py`, `gaiacpp_release_assets.py`, `validate_release_notes.py` | `publish.yml`, the `gaia-release` skill |
 | Evals | `run_eval_lane.py`, `eval_tiers.py`, `eval_lane_matrix.py`, `eval_tag_gate.py`, `eval_failure_notice.py`, `eval_backlog_trend.py` | `eval_flagship.yml` |
 | Reviews and triage | `check_review_verdict.py`, `triage_scan.py`, `approve_fork_runs.py`, `select_claude_account.py` | Claude review workflows, the `contributor-triage` skill |
-| Hand-run tools | `compare_local_models.py`, `perf_turns.py`, `measure_first_turn.py`, `bench_browser_pane.py`, `lemonade_restart_harness.py`, `tui_driver.py`, `machine_turn.py`, `cvss4.py` | Developers, on a real PC |
+| Hand-run tools | `compare_local_models.py`, `perf_turns.py`, `measure_first_turn.py`, `bench_browser_pane.py`, `lemonade_restart_harness.py`, `tui_driver.py`, `machine_turn.py`, `cvss4.py`, `estimate_claude_cache_cost.py` | Developers, on a real PC |
 
 `ci_path_allowlist.yml` and `test_lane_allowlist.yml` are the reviewed exceptions the CI
 policy checks read.
