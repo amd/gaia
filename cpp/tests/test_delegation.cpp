@@ -521,6 +521,23 @@ TEST(HelperEvidence, AQuoteThatKeepsAnEntityButDropsTheTagsMatchesThePagesText) 
     EXPECT_EQ(e["matched"], 1) << "the entity decodes to the page's text; a changed number still fails" << e.dump();
 }
 
+TEST(HelperEvidence, AQuoteFromAFileInAGivenFolderMatchesThatFile) {
+    Workdir w;
+    fs::create_directories(w.path / "contracts" / "2024");
+    const std::string folder = (w.path / "contracts").u8string();
+    writeFile(w.path / "contracts", "vendora.md", "Fee: $1,100 per quarter.\n");
+    writeFile(w.path / "contracts" / "2024", "vendorb.md", "The customer pays a fee of $2,200 per quarter.\n");
+    const std::vector<HelperCall> calls = {
+        {"file_search", {{"path", folder}, {"content_pattern", "fee"}}, true}};
+    const json e = checkHelperEvidence(
+        "vendorb.md: \"The customer pays a fee of $2,200 per quarter.\"\n"
+        "vendorb.md: \"The customer pays a fee of $9,900 per quarter.\"",
+        {folder}, calls, "");
+    EXPECT_EQ(e["quotes"], 2) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << "a file in the given folder is one its lines may name; a changed fee still fails"
+                               << e.dump();
+}
+
 TEST(HelperEvidence, AQuoteWhoseInnerQuoteMarksWereSwappedStillMatches) {
     Workdir w;
     const std::string page =
@@ -1780,6 +1797,25 @@ TEST(DelegateTask, AFolderIsSharedOutFileByFileLeavingHiddenAndBinaryFilesOut) {
         }
     }
     EXPECT_TRUE(namedFolder) << "the helper was given the folder, not its files";
+}
+
+TEST(DelegateTask, AFolderTooBigForEveryHelperIsStillSharedOutNeverGivenWhole) {
+    Workdir w;
+    fs::create_directories(w.path / "contracts");
+    for (int i = 0; i < 70; ++i) {
+        w.write("contracts/c" + std::to_string(100 + i) + ".md", std::string(64 * 1024, 'a'));
+    }
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    const json r = delegate(agent, taskWithPaths("List each contract's fee", json::array({w.str("contracts")})));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump(2);
+    ASSERT_GT(r["helpers"].size(), 1u) << "4.5 MB is more than one helper should read" << r.dump(2);
+    EXPECT_LE(r["helpers"].size(), 64u) << "more in each share, not more helpers";
+    for (const auto& h : r["helpers"]) {
+        EXPECT_NE(h.value("task", ""), "List each contract's fee") << "no helper was given the folder itself" << h.dump();
+        EXPECT_EQ(h.value("task", "").rfind("c1", 0), 0u) << "each helper's task names its files" << h.dump();
+    }
 }
 
 TEST(DelegateTask, TasksAlikeInBriefAndPathsAreRefusedBeforeAnyHelperStarts) {

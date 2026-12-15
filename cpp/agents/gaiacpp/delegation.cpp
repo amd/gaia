@@ -108,6 +108,8 @@ constexpr size_t kEvidenceQuotes = 12;     // most quotes looked up in one answe
 constexpr size_t kEvidenceMinChars = 12;   // shortest quote looked up, after folding
 constexpr size_t kUnmatchedShownBytes = 400;  // an unmatched quote as listed, then an ellipsis where cut
 constexpr size_t kEvidenceListed = 3;      // most unconfirmed quotes, and unopened paths, listed
+constexpr size_t kMaxExpandedFiles = 1024;                   // most files a named folder becomes
+constexpr size_t kMaxWalkedEntries = 4 * kMaxExpandedFiles;  // most files and folders looked at for one task's folders
 constexpr std::uintmax_t kEvidenceFileBytes = 4u << 20;  // a quote past this counts as not found
 
 const char* const kAbsencePhrases[] = {
@@ -310,10 +312,23 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
     }
     if (notLooked > kEvidenceListed) unread.push_back("and " + std::to_string(notLooked - kEvidenceListed) + " more");
 
-    // The files a line can name: those the helper read and those it was given.
+    // The files a line can name: those the helper read and those it was given, a given folder's included.
     std::map<std::string, std::vector<std::string>> byName;
     std::vector<std::string> candidates = read;
     candidates.insert(candidates.end(), assigned.begin(), assigned.end());
+    size_t walked = 0;
+    for (const auto& path : assigned) {
+        std::error_code ec;
+        if (!fs::is_directory(fs::u8path(path), ec)) continue;
+        fs::recursive_directory_iterator it(fs::u8path(path), fs::directory_options::skip_permission_denied, ec), end;
+        for (; !ec && it != end && walked < kMaxWalkedEntries; it.increment(ec), ++walked) {
+            if (it->is_symlink(ec)) {
+                it.disable_recursion_pending();
+                continue;
+            }
+            if (it->is_regular_file(ec)) candidates.push_back(it->path().u8string());
+        }
+    }
     for (const auto& path : candidates) {
         std::error_code ec;
         if (!fs::is_regular_file(fs::u8path(path), ec)) continue;
@@ -547,8 +562,6 @@ constexpr auto kStopPoll = std::chrono::milliseconds(500);  // how soon a runnin
 constexpr double kLiveRowsEverySec = 2.0;                   // live helper rows go out at least this often
 constexpr size_t kLiveTaskChars = 120;
 constexpr const char* kRateLimitReason = "rate_limit";
-constexpr size_t kMaxExpandedFiles = 1024;                   // most files a named folder becomes
-constexpr size_t kMaxWalkedEntries = 4 * kMaxExpandedFiles;  // most files and folders looked at for one task's folders
 
 struct HelperTask {
     std::string text;
@@ -643,11 +656,11 @@ std::optional<FolderFiles> folderFiles(const fs::path& folder, const std::functi
 
 // A folder in a task's paths becomes the files under it when sharing them among helpers pays:
 // a model often names the folder, and one helper would then read all of it. It stays a folder,
-// for one helper to search, when any file in it is off limits or unreadable, when it holds more
-// than every helper can read, or when its files would all go to one helper anyway.
+// for one helper to search, when any file in it is off limits or unreadable, or when its files
+// would all go to one helper anyway. A folder too big for every helper is still shared out, with
+// more in each share: one helper given all of it is the slowest way to read it.
 void expandFolders(std::vector<HelperTask>& tasks, const std::function<bool(const std::string&)>& readable,
                    std::uintmax_t share) {
-    const std::uintmax_t most = static_cast<std::uintmax_t>(kMaxSharedHelpers) * share * 2;
     for (HelperTask& t : tasks) {
         std::vector<std::string> folders, files;
         for (const auto& p : t.paths) {
@@ -701,7 +714,7 @@ void expandFolders(std::vector<HelperTask>& tasks, const std::function<bool(cons
         for (const auto& p : expanded) {
             if (std::find(unique.begin(), unique.end(), p) == unique.end()) unique.push_back(p);
         }
-        if (whole && !unique.empty() && unique.size() <= kMaxExpandedFiles && held > share && held <= most) {
+        if (whole && !unique.empty() && unique.size() <= kMaxExpandedFiles && held > share) {
             t.paths = std::move(unique);
             t.leftOut = hidden;
         }
