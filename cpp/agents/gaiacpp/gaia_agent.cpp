@@ -701,12 +701,6 @@ void GaiaAgent::registerTools() {
                             {"executed", false},
                             {"hint", "Ask the user to open the file themselves, or name only the files you need."}};
             }
-            // A fetcher to a local or private address: refused as the web tools refuse it,
-            // in every mode, so no approval prompt (and no auto-approval) opens it.
-            const std::string privateFetch = shellPrivateFetchRefusal(asRun);
-            if (!privateFetch.empty()) {
-                return json{{"status", "error"}, {"error", privateFetch}, {"executed", false}};
-            }
         }
         if (!ws) return std::nullopt;
         // Asks the user about each outside place the call names; "" once it may run.
@@ -1039,6 +1033,12 @@ std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
 
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
     toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
+        // A shell fetch to this PC or the local network asks every time, as gaiapy's does; no grant covers it.
+        if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
+            const std::string privateFetch = shellPrivateFetchNote(
+                tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>());
+            if (!privateFetch.empty()) return privateFetch;
+        }
         const auto sent = egress::outbound(tool.name, args);
         if (!sent) return "";
         std::lock_guard<std::mutex> lock(egressMu_);

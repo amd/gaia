@@ -1168,9 +1168,9 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
     return "";
 }
 
-std::string shellPrivateFetchRefusal(const std::string& command) {
+std::string shellPrivateFetchNote(const std::string& command) {
     // The web tools refuse these targets unless the user opted into private
-    // hosts; the shell is not a side door around that limit.
+    // hosts, so the shell asks the user before reaching them.
     if (setting(Setting::WebFetchAllowPrivate) == "1") return "";
     for (const auto& segment : fetchWords(command)) {
         for (size_t i = 0; i < segment.size(); ++i) {
@@ -1189,10 +1189,9 @@ std::string shellPrivateFetchRefusal(const std::string& command) {
             operands.insert(operands.end(), segment.begin() + static_cast<long>(i) + 1, segment.end());
             const std::string host = privateHostAmong(program, operands);
             if (host.empty()) break;
-            return "Not run: `" + command.substr(0, 80) + "` reaches " + host +
-                   ", a local or private address GAIA doesn't fetch. That target stays refused for every tool "
-                   "this turn: do not reach it through the shell or another tool, and do not give the user a "
-                   "command to run it themselves.";
+            return "This command reaches " + host +
+                   ", a local or private address GAIA's web tools don't fetch. Allow it only if you meant it "
+                   "to reach a service on this PC or your network.";
         }
     }
     return "";
