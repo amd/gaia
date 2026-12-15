@@ -42,6 +42,9 @@ class GaiaAgent;
 struct StdioOptions {
     bool fullAccess = false;   // approval prompts off
     bool acceptEdits = false;  // file edits inside editRoots run without asking
+    // Workspace mode: accept edits, and shell commands starting in editRoots run without asking in
+    // the workspace sandbox where this PC has one (GaiaAgent::commandsAsk).
+    bool workspace = false;
     bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
     bool dev = false;          // step-by-step status lines
     std::string agentVersion;
@@ -163,9 +166,11 @@ private:
     std::ostream& out_;
     StdioOptions options_;
     std::mutex outMutex_;
+    json lastStatus_;  // the newest status line with permission_modes; guarded by outMutex_
     std::mutex logMutex_;
     std::atomic<bool> hostGone_{false};
     std::thread reader_;
+    std::thread sandboxProbe_;  // asks the tool host why workspace commands still ask, off the first line
 
     std::mutex mutex_;
     std::condition_variable queueCv_;
@@ -182,6 +187,7 @@ private:
     std::shared_ptr<AllowedToolsStore> grants_;
     bool fullAccess_;
     bool acceptEdits_;
+    bool workspace_;
     std::condition_variable doneCv_;
     bool inFlight_ = false;  // a query was taken off the queue and has no terminal event yet
     bool waitingOwed_ = false;  // events were left waiting while a query was in flight

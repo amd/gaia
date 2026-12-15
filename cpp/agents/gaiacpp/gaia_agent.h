@@ -197,6 +197,21 @@ public:
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
 
+    /// Why workspace mode's shell commands still ask on this PC: the Python agent's
+    /// "unsupported_os", "not_installed" or "blocked", or "no_toolhost" when no Python tool host
+    /// is here to build the sandbox; "" when they run in the workspace sandbox without asking.
+    /// Asked of the tool host once per process (it is the PC's answer); later calls reuse it.
+    std::string commandsAsk();
+    /// commandsAsk() if it is known without asking the tool host, else nullopt.
+    std::optional<std::string> commandsAskKnown();
+    /// Forgets the process's sandbox answer, for tests that change what the tool host says.
+    static void forgetSandboxAnswer();
+
+    /// Whether a bash_execute call runs without asking in workspace mode over `roots`: in the
+    /// Python agent's OS sandbox, which can write only those folders and has no network. True
+    /// records the call, so it then runs sandboxed or not at all; false means it asks as in Ask.
+    bool fenceShellCall(const std::string& tool, const json& args, const std::vector<std::string>& roots);
+
     /// The approval line for an automation call, naming the automation an id points to; "" for any other tool.
     std::string automationConfirmSummary(const std::string& tool, const json& args) const;
 
@@ -646,6 +661,12 @@ private:
     std::unique_ptr<SkillLibrary> skills_;
     std::unique_ptr<SkillToolHost> skillToolHost_;  // after skills_, so it stops first
     std::unique_ptr<SkillToolHost> pythonToolHost_;  // GAIA's own Python tools, and /skills add
+    std::mutex fenceMu_;  // guards fencedCalls_
+    // Shell calls workspace mode let through unasked, by their arguments: each runs sandboxed.
+    std::map<std::string, std::deque<std::vector<std::string>>> fencedCalls_;
+    std::vector<std::string> takeFencedCall(const json& args);
+    json runFenced(const json& args, const std::vector<std::string>& roots, const ToolCallback& run,
+                   ShellSession& session);
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;
     std::vector<std::string> toolMaterial_;  // this session's latest tool results, whitespace folded

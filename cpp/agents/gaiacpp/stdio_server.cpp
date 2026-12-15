@@ -202,7 +202,8 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       options_(std::move(options)),
       grants_(std::make_shared<AllowedToolsStore>("")),
       fullAccess_(options_.fullAccess),
-      acceptEdits_(options_.acceptEdits) {
+      acceptEdits_(options_.acceptEdits),
+      workspace_(options_.workspace) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
     if (options_.confirmTimeout.count() <= 0) {
         throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
@@ -216,6 +217,7 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
 
 StdioServer::~StdioServer() {
     if (reader_.joinable()) reader_.join();
+    if (sandboxProbe_.joinable()) sandboxProbe_.join();
 }
 
 std::ostream& StdioServer::log() { return options_.log ? *options_.log : std::cerr; }
@@ -232,6 +234,7 @@ void StdioServer::write(const json& event) {
     bool failed = false;
     {
         std::lock_guard<std::mutex> lock(outMutex_);
+        if (type == "status" && event.contains("permission_modes")) lastStatus_ = event;
         try {
             out_ << dumps(event) << "\n";
             out_.flush();
@@ -328,10 +331,11 @@ json StdioServer::statusEvent() {
                   {"agent_version", options_.agentVersion},
                   {"gaia_version", options_.agentVersion},
                   {"skills", std::move(skillCommands)},
-                  // No sandbox here, so workspace is never offered (applyControl says so if sent anyway);
-                  // commands_ask stays null because there are no sandboxed commands to explain.
-                  {"permission_modes", json::array({"ask", "accept_edits", "full_access"})},
+                  {"permission_modes", json::array({"ask", "accept_edits", "workspace", "full_access"})},
+                  // Why workspace mode's commands still ask on this PC; null when they run sandboxed.
                   {"commands_ask", nullptr}};
+    // Not asked here: starting the tool host must not hold up this line (see run()).
+    if (const auto why = agent_.commandsAskKnown(); why && !why->empty()) event["commands_ask"] = *why;
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
@@ -431,12 +435,8 @@ void StdioServer::applyControl(const json& message) {
         acceptEdits_ = controlFlag(message, "enabled");
         note(std::string("accept edits ") + (acceptEdits_ ? "ENABLED" : "disabled"));
     } else if (verb == "workspace") {
-        // The Python agent's mode (commands in an OS sandbox). gaiacpp has no
-        // sandbox, so it never offers the mode and keeps asking: a host that
-        // sends it anyway changes nothing here, and the log says so.
-        if (controlFlag(message, "enabled")) {
-            note("workspace mode is not available in gaiacpp yet: nothing changed, gated tools still ask");
-        }
+        workspace_ = controlFlag(message, "enabled");
+        note(std::string("workspace ") + (workspace_ ? "ENABLED" : "disabled"));
     } else if (verb == "cancel") {
         // A query read but not started yet is the one the host means.
         auto queued = std::find_if(queue_.begin(), queue_.end(),
@@ -569,8 +569,9 @@ bool StdioServer::askForPath(const std::string& path) {
 ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
                                       const std::function<ToolConfirmResult()>& ask) {
     const bool pathAccess = tool == kPathAccessPrompt;
-    // Judged off the lock: it reads the filesystem and PATH.
-    const bool acceptable = acceptsEdit(tool, args, options_.editRoots);
+    // Judged off the lock: it reads the filesystem and PATH. A risk note is for a person to read.
+    const bool acceptable =
+        acceptsEdit(tool, args, options_.editRoots) && !(args.is_object() && args.contains("_risk_note"));
     // Read off the lock: it looks at the files the command names.
     const bool shell = isShellTool(tool);
     const std::string command =
@@ -578,18 +579,30 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
             ? args["command"].get<std::string>()
             : "";
     const std::string unchecked = shell ? agent_.shellApprovalNote(command) : "";
+    // Only a person may approve it (a question went unanswered this turn): no mode answers for them.
+    const bool personOnly = agent_.needsPerson(tool);
     auto note = [this](const std::string& line) {
         std::lock_guard<std::mutex> logLock(logMutex_);
         log() << "[gaiacpp] " << line << std::endl;
     };
+    bool workspace = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
         // can't check could reach one, so its card still shows.
-        if (fullAccess_ && !pathAccess && !agent_.needsPerson(tool) && unchecked.empty()) {
+        if (fullAccess_ && !pathAccess && !personOnly && unchecked.empty()) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
-        if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
+        if ((acceptEdits_ || workspace_) && acceptable && !personOnly) return ToolConfirmResult::ALLOW_ONCE;
+        workspace = workspace_ && !fullAccess_ && shell && !personOnly;
+    }
+    // Judged off the lock: it asks the workspace sandbox where the command would run.
+    if (workspace && agent_.fenceShellCall(tool, args, options_.editRoots)) {
+        note("runs " + tool + " in the workspace sandbox without asking");
+        return ToolConfirmResult::ALLOW_ONCE;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
         if (cancelled_ || inputClosed_ || hostGone_) {
             note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
             return ToolConfirmResult::UNATTENDED;
@@ -989,6 +1002,22 @@ int StdioServer::run() {
         }
         write(status);
         started = true;
+        if (!agent_.commandsAskKnown()) {
+            // The first line said commands run sandboxed; one that says otherwise follows once the tool host answers.
+            // The newest status line again, so nothing else in it goes back; statusEvent() reads state
+            // that only this thread may.
+            sandboxProbe_ = std::thread([this] {
+                const std::string why = agent_.commandsAsk();
+                if (why.empty()) return;
+                json again;
+                {
+                    std::lock_guard<std::mutex> lock(outMutex_);
+                    again = lastStatus_;
+                }
+                again["commands_ask"] = why;
+                write(again);
+            });
+        }
         reader_ = std::thread([this] { pumpStdin(); });
         for (;;) {
             Item item;
@@ -1051,6 +1080,7 @@ int StdioServer::run() {
     // After an error or with the host gone, stdin may never close: the reader
     // is left to the destructor and the caller decides whether to wait for it.
     if (code == 0 && !hostGone_ && reader_.joinable()) reader_.join();
+    if (sandboxProbe_.joinable()) sandboxProbe_.join();
     return code;
 }
 

@@ -455,6 +455,7 @@ TEST_F(GaiacppSidecar, EveryTokenRouteRefusesAMissingOrWrongToken) {
         {"POST", "/v1/gaia/query/auth-run/followup"},
         {"POST", "/v1/gaia/sessions/s1/bypass"},
         {"POST", "/v1/gaia/sessions/s1/internet"},
+        {"POST", "/v1/gaia/sessions/s1/workspace"},
         {"GET", "/v1/gaia/sessions/s1/grants"},
         {"DELETE", "/v1/gaia/sessions/s1/grants"},
         {"DELETE", "/v1/gaia/sessions/s1"},
@@ -633,17 +634,17 @@ TEST_F(GaiacppSidecar, VersionReportsApi227AndTheBinaryVersion) {
     ASSERT_TRUE(r);
     ASSERT_EQ(r->status, 200);
     const json v = json::parse(r->body);
-    EXPECT_EQ(v["apiVersion"], "2.34");
+    EXPECT_EQ(v["apiVersion"], "2.35");
     EXPECT_EQ(v["version"], binaryVersion);
     EXPECT_EQ(v["agent"], "gaia");
 
     auto daemonView = client().Get("/version");
     ASSERT_TRUE(daemonView);
     const json d = json::parse(daemonView->body);
-    EXPECT_EQ(d["apiVersion"], "2.34");
+    EXPECT_EQ(d["apiVersion"], "2.35");
     EXPECT_EQ(d["agentVersion"], binaryVersion);
 
-    EXPECT_NE(readFile(root_ / "sidecar.stderr").find("gaiacpp " + binaryVersion + " sidecar (api 2.34)"),
+    EXPECT_NE(readFile(root_ / "sidecar.stderr").find("gaiacpp " + binaryVersion + " sidecar (api 2.35)"),
               std::string::npos);
 }
 
@@ -1389,7 +1390,7 @@ TEST_F(GaiacppSidecar, VersionReportsWhatTheLaunchFlagsSet) {
         ASSERT_TRUE(r && r->status == 200) << route;
         const json body = json::parse(r->body);
         EXPECT_EQ(body["harness_settings"], want) << route << ": " << r->body;
-        EXPECT_EQ(body["apiVersion"], "2.34") << "existing fields stay";
+        EXPECT_EQ(body["apiVersion"], "2.35") << "existing fields stay";
     }
 }
 
@@ -3588,6 +3589,78 @@ TEST_F(GaiacppSidecar, InternetOffRefusesWebFetchBeforeAnyApprovalCard) {
     EXPECT_EQ(events[result]["tool"], "web_fetch");
 }
 
+// Workspace mode, as on the Python agent: the chat's folders are edited without asking, everywhere
+// else still asks, and the switch says whether commands ask too.
+TEST_F(GaiacppSidecar, WorkspaceAccessEditsTheChatsFoldersWithoutAsking) {
+    const fs::path inside = work_ / "ws-inside.txt";
+    const fs::path second = work_ / "ws-second.txt";
+    const fs::path after = work_ / "ws-after.txt";
+    mock().pushResponse(toolReply("file_write", writeArgs(inside, "in")));
+    mock().pushResponse(answerReply("Wrote it."));
+    mock().pushResponse(toolReply("file_write", writeArgs(second, "two")));
+    mock().pushResponse(answerReply("Wrote that too."));
+    mock().pushResponse(toolReply("file_write", writeArgs(after, "late")));
+    mock().pushResponse(answerReply("Not written."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    // A one-shot run has no chat to keep the mode for.
+    auto oneShot = send("POST", "/v1/gaia/query", bearer(),
+                        queryBody("run-ws-0", "hi", {{"workspace_folders", json::array({work_.string()})}}).dump());
+    ASSERT_TRUE(oneShot);
+    EXPECT_EQ(oneShot->status, 422) << oneShot->body;
+
+    const json chat = {{"session_id", "chat-ws"},
+                       {"allowed_paths", json::array({work_.string()})},
+                       {"workspace_folders", json::array({work_.string()})}};
+    {
+        Turn t(port_, queryBody("run-ws-1", "write the note", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << t.describe();
+        const int noted = indexOf(events, "status", 0, [](const json& e) { return e.contains("auto_approved"); });
+        ASSERT_GE(noted, 0) << "workspace access must say it didn't ask: " << t.describe();
+        EXPECT_EQ(events[noted].value("message", ""), "Workspace access is on, so GAIA didn't ask first.");
+        EXPECT_TRUE(fs::exists(inside));
+    }
+
+    auto home = send("POST", "/v1/gaia/sessions/chat-ws/workspace", bearer(),
+                     json{{"enabled", true}, {"folders", json::array({fs::path(work_.root_path()).string()})}}.dump());
+    ASSERT_TRUE(home);
+    EXPECT_EQ(home->status, 422) << "a drive root is too broad: " << home->body;
+
+    auto on = send("POST", "/v1/gaia/sessions/chat-ws/workspace", bearer(),
+                   json{{"enabled", true}, {"folders", json::array({work_.string()})}}.dump());
+    ASSERT_TRUE(on);
+    ASSERT_EQ(on->status, 200) << on->body;
+    const json oj = json::parse(on->body);
+    EXPECT_EQ(oj["session_id"], "chat-ws");
+    EXPECT_EQ(oj["enabled"], true);
+    ASSERT_EQ(oj["folders"].size(), 1u);
+#ifndef __linux__
+    EXPECT_EQ(oj["commands_ask"], "unsupported_os") << "the sandbox is Linux's: commands ask here";
+#else
+    EXPECT_TRUE(oj["commands_ask"].is_null() || oj["commands_ask"].is_string()) << oj.dump();
+#endif
+    {
+        Turn t(port_, queryBody("run-ws-2", "write another", {{"session_id", "chat-ws"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        EXPECT_EQ(indexOf(t.events(), "needs_confirmation"), -1) << t.describe();
+        EXPECT_TRUE(fs::exists(second));
+    }
+
+    auto off = send("POST", "/v1/gaia/sessions/chat-ws/workspace", bearer(), R"({"enabled":false})");
+    ASSERT_TRUE(off);
+    ASSERT_EQ(off->status, 200) << off->body;
+    EXPECT_EQ(json::parse(off->body)["folders"], json::array());
+    Turn t(port_, queryBody("run-ws-3", "write a third", {{"session_id", "chat-ws"}}));
+    const auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << "with workspace access off the edit asks: " << t.describe();
+    ASSERT_TRUE(decide("run-ws-3", "deny", card->value("confirm_id", "")));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_FALSE(fs::exists(after));
+}
+
 // Handing a web address to another site sends it off the machine, so it is asked about; a plain read is not.
 TEST_F(GaiacppSidecar, AFetchThatSendsAnAddressToAnotherSiteShowsACard) {
     const std::string forwarding = "http://127.0.0.1:9/?url=https%3A%2F%2Fintranet.example%2Fplan";
@@ -4116,6 +4189,12 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {"POST", "/v1/gaia/sessions/s1/bypass", R"({"enabled":true})", 404},  // no such chat yet
         {"GET", "/v1/gaia/sessions/bad*id/grants", "", 400},
         {"POST", "/v1/gaia/sessions/bad*id/internet", R"({"internet_off":true})", 400},
+        {"POST", "/v1/gaia/sessions/bad*id/workspace", R"({"enabled":false})", 400},
+        {"POST", "/v1/gaia/sessions/s1/workspace", "{not json", 422},
+        {"POST", "/v1/gaia/sessions/s1/workspace", R"({"enabled":"yes"})", 422},
+        {"POST", "/v1/gaia/sessions/s1/workspace", R"({"enabled":true})", 422},  // no folders
+        {"POST", "/v1/gaia/sessions/s1/workspace", R"({"enabled":true,"folders":["relative"]})", 422},
+        {"POST", "/v1/gaia/sessions/s1/workspace", R"({"enabled":false})", 404},  // no such chat yet
     };
     for (const auto& c : others) {
         auto r = send(c.method, c.path, bearer(), c.body);
@@ -4145,7 +4224,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         ASSERT_TRUE(r) << path;
         ASSERT_EQ(r->status, 200) << path;
         const json v = json::parse(r->body);
-        EXPECT_EQ(v["apiVersion"], "2.34") << path;
+        EXPECT_EQ(v["apiVersion"], "2.35") << path;
         ASSERT_TRUE(v.contains("capabilities")) << path << " " << r->body;
         EXPECT_EQ(v["capabilities"]["one_shot_fields"].get<std::vector<std::string>>(), want) << path;
         EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;

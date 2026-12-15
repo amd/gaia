@@ -102,7 +102,7 @@ func assertGaiacppAccepts(t *testing.T, args []string) {
 // a respawn, has to be one its parser accepts: it exits on anything else.
 func TestEveryFlagPassedToGaiacppIsOneItsParserAccepts(t *testing.T) {
 	accepted, refused := gaiacppFlags(t)
-	for _, flag := range append([]string{catalog.NativeStdioFlag, FullAccessFlag, AcceptEditsFlag, "--model", HistoryFileFlag, SessionKindFlag},
+	for _, flag := range append([]string{catalog.NativeStdioFlag, FullAccessFlag, AcceptEditsFlag, WorkspaceFlag, "--model", HistoryFileFlag, SessionKindFlag},
 		nativeAgent(t).DevArgs...) {
 		if !accepted[flag] {
 			t.Errorf("the terminal UI passes %s, which %s does not accept", flag, gaiacppParser)
@@ -514,6 +514,37 @@ func TestAnOlderGaiacppGetsOnlyTheFlagsItKnows(t *testing.T) {
 	said := strings.Join(logged, "\n")
 	if !strings.Contains(said, "document_search, image_reading") || !strings.Contains(said, "gaia init") {
 		t.Errorf("the log does not name the parts left on and the fix: %q", said)
+	}
+}
+
+// A launch in a trusted folder starts gaiacpp in workspace mode; one from before
+// it had the mode starts in ask instead of exiting on the flag.
+func TestGaiacppStartsInWorkspaceUnlessItPredatesIt(t *testing.T) {
+	t.Setenv(catalog.HarnessRAMEnv, "64")
+	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(t.TempDir(), "config.json"))
+	old := gaiacppKnownFlags
+	t.Cleanup(func() { gaiacppKnownFlags = old })
+	launch := func(known string) ([]string, string) {
+		gaiacppKnownFlags = func(string) (map[string]bool, error) { return parseHelpFlags(known), nil }
+		var logged []string
+		c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m", Workspace: true,
+			Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		return c.(*SubprocessClient).args, strings.Join(logged, "\n")
+	}
+	args, said := launch("  --stdio\n  --workspace\n")
+	if want := []string{"--stdio", "--model", "m", WorkspaceFlag}; !reflect.DeepEqual(args, want) || said != "" {
+		t.Errorf("argv = %v, want %v (log %q)", args, want, said)
+	}
+	args, said = launch("  --stdio\n")
+	if want := []string{"--stdio", "--model", "m"}; !reflect.DeepEqual(args, want) {
+		t.Errorf("an older gaiacpp got a flag it exits on: %v", args)
+	}
+	if !strings.Contains(said, "no workspace mode") {
+		t.Errorf("the log does not say the mode is missing: %q", said)
 	}
 }
 

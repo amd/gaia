@@ -9800,9 +9800,10 @@ class ShellToolsMixin:
                         "Not kept, because each runs code on its own (a hidden "
                         "file or folder, git's hooks or config, a folder on PATH) "
                         "and Workspace mode doesn't change those without asking: "
-                        f"{', '.join(set_aside)}. Moved to {where}. To make such "
-                        "a change, ask the user: the file tools ask first, and so "
-                        "does a command in Ask mode.",
+                        f"{', '.join(set_aside)}. Moved to {where}, which commands "
+                        "in the sandbox can't see, so don't look for it there. To "
+                        "make such a change, ask the user: the file tools ask "
+                        "first, and so does a command in Ask mode.",
                     )
                     if part
                 ),

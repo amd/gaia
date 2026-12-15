@@ -3,7 +3,7 @@
   "phase": "ports",
   "contract": {
     "gaiapy": "2.35",
-    "gaiacpp": "2.34"
+    "gaiacpp": "2.35"
   },
   "tools": {
     "add_watch_directory": {
@@ -848,8 +848,13 @@
       "batch": "K"
     },
     "workspace sandbox mode": {
-      "outcome": "port",
-      "batch": "L"
+      "outcome": "ported",
+      "via": "toolhost",
+      "evidence": {
+        "file": "src/gaia/toolhost/fence_host.py",
+        "text": "class FenceHost"
+      },
+      "note": "gaiacpp runs the command; the tool host builds the sandbox and sets aside what it left, with the Python agent's own rules, so they stay one copy. Without a tool host (the terminal app today) commands ask, and the status says why (no_toolhost)."
     },
     "hybrid local/cloud routing": {
       "outcome": "port",
@@ -961,8 +966,7 @@
       "outcome": "ported"
     },
     "POST /v1/gaia/sessions/{session_id}/workspace": {
-      "outcome": "port",
-      "batch": "L"
+      "outcome": "ported"
     }
   },
   "stdio_flags": {
@@ -1003,8 +1007,7 @@
       "batch": "K"
     },
     "--workspace": {
-      "outcome": "port",
-      "batch": "L"
+      "outcome": "ported"
     }
   }
 }

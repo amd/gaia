@@ -148,7 +148,7 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			Logf:        opts.Logf,
 			Interactive: opts.Interactive,
 			Trace:       opts.Trace,
-			Workspace:   opts.Workspace && !opts.FullAccess && !agent.Native,
+			Workspace:   opts.Workspace && !opts.FullAccess,
 		}), nil
 
 	case catalog.TransportSubprocess:
@@ -174,7 +174,8 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 		if opts.FullAccess {
 			args = append(append([]string{}, args...), FullAccessFlag)
 		}
-		if opts.Workspace && !opts.FullAccess && !agent.Native {
+		workspace := opts.Workspace && !opts.FullAccess
+		if workspace && !agent.Native {
 			args = append(append([]string{}, args...), WorkspaceFlag)
 		}
 		if opts.UseClaude && agent.Native {
@@ -215,6 +216,18 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 				flags, leftOn = catalog.GaiacppFlagsItTakes(setup, known)
 			}
 			args = append(append([]string{}, args...), flags...)
+			if workspace {
+				// An older gaiacpp has no workspace mode and exits on the flag: it starts in ask.
+				known, err := gaiacppKnownFlags(bin)
+				if err != nil {
+					return nil, fmt.Errorf("cannot start agent %q: %w", agent.ID, err)
+				}
+				if known[WorkspaceFlag] {
+					args = append(args, WorkspaceFlag)
+				} else if opts.Logf != nil {
+					opts.Logf("this gaiacpp is older than the terminal app and has no workspace mode: it starts in ask until GAIA is updated")
+				}
+			}
 			if opts.HistoryFile != "" {
 				// An older gaiacpp exits on a flag it doesn't know.
 				known, err := gaiacppKnownFlags(bin)

@@ -184,6 +184,7 @@ struct Cli {
     bool screenshots = false;
     bool fullAccess = false;
     bool acceptEdits = false;
+    bool workspace = false;
     std::vector<std::string> allowDirs;
     std::vector<std::string> disallowedTools;
     std::vector<std::string> allowedTools;
@@ -338,6 +339,12 @@ void printUsage() {
         "  --accept-edits            With -p or --stdio: file edits inside the working\n"
         "                            directory run without asking. Every other gated tool\n"
         "                            still asks (with --stdio) or is refused (with -p)\n"
+        "  --workspace               With --stdio: start in workspace mode. File edits inside\n"
+        "                            the working directory run without asking, and so do\n"
+        "                            shell commands that start there, inside an OS sandbox\n"
+        "                            (bubblewrap on Linux) that can write only that folder.\n"
+        "                            Without a sandbox, commands ask. The host can toggle it\n"
+        "                            over the control channel\n"
         "  --yolo                    --full-access and --dangerously-skip-permissions:\n"
         "                            nothing asks and nothing is confined (with --stdio:\n"
         "                            only a command GAIA can't check asks; the tools stay\n"
@@ -551,6 +558,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--mcp") setMode(Cli::Mode::Mcp, a);
         else if (a == "--stdio") setMode(Cli::Mode::Stdio, a);
         else if (a == "--accept-edits") cli.acceptEdits = true;
+        else if (a == "--workspace") cli.workspace = true;
         else if (a == "--dev") cli.dev = true;
         else if (a == "--use-claude" || a == "--claude-model") {
             usageError(a + " isn't supported: gaiacpp has no Claude provider and runs models through "
@@ -698,6 +706,7 @@ Cli parseArgs(int argc, char** argv) {
         usageError("--accept-edits goes with --stdio or -p");
     }
     if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
+    if (cli.workspace && cli.mode != Cli::Mode::Stdio) usageError("--workspace goes with --stdio");
     return cli;
 }
 
@@ -1534,6 +1543,7 @@ int runStdio(const Cli& cli) {
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
         so.acceptEdits = cli.acceptEdits;
+        so.workspace = cli.workspace;
         so.preApproveTools = cli.preApproveTools;
         so.dev = cli.dev;
         so.agentVersion = GAIACPP_VERSION;

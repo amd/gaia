@@ -107,6 +107,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--full-access` | All | Interactive, `-p`, `serve`, `--mcp`: lifts the folder confinement and runs shell commands GAIA can't check. **With `--stdio` it only turns approval prompts off,** except for a shell command GAIA can't check, which still asks; the tools stay in the folders |
 | `--yolo` | All | `--full-access` plus `--dangerously-skip-permissions`. Only in a sandbox you can throw away. With `--stdio` a command GAIA can't check still asks |
 | `--accept-edits` | `-p`, `--stdio` | File edits inside the working folder run without asking. Every other gated tool still asks, and `-p` refuses it. Writes under `.git`, a dotfile or dot-folder, or a folder on `PATH` are not covered |
+| `--workspace` | `--stdio` | Starts in workspace mode: file edits inside the working folder run without asking, and so do shell commands that start there, inside an OS sandbox (bubblewrap on Linux, built by the Python tool host) that can write only that folder. Without a sandbox, commands ask |
 | `--dev` | `--stdio` | Step-by-step `status` events and debug lines on stderr |
 
 `serve` never asks: whoever holds its key owns the decision to run tools.

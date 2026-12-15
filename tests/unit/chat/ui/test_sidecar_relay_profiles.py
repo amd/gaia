@@ -120,7 +120,22 @@ def _registered_tool_names() -> set:
                 _is_tool_decorator(d) for d in node.decorator_list
             ):
                 names.add(f"{path.parent.name}/{node.name}")
-    return names | _PROGRAMMATIC_TOOLS
+    return names | _PROGRAMMATIC_TOOLS | _NATIVE_ONLY_TOOLS
+
+
+#: Tools only gaiacpp registers. The Agent UI relays both agents through this
+#: profile, so their labels belong here too; each must appear in gaiacpp's source.
+_NATIVE_ONLY_TOOLS = frozenset({"extract_document_items", "save_extracted_items"})
+
+
+def test_every_native_only_tool_is_one_gaiacpp_registers():
+    source = "".join(
+        path.read_text(errors="replace")
+        for folder in ("cpp/src", "cpp/agents/gaiacpp")
+        for path in (REPO_ROOT / folder).glob("*.cpp")
+    )
+    missing = sorted(t for t in _NATIVE_ONLY_TOOLS if f'"{t}"' not in source)
+    assert not missing, f"gaiacpp no longer registers: {missing}"
 
 
 #: Registered by a plain closure rather than the ``@tool`` decorator, so no

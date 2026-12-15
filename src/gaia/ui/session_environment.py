@@ -179,7 +179,6 @@ def workspace_refusal(agent_type: Optional[str]) -> Optional[str]:
     """
     from gaia.daemon.sidecars.errors import SidecarError
 
-    from ._chat_helpers import _native_flagship_chosen
     from .sidecar import daemon_client
     from .sidecar.profiles import workspace_supported
 
@@ -199,16 +198,31 @@ def workspace_refusal(agent_type: Optional[str]) -> Optional[str]:
         raise EnvironmentChangeError(profile.start_failed_text(e.kind, str(e))) from e
     if workspace_supported(profile, handle.api_version):
         return None
-    if _native_flagship_chosen():
-        return (
-            "Workspace access isn't available for the native (C++) GAIA agent "
-            "yet. Switch to the Python agent in Settings › Agent & model, or use "
-            "Ask or Full access."
-        )
     return (
         "The installed GAIA agent is too old for Workspace access. Update GAIA "
         "to the latest version, or use Ask or Full access."
     )
+
+
+def commands_ask() -> Optional[str]:
+    """Why Workspace mode's commands still ask on this PC, or None.
+
+    A ``workspace_sandbox`` code, or ``no_toolhost`` when chats run on the
+    native agent and the daemon names it no Python for the tool host that
+    builds the sandbox (an install without one): it then asks before each
+    command.
+    """
+    from gaia.agents.base import workspace_sandbox
+    from gaia.gaiacpp_client._binary import TOOLHOST_PYTHON_ENV, toolhost_python
+
+    from ._chat_helpers import _native_flagship_chosen
+
+    code = workspace_sandbox.unavailable_code()
+    if code is not None or not _native_flagship_chosen():
+        return code
+    if os.environ.get(TOOLHOST_PYTHON_ENV, "").strip() or toolhost_python():
+        return None
+    return "no_toolhost"
 
 
 def folders_refusal(agent_type: Optional[str]) -> str:

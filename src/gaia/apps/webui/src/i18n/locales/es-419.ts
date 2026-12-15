@@ -1767,6 +1767,7 @@ const messages: Messages = {
     'perm.commandsAsk.unsupportedOs': 'Los comandos aún preguntan: GAIA todavía no tiene un entorno aislado para ellos en este sistema operativo.',
     'perm.commandsAsk.notInstalled': 'Los comandos aún preguntan: instala bubblewrap para ejecutarlos en el entorno aislado sin preguntar.',
     'perm.commandsAsk.blocked': 'Los comandos aún preguntan: esta PC no permite el entorno aislado en el que se ejecutarían.',
+    'perm.commandsAsk.noToolhost': 'Los comandos aún preguntan: esta instalación de GAIA no tiene el Python del entorno aislado en el que se ejecutarían.',
     'perm.fullPendingNote': 'Acceso total empieza a partir del siguiente paso. La pregunta que ya está esperando todavía necesita tu respuesta.',
     'perm.auto': 'Automático',
     'perm.autoNote': 'El trabajo de rutina se ejecuta. GAIA pregunta antes de cualquier cosa que pueda causar daños duraderos, salir de las carpetas de este chat o ir más allá de lo que pediste.',

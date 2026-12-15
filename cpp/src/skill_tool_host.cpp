@@ -70,6 +70,8 @@ struct SkillToolHost::Host {
     std::string builtin;             // the builtin served, e.g. "python"; "" for a skill
     std::vector<std::string> tools;  // registered names: <skill>/<tool>, or a builtin's own
     std::function<json()> meta;      // a builtin's extra _meta fields
+    int timeoutSec = 0;              // 0 = the options'
+    bool cancellable = true;         // Stop ends a request in flight
     std::mutex callMu;               // one call at a time: the host runs them one by one
     std::unique_ptr<MCPClient> client;
 
@@ -110,10 +112,11 @@ void SkillToolHost::connect(Host& host) {
         args.insert(args.end(), {"--builtin", host.builtin});
     }
     auto transport = std::make_unique<StdioTransport>(options_.python, std::move(args),
-                                                      std::map<std::string, std::string>{}, options_.timeoutSec);
+                                                      std::map<std::string, std::string>{},
+                                                      host.timeoutSec > 0 ? host.timeoutSec : options_.timeoutSec);
     const std::string label = host.builtin.empty() ? "skill:" + host.skill.name : "builtin:" + host.builtin;
     auto client = std::make_unique<MCPClient>(label, std::move(transport));
-    if (options_.cancelled) client->setCancelCheck(options_.cancelled);
+    if (options_.cancelled && host.cancellable) client->setCancelCheck(options_.cancelled);
     if (!client->connect()) {
         std::string why = client->lastError();
         if (why.rfind(kInitFailed, 0) == 0) why = why.substr(std::char_traits<char>::length(kInitFailed));
@@ -203,6 +206,33 @@ json SkillToolHost::callBuiltin(const std::string& builtin, const std::string& t
         host = slot;
     }
     return call(host, tool, args);
+}
+
+json SkillToolHost::requestBuiltin(const std::string& builtin, const std::string& method, const json& params,
+                                   const BuiltinRequest& how) {
+    if (options_.python.empty()) {
+        throw std::runtime_error("GAIA's Python tools aren't installed here, so '" + method + "' can't be asked.");
+    }
+    std::shared_ptr<Host> host;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto& slot = builtins_[builtin];
+        if (!slot) {
+            slot = std::make_shared<Host>();  // registers nothing, so its tool list stays empty
+            slot->builtin = builtin;
+            slot->timeoutSec = how.timeoutSec;
+            slot->cancellable = how.cancellable;
+        }
+        host = slot;
+    }
+    std::lock_guard<std::mutex> lock(host->callMu);
+    if (!host->client || !host->client->isConnected()) connect(*host);
+    try {
+        return host->client->request(method, params.is_object() ? params : json::object());
+    } catch (const MCPTimeoutError&) {
+        host->client->disconnect();  // hung: the next request starts it again
+        throw;
+    }
 }
 
 std::vector<std::string> SkillToolHost::start(const Skill& skill) {

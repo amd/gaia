@@ -687,10 +687,8 @@ def _permissions_view(session_id: str) -> dict:
         }
     view = {"session_id": session_id, "mode": perms.mode, "grants": perms.grants()}
     if perms.mode == session_permissions.MODE_WORKSPACE:
-        from gaia.agents.base import workspace_sandbox
-
         view["workspace_folders"] = list(perms.workspace_roots)
-        view["commands_ask"] = workspace_sandbox.unavailable_code()
+        view["commands_ask"] = session_environment.commands_ask()
     return view
 
 

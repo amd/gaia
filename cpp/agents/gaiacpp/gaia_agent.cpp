@@ -1123,8 +1123,13 @@ void GaiaAgent::registerTools() {
                                               });
         // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
         ToolCallback runShell = std::move(sh.callback);
-        sh.callback = [ws, shell, runShell](const json& args) -> json {
+        // A sandboxed run's command line names the sandbox's own mounts, so it skips the folder check:
+        // the sandbox itself keeps the command's writes in the workspace.
+        ToolCallback runUnconfined = BashTools::bashExecute(options_.shell).callback;
+        sh.callback = [this, ws, shell, runShell, runUnconfined](const json& args) -> json {
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
+            const std::vector<std::string> fence = takeFencedCall(args);
+            if (!fence.empty()) return runFenced(args, fence, runUnconfined, session);
             returnShellInside(*ws, session);
             json result = runShell(args);
             const std::string left = returnShellInside(*ws, session);
@@ -1792,6 +1797,199 @@ std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
     return "GAIA can't check where this command reads or writes: " + judged.opaque +
            ". It can reach files outside the folders this chat may use" +
            (options_.webOff ? ", and GAIA can't tell whether it goes online." : ".");
+}
+
+namespace {
+// The sandbox's requests are short. Stop never ends one: a settle cut short leaves a planted file in place.
+const SkillToolHost::BuiltinRequest kFenceRequest{120, false};
+
+std::mutex sandboxAnswerMu;
+std::optional<std::string> sandboxAnswer;  // commandsAsk() once a tool host has answered
+}  // namespace
+
+void GaiaAgent::forgetSandboxAnswer() {
+    std::lock_guard<std::mutex> lock(sandboxAnswerMu);
+    sandboxAnswer.reset();
+}
+
+std::optional<std::string> GaiaAgent::commandsAskKnown() {
+#ifndef __linux__
+    return std::string("unsupported_os");  // the sandbox is bubblewrap's, as on the Python agent
+#else
+    if (!pythonToolHost_) return std::string("no_toolhost");
+    std::lock_guard<std::mutex> lock(sandboxAnswerMu);
+    return sandboxAnswer;
+#endif
+}
+
+std::string GaiaAgent::commandsAsk() {
+    if (auto known = commandsAskKnown()) return *known;
+    std::string why = "no_toolhost";
+    try {
+        const json status = pythonToolHost_->requestBuiltin("fence", "gaia/fence/status", json::object(), kFenceRequest);
+        const auto code = status.find("commands_ask");
+        if (code != status.end() && code->is_null()) {
+            why = "";
+        } else if (code != status.end() && code->is_string() && !code->get<std::string>().empty()) {
+            why = code->get<std::string>();
+        } else {
+            std::cerr << "[gaiacpp] the workspace sandbox gave no answer (" << status.dump()
+                      << "), so commands ask" << std::endl;
+        }
+    } catch (const std::exception& e) {
+        // Not kept: a host that failed to start may start next time.
+        std::cerr << "[gaiacpp] the workspace sandbox couldn't be checked (" << e.what() << "), so commands ask"
+                  << std::endl;
+        return why;
+    }
+    std::lock_guard<std::mutex> lock(sandboxAnswerMu);
+    sandboxAnswer = why;
+    return why;
+}
+
+namespace {
+
+std::string fenceKey(const json& args) {
+    json key = args;
+    if (key.is_object()) key.erase("_risk_note");
+    return key.dump();
+}
+
+std::string shellQuote(const std::string& word) {
+    std::string out = "'";
+    for (char c : word) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return out + "'";
+}
+
+}  // namespace
+
+bool GaiaAgent::fenceShellCall(const std::string& tool, const json& args, const std::vector<std::string>& roots) {
+    // With full access the shell tool is the unconfined one, which never runs a call in the sandbox.
+    if (options_.fullAccess) return false;
+    if (tool != "bash_execute" || roots.empty() || !args.is_object() || args.contains("_risk_note")) return false;
+    const auto cmd = args.find("command");
+    if (cmd == args.end() || !cmd->is_string()) return false;
+    const std::string command = cmd->get<std::string>();
+    if (command.find_first_not_of(" \t\r\n") == std::string::npos) return false;
+    if (!commandsAsk().empty()) return false;
+    // As on the Python agent: a line reaching past the folders, one the guard refuses, or one that
+    // goes online asks as in Ask. The sandbox has no network, so such a line would only fail there.
+    const ShellJudgement judged = judgeShell(command);
+    if (!judged.outsideWord.empty() || !judged.refusal.empty() || !judged.network.empty()) return false;
+    const ToolInfo* info = toolRegistry().findTool(tool);
+    ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+    if (info && !webFetchRefusal(*info, args, session.environment(), session.cwd()).empty()) return false;
+    try {
+        const json answer = pythonToolHost_->requestBuiltin("fence", "gaia/fence/folder",
+                                                            {{"cwd", session.cwd()}, {"roots", roots}}, kFenceRequest);
+        if (!answer.contains("folder") || !answer["folder"].is_string()) return false;
+    } catch (const std::exception& e) {
+        std::cerr << "[gaiacpp] the workspace sandbox couldn't place this command (" << e.what() << "), so it asks"
+                  << std::endl;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(fenceMu_);
+    fencedCalls_[fenceKey(args)].push_back(roots);
+    return true;
+}
+
+std::vector<std::string> GaiaAgent::takeFencedCall(const json& args) {
+    std::lock_guard<std::mutex> lock(fenceMu_);
+    const auto it = fencedCalls_.find(fenceKey(args));
+    if (it == fencedCalls_.end()) return {};
+    std::vector<std::string> roots = std::move(it->second.front());
+    it->second.pop_front();
+    if (it->second.empty()) fencedCalls_.erase(it);
+    return roots;
+}
+
+json GaiaAgent::runFenced(const json& args, const std::vector<std::string>& roots, const ToolCallback& run,
+                          ShellSession& session) {
+    const std::string command = args.value("command", "");
+    auto notRun = [&](const std::string& why) {
+        return json{{"status", "error"}, {"error", "Not run: " + why}, {"command", command},
+                    {"has_errors", true},  {"executed", false},         {"cwd", session.cwd()}};
+    };
+    json begun;
+    try {
+        begun = pythonToolHost_->requestBuiltin(
+            "fence", "gaia/fence/begin",
+            {{"command", command}, {"cwd", session.cwd()}, {"roots", roots}, {"withheld", json::array()}},
+            kFenceRequest);
+    } catch (const std::exception& e) {
+        return notRun(std::string("the workspace sandbox couldn't be started (") + e.what() + ").");
+    }
+    if (begun.contains("error") && begun["error"].is_string()) return notRun(begun["error"].get<std::string>());
+    if (!begun.contains("argv") || !begun["argv"].is_array() || begun["argv"].empty() || !begun.contains("token") ||
+        !begun["token"].is_string()) {
+        return notRun("the workspace sandbox gave no command to run (" + begun.dump() + ").");
+    }
+    std::string line;
+    for (const auto& word : begun["argv"]) {
+        if (!word.is_string()) return notRun("the workspace sandbox gave a malformed command.");
+        line += (line.empty() ? "" : " ") + shellQuote(word.get<std::string>());
+    }
+    json sandboxed = args;
+    sandboxed["command"] = line;
+    json outcome;
+    std::string failed;
+    try {
+        outcome = run(sandboxed);
+    } catch (const std::exception& e) {
+        failed = e.what();
+    }
+    // However the command ended, what it left at a path that runs code on its own is set aside.
+    json settled;
+    std::string unsettled;
+    try {
+        settled = pythonToolHost_->requestBuiltin("fence", "gaia/fence/settle", {{"token", begun["token"]}}, kFenceRequest);
+    } catch (const std::exception& e) {
+        unsettled = e.what();
+    }
+    if (!unsettled.empty()) {
+        // Logged too: a turn ended by Stop never shows the model this result.
+        std::cerr << "[gaiacpp] the workspace sandbox couldn't check what \"" << command << "\" left in "
+                  << json(roots).dump() << " (" << unsettled << "): look for hidden files, git hooks or config there"
+                  << std::endl;
+    }
+    if (!failed.empty()) throw std::runtime_error(failed);
+    if (!outcome.is_object()) outcome = json{{"output", outcome}};
+    outcome["command"] = command;
+    outcome["sandboxed"] = true;
+    auto addTo = [&outcome](const char* key, const std::string& text) {
+        const std::string had = outcome.contains(key) && outcome[key].is_string() ? outcome[key].get<std::string>() : "";
+        outcome[key] = had.empty() ? text : had + " " + text;
+    };
+    std::vector<std::string> unverified;
+    if (!unsettled.empty()) unverified.push_back("the whole workspace (" + unsettled + ")");
+    if (settled.contains("unverified") && settled["unverified"].is_array()) {
+        for (const auto& p : settled["unverified"]) if (p.is_string()) unverified.push_back(p.get<std::string>());
+    }
+    if (!unverified.empty()) {
+        std::string list;
+        for (const auto& p : unverified) list += (list.empty() ? "" : ", ") + p;
+        outcome["status"] = "error";
+        outcome["has_errors"] = true;
+        outcome["unverified"] = unverified;
+        addTo("error", "The command ran, but GAIA could not check or clear everything it left in the workspace, so "
+                       "it may have left a file that runs code on its own (a hidden file or folder, git's hooks or "
+                       "config, a folder on PATH): " + list + ". Tell the user to check these before opening the "
+                       "folder in an editor or a shell.");
+    }
+    if (settled.contains("set_aside") && settled["set_aside"].is_array() && !settled["set_aside"].empty()) {
+        std::string list;
+        for (const auto& p : settled["set_aside"]) if (p.is_string()) list += (list.empty() ? "" : ", ") + p.get<std::string>();
+        const std::string where = settled.value("set_aside_to", "");
+        outcome["set_aside"] = settled["set_aside"];
+        outcome["set_aside_to"] = where;
+        outcome["has_errors"] = true;
+        addTo("hint", "Not kept, because each runs code on its own (a hidden file or folder, git's hooks or config, a "
+                      "folder on PATH) and Workspace mode doesn't change those without asking: " + list +
+                      ". Moved to " + where + ", which commands in the sandbox can't see, so don't look for it there. "
+                      "To make such a change, ask the user: the file tools ask first, and "
+                      "so does a command in Ask mode.");
+    }
+    return outcome;
 }
 
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
@@ -2576,6 +2774,10 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 
 void GaiaAgent::onTurnStart() {
     questionUnanswered_.store(false);
+    {
+        std::lock_guard<std::mutex> lock(fenceMu_);
+        fencedCalls_.clear();  // a call let through last turn that never ran must not run sandboxed later
+    }
     items_.beginTurn(turnRequest());
     // A new chat, or history that doesn't go on from the last turn's (another chat's, even one that
     // opened with the same words): a fresh browser with no sign-ins.

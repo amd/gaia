@@ -81,6 +81,22 @@ public:
     /// @throws std::runtime_error when this install has no tool-host Python.
     nlohmann::json callBuiltin(const std::string& builtin, const std::string& tool, const nlohmann::json& args);
 
+    /// How a builtin host answers requestBuiltin(); fixed by the request that starts it.
+    struct BuiltinRequest {
+        int timeoutSec = 0;      // 0 = the options' timeoutSec
+        bool cancellable = true;  // false: Stop doesn't end a request (one that must finish, like a cleanup)
+    };
+
+    /// Send `method` to `python -m gaia.toolhost --builtin <builtin>` for GAIA itself and return
+    /// its result. The host starts on the first request and keeps its state between them.
+    /// @throws std::runtime_error when this install has no tool-host Python, the host can't be
+    ///         reached, or it refuses the request.
+    nlohmann::json requestBuiltin(const std::string& builtin, const std::string& method, const nlohmann::json& params,
+                                  const BuiltinRequest& how);
+    nlohmann::json requestBuiltin(const std::string& builtin, const std::string& method, const nlohmann::json& params) {
+        return requestBuiltin(builtin, method, params, BuiltinRequest{});
+    }
+
 private:
     struct Host;
     nlohmann::json call(const std::shared_ptr<Host>& host, const std::string& tool, const nlohmann::json& args);

@@ -88,7 +88,7 @@ func GaiacppKeepsSessions(agent catalog.Agent) (bool, error) {
 func StubGaiacppFlagsForTest() func() {
 	old := gaiacppKnownFlags
 	gaiacppKnownFlags = func(string) (map[string]bool, error) {
-		known := map[string]bool{HistoryFileFlag: true, SessionKindFlag: true}
+		known := map[string]bool{HistoryFileFlag: true, SessionKindFlag: true, WorkspaceFlag: true}
 		for _, part := range catalog.HarnessParts() {
 			for _, f := range part.GaiacppFlagsWhenOff {
 				known[f] = true

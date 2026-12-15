@@ -1637,24 +1637,154 @@ TEST_F(GaiacppStdio, AcceptEditsCoversEditsInTheFolderButNotHiddenOnes) {
     EXPECT_FALSE(fs::exists(work_ / "made"));
 }
 
-// Workspace mode is the Python agent's (its commands run in an OS sandbox).
-// gaiacpp knows the verb so the shared contract holds, but changes nothing.
-TEST_F(GaiacppStdio, WorkspaceChangesNothingHereAndSaysSo) {
+// Workspace mode: edits in the folder run unasked, as with accept edits. Commands run unasked only
+// inside the workspace sandbox, which here (no tool host, or not Linux) there is none of, so they
+// ask and the status says why.
+TEST_F(GaiacppStdio, WorkspaceAcceptsEditsAndCommandsAskWithoutASandbox) {
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    testsupport::unsetEnv("GAIA_TOOLHOST_PYTHON");
+    const fs::path plain = work_ / "plain.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", plain.string()}, {"content", "1"}}));
+    mock_.pushResponse(answer("Plain."));
     mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
     mock_.pushResponse(answer("Shell."));
     Start s;
     s.shell = true;
     start(s);
+    const json status = waitFor("status");
+    ASSERT_TRUE(status.is_object());
+    EXPECT_EQ(status["permission_modes"], json::array({"ask", "accept_edits", "workspace", "full_access"}));
+#ifdef __linux__
+    EXPECT_EQ(status["commands_ask"], "no_toolhost") << status.dump();
+#else
+    EXPECT_EQ(status["commands_ask"], "unsupported_os") << status.dump();
+#endif
+    control({{"gaia_control", "workspace"}, {"enabled", true}});
+    ask("write the plain file");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_TRUE(fs::exists(plain));
+    EXPECT_EQ(count("needs_confirmation"), 0u);
+
+    ask("run a command");
+    const json shell = waitFor("needs_confirmation");
+    ASSERT_TRUE(shell.is_object()) << "with no sandbox a shell command still asks";
+    EXPECT_EQ(shell["action"], "bash_execute");
+    decide("deny", shell["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_FALSE(fs::exists(work_ / "made"));
+    EXPECT_TRUE(logBuf_.contains("workspace ENABLED"));
+    EXPECT_FALSE(logBuf_.contains("unknown control verb"));
+}
+
+// A question nobody answered leaves the turn's changes to a person: workspace mode doesn't approve
+// for them, as full access doesn't.
+TEST_F(GaiacppStdio, WorkspaceAsksAfterAQuestionNobodyAnswered) {
+    const fs::path plain = work_ / "after-question.txt";
+    mock_.pushResponse(toolCall("request_user_input", {{"message", "Which file?"}, {"timeout_seconds", 10}}));
+    mock_.pushResponse(toolCall("file_write", {{"path", plain.string()}, {"content", "1"}}));
+    mock_.pushResponse(answer("Asked."));
+    start();
+    control({{"gaia_control", "workspace"}, {"enabled", true}});
+    ask("write a file once I say which");
+    const json card = waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object()) << "an edit after an unanswered question asks";
+    EXPECT_EQ(card["action"], "file_write");
+    decide("deny", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_FALSE(fs::exists(plain));
+}
+
+#ifdef __linux__
+// With a sandbox (the tool host's fence), a command that starts in the folder runs in it unasked;
+// one that reaches outside still asks, and so does every command once the mode is off.
+TEST_F(GaiacppStdio, WorkspaceRunsACommandInTheSandboxWithoutAsking) {
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    hostPython.set(FAKE_TOOLHOST_BIN);
+    GaiaAgent::forgetSandboxAnswer();
+    testsupport::EnvGuard fenceAsk("FAKE_FENCE_ASK");
+    testsupport::unsetEnv("FAKE_FENCE_ASK");
+    // The temp folder counts as the chat's own scratch space; the home folder is outside it.
+    const fs::path outside = fs::u8path(getEnvVar("HOME")) / ("gaiacpp-ws-outside-" + work_.filename().string());
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
+    mock_.pushResponse(answer("Made."));
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir " + outside.string()}}));
+    mock_.pushResponse(answer("Outside."));
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "touch plant.txt"}}));
+    mock_.pushResponse(answer("Planted."));
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir after"}}));
+    mock_.pushResponse(answer("After."));
+    Start s;
+    s.shell = true;
+    start(s);
+    const json status = waitFor("status");
+    ASSERT_TRUE(status.is_object());
+    EXPECT_TRUE(status["commands_ask"].is_null()) << status.dump();
+    control({{"gaia_control", "workspace"}, {"enabled", true}});
+
+    ask("make a folder");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 0u);
+    EXPECT_TRUE(fs::is_directory(work_ / "made"));
+    const json ran = waitFor("tool_result");
+    ASSERT_TRUE(ran.is_object());
+    EXPECT_EQ(ran["data"].value("sandboxed", false), true) << ran.dump();
+    EXPECT_EQ(ran["data"].value("command", ""), "mkdir made") << "the model sees its own command";
+    EXPECT_NE(ran["data"].dump().find("fenced:"), std::string::npos) << "it ran under the sandbox's command";
+
+    ask("make a folder outside");
+    const json outsideCard = waitFor("needs_confirmation");
+    ASSERT_TRUE(outsideCard.is_object()) << "a command reaching outside the folder asks";
+    decide("deny", outsideCard["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_FALSE(fs::exists(outside));
+
+    ask("plant something");
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    const json planted = waitFor("tool_result", 3);
+    ASSERT_TRUE(planted.is_object());
+    EXPECT_EQ(planted["data"].value("has_errors", false), true) << planted.dump();
+    EXPECT_EQ(planted["data"]["set_aside"], json::array({work_.string() + "/.envrc"})) << planted.dump();
+
+    control({{"gaia_control", "workspace"}, {"enabled", false}});
+    ask("make another folder");
+    const json after = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(after.is_object()) << "with the mode off, commands ask again";
+    decide("deny", after["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(4).is_object());
+    EXPECT_FALSE(fs::exists(work_ / "after"));
+}
+
+// When the sandbox can't run here (bubblewrap missing or blocked), commands ask and the status
+// carries the tool host's reason.
+TEST_F(GaiacppStdio, WorkspaceCommandsAskWhenTheSandboxIsBlocked) {
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    hostPython.set(FAKE_TOOLHOST_BIN);
+    GaiaAgent::forgetSandboxAnswer();
+    testsupport::EnvGuard fenceAsk("FAKE_FENCE_ASK");
+    fenceAsk.set("blocked");
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
+    mock_.pushResponse(answer("Shell."));
+    Start s;
+    s.shell = true;
+    start(s);
+    // The first line doesn't wait on the tool host; the next one says why commands ask.
+    const json first = waitFor("status");
+    ASSERT_TRUE(first.is_object());
+    EXPECT_TRUE(first["commands_ask"].is_null()) << first.dump();
+    const json status = waitFor("status", 2);
+    ASSERT_TRUE(status.is_object());
+    EXPECT_EQ(status["commands_ask"], "blocked") << status.dump();
+    EXPECT_EQ(status["model_id"], first["model_id"]) << "the rest of the line is the newest one, unchanged";
     control({{"gaia_control", "workspace"}, {"enabled", true}});
     ask("run a command");
     const json shell = waitFor("needs_confirmation");
-    ASSERT_TRUE(shell.is_object()) << "a shell command still asks";
+    ASSERT_TRUE(shell.is_object());
     decide("deny", shell["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_FALSE(fs::exists(work_ / "made"));
-    EXPECT_TRUE(logBuf_.contains("workspace mode is not available in gaiacpp"));
-    EXPECT_FALSE(logBuf_.contains("unknown control verb"));
+    GaiaAgent::forgetSandboxAnswer();
 }
+#endif
 
 TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {
     std::mt19937_64 rng(std::random_device{}());

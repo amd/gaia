@@ -166,6 +166,15 @@ func TestWorkspaceSaysWhyCommandsStillAsk(t *testing.T) {
 	}
 }
 
+// Every code an agent may send is worded, never shown raw.
+func TestEveryCommandsAskCodeIsWorded(t *testing.T) {
+	for _, code := range []string{"unsupported_os", "not_installed", "blocked", "no_toolhost"} {
+		if got := commandsAskText(code); got == code || got == "" {
+			t.Errorf("commands_ask %q is shown raw: %q", code, got)
+		}
+	}
+}
+
 // /workspace from full access leaves full access first.
 func TestWorkspaceFromFullAccessTurnsFullAccessOff(t *testing.T) {
 	m, c := workspaceModel(t, allModes)

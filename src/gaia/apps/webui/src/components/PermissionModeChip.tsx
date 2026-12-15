@@ -33,6 +33,7 @@ export const COMMANDS_ASK: Record<CommandsAskReason, MessageKey> = {
     unsupported_os: 'perm.commandsAsk.unsupportedOs',
     not_installed: 'perm.commandsAsk.notInstalled',
     blocked: 'perm.commandsAsk.blocked',
+    no_toolhost: 'perm.commandsAsk.noToolhost',
 };
 
 /** The note a Workspace chat shows when its commands still ask; null when they don't. */

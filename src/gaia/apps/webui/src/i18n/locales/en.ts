@@ -1807,6 +1807,7 @@ export const enMessages = {
     'perm.commandsAsk.unsupportedOs': 'Commands still ask: GAIA has no sandbox for them on this operating system yet.',
     'perm.commandsAsk.notInstalled': 'Commands still ask: install bubblewrap to run them in the sandbox without asking.',
     'perm.commandsAsk.blocked': "Commands still ask: this PC doesn't allow the sandbox they would run in.",
+    'perm.commandsAsk.noToolhost': "Commands still ask: this GAIA install has no Python for the sandbox they would run in.",
     'perm.fullPendingNote': 'Full access starts from the next step. The question already waiting still needs your answer.',
     'perm.auto': 'Auto',
     'perm.autoNote': 'Routine work runs. GAIA asks before anything that could do lasting harm, reach outside this chat\'s folders or go beyond what you asked.',

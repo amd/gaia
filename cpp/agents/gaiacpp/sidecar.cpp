@@ -70,7 +70,7 @@ using wire::randomHex;
 constexpr const char* kService = "gaia-agent-gaia";
 // Every request field and route up to this version is implemented; the Agent
 // UI turns features on by it, so it must never run ahead of the code.
-constexpr const char* kApiVersion = "2.34";
+constexpr const char* kApiVersion = "2.35";
 // The one-shot /query fields of contract 2.32 (the gaia -p flags). Still advertised by name:
 // a host that met a gaiacpp reporting 2.27 looks for them here.
 const std::vector<std::string> kOneShotFields = {"time_limit", "disallowed_tools", "allowed_tools", "no_web",
@@ -346,6 +346,11 @@ struct Session {
     SidecarConsole* console = nullptr;  // owned by agent
     std::atomic<bool> busy{false};
     std::atomic<bool> bypass{false};
+    // Workspace mode: file edits in these folders, and shell commands that start there (in the
+    // workspace sandbox), run without asking.
+    std::atomic<bool> workspace{false};
+    std::mutex workspaceMu;
+    std::vector<std::string> workspaceFolders;  // guarded by workspaceMu
     std::shared_ptr<Run> current;
     std::mutex currentMu;
     // Survive an agent rebuild:
@@ -1091,6 +1096,27 @@ private:
             }
             return ToolConfirmResult::ALLOW_ONCE;
         }
+        // Workspace mode, as on the Python agent: an edit inside the chat's folders, and a shell command
+        // that starts there and runs in the workspace sandbox. A risk note is for a person to read.
+        if (s.workspace.load() && !personOnly && riskNote.empty()) {
+            std::vector<std::string> folders;
+            {
+                std::lock_guard<std::mutex> lock(s.workspaceMu);
+                folders = s.workspaceFolders;
+            }
+            if (acceptsEdit(tool, args, folders)) {
+                if (run) {
+                    run->push({{"type", "status"},
+                               {"level", "info"},
+                               {"message", "Workspace access is on, so GAIA didn't ask first."},
+                               {"auto_approved", {{"action", shownTool}, {"args", args}}}});
+                }
+                return ToolConfirmResult::ALLOW_ONCE;
+            }
+            if (isShellTool(tool) && s.agent && s.agent->fenceShellCall(tool, args, folders)) {
+                return ToolConfirmResult::ALLOW_ONCE;
+            }
+        }
         if (!run) return ToolConfirmResult::UNATTENDED;
         const bool shell = isShellTool(tool);
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
@@ -1289,6 +1315,45 @@ private:
     std::shared_ptr<Session> findSessionOrRun(const std::string& id) {
         if (auto s = findSession(id)) return s;
         return findRun(id) ? findSession("~" + id) : nullptr;
+    }
+
+    // As the Python agent's /workspace: folders on this PC, link-resolved, never a home folder or a
+    // drive root, which hold everything the user owns.
+    static std::vector<std::string> workspaceFoldersOf(const std::vector<std::string>& folders) {
+        if (folders.empty()) throw BadRequest(422, "Workspace access needs the chat's folders: folders is empty.");
+#ifdef _WIN32
+        const fs::path home = fs::u8path(getEnvVar("USERPROFILE"));
+#else
+        const fs::path home = fs::u8path(getEnvVar("HOME"));
+#endif
+        std::vector<std::string> out;
+        for (const auto& folder : folders) {
+            std::error_code ec;
+            const fs::path given = fs::u8path(folder);
+            if (!given.is_absolute() || !fs::is_directory(given, ec)) {
+                throw BadRequest(422, dumps(folder) + " is not an absolute path to a folder on this PC.");
+            }
+            const fs::path real = fs::canonical(given, ec);
+            if (ec) throw BadRequest(422, dumps(folder) + " can't be resolved: " + ec.message());
+            std::error_code homeEc;
+            const bool isHome = !home.empty() && fs::equivalent(real, home, homeEc);
+            if (isHome || !real.has_relative_path()) {
+                throw BadRequest(422, folder + " is a home folder or a drive root, which holds everything you own; "
+                                               "workspace access can't cover it.");
+            }
+            if (std::find(out.begin(), out.end(), real.u8string()) == out.end()) out.push_back(real.u8string());
+        }
+        return out;
+    }
+
+    static void applyWorkspace(Session& s, std::vector<std::string> folders) {
+        const bool on = !folders.empty();
+        {
+            std::lock_guard<std::mutex> lock(s.workspaceMu);
+            s.workspaceFolders = std::move(folders);
+        }
+        s.workspace = on;
+        std::cerr << "session " << s.id << ": workspace access " << (on ? "ENABLED" : "disabled") << std::endl;
     }
 
     json grantsBody(Session& s, const std::string& sid) {
@@ -1568,6 +1633,40 @@ private:
             if (!s) return sendDetail(res, 404, "No session " + sid);
             s->bypass = on;
             sendJson(res, 200, {{"session_id", sid}, {"enabled", on}});
+        });
+        server_.Post(R"(/v1/gaia/sessions/([^/]+)/workspace)", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            const std::string sid = req.matches[1];
+            if (!validSessionId(sid)) return sendDetail(res, 400, "Invalid session id");
+            json body = parseBoundedJsonOrDiscarded(req.body);
+            if (!body.is_object() || !body.contains("enabled") || !body["enabled"].is_boolean()) {
+                return sendDetail(res, 422, "enabled must be true or false");
+            }
+            const bool on = body["enabled"].get<bool>();
+            std::vector<std::string> folders;
+            try {
+                // Checked before the session lookup, so a bad request says what is wrong with it.
+                if (on) folders = workspaceFoldersOf(absolutePaths(body, "folders"));
+            } catch (const BadRequest& e) {
+                return sendDetail(res, e.status, e.what());
+            }
+            // A chat only: a one-shot run's permissions are its skip_permissions and full_access.
+            auto s = findSession(sid);
+            if (!s) {
+                return sendDetail(res, 404, "No session " + dumps(sid) + " exists. Send a query on that session "
+                                            "first, or carry the folders on /query's workspace_folders; workspace "
+                                            "access applies to a conversation, not to the server.");
+            }
+            applyWorkspace(*s, folders);
+            json commandsAsk = nullptr;
+            if (on) {
+                std::lock_guard<std::mutex> lock(s->agentMu);
+                if (s->agent) {
+                    const std::string why = s->agent->commandsAsk();
+                    if (!why.empty()) commandsAsk = why;
+                }
+            }
+            sendJson(res, 200, {{"session_id", sid}, {"enabled", on}, {"folders", folders}, {"commands_ask", commandsAsk}});
         });
         server_.Post(R"(/v1/gaia/sessions/([^/]+)/internet)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
@@ -1944,6 +2043,17 @@ private:
         if (!memory.empty() && memory != "on" && memory != "private" && memory != "off") {
             throw BadRequest(422, "memory must be on, private or off");
         }
+        // The chat's folders for workspace mode, or [] to leave it; absent = unchanged.
+        const bool hasWorkspace = body.contains("workspace_folders") && !body["workspace_folders"].is_null();
+        std::vector<std::string> workspaceFolders;
+        if (hasWorkspace) {
+            if (sid.empty()) {
+                throw BadRequest(422, "workspace_folders applies to a chat, so it needs session_id. A one-shot run's "
+                                      "permissions are skip_permissions and full_access.");
+            }
+            const std::vector<std::string> given = absolutePaths(body, "workspace_folders");
+            if (!given.empty()) workspaceFolders = workspaceFoldersOf(given);
+        }
         const bool undoRequested = body.contains("changes_turn_id") && body["changes_turn_id"].is_string();
         if (undoRequested && sid.empty()) throw BadRequest(422, "changes_turn_id needs a session_id");
         const std::string changesTurnId = undoRequested ? body["changes_turn_id"].get<std::string>() : "";
@@ -2125,6 +2235,7 @@ private:
         if (body.contains("internet_off") && body["internet_off"].is_boolean()) {
             s->internetOff->store(body["internet_off"].get<bool>());
         }
+        if (hasWorkspace) applyWorkspace(*s, workspaceFolders);
         {
             json folders = json::array();
             for (const auto& r : s->effectiveRoots()) folders.push_back(r);

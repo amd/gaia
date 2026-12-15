@@ -220,10 +220,11 @@ class ToolHost:
     With *builtin* instead, serve one of GAIA's own Python tools: ``python``
     serves ``run_python``, ``app_help`` serves ``app_help``, ``skills``
     serves ``capture_skill`` and ``skill_link`` serves the terminal app's
-    ``/skills add``.
+    ``/skills add``. ``fence`` serves no tool: it answers workspace mode's
+    ``gaia/fence/*`` requests.
     """
 
-    BUILTINS = ("python", "app_help", "skills", "skill_link", "browser")
+    BUILTINS = ("python", "app_help", "skills", "skill_link", "browser", "fence")
 
     def __init__(
         self,
@@ -268,6 +269,10 @@ class ToolHost:
                 from gaia.toolhost.browser_host import BrowserHost
 
                 host = BrowserHost(self._validator)
+            elif self._builtin == "fence":
+                from gaia.toolhost.fence_host import FenceHost
+
+                host = FenceHost()
             else:
                 from gaia.toolhost.app_help_host import AppHelpHost
 
@@ -332,6 +337,12 @@ class ToolHost:
             return self._call(params)
         if method == _CONFIRMATION_METHOD:
             return self._confirmation(params)
+        own = getattr(self._builtin_host, "methods", {}).get(method)
+        if own is not None:
+            try:
+                return own(params)
+            except Exception as exc:  # gaiacpp reports it; nothing runs on a guess
+                raise _Refused(f"{type(exc).__name__}: {exc}") from exc
         raise _Refused(f"Method not found: {method}")
 
     def _confirmation(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -596,7 +607,8 @@ def main(argv: Optional[list] = None) -> int:
         choices=ToolHost.BUILTINS,
         help="One of GAIA's own Python tools instead: python serves run_python, "
         "app_help serves app_help, skills serves capture_skill, skill_link serves "
-        "the terminal app's /skills add, browser serves the live browser tools.",
+        "the terminal app's /skills add, browser serves the live browser tools, "
+        "fence answers workspace mode's sandbox requests.",
     )
     parser.add_argument(
         "--root",

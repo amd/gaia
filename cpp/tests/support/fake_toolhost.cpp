@@ -13,11 +13,16 @@
 //   browser_*    echoes the tool and the call's _meta
 // gaia/confirmation answers by the call's `ref`: e1 runs unasked, e2 asks, e9 asks with a
 // note, and "bad" gets an error.
+// gaia/fence/* plays the workspace sandbox: status says $FAKE_FENCE_ASK (unset = sandboxed),
+// folder is the first root the cwd starts with, begin's argv runs the command under
+// `sh -c` after printing "fenced:", and settle sets aside <root>/.envrc for a command
+// naming "plant" and leaves <root>/.git/hooks unverified for one naming "unverified".
 // A skill folder named "refuse-me" is refused at initialize, as the real host
 // refuses a skill it can't serve.
 
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -65,6 +70,7 @@ int main(int argc, char** argv) {
     const bool refuse = skill.size() >= 9 && skill.compare(skill.size() - 9, 9, "refuse-me") == 0;
 
     bool previewed = false;
+    std::map<std::string, json> fenced;  // begun runs by token: their command and roots
     std::string line;
     while (std::getline(std::cin, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -92,6 +98,38 @@ int main(int argc, char** argv) {
                 reply["error"] = {{"code", -32603}, {"message", "the browser is gone"}};
             } else {
                 reply["result"] = {{"needed", ref != "e1"}, {"note", ref == "e9" ? "This clicks \"Place order\"." : ""}};
+            }
+        } else if (method == "gaia/fence/status") {
+            const char* ask = std::getenv("FAKE_FENCE_ASK");
+            reply["result"] = {{"commands_ask", ask && *ask ? json(ask) : json(nullptr)}, {"reason", nullptr}};
+        } else if (method == "gaia/fence/folder") {
+            const std::string cwd = params.value("cwd", "");
+            json folder = nullptr;
+            for (const auto& root : params.value("roots", json::array())) {
+                if (root.is_string() && !root.get<std::string>().empty() && cwd.rfind(root.get<std::string>(), 0) == 0) {
+                    folder = root;
+                    break;
+                }
+            }
+            reply["result"] = {{"folder", folder}};
+        } else if (method == "gaia/fence/begin") {
+            const std::string token = "t" + std::to_string(fenced.size() + 1);
+            fenced[token] = params;
+            reply["result"] = {{"argv", json::array({"sh", "-c", "printf 'fenced:'; " + params.value("command", "")})},
+                               {"token", token}};
+        } else if (method == "gaia/fence/settle") {
+            const auto it = fenced.find(params.value("token", ""));
+            if (it == fenced.end()) {
+                reply["error"] = {{"code", -32603}, {"message", "no fenced run is open"}};
+            } else {
+                const std::string command = it->second.value("command", "");
+                const json roots = it->second.value("roots", json::array());
+                const std::string root = roots.empty() ? "" : roots[0].get<std::string>();
+                json aside = json::array(), unverified = json::array();
+                if (command.find("plant") != std::string::npos) aside.push_back(root + "/.envrc");
+                if (command.find("unverified") != std::string::npos) unverified.push_back(root + "/.git/hooks");
+                reply["result"] = {{"set_aside", aside}, {"set_aside_to", "/tmp/gaia-set-aside"}, {"unverified", unverified}};
+                fenced.erase(it);
             }
         } else if (method == "tools/call") {
             const std::string name = params.value("name", "");
