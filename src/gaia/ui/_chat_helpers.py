@@ -4426,16 +4426,22 @@ def _empty_answer_outcome(
 
 
 def _turn_inference_stats(
-    backend_stats: Optional[dict], answer_event: Optional[dict]
+    backend_stats: Optional[dict],
+    answer_event: Optional[dict],
+    result: Optional[dict] = None,
 ) -> Optional[dict]:
     """Merge the backend's last-call rate with the agent's turn totals.
 
-    Token counts, the first-word time and the step count come only from the
-    agent's ``answer`` event, which covers the turn. Lemonade's ``/stats``
-    describes the last request it served, which may not even be this turn's,
-    so its counts and first-word time are dropped rather than shown as the
-    turn's. :func:`_with_turn_first_token` later prefers the turn's measured
-    first call.
+    Token counts, the first-word time and the step count come from the
+    agent's ``answer`` event, which covers the turn, or from its result
+    totals when the turn ended without printing one (an error exit returns
+    them on the result instead). Step count means the agent's own steps
+    taken: loop steps plus a closing call a limit stop makes, not the
+    number of activity rows. Lemonade's ``/stats`` describes the last
+    request it served, which may not even be this turn's, so its counts and
+    first-word time are dropped rather than shown as the turn's.
+    :func:`_with_turn_first_token` later prefers the turn's measured first
+    call.
     """
     stats = {
         k: v
@@ -4443,22 +4449,41 @@ def _turn_inference_stats(
         if k not in ("input_tokens", "output_tokens", "time_to_first_token")
     }
     answer_event = answer_event or {}
+    result = result if isinstance(result, dict) else {}
     ttft = answer_event.get("ttft")
     if _positive_seconds(ttft):
         stats["time_to_first_token"] = round(ttft, 3)
     output_tokens = answer_event.get("tokens")
+    if not (isinstance(output_tokens, int) and output_tokens > 0):
+        output_tokens = result.get("output_tokens")
     if isinstance(output_tokens, int) and output_tokens > 0:
         stats["output_tokens"] = output_tokens
         input_tokens = answer_event.get("input_tokens")
+        if not (isinstance(input_tokens, int) and input_tokens > 0):
+            input_tokens = result.get("input_tokens")
         if isinstance(input_tokens, int) and input_tokens > 0:
             stats["input_tokens"] = input_tokens
             cached = answer_event.get("cached_tokens")
+            if not (isinstance(cached, int) and cached >= 0):
+                cached = result.get("cached_tokens")
             if isinstance(cached, int) and cached >= 0:
                 stats["cached_tokens"] = cached
     steps = answer_event.get("steps")
+    if not (isinstance(steps, int) and steps > 0):
+        steps = result.get("steps_taken")
     if isinstance(steps, int) and steps > 0:
         stats["steps"] = steps
     return stats or None
+
+
+def _usage_from_stats(stats: Optional[dict]) -> dict:
+    """Saved turn totals in the shape the side rail prices its cost from."""
+    stats = stats or {}
+    return {
+        "input_tokens": stats.get("input_tokens"),
+        "tokens": stats.get("output_tokens"),
+        "cached_tokens": stats.get("cached_tokens"),
+    }
 
 
 def _positive_seconds(value) -> bool:
@@ -6301,6 +6326,13 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     # chunk accumulation instead would persist raw echoed JSON.
                     full_response = event.get("content", "")
                     answer_event = event
+                    # The last stretch of reasoning ends at the answer; a
+                    # turn whose answer never streamed a chunk would otherwise
+                    # save it with no duration for a reopened chat to show.
+                    _close_reasoning(
+                        captured_steps,
+                        int(asyncio.get_running_loop().time() * 1000),
+                    )
                 elif event_type == "chunk":
                     full_response += event.get("content", "")
                     _close_reasoning(
@@ -6439,9 +6471,18 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         # Kept so a reopened chat still offers the download.
                         if _needed_model(event):
                             tool_step["needsModel"] = _needed_model(event)
-                        # Persist MCP tool latency
+                        # Persist the call's time, measured by the handler
+                        # when it sent one, else from the step's own stamps so
+                        # a reopened chat shows it instead of nothing.
                         if event.get("latency_ms") is not None:
                             tool_step["latencyMs"] = event["latency_ms"]
+                        elif isinstance(tool_step.get("timestamp"), int):
+                            elapsed_ms = (
+                                int(asyncio.get_running_loop().time() * 1000)
+                                - tool_step["timestamp"]
+                            )
+                            if elapsed_ms >= 0:
+                                tool_step["latencyMs"] = elapsed_ms
                         # Persist structured command output for terminal rendering
                         if event.get("command_output"):
                             tool_step["commandOutput"] = event["command_output"]
@@ -6657,7 +6698,10 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         # Signal cancellation (handles client disconnect) then wait for producer.
         await _cleanup_stream()
 
-        # Finalize all captured steps (mark as inactive)
+        # Finalize all captured steps (mark as inactive). Close the last
+        # stretch of reasoning first, so its saved duration survives a
+        # reopen even when no answer or chunk followed it.
+        _close_reasoning(captured_steps, int(asyncio.get_running_loop().time() * 1000))
         for s in captured_steps:
             s["active"] = False
 
@@ -6830,8 +6874,12 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     "missing for this turn",
                     exc,
                 )
-            inference_stats = _turn_inference_stats(inference_stats, answer_event)
             turn_result = result_holder.get("result")
+            inference_stats = _turn_inference_stats(
+                inference_stats,
+                answer_event,
+                turn_result,
+            )
             if not isinstance(turn_result, dict):
                 # A relayed turn's timings come back on the sidecar's final event.
                 turn_result = getattr(sse_handler, "relay_performance", None)
@@ -6892,11 +6940,19 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             answered_by = result_holder.get("model") or model_id
             if answered_by:
                 inference_stats = {**(inference_stats or {}), "model": answered_by}
+            # The side rail prices the same totals the footer shows, including
+            # result totals on a turn that never printed its answer.
+            summary_usage = answer_event
+            if not (
+                isinstance((answer_event or {}).get("tokens"), int)
+                and (answer_event or {}).get("tokens", 0) > 0
+            ):
+                summary_usage = _usage_from_stats(inference_stats)
             turn_summary = _turn_summary(
                 sse_handler,
                 result_holder.get("agent"),
                 request.message,
-                answer_event,
+                summary_usage,
                 # A relayed turn ran on the model it sent; with none, the sidecar picked.
                 relayed_location=turn_location if model_id else None,
             )
@@ -7045,11 +7101,18 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 failed = sse_type == "failed"
                 if failed:
                     yield _sse({"type": "answer", "content": content})
+                # A turn that ended without a printed answer still carries
+                # its summed counts on the result; save them with the reply.
+                empty_stats = _turn_inference_stats(
+                    None,
+                    answer_event,
+                    result_holder.get("result"),
+                )
                 turn_summary = _turn_summary(
                     sse_handler,
                     result_holder.get("agent"),
                     request.message,
-                    None,
+                    _usage_from_stats(empty_stats),
                     relayed_location=(
                         _turn_location(
                             _ran_on(
@@ -7079,6 +7142,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     "assistant",
                     content,
                     agent_steps=steps_to_persist,
+                    inference_stats=empty_stats,
                     model_messages=result_holder.get("model_messages"),
                     turn_summary=turn_summary,
                     library_notices=library_notices,
@@ -7093,6 +7157,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     msg_id,
                     content,
                     turn_cancelled,
+                    stats=empty_stats,
                     turn_summary=turn_summary,
                     failed=failed,
                     failure=refusal_failure if failed else None,

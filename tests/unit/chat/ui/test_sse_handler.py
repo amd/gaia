@@ -1424,7 +1424,13 @@ class TestResponseEnvelopeNeverStreamsRaw:
     def test_answer_that_contains_json_still_shows(self, handler):
         envelope = '{"thought": "t", "answer": "Use {\\"thought\\": \\"x\\"} here."}'
         events = _stream(handler, [envelope])
-        assert events == [{"type": "answer", "content": 'Use {"thought": "x"} here.'}]
+        assert events == [
+            {
+                "type": "answer",
+                "content": 'Use {"thought": "x"} here.',
+                "streamed": True,
+            }
+        ]
 
     def test_fenced_envelope_is_dropped_with_its_fence(self, handler):
         text = '```json\n{"thought": "t", "tool": "x", "tool_args": {}}\n```\n'

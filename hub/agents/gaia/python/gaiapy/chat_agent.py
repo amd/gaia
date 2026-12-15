@@ -518,6 +518,38 @@ _COSTLY_TO_RESEND_CHARS = 2000
 #: argparse's "prog.py: error: ..." and click's "Error: Missing argument ...".
 _USAGE_ERROR = re.compile(r"^(?:\S+\.py: error: |Error: (?:Missing|No such|Invalid) )")
 
+#: Calls that read a data file as text, where analyze_data_file computes the answer.
+#: A Windows or POSIX path in the user's words, quoted or not.
+_PATH_IN_TEXT = re.compile(
+    r"""(?:[A-Za-z]:[\\/]|~[\\/]|/)[^\s"'`<>|]+|["'`][A-Za-z]:[\\/][^"'`]+["'`]"""
+)
+
+
+def _with_next_step(result: Any, hint: str) -> Any:
+    """*result* with *hint* added to its ``next_step``, after any hint already there."""
+    if not isinstance(result, dict):
+        return result
+    earlier = str(result.get("next_step") or "").strip()
+    return {**result, "next_step": f"{earlier} {hint}" if earlier else hint}
+
+
+_TEXT_READS_OF_TABLES = frozenset(
+    {
+        "read_file",
+        "query_specific_file",
+        "search_file_content",
+        "run_shell_command",
+        "run_python",
+    }
+)
+#: A .csv/.tsv/.xlsx/.xls path inside a call's arguments: a quoted one may hold
+#: spaces; "report.csv.md" is not a table.
+_TABLE_FILE = re.compile(
+    r"""(?P<q>["'])(?P<quoted>[^"'\n]*?\.(?:csv|tsv|xlsx|xls))(?P=q)"""
+    r"""|(?P<bare>[^\s"'|<>]+?\.(?:csv|tsv|xlsx|xls))(?![\w.])""",
+    re.IGNORECASE,
+)
+
 
 def _fix_and_rerun_hint(
     last_line: str, script: Optional[str], snippet_chars: int, tools: Collection[str]
@@ -2206,6 +2238,65 @@ class ChatAgent(
             self._released_slots = frozenset()
             self._model_called = False
 
+    def _execute_tool(self, tool_name: str, tool_args: Dict[str, Any]) -> Any:
+        """Add a next step when a call reads a table by hand or misses the repo."""
+        result = super()._execute_tool(tool_name, tool_args)
+        table = self._table_read_by_hand(tool_name, tool_args)
+        if table:
+            result = _with_next_step(
+                result,
+                f"{table} is a table. For totals, averages, counts or rankings, "
+                f"call analyze_data_file with file_path={table!r} (group_by "
+                "and date_range narrow it): it computes them exactly. Don't "
+                "add up rows yourself.",
+            )
+        repo = self._repo_the_command_missed(tool_name, tool_args, result)
+        if repo:
+            result = _with_next_step(
+                result,
+                "That ran outside the repository the user named. Run it again "
+                f"with working_directory={repo!r}.",
+            )
+        return result
+
+    def _repo_the_command_missed(
+        self, tool_name: str, tool_args: Dict[str, Any], result: Any
+    ) -> str:
+        """The repository the user named that a git command ran outside of, or "".
+
+        A small model ran git with no working_directory, got "not a git
+        repository", and gave up or guessed, with the repo path in the request.
+        """
+        if tool_name != "run_shell_command" or (tool_args or {}).get(
+            "working_directory"
+        ):
+            return ""
+        if "not a git repository" not in str(result):
+            return ""
+        request = str(getattr(self, "_original_user_input", "") or "")
+        for found in _PATH_IN_TEXT.finditer(request):
+            path = Path(found.group(0).strip("'\"`.,;:)")).expanduser()
+            for candidate in (path, *path.parents):
+                if (candidate / ".git").exists():
+                    return str(candidate)
+        return ""
+
+    def _table_read_by_hand(self, tool_name: str, tool_args: Dict[str, Any]) -> str:
+        """The data file this call reads as text when analyze_data_file would
+        compute the answer, or "". Small models sum rows by hand and drop some."""
+        if tool_name not in _TEXT_READS_OF_TABLES:
+            return ""
+        if "analyze_data_file" not in self._tools_registry:
+            return ""
+        executions = getattr(self, "_turn_tool_executions", None) or []
+        if any(r.get("tool") == "analyze_data_file" for r in executions):
+            return ""
+        for value in (tool_args or {}).values():
+            found = _TABLE_FILE.search(str(value))
+            if found:
+                return found.group("quoted") or found.group("bare")
+        return ""
+
     def _build_tool_selection_query(self, user_input: str) -> str:
         """Build the selection query: previous user message + current, last 4K chars.
 
@@ -2423,14 +2514,14 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         tool_rules = f"""
 **TOOL USAGE:**
 - Greetings, general knowledge, conversation → answer directly, no tools.
-{app_help_rule}- Files / system info questions → use the matching tool. Always show `display_message` fields when present.
-- The user ruled a step out ("don't use the shell", "don't change permissions") → never call it, not even to ask; say what it blocks and stop.
+{app_help_rule}- Files/system info → matching tool; show `display_message` when present.
+- The user ruled a step out ("don't use the shell", "don't change permissions") → never call it, not even to ask; say what it blocks and stop. Tool safety refusal (local/private, outside folders): same this turn, all tools off limits, no hand-off command.
 
-**POST-INDEX QUERY RULE (mandatory):** After `index_document`, your next action MUST be `query_specific_file` or `query_documents`. Never answer from the filename. Never call `list_indexed_documents` and answer — it only returns filenames, not content.
+**POST-INDEX QUERY RULE (mandatory):** After `index_document`, next MUST be `query_specific_file` or `query_documents`; never answer from the filename or from `list_indexed_documents` (filenames only, no content).
 
-**FILE SEARCH:** Start with a quick search (no `deep_search`). Use `deep_search=true` only if the user asks again after a quick search returns nothing. Multiple matches → show numbered list and let the user pick.
+**FILE SEARCH:** Quick search first (no `deep_search`); `deep_search=true` only on a second ask after no hits. Multiple matches → numbered list, user picks.
 
-**NEVER FAKE TOOL OUTPUT:** Don't write JSON blocks in your reply text simulating tool results. If you need data, call the tool. Saying "I already retrieved X" without prior-turn evidence is confabulation.
+**NEVER FAKE TOOL OUTPUT:** Never write JSON simulating tool results; need data, call the tool. Saying "I already retrieved X" without prior-turn evidence is confabulation.
 """
 
         # ── Tier 1: Discovery workflow (compact form) ──

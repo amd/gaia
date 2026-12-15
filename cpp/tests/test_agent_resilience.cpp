@@ -11,8 +11,10 @@
 
 #include <thread>
 
+#include <algorithm>
 #include <atomic>
 #include <map>
+#include <regex>
 #include <set>
 
 #include <gaia/agent.h>
@@ -497,6 +499,30 @@ TEST(AgentResilience, ContextOverflowElidesOldOutputAndRetries) {
         }
     }
     EXPECT_EQ(stubs, 1) << "all but the two newest outputs are elided";
+}
+
+TEST(AgentResilience, LlamaServersFullSharedWindowIsShortenedNotSentAgainAsIs) {
+    // llama-server's own wording when the slots of a --kv-unified window have used it up.
+    const std::string full =
+        R"({"error":{"code":500,"details":{"backend":"llama-server","response":{"error":{"code":500,)"
+        R"("message":"Context size has been exceeded.","type":"server_error"}}},)"
+        R"("message":"Context size has been exceeded.","type":"server_error"}})";
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "big", "{}"));
+    mock.pushResponse(call("c2", "big", "{}"));
+    mock.pushResponse(call("c3", "big", "{}"));
+    mock.pushResponse(full, 500);
+    mock.pushResponse(answer("fits now"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxToolResultChars = 3000;
+    cfg.llmRetries = 3;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "fits now");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u) << "one shortened retry, not the same request three more times";
+    EXPECT_NE(bodies[4].find("removed to fit the context window"), std::string::npos);
 }
 
 TEST(AgentResilience, ARequestTooLargeForTheWindowDoesNotStayInTheChat) {
@@ -2990,7 +3016,7 @@ protected:
                 return json{{"status", "ok"}};
             },
             {{"s", ToolParamType::INTEGER, true, "Seconds"}});
-        for (const char* name : {"bash_execute", "wait_for_condition", "other_tool"}) {
+        for (const char* name : {"bash_execute", "wait_for_condition", "index_codebase", "other_tool"}) {
             toolRegistry().registerTool(
                 name, "Records its arguments",
                 [this, name](const json& args) -> json {
@@ -3380,25 +3406,61 @@ TEST(AgentHeadlessChecks, AToolDeadlineIsCutToTheTimeLeft) {
         mock.pushResponse(call("c1", "bash_execute", R"({"command":"x","timeout_ms":600000})"));
         mock.pushResponse(call("c2", "wait_for_condition", R"({"command":"x"})"));
         mock.pushResponse(call("c3", "other_tool", R"({"timeout":600})"));
+        mock.pushResponse(call("c4", "index_codebase", R"({"path":"."})"));
         mock.pushResponse(answerReply("Waited."));
         AgentConfig cfg = cfgFor(mock);
         cfg.timeLimitSec = limit;
         TimedAgent agent(cfg);
         agent.initForTest();
         agent.processQuery("wait for it");
-        ASSERT_EQ(agent.argsOf.size(), 3u) << limit;
+        ASSERT_EQ(agent.argsOf.size(), 4u) << limit;
         if (limit) {
             const long long ms = agent.argsOf["bash_execute"]["timeout_ms"].get<long long>();
             EXPECT_LE(ms, 70000) << "100 s less 30 s, less the time used";
             EXPECT_GE(ms, 60000);
             ASSERT_TRUE(agent.argsOf["wait_for_condition"].contains("timeout")) << "its 120 s default, cut";
             EXPECT_LE(agent.argsOf["wait_for_condition"]["timeout"].get<long long>(), 70);
+            ASSERT_TRUE(agent.argsOf["index_codebase"].contains("timeout")) << "its 120 s default, cut";
+            EXPECT_LE(agent.argsOf["index_codebase"]["timeout"].get<long long>(), 70);
+            EXPECT_GE(agent.argsOf["index_codebase"]["timeout"].get<long long>(), 1);
         } else {
             EXPECT_EQ(agent.argsOf["bash_execute"]["timeout_ms"], 600000);
             EXPECT_FALSE(agent.argsOf["wait_for_condition"].contains("timeout"));
+            EXPECT_FALSE(agent.argsOf["index_codebase"].contains("timeout")) << "the tool's own 120 s applies";
         }
         EXPECT_EQ(agent.argsOf["other_tool"]["timeout"], 600) << "units unknown: untouched";
     }
+}
+
+// A limit sent as text is cut like a number, since the registry reads "3600" as 3600 afterwards.
+TEST(AgentHeadlessChecks, ALimitSentAsTextIsCutToo) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "index_codebase", R"({"timeout":"3600"})"));
+    mock.pushResponse(call("c2", "bash_execute", R"({"command":"x","timeout_ms":"600000"})"));
+    mock.pushResponse(call("c3", "wait_for_condition", R"({"command":"x","timeout":"10"})"));
+    mock.pushResponse(answerReply("Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.timeLimitSec = 100;
+    TimedAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("index it");
+    ASSERT_EQ(agent.argsOf.size(), 3u);
+    EXPECT_LE(agent.argsOf["index_codebase"]["timeout"].get<long long>(), 70);
+    EXPECT_LE(agent.argsOf["bash_execute"]["timeout_ms"].get<long long>(), 70000);
+    EXPECT_EQ(agent.argsOf["wait_for_condition"]["timeout"], 10) << "shorter than the time left: kept";
+}
+
+// An index_codebase limit shorter than the time left is kept as given.
+TEST(AgentHeadlessChecks, AShorterIndexLimitIsKept) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "index_codebase", R"({"timeout":10})"));
+    mock.pushResponse(answerReply("Indexed."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.timeLimitSec = 100;
+    TimedAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("index it");
+    EXPECT_EQ(agent.argsOf["index_codebase"]["timeout"], 10);
 }
 
 TEST(AgentHeadlessChecks, ATimeLimitRoundTripsAndIsNeverNegative) {
@@ -4079,6 +4141,48 @@ TEST(AgentHeadlessChecks, APartialTestRunNoteIsOnlyUnattendedAndKeepsTheAnswer) 
         EXPECT_EQ(agent.asked, 1);
         EXPECT_EQ(out["result"], "Done: 3 passed.") << out.dump();
     }
+}
+
+namespace {
+// Every answer check throws what MSVC's std::regex throws on long text.
+class OverflowingChecksAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+    std::set<std::string> asked;
+
+protected:
+    [[noreturn]] void overflow(const std::string& check) {
+        asked.insert(check);
+        throw std::regex_error(std::regex_constants::error_stack);
+    }
+    std::optional<std::string> reviewFinalAnswer(const std::string&) override { overflow("review"); }
+    std::optional<std::string> announcedStepNote(const std::string&) override { overflow("announced"); }
+    std::optional<std::string> unresolvedClaims(const std::string&) override { overflow("unresolved"); }
+    std::optional<ClaimGap> unconfirmedClaims(const std::string&) override { overflow("unconfirmed"); }
+    std::optional<std::string> partialSuiteNote() override { overflow("partialSuite"); }
+};
+}  // namespace
+
+// A check that can't handle its input is skipped and logged; the turn still ends with its answer.
+TEST(AgentHeadlessChecks, AnAnswerCheckThatOverflowsIsSkippedNotFatal) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(answerReply("Checked: done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    OverflowingChecksAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> steps;
+    agent.setStepLogger([&](const json& s) { steps.push_back(s); });
+    json out;
+    ASSERT_NO_THROW(out = agent.processQuery("fix it"));
+    EXPECT_EQ(out["result"], "Checked: done.") << out.dump();
+    EXPECT_EQ(agent.asked, (std::set<std::string>{"review", "announced", "unconfirmed", "partialSuite"}));
+    const auto logged = std::count_if(steps.begin(), steps.end(), [](const json& s) {
+        return s.value("kind", "") == "check_error";
+    });
+    EXPECT_GE(logged, 4) << "each skipped check is logged";
 }
 
 TEST(WebToolsTest, RefusesAnAddressWithASignInPart) {

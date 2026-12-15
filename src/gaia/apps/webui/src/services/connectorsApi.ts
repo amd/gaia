@@ -76,6 +76,19 @@ export async function configureConnector(
     return apiFetch('POST', `/connectors/${connectorId}/configure`, { config }, UI_HEADER);
 }
 
+/**
+ * Ask GAIA to create this connector's credential and store it.
+ *
+ * The response carries `key` — the only time the secret leaves the keyring.
+ * Show it once for the user to copy, then drop it. Returns 409 when a
+ * credential already exists: minting again would switch to a new owner.
+ */
+export async function generateConnectorCredential(
+    connectorId: string,
+): Promise<{ key: string }> {
+    return apiFetch('POST', `/connectors/${connectorId}/generate`, undefined, UI_HEADER);
+}
+
 /** Start the connector once and report whether it started. */
 export async function testConnector(
     connectorId: string,

@@ -45,6 +45,18 @@ class _Events(InitEvents):
         self.seen.append({"event": event, **fields})
 
 
+@pytest.fixture(autouse=True)
+def _fixed_window(monkeypatch):
+    """The mocked server and config report no memory; size every window at 64K."""
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_client.resolve_ctx_size", lambda *_a, **_k: 65536
+    )
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_client.fit_ctx_to_free_memory",
+        lambda _model, ctx, *_a, **_k: ctx,
+    )
+
+
 def _command():
     cmd = InitCommand(profile="gaia", yes=True)
     cmd.events = _Events()

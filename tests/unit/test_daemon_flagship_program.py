@@ -13,10 +13,17 @@ import pytest
 from gaia.daemon.sidecars import fetch
 from gaia.daemon.sidecars.spec import builtin_specs
 
+_LIVE_FAKE_PIDS: set = set()
+
 
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path, monkeypatch):
+    from gaia.daemon.sidecars import registry as registry_mod
+
     monkeypatch.setenv("GAIA_DAEMON_HOME", str(tmp_path / "host"))
+    # The fake pids are made up; a real process on the runner may hold one.
+    _LIVE_FAKE_PIDS.clear()
+    monkeypatch.setattr(registry_mod, "pid_alive", _LIVE_FAKE_PIDS.__contains__)
 
 
 @pytest.fixture()
@@ -63,11 +70,13 @@ class _Manager:
         self.port = 50000 + self.starts
         self.base_url = f"http://127.0.0.1:{self.port}"
         self._running = True
+        _LIVE_FAKE_PIDS.add(self.pid)
         return self.base_url
 
     def shutdown(self):
         self.stops += 1
         self._running = False
+        _LIVE_FAKE_PIDS.discard(self.pid)
 
 
 def _registry():
@@ -500,3 +509,31 @@ def test_a_hung_agent_with_nothing_relayed_can_still_be_switched_away_from(saved
 
     manager.active_runs = _hung
     assert reg.stop("gaia", switch_to=fetch.NATIVE_FLAGSHIP)["state"] == "stopped"
+
+
+def test_a_stop_whose_process_survives_still_fails_loudly(saved):
+    from gaia.daemon.sidecars.errors import StopFailedError
+
+    reg = _registry()
+    reg.ensure("gaia")
+    manager = _manager(reg)
+    survivor = manager.pid
+
+    def shutdown_that_leaves_the_process():
+        _Manager.shutdown(manager)
+        _LIVE_FAKE_PIDS.add(survivor)
+
+    manager.shutdown = shutdown_that_leaves_the_process
+    with pytest.raises(StopFailedError, match="survived the tree-kill"):
+        reg.stop("gaia")
+
+
+def test_a_real_process_on_a_fake_pid_does_not_fail_a_stop(saved):
+    import os
+
+    reg = _registry()
+    reg.ensure("gaia")
+    # Pretend the runner already has a real process on the fake pid.
+    _manager(reg).pid = os.getpid()
+    reg.stop("gaia")
+    assert not _manager(reg).is_running

@@ -251,6 +251,24 @@ class ConnectionBusyError(ConnectorsError):
         )
 
 
+class CredentialAlreadyExistsError(ConnectorsError):
+    """A connector already holds a minted credential; GAIA will not replace it.
+
+    Minting again would switch the account to a new owner and leave every
+    existing deployment under the old one unreachable. Disconnect first, which
+    says so, and then mint.
+    """
+
+    def __init__(self, connector_id: str, label: str):
+        self.connector_id = connector_id
+        super().__init__(
+            f"{label} already has a stored key. Disconnect it first "
+            "(Settings → Connectors → Disconnect) to replace it: minting a new "
+            "key would switch to a new owner and leave the deployments made "
+            "with the current one unreachable."
+        )
+
+
 class ProfileRefusedError(ConnectorsError):
     """The provider refused to show the signed-in account's profile (HTTP 401
     or 403): the token lacks the profile permission, so asking again won't help."""

@@ -200,6 +200,19 @@ def test_a_model_server_that_cannot_start_stops_the_run(
     assert started == []
 
 
+def test_a_model_server_that_cannot_start_reports_gaiacpps_json_fields(
+    monkeypatch, gaiacpp, started, server, capsys
+):
+    server.side_effect = print_mode.PrintModeError(
+        "The model server could not be started.", kind="model_unreachable"
+    )
+    assert _main(monkeypatch, ["-p", "hi", "--output-format", "json"]) == 1
+    record = json.loads(capsys.readouterr().out)
+    assert record["error_kind"] == "model_unreachable"
+    assert record["result"] == "The model server could not be started."
+    assert started == []
+
+
 @pytest.mark.parametrize("code", [0, 1])
 def test_gaiacpp_exit_code_is_gaias(monkeypatch, gaiacpp, started, code):
     started.code = code

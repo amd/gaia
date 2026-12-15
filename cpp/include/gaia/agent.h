@@ -275,6 +275,10 @@ public:
         followupReturnedCallback_ = std::move(cb);
     }
 
+    /// Called after each model call the server counted (Lemonade's x_lemonade_context) with
+    /// what it held, in the Agent UI's ``context_usage`` shape (see gaia/context_load.h).
+    void setContextCallback(std::function<void(const json&)> cb) { contextCallback_ = std::move(cb); }
+
     /// Number of queued mid-turn follow-ups waiting to be drained.
     size_t pendingFollowupCount() const;
 
@@ -357,6 +361,11 @@ public:
 
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
     std::string cachedCloudProvider(const AgentConfig& cfg) const;
+
+    /// The window cfg's model gets on a hosted provider when nobody chose one: the window
+    /// the server's catalogue lists for it, else kHostedDefaultWindow, capped by the user's
+    /// max_context_tokens. The catalogue is asked once per model (gaia::hostedContextWindow).
+    int hostedContextWindow(const AgentConfig& cfg);
 
     // ---- Skill sets ----
 
@@ -715,9 +724,9 @@ private:
     /// Whether `cfg.modelId` runs on a hosted provider rather than a local server.
     bool runsOnHostedProvider(const AgentConfig& cfg) const;
 
-    /// The window, in tokens, a turn on `cfg` is sized against: the loaded one, or a
-    /// hosted provider's.
-    int turnWindow(const AgentConfig& cfg, bool hosted) const;
+    /// The window, in tokens, a turn on `cfg` is sized against: the loaded one, or for a
+    /// hosted model whose window nobody chose, its provider's (hostedContextWindow).
+    int turnWindow(const AgentConfig& cfg, bool hosted);
 
     // ---- Execution Helpers ----
 
@@ -821,6 +830,10 @@ private:
     bool acceptingFollowups_ = false;
     std::function<void(const std::string&)> followupTakenCallback_;
     std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
+    std::function<void(const json&)> contextCallback_;
+    /// Hand the call's server count to contextCallback_, when both are there.
+    void reportContext(const UsageStats& call, const std::vector<Message>& messages,
+                       const std::string& systemPrompt, const AgentConfig& cfg);
     std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
     /// Append waiting events to `messages`, and to `taken`: what the running turn must answer.
     void drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken);
@@ -836,6 +849,7 @@ private:
         bool propsChecked = false;
         bool cloud = false;
         std::string cloudProvider;
+        int contextWindow = 0;  // catalogContextWindow of the entry, 0 = none listed
     };
     std::optional<ServerModelInfo> lookupServerModel(const AgentConfig& cfg);
 
@@ -845,6 +859,7 @@ private:
     mutable std::mutex serverModelInfoMutex_;
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
+    std::map<std::string, int> hostedWindows_;  // base URL + model id -> catalogue window (0 = none); same mutex
     int turnStep_ = 0;
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;

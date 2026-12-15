@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -67,6 +68,8 @@ struct GAIA_API LemonadeHealth {
 /// How many requests a loaded model serves at once.
 struct GAIA_API ModelCapacity {
     int slots = 0;        // llama.cpp slots; 0 when the server did not say
+    int contextSize = 0;  // the window the model was loaded with; 0 when not reported
+    bool sharedWindow = false;  // --kv-unified: every slot draws on the one window
     std::string recipe;   // "llamacpp", "flm", "cloud"; empty when not reported
     std::string unknown;  // why slots is 0 (empty when it is known)
 };
@@ -106,6 +109,23 @@ using PullProgressCallback = std::function<void(const PullProgress&)>;
 /// recipe_options.ctx_size, or for a recipe whose bundle fixes the window
 /// (Loom) the entry's max_context_window. Mirrors Python entry_ctx_size.
 GAIA_API int loadedContextSize(const json& entry);
+
+/// The window a hosted model gets when its catalogue entry lists none. Mirrors Python CLOUD_DEFAULT_CTX.
+inline constexpr int kHostedDefaultWindow = 131072;
+
+/// The window one /models catalogue entry is shown with, or 0 when it lists none: a cloud
+/// entry's max_context_window (its context_length is the window Lemonade last "loaded" it
+/// at), else its context_length. Only a positive whole number counts. Mirrors Python
+/// catalog_context_window.
+GAIA_API int catalogContextWindow(const json& entry);
+
+/// The user's max_context_tokens from GAIA's config.json, or 0 when windows are not capped.
+/// @throws std::runtime_error when it is neither 0 nor a whole number from 8,192 to 16,777,216
+GAIA_API int savedContextCap();
+
+/// A hosted model's window from what its catalogue lists (`listed`, 0 = none, then
+/// kHostedDefaultWindow), limited to `cap` when above 0.
+GAIA_API int hostedWindowFor(int listed, int cap);
 
 /// True when two Lemonade model ids name the same model: case, surrounding
 /// spaces and a leading "user." are ignored, and an empty id matches nothing.
@@ -408,5 +428,16 @@ private:
     std::function<void(const ToolCall&)> toolCallCallback_;
     HttpClient http_;
 };
+
+/// modelId's entry in `client`'s catalogue: GET /models/{id}, else the whole catalogue. A json
+/// null when the server answered without one, nullopt when neither request was answered.
+/// With client.debug(), each failed request is printed to stderr after `logTag`.
+GAIA_API std::optional<json> catalogEntry(LemonadeClient& client, const std::string& modelId,
+                                          const std::string& logTag = "[Lemonade]");
+
+/// The window modelId gets when a hosted provider serves it and nobody chose one:
+/// hostedWindowFor(its catalogue window, savedContextCap()). Asks the server on every call;
+/// Agent::hostedContextWindow asks once per model.
+GAIA_API int hostedContextWindow(LemonadeClient& client, const std::string& modelId);
 
 } // namespace gaia

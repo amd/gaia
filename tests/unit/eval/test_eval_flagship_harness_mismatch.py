@@ -193,12 +193,12 @@ def _compare_step() -> str:
     raise AssertionError("the compare step is gone from eval_flagship.yml")
 
 
-def test_the_dispatch_harness_input_defaults_to_gaiapy():
+def test_the_dispatch_harness_input_defaults_to_gaiacpp():
     doc = _workflow()
     on = doc.get("on") or doc.get(True)
     harness = on["workflow_dispatch"]["inputs"]["harness"]
-    assert harness["default"] == "gaiapy"
-    assert harness["options"] == ["gaiapy", "gaiacpp"]
+    assert harness["default"] == "gaiacpp"
+    assert harness["options"] == ["gaiacpp", "gaiapy"]
 
 
 def test_the_dispatch_harness_reaches_the_scorecards_harness_pin():
@@ -207,7 +207,7 @@ def test_the_dispatch_harness_reaches_the_scorecards_harness_pin():
         s for s in doc["jobs"]["lanes"]["steps"] if s.get("id") == "build"
     )
     assert lanes_step["env"]["EVAL_HARNESS"] == (
-        "${{ github.event_name == 'workflow_dispatch' && inputs.harness || 'gaiapy' }}"
+        "${{ github.event_name == 'workflow_dispatch' && inputs.harness || 'gaiacpp' }}"
     )
     assert doc["jobs"]["agent-eval"]["env"]["EVAL_HARNESS"] == (
         "${{ needs.lanes.outputs.harness }}"

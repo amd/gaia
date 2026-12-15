@@ -132,10 +132,11 @@ def test_a_signal_kill_is_named_as_one(manager, caplog_warnings, monkeypatch):
 
 
 def test_a_deliberate_stop_never_warns(manager, caplog_warnings, monkeypatch):
-    lemonade_embedded._SPAWNED[PID] = SimpleNamespace(
-        pid=PID, poll=lambda: None, returncode=None
-    )
     killed = []
+    # Running until stop kills it, as a real child is.
+    lemonade_embedded._SPAWNED[PID] = SimpleNamespace(
+        pid=PID, poll=lambda: 0 if killed else None, returncode=None
+    )
     identities = iter(["own", "other"])
     monkeypatch.setattr(EmbeddedLemonade, "_identify", lambda *a: next(identities))
     monkeypatch.setattr(EmbeddedLemonade, "status", _unresponsive)

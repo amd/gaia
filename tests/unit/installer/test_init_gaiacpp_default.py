@@ -127,6 +127,24 @@ def test_a_failed_download_is_loud_and_never_switches_to_gaiapy(
     # Nothing was switched for the user.
     assert GaiaConfig.load().flagship_agent is None
     assert fetch.saved_flagship() == "gaiacpp"
+    # Setup's row says the release has no gaiacpp, not that the network failed.
+    assert cmd._agent_problem_kind == KIND_NO_RELEASE
+
+
+def test_an_unreachable_download_is_not_called_a_missing_release(
+    pc, gaiacpp, monkeypatch
+):
+    import requests
+
+    _, download = gaiacpp
+    try:
+        raise RuntimeError("could not reach github.com") from requests.ConnectionError()
+    except RuntimeError as exc:
+        download.side_effect = exc
+    cmd = _cmd()
+    monkeypatch.setattr(cmd, "_print_error", lambda *_: None)
+    cmd._ensure_native_flagship()
+    assert cmd._agent_problem_kind == "transient"
 
 
 def test_an_out_of_date_gaiacpp_stays_when_its_update_fails(pc, gaiacpp, monkeypatch):
