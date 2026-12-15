@@ -6,9 +6,9 @@ description: One-command install for the flagship GAIA agent and its Go terminal
 # Flagship Installer Plan
 
 <Note>
-**Status:** Mostly built, not yet released — this document was written *after* the
-architecture, so it's a record of what exists plus an honest gap list, not a
-from-scratch proposal.
+**Status:** Shipped. `npx @amd-gaia/gaia` installs released, hash-checked binaries. This
+document was written before the first release and *after* the architecture, so it's a
+record of what existed then plus a gap list, not a from-scratch proposal.
 **Issue:** [#2804](https://github.com/amd/gaia/issues/2804)
 **Branch:** `feat/gaia-flagship-agent-2804`
 **Scope:** the flagship `gaia` agent (`hub/agents/gaia/python/`) + the Go terminal UI
@@ -52,7 +52,7 @@ code for no reason. The remaining work is finishing what's here, not replacing i
 
 A user downloads one thing, runs it, and has a working `gaia` agent + terminal UI —
 no repo clone, no Python installed by hand, no venv. That's `npx @amd-gaia/gaia`
-today, once the release is cut (§9).
+today.
 
 ---
 
@@ -295,7 +295,7 @@ end-to-end:**
   A cold-cache freeze venv on those platforms could still cost the "several GB" this
   section originally warned about — the warm-cache result above is Windows-specific
   and machine-specific, not proof the cost claim was wrong in general.
-- **A live `npx @amd-gaia/gaia` run.** Can't — nothing is published yet (§9). The
+- **A live `npx @amd-gaia/gaia` run.** Not run when this was written, because nothing was published yet. The
   4,100+ lines of Go/Python/TypeScript unit and integration tests are real coverage
   of the logic (platform resolution, lock parsing, SHA-256 verification, lifecycle,
   the exit-code bug), but they mock the network layer; nothing here has proven the
@@ -305,16 +305,11 @@ end-to-end:**
 
 ## §9 Actual gaps
 
-### 9.1 Nothing is released yet
+### 9.1 First release (closed)
 
-`binaries.lock.json` still carries `PENDING-replace-with-real-sha256` placeholders
-for every platform — both the sidecar lane and the tui lane. The npm fetcher
-refuses to download against a placeholder (that's by design — an unverifiable binary
-should never be fetchable). Until someone with the `agent-publish` GitHub
-environment's approval rights tags `agent-pkg-gaia-v0.1.0` (which needs
-`terminal-hub` published first — §4), `npx @amd-gaia/gaia` doesn't work for anyone.
-`docs/guides/gaia.mdx` already says this plainly ("Coming Soon... Use the source path
-in the meantime") — that part of the docs is accurate, not a gap.
+`@amd-gaia/gaia` is on npm and `binaries.lock.json` carries a real SHA-256 for every
+platform. The npm fetcher still refuses to download against a placeholder hash, by
+design: an unverifiable binary should never be fetchable.
 
 ### 9.2 Signing — real, unaddressed, and worse here than in the Electron path
 

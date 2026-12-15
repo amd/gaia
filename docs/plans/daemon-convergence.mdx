@@ -6,7 +6,9 @@ icon: "arrows-to-circle"
 
 # One daemon, one agent, two thin clients
 
-> **Status:** Planned — implementation in progress
+> **Status:** Partly shipped. The four defects in §3 are fixed (steps 1 to 4a of §6).
+> Still open: the TUI catalog starts the flagship as a child process, and the messaging
+> bridge still owns an agent process of its own (steps 4b to 6).
 >
 > **Priority:** P1
 >
@@ -46,19 +48,24 @@ new work:
 | TUI daemon transport | `client/sse.go`, `client/factory.go` | Used today by the email agent |
 | Model-slot broker | `daemon/broker.py` | Leases, so two callers cannot race-evict a model |
 
-**What is missing is one line of catalog and three defects.** The flagship declares
-`TransportSubprocess` at `catalog.go:570`; the rest of this document is the three things
-that have to be true before flipping it is honest.
+**What is missing is the catalog flip.** The flagship still declares
+`TransportSubprocess` in `catalog.go`. The four defects that had to be fixed first are
+below, and are fixed.
 
 ---
 
-## 3. The three defects
+## 3. The four defects
+
+> **All four are fixed.** The text below describes the code as it was when this plan was
+> written.
 
 These are not "nice to have first". Each one is a feature the stdio path has and the HTTP
 path silently lacks, and shipping the flip without them is a regression dressed as
 architecture.
 
 ### 3.1 `gaia-agent --serve` does not work
+
+> **Fixed:** both console scripts point at `gaiapy.entry:main`, which dispatches `--serve`.
 
 `gaiapy/server.py:main()` is a dual-transport dispatcher — `--serve`/`--host`/`--port`
 runs HTTP, anything else runs stdio. But the console script points straight past it:
@@ -78,6 +85,8 @@ would have kept passing through this bug.
 
 ### 3.2 Claude is refused by the HTTP surface
 
+> **Fixed:** `/query` accepts the `claude` provider.
+
 ```python
 _ALLOWED_PROVIDERS = frozenset({"lemonade"})   # gaiapy/server.py:64
 ```
@@ -93,6 +102,8 @@ and keep the refusal for anything genuinely unsupported. The error that exists t
 good — it should become narrower, not disappear.
 
 ### 3.3 A live session cannot switch model, it can only be abandoned
+
+> **Fixed:** a retained session switches model in place. A 409 is left only for a switch that fails.
 
 The HTTP path already refuses this **loudly** — `server.py:560` returns a 409 saying a model
 cannot be switched on a live session and to start a new `session_id`. That is honest, and it
@@ -119,6 +130,9 @@ Reusing that machinery rather than writing a second switch is the point. Two imp
 of "move an agent onto a new client" is exactly the duplication this plan exists to remove.
 
 ### 3.4 The daemon transport cannot carry a tool approval at all
+
+> **Fixed:** `POST /query/{run_id}/tool_decision` and `/sessions/{session_id}/bypass` exist,
+> and the TUI's `SSEClient` uses both.
 
 **This is the largest gap and the plan originally missed it.** It is also the one that
 matters most, because it is the safety path: the flagship gates shell, file writes and code

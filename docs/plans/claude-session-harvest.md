@@ -1,6 +1,7 @@
 # Harvesting Claude Code sessions into GAIA evals and skills
 
-**Status:** Proposed
+**Status:** Partly shipped: reading and analyzing sessions (`src/gaia/factory/harvest/`) and
+`gaia eval sessions`. Skills distilled from sessions are still proposed
 **Date:** 2026-08-19
 **Target agent:** `ChatAgent` (`hub/agents/gaia/python/gaiapy/chat_agent.py`) — the flagship's base class
 **Milestone:** Agent Factory M2/M3
