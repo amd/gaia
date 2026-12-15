@@ -2766,6 +2766,54 @@ TEST_F(GaiacppSidecar, OutsideFileRaisesTheFolderCardAndDenyRefusesWithoutLeakin
     }
 }
 
+// "Always allow changing files in <folder>" answers for new files there too, though the chat can't
+// reach the folder. A file already there (its text is the user's) and a subfolder still ask.
+TEST_F(GaiacppSidecar, AlwaysAllowingChangesInAnOutsideFolderOpensItForNewFilesOnly) {
+    const fs::path outside = fs::canonical(root_ / "outside");
+    const fs::path secret = outside / "secret.txt";
+    fs::create_directories(outside / "deeper");
+    const auto call = [&](const char* tool, const json& args) {
+        mock().pushResponse(toolReply(tool, args));
+        mock().pushResponse(answerReply("ok"));
+    };
+    call("file_write", writeArgs(outside / "first.txt", "one"));
+    call("file_write", writeArgs(outside / "second.txt", "two"));
+    call("file_read", {{"path", secret.string()}});
+    call("file_edit", {{"path", secret.string()}, {"old_string", "no such text"}, {"new_string", "x"}});
+    call("file_write", writeArgs(outside / "deeper" / "third.txt", "three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({work_.string()});
+
+    {
+        Turn t(port_, queryBody("run-f1", "write it", {{"session_id", "chat-folder"}, {"allowed_paths", allowed}}));
+        auto place = t.waitEvent(isFolderCard);
+        ASSERT_TRUE(place) << t.describe();
+        ASSERT_EQ(decide("run-f1", "allow", (*place)["confirm_id"].get<std::string>())->status, 200);
+        auto write = t.waitEvent([](const json& e) {
+            return e.value("type", "") == "needs_confirmation" && e.value("action", "") == "file_write";
+        });
+        ASSERT_TRUE(write) << t.describe();
+        ASSERT_EQ(decide("run-f1", "always", (*write)["confirm_id"].get<std::string>())->status, 200);
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    ASSERT_FALSE(runTurn(*this, port_, "run-f2", "chat-folder", allowed, ""));
+    EXPECT_EQ(readFile(outside / "second.txt"), "two");
+
+    auto read = runTurn(*this, port_, "run-f3", "chat-folder", allowed, "deny");
+    ASSERT_TRUE(read) << "a read is not a change";
+    EXPECT_TRUE(isFolderCard(*read)) << read->dump();
+    auto edit = runTurn(*this, port_, "run-f5", "chat-folder", allowed, "deny");
+    ASSERT_TRUE(edit) << "an edit would open the file for a later read";
+    EXPECT_TRUE(isFolderCard(*edit)) << edit->dump();
+    auto deeper = runTurn(*this, port_, "run-f4", "chat-folder", allowed, "deny");
+    ASSERT_TRUE(deeper) << "the answer covered one folder, not those inside it";
+    EXPECT_TRUE(isFolderCard(*deeper)) << deeper->dump();
+    EXPECT_FALSE(fs::exists(outside / "deeper" / "third.txt"));
+    for (const auto& body : mock().receivedBodies()) {
+        EXPECT_EQ(body.find("outside secret 4471"), std::string::npos) << "the model must not see the refused file";
+    }
+}
+
 // GAIA_AUTO_APPROVE_TOOLS, as the gaia_* eval lanes start the sidecar: a write in the chat's folder
 // runs with no card, a command that changes things is refused with no card, and a folder outside
 // is still put to the person, whose no holds. The Python agent does the same.

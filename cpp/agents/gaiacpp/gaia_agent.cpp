@@ -759,15 +759,25 @@ void GaiaAgent::registerTools() {
                             {"executed", false}};
             }
         }
+        // A new file only: opening one that exists would let a later call read it. Judged where the write
+        // lands, so a folder link pointed elsewhere since the answer is asked about.
+        const auto newFileGranted = [this, &tool](const std::string& landsAt) {
+            if (tool.name != "file_write" || !allowedToolsStore()) return false;
+            std::error_code ec;
+            if (fs::symlink_status(fs::u8path(landsAt), ec).type() != fs::file_type::not_found) return false;
+            const std::string key = standingGrantKey(tool, {{"path", landsAt}});
+            return !key.empty() && allowedToolsStore()->isAlwaysAllowed(key);
+        };
         // Asks the user about each outside place the call names; "" once it may run.
-        const auto openOutside = [this, &ws](const std::function<Workspace::Outside()>& judge) -> std::string {
+        const auto openOutside = [this, &ws, &newFileGranted](const std::function<Workspace::Outside()>& judge) -> std::string {
             std::string asked;
             for (;;) {
                 const Workspace::Outside out = judge();
                 if (out.refusal.empty()) return "";
                 if (!askPathAccess_ || out.askPath.empty() || out.askPath == asked) return out.refusal;
                 asked = out.askPath;
-                if (!askPathAccess_(asked)) {
+                const bool opened = openGrantedPath_ && newFileGranted(asked) && openGrantedPath_(asked);
+                if (!opened && !askPathAccess_(asked)) {
                     return "Refused: the user did not allow GAIA to use " + asked +
                            ". Don't ask again or reach it another way this turn. Tell the user what you "
                            "could not do without it. That no is for this turn only: if the user asks for it "
@@ -1196,6 +1206,10 @@ void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)>
     if (workspace_ && askPathAccess_) {
         workspace_->setRemedy("That location can't be opened from this chat: if the user needs it, tell them so.");
     }
+}
+
+void GaiaAgent::setGrantedPathOpener(std::function<bool(const std::string& path)> open) {
+    openGrantedPath_ = std::move(open);
 }
 
 bool GaiaAgent::preApprovableShellCommand(const std::string& command) const {

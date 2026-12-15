@@ -1782,6 +1782,30 @@ TEST_F(GaiacppStdio, AWriteOutsideTheFolderAsksForTheFolderAndAllowOpensItForThe
     EXPECT_EQ(count("needs_confirmation"), 3u);
 }
 
+TEST_F(GaiacppStdio, AlwaysAllowingChangesInAnOutsideFolderAsksNothingForItsNextFile) {
+    OutsideFolder outside(work_);
+    const fs::path dir = fs::canonical(outside.dir);
+    const fs::path second = dir / "second.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", (dir / "first.txt").string()}, {"content", "one"}}));
+    mock_.pushResponse(answer("Written."));
+    mock_.pushResponse(toolCall("file_write", {{"path", second.string()}, {"content", "two"}}));
+    mock_.pushResponse(answer("Written too."));
+    start();
+    ask("create it");
+    const json folder = waitFor("needs_confirmation", 1);
+    ASSERT_TRUE(isFolderPrompt(folder)) << folder.dump();
+    decide("allow", folder["confirm_id"]);
+    const json write = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(write.is_object());
+    decide("always", write["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    ask("and the next");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 2u);
+    EXPECT_TRUE(fs::exists(second));
+}
+
 TEST_F(GaiacppStdio, DenyingTheFolderPromptRefusesWithoutNamingAFlagTheTerminalUiLacks) {
     OutsideFolder outside(work_);
     const fs::path target = outside.dir / "new.txt";
