@@ -244,16 +244,8 @@ change applies from GAIA's next step, without a restart:
 - **Internet:** this is a filter, not a firewall. Turn it off and GAIA
   refuses recognised web, browser, connector, mailbox, Agent Hub and
   network-command tools (such as `git push`, `pip install` or `npx`).
-  Commands that talk only to this PC still run, with one exception on
-  Fast and light (`gaiacpp`): a shell fetch to a local or private address,
-  such as `curl http://localhost:3000`, is refused in every mode, internet
-  on or off, unless `GAIA_WEB_FETCH_ALLOW_PRIVATE=1` or that loopback host
-  is named in `GAIA_WEB_ALLOWED_HOSTS`. On Full-featured (`gaiapy`) the
-  same command asks once in Ask instead. The Fast and light shell check is
-  textual, with no DNS lookup, so single-label names such as
-  `curl http://devbox/` and public names that resolve to private addresses
-  are not caught by it; the web tools still resolve and refuse those.
-  Skill tools, scripts and commands that hide their destination
+  Commands that talk only to this PC, such as `curl http://localhost:3000`,
+  still run. Skill tools, scripts and commands that hide their destination
   may still reach the network because GAIA cannot inspect every operation.
   The message box says the chat is offline, with a button to turn it back on.
 - **Phone access:** turns mobile access on or off, shows the QR code, and
