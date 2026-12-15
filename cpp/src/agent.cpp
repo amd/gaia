@@ -2452,15 +2452,15 @@ std::string clippedArgs(const json& args) {
 
 namespace {
 // A tool's own deadline cut to the time left, less the room kept for the closing answer. Only the
-// tools whose units are known: bash_execute's timeout_ms (default 30 s) and wait_for_condition's
-// timeout in seconds (default 120 s). A default counts as given, so a tool left at its default
-// can't run past the limit either. Any other tool's arguments are untouched.
+// tools whose units are known: bash_execute's timeout_ms (default 30 s), and wait_for_condition's
+// and index_codebase's timeout in seconds (default 120 s each). A default counts as given, so a
+// tool left at its default can't run past the limit either. Any other tool's arguments are untouched.
 json withinTimeLimit(const std::string& tool, const json& args,
                      std::optional<std::chrono::steady_clock::time_point> deadline, double reserveSec,
                      std::chrono::steady_clock::time_point now) {
     if (!deadline || !args.is_object()) return args;
     const bool shell = tool == "bash_execute";
-    const bool wait = tool == "wait_for_condition";
+    const bool wait = tool == "wait_for_condition" || tool == "index_codebase";
     if (!shell && !wait) return args;
     const double left =
         std::chrono::duration<double>(*deadline - now).count() - reserveSec;

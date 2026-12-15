@@ -1919,13 +1919,24 @@ bool GaiaAgent::looksLikeWsl(const std::string& procVersion, bool inContainer, b
     return wslDistroNamed || (!inContainer && windowsDriveMounted);
 }
 
+namespace {
+// Kept in step with withinTimeLimit in src/agent.cpp, which cuts this default to a task's time left.
+constexpr int kIndexDefaultTimeoutSec = 120;
+constexpr int kIndexMaxTimeoutSec = 3600;
+}  // namespace
+
 void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
     ToolInfo index;
     index.name = "index_codebase";
     index.description =
         "Index a code project (default: the working folder) so search_code can find code by "
-        "meaning or keywords. Honors .gitignore and skips dependency and build folders.";
-    index.parameters = {{"path", ToolParamType::STRING, false, "Project folder."}};
+        "meaning or keywords. Honors .gitignore and skips dependency and build folders. Stops "
+        "at its time limit (default 120 s) and keeps what it indexed.";
+    index.parameters = {
+        {"path", ToolParamType::STRING, false, "Project folder."},
+        {"timeout", ToolParamType::INTEGER, false,
+         "Seconds to spend indexing, 1-" + std::to_string(kIndexMaxTimeoutSec) + " (default " +
+             std::to_string(kIndexDefaultTimeoutSec) + ")."}};
     index.policy = ToolPolicy::ALLOW;
     index.callback = [this, ws](const json& a) -> json {
         std::error_code ec;
@@ -1935,11 +1946,40 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
             if (!why.empty()) return {{"status", "error"}, {"error", why}};
         }
         if (!fs::is_directory(root, ec)) return {{"status", "error"}, {"error", "Not a folder: " + root}};
+        long long limitSec = kIndexDefaultTimeoutSec;
+        if (a.contains("timeout") && !a["timeout"].is_null()) {
+            const json& t = a["timeout"];
+            if (!t.is_number_integer() || t.get<long long>() < 1 || t.get<long long>() > kIndexMaxTimeoutSec) {
+                return {{"status", "error"},
+                        {"error", "index_codebase timeout must be a whole number of seconds from 1 to " +
+                                      std::to_string(kIndexMaxTimeoutSec) + ", got " + t.dump() + "."}};
+            }
+            limitSec = t.get<long long>();
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(limitSec);
         std::vector<std::string> failed;
-        const size_t chunks = code_->indexDirectory(root, &failed);
-        json out = {{"status", chunks ? "success" : "error"}, {"files", code_->files().size()},
-                    {"chunks", chunks}};
-        if (!chunks) out["error"] = "No source files found under " + root;
+        DirectoryIndexReport report;
+        const auto stop = [this, deadline] {
+            return isCancelled() || std::chrono::steady_clock::now() >= deadline;
+        };
+        const size_t chunks = code_->indexDirectory(root, &failed, stop, &report);
+        json out = {{"status", chunks && !report.stopped ? "success" : "error"},
+                    {"files", code_->files().size()}, {"chunks", chunks}};
+        if (report.stopped && isCancelled()) {
+            out["partial"] = true;
+            out["cancelled"] = true;
+            out["error"] = "index_codebase was stopped after " + std::to_string(report.filesAttempted) + " of " +
+                           std::to_string(report.filesFound) + " files; search_code covers only those.";
+        } else if (report.stopped) {
+            out["partial"] = true;
+            out["error"] = "index_codebase stopped at its " + std::to_string(limitSec) + " s time limit after " +
+                           std::to_string(report.filesAttempted) + " of " + std::to_string(report.filesFound) +
+                           " files under " + root + "; search_code covers only those. To index the rest, " +
+                           "call clear_code_index, then index_codebase with a larger timeout (up to " +
+                           std::to_string(kIndexMaxTimeoutSec) + " s), or index a smaller subfolder with path.";
+        } else if (!chunks) {
+            out["error"] = "No source files found under " + root;
+        }
         if (!failed.empty()) out["failed"] = failed;
         return out;
     };
