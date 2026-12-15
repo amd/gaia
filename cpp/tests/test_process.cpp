@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include "support/wait_until.h"
 #include <gtest/gtest.h>
@@ -1084,6 +1085,45 @@ TEST_F(ShellSessionTest, EnvironmentHoldsOnlyWhatACommandChanged) {
         EXPECT_NE(echoed.stdout_output.find("1"), std::string::npos);
     }
 }
+
+#ifdef _WIN32
+// The shell must land where the command check said `~` is, and the session must not report HOME as a change.
+TEST_F(ShellSessionTest, WithoutHomeTheShellGetsTheFolderTheCheckUses) {
+    const std::string bash = BashTools::detectShell();
+    if (bash.empty()) GTEST_SKIP() << "no bash on this machine";
+    const fs::path base = fs::canonical(freshDir("gaia-session-home-"));
+    const fs::path a = base / "drive home";
+    const fs::path b = base / "it's profile";
+    fs::create_directories(a);
+    fs::create_directories(b);
+    testsupport::EnvGuard home{"HOME"}, drive{"HOMEDRIVE"}, path{"HOMEPATH"}, profile{"USERPROFILE"};
+    const std::string full = a.u8string();
+    home.clear();
+    profile.set(b.u8string());
+
+    const auto landsIn = [&](const fs::path& expected) {
+        EXPECT_EQ(shellHomeFallback(), expected.generic_u8string());
+        ShellSession session(base.u8string(), bash);
+        const auto there = session.run("cd ~ && pwd -W && [ \"$PWD\" = \"$HOME\" ] && echo same", 30000);
+        EXPECT_NE(there.stdout_output.find(expected.generic_u8string()), std::string::npos) << there.stdout_output;
+        EXPECT_NE(there.stdout_output.find("same"), std::string::npos) << there.stdout_output;
+        EXPECT_EQ(session.environment().count("HOME"), 0u);
+    };
+    drive.set(full.substr(0, 2));
+    path.set(full.substr(2));
+    landsIn(a);
+    path.set("\\no\\such\\folder");
+    landsIn(b);
+    drive.clear();
+    path.clear();
+    landsIn(b);
+
+    home.set(a.u8string());
+    EXPECT_EQ(shellHomeFallback(), "") << "a HOME that is set is used as it is";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+#endif
 
 TEST(ShellSessionTempFiles, LeftoversOfDeadProcessesAreRemovedAndNothingElse) {
     const fs::path tmp = fs::temp_directory_path();
