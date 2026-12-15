@@ -356,6 +356,7 @@ A default run on a full-tier model offers 43 tools (`GET /health` from `gaiacpp 
 | Command-line tools | `check_cli_setup` | Free | Always |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
 | Other | `search_tools`, `read_tool_output` | Free | Always |
+| Other | `app_help` (answers questions about the GAIA app from its guides, compiled in) | Free | Always |
 | Other | `set_loop_state` | Free; refused outside a background goal run | Always |
 | MCP | `mcp_<server>_<tool>` | Ask, unless the server marks the tool read-only or `alwaysAllow` lists it | Only with `--mcp-config` |
 | MCP | `list_mcp_resources`, `read_mcp_resource` | Free | When a connected server offers resources |

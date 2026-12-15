@@ -540,6 +540,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/stdio_server.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
+        agents/gaiacpp/app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/gaia_setup.cpp
@@ -721,6 +722,8 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
+        agents/gaiacpp/app_help.cpp
+        tests/test_app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
