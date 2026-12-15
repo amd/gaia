@@ -80,6 +80,7 @@ on:
       - 'installer/**'
       - 'tui/**'
       - 'setup.py'
+      - 'MANIFEST.in'
       - 'pyproject.toml'
       # Repository files that individual unit tests read.
       - 'scripts/dev/**'
@@ -192,6 +193,7 @@ on:
       - 'installer/**'
       - 'tui/**'
       - 'setup.py'
+      - 'MANIFEST.in'
       - 'pyproject.toml'
       # Repository files that individual unit tests read.
       - 'scripts/dev/**'
