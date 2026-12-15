@@ -4072,13 +4072,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (gateJson.contains("choices") && gateJson["choices"].is_array() && !gateJson["choices"].empty()) {
                 const auto& msg = gateJson["choices"][0]["message"];
                 if (msg.contains("content") && msg["content"].is_string()) {
-                    std::string gateText = stripReasoning(msg["content"].get<std::string>());
-                    const size_t openBrace = gateText.find('{');
-                    const size_t closeBrace = gateText.rfind('}');
-                    if (openBrace != std::string::npos && closeBrace != std::string::npos && closeBrace > openBrace) {
-                        gateText = gateText.substr(openBrace, closeBrace - openBrace + 1);
-                    }
-                    const json parsedGate = json::parse(gateText);
+                    const json parsedGate = json::parse(msg["content"].get<std::string>());
                     if (parsedGate.is_object() && parsedGate.contains("stages") && parsedGate["stages"].is_array()) {
                         for (const auto& entry : parsedGate["stages"]) {
                             if (!entry.is_string()) continue;
