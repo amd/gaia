@@ -3437,22 +3437,24 @@ constexpr SectionEntry kSections[] = {
          "gaia config set lemonade_idle_timeout_minutes 30\n"
          "```\n"
          "\n"
-         "The new value applies within seconds; no restart is needed.\n"
-         "\n"
-         "While its window is on screen, GAIA keeps its models loaded so every message\n"
-         "answers at once. A desktop app that sits in the tray or minimised gives that\n"
+         "The new value applies within seconds; no restart is needed.",
+     "",
+     ""},
+    {"agent_ui",
+     "Settings and troubleshooting \342\200\272 The model server \342\200\272 When GAIA's model server runs \342\200\272 When GAIA's model server runs, in full",
+     "GAIA doesn't load a model when it opens. The model loads when you pick it, or\n"
+         "with your first message, and the chat says \"Loading \342\200\246 into memory\" while it\n"
+         "waits. Once loaded, GAIA keeps it loaded while its window is on screen, so every\n"
+         "message after that answers at once. A desktop app that sits in the tray or minimised gives that\n"
          "memory back after 15 minutes without a request. Your next message loads the\n"
          "model again, which takes about as long as the first message after a start.\n"
          "Change the wait, or keep the models loaded with `0`:\n"
          "\n"
          "```bash\n"
          "gaia config set hidden_idle_unload_minutes 30\n"
-         "```",
-     "",
-     ""},
-    {"agent_ui",
-     "Settings and troubleshooting \342\200\272 The model server \342\200\272 When GAIA's model server runs \342\200\272 When GAIA's model server runs, in full",
-     "Only the desktop app does this. A window that is merely behind another\n"
+         "```\n"
+         "\n"
+         "Only the desktop app does this. A window that is merely behind another\n"
          "window counts as on screen, and so does GAIA open in a browser tab or in\n"
          "`gaia-cli`: those keep their models for as long as they run. A scheduled run or\n"
          "a phone on mobile access counts as a request, so it restarts the wait.\n"
