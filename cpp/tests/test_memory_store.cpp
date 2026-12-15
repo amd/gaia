@@ -1242,16 +1242,18 @@ TEST(MemoryStoreTest, ForgetEverythingAsksUnlessTheUserAskedForIt) {
     EXPECT_EQ(m.count(), 1u);
 
     // Asking to forget one thing, or to delete something else, is not consent to a full wipe.
-    for (const char* other : {"Forget my address.", "Remove the temp files in this folder."}) {
+    for (const char* other : {"Forget my address.", "Remove the temp files in this folder.",
+                              "Forget all about the meeting.", "Delete the data in this spreadsheet.",
+                              "Clear the data."}) {
         typed = other;
         EXPECT_NE(reg.executeTool("forget_everything", json::object())["status"], "cleared") << other;
     }
-    EXPECT_EQ(asked.size(), 3u);
+    EXPECT_EQ(asked.size(), 6u);
     EXPECT_EQ(m.count(), 1u);
 
     typed = "Please forget everything you know about me.";
     EXPECT_EQ(reg.executeTool("forget_everything", json::object())["status"], "cleared");
-    EXPECT_EQ(asked.size(), 3u) << "the user's own request runs without a card";
+    EXPECT_EQ(asked.size(), 6u) << "the user's own request runs without a card";
     EXPECT_EQ(m.count(), 0u);
 }
 

@@ -1220,9 +1220,11 @@ bool messageAsks(std::string text, const std::regex& verb) {
 // A whole-memory wipe, not one fact: "forget my address" or "delete the temp files" must still ask.
 bool asksToForgetEverything(const std::string& userText) {
     static const std::regex verb(
-        R"(\bforget\s+(?:about\s+)?(?:everything|all)\b)"
-        R"(|\b(?:erase|delete|wipe|clear|remove)\s+(?:all\s+(?:of\s+)?)?(?:(?:my|your|the)\s+)?(?:whole\s+|entire\s+)?(?:memor(?:y|ies)|data)\b)"
-        R"(|\b(?:erase|delete|wipe|clear|remove)\s+everything\s+(?:you\s+)?(?:know|remember|have\s+(?:saved|stored))\b)",
+        R"(\bforget\s+(?:about\s+)?everything(?:\s+(?:you\s+(?:know|remember|have)|about\s+me)\b|\s*[.!]*\s*$))"
+        R"(|\bforget\s+all\s+(?:about\s+me\b|(?:of\s+)?(?:my|your)\s+memor(?:y|ies)\b))"
+        R"(|\b(?:erase|delete|wipe|clear|remove)\s+(?:all\s+(?:of\s+)?)?(?:my|your)\s+(?:whole\s+|entire\s+)?memor(?:y|ies)\b)"
+        R"(|\b(?:erase|delete|wipe|clear|remove)\s+all\s+(?:of\s+)?my\s+data\b)"
+        R"(|\b(?:erase|delete|wipe|clear|remove)\s+everything\s+(?:you\s+(?:know|remember|have\s+(?:saved|stored))|about\s+me)\b)",
         std::regex::icase);
     return messageAsks(userText, verb);
 }
