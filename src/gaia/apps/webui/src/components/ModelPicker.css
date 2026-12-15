@@ -347,3 +347,46 @@
 .run-mode-chip-wrap { display: inline-flex; align-items: center; gap: 2px; }
 /* The customize button is a chip with only an icon. */
 .composer-chip.run-mode-customize { padding-inline: 6px; }
+
+.run-mode-search-wrap {
+    position: sticky;
+    top: -4px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    padding: 4px 4px 6px;
+    margin: -4px -4px 2px;
+    background: var(--bg-card);
+    border-bottom: 1px solid var(--border-light);
+}
+
+.run-mode-search-icon {
+    position: absolute;
+    inset-inline-start: 12px;
+    color: var(--text-muted);
+    pointer-events: none;
+}
+
+.run-mode-search {
+    width: 100%;
+    height: 28px;
+    padding: 0 8px 0 28px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: var(--fs-label);
+    outline: none;
+}
+
+:root[dir="rtl"] .run-mode-search {
+    padding: 0 28px 0 8px;
+}
+
+.run-mode-search:focus {
+    border-color: var(--accent);
+}
+
+.run-mode-search::placeholder {
+    color: var(--text-muted);
+}
