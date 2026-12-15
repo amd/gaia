@@ -1,6 +1,6 @@
 ---
 name: reviewing-agent-ui
-description: Review the Agent UI by looking at it, in English first, on the real desktop app when it matters. Use before calling any change to src/gaia/apps/webui, the Electron shell, or user-facing backend strings done, and when asked to test, polish or check the UI. Covers which screens to open, what to look for in a right-to-left layout, the automated checks, and the false passes that let visible bugs ship.
+description: Review the Agent UI by looking at it, in English first, on the real desktop app when it matters. Use before calling any change to src/gaia/apps/webui, the Electron shell, or user-facing backend strings done, and when asked to test, polish or check the UI. Covers which screens to open, what to look for in each UI language, the automated checks, and the false passes that let visible bugs ship.
 ---
 
 # Reviewing the Agent UI
@@ -63,13 +63,20 @@ image and read it. Cover the states, not just the happy one:
 - light and dark
 - phone width (390 px)
 
-## 3. Arabic, when the change calls for it
+## 3. Other languages, when the change calls for it
 
-Arabic is lower priority than English. `npm run test:rtl` checks right-to-left layout
-on every scene in CI, so an ordinary fix needs no Arabic screenshots. Switch to Arabic
-in Settings → General and look by hand only when the change adds or reworks
-translations, touches layout direction (`dir`, logical CSS, `<bdi>`), or adds a new
-screen; release testing covers every screen in Arabic. When you do look:
+The UI ships English, German, Spanish (Latin America), Brazilian Portuguese and Arabic
+(`src/i18n/locales/`). English comes first; the other four share a lower priority, and
+Arabic is not ahead of the rest. An ordinary fix needs no screenshots in any of them.
+Switch language in Settings → General and look by hand only when the change adds or
+reworks translations, touches layout direction (`dir`, logical CSS, `<bdi>`), or adds
+a new screen. Pick the language the change risks:
+
+- **German** for length: its labels and buttons often run much longer than English, so check
+  for clipped buttons, wrapped tabs and truncated menu items.
+- **Spanish and Portuguese** for the same overflow, plus no English left behind.
+- **Arabic** for direction, the only right-to-left language. `npm run test:rtl` checks
+  it on every scene in CI. When you look at it by hand:
 
 | Check | Wrong looks like |
 |---|---|
@@ -87,7 +94,7 @@ The mirror bites in English: a `dir="auto"` label holding an Arabic filename sit
 the far right of its row unless it is pinned left. Check the English UI with an
 Arabic-named file too.
 
-Backend strings are a real source of English in Arabic mode: banners, step lines,
+Backend strings are a real source of leftover English in every language: banners, step lines,
 chat titles and error messages. Check them, not just the labels in the locale file.
 
 ## 4. Use the real app when the shell is involved
@@ -110,7 +117,7 @@ something tested in the real app when the run was a browser preview.**
 
 ## 5. Report what you saw
 
-List the screens and states you looked at, whether you looked at Arabic, and whether
+List the screens and states you looked at, which languages you looked at, and whether
 it was the browser preview or the packaged app. Say what you didn't look at. If the person spots
 a bug you passed, treat it as a gap in this checklist or in `test:rtl` and close it in
 the same change.
