@@ -58,7 +58,11 @@ type ownServer struct {
 	mu       sync.Mutex
 	models   []string
 	refused  []string
-	writeTo string
+	writeTo  string
+	script   []*scriptedTurn
+	requests [][]chatMessage
+	// fresh, when set, is the server of a PC with no model on it yet.
+	fresh *freshCatalog
 }
 
 type chatMessage struct {
@@ -127,6 +131,9 @@ func startOwnServer(t *testing.T) *ownServer {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		path := strings.TrimPrefix(regexp.MustCompile(`^/(api/)?v\d+`).ReplaceAllString(r.URL.Path, ""), "")
+		if s.fresh != nil && s.fresh.answer(w, r, path) {
+			return
+		}
 		switch {
 		case path == "/health":
 			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "version": version, "model_loaded": ownServerModel,
@@ -162,7 +169,13 @@ func (s *ownServer) chat(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.models = append(s.models, body.Model)
 	target := s.writeTo
+	script := s.script
+	s.requests = append(s.requests, body.Messages)
 	s.mu.Unlock()
+	if script != nil {
+		s.playScript(w, r, script, body.Model, body.Stream, body.Messages)
+		return
+	}
 
 	// The first message that asks for the write starts that turn; a tool result
 	// after it means the write was already tried.
@@ -223,6 +236,17 @@ func (l *liveTUI) say(message string) {
 // home: the running server's port and key, and the model that was chosen.
 func writeGaiaRecord(t *testing.T, s *ownServer) {
 	t.Helper()
+	home := writeServerRecord(t, s)
+	config, _ := json.Marshal(map[string]string{"default_model": ownServerModel})
+	if err := os.WriteFile(filepath.Join(home, ".gaia", "config.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeServerRecord writes only the running server's port and key: GAIA's
+// Lemonade is installed and no model was chosen. It returns the home.
+func writeServerRecord(t *testing.T, s *ownServer) string {
+	t.Helper()
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
@@ -236,10 +260,61 @@ func writeGaiaRecord(t *testing.T, s *ownServer) {
 	if err := os.WriteFile(filepath.Join(dir, "state.json"), state, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	config, _ := json.Marshal(map[string]string{"default_model": ownServerModel})
-	if err := os.WriteFile(filepath.Join(home, ".gaia", "config.json"), config, 0o600); err != nil {
-		t.Fatal(err)
+	return home
+}
+
+// startNativeTUI boots the terminal UI on the real gaiacpp, in folder work, with
+// server as GAIA's own model server, and returns once the chat takes a message.
+func startNativeTUI(t *testing.T, server *ownServer, work string) *liveTUI {
+	t.Helper()
+	native := realNativeAgent(t)
+	tui := startLiveTUIWith(t, func(root.FlagshipModel) root.FlagshipModel {
+		onlyNativeAgentOnPath(t, native)
+		t.Chdir(work)
+		writeGaiaRecord(t, server)
+		return nativeFlagship(t)
+	})
+	tui.call(http.MethodPost, "/resize", map[string]any{"cols": 120, "rows": 46})
+	tui.waitFor(map[string]any{"state": map[string]any{"view": control.ViewChat}})
+	tui.waitFor(map[string]any{"contains": "Ask anything"})
+	return tui
+}
+
+// onlyNativeAgentOnPath leaves gaiacpp the only GAIA program on PATH, and
+// nothing in the environment that names a model server or a key.
+func onlyNativeAgentOnPath(t *testing.T, native string) {
+	t.Helper()
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
 	}
+	path := t.TempDir()
+	copyProgram(t, native, filepath.Join(path, catalog.NativeAgentBinary+suffix))
+	if runtime.GOOS == "windows" {
+		path += string(os.PathListSeparator) + filepath.Join(os.Getenv("SystemRoot"), "System32")
+	} else {
+		path += string(os.PathListSeparator) + "/usr/bin" + string(os.PathListSeparator) + "/bin"
+	}
+	t.Setenv("PATH", path)
+	for _, name := range []string{"LEMONADE_BASE_URL", "LEMONADE_API_KEY", "GAIA_BASE_URL", "GAIA_API_KEY", "GAIA_HOME", "GAIA_CONFIG_FILE"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	// The whole agent on every runner: automatic features would make a small one run Light.
+	t.Setenv("GAIA_HARNESS_RAM_GB", "64")
+}
+
+// nativeFlagship is the launch gaia-cli makes when gaiacpp is the agent program.
+func nativeFlagship(t *testing.T) root.FlagshipModel {
+	t.Helper()
+	cat, _, err := catalog.ForFlagship(catalog.NativeAgentBinary)
+	if err != nil {
+		t.Fatalf("selecting gaiacpp: %v", err)
+	}
+	agent := cat.Get(catalog.FlagshipID)
+	return root.NewFlagshipModel(*agent, false).WithCatalog(cat).
+		WithLocalPreflight(preflight.LocalOptions{Binary: agent.BinaryPath}).
+		WithPreflight(nil, preflight.Options{ReadyHold: time.Millisecond})
 }
 
 // The real gaiacpp as the terminal UI's agent on an installed GAIA: no address
@@ -248,13 +323,7 @@ func writeGaiaRecord(t *testing.T, s *ownServer) {
 // and a write outside the folder raises the folder prompt before anything is
 // written (#8826, #8858).
 func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(t *testing.T) {
-	native := realNativeAgent(t)
-	suffix := ""
-	if runtime.GOOS == "windows" {
-		suffix = ".exe"
-	}
-	programs := t.TempDir()
-	copyProgram(t, native, filepath.Join(programs, catalog.NativeAgentBinary+suffix))
+	realNativeAgent(t)
 
 	// Lemonade's standard port, where a gaiacpp that never read GAIA's record looks.
 	var strays []string
@@ -276,38 +345,7 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside.txt")
 	server.writeOutside(outside)
 
-	tui := startLiveTUIWith(t, func(root.FlagshipModel) root.FlagshipModel {
-		path := programs
-		if runtime.GOOS == "windows" {
-			path += string(os.PathListSeparator) + filepath.Join(os.Getenv("SystemRoot"), "System32")
-		} else {
-			path += string(os.PathListSeparator) + "/usr/bin" + string(os.PathListSeparator) + "/bin"
-		}
-		t.Setenv("PATH", path)
-		t.Chdir(work)
-		// Nothing names the server: not the harness's stub, not a key.
-		for _, name := range []string{"LEMONADE_BASE_URL", "LEMONADE_API_KEY", "GAIA_BASE_URL", "GAIA_API_KEY", "GAIA_HOME", "GAIA_CONFIG_FILE"} {
-			t.Setenv(name, "")
-			os.Unsetenv(name)
-		}
-		// The whole agent on every runner: automatic features would make a small one run Light.
-		t.Setenv("GAIA_HARNESS_RAM_GB", "64")
-		writeGaiaRecord(t, server)
-
-		cat, _, err := catalog.ForFlagship(catalog.NativeAgentBinary)
-		if err != nil {
-			t.Fatalf("selecting gaiacpp: %v", err)
-		}
-		agent := cat.Get(catalog.FlagshipID)
-		return root.NewFlagshipModel(*agent, false).WithCatalog(cat).
-			WithLocalPreflight(preflight.LocalOptions{Binary: agent.BinaryPath}).
-			WithPreflight(nil, preflight.Options{ReadyHold: time.Millisecond})
-	})
-
-	tui.call(http.MethodPost, "/resize", map[string]any{"cols": 120, "rows": 46})
-	tui.waitFor(map[string]any{"state": map[string]any{"view": control.ViewChat}})
-	tui.waitFor(map[string]any{"contains": "Ask anything"})
-
+	tui := startNativeTUI(t, server, work)
 	// 1. The first message is answered by GAIA's own server.
 	tui.say("Say hello.")
 	tui.waitFor(map[string]any{"contains": "Hello from GAIA's own server."})
