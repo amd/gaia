@@ -6,6 +6,7 @@ Builds `gaia-<version>-darwin-<arch>.pkg`, which installs these command-line too
 | --- | --- |
 | `/usr/local/bin/gaia-cli` | 0755 |
 | `/usr/local/bin/gaia-agent` | 0755 |
+| `/usr/local/bin/gaia-agent.install.json` | 0644 |
 | `/usr/local/bin/gaiacpp` (Apple silicon package only) | 0755 |
 | `/usr/local/share/doc/gaia-cli/LICENSE.md` | 0644 |
 
@@ -43,6 +44,7 @@ so the order matters):
 
 ```bash
 sudo rm -f /usr/local/bin/gaia-cli /usr/local/bin/gaia-agent /usr/local/bin/gaiacpp
+sudo rm -f /usr/local/bin/gaia-agent.install.json
 sudo rm -rf /usr/local/share/doc/gaia-cli
 sudo pkgutil --forget ai.amd.gaia.terminal-hub
 sudo pkgutil --forget ai.amd.gaia.terminal-hub.docs
@@ -66,7 +68,9 @@ All four arguments are required.
 - `--payload` is a directory that already contains two executables named
   `gaia-cli` and `gaia-agent` (no extension), `core/` (the frozen `gaia` and its
   `_internal` folder) and `LICENSE.md`. The script copies them; it does not build
-  them. A `gaiacpp` there, the native agent `gaia-cli` runs in place of
+  them. The `gaia-agent.install.json` that `fetch_gaiapy.py` writes beside
+  `gaia-agent` is installed next to it, and a record that does not match
+  `gaia-agent` stops the build: GAIA's daemon would refuse that agent. A `gaiacpp` there, the native agent `gaia-cli` runs in place of
   `gaia-agent`, is packaged too; only Apple silicon has one. The core is its own component, installed to `/usr/local/lib/gaia` and
   linked as `/usr/local/bin/gaia`. A missing `LICENSE.md` is a hard error — every
   package GAIA ships carries the licence. `--without-core` leaves the core out, as
@@ -138,6 +142,9 @@ codesign --force --options runtime --timestamp \
 ```
 
 `--options runtime` (the hardened runtime) is required for notarization.
+Signing `gaia-agent` here changes its SHA-256, so it no longer matches its
+install record and `build-pkg.sh` refuses it; sign it before the Agent Hub
+publishes it, so the lock and the record both describe the signed binary.
 
 `notarytool submit --wait` exits 0 even when Apple returns `Invalid` — it reports
 *completion*, not acceptance. The build parses the JSON status instead of

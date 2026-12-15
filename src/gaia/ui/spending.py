@@ -162,6 +162,13 @@ def set_limit(db, usd: Optional[float]) -> None:
     db.set_setting(LIMIT_SETTING, None if usd is None else f"{usd:.2f}")
 
 
+def lowers_limit(current: Optional[float], usd: Optional[float]) -> bool:
+    """Whether setting the limit to *usd* keeps spending at or under *current*."""
+    if usd is None:
+        return current is None
+    return current is None or usd <= current
+
+
 def allow_this_month(db) -> None:
     db.set_setting(ALLOWED_MONTH_SETTING, current_month())
 
@@ -327,7 +334,9 @@ def limit_refusal(db, model_id: Optional[str]) -> Optional[str]:
     report = month_report(db)
     if report["state"] != "reached":
         return None
-    name = "Fireworks AI" if provider == "fireworks" else "the AMD LLM Gateway"
+    from gaia.llm.inference_location import provider_phrase
+
+    name = provider_phrase(provider)
     return (
         f"This month's cloud chats have cost about ${report['total_usd']:.2f} at "
         f"list price, which reaches your ${report['limit_usd']:.2f} monthly limit, "

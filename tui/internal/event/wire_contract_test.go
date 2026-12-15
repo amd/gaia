@@ -67,6 +67,8 @@ func TestCanonicalEventStructsMatchTheSharedFixture(t *testing.T) {
 		CanonicalTypeFinal:             CanonicalFinalEvent{},
 		CanonicalTypeError:             CanonicalErrorEvent{},
 		CanonicalTypeContextUsage:      CanonicalContextUsageEvent{},
+		CanonicalTypeDraft:             CanonicalDraftEvent{},
+		CanonicalTypeSpeed:             CanonicalSpeedEvent{},
 	}
 	if len(structs) != len(f.Events) {
 		t.Errorf("the TUI knows %d canonical types, the fixture lists %d", len(structs), len(f.Events))

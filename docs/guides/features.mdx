@@ -1,0 +1,160 @@
+---
+title: "Features: Light, Balanced, Full"
+description: "Choose how much of the GAIA agent runs. GAIA picks for your PC; Light keeps chat, files, code and the web and uses far less memory."
+icon: "sliders"
+---
+
+<Info>
+  **Source:** [`src/gaia/harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json) · [`src/gaia/harness_modes.py`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.py) · [`src/gaia/ui/routers/harness.py`](https://github.com/amd/gaia/blob/main/src/gaia/ui/routers/harness.py)
+</Info>
+
+On a PC with 8 or 16 GB, GAIA's extras cost memory you may want for other apps.
+**Features** lets you choose how much of the agent runs. Out of the box GAIA
+chooses for your PC, and you can override it.
+
+| Mode | What runs | For |
+|---|---|---|
+| **Automatic** | GAIA picks Light, Balanced or Full for this PC | The default |
+| **Light** | Chat, files, code, the shell and the web | PCs with little memory, or when you only need the essentials |
+| **Balanced** | Light, plus memory across chats, document search and skills | Most laptops |
+| **Full** | Everything, including pictures, music, read-aloud and helper agents | PCs with memory to spare |
+
+Start from a mode, then turn single parts on or off. The Agent UI, the
+terminal app and `gaia config` share the setting.
+
+## How Automatic chooses
+
+- By installed RAM: 16 GB or less is **Light**, up to 32 GB is **Balanced**,
+  more is **Full**.
+- Chat model is Qwen3.5 2B (either build) on a PC with 32 GB or less: **Light**.
+  On a larger PC it changes nothing.
+- Chat runs on a cloud model: never below **Balanced**. The PC's memory is not
+  spent on a model, so memory, document search and skills stay.
+- RAM can't be read: **Full**.
+
+On Windows, installed RAM includes memory handed to an integrated GPU. Elsewhere
+it is the RAM the OS can use, so on Linux a large BIOS GPU carve-out is not
+counted. For testing, `GAIA_HARNESS_RAM_GB` replaces the reading.
+
+When an earlier launch ran Full and Automatic now picks Light or Balanced,
+the app and the terminal app show a one-time notice, name what is off, and offer
+to turn everything on. A first launch on Light or Balanced does not show this
+notice; check Settings › Features or `/features` to see which parts are off.
+
+Whichever mode you choose, the one GAIA would pick is marked **Recommended**
+in Settings, with the reason, and `/features` in the terminal app names it.
+
+## Change it
+
+<Tabs>
+  <Tab title="Agent UI">
+    Open **Settings › Features**, pick **Automatic**, **Light**, **Balanced** or
+    **Full**, or open **Customize** to switch a part. The page says what each
+    part does and about how much memory turning it off saves.
+  </Tab>
+  <Tab title="Terminal app">
+    ```
+    /features              what runs now, with an explanation of each part
+    /features light        choose a mode (light, balanced or full)
+    /features auto         let GAIA choose again
+    /features off web      turn one part off (or on)
+    /features reset        back to the mode as shipped
+    ```
+    See the [terminal app guide](/guides/tui).
+  </Tab>
+  <Tab title="Command line">
+    ```bash
+    gaia config set harness_mode light
+    gaia config set harness_mode auto       # also: default, or empty
+    gaia config set harness_parts '{"memory": true}'
+    ```
+    `harness_parts` holds the parts you switched, relative to the mode in use.
+  </Tab>
+</Tabs>
+
+A change applies from the next message, in any chat. GAIA restarts the agent in
+the background and unloads what is no longer needed. It refuses the change
+(409) while a chat is answering or setup is running; let it finish or stop it,
+then try again.
+
+## The parts
+
+| Part | Turning it off |
+|---|---|
+| Memory | Nothing is remembered between chats |
+| Document search | Adding or re-indexing documents is refused, documents attached to a chat are not indexed, the background re-index waits, and the search model is unloaded. Documents already in your library stay and come back when you turn it on |
+| Image reading | GAIA stops reading pictures and scans, and chat moves to a text-only build of the model (see below) |
+| Web | Web tools are withheld |
+| Skills | Skills are not listed, suggested or loaded |
+| Pictures and sound | Picture, music, sound-effect, read-aloud and transcription tools are withheld (Python agent only) |
+| Helper agents | The native agent works alone (native agent only) |
+| Full-size model server | A compact model server: one slot, a smaller cache, a 32K window |
+
+A part that one agent doesn't have is marked in Settings. Which parts each mode
+turns on is `modes` in
+[`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json).
+
+### Image reading
+
+With image reading off, chat runs on a **text-only build** of the same model:
+the same file, registered with the model server without the vision projector.
+Nothing extra is downloaded. It exists for Qwen3.5 2B and 4B, and saves about
+1.0 GB. GAIA swaps only once the original is downloaded and the model server
+has registered the text-only build; until then chat stays on the normal build
+and Settings says why. Turning image reading back on moves chat back.
+
+Models with no text-only build (Gemma, Qwen4) save no memory when it is off,
+but GAIA still stops reading images.
+
+### Document search
+
+Turning it off unloads the search (embedding) model, about 0.8 GB, unless
+Memory still needs it on the Python agent.
+
+### Compact model server
+
+With **Full-size model server** off, llama.cpp starts with one slot and a
+smaller cache, and the window is capped at 32K unless you chose a size in
+Settings or set `GAIA_CTX_SIZE`. NPU (FastFlowLM) models are not affected.
+About 1.1 GB less.
+
+### The native agent
+
+[gaiacpp](/cpp/gaia-agent) gets launch flags for parts that are off:
+`--no-memory`, `--no-documents`, `--no-vision`, `--no-web`, `--no-skills` and
+`--max-helpers 0`.
+
+A gaiacpp older than GAIA does not know the newer flags and would refuse to
+start on them, so GAIA passes only the flags its `--help` lists and logs which
+parts stay on in the agent until `gaia init` updates it.
+
+## What it saves
+
+These are measurements with Qwen3.5 2B on a Radeon 8060S, not guarantees.
+Settings shows the figure for your chat model and agent.
+
+| Change | Memory saved |
+|---|---|
+| Image reading off (Qwen3.5 2B or 4B) | about 1.0 GB |
+| Compact model server | about 1.1 GB |
+| Search model unloaded | about 0.8 GB |
+| Light, in total | about 2.9 GB |
+
+In Light the model server takes 2.3 GB when it loads and up to 2.9 GB in a long
+chat, against 4.4 to 4.7 GB in Full. The whole app in Light (window, backend,
+agent and model) stayed under 4.0 GB across a 100-turn test.
+Light also shortens the Python agent's prompt, so each turn has less to read.
+
+If something could not be unloaded, or chat stayed on the normal build, the
+Agent UI says so and the rest of the change still applies.
+
+Agent evals pin `harness_mode` to `full` (`util/run_eval_lane.py`), so scorecards
+measure the whole agent.
+
+## Related
+
+- [Agent UI settings](/guides/agent-ui/settings)
+- [Terminal app](/guides/tui)
+- [gaiacpp, the native agent](/cpp/gaia-agent)
+- [Memory](/guides/memory)
+- [API: `/api/harness`](/sdk/sdks/agent-ui)

@@ -233,13 +233,14 @@ def test_a_load_without_ctx_size_sends_no_args(client):
 def test_the_embedder_keeps_its_own_args(client, monkeypatch):
     monkeypatch.setattr(lc, "manages_embedder_backend", lambda _m: True)
     monkeypatch.setattr(client, "_default_llamacpp_backend", lambda: "vulkan")
+    monkeypatch.setattr(client, "_token_tables_go_on_gpu", lambda _backend: True)
     _, bodies = _load(
         client,
         lc.DEFAULT_EMBEDDING_MODEL,
         [_entry("embeddinggemma-300m-GGUF", llamacpp_args=USER_ARGS)],
         ctx_size=2048,
     )
-    assert bodies[0]["llamacpp_args"] == EMBEDDER_LLAMACPP_ARGS
+    assert bodies[0]["llamacpp_args"] == lc.with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS)
 
 
 def test_slot_count_reads_one_slot_from_the_users_args(client):
@@ -448,3 +449,33 @@ def test_retries_off_still_remembers_the_crash(client):
         client, STOCK, [_entry(STOCK)], status=500, body=CRASH, ctx_size=65536
     )
     assert bodies == []
+
+
+# ── A token table too big for one Vulkan buffer stays in RAM ─────────────────
+
+
+@pytest.fixture
+def vulkan_gpu(client, monkeypatch):
+    monkeypatch.setattr(client, "_token_tables_go_on_gpu", lambda _backend: True)
+    return client
+
+
+@pytest.mark.parametrize(
+    "model", ["Qwen4-35B-A3B-GGUF", "user.Qwen4-35B-A3B-GGUF", "qwen4-35b-a3b-gguf"]
+)
+def test_qwen4_loads_without_its_token_tables_on_the_gpu(vulkan_gpu, model):
+    # Its 11.5 GB per_layer_token_embd matches the override and exceeds the buffer limit.
+    _, bodies = _load(vulkan_gpu, model, [_entry("Qwen4-35B-A3B-GGUF")], ctx_size=65536)
+    assert bodies[0]["llamacpp_args"] == CHAT_LLAMACPP_ARGS
+    assert "token_embd" not in bodies[0]["llamacpp_args"]
+
+
+def test_other_models_keep_their_token_tables_on_the_gpu(vulkan_gpu):
+    _, bodies = _load(vulkan_gpu, STOCK, [_entry(STOCK)], ctx_size=65536)
+    assert bodies[0]["llamacpp_args"] == lc.with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
+
+
+def test_a_name_that_only_contains_qwen4_keeps_the_gpu_tables(vulkan_gpu):
+    model = "Qwen4-35B-A3B-GGUF-UD-Q8_K_XL"
+    _, bodies = _load(vulkan_gpu, model, [_entry(model)], ctx_size=65536)
+    assert bodies[0]["llamacpp_args"] == lc.with_gpu_token_embd(CHAT_LLAMACPP_ARGS)

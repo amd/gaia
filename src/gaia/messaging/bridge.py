@@ -27,6 +27,7 @@ and ``tests/unit/messaging/test_bridge.py`` pins its absence.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -36,7 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Set
 
 from gaia.logger import get_logger
-from gaia.stream_timeout import DEFAULT_STREAM_TIMEOUT_SECONDS, stream_timeout_from_env
+from gaia.stream_timeout import stream_timeout_from_env
 
 log = get_logger(__name__)
 
@@ -60,6 +61,13 @@ def written_file_path(tool: str, args: Any) -> Optional[str]:
     raw = args.get("file_path") or args.get("path")
     return raw if isinstance(raw, str) else ""
 
+
+#: Tells the agent which front-end it serves; without it the agent answers as
+#: the terminal app. Contract with ``gaiapy.stdio.SURFACE_ENV``.
+SURFACE_ENV = "GAIA_AGENT_SURFACE"
+
+#: A chat app on the user's phone: neither the desktop app nor the terminal app.
+MESSAGING_SURFACE = "messaging"
 
 #: Discriminator marking a stdin line as control rather than a query.
 #: Contract with ``gaiapy.stdio.CONTROL_KEY``.
@@ -97,11 +105,6 @@ NEEDS_CONFIRMATION = "needs_confirmation"
 #: Console script installed by the ``gaia-agent-gaia`` wheel
 #: (``[project.scripts] gaia-agent = "gaiapy.entry:main"``).
 DEFAULT_AGENT_BINARY = "gaia-agent"
-
-#: How long a turn may go without progress before it is stopped: the Agent
-#: UI's window, set by the same ``GAIA_STREAM_TIMEOUT``. A running tool or a
-#: pending approval is not idle; each has its own deadline.
-DEFAULT_TURN_IDLE_SECONDS = float(DEFAULT_STREAM_TIMEOUT_SECONDS)
 
 #: How many times one channel restarts a wedged agent within
 #: ``RESTART_WINDOW_SECONDS`` before it gives up.
@@ -272,6 +275,18 @@ class StreamThrottle:
         return self._last_flush_ok
 
 
+def _prune_old_transcripts() -> None:
+    """Delete transcripts past ``chat_retention_days`` before a new one starts."""
+    from gaia import chat_retention
+    from gaia.config import GaiaConfigError
+
+    try:
+        chat_retention.prune_transcripts(chat_retention.retention_days())
+    except (chat_retention.RetentionError, GaiaConfigError, OSError) as e:
+        # Old transcripts staying a little longer must not stop the chat.
+        log.error("Chat retention: %s", e)
+
+
 class AgentChannel:
     """One long-lived ``gaia-agent`` child, driven one turn at a time.
 
@@ -372,7 +387,10 @@ class AgentChannel:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                env=self._env,
+                env={
+                    **(os.environ if self._env is None else self._env),
+                    SURFACE_ENV: MESSAGING_SURFACE,
+                },
                 text=True,
                 bufsize=1,
                 encoding="utf-8",
@@ -397,6 +415,7 @@ class AgentChannel:
                 "This AgentChannel is already started. Build a second channel "
                 "rather than starting one twice."
             )
+        _prune_old_transcripts()
         self._proc = self._spawn()
         self._start_reader(self._proc)
         self._writer = threading.Thread(

@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-#include "lower_ascii.h"
+#include "text_util.h"
 
 #include <nlohmann/json.hpp>
 
@@ -27,6 +27,7 @@ namespace gaia {
 
 using json = nlohmann::json;
 using detail::lowerAscii;
+using detail::programName;
 
 namespace {
 bool urlIsLocal(const std::string& url) {
@@ -492,7 +493,17 @@ std::vector<ShellToken> shellTokens(const std::string& line) {
             }
             continue;
         }
-        if (c == '\'' || c == '"') {
+        // A comment, as a POSIX shell reads one: a # that starts a word (after a blank, a separator or
+        // the start; not after a carriage return, which bash reads as part of a word) to the end of the
+        // line, which still ends the command. cmd.exe has no comments, so one holding cmd's operators
+        // (# x & curl ...), or a # after a parenthesis, is read as words; text given to cmd /c is read
+        // with no comments at all (if 1==2 (echo #) else (python -c ...)).
+        const char before = i == 0 ? '\n' : line[i - 1];
+        const bool startsComment = c == '#' && !inWord && std::strchr(" \t\n;&|", before) != nullptr;
+        const size_t eol = startsComment ? (std::min)(line.find('\n', i), line.size()) : 0;
+        if (startsComment && line.substr(i, eol - i).find_first_of("&|<>^%\r") == std::string::npos) {
+            i = eol - 1;
+        } else if (c == '\'' || c == '"') {
             quote = c;
             inWord = true;
         } else if (c == '^') {
@@ -574,19 +585,6 @@ std::vector<ShellToken> shellTokens(const std::string& line) {
     }
     flush();
     return out;
-}
-
-// The program a word runs: folders and a Windows suffix dropped, lowercased.
-std::string programName(const std::string& word) {
-    std::string name = lowerAscii(word.substr(word.find_last_of("/\\") + 1));
-    for (const char* ext : {".exe", ".cmd", ".bat", ".com"}) {
-        const size_t n = std::strlen(ext);
-        if (name.size() > n && name.compare(name.size() - n, n, ext) == 0) {
-            name.resize(name.size() - n);
-            break;
-        }
-    }
-    return name;
 }
 
 // The language an interpreter runs, or "" when `name` is not one.
@@ -1014,14 +1012,17 @@ bool inlineCodeGoesOnline(const std::string& line, CodeScan& scan, int depth, bo
             i = j - 1;
             continue;
         }
-        // cmd /c "..." and /k run the string after them as a command line of their own.
+        // cmd /c "..." and /k run the string after them as a command line of their own (//c is how
+        // Git Bash passes /c). cmd.exe has no comments, so its # is read as any other character.
         if (name == "cmd") {
             for (size_t j = i + 1; isWordToken(tokens, j) && tokens[j].text.size() > 1 && tokens[j].text[0] == '/';
                  ++j) {
                 const std::string flag = lowerAscii(tokens[j].text);
-                if (flag != "/c" && flag != "/k") continue;
-                if (isWordToken(tokens, j + 1) && commandLineGoesOnline(tokens[j + 1].text, scan, depth + 1, piped)) {
-                    return true;
+                if (flag != "/c" && flag != "/k" && flag != "//c" && flag != "//k") continue;
+                if (isWordToken(tokens, j + 1)) {
+                    std::string text = tokens[j + 1].text;
+                    std::replace(text.begin(), text.end(), '#', '_');
+                    if (commandLineGoesOnline(text, scan, depth + 1, piped)) return true;
                 }
                 break;
             }
@@ -1237,11 +1238,6 @@ bool commandLineGoesOnline(const std::string& line, CodeScan& scan, int depth, b
     }
     return clonesRemoteRepository(line, depth);
 }
-std::string loweredCode(const std::string& code) {
-    std::string lower;
-    for (const char c : code) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    return lower;
-}
 
 bool holdsAny(const std::string& lower, std::initializer_list<const char*> words) {
     return std::any_of(words.begin(), words.end(), [&](const char* w) { return lower.find(w) != std::string::npos; });
@@ -1249,7 +1245,7 @@ bool holdsAny(const std::string& lower, std::initializer_list<const char*> words
 
 // True when code decodes text and then runs it: what it connects to is not in its own text.
 bool decodesAndRuns(const std::string& code) {
-    const std::string lower = loweredCode(code);
+    const std::string lower = detail::lowerAscii(code);
     return holdsAny(lower, {"exec(", "eval(", "__import__(", "compile(", "new function(", "instance_eval"}) &&
            holdsAny(lower, {"b64decode", "base64", "fromhex", "codecs.", "atob(", "unhexlify", "marshal.", "rot13"});
 }
@@ -1257,7 +1253,7 @@ bool decodesAndRuns(const std::string& code) {
 // True when a script starts a program that reaches another computer, named as a quoted word or a
 // word of a command line of its own: subprocess.run(['curl', ...]), os.system("wget ...").
 bool spawnsNetworkProgram(const std::string& code) {
-    const std::string lower = loweredCode(code);
+    const std::string lower = detail::lowerAscii(code);
     if (!holdsAny(lower, {"subprocess", "os.system", "os.popen", "child_process", "system(", "popen(", "spawn(",
                           "exec(", "`", "shell_exec", "passthru("})) {
         return false;
@@ -1298,7 +1294,7 @@ std::string guardedRouteOnline(const std::string& asked, const std::map<std::str
     for (const auto& line : judged.resolvedLines) {
         if (decodesAndRuns(line)) return "which decodes text and runs it, so GAIA can't tell whether it goes online";
         // Code that starts another program and holds a web address.
-        if (holdsAny(loweredCode(line), {"subprocess", "os.system", "os.popen", "child_process", "system(", "popen(",
+        if (holdsAny(detail::lowerAscii(line), {"subprocess", "os.system", "os.popen", "child_process", "system(", "popen(",
                                          "spawn(", "exec(", "shell_exec", "passthru(", "execsync("}) &&
             mentionsRemoteUrl(line)) {
             return "which starts another program with a web address in hand";
@@ -1391,7 +1387,19 @@ bool offlineLineGoesOnline(const std::string& asked) {
 
 std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::map<std::string, std::string>& shellEnv,
                             const std::string& shellCwd) {
-    if (tool.name != "bash_execute" || !args.is_object() || !args.contains("command") ||
+    if (tool.name == "web_search") {
+        return "Web access is off for this run, so GAIA didn't run web_search. "
+               "Answer from what is on this PC, or say what you could not check.";
+    }
+    if (tool.name == "web_fetch") {
+        const std::string url = args.value("url", "");
+        if (!urlIsLocal(url)) {
+            return "Web access is off for this run, so GAIA didn't run web_fetch. "
+                   "Answer from what is on this PC, or say what you could not read.";
+        }
+        return "";
+    }
+    if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||
         !args["command"].is_string()) {
         return "";
     }
@@ -1420,12 +1428,17 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
     const std::string& name = tool.name;
     const std::string why = "The internet is off for this chat, so GAIA didn't run ";
     if (tool.mcpServer) return why + "the " + *tool.mcpServer + " connector. Turn the internet on to use it.";
+    if (name == "web_search") {
+        return "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
+    }
     if (name == "web_fetch") {
         const std::string url = args.value("url", "");
-        if (!urlIsLocal(url)) return why + "web_fetch. Turn the internet on to read web pages.";
+        if (!urlIsLocal(url)) {
+            return "The internet is off for this chat, so GAIA didn't open that web page. Turn the internet on to read web pages.";
+        }
         return "";
     }
-    if (name == "bash_execute") {
+    if (isShellTool(name)) {
         const std::string asked = args.value("command", "");
         const std::string unchecked = tooLongToCheck(asked);
         if (!unchecked.empty()) return why + unchecked;
@@ -1435,6 +1448,13 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
         });
         if (!route.empty()) return why + "`" + asked.substr(0, 80) + "`, " + route + ".";
         return "";
+    }
+    // Every install reaches a package index (winget, brew, apt), as the Python agent judges it.
+    if (name == "install_cli") {
+        const auto named = args.is_object() ? args.find("binary") : args.end();
+        const std::string binary = named != args.end() && named->is_string() ? named->get<std::string>() : "";
+        return why + (binary.empty() ? std::string("the install") : "the install of " + binary.substr(0, 80)) +
+               ", which downloads it. Turn the internet on to install it.";
     }
     // Tools that fetch whatever URL they're handed.
     if ((name == "transcribe_audio" || name == "analyze_image") && anyRemoteUrl(args)) {

@@ -412,16 +412,6 @@ def _kr_raw_delete(username: str) -> None:
         ) from e
 
 
-def _kr_clear_chunks(username: str, *, for_delete: bool = False) -> None:
-    """Best-effort removal of any leftover chunk slots for ``username``."""
-    idx = 0
-    while (
-        _kr_raw_get(_chunk_username(username, idx), for_delete=for_delete) is not None
-    ):
-        _kr_raw_delete(_chunk_username(username, idx))
-        idx += 1
-
-
 def _parse_manifest(raw: str) -> Optional[tuple[int, Optional[str]]]:
     """Parse ``<SENTINEL><count>[:<crc>]`` → ``(count, crc)``. ``None`` if the
     manifest is malformed. ``crc`` is ``None`` for a legacy count-only manifest."""
@@ -471,18 +461,6 @@ def _kr_legacy_get(username: str, *, for_delete: bool = False) -> Optional[str]:
         # mid-rewrite left slots and manifest out of sync. Fail safe.
         return None
     return value
-
-
-def _kr_legacy_delete(username: str) -> None:
-    """Delete a legacy (possibly chunked) raw OS keyring entry and its chunks."""
-    raw = _kr_raw_get(username, for_delete=True)
-    _kr_raw_delete(username)
-    if raw is not None and raw.startswith(_CHUNK_SENTINELS):
-        parsed = _parse_manifest(raw)
-        count = parsed[0] if parsed else 0
-        for idx in range(count):
-            _kr_raw_delete(_chunk_username(username, idx))
-    _kr_clear_chunks(username, for_delete=True)
 
 
 def _kr_sweep_chunks_from(username: str, start: int) -> None:
@@ -761,12 +739,6 @@ def peek_connection(
 def _forward_recovery_username(provider: str) -> str:
     """Keyring slot for an interrupted forwarded-connection save."""
     return f"recovery:forward:{provider}"
-
-
-def has_forward_recovery(provider: str) -> bool:
-    """Whether a previous forwarded save left a recovery marker."""
-    verify_keyring_backend()
-    return _kr_get(_forward_recovery_username(provider)) is not None
 
 
 def forward_recovery_slot(provider: str) -> Optional[str]:

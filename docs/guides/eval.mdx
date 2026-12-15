@@ -165,7 +165,7 @@ gaia eval agent --category rag_quality
 
 ### 3. Run the Full Benchmark
 
-Run all scenarios across every category (91 scenarios in 12 categories at the time of writing):
+Run every scenario in every category:
 
 ```bash
 gaia eval agent
@@ -200,6 +200,13 @@ Check for structural limitations without making any LLM calls:
 ```bash
 gaia eval agent --audit-only
 ```
+
+The audit reads the Agent UI's limits (relayed history size, message
+truncation, whether tool results persist in history, whether the agent persists
+between messages), lists the scenarios those limits would block, and
+recommends changes. A limit the backend doesn't set (history is sized to the
+model's context window) is reported as `unknown`. Run it before the full
+benchmark to separate architecture limits from model quality.
 
 ---
 
@@ -258,44 +265,51 @@ Each turn is scored across 7 dimensions. The overall score is a weighted sum:
 
 ### Sample Output
 
+The shape of `summary.md` (counts and scores elided):
+
 ```
-# GAIA Agent Eval -- eval-20260322-143000
-**Model:** claude-sonnet-4-6
+# GAIA Agent Eval -- eval-<timestamp>
+**Model:** claude-opus-5
 
 ## Summary
-- Total: 54 scenarios
-- Passed: 34 / Failed: 4 / Blocked: 2
-- Skipped: 14 (real-world docs not on disk)
-- Pass rate (judged): 85%
-- Avg score: 7.4/10
+- Total: <n> scenarios
+- Passed: <n> / Failed: <n> / Blocked: <n>
+- Skipped: <n> (real-world docs not on disk)
+- Pass rate (judged): <pct>
+- Avg score: <score>/10
 
 ## By Category
 | Category         | Pass | Fail | Avg Score |
 |------------------|------|------|-----------|
-| rag_quality      | 5    | 1    | 7.2       |
-| context_retention| 3    | 1    | 6.8       |
+| rag_quality      | <n>  | <n>  | <score>   |
 ```
 
 ---
 
 ## Scenario Categories
 
-The benchmark includes 91 scenarios across 12 categories (counts as of this writing — the runner discovers scenarios dynamically, so totals grow as new YAML is added):
+Each subdirectory of `eval/scenarios/` is a category, and the runner discovers
+scenarios from it on every run, so the suite grows as YAML is added. The
+general-purpose categories:
 
-| Category | Count | What It Tests |
-|----------|:-----:|---------------|
-| `memory` | 25 | Cross-session persistence, fact accumulation, conflict resolution, temporal recall |
-| `real_world` | 19 | Real PDFs, XLSX, 10-K filings, RFC specs, datasheets |
-| `mcp_reliability` | 10 | Tool-call reliability: parameter passing, conditional tool use, multi-step chains |
-| `rag_quality` | 8 | Factual extraction, hallucination resistance, negation handling, CSV/table data |
-| `web_system` | 6 | Clipboard, desktop notifications, webpage fetching, system info |
-| `tool_selection` | 5 | Correct tool usage, smart discovery, multi-step planning |
-| `context_retention` | 4 | Cross-turn recall, pronoun resolution, multi-document context |
-| `adversarial` | 3 | Empty files, large documents (>100k tokens), topic switching |
-| `personality` | 3 | Concise responses, no sycophancy, honest limitations |
-| `vision` | 3 | Screenshot capture, VLM integration |
-| `error_recovery` | 3 | Graceful handling of missing files, empty results, vague requests |
-| `captured` | 2 | Golden-path replays from real user sessions |
+| Category | What It Tests |
+|----------|---------------|
+| `memory` | Cross-session persistence, fact accumulation, conflict resolution, temporal recall |
+| `real_world` | Real PDFs, XLSX, 10-K filings, RFC specs, datasheets |
+| `mcp_reliability` | Tool-call reliability: parameter passing, conditional tool use, multi-step chains |
+| `rag_quality` | Factual extraction, hallucination resistance, negation handling, CSV/table data |
+| `web_system` | Clipboard, desktop notifications, webpage fetching, system info |
+| `tool_selection` | Correct tool usage, smart discovery, multi-step planning |
+| `context_retention` | Cross-turn recall, pronoun resolution, multi-document context |
+| `adversarial` | Empty files, large documents (>100k tokens), topic switching |
+| `personality` | Concise responses, no sycophancy, honest limitations |
+| `vision` | Screenshot capture, VLM integration |
+| `error_recovery` | Graceful handling of missing files, empty results, vague requests |
+| `captured` | Golden-path replays from real user sessions |
+
+The `gaia_*` categories (`gaia_core`, `gaia_files`, `gaia_rag`, `gaia_honesty` and
+others) cover the flagship agent's own tool surface; see
+[Flagship gaia-agent categories](/guides/eval-scenarios#flagship-gaia-agent-categories).
 
 CI runs all of these except `vision` and `web_system`, which read the runner's
 own screen, windows and clipboard into a scorecard that uploads as a public
@@ -326,12 +340,12 @@ gaia eval agent --compare eval/results/run_A/scorecard.json eval/results/run_B/s
 The comparison shows per-scenario deltas, regressions (PASS to FAIL), and improvements (FAIL to PASS).
 
 <Warning>
-`--save-baseline` overwrites `eval/results/baseline.json`, which is committed to the
-repository. It writes the new scorecard whenever the flag is set, even for a run
+`--save-baseline` overwrites `eval/results/baseline.json`, a local file that git
+ignores. It writes the new scorecard whenever the flag is set, even for a run
 where every scenario fails or errors, and the command still exits 0. Only pass
-it after a run you've checked, and review
-`git diff eval/results/baseline.json` before committing. If a bad run replaced it,
-restore it with `git checkout -- eval/results/baseline.json`.
+it after a run you've checked. With no saved baseline, a one-path `--compare`
+fails; pass both paths instead. GAIA's committed flagship baselines are
+`tests/fixtures/eval_baselines/gaia-flagship/scorecard_<category>.json`.
 </Warning>
 
 ### Auto-Fix Mode
@@ -436,8 +450,8 @@ On the subscription path, token counts and `total_cost_usd` come from the CLI's 
     Complete flag reference for `gaia eval agent`
   </Card>
 
-  <Card title="Agent Eval Benchmark" icon="microscope" href="/eval">
-    Deep-dive into architecture, scoring pipeline, and fix mode internals
+  <Card title="How a scenario runs" icon="microscope" href="/reference/eval#how-a-scenario-runs">
+    Architecture, scoring pipeline, and fix mode internals
   </Card>
 </CardGroup>
 

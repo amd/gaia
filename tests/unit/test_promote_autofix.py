@@ -175,6 +175,10 @@ def test_a_dispatch_can_start_auto_fix_and_nothing_else():
     for name, job in wf["jobs"].items():
         if name in ("auto-fix", "request-account-switch"):
             continue
+        if name == "auto-fix-publish":
+            # Runs only after auto-fix, so it inherits auto-fix's event gate.
+            assert job["needs"] == "auto-fix"
+            continue
         assert "github.event_name ==" in job["if"], name
         assert "workflow_dispatch" not in job["if"], name
 

@@ -1,9 +1,10 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { AgentActivity } from '../AgentActivity';
+import { AgentActivity, failureText, toolRowText } from '../AgentActivity';
+import { translator } from '../../i18n/useT';
 import type { AgentStep } from '../../types';
 
 vi.mock('../../services/api');
@@ -223,4 +224,76 @@ it('names a declined call in a folded summary', () => {
     const summary = screen.getByRole('button', { name: /^Read file, you declined a step$/ });
     expect(summary.querySelector('.lucide-ban')).not.toBeNull();
     expect(summary.querySelector('.lucide-circle-check')).toBeNull();
+});
+
+it('summarizes automation tools in past tense and gives completed rows past-tense labels with Clock/Bell icons', () => {
+    const steps: AgentStep[] = [
+        { ...step('list_automations'), id: 1, narration: 'Listing automations' },
+        { ...step('create_automation'), id: 2, narration: 'Creating automation' },
+        { ...step('edit_automation'), id: 3, narration: 'Editing automation' },
+        { ...step('pause_automation'), id: 4, narration: 'Pausing automation' },
+        { ...step('resume_automation'), id: 5, narration: 'Resuming automation' },
+        { ...step('remove_automation'), id: 6, narration: 'Removing automation' },
+    ];
+    const { container } = render(<AgentActivity steps={steps} isActive={false} />);
+
+    const summary = screen.getByRole('button', { name: /^Listed automations, created automation, edited automation and 3 more$/ });
+    fireEvent.click(summary);
+    for (const expected of [
+        'Listed automations',
+        'Created automation',
+        'Edited automation',
+        'Paused automation',
+        'Resumed automation',
+        'Removed automation',
+    ]) {
+        expect(screen.getByText(expected)).toBeInTheDocument();
+    }
+    const icons = [...container.querySelectorAll('.flow-tool-left .step-glyph > svg')].map((svg) => svg.getAttribute('class') ?? '');
+    expect(icons.filter((c) => c.includes('lucide-clock'))).toHaveLength(5);
+    expect(icons.filter((c) => c.includes('lucide-bell'))).toHaveLength(1);
+    expect(container.querySelector('.flow-tool .lucide-wrench')).toBeNull();
+});
+
+it('keeps an in-progress automation row in present tense until it finishes', () => {
+    render(<AgentActivity steps={[{ ...step('edit_automation', true), narration: 'Editing automation' }]} isActive={true} />);
+
+    expect(screen.getByText('Editing automation')).toBeInTheDocument();
+});
+
+it('shows short "Searching web failed" on a collapsed failed search_web row and full reason when expanded', () => {
+    const reason = "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
+    const failedSearch: AgentStep = {
+        ...step('search_web', false, false),
+        narration: 'Searching web: boiling point of water',
+        result: reason,
+    };
+    render(<AgentActivity steps={[failedSearch]} isActive={false} />);
+
+    const rowBtn = screen.getByRole('button');
+    expect(rowBtn).toHaveTextContent('Searching web: boiling point of water');
+    expect(rowBtn).toHaveTextContent('Searching web failed');
+    expect(rowBtn).not.toHaveTextContent("didn't search the web");
+
+    fireEvent.click(rowBtn);
+    expect(screen.getByText(reason)).toBeInTheDocument();
+});
+
+it('keeps Arabic bracketed glosses unnested on failed search_web rows', () => {
+    const tAr = translator('ar');
+    const text = failureText({ ...step('search_web', false, false), result: 'offline' }, tAr);
+    expect(text).toContain('Searching web failed');
+    expect(text).not.toMatch(/\([^)]*\(/);
+});
+
+it('reads a finished command in past tense and keeps what it ran', () => {
+    const ran: AgentStep = { ...step('run_shell_command'), narration: 'Running command: echo hello-from-shell', result: 'hello-from-shell' };
+
+    expect(toolRowText(ran)).toBe('Ran command: echo hello-from-shell');
+    expect(toolRowText({ ...ran, active: true, success: undefined, result: undefined })).toBe('Running command: echo hello-from-shell');
+
+    const arabic = toolRowText(ran, translator('ar'));
+    expect(arabic).toContain('نفّذ أمرًا');
+    expect(arabic).toContain('echo hello-from-shell');
+    expect(arabic).not.toContain('Running');
 });

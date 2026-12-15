@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/chunking.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -87,7 +88,7 @@ bool isPythonUpper(unsigned cp) {
     return it != kUpperRanges && cp <= (it - 1)->last;
 }
 
-std::string strip(const std::string& s) {
+std::string stripUnicode(const std::string& s) {
     std::size_t begin = 0;
     while (begin < s.size()) {
         const CodePoint cp = codePointAt(s, begin);
@@ -152,29 +153,6 @@ std::vector<std::string> splitWhitespace(const std::string& s) {
     return out;
 }
 
-/// Python's str.split("\n"): keeps empty fields.
-std::vector<std::string> splitLines(const std::string& s) {
-    std::vector<std::string> lines;
-    std::size_t start = 0;
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '\n') {
-            lines.push_back(s.substr(start, i - start));
-            start = i + 1;
-        }
-    }
-    lines.push_back(s.substr(start));
-    return lines;
-}
-
-std::string join(const std::vector<std::string>& parts, const std::string& sep) {
-    std::string out;
-    for (std::size_t i = 0; i < parts.size(); ++i) {
-        if (i) out += sep;
-        out += parts[i];
-    }
-    return out;
-}
-
 void replaceAll(std::string& s, const std::string& from, const std::string& to) {
     if (from.empty()) return;
     std::size_t pos = 0;
@@ -182,14 +160,6 @@ void replaceAll(std::string& s, const std::string& from, const std::string& to) 
         s.replace(pos, from.size(), to);
         pos += to.size();
     }
-}
-
-/// ASCII-only lower-casing: locale-aware tolower() would corrupt UTF-8 bytes.
-std::string toLower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](char c) {
-        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-    });
-    return s;
 }
 
 // --------------------------------------------------------------------------
@@ -259,7 +229,7 @@ std::vector<std::string> splitParagraphs(const std::string& text) {
 
     std::vector<std::string> out;
     for (const auto& p : paragraphs) {
-        std::string s = strip(p);
+        std::string s = stripUnicode(p);
         if (!s.empty()) out.push_back(s);
     }
     return out;
@@ -268,12 +238,12 @@ std::vector<std::string> splitParagraphs(const std::string& text) {
 /// STEP 2 of _split_text_into_chunks: cut the document at markdown headers,
 /// horizontal rules, and title-shaped lines surrounded by whitespace.
 std::vector<std::string> splitSections(const std::string& text) {
-    const std::vector<std::string> lines = splitLines(text);
+    const std::vector<std::string> lines = detail::splitLines(text);
     std::vector<std::string> sections;
     std::vector<std::string> current;
 
     for (std::size_t i = 0; i < lines.size(); ++i) {
-        const std::string stripped = strip(lines[i]);
+        const std::string stripped = stripUnicode(lines[i]);
         bool isBoundary = false;
 
         if (!stripped.empty() && stripped[0] == '#') {
@@ -281,9 +251,9 @@ std::vector<std::string> splitSections(const std::string& text) {
         } else if (isHorizontalRule(stripped)) {
             isBoundary = true;
         } else if (!stripped.empty() && utf8Length(stripped) < 100 && i > 0) {
-            const bool prevEmpty = strip(lines[i - 1]).empty();
+            const bool prevEmpty = stripUnicode(lines[i - 1]).empty();
             const bool nextExists = i + 1 < lines.size();
-            const bool nextNotEmpty = nextExists && !strip(lines[i + 1]).empty();
+            const bool nextNotEmpty = nextExists && !stripUnicode(lines[i + 1]).empty();
             if (prevEmpty && nextNotEmpty) {
                 const char last = stripped.back();
                 const bool endsWithPunctuation =
@@ -295,14 +265,14 @@ std::vector<std::string> splitSections(const std::string& text) {
         }
 
         if (isBoundary && !current.empty()) {
-            sections.push_back(join(current, "\n"));
+            sections.push_back(detail::join(current, "\n"));
             current.assign(1, lines[i]);
         } else {
             current.push_back(lines[i]);
         }
     }
 
-    if (!current.empty()) sections.push_back(join(current, "\n"));
+    if (!current.empty()) sections.push_back(detail::join(current, "\n"));
     return sections;
 }
 
@@ -374,7 +344,7 @@ std::string extensionOf(const std::string& filePath) {
         slash == std::string::npos ? filePath : filePath.substr(slash + 1);
     const std::size_t dot = name.find_last_of('.');
     if (dot == std::string::npos || dot == 0) return "";
-    return toLower(name.substr(dot));
+    return detail::lowerAscii(name.substr(dot));
 }
 
 std::string supportedSummary() {
@@ -478,8 +448,8 @@ std::vector<std::string> withinBudget(const std::vector<std::string>& sentences,
             continue;
         }
         std::string piece;
-        for (const auto& line : splitLines(sentence)) {
-            const std::string row = strip(line);
+        for (const auto& line : detail::splitLines(sentence)) {
+            const std::string row = stripUnicode(line);
             if (row.empty()) continue;
             if (!piece.empty() && estimateTokens(piece) + estimateTokens(row) + 1 > budget) {
                 out.push_back(std::move(piece));
@@ -545,7 +515,7 @@ std::vector<std::string> splitIntoSentences(const std::string& text) {
     std::vector<std::string> sentences;
     for (auto& s : raw) {
         replaceAll(s, "<DOT>", ".");
-        std::string trimmed = strip(s);
+        std::string trimmed = stripUnicode(s);
         if (!trimmed.empty()) sentences.push_back(trimmed);
     }
     return sentences;
@@ -575,7 +545,7 @@ std::vector<std::string> splitTextIntoChunks(const std::string& text,
     std::size_t currentSize = 0;
 
     for (const auto& rawPara : paragraphs) {
-        const std::string para = strip(rawPara);
+        const std::string para = stripUnicode(rawPara);
         if (para.empty()) continue;
 
         const std::size_t paraTokens = estimateTokens(para);
@@ -586,7 +556,7 @@ std::vector<std::string> splitTextIntoChunks(const std::string& text,
                 const std::size_t sentenceTokens = estimateTokens(sentence);
 
                 if (currentSize + sentenceTokens > chunkSizeTokens && !currentChunk.empty()) {
-                    const std::string overlapText = join(currentChunk, " ");
+                    const std::string overlapText = detail::join(currentChunk, " ");
                     chunks.push_back(overlapText);
 
                     if (estimateTokens(overlapText) > overlapTokens) {
@@ -602,11 +572,11 @@ std::vector<std::string> splitTextIntoChunks(const std::string& text,
                 currentSize += sentenceTokens;
             }
         } else if (currentSize + paraTokens > chunkSizeTokens && !currentChunk.empty()) {
-            const std::string overlapText = join(currentChunk, " ");
+            const std::string overlapText = detail::join(currentChunk, " ");
             chunks.push_back(overlapText);
 
             currentChunk = splitWhitespace(lastNTokens(overlapText, overlapTokens));
-            currentSize = estimateTokens(join(currentChunk, " "));
+            currentSize = estimateTokens(detail::join(currentChunk, " "));
 
             currentChunk.push_back(para);
             currentSize += paraTokens;
@@ -616,7 +586,7 @@ std::vector<std::string> splitTextIntoChunks(const std::string& text,
         }
     }
 
-    if (!currentChunk.empty()) chunks.push_back(join(currentChunk, " "));
+    if (!currentChunk.empty()) chunks.push_back(detail::join(currentChunk, " "));
     return chunks;
 }
 
@@ -624,7 +594,7 @@ ExtractedText extractPlainTextFile(const std::string& filePath) {
     ExtractedText result;
     result.extension = extensionOf(filePath);
     result.format = classify(result.extension);
-    result.text = strip(decodeText(readFileBytes(filePath), filePath));
+    result.text = stripUnicode(decodeText(readFileBytes(filePath), filePath));
     return result;
 }
 
@@ -641,7 +611,7 @@ ExtractedText extractFile(const std::string& filePath) {
         ExtractedText result;
         result.extension = ext;
         result.format = classify(ext);
-        result.text = strip(custom(filePath));
+        result.text = stripUnicode(custom(filePath));
         return result;
     }
 
@@ -694,11 +664,11 @@ void registerExtractor(const std::string& extension, TextExtractor extractor) {
         throw std::invalid_argument("registerExtractor: extractor callback must not be empty");
     }
     std::lock_guard<std::mutex> lock(extractorMutex());
-    customExtractors()[toLower(extension)] = std::move(extractor);
+    customExtractors()[detail::lowerAscii(extension)] = std::move(extractor);
 }
 
 bool isSupportedExtension(const std::string& extension) {
-    const std::string ext = toLower(extension);
+    const std::string ext = detail::lowerAscii(extension);
     {
         std::lock_guard<std::mutex> lock(extractorMutex());
         if (customExtractors().count(ext)) return true;

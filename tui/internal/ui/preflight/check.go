@@ -212,6 +212,8 @@ type agentsBody struct {
 		PID          *int    `json:"pid"`
 		AgentVersion *string `json:"agent_version"`
 		APIVersion   *string `json:"api_version"`
+		// Program is the GAIA agent's program (gaiapy or gaiacpp); nil from a daemon that predates it.
+		Program *string `json:"program"`
 	} `json:"agents"`
 }
 
@@ -261,6 +263,26 @@ func checkSidecar(ctx context.Context, t Transport, cfg Config, rep *Report) Sta
 				conflict.Raw = row.Raw
 				return conflict.commit(rep)
 			}
+			other := otherProgram(cfg, a.Program)
+			if other != "" {
+				// This session talks to the Python agent: put the GAIA agent back on it.
+				if err := t.EnsureAgent(ctx, cfg.AgentID); err != nil {
+					var busy *daemon.ProgramBusyError
+					if errors.As(err, &busy) {
+						// Never cut off another window's answer: this session does not switch.
+						row.State, row.Line, row.Detail = StateFailed, other+" is answering in another window", busy.Detail
+						row.Remedy = Remedy{Action: "Press r once that answer finishes, or switch agents from that window."}
+						row.Raw = err.Error()
+						row.Disposition = status.DispositionHalt
+						return row.commit(rep)
+					}
+					d := l.Error("restart the "+cfg.AgentName+" agent on "+daemon.PythonProgram, err)
+					row.State, row.Line, row.Detail, row.Remedy, row.Raw =
+						StateFailed, "running "+other+", could not switch", d.Cause, d.AsRemedy(), err.Error()
+					row.Disposition = status.DispositionHalt
+					return row.commit(rep)
+				}
+			}
 			live := probeSidecarAnswers(ctx, t, cfg)
 			row.Raw = strings.TrimSpace(row.Raw + "\n\n" + live.trace)
 			if !live.answered {
@@ -275,6 +297,9 @@ func checkSidecar(ctx context.Context, t Transport, cfg Config, rep *Report) Sta
 			}
 			row.State = StateOK
 			row.Line = describeSidecar(a.AgentVersion, a.PID)
+			if other != "" {
+				row.Line = "restarted on " + daemon.PythonProgram + " (was " + other + ")"
+			}
 			return row.commit(rep)
 		}
 		row.State = StateFailed
@@ -297,6 +322,15 @@ func checkSidecar(ctx context.Context, t Transport, cfg Config, rep *Report) Sta
 	row.Detail = fmt.Sprintf("The background service has no agent registered as %q.", cfg.AgentID)
 	row.Remedy = unregisteredAgentRemedy(cfg.AgentID)
 	return row.commit(rep)
+}
+
+// otherProgram is the program the flagship runs when it is not the Python
+// agent this session talks to through the daemon, else "".
+func otherProgram(cfg Config, running *string) string {
+	if cfg.AgentID != "gaia" || running == nil || *running == "" || *running == daemon.PythonProgram {
+		return ""
+	}
+	return *running
 }
 
 // modeConflictRow answers the question the launch is about to ask the daemon:
@@ -749,7 +783,7 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 	// local model never uses it, so check the picked one instead. No window check:
 	// the sidecar's ctx describes the default, not the pick.
 	if cfg.Model != "" && gaiaLemonade.IsCloudID(body.Model.ID) {
-		row := checkLocalModelDownloaded(ctx, cfg.Model, model)
+		row := checkLocalModelDownloaded(ctx, body.Lemonade.BaseURL, cfg.Model, model)
 		setRow(rep, row)
 		return row.State, false
 	}
@@ -776,14 +810,15 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 
 	model.State = StateOK
 	model.Line = body.Model.ID
+	target := ctxTarget(realHostProbe())
 	switch {
 	case body.Model.CtxSize == nil || *body.Model.CtxSize <= 0:
 		// Not loaded right now, so there is no window to judge. `/init` reports
 		// only what the server says it loaded — never a config echo — so silence
 		// here is "not known yet", not "fine".
 		model.Line += " · downloaded, not loaded yet"
-	case *body.Model.CtxSize < profileCtxTarget():
-		markCtxShortfall(&model, *body.Model.CtxSize)
+	case *body.Model.CtxSize < target:
+		markCtxShortfall(&model, *body.Model.CtxSize, target)
 	default:
 		model.Line += fmt.Sprintf(" · %s context", humanCtx(*body.Model.CtxSize))
 	}
@@ -791,8 +826,8 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 	return model.State, false
 }
 
-// markCtxShortfall reports a model loaded into a smaller context window than this
-// machine's profile pins.
+// markCtxShortfall reports a model loaded into a smaller context window than
+// target, the one this machine's profile and the saved features ask for.
 //
 // This is a green row over a broken state: the row was green, the server was
 // healthy, short turns worked — and a document-sized request came back
@@ -819,8 +854,7 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 // short-loaded model comes back context_length_exceeded, which the user
 // feels. See internal/ui/status and RootModel's listener for what Halt does
 // with this once it leaves the row.
-func markCtxShortfall(model *Row, loaded int) {
-	target := profileCtxTarget()
+func markCtxShortfall(model *Row, loaded, target int) {
 	model.State = StateUnknown
 	model.Disposition = status.DispositionHalt
 	model.Line = fmt.Sprintf("%s · %s of %s context",

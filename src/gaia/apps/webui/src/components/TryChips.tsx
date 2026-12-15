@@ -4,7 +4,7 @@
 import { ArrowUpRight, ChefHat, Code, FileText, History, ListChecks, Mail, Receipt, ScrollText, Search } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import './StartCards.css';
-import { cardText } from './StartCards';
+import { cardPrompt, cardText } from './StartCards';
 import { useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
 import type { StartCard } from '../types';
@@ -62,7 +62,8 @@ export function TryChips({ cards = [], onPick, disabled, pending = false }: TryC
             {tasks.map((card) => {
                 const Icon = CARD_ICONS[card.skill] ?? ArrowUpRight;
                 const { title, note } = cardText(card, t);
-                const prompt = card.needs_input ? `${card.prompt.trimEnd()}…` : card.prompt;
+                const rawPrompt = cardPrompt(card, t);
+                const prompt = card.needs_input ? `${rawPrompt.trimEnd()}…` : rawPrompt;
                 return (
                     <button
                         key={card.skill}
@@ -70,7 +71,7 @@ export function TryChips({ cards = [], onPick, disabled, pending = false }: TryC
                         className="try-chip"
                         title={`${note}\n${prompt}`}
                         aria-label={`${title}: ${prompt}`}
-                        onClick={() => onPick(card.prompt)}
+                        onClick={() => onPick(rawPrompt)}
                         disabled={disabled}
                     >
                         <Icon size={14} aria-hidden="true" />

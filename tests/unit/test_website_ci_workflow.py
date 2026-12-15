@@ -91,3 +91,11 @@ def test_fixture_changes_rerun_both_workflows():
     for workflow in (WEBSITE_CI, INSTALLER_CI):
         paths = _workflow(workflow)[True]["pull_request"]["paths"]
         assert fixture in paths
+
+
+def test_deploy_changes_the_upload_so_railway_rebuilds():
+    """An unchanged upload reuses Railway's cached build, which never refetches releases."""
+    text = DEPLOY.read_text(encoding="utf-8")
+    stamp = text.index("> .deploy-stamp")
+    assert "GITHUB_RUN_ID" in text[text.rindex("- name:", 0, stamp) : stamp]
+    assert stamp < text.index("railway up --service website")

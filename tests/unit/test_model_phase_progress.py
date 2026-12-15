@@ -122,12 +122,12 @@ def test_a_call_opens_by_reading_the_request_and_a_load_interrupts_it():
     agent, backend = _agent_with_backend()
 
     agent._announce_model_call(after_tools=False)
-    backend.model_load_listener("Qwen3.6-35B-A3B-GGUF", "loading")
-    backend.model_load_listener("Qwen3.6-35B-A3B-GGUF", "loaded")
+    backend.model_load_listener("Qwen4-35B-A3B-GGUF", "loading")
+    backend.model_load_listener("Qwen4-35B-A3B-GGUF", "loaded")
 
     assert [c.args for c in agent.console.report_phase.call_args_list] == [
         ("reading", "Reading your request"),
-        ("loading_model", "Loading Qwen3.6-35B-A3B-GGUF into memory"),
+        ("loading_model", "Loading Qwen4-35B-A3B-GGUF into memory"),
         ("reading", "Reading your request"),
     ]
 

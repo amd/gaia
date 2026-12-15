@@ -83,7 +83,7 @@ def test_with_no_tested_reader_downloaded_it_still_names_gemma(config):
 
 
 def test_on_the_npu_reading_images_stays_off_with_qwen_downloaded(config):
-    config(default="gemma4-it-e4b-FLM")
+    config(default="qwen3-4b-FLM")
     assert lc.resolve_default_vision_model() is None
 
 
@@ -234,7 +234,7 @@ def test_an_image_file_with_no_tested_reader_on_disk_names_gemma(config, tmp_pat
 
 
 def test_indexing_on_the_npu_reads_no_images_with_qwen_on_disk(config, tmp_path):
-    config(default="gemma4-it-e4b-FLM")
+    config(default="qwen3-4b-FLM")
     cls, lemonade = _lemonade(_entry(GEMMA, False), _entry(QWEN, True))
     image = _png_file(tmp_path / "planted.png")
 

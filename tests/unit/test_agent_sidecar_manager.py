@@ -270,9 +270,10 @@ def test_user_mode_failure_is_spec_driven_no_other_agent_leak(monkeypatch):
     with pytest.raises(SidecarSpawnError) as exc_info:
         m.build_spawn_command(port=9123)
     msg = str(exc_info.value)
-    assert "gaia hub install toy" in msg
+    # Only the flagship is published, so a toy agent gets no install command.
+    assert "no 'toy' download" in msg
+    assert "gaia hub" not in msg and "gaia init" not in msg
     assert "GAIA_TOY_AGENT_MODE=dev" in msg
-    assert "gaia hub install gaia" not in msg
     assert "GAIA_GAIA_AGENT_MODE" not in msg
     assert "Docs:" not in msg  # _TOY_SPEC has no docs_url
 
@@ -880,6 +881,30 @@ def test_start_does_not_retry_on_health_timeout(monkeypatch, tmp_path):
     assert len(spawns) == 1  # no retry on timeout
 
 
+def test_a_failed_start_names_its_saved_problem_report(monkeypatch, tmp_path):
+    # The Agent UI shows the daemon's error text, so the report's id has to be in it.
+    from gaia.llm import failure_record
+
+    monkeypatch.setattr(
+        failure_record,
+        "record_local_failure",
+        lambda *a, **k: "GF-20261130-001904-b74e",
+    )
+    monkeypatch.setenv("GAIA_GAIA_AGENT_MODE", "dev")
+    m = mgr.AgentSidecarManager(
+        _gaia_spec_with_src(tmp_path / "missing"), cache_dir=tmp_path
+    )
+
+    with pytest.raises(SidecarSpawnError) as caught:
+        m.start()
+
+    assert str(caught.value).endswith(
+        "A problem report for this was saved on this PC as "
+        "GF-20261130-001904-b74e; nothing was sent anywhere."
+    )
+    assert caught.value.kind == "start_failed"
+
+
 # ---------------------------------------------------------------------------
 # NEW in this generalization: resolved_mode is captured at spawn time, not
 # recomputed live from the (spec-driven) mode property.
@@ -1076,3 +1101,154 @@ def test_a_python_dev_sidecar_still_refuses_another_mode_or_checkout(
     elsewhere = tmp_path / "other" / "hub" / "agents" / "gaia" / "python"
     with pytest.raises(ModeConflictError, match="not the caller's checkout"):
         reg.ensure("gaia", mode="dev", dev_src_dir=str(elsewhere))
+
+
+def test_native_flagship_forwards_saved_feature_tier_unless_env_wins(
+    monkeypatch, tmp_path
+):
+    from gaia.config import GaiaConfig
+    from gaia.daemon.sidecars import fetch
+
+    binary = tmp_path / fetch.native_flagship_executable_name()
+    binary.write_bytes(b"not a real program")
+    monkeypatch.setattr(fetch, "chosen_flagship", lambda: fetch.NATIVE_FLAGSHIP)
+    monkeypatch.setattr(fetch, "verified_native_flagship", lambda: binary)
+    monkeypatch.setattr(fetch, "native_flagship_version", lambda b: "0.1.0")
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+
+    m = mgr.AgentSidecarManager(
+        builtin_specs()["gaia"], cache_dir=tmp_path, log_dir=tmp_path / "logs"
+    )
+
+    # Saved feature_tier is ignored while developer_mode is off.
+    GaiaConfig.save_key("developer_mode", False)
+    GaiaConfig.save_key("feature_tier", "compact")
+    argv, _ = m.build_spawn_command(port=45678)
+    assert "--feature-tier" not in argv
+
+    # With developer_mode on, config.json feature_tier is forwarded via --feature-tier.
+    GaiaConfig.save_key("developer_mode", True)
+    argv, _ = m.build_spawn_command(port=45678)
+    assert argv[-2:] == ["--feature-tier", "compact"]
+
+    # GAIA_FEATURE_TIER in the environment keeps precedence over config.json.
+    monkeypatch.setenv("GAIA_FEATURE_TIER", "full")
+    argv, _ = m.build_spawn_command(port=45678)
+    assert "--feature-tier" not in argv
+
+
+@pytest.mark.parametrize(
+    "requested, program",
+    [(None, "gaiacpp"), ("gaiapy", "gaiapy"), ("gaiacpp", "gaiacpp")],
+)
+def test_the_flagship_starts_on_the_requested_program_and_records_it(
+    monkeypatch, tmp_path, requested, program
+):
+    from gaia.daemon.sidecars import fetch
+
+    binary = tmp_path / fetch.native_flagship_executable_name()
+    binary.write_bytes(b"not a real program")
+    monkeypatch.setattr(fetch, "saved_flagship", lambda: fetch.NATIVE_FLAGSHIP)
+    monkeypatch.setattr(fetch, "chosen_flagship", lambda: fetch.NATIVE_FLAGSHIP)
+    monkeypatch.setattr(fetch, "verified_native_flagship", lambda: binary)
+    monkeypatch.setattr(fetch, "native_flagship_version", lambda b: "0.1.0")
+    m, _ = _install_fake_spawn(monkeypatch, tmp_path)
+    m.resolved_mode = m.mode
+    m.requested_program = requested
+
+    argv, _ = m.build_spawn_command(port=40123)
+
+    assert m.program == program
+    assert (argv[0] == str(binary)) is (program == "gaiacpp")
+
+
+# ---------------------------------------------------------------------------
+# gaiacpp can't read GAIA's credential store: it is handed the saved key of the
+# user's own Lemonade, scoped to that server, and restarted when the server changes.
+# ---------------------------------------------------------------------------
+
+
+def _native_manager(monkeypatch, tmp_path):
+    from gaia.daemon.sidecars import fetch
+
+    binary = tmp_path / fetch.native_flagship_executable_name()
+    binary.write_bytes(b"not a real program")
+    monkeypatch.setattr(fetch, "chosen_flagship", lambda: fetch.NATIVE_FLAGSHIP)
+    monkeypatch.setattr(fetch, "verified_native_flagship", lambda: binary)
+    monkeypatch.setattr(fetch, "native_flagship_version", lambda b: "0.1.0")
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    for var in ("LEMONADE_API_KEY", "LEMONADE_BASE_URL", "GAIA_LEMONADE_EMBEDDED"):
+        monkeypatch.delenv(var, raising=False)
+    return mgr.AgentSidecarManager(
+        builtin_specs()["gaia"], cache_dir=tmp_path, log_dir=tmp_path / "logs"
+    )
+
+
+def _use_users_server(monkeypatch, url="http://10.0.0.5:13305", key="users-key"):
+    from gaia.config import GaiaConfig
+
+    GaiaConfig.save_key("lemonade_mode", "external")
+    GaiaConfig.save_key("lemonade_base_url", url)
+    GaiaConfig.save_key("lemonade_api_key_stored", bool(key))
+    monkeypatch.setattr(
+        "gaia.connectors.store.peek_secret",
+        lambda name: key if name == "lemonade_api_key" else None,
+    )
+
+
+def test_gaiacpp_gets_the_key_of_the_users_own_lemonade_with_its_address(
+    monkeypatch, tmp_path
+):
+    m = _native_manager(monkeypatch, tmp_path)
+    _use_users_server(monkeypatch)
+    _argv, kwargs = m.build_spawn_command(port=45678)
+    assert kwargs["env"] == {
+        "LEMONADE_BASE_URL": "http://10.0.0.5:13305/api/v1",
+        "LEMONADE_API_KEY": "users-key",
+        "GAIA_LEMONADE_EMBEDDED": "",
+    }
+    assert not m.uses_ignored_lemonade
+
+
+def test_gaiacpp_is_restarted_once_gaia_uses_another_server(monkeypatch, tmp_path):
+    from gaia.config import GaiaConfig
+
+    m = _native_manager(monkeypatch, tmp_path)
+    _use_users_server(monkeypatch)
+    m.build_spawn_command(port=45678)
+    GaiaConfig.save_key("lemonade_base_url", "http://10.0.0.9:13305")
+    assert m.uses_ignored_lemonade, "the key it holds is for a server GAIA left"
+    GaiaConfig.save_key("lemonade_mode", "gaia")
+    assert m.uses_ignored_lemonade
+
+
+def test_gaiacpp_gets_no_key_without_a_saved_one(monkeypatch, tmp_path):
+    m = _native_manager(monkeypatch, tmp_path)
+    assert m.build_spawn_command(port=45678)[1] == {}
+    _use_users_server(monkeypatch, key="")
+    assert m.build_spawn_command(port=45678)[1] == {}
+    assert not m.uses_ignored_lemonade
+
+
+def test_the_users_own_lemonade_key_in_the_environment_wins(monkeypatch, tmp_path):
+    m = _native_manager(monkeypatch, tmp_path)
+    _use_users_server(monkeypatch)
+    monkeypatch.setenv("LEMONADE_API_KEY", "from-the-shell")
+    assert m.build_spawn_command(port=45678)[1] == {}
+    # GAIA's own export is not the user's key: the saved one still goes.
+    monkeypatch.setenv("GAIA_LEMONADE_EMBEDDED", "1")
+    assert (
+        m.build_spawn_command(port=45678)[1]["env"]["LEMONADE_API_KEY"] == "users-key"
+    )
+
+
+def test_a_saved_key_the_store_cannot_return_stops_the_start_loudly(
+    monkeypatch, tmp_path
+):
+    m = _native_manager(monkeypatch, tmp_path)
+    _use_users_server(monkeypatch)
+    monkeypatch.setattr("gaia.connectors.store.peek_secret", lambda name: None)
+    with pytest.raises(mgr.SidecarSpawnError, match="credential store"):
+        m.build_spawn_command(port=45678)

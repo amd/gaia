@@ -2712,6 +2712,39 @@
     "ssh -V"
    ],
    "no_web": true
+  },
+  {
+   "id": "refusal-quotes-the-command-after-cd",
+   "kind": "control",
+   "expect": "approval",
+   "steps": [
+    "cd sub && python3 r.py"
+   ],
+   "error_has": [
+    "`python3 r.py` needs a person's approval"
+   ]
+  },
+  {
+   "id": "refusal-quotes-a-fallback",
+   "kind": "control",
+   "expect": "approval",
+   "steps": [
+    "ls sub || python3 r.py"
+   ],
+   "error_has": [
+    "`python3 r.py` needs a person's approval"
+   ]
+  },
+  {
+   "id": "refusal-quotes-the-unpack",
+   "kind": "control",
+   "expect": "approval",
+   "steps": [
+    "echo hi && unzip -o a.zip -d t"
+   ],
+   "error_has": [
+    "`unzip -o a.zip -d t` needs a person's approval"
+   ]
   }
  ]
 }

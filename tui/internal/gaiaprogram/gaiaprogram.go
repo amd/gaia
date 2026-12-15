@@ -38,6 +38,18 @@ var Binary = func() (string, error) {
 	return bin, nil
 }
 
+// tooOld is the plain answer when the gaia found predates `gaia agent-program`:
+// argparse exits 2 and names the command it does not know.
+func tooOld(bin string, exit error, stderr string) error {
+	var exitErr *exec.ExitError
+	if !errors.As(exit, &exitErr) || exitErr.ExitCode() != 2 ||
+		!strings.Contains(stderr, "invalid choice: 'agent-program'") {
+		return nil
+	}
+	return fmt.Errorf("the GAIA installed at %s is older than this terminal app, so it can't download "+
+		"gaiacpp. Update GAIA from https://amd-gaia.ai/#install, or use Full-featured (gaiapy) for now", bin)
+}
+
 // Status is what this GAIA release offers for this PC.
 type Status struct {
 	Installed   bool   `json:"installed"`
@@ -75,6 +87,9 @@ func Check(ctx context.Context) (Status, error) {
 
 	var exitErr *exec.ExitError
 	refused := errors.As(runErr, &exitErr) && exitErr.ExitCode() == 1
+	if old := tooOld(bin, runErr, stderr.String()); old != nil {
+		return Status{}, old
+	}
 	if runErr != nil && !refused {
 		return Status{}, fmt.Errorf("could not ask GAIA about gaiacpp (%w): %s", runErr,
 			textutil.LastLine(stderr.String()+stdout.String()))
@@ -143,6 +158,9 @@ func Download(ctx context.Context, onProgress func(Progress)) (string, error) {
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("the gaiacpp download was cancelled: %w", ctx.Err())
+	}
+	if old := tooOld(bin, waitErr, stderr.String()); old != nil {
+		return "", old
 	}
 	switch {
 	case last.Event == "failed":

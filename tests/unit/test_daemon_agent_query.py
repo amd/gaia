@@ -207,3 +207,29 @@ def test_a_malformed_capability_list_is_not_read_as_support(monkeypatch, capabil
     with pytest.raises(DaemonError, match="--time-limit"):
         agent_query.run_query("gaia", "q", time_limit=60)
     assert sent == []
+
+
+def test_console_renderer_forwards_skipped_tools_into_outcome(monkeypatch):
+    import io
+
+    renderer = agent_query.ConsoleRenderer(out=io.StringIO(), err=io.StringIO())
+    renderer.render(
+        {
+            "type": "final",
+            "answer": "done",
+            "skipped_tools": ["run_shell_command", "write_file"],
+        }
+    )
+
+    monkeypatch.setattr(
+        agent_query.client,
+        "ensure_agent",
+        lambda _id: SimpleNamespace(
+            base_url="http://127.0.0.1:4200", token="t", api_version="2.32"
+        ),
+    )
+    monkeypatch.setattr(requests, "post", lambda *_a, **_kw: _Response())
+    monkeypatch.setattr(agent_query, "_consume", lambda *_a: "final")
+
+    outcome = agent_query.run_query("gaia", "q", renderer=renderer)
+    assert outcome.skipped_tools == ["run_shell_command", "write_file"]

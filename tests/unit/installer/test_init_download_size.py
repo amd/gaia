@@ -13,7 +13,7 @@ from gaia.installer.init_command import InitCommand, pending_download_sizes
 
 CATALOG = {
     "data": [
-        {"id": "Qwen3.6-35B-A3B-GGUF", "size": 21.7, "downloaded": False},
+        {"id": "Qwen4-35B-A3B-GGUF", "size": 21.7, "downloaded": False},
         {"id": "Gemma-4-E4B-it-GGUF", "size": 5.56, "downloaded": True},
         # Lemonade lists a user.-registered model under its stripped id.
         {"id": "embeddinggemma-300m-GGUF", "size": 0.311, "downloaded": False},
@@ -31,13 +31,13 @@ def test_sizes_come_from_lemonade_and_skip_what_is_on_disk():
     sizes = pending_download_sizes(
         _client(),
         [
-            "Qwen3.6-35B-A3B-GGUF",
+            "Qwen4-35B-A3B-GGUF",
             "Gemma-4-E4B-it-GGUF",
             "user.embeddinggemma-300m-GGUF",
         ],
     )
     assert sizes == {
-        "Qwen3.6-35B-A3B-GGUF": 21.7,
+        "Qwen4-35B-A3B-GGUF": 21.7,
         "Gemma-4-E4B-it-GGUF": 0.0,
         "user.embeddinggemma-300m-GGUF": 0.311,
     }
@@ -46,8 +46,8 @@ def test_sizes_come_from_lemonade_and_skip_what_is_on_disk():
 def test_unlisted_model_falls_back_to_the_registry_then_unknown():
     client = MagicMock()
     client.list_models.return_value = {"data": []}
-    sizes = pending_download_sizes(client, ["Qwen3.6-35B-A3B-GGUF", "No-Such-GGUF"])
-    assert sizes["Qwen3.6-35B-A3B-GGUF"] == 23.3
+    sizes = pending_download_sizes(client, ["Qwen4-35B-A3B-GGUF", "No-Such-GGUF"])
+    assert sizes["Qwen4-35B-A3B-GGUF"] == 37.1
     assert sizes["No-Such-GGUF"] is None
 
 
@@ -61,7 +61,7 @@ def test_download_step_prints_each_size_and_the_total(capsys):
             "gaia.installer.init_command.INIT_PROFILES",
             {
                 "minimal": {
-                    "models": ["Qwen3.6-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"],
+                    "models": ["Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"],
                     "agent": "minimal",
                 }
             },
@@ -69,6 +69,6 @@ def test_download_step_prints_each_size_and_the_total(capsys):
     ):
         assert cmd._download_models()
     out = capsys.readouterr().out
-    assert "Qwen3.6-35B-A3B-GGUF (21.7 GB)" in out
+    assert "Qwen4-35B-A3B-GGUF (21.7 GB)" in out
     assert "Gemma-4-E4B-it-GGUF (already downloaded)" in out
     assert "Total download: about 21.7 GB" in out

@@ -42,6 +42,9 @@ from tests.unit.real_home_guard import account_home, is_temporary_home, is_withi
 
 REPO_ROOT = Path(__file__).resolve().parent
 
+# @pytest.mark.quarantine(issue=N, since=...) and its 14-day check.
+pytest_plugins = ["tests.quarantine"]
+
 
 def _source_roots():
     """Directories to shadow with, newest-wins order handled by the caller.
@@ -130,6 +133,8 @@ _STATE_ENV = {
     "GAIA_GATEWAY_FILE": ("gateway", "gateway.json"),
     # The network policy: a developer's own "Local only" must not change results.
     "GAIA_POLICY_FILE": ("policy", "policy.json"),
+    # "Always allow" answers kept for every chat.
+    "GAIA_ALWAYS_ALLOW_FILE": ("always-allow", "always_allow.json"),
     # The stdio agent writes each session's chat history under it.
     "GAIA_TUI_HOME": ("tui",),
     # Opened when gaia is first imported, so it must be set before that.
@@ -247,6 +252,8 @@ def _child_gaia_home(env) -> Path:
 _prepend_source_roots()
 _isolate_gaia_state()
 os.environ[_EXIT_WITH_PID_ENV] = str(os.getpid())
+# Automatic features follow installed RAM; a small CI runner would test Light.
+os.environ.setdefault("GAIA_HARNESS_RAM_GB", "64")
 
 
 def pytest_sessionstart(session):  # noqa: D103 — pytest hook
@@ -304,6 +311,44 @@ def pytest_configure(config):  # noqa: D103 — pytest hook
         "real_path_refresh: let gaia.program_lookup read PATH from the registry "
         "or the login shell (its sources must be mocked)",
     )
+    config.addinivalue_line(
+        "markers",
+        "real_default_flagship: an unset flagship_agent follows this PC's "
+        "platform (gaiacpp where a release builds it) instead of gaiapy",
+    )
+
+
+_REAL_DEFAULT_HARNESS = {}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _fixed_default_flagship_session():
+    """Run an unset ``flagship_agent`` as gaiapy on every runner.
+
+    The real default depends on the runner's platform (gaiacpp where a release
+    builds it, else gaiapy), so without this a test's agent would change with
+    the CI machine. Session-wide, so module- and session-scoped fixtures that
+    start a sidecar see the pin too. Tests of the default opt out with
+    ``@pytest.mark.real_default_flagship`` and pin the platform themselves.
+    """
+    import gaia.harnesses
+
+    _REAL_DEFAULT_HARNESS["fn"] = gaia.harnesses.default_harness
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            gaia.harnesses, "default_harness", lambda platform_key=None: "gaiapy"
+        )
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _fixed_default_flagship(request, monkeypatch):
+    """Give ``real_default_flagship`` tests the real default back."""
+    if not request.node.get_closest_marker("real_default_flagship"):
+        return
+    import gaia.harnesses
+
+    monkeypatch.setattr(gaia.harnesses, "default_harness", _REAL_DEFAULT_HARNESS["fn"])
 
 
 _REAL_START_EMBEDDED = {}

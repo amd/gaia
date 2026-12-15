@@ -14,6 +14,7 @@ import (
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/ui"
+	"github.com/amd/gaia/tui/internal/ui/developer"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/update"
 )
@@ -100,7 +101,7 @@ var mockAgent string
 var agentProgram string
 
 // agentChoice is the agent program asked for: the flag, else GAIA_TUI_AGENT,
-// else the saved flagship_agent, else none, which leaves it to the catalog.
+// else the saved flagship_agent, else the default (catalog.DefaultFlagshipChoice).
 // A saved value GAIA does not know is an error, never read as no choice.
 func agentChoice() (ui.AgentChoice, error) {
 	if strings.TrimSpace(agentProgram) != "" {
@@ -247,6 +248,14 @@ var rootCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		shown := developer.Launch{
+			Diagnostics: dev, ControlAPI: ctrl != nil,
+			DeveloperMode: preflight.ReadDeveloperMode().Enabled,
+		}
+		if trace != nil {
+			shown.TracePath = trace.Path()
+		}
+		developer.SetLaunch(shown)
 		defer closeTrace(trace)
 		// The saved preference is the default; an explicit --full-access
 		// overrides it in either direction, which is what makes
@@ -308,7 +317,7 @@ func init() {
 
 	daemon.SavedFlagshipHarness = func() (string, error) {
 		saved, err := preflight.ReadFlagshipAgent()
-		return saved.Choice, err
+		return saved.Effective(), err
 	}
 
 	rootCmd.Flags().StringVar(&resumeArg, "resume", "",
@@ -388,7 +397,8 @@ func init() {
 			catalog.PythonAgentBinary+" or "+catalog.PythonAgentChoice+" ("+
 			catalog.HarnessLabel(catalog.PythonAgentChoice)+", the Python agent), or a path to either. Unset runs "+
 			"the one saved with /agent ("+preflight.FlagshipAgentKey+" in config.json), else "+
-			catalog.PythonAgentBinary+" ("+catalog.HarnessLabel(catalog.PythonAgentChoice)+"); "+
+			catalog.NativeAgentBinary+" ("+catalog.HarnessLabel(catalog.NativeAgentBinary)+") on a PC a GAIA release builds it for, "+
+			"else "+catalog.PythonAgentBinary+"; "+
 			"a named one that is missing is an error. Overrides "+catalog.AgentEnv)
 	rootCmd.PersistentFlags().StringVar(&tracePath, "trace", "",
 		"record every agent event — tool calls WITH their arguments, results, errors "+

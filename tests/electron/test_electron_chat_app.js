@@ -969,7 +969,7 @@ describe('Chat App Integration', () => {
     });
 
     it('should have accessible names on sidebar buttons', () => {
-      expectTranslated(sidebarContent, "title={t.hint(t('sidebar.newChat'), formatShortcut('Mod+Shift+O'))}", 'sidebar.newChat', 'New chat');
+      expectTranslated(sidebarContent, "title={t.hint(t('sidebar.newChat'), formatShortcut(newChatShortcut()))}", 'sidebar.newChat', 'New chat');
       expectTranslated(sidebarContent, "aria-label={t('sidebar.settings')}", 'sidebar.settings', 'Settings');
       expectTranslated(sidebarContent, "aria-label={t('sidebar.search')}", 'sidebar.search', 'Search chats');
       expectTranslated(sidebarContent, "aria-label={isCollapsed ? t('sidebar.expand') : t('sidebar.collapse')}", 'sidebar.expand', 'Expand sidebar');
@@ -977,10 +977,7 @@ describe('Chat App Integration', () => {
     });
 
     it('should have ARIA labels on session actions', () => {
-      expectTranslated(sidebarContent, "? t.plural('row.confirmDeleteUnsentAria', unsent, { title: shownTitle })", 'row.confirmDeleteUnsentAria.one', 'Confirm delete {title} and its {n} unsent message');
-      expect(EN_MESSAGES['row.confirmDeleteUnsentAria.other']).toBe('Confirm delete {title} and its {n} unsent messages');
-      expectTranslated(sidebarContent, ": t('row.confirmDeleteAria', { title: shownTitle }))", 'row.confirmDeleteAria', 'Confirm delete {title}');
-      expectTranslated(sidebarContent, ": t('row.deleteAria', { title: shownTitle })}", 'row.deleteAria', 'Delete {title}');
+      expectTranslated(sidebarContent, "aria-label={t('row.deleteAria', { title: shownTitle })}", 'row.deleteAria', 'Delete {title}');
       expectTranslated(sidebarContent, '<nav className="sb-list" id="sb-chat-list" aria-label={t(\'sidebar.recent\')}>', 'sidebar.recent', 'Recent chats');
     });
 
@@ -988,19 +985,22 @@ describe('Chat App Integration', () => {
       expect(sidebarContent).toContain('aria-current');
     });
 
-    it('should have delete confirmation flow', () => {
-      // First click arms the row, second click deletes.
-      expect(sidebarContent).toContain('onClick={() => (confirm ? onDelete(session.id) : setConfirm(true))}');
-      expectTranslated(sidebarContent, "t('row.deleteConfirm')", 'row.deleteConfirm', 'Delete?');
+    it('should start a pending delete on one click and offer Undo', () => {
+      // One click hides the row and waits on Undo; no second click deletes.
+      expect(sidebarContent).toContain('onClick={() => onDelete(session.id)}');
+      expectTranslated(sidebarContent, "t('sidebar.chatDeleted')", 'sidebar.chatDeleted', 'Chat deleted');
+      expect(sidebarContent).toContain('CHAT_DELETE_UNDO_MS');
     });
 
-    it('should auto-cancel delete confirmation after timeout', () => {
+    it('should commit the pending delete after the Undo timeout', () => {
       expect(sidebarContent).toContain('setTimeout');
-      expect(sidebarContent).toContain('3000');
+      expect(sidebarContent).toContain('CHAT_DELETE_UNDO_MS');
+      expect(fs.readFileSync(path.join(CHAT_APP_PATH, 'src/utils/undo.ts'), 'utf8')).toContain('export const CHAT_DELETE_UNDO_MS = 10000;');
     });
 
     it('should auto-close sidebar on mobile after selection', () => {
-      expect(sidebarContent).toContain('window.innerWidth <= 768');
+      expect(sidebarContent).toContain('window.innerWidth <= MOBILE_MAX_PX');
+      expect(fs.readFileSync(path.join(CHAT_APP_PATH, 'src/utils/constants.ts'), 'utf8')).toContain('export const MOBILE_MAX_PX = 768;');
       expect(sidebarContent).toContain('setSidebarOpen(false)');
     });
 
@@ -1021,8 +1021,9 @@ describe('Chat App Integration', () => {
       sidebarCss = fs.readFileSync(cssPath, 'utf8');
     });
 
-    it('should have delete confirmation style', () => {
-      expect(sidebarCss).toContain('.sb-row-delete.is-confirm');
+    it('should have the deleted-chat Undo toast style', () => {
+      expect(sidebarCss).toContain('.sb-delete-toast');
+      expect(sidebarCss).not.toContain('.sb-row-delete.is-confirm');
     });
 
     it('should have focus-visible style on session items', () => {
@@ -1061,7 +1062,8 @@ describe('Chat App Integration', () => {
     });
 
     it('should auto-restore sidebar on resize to desktop', () => {
-      expect(appContent).toContain("window.matchMedia?.('(max-width: 768px)')");
+      expect(appContent).toContain('window.matchMedia?.(`(max-width: ${MOBILE_MAX_PX}px)`)');
+      expect(fs.readFileSync(path.join(CHAT_APP_PATH, 'src/utils/constants.ts'), 'utf8')).toContain('export const MOBILE_MAX_PX = 768;');
       expect(appContent).toContain('setSidebarOpen(!mq.matches)');
       expect(appContent).toContain("mq.addEventListener('change', sync)");
     });
@@ -1102,9 +1104,10 @@ describe('Chat App Integration', () => {
     });
 
     it('should default sidebarOpen based on window width', () => {
-      // sidebarOpen uses responsive default: window.innerWidth > 768
+      // sidebarOpen uses responsive default: window.innerWidth > MOBILE_MAX_PX (768)
       expect(storeContent).toContain('sidebarOpen:');
-      expect(storeContent).toMatch(/sidebarOpen.*window\.innerWidth.*768|sidebarOpen:\s*true/);
+      expect(storeContent).toMatch(/sidebarOpen.*window\.innerWidth\s*>\s*MOBILE_MAX_PX|sidebarOpen:\s*true/);
+      expect(fs.readFileSync(path.join(CHAT_APP_PATH, 'src/utils/constants.ts'), 'utf8')).toContain('export const MOBILE_MAX_PX = 768;');
     });
 
     it('should default isLoadingMessages to false', () => {
@@ -1176,7 +1179,7 @@ describe('Chat App Integration', () => {
       expectTranslated(composerContent, "aria-label={t('composer.send')}", 'composer.send', 'Send');
       expectTranslated(composerContent, "aria-label={t('composer.stop')}", 'composer.stop', 'Stop');
       expectTranslated(composerContent, "aria-label={t('composer.attach')}", 'composer.attach', 'Attach files');
-      expect(chatContent).toContain('aria-label="Chat title"');
+      expectTranslated(chatContent, "aria-label={t('chat.titleLabel')}", 'chat.titleLabel', 'Chat title');
       expectTranslated(chatContent, "aria-label={t('chat.exportLabel')}", 'chat.exportLabel', 'Export chat');
       expectTranslated(chatContent, "aria-label={t('chat.browseFiles')}", 'chat.browseFiles', 'Browse files on this PC');
     });
@@ -1256,8 +1259,13 @@ describe('Chat App Integration', () => {
     });
 
     it('should detect error messages', () => {
+      const answerErrors = fs.readFileSync(
+        path.join(CHAT_APP_PATH, 'src/utils/answerErrors.core.ts'),
+        'utf8'
+      );
       expect(msgContent).toContain('isErrorContent');
-      expect(msgContent).toContain("startsWith('error:')");
+      expect(answerErrors).toContain('export function isErrorContent');
+      expect(answerErrors).toContain("startsWith('error:')");
     });
 
     it('should render error banner with AlertTriangle icon', () => {
@@ -1361,11 +1369,20 @@ describe('Chat App Integration', () => {
       expect(dialogContent).toContain('<Suspense');
     });
 
-    it('should keep model-server status, custom model, dynamic tools and MCP in Advanced', () => {
+    it('should keep model-server status and the custom model in Advanced', () => {
       expect(advancedContent).toContain('className="status-grid"');
       expect(advancedContent).toContain('className="model-override-desc"');
-      expect(advancedContent).toContain('settings.advanced.dynamicTitle');
-      expect(advancedContent).toContain('mcp-status-connected');
+      expect(advancedContent).not.toContain('settings.advanced.dynamicTitle');
+    });
+
+    it('should keep developer mode, dynamic tools and MCP status in Developer', () => {
+      const developerContent = fs.readFileSync(path.join(settingsDir, 'DeveloperSettings.tsx'), 'utf8');
+      expect(developerContent).toContain("t('settings.developer.modeTitle')");
+      expect(developerContent).toContain('settings.advanced.dynamicTitle');
+      expect(developerContent).toContain('mcp-status-connected');
+      expect(developerContent).toContain("t('settings.developer.coderTitle')");
+      expect(developerContent).toContain("t('settings.developer.tierTitle')");
+      expect(dialogContent).toContain("lazy(() => import('./DeveloperSettings')");
     });
 
     it('should choose the context size in Model, sized to what fits, not in Advanced', () => {

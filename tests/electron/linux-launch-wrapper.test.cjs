@@ -11,7 +11,7 @@ const path = require("path");
 
 const { launchWrapper, X11_OPENED_BY_NAME, HELP_URL } = require("../../src/gaia/apps/webui/scripts/linux-launch-wrapper.cjs");
 
-const REAL = ".gaia-desktop-bin";
+const REAL = ".gaia-ui-bin";
 const onPosix = process.platform !== "win32";
 const suite = onPosix ? describe : describe.skip;
 
@@ -32,7 +32,7 @@ function tool(name, output) {
 }
 
 function run(args = [], env = {}) {
-  const result = spawnSync(path.join(dir, "gaia-desktop"), args, {
+  const result = spawnSync(path.join(dir, "gaia-ui"), args, {
     env: { PATH: `${tools}:/usr/bin:/bin`, ...env },
     encoding: "utf8",
   });
@@ -45,7 +45,7 @@ suite("the Linux launch wrapper", () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-wrapper-"));
     tools = path.join(dir, "tools");
     fs.mkdirSync(tools);
-    script(path.join(dir, "gaia-desktop"), launchWrapper(REAL).replace(/^#!\/bin\/sh\n/, ""));
+    script(path.join(dir, "gaia-ui"), launchWrapper(REAL).replace(/^#!\/bin\/sh\n/, ""));
     script(path.join(dir, REAL), 'echo "STARTED $*"');
     // Records what the user would have been shown.
     script(path.join(tools, "zenity"), `echo "$*" > "${path.join(dir, "shown")}"`);

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -307,10 +306,4 @@ func (m ChatModel) statusNote(text string) ChatModel {
 	m.messages = append(m.messages, Message{Role: RoleStatus, Content: text})
 	m.updateViewport()
 	return m
-}
-
-// isSetupCommand reports whether a composed line is the /setup form, so the
-// composer never sends it to the agent as a question.
-func isSetupCommand(query string) bool {
-	return strings.TrimSpace(query) == "/setup"
 }

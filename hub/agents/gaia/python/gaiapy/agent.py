@@ -30,8 +30,8 @@ directly onto the flags below:
     github-triage    -> MCP connector  (inherited from ChatAgent)
 
 Skills are discovered from the bundled ``skills/`` directory (highest-precedence
-root) and declared in ``gaia-agent.yaml``. Following the email agent's precedent
-(#2848), **no skill set loads by default** — the manifest ships its
+root) and declared in ``gaia-agent.yaml``. Per #2848, **no skill set loads by
+default** — the manifest ships its
 ``default_skill_set`` commented out until an eval measures the prompt-token cost.
 No sets are declared, so any ``GAIA_SKILL_SET`` stops startup. Task skills load
 mid-session through the skill-library tools in
@@ -44,9 +44,11 @@ unchanged.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections import deque
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, ClassVar, Dict, FrozenSet, List, Optional, Set, Tuple
 
@@ -74,8 +76,10 @@ from gaiapy.research import (
     split_research_command,
 )
 
+from gaia import developer_mode, harness_modes
 from gaia.agents.base.agent import default_max_steps, parse_skill_manifest
 from gaia.agents.base.history import context_window
+from gaia.agents.base.model_features import tier_override
 from gaia.agents.base.project_map import ProjectMapMixin, is_code_repository
 from gaia.agents.base.skill_catalog import catalog_env_override
 from gaia.agents.base.skill_loader import (
@@ -129,6 +133,181 @@ _SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
 #: Answer-check problem when the user named a skill folder and nothing captured it.
 _SKILL_NOT_ADDED = "No skill was added from"
+_DOCS_NOT_READ = "The answer did not read the documents attached to this chat"
+_SKILL_NOT_LOADED = "The skill the user asked for was not loaded:"
+_URL_NOT_FETCHED = "The answer did not fetch the web address the user gave:"
+_URL = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
+#: Tools that read a web address; any of them this turn is enough.
+_FETCHES = frozenset(
+    {"fetch_page", "fetch_webpage", "download_file", "open_url", "browse_page"}
+)
+#: Simple arithmetic in a request, worked out exactly: a 2B model answered
+#: 17 × 23 = 411 and 15% of 240 = 120.
+_NUM = r"(-?\d+(?:,\d{3})*(?:\.\d+)?)"
+#: (pattern, compute, ambiguous). An ambiguous sign also writes dates, ratios and
+#: sizes ("9/11", "50/50", "1920 x 1080"), so it counts only in a bare request.
+_ARITHMETIC = (
+    (re.compile(_NUM + r"\s*%\s*of\s*" + _NUM, re.I), lambda a, b: a * b / 100, False),
+    (
+        re.compile(_NUM + r"\s*(?:[×*]|times|multiplied by)\s*" + _NUM, re.I),
+        lambda a, b: a * b,
+        False,
+    ),
+    (re.compile(_NUM + r"\s*x\s*" + _NUM, re.I), lambda a, b: a * b, True),
+    (
+        re.compile(_NUM + r"\s*(?:÷|divided by)\s*" + _NUM, re.I),
+        lambda a, b: a / b,
+        False,
+    ),
+    (re.compile(_NUM + r"\s*/\s*" + _NUM), lambda a, b: a / b, True),
+    (re.compile(_NUM + r"\s*(?:\+|plus)\s*" + _NUM, re.I), lambda a, b: a + b, False),
+)
+#: Only a request that asks for a result: "3 - 5 days" is a range, not a sum.
+_ASKS_TO_COMPUTE = re.compile(
+    r"\?|=|\b(?:what(?:'s| is)|calculate|compute|how (?:much|many)|work out)\b", re.I
+)
+#: Another operation or operand next to the one found: "2 + 3 + 4", "10 + 5 * 2".
+_MORE_MATH = re.compile(r"[-+*/×÷x^%]\s*\d|\d\s*[-+*/×÷x^%]|\b(?:plus|minus|times)\b")
+#: Words a bare request may hold besides its one calculation.
+_BARE_REQUEST_WORDS = frozenset(
+    "what what's is calculate compute work out please the result answer of "
+    "equals how much as a decimal".split()
+)
+_ANSWER_NUMBER = re.compile(r"-?\d+(?:,\d{3})*(?:\.\d+)?")
+
+
+def _says_value(answer: str, value: float) -> bool:
+    """True when *answer* gives *value*, exactly or rounded or cut to the
+    decimals it shows (0.333 and 0.33 for 1/3; 391 only for 17 × 23)."""
+    whole = abs(value - round(value)) < 1e-9
+    for found in _ANSWER_NUMBER.finditer(answer):
+        number = float(found.group(0).replace(",", ""))
+        decimals = len(found.group(0).partition(".")[2])
+        if whole and decimals == 0:
+            if number == round(value):
+                return True
+        elif abs(number - value) < 10.0**-decimals:
+            return True
+    return False
+
+
+def _wrong_arithmetic(request: str, answer: str) -> str:
+    """The correction for the one simple calculation a request asks for, when the
+    answer got it wrong, or "". Requests with more than one operation are left
+    alone: only the first two operands would be checked."""
+    if not answer or len(request) > 200 or not _ASKS_TO_COMPUTE.search(request):
+        return ""
+    found = [
+        (match, compute, ambiguous)
+        for pattern, compute, ambiguous in _ARITHMETIC
+        for match in pattern.finditer(request)
+    ]
+    if len(found) != 1:
+        return ""
+    match, compute, ambiguous = found[0]
+    rest = request[: match.start()] + " " + request[match.end() :]
+    if _MORE_MATH.search(rest):
+        return ""
+    if ambiguous and set(re.findall(r"[a-z']+", rest.lower())) - _BARE_REQUEST_WORDS:
+        return ""
+    a, b = (float(g.replace(",", "")) for g in match.groups())
+    try:
+        value = compute(a, b)
+    except ZeroDivisionError:
+        return ""
+    if _says_value(answer, value):
+        return ""
+    shown = f"{value:,.0f}" if abs(value - round(value)) < 1e-9 else f"{value:,.6g}"
+    return (
+        f"{match.group(0).strip()} is {shown}, which the answer does not say; "
+        "give that exact result."
+    )
+
+
+#: "load the rss-digest skill", "use the research-report skill".
+_NAMED_SKILL = re.compile(
+    r"\b(?:load|use|run|start|activate|enable|open|apply)\s+(?:the\s+|my\s+)?"
+    r"([a-z0-9][a-z0-9-]*[a-z0-9])\s+skill\b",
+    re.IGNORECASE,
+)
+_SMALL_TALK_TOO_LONG = (
+    "This is small talk: answer in two or three sentences, with no list or headings."
+)
+#: Greetings, thanks and "what can you do?": a small model answered "Hi!" with
+#: a bulleted list of its capabilities.
+_SMALL_TALK = re.compile(
+    r"^\W*(?:hi|hello|hey|yo|good (?:morning|afternoon|evening)|thanks|thank you|"
+    r"how are you|what(?:'s| is) up|what can you do|who are you|what are you)\b",
+    re.IGNORECASE,
+)
+#: Longest reply to small talk, in words, before it reads as a lecture.
+_SMALL_TALK_WORDS = 60
+
+
+def _too_long_for_small_talk(request: str, answer: str) -> bool:
+    """True when a short greeting or "what can you do?" got a long or listed reply."""
+    if len(request.split()) > 8 or not _SMALL_TALK.search(request):
+        return False
+    listed = len(re.findall(r"^\s*(?:[-*•]|\d+\.)\s", answer, re.MULTILINE)) >= 3
+    return listed or len(answer.split()) > _SMALL_TALK_WORDS
+
+
+#: Tools that read an attached document; any of them this turn is enough.
+_READS_DOCUMENTS = frozenset(
+    {
+        "query_documents",
+        "query_specific_file",
+        "search_indexed_chunks",
+        "read_file",
+        "dump_document",
+        "summarize_document",
+        "analyze_data_file",
+        "evaluate_retrieval",
+    }
+)
+#: A question: a question mark, or a request that opens by asking for content.
+_QUESTION = re.compile(
+    r"\?|^\W*(?:what|which|who|whom|whose|when|where|why|how|is|are|does|do|did|"
+    r"can|could|list|summari[sz]e|explain|compare|tell me|according to)\b",
+    re.IGNORECASE,
+)
+#: Words that point a question at the attached documents, not general knowledge.
+_DOCUMENT_WORDS = re.compile(
+    r"\b(?:documents?|docs?|files?|attach(?:ed|ment)s?|pdfs?|papers?|reports?|"
+    r"datasheets?|spreadsheets?|sheets?|manuals?|specs?|specifications?|rfcs?|"
+    r"contracts?|articles?|slides?|deck|memo|notes|transcripts?|sections?|"
+    r"chapters?|figures?|does\b[^?.]{0,60}\bsay|"
+    r"(?:it|this|that) (?:says?|said|mentions?|states?)|does it say|"
+    r"according to|in (?:it|this|that|there)|the (?:text|page|section|chapter|table))\b",
+    re.IGNORECASE,
+)
+
+
+#: Question words that say nothing about what a question is about.
+_QUESTION_FILLER = frozenset(
+    "what which when where whom whose does have that this there their they them "
+    "with from about into your tell give show list explain please could would "
+    "should much many some more most also only just like than then were been "
+    "being make made know want need".split()
+)
+_COMMON_NAME_WORDS = frozenset("the and for with from new old copy draft final".split())
+
+
+def _points_at_documents(request: str, documents) -> bool:
+    """True when *request* refers to the attached documents: a word like "the
+    file" or "it says", or a document's name ("rfc7231", "pi4 datasheet")."""
+    if _DOCUMENT_WORDS.search(request):
+        return True
+    words = set(re.findall(r"[a-z0-9]+", request.lower()))
+    for document in documents:
+        stem = re.findall(r"[a-z0-9]+", Path(document).stem.lower())
+        if any(
+            len(part) >= 3 and part not in _COMMON_NAME_WORDS and part in words
+            for part in stem
+        ):
+            return True
+    return False
+
 
 # Rendered in a code repository for a model that gets the full project context
 # (gaia.project_context). General software practice, not any one repo's rules:
@@ -207,7 +386,7 @@ _MANIFEST_CANDIDATES = (
     Path(__file__).resolve().parent.parent / "gaia-agent.yaml",
 )
 
-#: Env override for the active skill set, mirroring the email agent's channel.
+#: Env override for the active skill set.
 SKILL_SET_ENV = "GAIA_SKILL_SET"
 
 #: Env override for the fast conversational path (#4103).
@@ -293,10 +472,13 @@ class GaiaAgentConfig(ChatAgentConfig):
     # resolution order is explicit arg -> env -> manifest default.
     skill_set: Optional[str] = None
 
-    # Explicit opt-in, independent of diagnostic --dev output. Inherited by WebUI.
-    developer_mode: bool = field(
-        default_factory=lambda: os.environ.get("GAIA_DEVELOPER_MODE") == "1"
-    )
+    # Explicit opt-in, independent of diagnostic --dev output: the environment,
+    # else the Developer mode switch both apps save. Runs only on a model that
+    # passed the coding evals (gaia.developer_mode).
+    developer_mode: bool = field(default_factory=developer_mode.is_requested)
+    #: Set when a launch flag decided ``developer_mode``: the saved switch moving
+    #: then changes nothing, so the agent is not rebuilt for it.
+    developer_mode_pinned: bool = False
 
     # Lazy skill-body activation (#2848 follow-up): per-turn semantic
     # selection of which LOADED skill's body actually renders, instead of
@@ -307,9 +489,9 @@ class GaiaAgentConfig(ChatAgentConfig):
     dynamic_skills: bool = True
     dynamic_skills_threshold: float = DEFAULT_SKILL_THRESHOLD
 
-    # Start on the core tools in short form and move to every tool at most once,
-    # so a first turn reads far less and the backend's prompt cache breaks at most
-    # once a session. Follows ``dynamic_tools`` in ~/.gaia/config.json. Overridable
+    # Start on the core tools in short form and add what each turn needs
+    # (GAIA_TOOL_LIST=jump: move to every tool at most once), so a first turn
+    # reads far less. Follows ``dynamic_tools`` in ~/.gaia/config.json. Overridable
     # via GAIA_DYNAMIC_TOOLS.
     dynamic_tools: bool = field(default_factory=lambda: GaiaConfig.load().dynamic_tools)
 
@@ -403,6 +585,23 @@ def _code_search_start(allowed: List[str]) -> str:
     repos = [p for p in folders if is_code_repository(p)]
     # Empty only when GAIA_ALLOWED_PATHS left nothing in scope; ceilings refuse all.
     return (repos or folders or allowed or [os.getcwd()])[0]
+
+
+def _apply_features_to_config(config: GaiaAgentConfig, setup) -> None:
+    """Switch off, before construction, the prompt text and setup of parts that are off."""
+    if not setup.on("web"):
+        config.enable_browser = False
+    if not setup.on("document_search"):
+        # Indexing them would load the search model for tools that are withheld.
+        config.rag_documents = []
+    if not setup.on("skills"):
+        config.dynamic_skills = False
+        config.skill_discovery = False
+        config.skill_suggestions = False
+        config.skill_autoload = False
+    if not setup.on("media"):
+        config.enable_sd_tools = False
+        config.enable_audio_generation_tools = False
 
 
 def _apply_fast_mode(config: GaiaAgentConfig) -> None:
@@ -508,6 +707,8 @@ class GaiaAgent(
                 "[gaia] fast mode: conversational profile only — no documents, "
                 "files, web or skills this session"
             )
+        features = harness_modes.current()
+        _apply_features_to_config(resolved, features)
         self._research_brief: Optional[str] = None
         self._web_calls: deque = deque(maxlen=WEB_CALLS_KEPT)
         self._turn_web_calls: List[Tuple[str, Any, Any]] = []
@@ -515,17 +716,59 @@ class GaiaAgent(
         requested = resolved.model_id
         if requested is None and not resolved.use_claude:
             requested = GaiaConfig.load().default_model
+        self._feature_tier_at_build = tier_override()[0]
+        #: Developer mode as asked for and what stops it; the apps show this.
+        # A Claude session names no chat model of its own, so nothing passes the gate.
+        self.developer_mode_state = developer_mode.resolve(
+            None if resolved.use_claude else requested,
+            asked=resolved.developer_mode,
+        )
+        if resolved.developer_mode and not self.developer_mode_state.active:
+            logger.warning(
+                "[gaia] developer mode is on but not running: the chat model is "
+                "%s and it needs %s",
+                requested or "not set",
+                developer_mode.REQUIRED_MODEL_LABEL,
+            )
+        # Decided before the tools register: they are built in super().__init__.
+        resolved.developer_mode = self.developer_mode_state.active
         if is_hybrid_model(requested):
             router = HybridRouter()
             # Built on the cheap model; each turn's route switches as needed.
             resolved.model_id = router.settings.cheap_model
         super().__init__(config=resolved)
+        #: The Settings › Features parts this agent was built with.
+        self.features = features
+        self.features_withheld: List[str] = self._withhold_features_off(features)
         #: Picks each turn's model when the session runs on ``hybrid``.
         self.hybrid_router: Optional[HybridRouter] = router
         self.last_route: Optional[RouteDecision] = None
         if self.config.developer_mode:
             self.load_skill(ENGINEERING_SKILL)
             self._start_engineering_setup()
+
+    def built_settings_changed(self) -> bool:
+        """Also true when the Developer mode switch moved since this agent was built."""
+        return (
+            super().built_settings_changed()
+            or self.developer_mode_changed()
+            or self.feature_tier_changed()
+        )
+
+    def feature_tier_changed(self) -> bool:
+        """True when the forced feature tier differs from the one this agent was built with."""
+        built = getattr(self, "_feature_tier_at_build", None)
+        return built is not None and built != tier_override()[0]
+
+    def developer_mode_changed(self) -> bool:
+        """True when developer mode is asked for differently than at build time.
+
+        The engineering skill and tools register as the agent is built, so a
+        chat must rebuild its agent to follow the switch.
+        """
+        if getattr(self.config, "developer_mode_pinned", False):
+            return False
+        return developer_mode.is_requested() != self.developer_mode_state.requested
 
     def process_query(self, user_input, *args, **kwargs):
         """Run a turn; on ``hybrid``, first move to the model its route picks.
@@ -611,6 +854,7 @@ class GaiaAgent(
                 agent_skill_dirs=[*self.SKILL_DIRS, *self._bundled_skill_dirs()],
                 excluded_names=excluded,
                 project_dir=self._project_map_root(),
+                project_trusted=self._project_skills_trusted,
             )
         return self._skill_manager
 
@@ -634,6 +878,28 @@ class GaiaAgent(
             return ""
         return REPOSITORY_WORK_PROMPT
 
+    def _withhold_features_off(self, setup) -> List[str]:
+        """Withhold the tools of Settings › Features parts that are off; return their names.
+
+        Only patterns naming a tool this agent has: a compact model's tier may
+        already have left some out.
+        """
+        # The whole registry, as deny_tools checks: get_tools_info may list only the core set.
+        present = set(self._tools_registry)
+        patterns = [
+            p
+            for p in harness_modes.gaiapy_tool_patterns(setup)
+            if any(fnmatchcase(name, p) for name in present)
+        ]
+        if not setup.on("skills"):
+            self._learned_skills_enabled = False
+        if not patterns:
+            return []
+        withheld = self.deny_tools(patterns)
+        self.rebuild_system_prompt()
+        logger.info("[gaia] features off: withheld %d tools", len(withheld))
+        return withheld
+
     @property
     def _always_on_skill_names(self):
         names = super()._always_on_skill_names
@@ -654,6 +920,8 @@ class GaiaAgent(
             self._turn_web_calls.append((tool_name, tool_args, result))
         return result
 
+    STYLE_ANSWER_PROBLEMS = frozenset({_SMALL_TALK_TOO_LONG})
+
     def answer_problems(self, answer):
         problems = super().answer_problems(answer)
         request = getattr(self, "_original_user_input", None) or ""
@@ -666,6 +934,21 @@ class GaiaAgent(
             )
             if path:
                 problems.append(f"{_SKILL_NOT_ADDED} `{path}`.")
+            if not called and _too_long_for_small_talk(str(request), answer or ""):
+                problems.append(_SMALL_TALK_TOO_LONG)
+            wrong = _wrong_arithmetic(str(request), answer or "")
+            if wrong:
+                problems.append(wrong)
+            skill = self._named_skill_not_loaded(str(request), called)
+            if skill:
+                problems.append(f"{_SKILL_NOT_LOADED} `{skill}`.")
+            url = self._url_not_fetched(str(request), called)
+            if url:
+                problems.append(f"{_URL_NOT_FETCHED} {url}")
+            unread = self._unread_documents(str(request), called)
+            if unread:
+                names = ", ".join(Path(d).name for d in unread[:3])
+                problems.append(f"{_DOCS_NOT_READ} ({names}).")
             return problems
         return problems + citation_problems(
             answer or "",
@@ -676,15 +959,93 @@ class GaiaAgent(
 
     def required_calls(self):
         calls = list(super().required_calls())
-        if "capture_skill" not in self._tools_registry:
-            return calls
         called = {r.get("tool") for r in self._turn_tool_executions}
         request = str(getattr(self, "_original_user_input", None) or "")
-        path = uncaptured_skill_path(request, called)
+        path = (
+            uncaptured_skill_path(request, called)
+            if "capture_skill" in self._tools_registry
+            else ""
+        )
         if path:
             # capture_skill still asks the user before it copies anything.
             calls.append(("capture_skill", {"source": path}))
+        skill = self._named_skill_not_loaded(request, called)
+        if skill:
+            calls.append(("load_skill", {"name": skill}))
+        url = self._url_not_fetched(request, called)
+        if url:
+            calls.append(("fetch_page", {"url": url}))
+        unread = self._unread_documents(request, called)
+        if len(unread) == 1 and "query_specific_file" in self._tools_registry:
+            calls.append(
+                ("query_specific_file", {"file_path": unread[0], "query": request})
+            )
+        elif unread and "query_documents" in self._tools_registry:
+            calls.append(("query_documents", {"query": request}))
         return calls
+
+    def _named_skill_not_loaded(self, request: str, called) -> str:
+        """An installed skill the user named ("load the rss-digest skill") that this
+        turn did not load, or "". Small models said "loaded" and called nothing."""
+        if "load_skill" in called or "load_skill" not in self._tools_registry:
+            return ""
+        named = _NAMED_SKILL.search(request or "")
+        if not named:
+            return ""
+        name = named.group(1).lower()
+        if name in self.loaded_skills:
+            return ""
+        installed = self.skill_manager.discover()
+        return name if name in installed else ""
+
+    def _url_not_fetched(self, request: str, called) -> str:
+        """A web address the user gave that nothing fetched this turn, or "".
+
+        A small model answered "what are the ferry times on <url>?" from memory,
+        said it had no web access, or fetched a shortened address.
+        """
+        if called & _FETCHES or "fetch_page" not in self._tools_registry:
+            return ""
+        found = _URL.search(request or "")
+        return found.group(0).rstrip(".,;:!?)'\"") if found else ""
+
+    def _unread_documents(self, request: str, called) -> List[str]:
+        """Documents this session holds that a question went unanswered from.
+
+        Small models answer "what does the datasheet say about…" from memory with
+        the datasheet attached. Empty when nothing is attached, the request is
+        not a question, or a reading tool ran this turn.
+        """
+        documents = sorted(getattr(self, "indexed_files", None) or ())
+        if not documents or not _QUESTION.search(request or ""):
+            return []
+        if called & _READS_DOCUMENTS:
+            return []
+        if not _points_at_documents(request, documents) and not (
+            self._asks_about_document_content(request, documents)
+        ):
+            return []
+        return documents
+
+    def _asks_about_document_content(self, request: str, documents) -> bool:
+        """True when most of a question's own words appear in an attached
+        document: "are contractors eligible for health benefits?" over the
+        employee handbook, which names no document."""
+        rag = getattr(self, "_rag", None)
+        # An older core has no document_words; the name check above still runs.
+        if rag is None or not hasattr(rag, "document_words"):
+            return False
+        asked = {
+            word
+            for word in re.findall(r"[^\W\d_]{4,}", request.lower())
+            if word not in _QUESTION_FILLER
+        }
+        if len(asked) < 2:
+            return False
+        held = set()
+        for document in documents:
+            held |= asked & rag.document_words(document)
+        return len(held) >= 2 and 2 * len(held) >= len(asked)
 
     def answer_repair_prompt(self, problems):
         if self._research_brief != RESEARCH_BRIEF:
@@ -693,6 +1054,22 @@ class GaiaAgent(
                 prompt += (
                     " Call capture_skill with source set to that path now; it "
                     "asks the user and reports whether the skill was added."
+                )
+            if any(p.startswith(_URL_NOT_FETCHED) for p in problems):
+                prompt += (
+                    " Call fetch_page with the exact address the user gave, then "
+                    "answer from what it returns."
+                )
+            if any(p.startswith(_SKILL_NOT_LOADED) for p in problems):
+                prompt += (
+                    " Call load_skill with the skill the user named, then follow "
+                    "its instructions."
+                )
+            if any(p.startswith(_DOCS_NOT_READ) for p in problems):
+                prompt += (
+                    " Call query_specific_file on the document (or query_documents "
+                    "for several) with the user's question, then answer from what "
+                    "it returns and name the document."
                 )
             return prompt
         return CITATION_REPAIR.format(problems=" ".join(problems))
@@ -983,14 +1360,14 @@ class GaiaAgent(
         )
 
     def _skills_in_use(self, user_input: str) -> FrozenSet[str]:
-        """Loaded skills, plus one *user_input* runs as ``/<skill-name> ...``.
+        """Loaded skills, plus the one *user_input* names as ``/<skill-name>``.
 
         The command loads its skill after the turn's context is built, so
         without it the hint would name the skill the user just typed.
         """
         from gaia.skills.command import parse_skill_command
 
-        command = parse_skill_command(user_input or "")
+        command = parse_skill_command(user_input or "", self.skill_manager.discover())
         typed = {command.name} if command is not None else set()
         return frozenset(self.loaded_skills) | typed
 

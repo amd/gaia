@@ -2,7 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 #include <gtest/gtest.h>
+
+#include <limits>
 #include <gaia/agent.h>
+
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <mutex>
+#include <thread>
+
+#include "support/mock_llm_server.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 
@@ -308,6 +319,26 @@ TEST(AgentTest, EnvVarGaiaMaxStepsOverridesDefault) {
     EXPECT_EQ(agent.config().maxSteps, 7);
 }
 
+TEST(AgentTest, EnvVarGaiaMaxStepsZeroIsNoLimit) {
+    setenv("GAIA_MAX_STEPS", "0", 1);
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    MockAgent agent(cfg);
+    unsetenv("GAIA_MAX_STEPS");
+
+    EXPECT_EQ(agent.config().maxSteps, (std::numeric_limits<int>::max)());
+}
+
+TEST(AgentTest, EnvVarGaiaReasoningEffortSetsTheEffort) {
+    setenv("GAIA_REASONING_EFFORT", "low", 1);
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    MockAgent agent(cfg);
+    unsetenv("GAIA_REASONING_EFFORT");
+
+    EXPECT_EQ(agent.config().reasoningEffort, "low");
+}
+
 TEST(AgentTest, EnvVarGaiaModelIdOverridesDefault) {
     setenv("GAIA_MODEL_ID", "env-model", 1);
     AgentConfig cfg;
@@ -319,6 +350,242 @@ TEST(AgentTest, EnvVarGaiaModelIdOverridesDefault) {
 }
 #endif
 
-// Note: processQuery tests require an LLM server running,
-// so they are not included here. Use integration tests for full loop testing.
-// The tests above verify the components independently.
+namespace {
+
+class RecordingConsole : public SilentConsole {
+public:
+    void printInfo(const std::string& message) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        infos_.push_back(message);
+    }
+    std::vector<std::string> infos() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return infos_;
+    }
+
+private:
+    mutable std::mutex mu_;
+    std::vector<std::string> infos_;
+};
+
+AgentConfig mockLoopConfig(const bench::MockLlmServer& mock, int maxSteps = 5) {
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "mock-model";
+    cfg.maxSteps = maxSteps;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    return cfg;
+}
+
+std::string jsonAnswer(const std::string& text) {
+    return json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", text}}}}})}}.dump();
+}
+
+}  // namespace
+
+TEST(AgentTest, QueueFollowupRejectedWhenIdleOrBlank) {
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    MockAgent agent(cfg);
+
+    EXPECT_FALSE(agent.queueFollowup("hello"));
+    EXPECT_FALSE(agent.queueFollowup(""));
+    EXPECT_FALSE(agent.queueFollowup("   \t\n  "));
+    EXPECT_EQ(agent.pendingFollowupCount(), 0u);
+}
+
+TEST(AgentTest, FollowupQueuedDuringToolStepInjectedBeforeNextLlmCall) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(bench::kToolCall);
+    mock.pushResponse(jsonAnswer("Handled both requests."));
+
+    MockAgent agent(mockLoopConfig(mock));
+    auto console = std::make_unique<RecordingConsole>();
+    RecordingConsole* consolePtr = console.get();
+    agent.setOutputHandler(std::move(console));
+
+    bool queued = false;
+    agent.tools().registerTool(
+        "steer_hook", "Queues a follow-up while running",
+        [&](const json&) -> json {
+            queued = agent.queueFollowup("  also include totals  ");
+            return json{{"ok", true}};
+        });
+    mock.clearQueue();
+    mock.pushResponse(
+        R"({"choices":[{"message":{"content":"{\"thought\":\"step1\",\"goal\":\"run\",\"tool\":\"steer_hook\",\"tool_args\":{}}"}}]})");
+    mock.pushResponse(jsonAnswer("Handled both requests."));
+
+    const json res = agent.processQuery("summarize sales");
+
+    EXPECT_TRUE(queued);
+    EXPECT_EQ(res["status"], "success");
+    EXPECT_EQ(res["result"], "Handled both requests.");
+    EXPECT_EQ(agent.pendingFollowupCount(), 0u);
+    ASSERT_EQ(mock.requestCount(), 2);
+    const json secondReq = json::parse(mock.receivedBodies()[1]);
+    bool sawFramed = false;
+    for (const auto& m : secondReq["messages"]) {
+        if (m.value("role", "") == "user" &&
+            m.value("content", "") == Agent::FOLLOWUP_PREAMBLE + "also include totals") {
+            sawFramed = true;
+        }
+    }
+    EXPECT_TRUE(sawFramed) << secondReq.dump();
+    const auto infos = consolePtr->infos();
+    EXPECT_NE(std::find(infos.begin(), infos.end(), "Picked up your follow-up: also include totals"), infos.end());
+    EXPECT_FALSE(agent.queueFollowup("after turn"));
+}
+
+TEST(AgentTest, FollowupQueuedDuringFinalAnswerTriggersExtraStep) {
+    bench::MockLlmServer mock;
+    std::promise<void> release;
+    mock.holdNextResponse(release.get_future().share());
+    mock.pushResponse(jsonAnswer("Updated with follow-up."));
+
+    MockAgent agent(mockLoopConfig(mock, 5));
+    std::future<json> fut = std::async(std::launch::async, [&] { return agent.processQuery("initial ask"); });
+
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
+    ASSERT_EQ(mock.requestCount(), 1);
+    EXPECT_TRUE(agent.queueFollowup("also add a summary"));
+    EXPECT_FALSE(agent.queueFollowup("   "));
+    release.set_value();
+
+    const json res = fut.get();
+    EXPECT_EQ(res["status"], "success");
+    EXPECT_EQ(res["result"], "Updated with follow-up.");
+    ASSERT_EQ(mock.requestCount(), 2);
+    EXPECT_NE(mock.receivedBodies()[1].find("also add a summary"), std::string::npos);
+}
+
+TEST(AgentTest, MultipleFollowupsDeliveredInOrder) {
+    bench::MockLlmServer mock;
+    std::promise<void> release;
+    mock.holdNextResponse(release.get_future().share());
+    mock.pushResponse(jsonAnswer("All three handled."));
+
+    MockAgent agent(mockLoopConfig(mock, 5));
+    std::future<json> fut = std::async(std::launch::async, [&] { return agent.processQuery("start"); });
+
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
+    ASSERT_EQ(mock.requestCount(), 1);
+    ASSERT_TRUE(agent.queueFollowup("first note"));
+    ASSERT_TRUE(agent.queueFollowup("second note"));
+    ASSERT_TRUE(agent.queueFollowup("third note"));
+    release.set_value();
+
+    const json res = fut.get();
+    EXPECT_EQ(res["status"], "success");
+    ASSERT_EQ(mock.requestCount(), 2);
+    const json secondReq = json::parse(mock.receivedBodies()[1]);
+    std::vector<std::string> followups;
+    for (const auto& m : secondReq["messages"]) {
+        const std::string c = m.value("content", "");
+        if (m.value("role", "") == "user" && c.rfind(Agent::FOLLOWUP_PREAMBLE, 0) == 0) {
+            std::string body = c.substr(Agent::FOLLOWUP_PREAMBLE.size());
+            const size_t sep = body.find("\n\nGive your complete combined answer");
+            if (sep != std::string::npos) body = body.substr(0, sep);
+            followups.push_back(body);
+        }
+    }
+    EXPECT_EQ(followups, (std::vector<std::string>{"first note", "second note", "third note"}));
+}
+
+TEST(AgentTest, RequestCancelClearsPendingFollowups) {
+    bench::MockLlmServer mock;
+    std::promise<void> release;
+    mock.holdNextResponse(release.get_future().share());
+    mock.pushResponse(jsonAnswer("Must not be reached."));
+
+    MockAgent agent(mockLoopConfig(mock, 5));
+    std::future<json> fut = std::async(std::launch::async, [&] { return agent.processQuery("work"); });
+
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
+    ASSERT_EQ(mock.requestCount(), 1);
+    ASSERT_TRUE(agent.queueFollowup("queued before cancel"));
+    EXPECT_EQ(agent.pendingFollowupCount(), 1u);
+
+    agent.requestCancel();
+    EXPECT_EQ(agent.pendingFollowupCount(), 0u);
+    EXPECT_FALSE(agent.queueFollowup("queued after cancel"));
+    release.set_value();
+
+    const json res = fut.get();
+    EXPECT_EQ(res["status"], "cancelled");
+    EXPECT_EQ(mock.requestCount(), 1);
+    EXPECT_EQ(agent.pendingFollowupCount(), 0u);
+}
+
+TEST(AgentTest, FollowupRefusedOnFinalAllowedStep) {
+    bench::MockLlmServer mock;
+    std::promise<void> release;
+    mock.holdNextResponse(release.get_future().share());
+
+    MockAgent agent(mockLoopConfig(mock, 1));
+    std::future<json> fut = std::async(std::launch::async, [&] { return agent.processQuery("one step only", 1); });
+
+    EXPECT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
+    ASSERT_EQ(mock.requestCount(), 1);
+    EXPECT_FALSE(agent.queueFollowup("cannot fit in 1 step"));
+    release.set_value();
+
+    const json res = fut.get();
+    EXPECT_EQ(res["status"], "success");
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+TEST(AgentTest, ToolRunnerReceivesResolvedInfoAndExcludesRunnerWaitFromWallTime) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(bench::kToolCall);
+    mock.pushResponse(bench::kDefaultAnswer);
+
+    MockAgent agent(mockLoopConfig(mock, 4));
+    const ToolInfo* echoInfo = agent.tools().findTool("echo");
+    const ToolInfo* readOutInfo = agent.tools().findTool("read_tool_output");
+    ASSERT_NE(echoInfo, nullptr);
+    ASSERT_NE(readOutInfo, nullptr);
+    EXPECT_TRUE(echoInfo->usesWorkingFolder);
+    EXPECT_FALSE(readOutInfo->usesWorkingFolder);
+
+    std::string seenTool;
+    bool seenUsesFolder = false;
+    agent.setToolRunner([&](const ToolInfo* tool, const std::function<json()>& run) -> json {
+        if (tool) {
+            seenTool = tool->name;
+            seenUsesFolder = tool->usesWorkingFolder;
+        }
+        // Simulate waiting on a shared lock before the tool runs.
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        return run();
+    });
+
+    const json res = agent.processQuery("call echo");
+    EXPECT_EQ(res["status"], "success");
+    EXPECT_EQ(seenTool, "echo");
+    EXPECT_TRUE(seenUsesFolder);
+    ASSERT_TRUE(res.contains("telemetry") && res["telemetry"]["tool_calls"].is_array());
+    ASSERT_EQ(res["telemetry"]["tool_calls"].size(), 1u);
+    const double wall = res["telemetry"]["tool_calls"][0].value("wall_s", -1.0);
+    EXPECT_GE(wall, 0.0);
+    EXPECT_LT(wall, 0.12) << "toolRunner wait time must not be charged to tool wall_s";
+}
+
+TEST(AgentTest, EachModelRequestTakesTheModelGateForItsModel) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(bench::kToolCall);
+    mock.pushResponse(bench::kDefaultAnswer);
+
+    MockAgent agent(mockLoopConfig(mock, 4));
+    std::vector<std::string> asked;
+    agent.setModelGate([&](const std::string& model, const std::function<bool()>&) -> std::shared_ptr<void> {
+        asked.push_back(model);
+        return std::make_shared<int>(0);
+    });
+    const json res = agent.processQuery("call echo");
+    EXPECT_EQ(res["status"], "success");
+    ASSERT_GE(asked.size(), 2u) << "one hold per model request";
+    for (const auto& model : asked) EXPECT_EQ(model, "mock-model");
+}

@@ -1,9 +1,9 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The retrieval benchmark over a real RAGSDK + FAISS index, with a stand-in embedder.
+"""The retrieval benchmark over a real RAGSDK + vector index, with a stand-in embedder.
 
 Everything but the embedding call is production code: the chunker, the cache,
-FAISS, the agent's ``query_documents`` tool. The hashed bag-of-words encoder
+the vector index, the agent's ``query_documents`` tool. The hashed bag-of-words encoder
 makes retrieval deterministic, so these tests pin the harness's scoring, not
 model quality.
 """
@@ -15,12 +15,10 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
-
-from gaia.eval.retrieval import hard_cases, harness, runner  # noqa: E402
-from gaia.eval.retrieval.corpus import Dataset, Document, Question  # noqa: E402
-from gaia.eval.retrieval.locate import DocText, locate_chunks  # noqa: E402
-from gaia.rag.sdk import RAGSDK, RAGConfig  # noqa: E402
+from gaia.eval.retrieval import hard_cases, harness, runner
+from gaia.eval.retrieval.corpus import Dataset, Document, Question
+from gaia.eval.retrieval.locate import DocText, locate_chunks
+from gaia.rag.sdk import RAGSDK, RAGConfig
 
 DIM = 512
 

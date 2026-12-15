@@ -83,9 +83,43 @@ def test_openapi_and_human_contract_document_emitted_final_fields():
         assert field in contract, field
 
 
-def test_contract_declares_ten_canonical_types():
+def test_contract_declares_twelve_canonical_types():
     contract = CONTRACT.read_text(encoding="utf-8")
-    assert "The ten canonical event types" in contract
+    assert "The twelve canonical event types" in contract
     assert '"const": "reasoning"' in contract
     assert '"const": "context_usage"' in contract
+    assert '"const": "draft"' in contract
+    assert '"const": "speed"' in contract
     assert '"const": "final"' in contract
+
+
+def test_warning_key_and_params_are_documented_and_cross_the_translator():
+    description = json.loads(OPENAPI.read_text(encoding="utf-8"))["paths"][
+        "/v1/gaia/query"
+    ]["post"]["responses"]["200"]["description"]
+    contract = CONTRACT.read_text(encoding="utf-8")
+
+    assert "key?, params?" in description
+    assert '"key"' in contract and '"params"' in contract
+    assert (
+        'keep `message`, carry `status: "warning"` as `level: "warning"` and any warning `key`/`params`'
+        in contract
+    )
+
+    translator = CanonicalTranslator(run_id="run-1", agent_id="gaia")
+    event = {
+        "type": "status",
+        "status": "warning",
+        "message": "Memory is unavailable",
+        "key": "chat.memoryUnreachable",
+        "params": {"detailSuffix": " (timed out)"},
+    }
+    assert translator.translate(event) == [
+        {
+            "type": "status",
+            "message": "Memory is unavailable",
+            "level": "warning",
+            "key": "chat.memoryUnreachable",
+            "params": {"detailSuffix": " (timed out)"},
+        }
+    ]

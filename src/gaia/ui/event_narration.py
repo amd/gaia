@@ -179,6 +179,10 @@ _NARRATION_OVERRIDES = {
     "query_documents": "Searching your documents",
     "search_indexed_chunks": "Searching your documents",
     "web_search": "Searching the web",
+    "fetch_page": "Reading web page",
+    "fetch_webpage": "Reading web page",
+    "get_system_info": "Checking this PC",
+    "open_url": "Opening link",
     "get_file_preview": "Previewing file",
     "transcribe_media": "Transcribing recording",
     "refine_transcript": "Preparing transcript",
@@ -197,6 +201,7 @@ _NARRATION_OVERRIDES = {
     "browser_click": "Clicking in the browser",
     "browser_find": "Finding on the page",
     "browser_login": "Signing in on a website",
+    "app_help": "Checking the app guide",
     "browser_open": "Opening a page in the browser",
     "browser_sessions": "Checking browser sign-ins",
     "browser_snapshot": "Reading the page in the browser",
@@ -221,7 +226,13 @@ _NARRATION_OVERRIDES = {
     "take_screenshot": "Taking a screenshot",
     "text_to_speech": "Reading aloud",
     "unload_skill": "Putting away skill",
-    "wait_for_condition": "Waiting for a condition",
+    "check_cli_setup": "Checking tool setup",
+    "install_cli": "Installing tool",
+    "search_tools": "Looking up tools",
+    "wait_for_condition": "Waiting for condition",
+    "read_terminal": "Watching the terminal",
+    "send_terminal_input": "Typing in the terminal",
+    "stop_terminal_command": "Stopping the command",
 }
 
 #: Substrings marking a tool that shells out. The narration for these MUST
@@ -247,8 +258,9 @@ MEMORY_WRITE_TOOLS = frozenset({"remember", "update_memory", "forget"})
 #: Placeholder substituted for private memory text in activity cards and summaries.
 PRIVATE_MEMORY_PLACEHOLDER = "[private]"
 
-_UUID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+#: A memory id: the Python agent's UUID, or gaiacpp's "m" plus hex digits.
+_MEMORY_ID_RE = re.compile(
+    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|m[0-9a-f]{8,})$",
     re.IGNORECASE,
 )
 
@@ -322,6 +334,23 @@ def sanitize_memory_result(tool: Optional[str], data: Any) -> Any:
     return cleaned
 
 
+def forget_result_narration(tool: Optional[str], data: Any) -> Optional[str]:
+    """The forget row's narration once the result says which memory went, else None.
+
+    Both agents send ``erased`` (the text) or ``sensitive`` (a private memory,
+    whose text they never send).
+    """
+    if tool != "forget" or not isinstance(data, Mapping):
+        return None
+    if data.get("sensitive") is True:
+        detail = PRIVATE_MEMORY_PLACEHOLDER
+    elif isinstance(data.get("erased"), str) and _collapse(data["erased"]):
+        detail = _clip(_collapse(data["erased"]), _ARG_MAX_CHARS)
+    else:
+        return None
+    return f"{_NARRATION_OVERRIDES['forget']}: {detail}"
+
+
 def _collapse(text: Any) -> str:
     """Flatten any value to a single line of normalized whitespace."""
     return _WHITESPACE_RUN.sub(" ", str(text)).strip()
@@ -332,6 +361,14 @@ def _clip(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _clip_arg(text: str, limit: int) -> str:
+    """Clip a long argument; a file path keeps its tail, where the file name is."""
+    if len(text) > limit and "://" not in text and re.search(r"[\\/]", text):
+        if not any(ch.isspace() for ch in text):
+            return "…" + text[-(limit - 1) :]
+    return _clip(text, limit)
 
 
 def _is_scalar(value: Any) -> bool:
@@ -351,10 +388,10 @@ def _salient_arg(args: Mapping[str, Any]) -> Optional[str]:
     for key in _SALIENT_ARG_KEYS:
         value = args.get(key)
         if _is_scalar(value) and _collapse(value):
-            return _clip(_collapse(value), _ARG_MAX_CHARS)
+            return _clip_arg(_collapse(value), _ARG_MAX_CHARS)
     scalars = [v for v in args.values() if _is_scalar(v) and _collapse(v)]
     if len(scalars) == 1:
-        return _clip(_collapse(scalars[0]), _ARG_MAX_CHARS)
+        return _clip_arg(_collapse(scalars[0]), _ARG_MAX_CHARS)
     return None
 
 
@@ -437,7 +474,11 @@ def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str
         detail = None
     else:
         detail = _salient_arg(args)
-        if detail and name in ("forget", "update_memory") and _UUID_RE.match(detail):
+        if (
+            detail
+            and name in ("forget", "update_memory")
+            and _MEMORY_ID_RE.match(detail)
+        ):
             detail = None
         if detail and name in _FILE_NAME_TOOLS and "://" not in detail:
             detail = PureWindowsPath(detail).name or detail
@@ -627,6 +668,7 @@ __all__ = [
     "PRIVATE_MEMORY_PLACEHOLDER",
     "derive_narration",
     "derive_preview",
+    "forget_result_narration",
     "format_count",
     "grant_phrase",
     "is_private_memory_write",

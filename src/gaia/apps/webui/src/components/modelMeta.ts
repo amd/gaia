@@ -6,6 +6,7 @@
 import { tEn, type Translate } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
 import type { LocalModelState, ModelPlacement, ProviderModel } from '../types';
+import { sameModelId } from '../stores/modelStore';
 
 export const STATE_LABELS: Record<LocalModelState, string> = {
     loaded: 'Loaded',
@@ -13,12 +14,7 @@ export const STATE_LABELS: Record<LocalModelState, string> = {
     not_downloaded: 'Not downloaded',
 };
 
-/** The backend's recommendation notes (gaia/llm/recommended_models.py), mapped to locale keys. */
-export const RECOMMENDED_NOTES: Record<string, MessageKey> = {
-    'best overall, fastest': 'settings.model.note.bestFastest',
-    cheapest: 'settings.model.note.cheapest',
-    'most truthful': 'settings.model.note.mostTruthful',
-};
+export { RANK_NOTES as RECOMMENDED_NOTES } from '../utils/modelList.core';
 
 /** "GPU · Vulkan" for a loaded model, "GPU · Vulkan (expected)" before it loads. */
 export function placementText(p: ModelPlacement | null | undefined, t: Translate = tEn): string | null {
@@ -44,6 +40,15 @@ export function modelState(m: ProviderModel): LocalModelState {
 }
 
 /** True while a download of *m* is running. */
+/** `fireworks.x` and `fireworks.accounts/fireworks/models/x` name one model; `user.X` is `X`. */
+export function sameListedModel(a: string | null | undefined, b: string): boolean {
+    if (!a) return false;
+    if (sameModelId(a, b)) return true;
+    const cloud = /^(fireworks|amd)\./;
+    const tail = (id: string) => id.slice(id.lastIndexOf('/') + 1).replace(cloud, '');
+    return cloud.test(a) && cloud.test(b) && a.split('.')[0] === b.split('.')[0] && tail(a) === tail(b);
+}
+
 export function isDownloading(m: ProviderModel): boolean {
     const s = m.download_progress?.state;
     return s === 'starting' || s === 'downloading';

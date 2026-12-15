@@ -5,9 +5,7 @@ package preflight
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"regexp"
 	"strings"
 
@@ -32,8 +30,29 @@ type FlagshipAgent struct {
 	Path   string
 }
 
-// Program is the program name the saved choice runs, or "" with no choice.
+// Effective is the choice that runs: the saved one, else the default
+// (catalog.DefaultFlagshipChoice: gaiacpp on a PC a release builds it for).
+func (f FlagshipAgent) Effective() string {
+	if f.Choice == "" {
+		return catalog.DefaultFlagshipChoice()
+	}
+	return f.Choice
+}
+
+// Program is the program name the effective choice runs, or "" when nothing
+// was chosen and the default is gaiapy: the catalog's own entry then runs, so a
+// missing gaia-agent reaches the readiness screen instead of failing the launch.
 func (f FlagshipAgent) Program() string {
+	return f.programWith(catalog.DefaultFlagshipChoice())
+}
+
+func (f FlagshipAgent) programWith(defaultChoice string) string {
+	if f.Choice == "" && defaultChoice != FlagshipAgentNative {
+		return ""
+	}
+	if f.Choice == "" {
+		return FlagshipAgentProgram(defaultChoice)
+	}
 	return FlagshipAgentProgram(f.Choice)
 }
 
@@ -69,16 +88,9 @@ func readFlagshipAgent(p hostProbe) (FlagshipAgent, error) {
 	if out.Path == "" {
 		return out, nil
 	}
-	read := p.readConfig
-	if read == nil {
-		read = p.readFile
-	}
-	raw, err := read(out.Path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return out, nil
-	}
-	if err != nil {
-		return out, fmt.Errorf("cannot read %s: %w", out.Path, err)
+	raw, ok, err := readSharedConfig(p, out.Path)
+	if err != nil || !ok {
+		return out, err
 	}
 	var cfg struct {
 		Agent *json.RawMessage `json:"flagship_agent"`

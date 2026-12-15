@@ -229,6 +229,11 @@ def cmd_record(a) -> None:
     )
 
 
+#: A permission prompt on the page. Not the composer's Permissions button, whose
+#: class also says "permission": matched first, it reads as a prompt with no answer.
+PROMPT_SELECTOR = "[class*=permission]:not(.composer-chip), [role=alertdialog]"
+
+
 def approve(prompt: str, folder: str) -> bool:
     """Allow a permission prompt only for the task's own folder.
 
@@ -274,8 +279,8 @@ def cmd_drive(a) -> None:
         time.sleep(5)
         while time.time() < deadline:
             prompt = page.eval(
-                "(() => { const d = document.querySelector('[class*=permission], [role=alertdialog]');"
-                " return d ? d.innerText : '' })()"
+                "(() => { const d = document.querySelector(%s);"
+                " return d ? d.innerText : '' })()" % json.dumps(PROMPT_SELECTOR)
             )
             if prompt:
                 ok = approve(prompt, task["folder"])

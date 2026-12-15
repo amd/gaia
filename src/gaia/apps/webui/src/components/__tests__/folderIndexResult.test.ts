@@ -25,8 +25,8 @@ describe('describeSkippedFiles', () => {
         }).map(stripIsolates);
 
         expect(parts).toEqual([
-            "Files GAIA can't add: program.exe, song.mp3",
-            "Credential files GAIA won't add: secrets.json",
+            "Files GAIA can't add: program.exe, song.mp3.",
+            "Credential files GAIA won't add: secrets.json.",
             'Showing the first 50 skipped files.',
         ]);
     });
@@ -53,8 +53,8 @@ describe('describeSkippedFiles', () => {
         }).map(stripIsolates);
 
         expect(parts).toEqual([
-            'الملفات التي لا يستطيع GAIA إضافتها: ملف عليها.exe',
-            'ملفات بيانات الدخول التي لن يضيفها GAIA: credentials.json',
+            'الملفات التي لا يستطيع GAIA إضافتها: ملف عليها.exe.',
+            'ملفات بيانات الدخول التي لن يضيفها GAIA: credentials.json.',
         ]);
     });
 
@@ -63,7 +63,7 @@ describe('describeSkippedFiles', () => {
             skipped_files: [{ file: 'ملاحظات.exe', reason: 'unsupported_type' }],
         })[0];
 
-        expect(stripIsolates(label)).toBe("Files GAIA can't add: ملاحظات.exe");
+        expect(stripIsolates(label)).toBe("Files GAIA can't add: ملاحظات.exe.");
         expect(label).toContain(isolate('ملاحظات.exe', 'ltr'));
     });
 });

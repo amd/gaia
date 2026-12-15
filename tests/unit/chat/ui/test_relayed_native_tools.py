@@ -15,6 +15,7 @@ import pytest
 
 import gaia.ui.sidecar.relay as relay_module
 from gaia.ui.sidecar.native_tools import (
+    NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
     NATIVE_TOOL_NAMES,
     as_flagship_call,
@@ -293,6 +294,48 @@ class TestActivityLines:
         assert result["success"] is True
         assert result["summary"] == "grep exits 1 when nothing matches (exit 1)"
 
+    def test_a_command_step_keeps_the_whole_command_and_all_its_output(self):
+        """The step's one-line detail and five-line summary are not the record."""
+        command = "cd /work/repo && " + " && ".join(
+            f"python3 -m pytest tests/test_{i}.py -x" for i in range(12)
+        )
+        stdout = "\n".join(f"line {i}" for i in range(40)) + "\n"
+        handler = _relay(
+            {"type": "tool_call", "tool": "bash_execute", "args": {"command": command}},
+            {
+                "type": "tool_result",
+                "tool": "bash_execute",
+                "data": {
+                    "stdout": stdout,
+                    "stderr": "warning: slow\n",
+                    "exit_code": 3,
+                    "timed_out": False,
+                    "cwd": "/work/repo",
+                },
+            },
+        )
+
+        assert len(command) > 150
+        assert handler.events[-1]["command_output"] == {
+            "command": command,
+            "stdout": stdout,
+            "stderr": "warning: slow\n",
+            "return_code": 3,
+            "cwd": "/work/repo",
+        }
+
+    def test_another_tools_result_carries_no_command_output(self):
+        handler = _relay(
+            {"type": "tool_call", "tool": "file_read", "args": {"path": "a.py"}},
+            {
+                "type": "tool_result",
+                "tool": "file_read",
+                "data": {"path": "a.py", "lines": 3, "content": "x"},
+            },
+        )
+
+        assert "command_output" not in handler.events[-1]
+
     def test_a_search_result_is_named_as_its_call_was(self):
         handler = _relay(
             {
@@ -368,6 +411,31 @@ class TestActivityLines:
         assert result["summary"] == "Not run (declined earlier)"
         assert "file_write" not in result["summary"]
 
+    def test_a_call_gaiacpp_redirected_itself_is_not_reported_as_the_users_no(self):
+        handler = _relay(
+            {
+                "type": "tool_call",
+                "tool": "bash_execute",
+                "args": {
+                    "command": "python -c \"import pandas; pandas.read_csv('a.csv')\""
+                },
+            },
+            {
+                "type": "tool_result",
+                "tool": "bash_execute",
+                "data": {
+                    "status": "denied",
+                    "declined_by": "agent",
+                    "error": "a.csv has not been read yet: read it with file_read first.",
+                    "executed": False,
+                },
+            },
+        )
+        result = handler.events[-1]
+        assert result["data"]["status"] == "denied"
+        assert result["summary"] == "Not run: GAIA took another route"
+        assert "user" not in result["summary"].lower()
+
 
 @pytest.mark.parametrize(
     "tool,data,summary",
@@ -396,6 +464,31 @@ class TestActivityLines:
             "web_fetch",
             {"status": "success", "url": "http://x", "text": "…", "total_chars": 5000},
             "Read 5,000 characters from the page",
+        ),
+        (
+            "web_search",
+            {
+                "status": "success",
+                "query": "amd gaia",
+                "results": [
+                    {
+                        "title": "GAIA",
+                        "url": "https://amd-gaia.ai",
+                        "snippet": "Local AI",
+                    },
+                    {
+                        "title": "Repo",
+                        "url": "https://github.com/amd/gaia",
+                        "snippet": "Code",
+                    },
+                ],
+            },
+            "Found 2 results",
+        ),
+        (
+            "web_search",
+            {"status": "success", "query": "zzznomatch", "results": []},
+            "No results found",
         ),
     ],
 )
@@ -448,12 +541,21 @@ class TestEveryGaiacppToolHasWords:
         assert not unlabeled, f"gaiacpp tools with no label: {unlabeled}"
 
     def test_every_gated_tool_is_marked_as_a_change_or_a_read(self, listed):
-        """A gated call writes or runs something, except the two that only read."""
-        reads = {"web_fetch", "take_screenshot"}
+        """A gated call writes or runs something, except those that only read."""
+        reads = {
+            "web_fetch",
+            "take_screenshot",
+            "open_url",
+            "git_status",
+            "git_diff",
+            "git_log",
+            "git_show",
+        }
         unmarked = [
             tool
             for tool in listed["gated"]
             if tool not in reads
+            and tool not in NATIVE_MUTATING_TOOLS
             and as_flagship_call(tool, None)[0] not in GAIA_PROFILE.mutating_tools
         ]
         assert not unmarked, f"gated gaiacpp tools not marked as changes: {unmarked}"
@@ -561,3 +663,154 @@ def test_index_document_path_arg_is_mapped_to_file_path():
         "index_document",
         python_call,
     )
+
+
+def test_relayed_generate_image_produces_inline_media_card_and_output(
+    tmp_path, monkeypatch
+):
+    import gaia.config as gaia_config
+    from gaia.ui.generated_media import media_card
+    from gaia.ui.turn_summary import TurnLedger
+
+    monkeypatch.setattr(gaia_config, "GAIA_CONFIG_DIR", tmp_path)
+    out_dir = tmp_path / "cache" / "sd" / "images"
+    out_dir.mkdir(parents=True)
+    img = out_dir / "a_cat_SDXL-Turbo_20261128_120000_abcd1234.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+    payload = {
+        "status": "success",
+        "image_path": str(img),
+        "path": str(img),
+        "file_path": str(img),
+        "prompt": "a cat",
+        "model": "SDXL-Turbo",
+        "size": "512x512",
+        "steps": 4,
+        "display_message": f"Saved {img}",
+    }
+    handler = _relay(
+        {"type": "tool_call", "tool": "generate_image", "args": {"prompt": "a cat"}},
+        {"type": "tool_result", "tool": "generate_image", "data": payload},
+    )
+    result = handler.events[-1]
+    assert result["tool"] == "generate_image"
+    assert result["success"] is True
+
+    card = media_card(result, {"prompt": "a cat"})
+    assert card is not None
+    assert card["render"] == "image"
+    assert card["data"]["src"] == f"/api/media/image/{img.name}"
+    assert card["data"]["path"] == str(img.resolve())
+    assert card["data"]["caption"] == "a cat"
+
+    ledger = TurnLedger()
+    ledger.tool_started("generate_image")
+    ledger.tool_args({"prompt": "a cat"})
+    ledger.tool_result(payload, True)
+    summary = ledger.summary(location=None)
+    assert summary["outputs"] == [
+        {"kind": "image", "name": img.name, "path": str(img), "detail": "a cat"}
+    ]
+
+
+class TestDocumentDrafts:
+    """The document pane fills from a ``file_write`` while gaiacpp's model writes it."""
+
+    def test_a_file_being_written_reaches_the_ui_as_the_flagships_draft(self):
+        events = _relay(
+            {
+                "type": "draft",
+                "tool": "file_write",
+                "text": "# Plan\n\nFir",
+                "target": "/home/me/plan.md",
+            }
+        ).events
+
+        assert events == [
+            {
+                "type": "draft",
+                "tool": "write_file",
+                "text": "# Plan\n\nFir",
+                "target": "/home/me/plan.md",
+            }
+        ]
+
+    def test_a_draft_with_no_file_yet_carries_no_target(self):
+        [draft] = _relay(
+            {"type": "draft", "tool": "file_write", "text": "# Plan"}
+        ).events
+
+        assert draft == {"type": "draft", "tool": "write_file", "text": "# Plan"}
+
+    def test_the_draft_and_the_call_that_follows_name_the_same_tool(self):
+        handler = _relay(
+            {
+                "type": "draft",
+                "tool": "file_write",
+                "text": "# Plan",
+                "target": "/home/me/plan.md",
+            },
+            {
+                "type": "tool_call",
+                "tool": "file_write",
+                "args": {"path": "/home/me/plan.md", "content": "# Plan\n"},
+            },
+        )
+
+        draft, start, args = handler.events[:3]
+        assert draft["tool"] == start["tool"] == args["tool"] == "write_file"
+        assert args["args"]["file_path"] == draft["target"]
+
+
+def test_web_search_relays_as_search_web_with_plain_summary_and_errors():
+    handler = _relay(
+        {
+            "type": "tool_call",
+            "tool": "web_search",
+            "args": {"query": "amd gaia", "max_results": 5},
+        },
+        {
+            "type": "tool_result",
+            "tool": "web_search",
+            "data": {
+                "status": "success",
+                "query": "amd gaia",
+                "results": [
+                    {
+                        "title": "GAIA Docs",
+                        "url": "https://amd-gaia.ai/docs",
+                        "snippet": "Docs",
+                    }
+                ],
+            },
+        },
+    )
+    start, args, result = handler.events
+    assert start["tool"] == args["tool"] == result["tool"] == "search_web"
+    assert start["detail"] == "Searching the web"
+    assert args["args"] == {"query": "amd gaia", "num_results": 5}
+    assert result["summary"] == "Found 1 result"
+    assert result["success"] is True
+
+    err_data = {
+        "status": "error",
+        "query": "amd gaia",
+        "http_status": 503,
+        "error": (
+            "DuckDuckGo turned the search away (HTTP 503), so no results were read."
+        ),
+    }
+    assert native_result_summary("web_search", err_data) == err_data["error"]
+
+    offline_data = {
+        "status": "error",
+        "executed": False,
+        "error": (
+            "The internet is off for this chat, so GAIA didn't run web_search. "
+            "Turn the internet on to search the web."
+        ),
+    }
+    offline_summary = native_result_summary("web_search", offline_data)
+    assert "web_search" not in offline_summary
+    assert "didn't search the web" in offline_summary

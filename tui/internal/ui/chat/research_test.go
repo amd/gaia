@@ -4,6 +4,9 @@
 package chat
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -123,10 +126,36 @@ func TestResearchModeLeavesSkillCommandsAlone(t *testing.T) {
 	if got := m.withResearch("/docx\nthe memo"); got != "/docx\nthe memo" {
 		t.Fatalf("researched a skill command with its request on the next line: %q", got)
 	}
-	for _, line := range []string{"/docs draft a memo", "/docx.txt notes", "/tmp/notes.txt", "plain question", "/docx-pro memo", "/docx/notes", "see /docx memo"} {
+	// Named later in the line, the skill runs on the whole line, as the agent reads it.
+	for _, line := range []string{"see /docx memo", "turn this into a memo with /docx.", "use /docs then /DOCX", "اكتب مذكرة بـ /docx؟"} {
+		want := strings.Replace(line, "/DOCX", "/docx", 1)
+		if got := m.withResearch(line); got != want {
+			t.Fatalf("researched a line naming a skill later on: %q was sent as %q", line, got)
+		}
+	}
+	for _, line := range []string{"/docs draft a memo", "/docx.txt notes", "/tmp/notes.txt", "plain question", "/docx-pro memo", "/docx/notes", "see https://x.test/docx", "and/docx"} {
 		if got := m.withResearch(line); got != "/research "+line {
 			t.Fatalf("%q was sent as %q, want the research prefix", line, got)
 		}
+	}
+}
+
+// A Claude Code plugin's skill is /<plugin>:<skill>; research mode leaves it
+// alone and lowercases it like any other skill command.
+func TestResearchModeLeavesPluginSkillCommandsAlone(t *testing.T) {
+	m := flagshipModel(t)
+	m.researchMode = true
+	m.skillCommands = []event.SkillCommand{{Name: "garden-kit:plant-care", Description: "Plants."}}
+	for line, want := range map[string]string{
+		"/garden-kit:plant-care my fern": "/garden-kit:plant-care my fern",
+		"/Garden-Kit:Plant-Care":         "/garden-kit:plant-care",
+	} {
+		if got := m.withResearch(line); got != want {
+			t.Errorf("%q was sent as %q, want %q", line, got, want)
+		}
+	}
+	if got := m.withResearch("/garden-kit:seed-swap tips"); got != "/research /garden-kit:seed-swap tips" {
+		t.Errorf("an unknown plugin skill was sent as %q, want the research prefix", got)
 	}
 }
 
@@ -153,6 +182,28 @@ func TestSkillCommandInAnyCaseRunsTheSkill(t *testing.T) {
 		if got := m.withResearch(line); got != line {
 			t.Errorf("%q was rewritten to %q", line, got)
 		}
+	}
+}
+
+// A skill name inside code is quoted text: research mode still wraps the line.
+func TestResearchModeWrapsASkillNamedOnlyInCode(t *testing.T) {
+	m := flagshipModel(t)
+	m.researchMode = true
+	m.skillCommands = []event.SkillCommand{{Name: "docx", Description: "Word documents."}}
+	for _, line := range []string{
+		"```\n/docx\n```",
+		"```bash\ncd /docx\n```",
+		"~~~\n/docx go\n~~~",
+		"```\nunclosed /docx",
+		"why does `gaia /docx` fail",
+	} {
+		if got := m.withResearch(line); got != "/research "+line {
+			t.Errorf("%q was sent as %q, want the research prefix", line, got)
+		}
+	}
+	line := "```\n/docx\n```\nredo it with /Docx"
+	if got, want := m.withResearch(line), "```\n/docx\n```\nredo it with /docx"; got != want {
+		t.Errorf("%q was sent as %q, want %q", line, got, want)
 	}
 }
 
@@ -195,5 +246,57 @@ func TestClearTurnsResearchModeOff(t *testing.T) {
 	m = next.(ChatModel)
 	if m.researchMode {
 		t.Fatal("/clear left research mode on for the new conversation")
+	}
+}
+
+// The cases the Python agent, gaiacpp and the Agent UI read too
+// (tests/fixtures/skill_command_cases.json). The TUI only finds the name, so
+// that is what is checked here: the line it sends names the skill in lowercase.
+func TestSkillCommandsMatchTheSharedCases(t *testing.T) {
+	// Python splits words at any Unicode space; Go's \S splits at ASCII ones only.
+	unicodeSpaces := map[string]bool{
+		"nbsp-after": true, "nbsp-before": true, "nbsp-leading": true, "ideographic-space-after": true,
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "tests", "fixtures", "skill_command_cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Cases []struct {
+			ID        string   `json:"id"`
+			Text      string   `json:"text"`
+			Installed []string `json:"installed"`
+			Name      *string  `json:"name"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	if len(table.Cases) < 30 {
+		t.Fatalf("the shared table has %d cases", len(table.Cases))
+	}
+	differed := map[string]bool{}
+	for _, c := range table.Cases {
+		m := flagshipModel(t)
+		m.skillCommands = []event.SkillCommand{}
+		for _, name := range c.Installed {
+			m.skillCommands = append(m.skillCommands, event.SkillCommand{Name: name})
+		}
+		line, ok := m.asSkillCommand(c.Text)
+		agrees := ok == (c.Name != nil)
+		if ok && c.Name != nil {
+			agrees = strings.EqualFold(line, c.Text) && strings.Contains(line, "/"+*c.Name)
+		}
+		switch {
+		case unicodeSpaces[c.ID]:
+			if !agrees {
+				differed[c.ID] = true
+			}
+		case !agrees:
+			t.Errorf("%s: %q was read as %q, %v; Python reads the skill as %v", c.ID, c.Text, line, ok, c.Name)
+		}
+	}
+	if len(differed) != len(unicodeSpaces) {
+		t.Errorf("the TUI now reads a listed case as Python does: take it off the list (still differ: %v)", differed)
 	}
 }

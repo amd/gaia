@@ -119,7 +119,7 @@ def test_forget_with_copies_also_erases_a_copys_older_versions(store, tmp_path):
     store.update(old, superseded_by=copy)
     primary = store.store("fact", "Lives in Madrid.", context="global")
 
-    erased = store.forget_with_copies(primary)
+    erased = store.forget_with_copies(primary).ids
 
     assert set(erased) == {primary, copy}
     assert _raw_rows(tmp_path / "memory.db", "SELECT id FROM knowledge") == []

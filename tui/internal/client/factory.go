@@ -3,6 +3,9 @@ package client
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"strings"
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/daemon"
@@ -31,6 +34,11 @@ type ForAgentOptions struct {
 	// gated tool runs without asking. Off unless the launch explicitly asked
 	// for it, and the UI must say so on every frame while it is on.
 	FullAccess bool
+	// Workspace starts the agent in workspace mode (see WorkspaceSetter):
+	// set for a folder the user trusted with /workspace always. A subprocess
+	// agent gets --workspace; a daemon one carries it on its first /query.
+	// Never for a native agent, which has no such mode.
+	Workspace bool
 	// UseClaude routes the agent's inference to Anthropic's Claude API instead
 	// of the local Lemonade backend — the conversation leaves the machine.
 	// Subprocess transport only; the daemon transport refuses it.
@@ -75,6 +83,11 @@ const FullAccessFlag = "--full-access"
 // added on a respawn, to carry a mode the user picked with Shift+Tab over to
 // the replacement child; must match gaiapy.stdio's parser.
 const AcceptEditsFlag = "--accept-edits"
+
+// WorkspaceFlag starts a subprocess agent in workspace mode: at launch in a
+// folder the user trusted, and on a respawn to carry the mode over. Must match
+// gaiapy.stdio's parser; SubprocessClient.WorkspaceAtLaunch scans argv for it.
+const WorkspaceFlag = "--workspace"
 
 // UseClaudeFlag is the argument that points a subprocess agent at Anthropic's
 // Claude API instead of the local Lemonade backend. Must match the flag the
@@ -134,6 +147,7 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			Logf:        opts.Logf,
 			Interactive: opts.Interactive,
 			Trace:       opts.Trace,
+			Workspace:   opts.Workspace && !opts.FullAccess && !agent.Native,
 		}), nil
 
 	case catalog.TransportSubprocess:
@@ -159,6 +173,9 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 		if opts.FullAccess {
 			args = append(append([]string{}, args...), FullAccessFlag)
 		}
+		if opts.Workspace && !opts.FullAccess && !agent.Native {
+			args = append(append([]string{}, args...), WorkspaceFlag)
+		}
 		if opts.UseClaude && agent.Native {
 			return nil, errors.New(NativeClaudeUnavailable)
 		}
@@ -183,6 +200,25 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 		}
 		// Before the session flags: gaiacpp doesn't take them and exits on an unknown argument.
 		if agent.Native {
+			// gaiacpp reads no GAIA config, so the parts /features switched off go on its command line.
+			setup, err := harnessSetup()
+			if err != nil {
+				return nil, fmt.Errorf("cannot start agent %q: the saved features cannot be read: %w", agent.ID, err)
+			}
+			flags, leftOn := catalog.GaiacppFlags(setup), []string(nil)
+			if len(flags) > 0 {
+				// Only now: with every part on there is no flag to check.
+				known, err := gaiacppKnownFlags(bin)
+				if err != nil {
+					return nil, fmt.Errorf("cannot start agent %q: %w", agent.ID, err)
+				}
+				flags, leftOn = catalog.GaiacppFlagsItTakes(setup, known)
+			}
+			args = append(append([]string{}, args...), flags...)
+			if len(leftOn) > 0 && opts.Logf != nil {
+				opts.Logf("this gaiacpp is older than the terminal app and cannot turn off %s: those stay on in the agent until it is updated (run gaia init)",
+					strings.Join(leftOn, ", "))
+			}
 			return NewNativeSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf), nil
 		}
 		if opts.HistoryFile != "" {
@@ -201,6 +237,25 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			"agent %q declares transport %d, which this build does not know how to reach — "+
 				"upgrade GAIA or fix the catalog entry", agent.ID, int(agent.Transport))
 	}
+}
+
+// harnessSetup is the features config.json asks for; with no saved mode,
+// the automatic one for this PC.
+func harnessSetup() (catalog.HarnessSetup, error) {
+	path := lemonade.ConfigPath()
+	if path == "" {
+		return catalog.HarnessSetupFromConfig(nil, lemonade.IsProviderCloudID)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return catalog.HarnessSetup{}, err
+	}
+	setup, err := catalog.HarnessSetupFromConfig(raw, lemonade.IsProviderCloudID)
+	if err != nil && !errors.Is(err, catalog.ErrHarnessRAMEnv) {
+		return setup, fmt.Errorf("%s: %w. Fix the value, or start over with `gaia config set %s full`",
+			path, err, catalog.HarnessModeKey)
+	}
+	return setup, err
 }
 
 // FullAccessSupported reports whether this agent's transport can carry full access.

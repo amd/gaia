@@ -35,8 +35,10 @@ from gaia.daemon.errors import DaemonError, DaemonVersionError
 from gaia.daemon.instance import DaemonInstance
 from gaia.daemon.sidecars.errors import (
     ERROR_KIND_HEADER,
+    KIND_PROGRAM_BUSY,
     KIND_SERVICE_OUTDATED,
     KIND_SERVICE_UNREACHABLE,
+    ProgramBusyError,
     SidecarError,
 )
 from gaia.daemon.sidecars.spec import (
@@ -124,14 +126,10 @@ def acquire_handle(agent_id: str) -> SidecarHandle:
     return _ensure(inst, agent_id)
 
 
-def running_handle(agent_id: str) -> Optional[SidecarHandle]:
-    """A handle routed through the daemon's relay if it lists *agent_id* running.
+def running_program(agent_id: str) -> Optional[str]:
+    """The program *agent_id*'s running sidecar is (``gaiapy``/``gaiacpp``); ``None`` when none runs.
 
-    For work that only matters to a sidecar already up (ending one of its
-    sessions). It never starts, stops or restarts anything: no ``ensure``, which
-    would start a stopped agent or restart one on the wrong Lemonade under
-    other chats' turns. The relay answers 503 if the agent exits meanwhile.
-    Blocking.
+    Attach-only and blocking, like :func:`running_handle`.
     """
     try:
         inst = attach()
@@ -140,6 +138,11 @@ def running_handle(agent_id: str) -> Optional[SidecarHandle]:
     if inst is None:
         return None
     _check_agents_floor(inst)
+    entry = _running_entry(_list_agents(inst), agent_id, inst.base_url)
+    return entry.get("program") if entry is not None else None
+
+
+def _list_agents(inst: DaemonInstance):
     try:
         r = requests.get(
             f"{inst.base_url}/daemon/v1/agents",
@@ -157,7 +160,26 @@ def running_handle(agent_id: str) -> Optional[SidecarHandle]:
             f"the daemon could not list its agents: {error_detail(r)}",
             kind=r.headers.get(ERROR_KIND_HEADER, ""),
         )
-    entry = _running_entry(r, agent_id, inst.base_url)
+    return r
+
+
+def running_handle(agent_id: str) -> Optional[SidecarHandle]:
+    """A handle routed through the daemon's relay if it lists *agent_id* running.
+
+    For work that only matters to a sidecar already up (ending one of its
+    sessions). It never starts, stops or restarts anything: no ``ensure``, which
+    would start a stopped agent or restart one on the wrong Lemonade under
+    other chats' turns. The relay answers 503 if the agent exits meanwhile.
+    Blocking.
+    """
+    try:
+        inst = attach()
+    except DaemonError as e:
+        raise _wrap_daemon_error(e) from e
+    if inst is None:
+        return None
+    _check_agents_floor(inst)
+    entry = _running_entry(_list_agents(inst), agent_id, inst.base_url)
     if entry is None:
         return None
     # The daemon token, not the sidecar's: the relay swaps in the sidecar bearer.
@@ -235,12 +257,15 @@ def _ensure(inst: DaemonInstance, agent_id: str) -> SidecarHandle:
     )
 
 
-def stop_sidecar(agent_id: str) -> None:
+def stop_sidecar(agent_id: str, switch_to: Optional[str] = None) -> None:
     """Stop *agent_id*'s sidecar via the daemon. Attach-only.
 
     No live daemon → genuine no-op (never auto-starts a daemon just to stop
     nothing). A stop-route 500 (the sidecar survived the tree-kill, D-4b)
     raises so callers about to mutate the install dir can abort.
+
+    *switch_to* makes it a switch of the GAIA agent to that program, which the
+    daemon refuses with ``ProgramBusyError`` while the agent is answering.
     """
     try:
         inst = attach()
@@ -254,6 +279,7 @@ def stop_sidecar(agent_id: str) -> None:
         r = requests.post(
             url,
             headers={"Authorization": f"Bearer {inst.token}"},
+            json={"switch_to": switch_to} if switch_to else None,
             timeout=_STOP_TIMEOUT,
         )
     except requests.exceptions.RequestException as e:
@@ -262,6 +288,8 @@ def stop_sidecar(agent_id: str) -> None:
             f"'{agent_id}' sidecar: {e}. {APP_RESTART_HINT} The daemon log is at "
             f"{paths.log_path()}."
         ) from e
+    if r.status_code == 409 and r.headers.get(ERROR_KIND_HEADER) == KIND_PROGRAM_BUSY:
+        raise ProgramBusyError(error_detail(r))
     if r.status_code != 200:
         raise SidecarError(
             f"the daemon failed to stop the '{agent_id}' sidecar: {error_detail(r)}"

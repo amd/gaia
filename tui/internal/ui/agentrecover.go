@@ -34,7 +34,7 @@ var (
 	}
 )
 
-// savedNativeBroken reports whether loadErr is the saved gaiacpp failing to
+// savedNativeBroken reports whether loadErr is the saved or default gaiacpp failing to
 // run in a way a download repairs. why is one sentence saying which; detail is
 // what the screen shows on request, without the error's advice for a flag.
 func savedNativeBroken(choice AgentChoice, loadErr error) (why, detail string, ok bool) {
@@ -44,12 +44,12 @@ func savedNativeBroken(choice AgentChoice, loadErr error) (why, detail string, o
 	}
 	var missing *catalog.MissingProgramError
 	if errors.As(loadErr, &missing) && missing.Binary == catalog.NativeAgentBinary && missing.Lookup.Unverified == "" {
-		return catalog.NativeAgentBinary + ", the agent you chose, is not on this PC.",
+		return catalog.NativeAgentBinary + ", your GAIA agent, is not on this PC.",
 			"Looked in: " + strings.Join(missing.Lookup.Looked, ", "), true
 	}
 	var broken *catalog.NativeIntegrityError
 	if errors.As(loadErr, &broken) {
-		return fmt.Sprintf("%s, the agent you chose, was not run: %s.", catalog.NativeAgentBinary, broken.Reason),
+		return fmt.Sprintf("%s, your GAIA agent, was not run: %s.", catalog.NativeAgentBinary, broken.Reason),
 			fmt.Sprintf("File: %s\nDownload record: %s", broken.Binary, broken.Record), true
 	}
 	return "", "", false
