@@ -306,6 +306,8 @@ jobs:
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           Remove-Item -Recurse -Force eval-out -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path eval-out | Out-Null
+          # Without it first on PATH the agent runs the runner's real gh, not the fixture.
+          $env:PATH = (Join-Path $env:USERPROFILE ".gaia-eval-bin") + ";" + $env:PATH
 
           function Test-Backend {
             try { Invoke-RestMethod -Uri "$env:BACKEND_URL/api/health" -TimeoutSec 5 | Out-Null; return $true }

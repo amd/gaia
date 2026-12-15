@@ -11,6 +11,7 @@ without the fixtures its scenarios read (#4423).
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -342,6 +343,14 @@ def test_no_workflow_or_lane_util_excludes_the_win_shim_tag():
         text = path.read_text(encoding="utf-8")
         assert "local_blocked_win_shim" not in text, path
         assert "live" in text, path
+    # Removing the exclusion is only half the re-enable: a workflow that runs
+    # gaia_* categories without the staged fake gh first on PATH would run
+    # the seven against the runner's real gh instead. Every workflow that
+    # runs gaia_* lanes must prepend .gaia-eval-bin the way the siblings do.
+    prepend = re.compile(r"\$env:PATH\s*=.*\.gaia-eval-bin")
+    for path in paths[:4]:
+        text = path.read_text(encoding="utf-8")
+        assert prepend.search(text), path
 
 
 # --- one category per lane (eval_flagship_gemma_stx.yml) ----------------------

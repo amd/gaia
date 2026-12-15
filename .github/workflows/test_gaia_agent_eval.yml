@@ -222,12 +222,14 @@ jobs:
     # (b) the local Haiku validation: gaia scenarios average FEWER doc-indexing
     # turns than rag_quality but go up to 20 turns. Ceiling basis: 20
     # min/scenario.
-    #   PR subset: ~14 scenarios (gaia_core t1_basic+t2_compound = 5,
-    #     gaia_shell 4 of 6 after the win-shim exclusion, gaia_tool_selection
-    #     5) x 20 -> 280 -> eval step 300
-    #   FULL: ~95 scenarios (99 - 2 win_shim - 2 live) x 20 -> 1900 -> eval
-    #     step 1980 (33h — self-hosted jobs may run up to 5 days; the serial
-    #     slot cost is real and is why the full serial run is dispatch only)
+    #   PR subset: 26 scenarios (gaia_core t1_basic+t2_compound = 5,
+    #     gaia_shell 14 with its t1_basic+t2_compound+security filter,
+    #     gaia_tool_selection 7) x 20 -> 520 at the ceiling basis
+    #   FULL: 246 scenarios (248 in the 16 default gaia_* categories - 2
+    #     tagged live) x 20 -> 4920 at the ceiling basis. The standing step
+    #     timeouts below (300 / 1980) predate the corpus growth behind these
+    #     counts and are unchanged here: re-deriving them needs fresh
+    #     per-scenario timings on this pool, not this arithmetic alone.
     #   setup (venv + node + lemonade start with its own 15-min cap +
     #     embeddings preflight + fixture staging)                    -> 40
     #   collect + integrity + gates + compare + summary + upload     -> 20
