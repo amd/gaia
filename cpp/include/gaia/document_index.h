@@ -11,8 +11,10 @@
 //
 // PDFs are read with `pdftotext -layout` (poppler) where it is installed; without it, on a Mac
 // by the system's PDFKit and elsewhere by the built-in reader (src/pdf_text.h). Form feeds give
-// page numbers. Office Open XML files (.docx, .xlsx, .pptx) are read directly from their zip XML
-// parts, with slide numbers for .pptx and sheet headers for .xlsx. Other formats go through
+// page numbers. With a page reader set, a scanned PDF page (little text, an image on it) is
+// rendered with `pdftoppm` and read by a vision model. Office Open XML files (.docx, .xlsx,
+// .pptx) are read directly from their zip XML parts, with slide numbers for .pptx and sheet
+// headers for .xlsx. Other formats go through
 // gaia::extractFile (plain text, Markdown, source) or registerExtractor().
 
 #pragma once
@@ -21,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -36,10 +39,31 @@ namespace gaia {
 /// LemonadeClient::embeddings for the configured embedding model.
 using EmbedFunction = std::function<std::vector<std::vector<float>>(const std::vector<std::string>&)>;
 
+/// Reads the text on a rendered PDF page, e.g. through a vision model. Returns the page's text;
+/// throws with the reason when it can't read it.
+using PageImageReader = std::function<std::string(const Image& page, int pageNumber)>;
+
+/// Draws one page of a PDF as an image. The default runs poppler's `pdftoppm`.
+using PageImageDrawer = std::function<Image(const std::string& pdfPath, int pageNumber)>;
+
+/// Thrown by a PageImageReader to stop indexing the file (the user stopped the turn), rather
+/// than leave the page unread and go on to the next.
+struct GAIA_API PageReadStopped : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 struct GAIA_API DocumentChunk {
     std::string file;
     int page = 0;  // 1-based; 0 when the format has no pages
     std::string text;
+    bool fromImage = false;  // read off a scanned page by the page reader, so it may hold misreadings
+};
+
+/// What indexing one file did beyond its chunks.
+struct GAIA_API IndexReport {
+    std::vector<int> imagePages;       // pages whose text was read off an image of the page
+    std::vector<std::string> warnings;  // pages left unread, and why
+    std::vector<int> unreadPages;       // every page those warnings are about
 };
 
 struct GAIA_API DocumentHit {
@@ -77,7 +101,26 @@ public:
     static std::string tidyPdfText(const std::string& text);
 
     /// Index (or re-index) a file. Returns the number of chunks added.
-    size_t indexFile(const std::string& path);
+    size_t indexFile(const std::string& path, IndexReport* report = nullptr);
+
+    /// Read scanned PDF pages with @p reader from now on; empty = leave them unread.
+    void setPageImageReader(PageImageReader reader);
+
+    /// Scanned pages read through the page reader per document, unless setMaxImagePages says otherwise.
+    static constexpr size_t kMaxImagePagesPerDocument = 50;
+
+    /// Read at most @p pages scanned pages of one document; the rest are reported unread.
+    void setMaxImagePages(size_t pages);
+
+    /// Draw page images in @p folder, which must be private to the user. Default: privatePageImageFolder().
+    void setPageImageFolder(std::string folder);
+
+    /// Draw scanned pages with @p drawer, for an app with its own PDF renderer; empty = pdftoppm.
+    void setPageImageDrawer(PageImageDrawer drawer);
+
+    /// A user-owned 0700 folder inside the temp folder (see stableScratchDir) for page images.
+    /// Throws when no private folder can be made: the shared temp folder is never used instead.
+    static std::string privatePageImageFolder();
 
     /// Remove a file's chunks and vectors from the index.
     void removeFile(const std::string& path);
@@ -115,7 +158,14 @@ private:
     void removeFileLocked(const std::string& file);
     std::vector<std::string> tokens(const std::string& text) const;
 
+    std::vector<std::pair<int, std::string>> extractPdfWithImages(const std::string& path,
+                                                                  IndexReport& report) const;
+
     EmbedFunction embed_;
+    PageImageReader readPage_;
+    PageImageDrawer drawPage_;
+    size_t maxImagePages_ = kMaxImagePagesPerDocument;
+    std::string pageImageFolder_;
     std::string embeddingModel_;
     ChunkingConfig chunking_;
 
