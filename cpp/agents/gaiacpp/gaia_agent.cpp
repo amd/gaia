@@ -2432,7 +2432,6 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                     if (!ec && !fname.empty()) {
                         const std::string url = "/api/files/uploads/" + fname;
                         out["chat_image_urls"] = json::array({url});
-                        out["chat_markdown"] = "![image](" + url + ")";
                     }
                 }
             }
