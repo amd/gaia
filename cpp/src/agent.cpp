@@ -806,6 +806,30 @@ std::string cloudProviderPhrase(const std::string& provider) {
     return provider;
 }
 
+/// Whether the server lists another model under `modelId`'s provider prefix, which means
+/// it still holds the provider. An unreadable list counts as no.
+bool providerListsOtherModels(LemonadeClient& client, const std::string& modelId) {
+    const auto dot = modelId.find('.');
+    if (dot == std::string::npos) return false;
+    const std::string prefix = modelId.substr(0, dot + 1);
+    try {
+        const json catalog = client.listModels(true);
+        if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) return false;
+        for (const auto& model : catalog["data"]) {
+            if (!model.is_object()) continue;
+            const auto id = model.find("id");
+            if (id == model.end() || !id->is_string()) continue;
+            const std::string& listed = id->get_ref<const std::string&>();
+            if (listed != modelId && listed.rfind(prefix, 0) == 0) return true;
+        }
+    } catch (const std::exception& e) {
+        if (client.debug()) {
+            std::cerr << "[agent] no model catalog at " << client.displayUrl() << ": " << e.what() << "\n";
+        }
+    }
+    return false;
+}
+
 std::string raiseLimit(const AgentConfig& cfg) {
     return cfg.replyLimitRemedy.empty()
                ? "Raise the limit (--max-tokens; at most half the context window, --ctx-size)"
@@ -1012,6 +1036,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 // A restarted Lemonade forgets cloud keys, so a cloud model vanishes with its
                 // provider: say that, not "no such model" (CloudProviderDisconnectedError).
                 if (const std::string where = cloudProviderPhrase(resolveCloudProvider(cfg)); !where.empty()) {
+                    // Its other models still listed: the provider is there and lacks this one.
+                    if (providerListsOtherModels(lemonade_, cfg.modelId)) {
+                        // Full-featured's words (LemonadeCloudModelUnavailableError).
+                        throw ModelNotListed("`" + cfg.modelId + "` isn't available on " + where +
+                                             " (HTTP 404): it isn't deployed there, was renamed, or your "
+                                             "account has no access to it. Trying again won't help. Pick "
+                                             "another model with /model in the TUI.");
+                    }
                     throw ModelNotListed("GAIA's AI engine lost its connection to " + where +
                                          " (it may have restarted), so `" + cfg.modelId +
                                          "` isn't available. Reconnect " + where +
