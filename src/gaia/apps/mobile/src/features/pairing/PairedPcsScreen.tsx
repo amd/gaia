@@ -43,6 +43,7 @@ export function PairedPcsScreen({ onAdd }: { onAdd: () => void }) {
                             title={item.name}
                             selected={current}
                             leading={<Icon icon={Cpu} size="md" tone="secondary" />}
+                            trailingControls
                             onPress={current ? undefined : () => use.mutate(item)}
                             trailing={
                                 <Row gap="xs">
