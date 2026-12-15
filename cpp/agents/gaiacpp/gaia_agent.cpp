@@ -1310,7 +1310,7 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
         if (!why.empty()) return refuse(why);
     }
     static const std::set<std::string> reads = {"recall", "search_past_conversations"};
-    static const std::set<std::string> writes = {"remember", "update_memory", "forget"};
+    static const std::set<std::string> writes = {"remember", "update_memory", "forget", "forget_everything"};
     if (memoryOff() && (reads.count(tool.name) || writes.count(tool.name))) {
         return refuse("Memory is off for this chat: nothing is read from or saved to it.");
     }
@@ -1692,6 +1692,15 @@ void GaiaAgent::onTurnEnd() {
 
 void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
     if (!memory_ || memoryOff() || memoryPrivate() || memorySessionId_.empty()) return;
+    if (call.name == "forget_everything") {
+        // As Python's finally does: work after the wipe counts from the new erase count.
+        try {
+            turnEraseCount_ = memory_->eraseCount();
+        } catch (const std::exception& e) {
+            std::cerr << "gaiacpp: could not read memory erase_count: " << e.what() << std::endl;
+        }
+        return;
+    }
     static const std::set<std::string> kMemoryTools = {
         "remember", "recall", "update_memory", "forget", "forget_everything", "search_past_conversations"};
     if (kMemoryTools.count(call.name) > 0) return;
@@ -1754,12 +1763,13 @@ void GaiaAgent::onTurnStart() {
     const bool memPrivate = memoryPrivate();
     const auto& withheld = compactWithheldTools();
     std::set<std::string> gated(withheld.begin(), withheld.end());
-    gated.insert({"recall", "search_past_conversations", "remember", "update_memory", "forget"});
+    gated.insert({"recall", "search_past_conversations", "remember", "update_memory", "forget", "forget_everything"});
     for (const auto& name : gated) {
         bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
         if ((name == "generate_image" || name == "list_sd_models") && !options_.imageModel.empty()) on = true;
         if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
-        if (name == "remember" || name == "update_memory" || name == "forget") on = on && !memOff && !memPrivate;
+        if (name == "remember" || name == "update_memory" || name == "forget" || name == "forget_everything")
+            on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) toolRegistry().setEnabled(name, on);
     }

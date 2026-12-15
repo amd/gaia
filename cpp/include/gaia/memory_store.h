@@ -3,7 +3,8 @@
 //
 // MemoryStore: facts, preferences, reminders and past conversations the agent
 // keeps across sessions — the native side of the Python agent's remember /
-// recall / update_memory / forget / search_past_conversations tools.
+// recall / update_memory / forget / forget_everything /
+// search_past_conversations tools.
 //
 // It reads and writes the Python agent's own database (memory.db, found as the
 // Python store finds it), so both agents share one memory. The Python store
@@ -39,6 +40,13 @@ struct GAIA_API MemoryEntry {
     bool sensitive = false;
     std::string createdAt;
     std::string updatedAt;
+};
+
+/// Rows one clearAll() deleted from each table, as Python's clear_all returns.
+struct GAIA_API MemoryClearCounts {
+    std::int64_t knowledge = 0;
+    std::int64_t toolHistory = 0;
+    std::int64_t conversations = 0;
 };
 
 /// One stored conversation turn.
@@ -85,6 +93,13 @@ public:
     bool update(const std::string& id, const std::string& content);
     /// The memory as it was before it was deleted; nullopt when there is no such memory.
     std::optional<MemoryEntry> forget(const std::string& id);
+    /// Erases all of memory as Python's clear_all does: every knowledge row
+    /// (sensitive and profile included), tool history and conversations, the
+    /// forgotten list, staged skill deltas and synthesis goals; approved
+    /// lessons stay. Bumps the erase counter, then vacuums and truncates the
+    /// WAL so nothing deleted reads back from disk. Throws std::runtime_error
+    /// when that scrub cannot finish after the rows already went.
+    MemoryClearCounts clearAll();
     size_t count();
 
     /// Keeps one turn of a chat for search_past_conversations. Empty text, and
@@ -138,8 +153,9 @@ public:
     /// An entry that looks like a credential is replaced by a notice.
     std::string promptBlock(int limit = 10);
 
-    /// remember, recall, update_memory, forget, search_past_conversations. update_memory and
-    /// forget ask first, unless `userText` (the user's own message this turn) asked for them.
+    /// remember, recall, update_memory, forget, forget_everything,
+    /// search_past_conversations. update_memory, forget and forget_everything ask first,
+    /// unless `userText` (the user's own message this turn) asked for them.
     /// As the Python agent's tools do, remember and update_memory refuse a secret `userText`
     /// states, a detail it said to leave out, model tool-call markup, and text that restates
     /// `material` (what this session's tools returned) when `userText` asked to keep nothing;

@@ -2030,7 +2030,9 @@ private:
                         (hasEmbeddedSkills() || !SkillLibrary().skills().empty())) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }
-                    if (opts_.noMemory) withheld.insert(withheld.end(), {"forget", "recall", "remember", "update_memory"});
+                    if (opts_.noMemory)
+                        withheld.insert(withheld.end(),
+                                        {"forget", "forget_everything", "recall", "remember", "update_memory"});
                     if (opts_.noDocuments) {
                         withheld.insert(withheld.end(), {"index_codebase", "index_document", "list_indexed_documents",
                                                          "query_documents", "search_code"});

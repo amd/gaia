@@ -1518,6 +1518,254 @@ TEST(MemoryStoreTest, APrivilegedOlderVersionBlocksTheGroupForget) {
     fs::remove_all(dir, ec);
 }
 
+// Python's clear_all (memory_store.py) wipes knowledge, tool_history and
+// conversations, drops the forgotten list, deletes staged skill deltas and
+// blanks synthesis goals, then bumps erase_count. The C++ port matches it.
+TEST(MemoryStoreTest, ForgetEverythingErasesEveryMemoryIncludingSensitiveAndProfile) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    MemoryStore m(db.string());
+    const std::string plain = m.remember("Lives in Lisbon near the river");
+    const std::string ordinarySecret = m.remember("Seeing a therapist on Tuesdays", "fact", "", "", true);
+    const std::string credentialLike = m.remember("Keeps the garden tools in the shed");
+    const std::string preference = m.remember("Prefers metric units", "preference");
+    const std::string older = m.remember("User lives in Porto");
+    const std::string head = m.remember("User now lives in Berlin near the river");
+    setSupersededBy(db, older, head);
+    const std::string alreadyForgotten = m.remember("Allergic to shellfish");
+    EXPECT_TRUE(m.forget(alreadyForgotten));
+    ASSERT_EQ(forgottenRows(db).size(), 1u);
+    {
+        Database raw(db.string());
+        raw.prepare("UPDATE knowledge SET content = ?, sensitive = 1 WHERE id = ?")
+            .bindAll("Wifi password is correct-horse-battery-staple", credentialLike)
+            .execute();
+        raw.execute(
+            "INSERT INTO knowledge (id, category, content, source, created_at, updated_at) VALUES "
+            "('profile-qqz-1', 'profile', 'Works as a nurse in Leeds', 'discovery', "
+            "'2026-11-29T10:00:00-08:00', '2026-11-29T10:00:00-08:00')");
+        raw.execute("INSERT INTO knowledge_fts (rowid, content, domain, category) "
+                    "SELECT rowid, content, '', category FROM knowledge WHERE id = 'profile-qqz-1'");
+        raw.execute(
+            "CREATE TABLE IF NOT EXISTS synthesis_marks (session_id TEXT PRIMARY KEY, outcome TEXT NOT NULL, "
+            "goal TEXT, detail TEXT, marked_at TEXT NOT NULL)");
+        raw.execute(
+            "INSERT INTO synthesis_marks VALUES ('s-trip', 'unusable', 'Plan my QQZGOAL trip with Sam', "
+            "'QQZGOAL detail text', '2026-11-29T10:00:00-08:00')");
+        raw.execute("INSERT INTO deleted_sessions VALUES ('s-deleted', '2026-11-29T10:00:00-08:00')");
+    }
+    m.storeTurn("s-old", "user", "Trip to Lisbon with Sam at QQZTRIP hotel");
+    m.storeTurn("s-old", "assistant", "The QQZTRIP hotel is booked for December");
+    ASSERT_FALSE(m.searchConversations("QQZTRIP", 0, 10).empty());
+    m.logToolCall("s-old", "file_read", json{{"path", "QQZFILE.txt"}}, "read QQZFILE report", true, true, "", 5,
+                  m.eraseCount());
+    SkillDelta staged;
+    staged.baseName = "morning-brief";
+    staged.scope = "installed:gaia";
+    staged.kind = SkillDelta::kReplaceSnippet;
+    staged.anchorSection = "commands";
+    staged.anchorDigest = "digest";
+    staged.payload = {{"old", "--limit 20"}, {"new", "--limit 50"}};
+    staged.provenance = {{"session", "s-old"}};
+    const std::string stagedId = m.putDelta(staged, "", "");
+    ASSERT_FALSE(stagedId.empty());
+    const std::string activeId = m.putDelta(staged, "", "");
+    ASSERT_FALSE(activeId.empty());
+    ASSERT_TRUE(m.approveDelta(activeId));
+    const std::int64_t eraseBefore = m.eraseCount();
+
+    std::string typed = "forget everything you know about me";
+    ASSERT_TRUE(MemoryStore::asksToForget(typed));
+    ToolRegistry reg;
+    m.registerTools(reg, [&] { return typed; });
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) {
+        ++cards;
+        return ToolConfirmResult::UNATTENDED;
+    });
+    const json out = reg.executeTool("forget_everything", json::object());
+    EXPECT_EQ(out["status"], "cleared") << out.dump();
+    EXPECT_EQ(cards, 0) << "the user's own request is the consent, so no card";
+    EXPECT_EQ(out["knowledge"], 7) << "every knowledge row, superseded and profile included: " << out.dump();
+    EXPECT_EQ(out["tool_history"], 1);
+    EXPECT_EQ(out["conversations"], 2);
+    const std::string message = out.value("message", "");
+    EXPECT_NE(message.find("Erased everything GAIA remembered about you and your chats"), std::string::npos) << message;
+    EXPECT_NE(message.find("Lessons it learned"), std::string::npos) << message;
+    EXPECT_NE(message.find("`gaia skill deltas <skill> --reset`"), std::string::npos) << message;
+    for (const std::string& leaked :
+         std::vector<std::string>{"Lisbon", "therapist", "correct-horse", "nurse in Leeds", "metric units", "Berlin",
+                                  "Porto", "QQZTRIP", "QQZFILE", "shellfish", plain, ordinarySecret, credentialLike,
+                                  preference, older, head, "profile-qqz-1"}) {
+        EXPECT_EQ(out.dump().find(leaked), std::string::npos) << leaked << " in " << out.dump();
+    }
+
+    EXPECT_EQ(m.count(), 0u);
+    EXPECT_EQ(rawRowCount(db, "knowledge"), 0);
+    EXPECT_EQ(rawRowCount(db, "knowledge_fts"), 0);
+    EXPECT_EQ(rawRowCount(db, "conversations"), 0);
+    EXPECT_EQ(rawRowCount(db, "conversations_fts"), 0);
+    EXPECT_EQ(rawRowCount(db, "tool_history"), 0);
+    EXPECT_EQ(rawRowCount(db, "forgotten"), 0) << "the bulk wipe drops the forgotten list, as Python's does";
+    EXPECT_EQ(m.eraseCount(), eraseBefore + 1);
+    EXPECT_TRUE(m.recall("", "", 10, true).empty());
+    EXPECT_TRUE(m.recall("Lisbon", "", 10, true).empty());
+    EXPECT_TRUE(m.searchConversations("QQZTRIP", 0, 10).empty());
+    EXPECT_EQ(m.promptBlock(), "");
+    EXPECT_EQ(m.findDelta(stagedId), std::nullopt) << "a staged suggestion is the user's own words";
+    const auto active = m.findDelta(activeId);
+    ASSERT_TRUE(active.has_value());
+    EXPECT_EQ(active->status, SkillDelta::kActive) << "approved lessons are kept";
+    {
+        Database raw(db.string());
+        auto s = raw.prepare("SELECT outcome, goal, detail FROM synthesis_marks WHERE session_id = 's-trip'");
+        ASSERT_TRUE(s.step());
+        EXPECT_EQ(s.columnText(0), "unusable");
+        EXPECT_TRUE(s.isNull(1)) << "the goal keeps the user's first message";
+        EXPECT_TRUE(s.isNull(2));
+    }
+    EXPECT_EQ(rawRowCount(db, "deleted_sessions"), 1) << "deleted chats stay deleted";
+    EXPECT_TRUE(m.sessionDeleted("s-deleted"));
+
+    std::string onDisk;
+    for (const auto& entry : fs::directory_iterator(dir)) {
+        if (!entry.is_regular_file()) continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        for (char& c : bytes) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        onDisk += bytes;
+    }
+    for (const char* gone : {"qqztrip", "correct-horse", "qqzgoal", "qqzfile"}) {
+        EXPECT_EQ(onDisk.find(gone), std::string::npos) << gone << " still readable in the database files";
+    }
+
+    const std::string fresh = m.remember("Prefers oat milk now", "preference");
+    EXPECT_EQ(m.count(), 1u);
+    const std::string block = m.promptBlock();
+    EXPECT_NE(block.find("Prefers oat milk now"), std::string::npos) << block;
+    EXPECT_EQ(block.find("metric units"), std::string::npos) << block;
+    const auto hits = m.recall("oat milk", "", 10, true);
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits[0].id, fresh);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(MemoryStoreTest, ForgetEverythingOnAnEmptyStoreClearsWithZeroCounts) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json out = reg.executeTool("forget_everything", json::object());
+    EXPECT_EQ(out["status"], "cleared") << out.dump();
+    EXPECT_EQ(out["knowledge"], 0);
+    EXPECT_EQ(out["tool_history"], 0);
+    EXPECT_EQ(out["conversations"], 0);
+    EXPECT_EQ(m.eraseCount(), 1);
+    EXPECT_EQ(reg.executeTool("forget_everything", json::object())["status"], "cleared");
+    EXPECT_EQ(m.eraseCount(), 2);
+}
+
+TEST(MemoryStoreTest, ForgetEverythingAsksUnlessTheUserAskedForIt) {
+    MemoryStore m(":memory:");
+    m.remember("Lives in Lisbon");
+    std::string typed = "Tell me a joke.";
+    ToolRegistry reg;
+    m.registerTools(reg, [&] { return typed; });
+    ASSERT_TRUE(reg.findTool("forget_everything") != nullptr);
+    EXPECT_EQ(reg.findTool("forget_everything")->policy, ToolPolicy::CONFIRM);
+    std::vector<std::string> asked;
+    reg.setConfirmCallback([&](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::UNATTENDED;
+    });
+    EXPECT_NE(reg.executeTool("forget_everything", json::object())["status"], "cleared");
+    EXPECT_EQ(asked, (std::vector<std::string>{"forget_everything"}));
+    EXPECT_EQ(m.count(), 1u);
+
+    // Asking to forget one thing, or to delete something else, is not consent to a full wipe.
+    for (const char* other : {"Forget my address.", "Remove the temp files in this folder.",
+                              "Forget all about the meeting.", "Delete the data in this spreadsheet.",
+                              "Clear the data."}) {
+        typed = other;
+        EXPECT_NE(reg.executeTool("forget_everything", json::object())["status"], "cleared") << other;
+    }
+    EXPECT_EQ(asked.size(), 6u);
+    EXPECT_EQ(m.count(), 1u);
+
+    typed = "Please forget everything you know about me.";
+    EXPECT_EQ(reg.executeTool("forget_everything", json::object())["status"], "cleared");
+    EXPECT_EQ(asked.size(), 6u) << "the user's own request runs without a card";
+    EXPECT_EQ(m.count(), 0u);
+}
+
+TEST(MemoryStoreTest, ForgetEverythingIsSkippedWhenWritesAreRefused) {
+    MemoryStore m(":memory:");
+    m.remember("Lives in Lisbon");
+    ToolRegistry reg;
+    m.registerTools(reg, {}, {}, [] { return false; });
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json out = reg.executeTool("forget_everything", json::object());
+    EXPECT_EQ(out["status"], "skipped") << out.dump();
+    EXPECT_NE(out.value("message", "").find("Nothing was erased"), std::string::npos) << out.dump();
+    EXPECT_EQ(m.count(), 1u);
+    EXPECT_EQ(m.eraseCount(), 0);
+}
+
+// A step failing late in the wipe (a synthesis_marks table missing the columns
+// Python's clear_all blanks) rolls the whole transaction back.
+TEST(MemoryStoreTest, ForgetEverythingRollsBackWhenAStepFails) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    MemoryStore m(db.string());
+    m.remember("Lives in Lisbon near the river");
+    m.remember("Seeing a therapist on Tuesdays", "fact", "", "", true);
+    const std::string gone = m.remember("Allergic to shellfish");
+    EXPECT_TRUE(m.forget(gone));
+    m.storeTurn("s-old", "user", "Trip to Lisbon with Sam");
+    {
+        Database raw(db.string());
+        raw.execute("CREATE TABLE synthesis_marks (session_id TEXT PRIMARY KEY, outcome TEXT NOT NULL)");
+        raw.execute("INSERT INTO synthesis_marks VALUES ('s-trip', 'unusable')");
+    }
+    ToolRegistry reg;
+    m.registerTools(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json out = reg.executeTool("forget_everything", json::object());
+    EXPECT_EQ(out["status"], "error") << out.dump();
+    EXPECT_EQ(m.count(), 2u);
+    EXPECT_EQ(rawRowCount(db, "knowledge"), 2) << "the rollback leaves every row intact";
+    EXPECT_EQ(rawRowCount(db, "conversations"), 1);
+    EXPECT_EQ(rawRowCount(db, "forgotten"), 1);
+    EXPECT_EQ(m.eraseCount(), 0);
+    {
+        Database raw(db.string());
+        raw.execute("DROP TABLE synthesis_marks");
+    }
+    EXPECT_EQ(reg.executeTool("forget_everything", json::object())["status"], "cleared");
+    EXPECT_EQ(m.count(), 0u);
+    EXPECT_EQ(rawRowCount(db, "forgotten"), 0);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(MemoryStoreTest, ClearAllReturnsCountsAndBumpsEraseCount) {
+    MemoryStore m(":memory:");
+    m.remember("Lives in Lisbon near the river");
+    m.remember("Seeing a therapist on Tuesdays", "fact", "", "", true);
+    m.storeTurn("s-old", "user", "Trip to Lisbon with Sam");
+    const MemoryClearCounts cleared = m.clearAll();
+    EXPECT_EQ(cleared.knowledge, 2);
+    EXPECT_EQ(cleared.toolHistory, 0);
+    EXPECT_EQ(cleared.conversations, 1);
+    EXPECT_EQ(m.count(), 0u);
+    EXPECT_EQ(m.eraseCount(), 1);
+    EXPECT_TRUE(m.recall("", "", 10, true).empty());
+    const MemoryClearCounts again = m.clearAll();
+    EXPECT_EQ(again.knowledge, 0);
+    EXPECT_EQ(m.eraseCount(), 2);
+}
+
 TEST(MemoryStoreTest, DefaultPathTrimsWhitespaceAroundGaiaMemoryDb) {
     testsupport::EnvGuard db("GAIA_MEMORY_DB");
     const fs::path dir = freshDir();
