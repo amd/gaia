@@ -233,8 +233,11 @@ tool host runs it**:
   saved, and the log says why. It is never done halfway in C++.
 - **Done:** saving facts from a finished turn, in the Agent UI and the terminal app. The
   terminal app saves its last turns before exit; the daemon stops the Agent UI's gaiacpp
-  outright, so a turn still waiting then is lost, as it is for gaiapy. **Still to come**, on the same host and schedule:
-  folding old chats into summaries and settling contradictions (`gaia/memory/tidy`),
+  outright, so a turn still waiting then is lost, as it is for gaiapy. Also done: gaiapy's
+  once-a-session upkeep (`gaia/memory/tidy`): settling contradictions, folding chats older
+  than two weeks into notes, then pruning. It runs once a run of gaiacpp, after the first
+  memory-on turn's saves, stops for a chat turn like a save, and waits while the chat model
+  runs in the cloud, as gaiapy's does. **Still to come**, on the same host and schedule:
   how-to recall and its outcomes, lessons, and skill synthesis. A one-shot `gaia -p` run
   saves no facts yet.
 - **Not ported:** inferred insights. It runs only when the user asks, from `gaia memory

@@ -97,6 +97,10 @@ MemoryUpkeep::~MemoryUpkeep() {
 bool MemoryUpkeep::worthKeeping(const std::string& userInput) { return wordCount(userInput) >= kMinWords; }
 
 bool MemoryUpkeep::enqueue(UpkeepTurn turn) {
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        tidyModel_ = turn.modelId;
+    }
     if (!worthKeeping(turn.userInput)) return false;
     if (turn.toolCalls.is_array() && turn.toolCalls.size() > kMaxToolCalls) {
         turn.toolCalls.erase(turn.toolCalls.begin(), turn.toolCalls.end() - kMaxToolCalls);
@@ -187,8 +191,6 @@ MemoryUpkeep::Outcome MemoryUpkeep::runNext(const Server& server, std::string* d
         if (detail) *detail = e.what();
         return Outcome::Failed;
     }
-    std::error_code ec;
-    if (!cancelPath_.empty()) std::filesystem::remove(pathOf(cancelPath_), ec);
     if (interrupted()) {
         requeue();
         return Outcome::Interrupted;
@@ -204,38 +206,13 @@ MemoryUpkeep::Outcome MemoryUpkeep::runNext(const Server& server, std::string* d
                    {"saved_ids", turn.savedIds},
                    {"context", turn.context},
                    {"folder", turn.folder}};
-    if (!cancelPath_.empty()) params["cancel_file"] = cancelPath_;
     if (turn.eraseCount) params["erase_count"] = *turn.eraseCount;
     json proposed;
-    {
-        // While the model reads, a chat turn (or the drain's deadline) drops the cancel file the host watches.
-        std::atomic<bool> done{false};
-        std::thread watcher;
-        if (!cancelPath_.empty()) {
-            watcher = std::thread([&] {
-                while (!done.load()) {
-                    if (interrupted()) {
-                        signalCancel();
-                        return;
-                    }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                }
-            });
-        }
-        struct Join {
-            std::atomic<bool>& done;
-            std::thread& t;
-            ~Join() {
-                done = true;
-                if (t.joinable()) t.join();
-            }
-        } join{done, watcher};
-        try {
-            proposed = request_("gaia/memory/extract", params);
-        } catch (const std::exception& e) {
-            if (detail) *detail = e.what();
-            return Outcome::Failed;
-        }
+    try {
+        proposed = requestStoppable("gaia/memory/extract", std::move(params));
+    } catch (const std::exception& e) {
+        if (detail) *detail = e.what();
+        return Outcome::Failed;
     }
     if (proposed.is_object() && proposed.value("cancelled", false)) {
         requeue();
@@ -258,6 +235,77 @@ MemoryUpkeep::Outcome MemoryUpkeep::runNext(const Server& server, std::string* d
     return Outcome::Saved;
 }
 
+json MemoryUpkeep::requestStoppable(const std::string& method, json params) {
+    std::error_code ec;
+    if (!cancelPath_.empty()) {
+        std::filesystem::remove(pathOf(cancelPath_), ec);
+        params["cancel_file"] = cancelPath_;
+    }
+    // While the model reads, a chat turn (or the drain's deadline) drops the cancel file the host watches.
+    std::atomic<bool> done{false};
+    std::thread watcher;
+    if (!cancelPath_.empty()) {
+        watcher = std::thread([&] {
+            while (!done.load()) {
+                if (interrupted()) {
+                    signalCancel();
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+        });
+    }
+    struct Join {
+        std::atomic<bool>& done;
+        std::thread& t;
+        ~Join() {
+            done = true;
+            if (t.joinable()) t.join();
+        }
+    } join{done, watcher};
+    return request_(method, params);
+}
+
+bool MemoryUpkeep::tidyDue() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return !tidyDone_ && !tidyModel_.empty() && tidyModel_ != tidyHeldFor_;
+}
+
+MemoryUpkeep::Outcome MemoryUpkeep::runTidy(const Server& server, std::string* detail) {
+    if (!tidyDue()) return Outcome::Idle;
+    std::string model;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        model = tidyModel_;
+    }
+    if (!serverAllowed(server.baseUrl)) {
+        tidyHeldFor_ = model;
+        if (detail) *detail = "this chat's model runs on a cloud provider's own endpoint";
+        return Outcome::Dropped;
+    }
+    if (interrupted()) return Outcome::Interrupted;
+    json reply;
+    try {
+        open(server, model);
+        reply = requestStoppable("gaia/memory/tidy", {{"model", model}, {"base_url", server.baseUrl}});
+    } catch (const std::exception& e) {
+        if (draining_.load() && interrupted()) return Outcome::Interrupted;
+        tidyDone_ = true;  // said once; the next run of gaiacpp tries again
+        if (detail) *detail = e.what();
+        return Outcome::Failed;
+    }
+    if (reply.is_object() && reply.value("cancelled", false)) return Outcome::Interrupted;
+    if (reply.is_object() && reply.value("held", "") == "cloud") {
+        // gaiapy's rule: it reads older chats and memories into the model, so it waits for a local one.
+        tidyHeldFor_ = model;
+        if (detail) *detail = "the chat model runs in the cloud; it waits for a local model";
+        return Outcome::Dropped;
+    }
+    tidyDone_ = true;
+    if (detail) *detail = reply.dump();
+    return Outcome::Saved;
+}
+
 void MemoryUpkeep::start(std::function<Server()> server) {
     server_ = std::move(server);
     thread_ = std::thread([this] { loop(); });
@@ -269,7 +317,7 @@ void MemoryUpkeep::loop() {
     std::string serverProblem;
     while (!quit_.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        if (queued() == 0) continue;
+        if (queued() == 0 && !tidyDue()) continue;
         Server server;
         try {
             server = server_();
@@ -292,6 +340,22 @@ void MemoryUpkeep::loop() {
         }
         std::string detail;
         Outcome outcome = Outcome::Failed;
+        if (queued() == 0) {
+            // The turns first, while they are fresh; then gaiapy's once-a-session upkeep.
+            try {
+                outcome = runTidy(server, &detail);
+            } catch (const std::exception& e) {
+                outcome = Outcome::Failed;
+                detail = e.what();
+                tidyDone_ = true;
+            }
+            if (outcome == Outcome::Saved) std::cerr << "memory: tidied: " << detail << std::endl;
+            if (outcome == Outcome::Failed) std::cerr << "memory: could not tidy memory: " << detail << std::endl;
+            if (outcome == Outcome::Interrupted) std::cerr << "memory: tidying paused for a chat turn" << std::endl;
+            if (outcome == Outcome::Dropped) std::cerr << "memory: tidying waits: " << detail << std::endl;
+            if (outcome == Outcome::Interrupted) lastBusy = std::chrono::steady_clock::now();
+            continue;
+        }
         try {
             outcome = runNext(server, &detail);
         } catch (const std::exception& e) {

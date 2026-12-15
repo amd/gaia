@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -56,6 +57,7 @@ struct FakeHost {
     std::atomic<int> opens{0};
     std::function<void(const std::string&)> during;  // runs inside each request
     std::chrono::milliseconds waitForCancel{300};
+    json tidyReply = {{"consolidated", {{"consolidated", 1}}}};
 
     MemoryUpkeep::Request request() {
         return [this](const std::string& method, const json& params) -> json {
@@ -69,13 +71,14 @@ struct FakeHost {
                 sent.push_back({method, params});
             }
             if (during) during(method);
-            if (method == "gaia/memory/extract") {
+            if (method == "gaia/memory/extract" || method == "gaia/memory/tidy") {
                 const std::string cancel = params.value("cancel_file", "");
                 const auto until = std::chrono::steady_clock::now() + waitForCancel;
                 while (!cancel.empty() && std::chrono::steady_clock::now() < until) {
                     if (std::filesystem::exists(std::filesystem::u8path(cancel))) return {{"cancelled", true}};
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
+                if (method == "gaia/memory/tidy") return tidyReply;
                 return {{"token", "t1"}, {"operations", 1}};
             }
             return {{"stored", 1}, {"updated", 0}, {"deleted", 0}};
@@ -291,7 +294,9 @@ TEST(MemoryUpkeep, TheBackgroundRunWaitsUntilNoChatIsBusy) {
     while (host.methods().size() < 2 && std::chrono::steady_clock::now() < until) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
-    EXPECT_EQ(host.methods(), (std::vector<std::string>{"gaia/memory/extract", "gaia/memory/apply"}));
+    std::vector<std::string> methods = host.methods();
+    methods.resize((std::min)(methods.size(), std::size_t{2}));  // tidying may follow at once
+    EXPECT_EQ(methods, (std::vector<std::string>{"gaia/memory/extract", "gaia/memory/apply"}));
     EXPECT_EQ(host.opens.load(), 1);
     std::error_code ec;
     std::filesystem::remove_all(home, ec);
@@ -378,4 +383,79 @@ TEST(MemoryUpkeep, MemoryThatCannotOpenFailsTheTurnAndSaysWhy) {
     EXPECT_EQ(upkeep.runNext({"http://x/api/v1"}, &detail), MemoryUpkeep::Outcome::Failed);
     EXPECT_NE(detail.find("no embedder"), std::string::npos);
     EXPECT_TRUE(host.methods().empty());
+}
+
+TEST(MemoryUpkeep, TidyingIsDueOnceAMemoryTurnRanEvenAShortOne) {
+    FakeHost host;
+    MemoryUpkeep upkeep(host.request(), [] { return false; });
+    EXPECT_EQ(upkeep.runTidy({"http://x/api/v1"}), MemoryUpkeep::Outcome::Idle) << "no chat has run";
+    EXPECT_FALSE(upkeep.enqueue(turnSaying("hi there")));  // too short to read, but memory was on
+    std::string detail;
+    EXPECT_EQ(upkeep.runTidy({"http://x/api/v1"}, &detail), MemoryUpkeep::Outcome::Saved);
+    ASSERT_EQ(host.methods(), (std::vector<std::string>{"gaia/memory/tidy"}));
+    EXPECT_EQ(host.sent[0].params["model"], "Qwen4-35B-A3B-GGUF");
+    EXPECT_NE(detail.find("consolidated"), std::string::npos);
+    EXPECT_EQ(upkeep.runTidy({"http://x/api/v1"}), MemoryUpkeep::Outcome::Idle) << "once a run of gaiacpp";
+    EXPECT_EQ(host.methods().size(), 1u);
+}
+
+TEST(MemoryUpkeep, TidyingWaitsForALocalModelAndRunsWhenOneIsUsed) {
+    FakeHost host;
+    host.tidyReply = {{"held", "cloud"}};
+    MemoryUpkeep upkeep(host.request(), [] { return false; });
+    UpkeepTurn cloud = turnSaying("hi there");
+    cloud.modelId = "fireworks.qwen3-235b";
+    upkeep.enqueue(cloud);
+    EXPECT_EQ(upkeep.runTidy({"http://x/api/v1"}), MemoryUpkeep::Outcome::Dropped);
+    EXPECT_EQ(upkeep.runTidy({"http://x/api/v1"}), MemoryUpkeep::Outcome::Idle) << "not asked again for that model";
+    host.tidyReply = {{"consolidated", {{"consolidated", 0}}}};
+    upkeep.enqueue(turnSaying("hi again"));
+    EXPECT_EQ(upkeep.runTidy({"http://x/api/v1"}), MemoryUpkeep::Outcome::Saved);
+    EXPECT_EQ(host.sent.back().params["model"], "Qwen4-35B-A3B-GGUF");
+}
+
+TEST(MemoryUpkeep, AChatTurnPausesTidyingWhichRunsAgainLater) {
+    FakeHost host;
+    host.waitForCancel = std::chrono::seconds(5);
+    std::atomic<bool> busy{false};
+    host.during = [&](const std::string& method) {
+        if (method == "gaia/memory/tidy") busy = true;
+    };
+    MemoryUpkeep upkeep(host.request(), [&] { return busy.load(); }, cancelFile());
+    upkeep.enqueue(turnSaying("hi there"));
+    EXPECT_EQ(upkeep.runTidy({"http://x/api/v1"}), MemoryUpkeep::Outcome::Interrupted);
+    busy = false;
+    host.during = nullptr;
+    host.waitForCancel = std::chrono::milliseconds(0);
+    EXPECT_EQ(upkeep.runTidy({"http://x/api/v1"}), MemoryUpkeep::Outcome::Saved);
+    EXPECT_EQ(host.methods(), (std::vector<std::string>{"gaia/memory/tidy", "gaia/memory/tidy"}));
+}
+
+TEST(MemoryUpkeep, TidyingNeverReachesACloudProvidersOwnEndpoint) {
+    FakeHost host;
+    MemoryUpkeep upkeep(host.request(), [] { return false; });
+    upkeep.enqueue(turnSaying("hi there"));
+    EXPECT_EQ(upkeep.runTidy({"https://api.fireworks.ai/inference/v1"}), MemoryUpkeep::Outcome::Dropped);
+    EXPECT_TRUE(host.sent.empty());
+    EXPECT_EQ(host.opens.load(), 0);
+}
+
+TEST(MemoryUpkeep, TheBackgroundRunSavesTheTurnsBeforeItTidies) {
+    const auto home = std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_upkeep_home3");
+    std::filesystem::create_directories(home);
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    testsupport::setEnv("GAIA_HOME", home.u8string());
+    FakeHost host;
+    MemoryUpkeep upkeep(host.request(), [] { return false; }, cancelFile());
+    upkeep.start([] { return MemoryUpkeep::Server{"http://x/api/v1"}; });
+    upkeep.enqueue(turnSaying(kLong));
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2 * MemoryUpkeep::kIdleSeconds + 6);
+    while (host.methods().size() < 3 && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    EXPECT_EQ(host.methods(),
+              (std::vector<std::string>{"gaia/memory/extract", "gaia/memory/apply", "gaia/memory/tidy"}));
+    upkeep.drain(1);
+    std::error_code ec;
+    std::filesystem::remove_all(home, ec);
 }

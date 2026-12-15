@@ -320,3 +320,110 @@ def test_memory_switched_off_refuses_rather_than_saving(db, monkeypatch):
     (reply,) = _exchange(("gaia/memory/extract", _turn()))
     assert "Memory upkeep can't run" in reply["error"]["message"]
     assert _FakeSDK.prompts == []
+
+
+def _old_session(store, session_id="old-chat", turns=6):
+    """A chat of *turns* turns from two months ago, never folded into notes."""
+    for i in range(turns):
+        role = "user" if i % 2 == 0 else "assistant"
+        text = "I keep three beehives on my roof." if role == "user" else "Lovely."
+        store.store_turn(session_id, role, f"{text} ({i})")
+    store._conn.execute(
+        "UPDATE conversations SET timestamp = '2026-10-01T10:00:00+00:00' "
+        "WHERE session_id = ?",
+        (session_id,),
+    )
+    store._conn.commit()
+
+
+def _consolidated(store, session_id="old-chat") -> int:
+    return store._conn.execute(
+        "SELECT COUNT(*) FROM conversations WHERE session_id = ? AND consolidated_at "
+        "IS NOT NULL",
+        (session_id,),
+    ).fetchone()[0]
+
+
+def _tidy_host():
+    host = ToolHost(builtin="memory")
+    host.handle("initialize", {})
+    store = host._builtin_host._agent_for(_turn()).memory_store
+    return host, store
+
+
+def test_tidy_folds_an_old_chat_into_notes(db):
+    host, store = _tidy_host()
+    _old_session(store)
+    _FakeSDK.planted = {
+        "summary": "The user talked about their beehives.",
+        "knowledge": [
+            {"category": "fact", "content": "User keeps beehives", "entity": None}
+        ],
+    }
+    out = host.handle("gaia/memory/tidy", _turn())
+    assert out["consolidated"]["consolidated"] == 1
+    assert _consolidated(store) == 6
+    contents = [
+        r[0] for r in store._conn.execute("SELECT content FROM knowledge").fetchall()
+    ]
+    assert "User keeps beehives" in contents
+    assert "pruned" in out
+
+
+def test_tidy_cut_short_prunes_nothing(db, tmp_path, monkeypatch):
+    host, store = _tidy_host()
+    _old_session(store)
+    pruned = []
+    monkeypatch.setattr(store, "prune", lambda *a, **k: pruned.append(1) or {})
+    cancel_file = tmp_path / "cancel"
+
+    def stopped_reply(self, messages, **kwargs):
+        cancel_file.write_text("")
+        assert kwargs["cancel"].wait(5)
+        raise sdk_mod.LLMCallCancelled("stopped")
+
+    monkeypatch.setattr(_FakeSDK, "send_messages", stopped_reply)
+    out = host.handle("gaia/memory/tidy", _turn(cancel_file=str(cancel_file)))
+    assert out["cancelled"] is True
+    assert pruned == []
+
+
+def test_tidy_waits_while_the_chat_model_is_in_the_cloud(db):
+    host, store = _tidy_host()
+    _old_session(store)
+    out = host.handle("gaia/memory/tidy", _turn(model="fireworks.qwen3-235b"))
+    assert out == {"held": "cloud"}
+    assert _FakeSDK.prompts == []
+    assert _consolidated(store) == 0
+
+
+def test_tidy_with_its_cancel_file_there_does_nothing(db, tmp_path):
+    host, store = _tidy_host()
+    _old_session(store)
+    cancel = tmp_path / "cancel"
+    cancel.write_text("")
+    out = host.handle("gaia/memory/tidy", _turn(cancel_file=str(cancel)))
+    assert out == {"cancelled": True}
+    assert _FakeSDK.prompts == []
+    assert _consolidated(store) == 0
+
+
+def test_a_turn_mid_tidy_stops_its_model_call_and_nothing_is_folded(
+    db, tmp_path, monkeypatch
+):
+    host, store = _tidy_host()
+    _old_session(store)
+    cancel_file = tmp_path / "cancel"
+    seen = {}
+
+    def stopped_reply(self, messages, **kwargs):
+        seen["cancel"] = kwargs.get("cancel")
+        cancel_file.write_text("")  # the user's next message arrives
+        assert kwargs["cancel"].wait(5), "the call was never told to stop"
+        raise sdk_mod.LLMCallCancelled("stopped")
+
+    monkeypatch.setattr(_FakeSDK, "send_messages", stopped_reply)
+    out = host.handle("gaia/memory/tidy", _turn(cancel_file=str(cancel_file)))
+    assert out["cancelled"] is True
+    assert seen["cancel"] is not None
+    assert _consolidated(store) == 0

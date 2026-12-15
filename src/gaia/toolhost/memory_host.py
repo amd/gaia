@@ -13,7 +13,9 @@ the vector index); gaiacpp sends it when the first turn is queued. A job is
 then two requests: ``gaia/memory/extract`` asks the model and stores no memory,
 and stops early, answering ``{"cancelled": true}``, once the file it names as
 ``cancel_file`` appears (gaiacpp creates it when a user turn starts);
-``gaia/memory/apply`` writes what it proposed.
+``gaia/memory/apply`` writes what it proposed. ``gaia/memory/tidy`` runs the
+upkeep gaiapy runs once a session (settling contradictions, folding old chats
+into notes), stopped the same way between and during its model calls.
 
 No key is taken from gaiacpp: the chat client and the embedder resolve their
 servers' keys as the Python agent does, each scoped to its own server.
@@ -24,8 +26,9 @@ from __future__ import annotations
 import os
 import secrets
 import threading
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from gaia.agents.base.memory import (
     EXTRACTION_TOOL_RECORD_MAX_CALLS,
@@ -79,6 +82,54 @@ def _tool_record(calls: Any) -> List[Dict[str, str]]:
             )
         )
     return record[-EXTRACTION_TOOL_RECORD_MAX_CALLS:]
+
+
+@contextmanager
+def _watching(cancel_file: str, cancel: threading.Event) -> Iterator[None]:
+    """Sets *cancel* once *cancel_file* exists, while the block runs."""
+    if not cancel_file:
+        yield
+        return
+    if os.path.exists(cancel_file):
+        raise LLMCallCancelled("a user turn started")
+    done = threading.Event()
+
+    def watch() -> None:
+        while not done.wait(_CANCEL_POLL_S):
+            if os.path.exists(cancel_file):
+                cancel.set()
+                return
+
+    watcher = threading.Thread(target=watch, name="gaia-memory-cancel", daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        done.set()
+        watcher.join()
+
+
+class _StoppableChat:
+    """The chat client, with every model call stopped once *cancel* is set."""
+
+    def __init__(self, chat: Any, cancel: threading.Event) -> None:
+        self._chat = chat
+        self._cancel = cancel
+        self.stopped = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._chat, name)
+
+    def send_messages(self, *args: Any, **kwargs: Any) -> Any:
+        if self._cancel.is_set():
+            self.stopped = True
+            raise LLMCallCancelled("a user turn started")
+        kwargs.setdefault("cancel", self._cancel)
+        try:
+            return self._chat.send_messages(*args, **kwargs)
+        except LLMCallCancelled:
+            self.stopped = True
+            raise
 
 
 class _UpkeepAgent(MemoryMixin):
@@ -157,28 +208,58 @@ class _UpkeepAgent(MemoryMixin):
         """
         cancel = self._extraction_cancel_event()
         cancel.clear()
-        done = threading.Event()
-
-        def watch() -> None:
-            while not done.wait(_CANCEL_POLL_S):
-                if os.path.exists(cancel_file):
-                    cancel.set()
-                    return
-
-        watcher = None
-        if cancel_file:
-            if os.path.exists(cancel_file):
-                raise LLMCallCancelled("a user turn started")
-            watcher = threading.Thread(
-                target=watch, name="gaia-memory-cancel", daemon=True
-            )
-            watcher.start()
-        try:
+        with _watching(cancel_file, cancel):
             return self._propose(job)
+
+    def tidy(self, cancel_file: str = "") -> Dict[str, Any]:
+        """gaiapy's start-of-session upkeep: settle contradictions, fold old chats, prune.
+
+        Each model call stops once *cancel_file* exists; what a finished call
+        decided is written, and the rest waits for the next run. Pruning runs
+        only after a whole pass, so no old chat is deleted before it was folded.
+        """
+        if self._memory_upkeep_held_for_cloud():
+            return {"held": "cloud"}
+        cancel = threading.Event()
+        chat = self.chat
+        stoppable = _StoppableChat(chat, cancel)
+        self.chat = stoppable
+        out: Dict[str, Any] = {}
+        try:
+            # A user turn already started: the cancel file is there before any call.
+            with _watching(cancel_file, cancel):
+                try:
+                    out["reconciled"] = self.reconcile_memory(max_pairs=20)
+                except LLMCallCancelled:
+                    return {"cancelled": True}
+                except Exception as e:  # pylint: disable=broad-except
+                    # As gaiapy's own run: reconciling failed, folding old chats still runs.
+                    out["reconcile_error"] = f"{type(e).__name__}: {e}"
+                out["consolidated"] = self.consolidate_old_sessions(max_sessions=5)
+        except LLMCallCancelled:
+            return {"cancelled": True}
         finally:
-            done.set()
-            if watcher is not None:
-                watcher.join()
+            self.chat = chat
+        if stoppable.stopped:
+            return {"cancelled": True, **out}
+        try:
+            out["pruned"] = self._memory_store.prune()
+        except Exception as e:  # pylint: disable=broad-except
+            out["prune_error"] = f"{type(e).__name__}: {e}"
+        return out
+
+    def _inference_location(self):
+        """Where this host's model calls are answered, as the agent's own check reads it."""
+        from gaia.llm.inference_location import resolve_inference_location
+
+        lookup = getattr(
+            getattr(self.chat, "llm_client", None), "cloud_model_provider", None
+        )
+        return resolve_inference_location(
+            self.chat.effective_model,
+            use_claude=False,
+            cloud_provider_lookup=lookup if callable(lookup) else None,
+        )
 
     def _propose(self, job: _ExtractionJob) -> Tuple[List[Dict], List[Dict]]:
         existing = [
@@ -239,6 +320,7 @@ class MemoryHost:
             "gaia/memory/open": self.open,
             "gaia/memory/extract": self.extract,
             "gaia/memory/apply": self.apply,
+            "gaia/memory/tidy": self.tidy,
         }
 
     def _agent_for(self, params: Dict[str, Any]) -> _UpkeepAgent:
@@ -285,6 +367,16 @@ class MemoryHost:
         while len(self._pending) > _MAX_PENDING:
             self._pending.pop(next(iter(self._pending)))
         return {"token": token, "operations": len(operations)}
+
+    def tidy(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Run gaiapy's start-of-session upkeep for the chat's model.
+
+        Returns what reconciling and folding old chats did, ``{"held": "cloud"}``
+        when the model runs in the cloud, or ``{"cancelled": true}`` when the
+        cancel file appeared and the rest waits for the next run.
+        """
+        cancel_file = _string(params, "cancel_file", required=False)
+        return self._agent_for(params).tidy(cancel_file)
 
     def apply(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Write what ``extract`` proposed, through gaiapy's guards."""

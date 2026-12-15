@@ -91,12 +91,19 @@ public:
     /// Whether `userInput` is long enough to say something worth keeping.
     static bool worthKeeping(const std::string& userInput);
 
-    /// Queues a turn; past kMaxQueued the oldest is dropped. False when it was too short to queue.
+    /// Queues a turn; past kMaxQueued the oldest is dropped. False when it was too short to queue,
+    /// though any memory-on turn makes the once-a-session upkeep due, as in gaiapy.
     bool enqueue(UpkeepTurn turn);
     std::size_t queued() const;
 
     /// Runs the oldest queued turn against `server`.
     Outcome runNext(const Server& server, std::string* detail = nullptr);
+
+    /// gaiapy's once-a-session upkeep (settling contradictions, folding old chats into notes),
+    /// due once a memory-on turn has run: Saved when done, Interrupted when a chat stopped it
+    /// (it runs again later), Dropped while the model runs in the cloud (it waits for another
+    /// model), Idle when it is not due.
+    Outcome runTidy(const Server& server, std::string* detail = nullptr);
 
     /// Runs queued turns in the background while nothing is busy for kIdleSeconds.
     void start(std::function<Server()> server);
@@ -118,6 +125,9 @@ private:
     void openOnce(const Server& server);
     void open(const Server& server, const std::string& model);  // throws when memory can't open
     void useServer(const Server& server);  // a host for `server`, started fresh when it changed
+    /// Sends one job request with the cancel file the host watches, dropped when interrupted().
+    nlohmann::json requestStoppable(const std::string& method, nlohmann::json params);
+    bool tidyDue() const;
 
     std::string python_;
     std::unique_ptr<ToolRegistry> registry_;
@@ -135,6 +145,9 @@ private:
     std::atomic<bool> opening_{false}; // gaia/memory/open in flight: past the drain's deadline it is stopped
     bool openTried_ = false;           // the upkeep thread's own, like those below
     std::string openFor_;              // the model memory was opened for on the current host, "" if none
+    bool tidyDone_ = false;
+    std::string tidyHeldFor_;          // the cloud model the tidy last waited on
+    std::string tidyModel_;            // under mu_: the last memory-on turn's model
     std::atomic<bool> draining_{false};  // a drain runs even while a chat is busy, until its deadline
     std::atomic<std::chrono::steady_clock::rep> drainEnds_{0};
     std::thread thread_;

@@ -863,12 +863,20 @@
       "note": "gaiacpp queues each finished turn of a chat in the Agent UI or the terminal app and runs it while no chat is busy; the tool host's memory builtin keeps facts with gaiapy's own extraction and its guards. A new turn stops a running job, and the last turns are saved before exit."
     },
     "memory: old chats folded into summaries (consolidation)": {
-      "outcome": "port",
-      "batch": "N"
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/memory_upkeep.cpp",
+        "text": "MemoryUpkeep::Outcome MemoryUpkeep::runTidy("
+      },
+      "note": "Once a run of gaiacpp, after its first memory-on turn and its saves, while no chat is busy: the tool host's memory builtin runs gaiapy's own consolidation, then prunes old turns. A chat turn stops it and it runs again later; it waits while the chat model runs in the cloud, as gaiapy does."
     },
     "memory: contradicting facts settled (reconcile)": {
-      "outcome": "port",
-      "batch": "N"
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/memory_upkeep.cpp",
+        "text": "MemoryUpkeep::Outcome MemoryUpkeep::runTidy("
+      },
+      "note": "Runs first in the same pass as consolidation, with gaiapy's own reconcile code."
     },
     "memory: how-to recall of past tasks (procedural memory)": {
       "outcome": "port",
