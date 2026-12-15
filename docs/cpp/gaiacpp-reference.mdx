@@ -280,7 +280,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_TIME_LIMIT` | gaiacpp | `0` (none) | The whole task's time limit in seconds, as `--time-limit` |
-| `GAIA_TOOLHOST_PYTHON` | library | - | Python with GAIA installed that runs a loaded skill's own tools (`-I -m gaia.toolhost`, so `PYTHONPATH` is ignored); the Python client sets it |
+| `GAIA_TOOLHOST_PYTHON` | library | - | Python with GAIA installed that runs a loaded skill's own tools (`-I -m gaia.toolhost`, so `PYTHONPATH` is ignored); the Python client and GAIA's daemon, when it runs on Python, set it |
 | `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
 | `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
 | `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |

@@ -55,6 +55,20 @@ def find_gaiacpp(binary: Optional[PathLike] = None) -> Path:
     return found
 
 
+TOOLHOST_PYTHON_ENV = "GAIA_TOOLHOST_PYTHON"
+
+
+def toolhost_python() -> Optional[str]:
+    """This interpreter, for gaiacpp's Python tool host; None in a frozen program.
+
+    A frozen program can't run ``-m gaia.toolhost``, so gaiacpp is given no
+    Python there and the tools the host serves stay off.
+    """
+    if not sys.executable or getattr(sys, "frozen", False):
+        return None
+    return sys.executable
+
+
 def child_env(extra: Optional[Dict[str, str]]) -> Dict[str, str]:
     """This process's environment with *extra* on top.
 
@@ -63,8 +77,9 @@ def child_env(extra: Optional[Dict[str, str]]) -> Dict[str, str]:
     frozen program can't run ``-m``, so it names none.
     """
     env = dict(os.environ)
-    if sys.executable and not getattr(sys, "frozen", False):
-        env.setdefault("GAIA_TOOLHOST_PYTHON", sys.executable)
+    python = toolhost_python()
+    if python:
+        env.setdefault(TOOLHOST_PYTHON_ENV, python)
     if extra:
         env.update({str(k): str(v) for k, v in extra.items()})
     return env

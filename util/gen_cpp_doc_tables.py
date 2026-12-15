@@ -273,7 +273,7 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "Python with GAIA installed that runs a loaded skill's own tools "
         "(`-I -m gaia.toolhost`, so `PYTHONPATH` is ignored); the Python client "
-        "sets it",
+        "and GAIA's daemon, when it runs on Python, set it",
     ),
     "GAIA_TAVILY_SEARCH_URL": EnvVar(
         "`https://api.tavily.com/search`",

@@ -434,6 +434,12 @@ class AgentSidecarManager:
                 ", ".join(left_on),
             )
         env = self._external_lemonade_key_env()
+        from gaia.gaiacpp_client._binary import TOOLHOST_PYTHON_ENV, toolhost_python
+
+        # The tools gaiacpp's Python tool host serves run with the daemon's own Python.
+        python = toolhost_python()
+        if python and not os.environ.get(TOOLHOST_PYTHON_ENV, "").strip():
+            env[TOOLHOST_PYTHON_ENV] = python
         return argv, ({"env": env} if env else {})
 
     def _external_lemonade_key_env(self) -> dict:

@@ -181,15 +181,37 @@ def _flagship_manager():
 
 def test_the_daemon_starts_gaiacpp_when_it_is_chosen(fake_gaiacpp, monkeypatch):
     _choose("gaiacpp")
+    monkeypatch.delenv("GAIA_TOOLHOST_PYTHON", raising=False)
     monkeypatch.setattr(fetch, "native_flagship_version", lambda binary: "0.1.0")
     m = _flagship_manager()
     argv, kwargs = m.build_spawn_command(port=45123)
     assert argv == [str(fake_gaiacpp), "--host", m.host, "--port", "45123"]
-    assert kwargs == {}
+    # Its Python tool host runs on the daemon's own Python.
+    assert kwargs == {"env": {"GAIA_TOOLHOST_PYTHON": sys.executable}}
     assert m.installed_binary_version == "0.1.0"
     # Its token goes by file, as for any installed binary, not the dev-source way.
     assert m.resolved_mode == "user"
     assert m._resolve_secret_delivery().startswith("installed binary 0.1.0")
+
+
+def test_a_frozen_daemon_names_no_python_for_the_tool_host(fake_gaiacpp, monkeypatch):
+    _choose("gaiacpp")
+    monkeypatch.delenv("GAIA_TOOLHOST_PYTHON", raising=False)
+    monkeypatch.setattr(fetch, "native_flagship_version", lambda binary: "0.1.0")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    _, kwargs = _flagship_manager().build_spawn_command(port=45123)
+    assert "GAIA_TOOLHOST_PYTHON" not in kwargs.get("env", {})
+
+
+def test_a_tool_host_python_the_user_named_is_left_to_reach_gaiacpp(
+    fake_gaiacpp, monkeypatch
+):
+    _choose("gaiacpp")
+    monkeypatch.setenv("GAIA_TOOLHOST_PYTHON", "/opt/their/python")
+    monkeypatch.setattr(fetch, "native_flagship_version", lambda binary: "0.1.0")
+    _, kwargs = _flagship_manager().build_spawn_command(port=45123)
+    # Not overridden here; the spawn passes the daemon's environment on.
+    assert "GAIA_TOOLHOST_PYTHON" not in kwargs.get("env", {})
 
 
 def test_a_chosen_gaiacpp_that_is_missing_fails_and_says_how_to_switch_back(
