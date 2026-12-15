@@ -2788,6 +2788,13 @@ TEST(GaiaAgentTest, ALiveAnswerThatLookedOrNeedsNoLookupIsKept) {
     EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what was the price of a stamp in 1990?", "25 cents.", {}, true));
     EXPECT_FALSE(GaiaAgent::unlookedLiveNote("Don't use any tools. What's the weather usually like in Seattle?",
                                              "Mild and wet.", {}, true));
+    // Troubleshooting: "won't" and build or test results are not live data.
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("My laptop won't charge now", "Try another outlet.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("gaia won\xE2\x80\x99t start today", "Run gaia init.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("The build results are failing now, what's wrong?",
+                                             "A missing header.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("my latest test results show 3 failures", "Check the fixture.", {}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("what are the latest election results?", "Candidate A leads.", {}, true));
 }
 
 TEST(GaiaAgentTest, AFailedSearchFollowedByFiguresFromMemoryIsSentBack) {
