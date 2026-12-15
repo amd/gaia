@@ -2931,7 +2931,6 @@ def run_scenario_subprocess(
     # Provenance: which agent answered, not which one the runner asked for.
     _stamp_agent_provenance(result, scenario_data, agent_type, backend_url)
     _stamp_agent_model(result, scenario_data, agent_model, backend_url)
-    _stamp_last_run_status(result, scenario_data, backend_url)
 
     # Trust dimension scores, not LLM arithmetic — overwrite per-turn overall_score
     # with the recomputed weighted sum.  Log when the LLM's value differed by > 0.25.
@@ -3055,6 +3054,9 @@ def run_scenario_subprocess(
                 "verify this is a genuine architectural block and not an eval agent error",
                 file=sys.stderr,
             )
+
+    # After the re-derivation above, which would turn this FAIL back into a PASS.
+    _stamp_last_run_status(result, scenario_data, backend_url)
 
     # After overwrite, warn on turns where dimensions were missing (recompute returned -1)
     score_warnings = _validate_turn_scores(result)

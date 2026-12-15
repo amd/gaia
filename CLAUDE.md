@@ -519,8 +519,8 @@ gaia eval agent --compare \
 The two-terminal recipe fits non-`gaia_*` categories. A `gaia_*` category scored
 that way is not comparable to CI: those scenarios read staged fixtures, a fixture
 web server and hub, and a fake `gh` that must be first on PATH because their tool
-calls are auto-approved. `python util/run_eval_lane.py --lane <lane>` (or
-`--category <name>`) reproduces a CI lane's setup on this machine.
+calls are auto-approved. `python util/run_eval_lane.py --lane <lane>
+--harness-binary <path-to-gaiacpp>` (or `--category <name>`) reproduces a CI lane's setup on this machine.
 
 **Interpreting regressions:** if a category drops, fix the prompt in the same session and re-run before you commit. If the regression is intentional (e.g. you deliberately removed a capability), call it out explicitly in the PR description and replace that category's `scorecard_<category>.json` from the next RC's run on the Strix Halo pool — never from a local `--save-baseline` run, which writes elsewhere and measures a different machine. The reviewer needs to see the diff between baselines, not just the new score.
 

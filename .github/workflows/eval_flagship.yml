@@ -2416,6 +2416,7 @@ jobs:
                 if ($harnessPair) {
                   $harnessLabels = $harnessPair -split '\s+'
                   $harnessMismatch += $category
+                  $baselineHarness = $harnessLabels[0]
                   $harnessNote = "baseline was captured on harness '$($harnessLabels[0])' but this run recorded '$($harnessLabels[1])', so nothing was compared. This is not a baseline regression. This run's own scorecard is uploaded as the 'eval-$env:EVAL_LANE' artifact."
                   if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:ENFORCE -ne 'true') {
                     Write-Host "::warning::${category}: HARNESS MISMATCH - $harnessNote Report mode on a dispatch does not fail the job for this; re-dispatch with harness=$($harnessLabels[0]) to compare, or with enforce=true to make a mismatch blocking."
@@ -2463,7 +2464,7 @@ jobs:
           # A partial mismatch keeps the warning path, because at least one
           # category really was compared.
           if ($mustCompare -and $compared.Count -gt 0 -and $harnessMismatch.Count -eq $compared.Count) {
-            Write-Host "::error::NOT CHECKED: this dispatch compared nothing: every category that had a baseline ($($compared -join ' ')) recorded a different harness than its baseline, so this run cannot stand as evidence of no regression. The categories' own scorecards are uploaded as the 'eval-$env:EVAL_LANE' artifact. Re-dispatch with harness=$env:EVAL_HARNESS so the run is scored on the harness its baseline was captured on."
+            Write-Host "::error::NOT CHECKED: this dispatch compared nothing: every category that had a baseline ($($compared -join ' ')) recorded a different harness than its baseline, so this run cannot stand as evidence of no regression. The categories' own scorecards are uploaded as the 'eval-$env:EVAL_LANE' artifact. Re-dispatch with harness=$baselineHarness so the run is scored on the harness its baseline was captured on."
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "**NOT CHECKED - harness mismatch on every compared category:** $($compared -join ', ') recorded a different harness than its baseline, so nothing was compared and this dispatch fails instead of passing without a verdict. Its own scorecards are in the 'eval-$env:EVAL_LANE' artifact." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             exit 1

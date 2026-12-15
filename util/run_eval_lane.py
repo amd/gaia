@@ -399,10 +399,10 @@ def main() -> int:
     )
     parser.add_argument(
         "--harness",
-        default="gaiapy",
+        default="gaiacpp",
         help="Program that answers as GAIA (written as flagship_agent in each "
-        "category's GAIA home): gaiapy (the default, as in CI's baselines), "
-        "gaiacpp, or a harness this version doesn't offer yet, which also sets "
+        "category's GAIA home): gaiacpp (the default, as in CI), gaiapy, "
+        "or a harness this version doesn't offer yet, which also sets "
         "GAIA_UNPROVEN_HARNESS.",
     )
     parser.add_argument(
