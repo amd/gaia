@@ -473,6 +473,26 @@ TEST(HelperEvidence, AnUnanchoredQuoteOfTheBriefANameOrANumberIsNotEvidence) {
     EXPECT_FALSE(evidenceUnconfirmed(e));
 }
 
+TEST(HelperEvidence, AQuoteOfAWebPageMatchesItsTextAsWellAsItsMarkup) {
+    Workdir w;
+    const std::string page = writeFile(
+        w.path, "minutes.html",
+        "<p id=1 class=summary>Ian did his =&gt; <a href=\"https://x/312\">w3c/<wbr>spc#312</a></p>\n"
+        "<p class=\"phone s02\"><cite>Gustavo:</cite> I can help make a connection.</p>\n"
+        "<p>We invite people to raise issues in the <a href=\"https://x\">issues list</a> for this API</p>\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}};
+    const json e = checkHelperEvidence(
+        "- \"Ian did his => w3c/spc#312\"\n"
+        "- `\"<cite>Gustavo:</cite> I can help make a connection.\"`\n"
+        "- \"We invite people to raise issues in the issues list for this API\"\n"
+        "- \"Gustavo will chair the next three meetings\"",
+        {page}, calls, "");
+    EXPECT_EQ(e["quotes"], 4) << e.dump();
+    EXPECT_EQ(e["matched"], 3) << e.dump();
+    ASSERT_TRUE(e.contains("unmatched"));
+    EXPECT_EQ(e["unmatched"].size(), 1u) << "a sentence in neither the markup nor the text is still caught";
+}
+
 TEST(HelperEvidence, AGivenFileNeverReadIsListedAndSoIsAnUnlookedAbsence) {
     Workdir w;
     const std::string a = writeFile(w.path, "a.md", "alpha\n");
@@ -503,6 +523,14 @@ TEST(HelperEvidence, AQuoteFromAUtf16FileIsMatchedAgainstTheDecodedText) {
     }
     const std::string out = writeFile(w.path, "service.txt", utf16);
     const json e = checkHelperEvidence("service.txt: \"Status: Running\"", {out}, {{"file_read", {{"path", out}}, true}}, "");
+    EXPECT_EQ(e["matched"], 1) << e.dump();
+}
+
+TEST(HelperEvidence, AQuoteFromAWindows1252FileIsMatchedAgainstTheDecodedText) {
+    Workdir w;
+    const std::string out = writeFile(w.path, "menu.txt", "Caf\xE9 cr\xE8me br\xFBl\xE9" "e, \xE0 la carte\n");
+    const json e = checkHelperEvidence("menu.txt: \"Caf\xC3\xA9 cr\xC3\xA8me\"", {out},
+                                       {{"file_read", {{"path", out}}, true}}, "");
     EXPECT_EQ(e["matched"], 1) << e.dump();
 }
 

@@ -266,11 +266,10 @@ WebTools::HostCheck resolveName(const std::string& host, bool allowLoopback) {
     return check;
 }
 
-}  // namespace
-
-WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::function<bool()>& giveUp,
-                                         bool allowLoopback) {
-    HostCheck check;
+// A host written as an IP literal, judged without the resolver. Nullopt for a
+// name; a malformed literal comes back unresolved, as checkHost reads it.
+std::optional<WebTools::HostCheck> literalHostCheck(const std::string& host, bool allowLoopback) {
+    WebTools::HostCheck check;
     if (host.find(':') != std::string::npos) {
         in6_addr a6{};
         if (inet_pton(AF_INET6, host.substr(0, host.find('%')).c_str(), &a6) != 1) return check;
@@ -290,6 +289,35 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
         if (isPrivateV4(a) && !(allowLoopback && isLoopbackV4(a))) check.blocked = check.address;
         return check;
     }
+    return std::nullopt;
+}
+
+// True when GAIA_WEB_ALLOWED_HOSTS names `host` exactly, as the Python agent's
+// _loopback_allowed_hosts reads it: comma-separated, each entry trimmed, case kept.
+bool loopbackAllowedFor(const std::string& host) {
+    const std::string raw = gaia::setting(gaia::Setting::WebAllowedHosts);
+    const char* space = " \t\r\n\v\f";
+    size_t start = 0;
+    while (start <= raw.size()) {
+        const size_t comma = raw.find(',', start);
+        std::string entry = raw.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        const size_t first = entry.find_first_not_of(space);
+        if (first != std::string::npos) {
+            entry = entry.substr(first, entry.find_last_not_of(space) - first + 1);
+            if (entry == host) return true;
+        }
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return false;
+}
+
+}  // namespace
+
+WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::function<bool()>& giveUp,
+                                         bool allowLoopback) {
+    HostCheck check;
+    if (const auto literal = literalHostCheck(host, allowLoopback)) return *literal;
 #ifdef _WIN32
     // Name lookup fails until Winsock is started, and a failed lookup is a refusal.
     static const int winsock = [] {
@@ -343,27 +371,15 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
     return lookup->result;
 }
 
-namespace {
-
-// True when GAIA_WEB_ALLOWED_HOSTS names `host` exactly, as the Python agent's
-// _loopback_allowed_hosts reads it: comma-separated, each entry trimmed, case kept.
-bool loopbackAllowedFor(const std::string& host) {
-    const std::string raw = gaia::setting(gaia::Setting::WebAllowedHosts);
-    const char* space = " \t\r\n\v\f";
-    size_t start = 0;
-    while (start <= raw.size()) {
-        const size_t comma = raw.find(',', start);
-        std::string entry = raw.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
-        const size_t first = entry.find_first_not_of(space);
-        if (first != std::string::npos) {
-            entry = entry.substr(first, entry.find_last_not_of(space) - first + 1);
-            if (entry == host) return true;
-        }
-        if (comma == std::string::npos) break;
-        start = comma + 1;
-    }
-    return false;
+std::string WebTools::blockedLiteralAddress(const std::string& host) {
+    if (gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1") return "";
+    const auto literal = literalHostCheck(host, loopbackAllowedFor(host));
+    return literal ? literal->blocked : "";
 }
+
+bool WebTools::loopbackAllowed(const std::string& host) { return loopbackAllowedFor(host); }
+
+namespace {
 
 // The first local/private address `host` resolves to, or "" when all are public.
 // `resolved` is false when the name could not be looked up, or the clock ran out first.
@@ -1317,6 +1333,7 @@ ToolInfo WebTools::openUrl(UrlOpener opener, std::function<std::string()> userTe
             return !urlTypedIn(userText(), detail::trim(args.value("url", "")));
         };
     }
+    info.usesWorkingFolder = false;
     return info;
 }
 
@@ -1372,6 +1389,7 @@ ToolInfo WebTools::webSearch() {
     };
     info.callback = [](const json& args) { return doWebSearch(args); };
     info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
     return info;
 }
 
@@ -1549,7 +1567,8 @@ json WebTools::doWebSearch(const json& args) {
                               " turned an earlier search away, so GAIA is not searching again for about " +
                               std::to_string(left) + " seconds; searching now would keep it blocked longer. "
                               "Do not call web_search again now, even with other words: use web_fetch on a URL "
-                              "you already know, or answer with what you have and say search was unavailable."}});
+                              "you already know, or say search was unavailable. Never give current figures (weather, prices, "
+                              "news) from memory instead."}});
     }
     const size_t firstPass = attempts.size();
     attempts.push_back(attempts.front());
@@ -1691,8 +1710,8 @@ json WebTools::doWebSearch(const json& args) {
                       ", so no results were read. It is rate-limiting automated searches." + asked +
                       " GAIA will not search again for about " + std::to_string(cooldown) + " seconds." +
                       " Do not call web_search again now, even with other words: use web_fetch on a URL you "
-                      "already know, or answer with what you have and say search was unavailable. Search can "
-                      "be tried again later."},
+                      "already know, or say search was unavailable; never give current figures (weather, prices, "
+                      "news) from memory instead. Search can be tried again later."},
     };
     if (lastBlockStatus > 0) err["http_status"] = lastBlockStatus;
     err["retry_after_seconds"] = cooldown;
@@ -1725,6 +1744,7 @@ ToolInfo WebTools::webFetch(std::shared_ptr<WebPageCache> cache) {
         return args.contains("url") && args["url"].is_string() && !forwardedUrl(args["url"].get<std::string>()).empty();
     };
     info.allowAlways = false;
+    info.usesWorkingFolder = false;
     return info;
 }
 

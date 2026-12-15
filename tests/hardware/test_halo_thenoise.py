@@ -72,6 +72,7 @@ def test_a_thenoise_model_on_the_server_creates_an_image(installed):
     with it. TheNoise runs only where Lemonade has its ROCm build, as here.
     """
     from gaia.llm.lemonade_client import LemonadeClient
+    from gaia.sd.settings import image_defaults
 
     _section("A TheNoise image model on the server")
     scenario = installed.scenario
@@ -87,11 +88,20 @@ def test_a_thenoise_model_on_the_server_creates_an_image(installed):
         client.install_backend(THENOISE_BACKEND, timeout=1800)
 
     listed = client.list_models(show_all=True)["data"]
+    # An image creator, as setup counts one (gaia.sd.settings): TheNoise's
+    # upscalers are its smallest models, and setup rightly never offers them.
     noise = sorted(
-        (m for m in listed if m.get("recipe") == "thenoise"),
+        (
+            m
+            for m in listed
+            if m.get("recipe") == "thenoise"
+            and "image" in (m.get("labels") or [])
+            and "upscaling" not in (m.get("labels") or [])
+            and image_defaults(m)
+        ),
         key=lambda m: m.get("size") or float("inf"),
     )
-    assert noise, "Lemonade's catalog has no TheNoise model"
+    assert noise, "Lemonade's catalog has no TheNoise model that creates images"
     model = noise[0]["id"]
     if not noise[0].get("downloaded"):
         client.pull_model(model, timeout=THENOISE_PULL_S)

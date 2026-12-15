@@ -641,12 +641,65 @@ std::string utf16ToUtf8(const std::string& raw) {
     return out;
 }
 
+/// Windows-1252 bytes 0x80-0x9F as code points; 0x81, 0x8D, 0x8F, 0x90 and 0x9D are undefined.
+static const std::uint16_t kHigh[32] = {0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+                                        0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+                                        0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+                                        0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
+
+static void appendWindows1252(std::string& out, unsigned char c) {
+    const std::uint32_t cp = c < 0xA0 ? kHigh[c - 0x80] : c;
+    if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+    } else {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+    }
+    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+}
+
+/// Whether legacy bytes read as Western Windows-1252 text: no undefined byte, and most non-ASCII
+/// bytes are an accent inside an ASCII word or a currency sign by a digit. Cyrillic and Greek
+/// letters run together instead, and would decode to gibberish.
+static bool looksLikeWindows1252(const std::string& sample) {
+    const auto byte = [&sample](size_t i) { return static_cast<unsigned char>(sample[i]); };
+    const auto asciiLetter = [](unsigned char c) { return c < 0x80 && std::isalpha(c); };
+    const auto digit = [](unsigned char c) { return c >= '0' && c <= '9'; };
+    size_t high = 0, glued = 0;
+    for (size_t i = 0; i < sample.size(); ++i) {
+        const unsigned char c = byte(i);
+        if (c < 0x80) continue;
+        if (c == 0x81 || c == 0x8D || c == 0x8F || c == 0x90 || c == 0x9D) return false;
+        ++high;
+        const unsigned char before = i > 0 ? byte(i - 1) : ' ';
+        const unsigned char after = i + 1 < sample.size() ? byte(i + 1) : ' ';
+        const bool currency = c == 0x80 || c == 0xA2 || c == 0xA3 || c == 0xA4 || c == 0xA5;
+        if (asciiLetter(before) || asciiLetter(after) || (currency && (digit(before) || digit(after)))) ++glued;
+    }
+    return glued > 0 && glued * 2 >= high;
+}
+
+static std::string windows1252ToUtf8(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + text.size() / 4);
+    for (const char ch : text) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x80) out.push_back(ch);
+        else appendWindows1252(out, c);
+    }
+    return out;
+}
+
+std::string decodeLegacyText(const std::string& raw) {
+    const std::string head = raw.substr(0, 8192);
+    const TextKind kind = textKind(head);
+    if (kind == TextKind::Utf16) return utf16ToUtf8(raw);
+    if (kind == TextKind::LegacyEncoding && looksLikeWindows1252(head)) return windows1252ToUtf8(raw);
+    return raw;
+}
+
 /// Rewrites bytes that are not UTF-8 as the Windows-1252 characters they most likely are.
 static size_t repairLegacyBytes(std::string& text) {
-    static const std::uint16_t kHigh[32] = {0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
-                                            0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
-                                            0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
-                                            0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
     std::string out;
     size_t repaired = 0;
     for (size_t i = 0; i < text.size();) {
@@ -661,14 +714,7 @@ static size_t repairLegacyBytes(std::string& text) {
             i += len;
             continue;
         }
-        const std::uint32_t cp = c < 0xA0 ? kHigh[c - 0x80] : c;
-        if (cp < 0x800) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-        } else {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        }
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        appendWindows1252(out, c);
         ++repaired;
         ++i;
     }
@@ -994,7 +1040,9 @@ json FileIOTools::doFileRead(const json& args) {
             if (truncated) content += "\n... [output truncated at 32 KB]";
             decodedUtf16 = true;
         }
-        if (kind == TextKind::LegacyEncoding) {
+        const bool decodedWindows1252 = kind == TextKind::LegacyEncoding && looksLikeWindows1252(head);
+        if (decodedWindows1252) content = windows1252ToUtf8(content);
+        if (kind == TextKind::LegacyEncoding && !decodedWindows1252) {
             return json{{"error", path + " is text in a legacy encoding, not UTF-8 (for example Windows-1252, "
                                       "CP1251 or Shift-JIS). Read it with a program that names the encoding, for "
                                       "example Python's open(path, encoding='cp1252')."},
@@ -1046,7 +1094,7 @@ json FileIOTools::doFileRead(const json& args) {
         }
 
         // Read to the end, so a character cut by the size limit is not taken for a stray byte.
-        const size_t legacyBytes = truncated ? 0 : repairLegacyBytes(content);
+        const size_t legacyBytes = truncated || decodedWindows1252 ? 0 : repairLegacyBytes(content);
         json out{
             {"content", content},
             {"lines", totalLines},
@@ -1055,6 +1103,11 @@ json FileIOTools::doFileRead(const json& args) {
             {"content_hash", shortHash(hash)},
         };
         if (crlfFile && !decodedUtf16) out["line_endings"] = "crlf";
+        if (decodedWindows1252) {
+            out["note"] = "This file is Windows-1252 text; the content shown is decoded. A program that opens it "
+                          "must name the encoding (Python: encoding='cp1252'), and file_edit can change only its "
+                          "ASCII text.";
+        }
         if (decodedUtf16) {
             out["note"] = "This file is UTF-16; the content shown is decoded. A program that opens it must name "
                           "the encoding (Python: encoding='utf-16'), and file_edit cannot change it.";
@@ -1502,6 +1555,52 @@ std::string FileIOTools::changeScope(const std::string& path) {
 // fileWrite
 // ---------------------------------------------------------------------------
 
+// Small models copy the working folder's last names into a relative path
+// (todo-3/work/x.md inside …/todo-3/work), which would land a folder too deep.
+static std::string repeatedWorkingFolderReason(const std::string& path) {
+    const fs::path rel = fs::u8path(path);
+    if (rel.is_absolute() || rel.has_root_name() || rel.has_root_directory()) return "";
+    std::error_code ec;
+    const fs::path cwd = fs::current_path(ec);
+    if (ec) return "";
+    const fs::path landed = (cwd / rel).lexically_normal();
+    if (fs::exists(landed.parent_path(), ec) || ec) return "";
+
+    const auto segment = [](const fs::path& p) {
+#ifdef _WIN32
+        return gaia::detail::lowerAscii(p.u8string());
+#else
+        return p.u8string();
+#endif
+    };
+    std::vector<fs::path> relParts;
+    for (const auto& part : rel.lexically_normal()) {
+        if (part.empty() || part == "." || part == "..") return "";
+        relParts.push_back(part);
+    }
+    std::vector<fs::path> cwdParts;
+    for (const auto& part : cwd.relative_path()) {
+        if (!part.empty()) cwdParts.push_back(part);
+    }
+    if (relParts.size() < 2) return "";
+    const size_t most = std::min(relParts.size() - 1, cwdParts.size());
+    for (size_t k = most; k >= 1; --k) {
+        bool repeats = true;
+        for (size_t i = 0; i < k && repeats; ++i) {
+            repeats = segment(relParts[i]) == segment(cwdParts[cwdParts.size() - k + i]);
+        }
+        if (!repeats) continue;
+        fs::path meant = cwd;
+        for (size_t i = k; i < relParts.size(); ++i) meant /= relParts[i];
+        return "Nothing was written: " + path + " repeats the end of the working folder's path (" +
+               cwd.u8string() + "), so it would create " + landed.parent_path().u8string() +
+               ", a folder that doesn't exist. If the file belongs in the working folder, write " +
+               meant.lexically_normal().u8string() + ". If you do want that new subfolder, write again " +
+               "with its absolute path.";
+    }
+    return "";
+}
+
 ToolInfo FileIOTools::fileWrite() {
     ToolInfo info;
     info.name = "file_write";
@@ -1546,6 +1645,8 @@ json FileIOTools::doFileWrite(const json& args) {
         if (!credential.empty()) return json{{"error", credential}};
         const std::string protectedWrite = protectedWriteReason(path);
         if (!protectedWrite.empty()) return json{{"error", protectedWrite}};
+        const std::string repeated = repeatedWorkingFolderReason(path);
+        if (!repeated.empty()) return json{{"error", repeated}};
 
         FileStateTracker& tracker = FileStateTracker::instance();
         bool recreated = false;
@@ -1668,6 +1769,14 @@ json FileIOTools::doFileEdit(const json& args) {
         std::string content;
         if (!readWholeFile(path, content)) {
             return json{{"error", "Cannot open file: " + path}};
+        }
+        // Non-ASCII text would land as UTF-8 inside a legacy-encoded file, leaving it in two encodings.
+        const bool nonAsciiEdit = std::any_of(newStr.begin(), newStr.end(), [](char c) { return c & 0x80; });
+        std::string probe = nonAsciiEdit ? content : std::string();
+        if (nonAsciiEdit && repairLegacyBytes(probe) > 0) {
+            return json{{"error", path + " is text in a legacy encoding (for example Windows-1252), not UTF-8, so "
+                                      "file_edit can't add non-ASCII text to it. Edit it with a program that names "
+                                      "the encoding, for example Python's open(path, encoding='cp1252')."}};
         }
 
         const LineBreaks breaks = lineBreaksOf(content);
