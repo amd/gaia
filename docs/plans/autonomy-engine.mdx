@@ -13,18 +13,19 @@ icon: "clock"
 > there today, not what was planned in April — see §3 for the current-state audit and
 > §14 for what changed.
 >
-> **The load-bearing finding of this update: the scheduler ships with zero executors.**
-> `DaemonClock` can track a due job, but nothing fires when one comes due
-> (`server.py:271`'s own docstring says so) — every capability in this doc downstream of
-> "a job runs" is blocked on that one piece of wiring, not on any of the fancier ideas
-> (event hooks, self-scheduling, connector triggers) layered on top.
+> **Updated 2026-12: automations shipped, beside the clock's jobs.** Each pass of
+> `DaemonClock` runs `AutomationsTick` (`src/gaia/automations/`): reminders, summaries,
+> alerts and GitHub-check triggers, asked for in chat or with `gaia automation` and
+> delivered over Discord. See [Automations](/guides/automations). The clock's own job
+> kinds still have no executor, so a job registered on the clock itself still can't run.
 
 > **Date:** 2026-04-01 (original) · updated 2026-09-17
 >
 > **Status:** Partially implemented. Foundation shipped (daemon, `DaemonClock`,
 > `KIND_ONE_SHOT`/`KIND_RECURRING` job kinds, `EmailTriageAgent`'s trust-gated heartbeat
-> as a working precedent — since removed with the standalone email agent, #4825). Everything else in this doc — a registration surface, an
-> executor, self-scheduling, event/connector triggers, the tray app — is still 0%.
+> as a working precedent — since removed with the standalone email agent, #4825), and automations (above). Still
+> open: an executor for the clock's own jobs, agent self-scheduling, general event and
+> connector triggers, the tray app.
 >
 > **Milestone:** v0.23.0 -- Autonomous Agent Infrastructure
 >
@@ -110,7 +111,11 @@ doc originally invented a diagram for:
 No second background service needs building. The system tray app (§7, #643) is a UI
 surface onto this, not a new process.
 
-### 3.2 The scheduler clock exists; nothing is wired to fire
+### 3.2 The clock's own jobs have nothing wired to fire
+
+Automations don't use these jobs: they keep their own store and run on the clock's
+`on_pass` hook (`_build_clock()` in `daemon/server.py`). The gaps below are about the
+clock's job kinds only.
 
 `KIND_ONE_SHOT`/`KIND_RECURRING` are real job kinds (`daemon/scheduler/models.py:21-24`),
 and `store.register_job()` (`store.py:98-132`) genuinely persists a job with either
@@ -118,7 +123,7 @@ and `store.register_job()` (`store.py:98-132`) genuinely persists a job with eit
 support today**, unlike the CLI's `gaia schedule` (which uses `croniter` in a separate,
 unmigrated store).
 
-Two gaps block everything downstream:
+Two gaps block anything built on them:
 
 - **No registration surface.** `register_job()` has exactly one caller in the whole
   codebase: the legacy-scheduler migration path (`daemon/scheduler/migration.py:63`).
@@ -129,9 +134,9 @@ Two gaps block everything downstream:
   (`clock.py:130-140`) marks any due job `failed: no executor registered for job kind`.
   A job can be due and still do nothing.
 
-**This is the actual next milestone**, ahead of event hooks or self-scheduling: wire one
+**For jobs on the clock itself, the next step is** to wire one
 executor (even just "recurring job → POST a fixed prompt to a named agent's `/query`")
-and expose one way to register a job. Everything else in this doc is downstream of that.
+and expose one way to register a job, or to decide that automations replace them.
 
 ### 3.3 A sidecar invocation is a full agent turn — no lighter path exists
 
@@ -315,8 +320,8 @@ event firing is not the same claim as "this is worth an LLM call."
 
 ### Schedule fires
 
-Cron/interval jobs via the daemon clock (§3.2, §4). The most mechanically simple trigger
-and the one blocking everything else on wiring an executor.
+Cron/interval jobs via the daemon clock (§3.2, §4). The most mechanically simple trigger.
+Shipped for automations; jobs on the clock itself still wait for an executor.
 
 ### Tool-result triggers (new)
 
@@ -492,9 +497,9 @@ Original five questions (model preloading, multi-agent heartbeats, memory integr
 messaging-adapter delivery, MCP rate limiting) are all still open and unchanged from the
 April draft. Added from this update's audit:
 
-6. **Who builds the first executor, and for which job kind?** This is the actual
-   unblocking task (§3.2) — everything else in this doc is downstream of it. Recommend
-   scoping it as its own issue, narrow: one `KIND_RECURRING` executor that POSTs a fixed
+6. **Do the clock's own jobs still need an executor?** Automations shipped without one, on
+   the clock's `on_pass` hook (§3.2), so this no longer blocks the rest of this doc. If
+   they do, scope it as its own issue, narrow: one `KIND_RECURRING` executor that POSTs a fixed
    prompt to one named agent, plus one registration path (even CLI-only at first) to
    create such a job. Prove the wiring before generalizing to heartbeat YAML, self-
    scheduling, or connector triggers.

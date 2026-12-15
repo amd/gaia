@@ -3,6 +3,10 @@ title: "Two-command setup on embedded Lemonade"
 description: "Scope for installing GAIA with npx, initializing it with gaia init (or on first launch), and opening it with gaia, gaia web, gaia desktop or Claude Code, with GAIA's embedded Lemonade replacing a system-wide install."
 ---
 
+**Status (2026-12): partly shipped.** `gaia init` sets up GAIA's own Lemonade, and GAIA starts it
+when it's stopped (PRs 1a and 1b). Still open: the rest of 1c, plain `gaia` opening the terminal UI,
+`npx @amd-gaia/gaia install`, `gaia web` and `gaia desktop`. Section 2 describes today.
+
 **A new user runs two commands, maybe three, and has a working GAIA.** Today it takes a
 Python install, a system-wide Lemonade install that asks for an administrator password, a
 model download, and knowing which of those failed when something goes wrong. After this
@@ -36,17 +40,21 @@ on first launch if the user skipped that step.
   default port, so every GAIA client talks to a running embedded server without changes.
 - **The TUI already sets itself up on first launch** (`chat/setup.go`) and through `/setup`,
   by running `gaia init --profile gaia --yes`. Its setup screen also starts a stopped
-  Lemonade by itself (`tryAutoStartLemonade`), but only through system launchers.
+  Lemonade by itself (`tryAutoStartLemonade`): a system one where that is installed, otherwise
+  GAIA's own through `gaia lemonade embedded start`.
 - **The installers already leave Lemonade to `gaia init`**: `install.sh`, `install.ps1` and
   the Windows setup install GAIA only. No installer runs a system Lemonade MSI. The desktop
   app ships the pinned embeddable archive as a resource (`GAIA_BUNDLED_LEMONADE_DIR`), and
   `gaia init` unpacks that copy when its version matches, downloading it otherwise.
-- **What still assumes a system Lemonade:**
-  - `gaia init` finds or installs it (`LemonadeInstaller`: the Windows MSI, Linux packages,
-    macOS pkg) and starts it through `lemonade_launcher` (tray app, `systemctl`, macOS app).
-  - `LemonadeManager.ensure_ready()` only checks, and reports a stopped server as an error.
-  - The TUI's auto-start and start hints (`preflight/autostart.go`, `lemonadeStartRemedy`).
-  - About 20 CI workflows run on self-hosted machines with a system Lemonade.
+- **`gaia init` installs and starts GAIA's own Lemonade** (`EmbeddedLemonade`), never a system
+  one; a server named by `LEMONADE_BASE_URL` or chosen in settings is used as it is.
+- **`LemonadeManager.ensure_ready()` starts a stopped one** through the daemon, whose
+  `LemonadeSupervisor` owns it.
+- **What still knows about a system Lemonade:**
+  - `LemonadeInstaller`, now used only by `gaia uninstall`.
+  - `lemonade_launcher`'s system paths (tray app, `systemctl`, macOS app), and the TUI's
+    auto-start and start hints (`preflight/autostart.go`, `lemonadeStartRemedy`).
+  - CI workflows on self-hosted machines.
 - **`gaia` with no command opens the web Agent UI**, not the terminal UI; the terminal UI is
   a separate `gaia-cli` binary. `gaia chat --ui`, and the top-level `--ui` and `--cli` flags,
   are other routes into the same web UI, referenced in 43 files.
