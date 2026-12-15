@@ -46,12 +46,17 @@ export const INFRA = new Set(["INFRA_ERROR", "SETUP_ERROR", "ERRORED", "BUDGET_E
 /** Never attempted: skipped for a missing model or document, or NOT_RUN when Claude ran out part-way. */
 const skipped = (s: string) => s.startsWith("SKIPPED") || s === "NOT_RUN";
 
+/** The machines a run measured: the Gemma Strix Point workflow, or the Strix Halo pool every other eval runs on. */
+export function hardware(r: Pick<EvalRunRow, "workflow">): string {
+  return /Strix Point/i.test(r.workflow) ? "Strix Point" : "Strix Halo";
+}
+
 /**
- * Harness and agent model together say which agent a run measured. Runs of two
- * configurations are never pooled or compared with each other.
+ * Harness, agent model and hardware together say which agent a run measured. Runs of
+ * two configurations are never pooled or compared with each other.
  */
-export function configKey(r: Pick<EvalRunRow, "harness" | "agent_model">): string {
-  return `${r.harness ?? ""}|${r.agent_model ?? ""}`;
+export function configKey(r: Pick<EvalRunRow, "harness" | "agent_model" | "workflow">): string {
+  return `${r.harness ?? ""}|${r.agent_model ?? ""}|${hardware(r)}`;
 }
 
 /** What triggered the run, in the words the page uses. */
@@ -256,6 +261,7 @@ export interface ScenarioReliability {
   category: string;
   harness: string | null;
   agent_model: string | null;
+  hardware: string;
   runs: number;
   passed: number;
   failed: number;
@@ -290,6 +296,7 @@ export function scenarioReliability(runs: EvalRunRow[], rows: EvalScenarioRow[])
       category: last.category,
       harness: cfg.harness,
       agent_model: cfg.agent_model,
+      hardware: hardware(cfg),
       runs: list.length,
       passed,
       failed,
@@ -363,9 +370,11 @@ export interface BaselineInfo {
 
 /**
  * The baseline a run of this harness and model is compared against, or null
- * when ci_tiers.json maps none (SWE-bench, or a run whose scorecards record no
- * harness). A baseline with no scorecards means the run was not compared.
+ * when ci_tiers.json maps none (SWE-bench, a run whose scorecards record no
+ * harness, or a Strix Point run: those baselines measure the Strix Halo pool).
+ * A baseline with no scorecards means the run was not compared.
  */
-export function baselineFor(r: Pick<EvalRunRow, "harness" | "agent_model">, baselines: BaselineInfo[]): BaselineInfo | null {
+export function baselineFor(r: Pick<EvalRunRow, "harness" | "agent_model" | "workflow">, baselines: BaselineInfo[]): BaselineInfo | null {
+  if (hardware(r) !== "Strix Halo") return null;
   return baselines.find((b) => b.harness === r.harness && b.model === r.agent_model) ?? null;
 }

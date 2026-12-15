@@ -20,6 +20,7 @@ import {
   baselineFor,
   categoryBreakdown,
   configKey,
+  hardware,
   filterRuns,
   isSweBench,
   matchesTrigger,
@@ -393,7 +394,7 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     const shown = filterRuns(
       summarizeRuns(inRange, rows, f.category).map((r) => ({ ...r, tierLabel: tierOf.get(r.run_id) ?? r.tierLabel })),
       f,
-    ).map((r) => ({ ...r, baselineScorecards: baselineFor(r, baselines)?.scorecards ?? null }));
+    ).map((r) => ({ ...r, hardware: hardware(r), baselineScorecards: baselineFor(r, baselines)?.scorecards ?? null }));
     const shownIds = new Set(shown.map((r) => r.run_id));
     const requested = Number(url.searchParams.get("run"));
     const selected = shownIds.has(requested) ? requested : (shown.at(-1)?.run_id ?? 0);
@@ -436,7 +437,7 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     const catList = [...new Set(rows.filter((r) => baseIds.has(r.run_id) && r.kind !== "task").map((r) => r.category))].sort();
     return json({
       filter: f,
-      allRuns: everyRun.map((r) => ({ run_id: r.run_id, workflow: r.workflow, kind: r.kind, tierLabel: r.tierLabel, agent_model: r.agent_model, harness: r.harness })),
+      allRuns: everyRun.map((r) => ({ run_id: r.run_id, workflow: r.workflow, kind: r.kind, tierLabel: r.tierLabel, agent_model: r.agent_model, harness: r.harness, hardware: hardware(r) })),
       runs: shown,
       categoriesAvailable: catList,
       selected,

@@ -31,8 +31,8 @@ var SC={PASS:'var(--good)',FAIL:'var(--bad)',TIMEOUT:'var(--s5)'};
 function stColor(s){return SC[s]||(/^SKIPPED/.test(s)?'var(--mute)':'var(--s4)');}
 function stBadge(s){return s?'<span class="st"><span class="dot" style="background:'+stColor(s)+'"></span>'+esc(s.replace(/_/g,' ').toLowerCase())+'</span>':'<span style="color:var(--mute)">—</span>';}
 function isSwe(r){return /SWE-bench/i.test(r.workflow);}
-function cfgKey(r){return (r.harness||'')+'|'+(r.agent_model||'');}
-function cfgName(r){return (r.harness?r.harness+' · ':'')+(r.agent_model||'model not recorded').replace(/-GGUF$/i,'');}
+function cfgKey(r){return (r.harness||'')+'|'+(r.agent_model||'')+'|'+(r.hardware||'');}
+function cfgName(r){return (r.harness?r.harness+' · ':'')+(r.agent_model||'model not recorded').replace(/-GGUF$/i,'')+(r.hardware==='Strix Point'?' · Strix Point':'');}
 function configs(runs){var o={},out=[];runs.forEach(function(r){var k=cfgKey(r);if(!o[k]){o[k]=1;out.push(r);}});return out;}
 var PAL=['var(--s1)','var(--s2)','var(--s3)','var(--s4)','var(--s5)','var(--neutral)','var(--accent)'];
 function baseCell(n){return n==null?'<span style="color:var(--mute)">—</span>':n===0?'<span class="warnc">none yet</span>':fmt(n)+' categories';}
@@ -64,8 +64,8 @@ function drawKpis(all){var e=D.evals,h='';
   var week=Date.now()-7*864e5,sched=runs.filter(function(r){return r.kind==='Nightly';}),night=sched.filter(function(r){return r.tierLabel!=='backlog'&&Date.parse(r.created_at)>=week;}).pop(),backlog=sched.filter(function(r){return r.tierLabel==='backlog';}).pop(),rel=runs.filter(function(r){return r.kind==='Release'||r.kind==='Release candidate';}).pop(),last=runs[runs.length-1];
   h+=kpi('e-nightly','Latest nightly',night?pct(night.passRate):'—',night?fmt(night.passed)+' of '+fmt(night.scenarios-night.skipped)+' · '+esc(night.tierLabel)+' tier · '+ago(night.created_at)+scope:'none in the last 7 days'+(backlog?' · weekly backlog run '+pct(backlog.passRate)+', expected low':''),night?level(night.passRate,PASS):'',night?'nightly pass rate '+pct(night.passRate)+' (target 80%)':'');
   h+=kpi('e-release','Latest release eval',rel?pct(rel.passRate):'—',rel?esc(rel.ref)+' · '+esc(rel.tierLabel)+' · '+fmt(rel.scenarios)+' scenarios'+scope:'none in this view',rel?level(rel.passRate,PASS):'',rel?esc(rel.ref)+' passed '+pct(rel.passRate)+' (target 80%)':'');
-  var bl=F&&(e.baselines||[]).filter(function(b){return b.harness===F.harness&&b.model===F.agent_model;})[0];
-  if(F&&P.suite!=='swebench')h+=kpi('e-base','Baseline',bl?(bl.scorecards?fmt(bl.scorecards):'None yet'):'—',bl?(bl.scorecards?'categories'+(bl.captured_on?' · captured '+esc(bl.captured_on):''):'runs not compared'):'no baseline mapped',bl&&!bl.scorecards?'warn':'',bl&&!bl.scorecards?'no committed baseline for '+esc(cfgName(F))+', so its runs are not compared (NOT CHECKED)':'');
+  var noBl=!(e.baselines||[]).length,bl=F&&F.hardware==='Strix Halo'&&(e.baselines||[]).filter(function(b){return b.harness===F.harness&&b.model===F.agent_model;})[0];
+  if(F&&P.suite!=='swebench')h+=kpi('e-base','Baseline',bl?(bl.scorecards?fmt(bl.scorecards):'None yet'):'—',bl?(bl.scorecards?'categories'+(bl.captured_on?' · captured '+esc(bl.captured_on):''):'runs not compared'):noBl?'baselines not read yet':'no baseline mapped',bl&&!bl.scorecards?'warn':'',bl&&!bl.scorecards?'no committed baseline for '+esc(cfgName(F))+', so its runs are not compared (NOT CHECKED)':'');
   h+=kpi('e-score','Judge score',last&&last.avgScore!=null?last.avgScore.toFixed(2):'—',last?'out of 10 · '+esc(short(last)):'no runs shown',last&&last.avgScore!=null?level(last.avgScore,{good:8,warn:6.5}):'',last&&last.avgScore!=null?'average judge score '+last.avgScore.toFixed(2)+' of 10':'');
   var cs=0,cn=0,cr=0;runs.forEach(function(r){if(r.costUsd!=null&&r.costPerAttempted){cs+=r.costUsd;cn+=r.costUsd/r.costPerAttempted;cr++;}});
   h+=kpi('e-cost','Cost per scenario',cn?'$'+(cs/cn).toFixed(3):'—','$'+cs.toFixed(2)+' across '+plural(cr,'run')+' with costs','');
@@ -138,17 +138,19 @@ function drawReliability(){var e=D.evals,box=el('rel');
 function drawBaselines(runs){var e=D.evals,box=el('base'),b=(e&&e.baselines)||[];
   if(!b.length){box.innerHTML='<div class="empty">Not read yet: the eval baselines source has not run (see the data-collection log below).</div>';return;}
   var n={};runs.forEach(function(r){var k=cfgKey(r);n[k]=(n[k]||0)+1;});
+  var at=b.map(function(x){return x.checked_at;}).sort()[0];
   box.innerHTML='<div class="scroll"><table><tr><th>Harness</th><th>Agent model</th><th>Baseline</th><th>Captured</th><th>From run</th><th>Judge</th><th class="n">Runs shown</th></tr>'
-   +b.map(function(x){var k=x.harness+'|'+x.model,src=x.source_run&&/^https:\/\/github\.com\//.test(x.source_run)?'<a href="'+esc(x.source_run)+'" target="_blank" rel="noopener">'+esc(x.source_run.replace(/^.*\/runs\//,''))+' ↗</a>':'—';
+   +b.map(function(x){var k=x.harness+'|'+x.model+'|Strix Halo',src=x.source_run&&/^https:\/\/github\.com\//.test(x.source_run)?'<a href="'+esc(x.source_run)+'" target="_blank" rel="noopener">'+esc(x.source_run.replace(/^.*\/runs\//,''))+' ↗</a>':'—';
      return '<tr><td>'+esc(x.harness)+'</td><td class="trunc" style="max-width:220px" title="'+esc(x.model)+'">'+esc(x.model)+'</td><td><a href="https://github.com/amd/gaia/tree/main/'+esc(x.dir)+'" target="_blank" rel="noopener" title="'+esc(x.dir)+'" style="text-decoration:none">'+baseCell(x.scorecards)+'</a></td>'
-      +'<td>'+(x.captured_on?esc(x.captured_on)+(x.commit_sha?' · '+shaLink(x.commit_sha):''):'—')+'</td><td>'+src+'</td><td>'+esc(x.eval_model||'—')+'</td><td class="n">'+(n[k]?fmt(n[k]):'')+'</td></tr>';}).join('')+'</table></div>';}
+      +'<td>'+(x.captured_on?esc(x.captured_on)+(x.commit_sha?' · '+shaLink(x.commit_sha):''):'—')+'</td><td>'+src+'</td><td>'+esc(x.eval_model||'—')+'</td><td class="n">'+(n[k]?fmt(n[k]):'')+'</td></tr>';}).join('')+'</table></div>'
+   +'<div class="cover" style="padding:6px 2px 0">Read from the default branch '+esc(String(at).slice(0,16).replace('T',' '))+' UTC. These baselines measure the Strix Halo pool; Strix Point runs are not compared against them.</div>';}
 
 function drawIssues(){var e=D.evals,box=el('issues'),all=(e&&e.issues)||[];
   var open=all.filter(function(i){return i.state==='OPEN';}).length;
   el('issues-sum').textContent=all.length?fmt(open)+' open · '+fmt(all.length-open)+' closed':'';
   if(!all.length){box.innerHTML='<div class="empty">No issue cites a collected eval run yet.</div>';return;}
   var PS={MERGED:'var(--good)',OPEN:'var(--accent)',CLOSED:'var(--mute)'};
-  var cfgOf=function(k){var p=k.split('|');return cfgName({harness:p[0]||null,agent_model:p[1]||null});};
+  var cfgOf=function(k){var p=k.split('|');return cfgName({harness:p[0]||null,agent_model:p[1]||null,hardware:p[2]||null});};
   box.innerHTML='<div class="scroll" style="max-height:420px"><table><tr><th class="n">Issue</th><th>Title</th><th>State</th><th>Found in</th><th class="n">Runs</th><th>Fix</th><th>Opened</th></tr>'
    +all.map(function(i){var closed=i.state!=='OPEN',st=closed?(i.state_reason==='NOT_PLANNED'||i.state_reason==='DUPLICATE'?['var(--mute)',i.state_reason==='DUPLICATE'?'duplicate':'not planned']:['var(--good)','closed']):['var(--warn)','open'];
      return '<tr><td class="n"><a href="'+esc(i.html_url)+'" target="_blank" rel="noopener">#'+Number(i.number)+'</a></td><td class="trunc" style="max-width:360px" title="'+esc(i.title)+'">'+esc(i.title)+'</td>'

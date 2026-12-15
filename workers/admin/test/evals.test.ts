@@ -280,9 +280,21 @@ describe("filters", () => {
     const { baselineFor } = await import("../src/evalstats");
     const b = (harness: string, model: string, scorecards: number) => ({ harness, model, dir: "d", scorecards, eval_model: null, source_run: null, commit_sha: null, captured_on: null, checked_at: "t" });
     const list = [b("gaiapy", "Q", 27), b("gaiacpp", "Q", 0)];
-    expect(baselineFor({ harness: "gaiacpp", agent_model: "Q" }, list)?.scorecards).toBe(0);
-    expect(baselineFor({ harness: "gaiapy", agent_model: "Q" }, list)?.scorecards).toBe(27);
-    expect(baselineFor({ harness: null, agent_model: "fireworks.x" }, list)).toBeNull();
+    const halo = "Agent Eval — flagship";
+    expect(baselineFor({ harness: "gaiacpp", agent_model: "Q", workflow: halo }, list)?.scorecards).toBe(0);
+    expect(baselineFor({ harness: "gaiapy", agent_model: "Q", workflow: halo }, list)?.scorecards).toBe(27);
+    expect(baselineFor({ harness: null, agent_model: "fireworks.x", workflow: halo }, list)).toBeNull();
+    // Same harness and model on Strix Point: the Strix Halo baseline does not apply.
+    expect(baselineFor({ harness: "gaiapy", agent_model: "Q", workflow: "Agent Eval - flagship (Gemma, Strix Point)" }, list)).toBeNull();
+  });
+
+  it("never pools a Strix Point run with a Strix Halo run of the same harness and model", async () => {
+    const { configKey } = await import("../src/evalstats");
+    const stx = { workflow: "Agent Eval - flagship (Gemma, Strix Point)" };
+    const runs = [run(1, "2026-10-01T00:00:00Z", { harness: "gaiapy" }), run(2, "2026-10-02T00:00:00Z", { harness: "gaiapy", ...stx })];
+    expect(configKey(runs[0]!)).not.toBe(configKey(runs[1]!));
+    const out = scenarioReliability(runs, [row(1, "a", "PASS"), row(2, "a", "FAIL")]);
+    expect(out.map((r) => [r.hardware, r.runs, r.flaky])).toEqual([["Strix Point", 1, false], ["Strix Halo", 1, false]]);
   });
 });
 

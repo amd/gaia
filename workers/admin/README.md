@@ -216,7 +216,7 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
   of coverage artifacts GitHub still holds.
   After `0014_eval_harness.sql`, repeat `only=evals&full=1` until the footer no longer says
   runs are left, so stored runs whose artifacts GitHub still holds get their harness; older
-  runs show "harness not recorded". Then run `only=eval%20baselines,eval%20issues`.
+  runs show no harness (—) and are kept apart from runs that record one. Then run `only=eval%20baselines,eval%20issues`.
 
 ### If something is wrong
 

@@ -169,7 +169,8 @@ export async function collectEvalIssues(env: CollectEnv, f: Fetcher, today: Date
   const at = new Date().toISOString();
   const list = [...found.values()];
   await writeAtomic(env.DB, [
-    ...(dropped.length ? [env.DB.prepare(`DELETE FROM eval_issues WHERE number IN (${dropped.map(() => "?").join(",")})`).bind(...dropped)] : []),
+    // One bound JSON array, not one parameter per issue: D1 allows 100 bound parameters.
+    ...(dropped.length ? [env.DB.prepare("DELETE FROM eval_issues WHERE number IN (SELECT value FROM json_each(?))").bind(JSON.stringify(dropped))] : []),
     ...insertMany(env.DB, "eval_issues", ["number", "title", "state", "state_reason", "created_at", "closed_at", "html_url", "runs", "prs", "checked_at"],
       list.map((i) => [i.number, i.title, i.state, i.state_reason, i.created_at, i.closed_at, i.html_url, JSON.stringify(i.runs), JSON.stringify(i.prs), at])),
   ]);

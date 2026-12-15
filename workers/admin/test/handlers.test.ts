@@ -320,8 +320,8 @@ describe("/api/evals", () => {
   it("lists eval issues open first, with their fix pull requests and the harness and model they were found on", async () => {
     const e = await get(await seedHarnesses(), "/api/evals", "range=30");
     expect(e.issues.map((i: { number: number; state: string; configs: string[]; runs: number[] }) => [i.number, i.state, i.configs, i.runs])).toEqual([
-      [10, "OPEN", ["gaiacpp|m"], [2]],
-      [9, "CLOSED", ["gaiapy|m"], [1, 3]],
+      [10, "OPEN", ["gaiacpp|m|Strix Halo"], [2]],
+      [9, "CLOSED", ["gaiapy|m|Strix Halo"], [1, 3]],
     ]);
     expect(e.issues[0].prs).toEqual([{ number: 11, state: "OPEN", url: "u", title: "fix" }]);
   });
