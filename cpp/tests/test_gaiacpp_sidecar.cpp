@@ -2402,7 +2402,7 @@ TEST_F(GaiacppSidecar, HelperReadsStayInTheirChatsOwnFolderWhileAnotherChatRuns)
     mock().holdNextResponse(releaseHelper.get_future().share(), toolReply("file_read", {{"path", "note.txt"}}));
     mock().pushResponse(toolReply("file_read", {{"path", "note.txt"}}));
     mock().pushResponse(answerReply("Chat B read other."));
-    mock().pushResponse(answerReply("Helper read work note."));
+    mock().pushResponse(answerReply("Helper read work note: \"hello from the work folder\""));
     mock().pushResponse(answerReply("Chat A done."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
