@@ -1750,6 +1750,42 @@ TEST(DelegateTask, AFolderIsSharedOutFileByFileLeavingHiddenAndBinaryFilesOut) {
     EXPECT_TRUE(namedFolder) << "the helper was given the folder, not its files";
 }
 
+TEST(DelegateTask, FilesBesideSeveralNamedOnesThatNoTaskNamesAreReported) {
+    Workdir w;
+    fs::create_directories(w.path / "contracts" / "old");
+    for (const char* n : {"vendora.md", "vendorb.md", "vendora1.md", "vendorb1.md", "vendorc1.md"}) {
+        w.write(std::string("contracts/") + n, "Fee: $1,700 per quarter");
+    }
+    w.write("contracts/index.txt", "not a contract");
+    w.write("contracts/.draft.md", "hidden");
+    w.write("contracts/old/vendorz.md", "in a subfolder");
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    const json two = json::array({w.str("contracts/vendora.md"), w.str("contracts/vendorb.md")});
+    const json r = delegate(agent, taskWithPaths("List each vendor's fee", two));
+    ASSERT_TRUE(r.contains("not_given")) << r.dump(2);
+    ASSERT_EQ(r["not_given"].size(), 1u) << r.dump(2);
+    EXPECT_EQ(r["not_given"][0]["count"], 3);
+    EXPECT_EQ(r["not_given"][0]["names"], json::array({"vendora1.md", "vendorb1.md", "vendorc1.md"}))
+        << "only the same kind, in the same folder, not hidden";
+    EXPECT_NE(r.value("summary", "").find("3 other .md files beside the ones named went to no helper: vendora1.md"),
+              std::string::npos)
+        << r.value("summary", "");
+    EXPECT_EQ(r.value("advice", "").rfind("Files in not_given", 0), 0u) << r.value("advice", "");
+
+    const json one = delegate(agent, taskWithPaths("What is vendora's fee?", json::array({w.str("contracts/vendora.md")})));
+    EXPECT_FALSE(one.contains("not_given")) << "one file asked about is not a set of them";
+
+    json all = two;
+    for (const char* n : {"vendora1.md", "vendorb1.md", "vendorc1.md"}) all.push_back(w.str(std::string("contracts/") + n));
+    EXPECT_FALSE(delegate(agent, taskWithPaths("List each vendor's fee", all)).contains("not_given"));
+
+    const json withFolder = delegate(agent, {{"tasks", json::array({{{"task", "Fees"}, {"paths", two}},
+                                                                    {{"task", "Everything"}, {"paths", json::array({w.str("contracts")})}}})}});
+    EXPECT_FALSE(withFolder.contains("not_given")) << "the folder itself went to a helper" << withFolder.dump(2);
+}
+
 // A folder link inside the named folder keeps the folder whole: what it leads to is not the folder's.
 TEST(DelegateTask, AFolderHoldingAFolderLinkIsNotSharedOut) {
     Workdir w;

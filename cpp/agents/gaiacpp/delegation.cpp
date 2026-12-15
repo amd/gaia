@@ -16,6 +16,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 
 #include <gaia/file_tools.h>
@@ -689,6 +690,58 @@ void expandFolders(std::vector<HelperTask>& tasks, const std::function<bool(cons
     }
 }
 
+// Files of the same kind beside several the tasks named, which no task names: a parent that guessed
+// the names (vendora.md ... vendorz.md) misses vendora1.md and never learns of it.
+json filesGivenNoHelper(const std::vector<HelperTask>& tasks, const std::function<bool(const std::string&)>& readable) {
+    constexpr size_t kNamesListed = 10;
+    std::set<std::string> given;
+    std::vector<fs::path> givenFolders;  // a folder kept whole covers all it holds
+    std::map<std::pair<std::string, std::string>, size_t> named;  // (folder, extension) -> files named there
+    for (const HelperTask& t : tasks) {
+        for (const auto& p : t.paths) {
+            const fs::path path = fs::u8path(p).lexically_normal();
+            given.insert(path.u8string());
+            std::error_code ec;
+            if (fs::is_directory(path, ec)) givenFolders.push_back(path);
+            const std::string ext = detail::lowerAscii(path.extension().u8string());
+            if (ext.empty() || fs::is_symlink(path, ec) || !fs::is_regular_file(path, ec)) continue;
+            ++named[{path.parent_path().u8string(), ext}];
+        }
+    }
+    json out = json::array();
+    for (const auto& [where, count] : named) {
+        if (count < 2) continue;  // one file asked about is not a set of them
+        const fs::path folder = fs::u8path(where.first);
+        if (std::any_of(givenFolders.begin(), givenFolders.end(), [&](const fs::path& f) {
+                const fs::path rel = folder.lexically_relative(f);
+                return !rel.empty() && *rel.begin() != "..";
+            })) {
+            continue;
+        }
+        std::vector<std::string> missed;
+        std::error_code ec;
+        size_t walked = 0;
+        for (fs::directory_iterator it(fs::u8path(where.first), ec), end; !ec && it != end; it.increment(ec)) {
+            if (++walked > kMaxWalkedEntries) break;
+            const fs::path path = it->path().lexically_normal();
+            std::error_code fe;
+            if (detail::lowerAscii(path.extension().u8string()) != where.second || it->is_symlink(fe) ||
+                !it->is_regular_file(fe) || given.count(path.u8string()) || !readable(path.u8string())) {
+                continue;
+            }
+            const std::string name = path.filename().u8string();
+            if (!name.empty() && name[0] == '.') continue;
+            missed.push_back(name);
+        }
+        if (missed.empty()) continue;
+        std::sort(missed.begin(), missed.end());
+        json names = json::array();
+        for (size_t i = 0; i < missed.size() && i < kNamesListed; ++i) names.push_back(missed[i]);
+        out.push_back({{"folder", where.first}, {"extension", where.second}, {"count", missed.size()}, {"names", names}});
+    }
+    return out;
+}
+
 // One helper as the running call sees it. Guarded by the agent's helperMu_.
 struct LiveHelper {
     std::optional<std::chrono::steady_clock::time_point> started;
@@ -942,6 +995,11 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
     }
     size_t leftOut = 0;
     for (const HelperTask& t : tasks) leftOut += t.leftOut;
+    json notGiven;
+    {
+        std::shared_ptr<const Workspace> ws = workspace_;
+        notGiven = filesGivenNoHelper(tasks, [ws](const std::string& p) { return !ws || ws->checkPath(p).empty(); });
+    }
     // A task that names more files than one helper should read is shared out, the same brief to each:
     // a small model hands everything to one helper, and a large one writes the same brief sixteen times.
     size_t sharedOut = 0;
@@ -1532,10 +1590,29 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
     }
     if (unconfirmed > 0) summary += ", " + std::to_string(unconfirmed) + " with unconfirmed evidence";
     summary += ".";
+    size_t notGivenCount = 0;
+    for (const auto& g : notGiven) notGivenCount += g.value("count", size_t{0});
+    if (notGivenCount > 0) {
+        const json& first = notGiven[0];
+        std::string listed;
+        for (const auto& name : first["names"]) listed += (listed.empty() ? "" : ", ") + name.get<std::string>();
+        if (first.value("count", size_t{0}) > first["names"].size()) listed += ", ...";
+        summary += " " + std::to_string(notGivenCount) + " other " +
+                   (notGiven.size() == 1 ? first.value("extension", "") + " " : std::string()) +
+                   (notGivenCount == 1 ? "file" : "files") + " beside the ones named went to no helper: " + listed +
+                   (notGiven.size() > 1 ? " (more in not_given)." : ".");
+    }
     // Without this a capable model reads everything again itself, which costs far more than the helpers did.
     std::string advice = ok > 0 ? "The helpers read this material: answer from their conclusions and do not read it "
                                   "again yourself. Check one claim only if it looks wrong or two helpers disagree."
                                 : "";
+    if (notGivenCount > 0) {
+        // First, because a missed file is a missing row the parent cannot see by reading the conclusions.
+        advice = std::string("Files in not_given sit beside the ones you named and went to no helper. If the user "
+                             "asked about all of them, hand those to helpers or read them before answering; "
+                             "otherwise say which were left out.") +
+                 (advice.empty() ? "" : " ") + advice;
+    }
     if (failed > 0) {
         advice += advice.empty() ? "" : " ";
         advice += "A FAILED helper returned nothing usable: do that part yourself or tell the user it is missing.";
@@ -1579,6 +1656,7 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
         out["shared_out"] = "A task that named many files was shared among helpers, each given the same brief "
                             "and a group of the files; each helper's task starts with the files it had.";
     }
+    if (!notGiven.empty()) out["not_given"] = notGiven;
     if (leftOut > 0) {
         out["left_out"] = std::to_string(leftOut) + " hidden or binary " + (leftOut == 1 ? "file" : "files") +
                           " or tool folders (names starting with a dot, node_modules, __pycache__, or files that "
