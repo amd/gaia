@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """`gaia eval retrieval`: answer matching, evidence location, corpus manifest, gate.
 
-None of these need Lemonade; the end-to-end harness over a real FAISS index is
+None of these need Lemonade; the end-to-end harness over a real vector index is
 in tests/unit/rag/test_retrieval_bench_harness.py.
 """
 

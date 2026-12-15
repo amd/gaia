@@ -305,6 +305,24 @@ def _stream(url: str, session):
     return total, body()
 
 
+def _restore_record(record_path: Path, previous: Optional[bytes]) -> None:
+    """Put back the record the copy in use had; a failure leaves it failing its check."""
+    try:
+        if previous is None:
+            record_path.unlink(missing_ok=True)
+        else:
+            restore_tmp = record_path.parent / f"{_PART_PREFIX}record-restore.json"
+            restore_tmp.write_bytes(previous)
+            os.replace(restore_tmp, record_path)
+    except OSError as e:
+        logger.warning(
+            "gaiacpp: could not restore the download record at %s: %s; the copy "
+            "there will fail its check until gaiacpp is downloaded again",
+            record_path,
+            e,
+        )
+
+
 def download(
     progress: Optional[Progress] = None,
     *,
@@ -380,23 +398,27 @@ def download(
         record = {"version": info.version, "sha256": info.sha256, "tag": info.tag}
         record_path = target.parent / INSTALL_RECORD_NAME
         record_tmp = target.parent / f"{_PART_PREFIX}record.json"
+        try:
+            previous_record = record_path.read_bytes()
+        except FileNotFoundError:
+            previous_record = None
         record_tmp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         try:
-            # The program first: if this fails, the copy in use keeps its own record.
-            os.replace(tmp, target)
+            # The record first: a program installed without one would run unchecked.
+            os.replace(record_tmp, record_path)
         except OSError as e:
             record_tmp.unlink(missing_ok=True)
             raise RuntimeError(
-                f"could not put gaiacpp at {target}: {e}. If GAIA is using it, "
-                "stop the answer in progress and try again."
+                f"could not write the gaiacpp download record to {record_path}: "
+                f"{e}. Nothing was installed; try the download again."
             ) from e
         try:
-            os.replace(record_tmp, record_path)
+            os.replace(tmp, target)
         except OSError as e:
-            # Left as it is, the new program fails its check against the old record.
+            _restore_record(record_path, previous_record)
             raise RuntimeError(
-                f"gaiacpp was installed at {target} but its record could not be "
-                f"written to {record_path}: {e}. Download it again."
+                f"could not put gaiacpp at {target}: {e}. If GAIA is using it, "
+                "stop the answer in progress and try again."
             ) from e
     finally:
         tmp.unlink(missing_ok=True)

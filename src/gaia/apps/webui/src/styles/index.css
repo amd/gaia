@@ -91,6 +91,8 @@
     --accent-green-dim: rgba(41, 109, 50, 0.08);
     --accent-yellow: #845600;
     --accent-yellow-dim: rgba(132, 86, 0, 0.08);
+    --accent-orange: #A23F00;
+    --accent-orange-dim: rgba(162, 63, 0, 0.09);
     --accent-blue: #1A5DBA;
     --accent-blue-dim: rgba(26, 93, 186, 0.08);
     --accent-cyan: #0D677E;
@@ -242,6 +244,8 @@
     --accent-green-dim: rgba(92, 201, 110, 0.14);
     --accent-yellow: #E5B567;
     --accent-yellow-dim: rgba(229, 181, 103, 0.14);
+    --accent-orange: #F59A57;
+    --accent-orange-dim: rgba(245, 154, 87, 0.16);
     --accent-blue: #6FB4FF;
     --accent-blue-dim: rgba(111, 180, 255, 0.14);
     --accent-cyan: #45C8DE;
@@ -349,8 +353,15 @@ a:hover { text-decoration: underline; }
     --font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', 'Consolas', 'Monaco', 'Segoe UI', 'Noto Sans Arabic', 'Noto Naskh Arabic', Tahoma, monospace;
 }
 .md-content :is(.md-p, .md-li, .md-blockquote, td, th):dir(rtl),
-.composer-input:dir(rtl) {
+.composer-input:dir(rtl),
+.composer-mirror:dir(rtl),
+/* The message box keeps one height in the Arabic UI, so a first Latin letter doesn't shrink it. */
+:root[lang="ar"] :is(.composer-input, .composer-mirror) {
     line-height: 1.85;
+}
+/* An RTL interface's empty box takes the taller line; Latin text would otherwise shrink it on the first key. */
+:root[dir="rtl"] .composer-input {
+    min-height: calc(var(--fs-prose) * 1.85 + 8px);
 }
 
 /* The English of a bracketed label, split out by src/i18n/jsx. Inline-block keeps it
@@ -878,14 +889,13 @@ textarea:focus-visible {
     -webkit-app-region: drag;
 }
 :root[data-titlebar] :is(button, a, input, textarea, select, label, summary,
-    [role="button"], [role="tab"], [role="menu"], [role="dialog"], [contenteditable="true"],
-    .settings-overlay) {
+    [role="button"], [role="tab"], [role="menu"], [role="dialog"], [contenteditable="true"]) {
     -webkit-app-region: no-drag;
 }
 /* A Latin name in a right-to-left UI: dir="auto" makes it truncate at its end,
    and this keeps it on the label's own edge. */
-:root[dir="rtl"] :is(.sb-location-name, .composer-chip-label,
-    .new-chat-folder-name, .sp-item-name, .connection-banner__text, .schedule-card-name, .msg-cut-off)[dir="auto"] {
+:root[dir="rtl"] :is(.sb-location-name, .composer-chip-label, .new-chat-folder-name, .sp-item-name,
+    .sp-item-detail, .connection-banner__text, .schedule-card-name, .msg-cut-off)[dir="auto"] {
     text-align: right;
 }
 /* A library name reads left to right so its extension stays last; it still sits on the row's own edge. */
@@ -893,8 +903,8 @@ textarea:focus-visible {
     text-align: right;
 }
 /* The mirror: an Arabic name in a left-to-right UI stays on the left. */
-:root:not([dir="rtl"]) :is(.sb-location-name, .composer-chip-label,
-    .new-chat-folder-name, .sp-item-name, .connection-banner__text, .schedule-card-name, .msg-cut-off)[dir="auto"] {
+:root:not([dir="rtl"]) :is(.sb-location-name, .composer-chip-label, .new-chat-folder-name, .sp-item-name,
+    .sp-item-detail, .connection-banner__text, .schedule-card-name, .msg-cut-off)[dir="auto"] {
     text-align: left;
 }
 /* A clamped block aligned to its end pushes its "…" past the edge, so these keep their own start. */
@@ -917,6 +927,19 @@ textarea:focus-visible {
 /* macOS: the traffic lights sit at the top left, over the sidebar's first row. */
 :root[data-titlebar="mac"] .sb-top {
     padding-left: 84px;
+}
+/* Open, left to right: the window buttons get the first row to themselves,
+   with the sidebar button at its far end, level with them. GAIA's mark and
+   name sit on a row of their own below, not squeezed in beside the buttons. */
+:root[data-titlebar="mac"]:not([dir="rtl"]) .sb:not(.is-collapsed) .sb-top {
+    position: relative;
+    padding-top: var(--titlebar-h);
+    padding-left: 14px;
+}
+:root[data-titlebar="mac"]:not([dir="rtl"]) .sb:not(.is-collapsed) .sb-top .sb-icon-btn {
+    position: absolute;
+    top: 6px;
+    right: 10px;
 }
 /* The collapsed rail widens to hold the traffic lights, with the same 16px
    margin on each side, and its top row moves below them. */

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/amd/gaia/tui/internal/gaiahome"
 )
 
 // The flagship has two programs behind it: the native C++ agent and the Python
@@ -46,20 +48,8 @@ func isPythonAgentBinary(path string) bool {
 	return strings.TrimSuffix(name, ".exe") == PythonAgentBinary
 }
 
-// gaiaHome is GAIA's home folder. It mirrors gaia.home.gaia_home: GAIA_HOME,
-// then GAIA_CONFIG_DIR, then ~/.gaia. Empty when no home directory can be found.
-func gaiaHome() string {
-	for _, name := range []string{"GAIA_HOME", "GAIA_CONFIG_DIR"} {
-		if dir := strings.TrimSpace(os.Getenv(name)); dir != "" {
-			return ExpandHome(os.ExpandEnv(dir))
-		}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".gaia")
-}
+// gaiaHome is GAIA's home folder (gaiahome.Dir).
+func gaiaHome() string { return gaiahome.Dir() }
 
 // gaiaHomeBin is the bin folder of GAIA's home, where gaiacpp is downloaded.
 func gaiaHomeBin() string {
@@ -68,18 +58,6 @@ func gaiaHomeBin() string {
 		return ""
 	}
 	return filepath.Join(home, "bin")
-}
-
-// ExpandHome replaces a leading ~ with the user's home directory.
-func ExpandHome(dir string) string {
-	if dir != "~" && !strings.HasPrefix(dir, "~/") && !strings.HasPrefix(dir, `~\`) {
-		return dir
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return dir
-	}
-	return filepath.Join(home, dir[1:])
 }
 
 // FindNative locates gaiacpp, in the order the Agent UI's backend uses
@@ -262,7 +240,8 @@ func (c *Catalog) SelectFlagshipAgent(choice string) (notice string, err error) 
 // (gaiapy or gaia-agent), that on their install it is reached through the
 // daemon rather than spawned.
 var DaemonPythonNotice = "[!] You asked for " + HarnessLabel(PythonAgentChoice) + " (the Python agent). " +
-	"On this install it runs through the GAIA background service, so that is what answers. To run one particular " +
+	"On this install it runs in the GAIA background service, which is moved onto it if it was running " + NativeAgentBinary +
+	"; the Agent UI's chats then use it too. To run one particular " +
 	PythonAgentBinary + " program instead, give its full path."
 
 // AgentChoiceDocsURL explains which agent program the terminal UI runs.

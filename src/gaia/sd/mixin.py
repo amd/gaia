@@ -41,6 +41,7 @@ from gaia.llm.lemonade_client import (
 )
 from gaia.llm.lemonade_launcher import describe_client_hint, describe_start_hint
 from gaia.logger import get_logger
+from gaia.sd.settings import image_defaults
 
 logger = get_logger(__name__)
 
@@ -221,6 +222,7 @@ class SDToolsMixin:
             steps: Optional[int] = None,
             cfg_scale: Optional[float] = None,
             seed: Optional[int] = None,
+            output_path: Optional[str] = None,
         ) -> Dict[str, Any]:
             """Generate an image with a downloaded Lemonade image model.
 
@@ -236,15 +238,27 @@ class SDToolsMixin:
                 steps: Optional steps; otherwise model defaults apply.
                 cfg_scale: Optional guidance; otherwise model defaults apply.
                 seed: Optional seed for reproducibility.
+                output_path: Optional folder or .png file path inside the
+                    allowed folders where a copy should be saved. Omit to
+                    keep the image only in GAIA's image folder.
 
             Returns:
                 {"status": "success", "image_path": str, ...} or
-                {"status": "error", "error": str}.
+                {"status": "error", "error": str}. Includes "saved_to" when
+                output_path is provided.
             """
             refusal = self._slide_image_refusal()
             if refusal is not None:
                 return refusal
-            return self._generate_image(prompt, model, size, steps, cfg_scale, seed)
+            return self._generate_image(
+                prompt,
+                model,
+                size,
+                steps,
+                cfg_scale,
+                seed,
+                output_path=output_path,
+            )
 
         if self.sd_enable_edit_tools:
 
@@ -281,7 +295,7 @@ class SDToolsMixin:
                 entry = {
                     "name": name,
                     "recipe": model.get("recipe"),
-                    "image_defaults": model.get("image_defaults", {}),
+                    "image_defaults": image_defaults(model) or {},
                 }
                 if name in self.SD_MODELS:
                     defaults = LemonadeClient.SD_MODEL_DEFAULTS[name]
@@ -709,6 +723,57 @@ class SDToolsMixin:
             return False
         return any(s.name == "slide-decks" for s in manager.list_skills())
 
+    def _image_output_destination(
+        self, output_path: Optional[str]
+    ) -> Tuple[Optional[Path], bool, Optional[Dict[str, Any]]]:
+        """Resolve and validate *output_path* against the host write policy.
+
+        Returns ``(destination, is_folder, refusal)``. Validation runs before
+        image generation so a disallowed path fails immediately.
+        """
+        if output_path is None or output_path == "":
+            return None, False, None
+        if (
+            not isinstance(output_path, str)
+            or not output_path.strip()
+            or "\x00" in output_path
+        ):
+            return (
+                None,
+                False,
+                {
+                    "status": "error",
+                    "error": "output_path must be a folder or a file ending in .png.",
+                },
+            )
+
+        from gaia.agents.tools.dictation_tools import strip_folder_separators
+        from gaia.agents.tools.workspace_paths import _workspace_target
+
+        names_folder = output_path.rstrip().endswith(("/", "\\"))
+        target_arg = (
+            strip_folder_separators(output_path) if names_folder else output_path
+        )
+        destination = _workspace_target(self, target_arg)
+        is_folder = names_folder or destination.is_dir() or not destination.suffix
+        if not is_folder and destination.suffix.lower() != ".png":
+            return (
+                None,
+                False,
+                {
+                    "status": "error",
+                    "error": (
+                        "output_path must be a folder or a file ending in .png; "
+                        f"got '{destination.name}'."
+                    ),
+                },
+            )
+        check_path = destination / "image.png" if is_folder else destination
+        denied = path_access.write_access_error(self, check_path)
+        if denied is not None:
+            return None, False, denied
+        return destination, is_folder, None
+
     def _generate_image(
         self,
         prompt: str,
@@ -717,6 +782,7 @@ class SDToolsMixin:
         steps: Optional[int] = None,
         cfg_scale: Optional[float] = None,
         seed: Optional[int] = None,
+        output_path: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Internal method to generate an image via Lemonade Server SD endpoint.
@@ -748,6 +814,12 @@ class SDToolsMixin:
 
         # Require downloaded models for newer backends, while preserving
         # the legacy SD on-demand download behavior.
+        user_target, target_is_folder, target_refusal = self._image_output_destination(
+            output_path
+        )
+        if target_refusal is not None:
+            return target_refusal
+
         legacy_sd = model in self.SD_MODELS
         if not legacy_sd:
             try:
@@ -892,9 +964,43 @@ class SDToolsMixin:
                 logger.error(error_msg)
                 return {"status": "error", "error": error_msg}
 
+            saved_to: Optional[Path] = None
+            if user_target is not None:
+                from gaia.agents.tools.dictation_tools import CopyFailed, copy_for_user
+
+                saved_to = (
+                    user_target / image_path.name if target_is_folder else user_target
+                )
+                if saved_to.resolve() != image_path.resolve():
+                    denied = path_access.write_access_error(
+                        self, saved_to, content_size=len(image_bytes)
+                    )
+                    if denied is not None:
+                        error_msg = str(
+                            denied.get("error")
+                            or f"Write access denied for {saved_to}."
+                        )
+                        if console and hasattr(console, "print_error"):
+                            console.print_error(error_msg)
+                        logger.error(error_msg)
+                        return {**denied, "kept_at": str(image_path)}
+                    try:
+                        copy_for_user(image_path, saved_to, "generate_image")
+                    except (CopyFailed, SnapshotError) as exc:
+                        error_msg = str(exc)
+                        if console and hasattr(console, "print_error"):
+                            console.print_error(error_msg)
+                        logger.error(error_msg)
+                        return {
+                            "status": "error",
+                            "error": error_msg,
+                            "kept_at": str(image_path),
+                        }
+
             # Compute hash for deduplication
             image_hash = hashlib.sha256(image_bytes).hexdigest()[:16]
 
+            shown_path = saved_to or image_path
             # Build result
             result = {
                 "status": "success",
@@ -906,8 +1012,10 @@ class SDToolsMixin:
                 "seed": seed,
                 "image_hash": image_hash,
                 "generation_time_s": generation_time_s,
-                "display_message": f"Saved {image_path}",
+                "display_message": f"Saved {shown_path}",
             }
+            if saved_to is not None:
+                result["saved_to"] = str(saved_to)
 
             # Track in session history
             self.sd_generations.append(
@@ -934,7 +1042,7 @@ class SDToolsMixin:
                 )
                 console.print_success(
                     f"Image generated in {time_str}\n"
-                    f"Saved: {Path(image_path).absolute()}"
+                    f"Saved: {Path(shown_path).absolute()}"
                 )
 
             # Note: Open prompt handled by CLI after agent completes its story
@@ -1111,45 +1219,3 @@ class SDToolsMixin:
                 return base + model_specific
 
         return base  # Fallback: just base guidelines
-
-    def sd_health_check(self) -> Dict[str, Any]:
-        """
-        Check if Lemonade Server SD endpoint is available.
-
-        Returns:
-            Dict with status, endpoint, and available models
-        """
-        try:
-            # Use LemonadeClient to list SD models
-            sd_models = self.sd_client.list_sd_models()
-            if sd_models:
-                return {
-                    "status": "healthy",
-                    "endpoint": f"{self.sd_client.base_url}/images/generations",
-                    "models": [m["id"] for m in sd_models],
-                    "output_dir": str(self.sd_output_dir),
-                }
-            else:
-                return {
-                    "status": "unavailable",
-                    "endpoint": f"{self.sd_client.base_url}/images/generations",
-                    # Name the model THIS instance will request, not a literal:
-                    # pulling a different one succeeds and still leaves the
-                    # user unable to generate.
-                    "error": (
-                        "No SD models available. "
-                        f"{describe_client_hint('pull', self.sd_default_model).instruction}"
-                    ),
-                }
-        except LemonadeClientError as e:
-            return {
-                "status": "unavailable",
-                "endpoint": f"{self.sd_client.base_url}/images/generations",
-                "error": str(e),
-            }
-        except Exception as e:  # pylint: disable=broad-except
-            return {
-                "status": "unavailable",
-                "endpoint": f"{self.sd_client.base_url}/images/generations",
-                "error": f"Cannot connect to Lemonade Server: {e}",
-            }

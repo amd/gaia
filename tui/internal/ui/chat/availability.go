@@ -89,7 +89,7 @@ func (m ChatModel) availableCommandSet() map[string]bool {
 			if supported, known := m.commandSupported(client.CapabilityMemory); known && !supported {
 				continue
 			}
-		case "/setup", "/models", imageCommandPrefix, agentCommand:
+		case "/setup", "/models", imageCommandPrefix, agentCommand, developerCommand, featuresCommand:
 			if m.agentID != setupAgentID {
 				continue
 			}
@@ -98,7 +98,7 @@ func (m ChatModel) availableCommandSet() map[string]bool {
 			if m.agentID != setupAgentID || !m.gpuApplies {
 				continue
 			}
-		case modelCommandPrefix, "/provider", skillsCommandPrefix, researchCommand:
+		case modelCommandPrefix, modeCommandPrefix, "/provider", skillsCommandPrefix, researchCommand:
 			if !m.supportsModelCommand() {
 				continue
 			}

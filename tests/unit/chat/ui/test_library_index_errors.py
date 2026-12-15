@@ -182,6 +182,24 @@ class TestFolderFailuresGetARow:
         assert row["indexing_status"] == "failed"
         assert "embedder was restarting" in row["last_error"]
 
+    def test_each_failure_names_its_file_and_kind(self, home, client):
+        folder = home / "mixed"
+        folder.mkdir()
+        (folder / "a_broken.pdf").write_bytes(b"%PDF-1.4 truncated")
+        (folder / "b_notes.txt").write_text("notes")
+
+        async def fake_index(path, **_kwargs):
+            if Path(path).name == "a_broken.pdf":
+                raise UnreadableDocumentError("Could not read PDF", "corrupted")
+            raise RuntimeError("the embedder was restarting")
+
+        body = self._index_folder(client, folder, fake_index).json()
+
+        kinds = {f["file"]: f["kind"] for f in body["failures"]}
+        assert kinds == {"a_broken.pdf": "corrupted", "b_notes.txt": None}
+        for failure, error in zip(body["failures"], body["errors"], strict=True):
+            assert error.startswith(f"{failure['file']}: ")
+
     def test_a_file_that_yields_nothing_is_failed_not_complete(self, home, client):
         folder = home / "weird"
         folder.mkdir()
@@ -421,7 +439,7 @@ class TestIndexDocumentKinds:
 
         empty = tmp_path / "empty.txt"
         empty.write_bytes(b"")
-        # The empty-file check runs before faiss/pypdf are touched.
+        # The empty-file check runs before pypdf is touched.
         with patch("gaia.rag.sdk.RAGSDK._check_dependencies"):
             rag = RAGSDK(RAGConfig(allowed_paths=[str(tmp_path)], show_stats=False))
             result = rag.index_document(str(empty))

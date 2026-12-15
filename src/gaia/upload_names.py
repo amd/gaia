@@ -182,3 +182,20 @@ def upload_original_name(file_path: str) -> Optional[str]:
 def display_file_name(file_path: str) -> str:
     """Return the name to show or cite for *file_path*."""
     return upload_original_name(file_path) or Path(file_path).name
+
+
+def attachment_label(file_path: str) -> str:
+    """Return the name to show a person for *file_path*, marking a clipped one.
+
+    An attachment's stored name is cut at the length limit, which can land
+    mid-word, so a clipped name ends at its last whole word with an ellipsis.
+    """
+    name = display_file_name(file_path)
+    path = Path(file_path)
+    if path.parent.name != "uploads" or path.parent.parent.name != "chat":
+        return name
+    stem, ext = os.path.splitext(name)
+    if len(stem) < _NAME_CHARS and len(stem.encode("utf-8")) <= _NAME_BYTES - 3:
+        return name
+    whole_words = stem.rsplit(" ", 1)[0] if " " in stem else stem
+    return f"{whole_words.rstrip(' ._-')}…{ext}"

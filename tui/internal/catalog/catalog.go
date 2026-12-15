@@ -222,6 +222,9 @@ type Lookup struct {
 	// file is sitting there — see presenceOnly. A caller must report "found",
 	// never "ready".
 	PresenceOnly bool
+	// OnPATH is true when Path came from a PATH search rather than GAIA's
+	// install root or the repo build.
+	OnPATH bool
 }
 
 // Found reports whether there is something to exec.
@@ -258,6 +261,7 @@ func Find(nameOrPath, agentID string) Lookup {
 		if p, err := exec.LookPath(candidate); err == nil {
 			// LookPath honours PATHEXT, so anything it returns is runnable.
 			l.Path = p
+			l.OnPATH = true
 			return l
 		}
 	}
@@ -312,7 +316,7 @@ func ResolveExecutable(nameOrPath, agentID string) (string, error) {
 		return "", fmt.Errorf(
 			"%w: reinstall %s with `%s` — %s exists but the install "+
 				"is unverified (no %s), so it is not safe to run",
-			ErrNoExecutable, agentID, InstallCommand(agentID), l.Unverified, SentinelName)
+			ErrNoExecutable, agentID, InstallCommand, l.Unverified, SentinelName)
 	}
 	return "", errors.New(MissingBinaryMessage(nameOrPath, l))
 }
@@ -544,22 +548,9 @@ func readSentinel(path string) (*InstalledRecord, error) {
 // FlagshipID is the agent the TUI boots into. GAIA ships one.
 const FlagshipID = "gaia"
 
-// InstallCommand is the command a user runs to install agentID, or to finish an
-// install that left no sentinel. `gaia init` installs the flagship whenever it
-// is missing; any other agent installs by id through the Python CLI.
-func InstallCommand(agentID string) string {
-	if agentID == FlagshipID {
-		return "gaia init"
-	}
-	return "gaia hub install " + agentID
-}
-
-// UpdateCommand is the command that replaces an installed agent with the newest
-// published build. `gaia init` cannot stand in here, even for the flagship: it
-// leaves an agent that is already installed alone.
-func UpdateCommand(agentID string) string {
-	return "gaia hub install " + agentID
-}
+// InstallCommand is the command a user runs to install the agent, finish an
+// install that left no sentinel, or bring an outdated agent up to this release.
+const InstallCommand = "gaia init"
 
 func seedAgents() []Agent {
 	return []Agent{

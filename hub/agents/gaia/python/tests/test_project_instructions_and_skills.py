@@ -263,9 +263,10 @@ def test_the_user_setting_beats_the_model(repo, flagship, auto):
 
 
 def test_a_project_skill_still_loads_by_name_for_other_models(repo, flagship, auto):
-    """Unlisted is not unavailable: the user can still ask for it by name."""
+    """Unlisted is not unavailable: in a trusted folder the user can ask for it by name."""
     agent, _model, _doc = flagship
     agent.config.project_context = "auto"
+    remember_folder_trust(repo, TRUSTED)
     _as_model(agent, DEEPSEEK)
     result = agent._tools_registry["load_skill"]["function"](name="release-steps")
     assert result["status"] == "success", result

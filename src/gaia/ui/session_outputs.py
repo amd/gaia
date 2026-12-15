@@ -12,6 +12,7 @@ polled: the panel asks when it opens and when a turn ends.
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -144,6 +145,16 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
     # whose summary was not recorded.
     for (mid, _), recorded in list(changes.items()):
         add_file(recorded["path"], mid, times.get(mid) if mid else recorded["at"])
+    # Files written during a still-running turn by harnesses without file snapshots.
+    from ._chat_helpers import active_turn_written_files
+
+    active_paths = active_turn_written_files(session_id)
+    if active_paths:
+        now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        for path in active_paths:
+            existing = newest_file.get(_key(path))
+            if existing is None or existing["message_id"] is not None:
+                add_file(path, None, now_ts)
     items.extend(newest_file.values())
 
     items.sort(

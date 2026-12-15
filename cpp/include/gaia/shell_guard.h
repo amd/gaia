@@ -43,6 +43,8 @@ struct ShellJudgement {
 
     /// Why the check cannot tell where the command reads or writes. "" = it can.
     std::string opaque;
+    /// The command on the line that made it opaque, roughly as written. "" = the whole line.
+    std::string opaqueAt;
     /// Set when what runs is decided while the command runs (a program name from a
     /// variable, eval, text piped into a shell): nothing can be said about it at all.
     std::string hidden;
@@ -58,6 +60,9 @@ struct ShellJudgement {
 
     /// Files the command writes by name (redirection, tee, cp), spelled from the folder it runs in.
     std::vector<std::string> written;
+    /// Places the command writes, makes, moves or deletes by name, spelled the same way. A
+    /// wildcard is given as the folder it is read from.
+    std::vector<std::string> changed;
 
     /// More than one command on the line: a chain, a pipe, a subshell or a substitution.
     bool compound = false;

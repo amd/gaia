@@ -164,8 +164,10 @@ def test_saving_the_same_custom_model_again_loads_nothing(ui):
     assert [r for r in ui.server.requests[before:] if r.path.endswith("/load")] == []
 
 
-def test_a_model_picked_in_the_tui_is_loaded_when_the_app_restores_it(ui):
-    """The app's own setting still names the model it last ran."""
+def test_a_model_picked_in_the_tui_is_named_but_not_loaded_when_the_app_restores_it(
+    ui,
+):
+    """Restoring names the model; it loads when picked or asked, not at launch."""
     ui.db.set_setting("custom_model", NPU)
     ui.load(NPU)
     config_mod.GAIA_CONFIG_FILE.write_text(
@@ -175,8 +177,7 @@ def test_a_model_picked_in_the_tui_is_loaded_when_the_app_restores_it(ui):
     body = ui.client.get("/api/providers/active").json()
 
     assert body["model"] == GPU
-    assert warmup._warmer.wait(60)
-    assert ui.resident_chat_models() == [GPU]
+    assert ui.resident_chat_models() == [NPU]
 
 
 def test_a_pick_made_while_a_reply_streams_loads_when_it_ends(ui, monkeypatch):
@@ -209,3 +210,29 @@ def test_a_model_the_sidecar_loaded_keeps_the_window_it_chose(ui):
 
     assert ui.server.loads[before:] == []
     assert warmup.warm_up_status()["state"] == warmup.READY
+
+
+def test_local_only_moves_an_open_cloud_chat_to_the_local_model(
+    ui, monkeypatch, tmp_path
+):
+    """A chat begun on a cloud model said Cloud and refused every message after."""
+    from gaia.ui.routers import sessions
+
+    monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+    monkeypatch.setattr("gaia.llm.cloud_keys.users_lemonade_url", lambda: None)
+    monkeypatch.setattr("gaia.llm.cloud_keys.drop_runtime_keys", lambda: [])
+    monkeypatch.setattr(system.security, "require_local_pc", lambda _request: None)
+    ui.client.app.include_router(sessions.router)
+    chat_on_cloud = ui.db.create_session(model="fireworks.deepseek-v4p1-flash")
+    before = ui.client.get(f"/api/sessions/{chat_on_cloud['id']}").json()
+    assert before["inference_remote"] is True
+
+    response = ui.client.put("/api/settings", json={"network_policy": "local_ai_only"})
+    assert response.status_code == 200, response.text
+    assert warmup._warmer.wait(60), "the local model's load never finished"
+
+    assert response.json()["policy_notices"] == []
+    after = ui.client.get(f"/api/sessions/{chat_on_cloud['id']}").json()
+    assert after["effective_model"] == GPU
+    assert after["inference_remote"] is False
+    assert ui.resident_chat_models() == [GPU]

@@ -364,6 +364,7 @@ def _agent_turn_failure(model_id: str) -> str:
     from gaia.llm.lemonade_client import (
         LemonadeClient,
         LemonadeClientError,
+        _is_local_url,
         is_cloud_model_with_catalog,
     )
     from gaia.ui.routers.providers import display_name
@@ -380,8 +381,10 @@ def _agent_turn_failure(model_id: str) -> str:
     if cloud:
         what = f"GAIA's test chat on {name}, which runs in the cloud, got no answer."
     else:
-        device = _device_for(LemonadeClient(verbose=False), model_id)
-        where = f"this PC's {device.upper()}" if device else "this PC"
+        client = LemonadeClient(verbose=False)
+        device = _device_for(client, model_id)
+        host = "this PC" if _is_local_url(client.base_url) else "your model server"
+        where = f"{host}'s {device.upper()}" if device else host
         what = f"{name} loads on {where}, but GAIA's test chat on it got no answer."
     return (
         f"{what} Test again, or choose another chat model. The setup report "
@@ -403,7 +406,7 @@ def _native_agent_failure(model_id: str, why: str) -> str:
     from gaia.ui.routers.providers import display_name
 
     return (
-        "The test chat runs on gaiacpp, the beta agent, and it didn't answer: "
+        "The test chat runs on gaiacpp, and it didn't answer: "
         f"{why.rstrip('.')}. {display_name(model_id)} passed its own test, so "
         "the model isn't the problem. Finish setup on the Python agent, or "
         "test again. The setup report has the details."
@@ -738,6 +741,9 @@ class ModelProgress:
     bytes_before: Optional[int] = None
     #: What the download printed and reported, this model's lines only.
     log: List[str] = field(default_factory=list)
+    #: Loaded models skipped (and chats using them) for ``memory_in_use``.
+    in_use_models: List[str] = field(default_factory=list)
+    in_use_chats: List[str] = field(default_factory=list)
 
     def add_log(self, line: str) -> None:
         """Keep *line*; a progress bar's redraw replaces the one before it."""
@@ -752,7 +758,7 @@ class ModelProgress:
         from gaia.installer.model_choice import roles_for
 
         left = max(0, self.bytes_total - self.bytes_done)
-        return {
+        data = {
             "id": self.id,
             "roles": roles_for(self.id, chat_model),
             "state": self.state,
@@ -773,6 +779,11 @@ class ModelProgress:
             ),
             "log": self.log[-MODEL_LOG_SHOWN:],
         }
+        if self.in_use_models:
+            data["in_use_models"] = list(self.in_use_models)
+        if self.in_use_chats:
+            data["in_use_chats"] = list(self.in_use_chats)
+        return data
 
 
 def _bytes_on_disk(client, model_id: str) -> Optional[int]:
@@ -817,8 +828,9 @@ def _failure_text(model_id: str, kind: Optional[str]) -> str:
         )
     if kind == "network":
         return (
-            f"The connection dropped while downloading {model_id}. Press Retry "
-            "to continue from where it stopped."
+            f"GAIA couldn’t reach the download server for {model_id}. Check your "
+            "internet connection or proxy, then press Retry. Anything already "
+            "downloaded is kept."
         )
     if kind == "path_too_long":
         return (
@@ -835,7 +847,7 @@ def _failure_text(model_id: str, kind: Optional[str]) -> str:
 
 #: Test failures that say nothing is wrong with the file: Retry tests again,
 #: and never deletes or re-downloads the model. A "broken" one is ``verify``.
-TEST_KINDS = ("memory", "stuck", "answer", "window")
+TEST_KINDS = ("refused", "memory", "memory_in_use", "stuck", "answer", "window")
 
 
 def _test_failure(
@@ -843,6 +855,17 @@ def _test_failure(
 ) -> Tuple[str, str]:
     """A failed test's row: its ``error_kind`` and what Details says."""
     why = f" ({error})" if error else ""
+    if kind == "refused":
+        return kind, (
+            f"{model_id} is downloaded, but the model server refused GAIA's key "
+            f"for it{why}. Enter the server's admin key, then press Retry; "
+            "nothing is downloaded again."
+        )
+    if kind == "memory_in_use":
+        return kind, error or (
+            f"{model_id} is downloaded, but the memory it needs is held by a "
+            "model serving an active chat. Wait for it to finish, then press Retry."
+        )
     if kind == "memory":
         return kind, (
             f"{model_id} is downloaded, but this PC didn't have enough free memory "
@@ -1276,6 +1299,7 @@ class SetupRunner:
             stop = threading.Event()
             self._pulls[model_id] = stop
             entry.state, entry.error, entry.speed_bps = "verifying", None, 0
+            entry.in_use_models, entry.in_use_chats = [], []
             entry.add_log(f"Testing {model_id} again")
             if self._run is not None and entry.test_job != LOAD_CHECK_JOB:
                 self._record_test(
@@ -1329,6 +1353,7 @@ class SetupRunner:
             reported_kind = kind
             if passed:
                 entry.state, entry.error, entry.error_kind = "ready", None, None
+                entry.in_use_models, entry.in_use_chats = [], []
                 self._test_failures.pop(model_id, None)
                 entry.add_log("Test passed")
             else:
@@ -1338,6 +1363,11 @@ class SetupRunner:
                     model_id, reported_kind, error
                 )
                 entry.error = crashed or entry.error
+                if entry.error_kind == "memory_in_use":
+                    entry.in_use_models = list(getattr(error, "models", ()))
+                    entry.in_use_chats = list(getattr(error, "chats", ()))
+                else:
+                    entry.in_use_models, entry.in_use_chats = [], []
                 said = (
                     "Failed to load"
                     if entry.error_kind == "verify"
@@ -1741,6 +1771,16 @@ class SetupRunner:
                     failed_kinds[model_id], failed_models[model_id] = _test_failure(
                         model_id, kind, test.get("error")
                     )
+                    self._models[model_id].in_use_models = (
+                        list(test.get("in_use_models") or ())
+                        if failed_kinds[model_id] == "memory_in_use"
+                        else []
+                    )
+                    self._models[model_id].in_use_chats = (
+                        list(test.get("in_use_chats") or ())
+                        if failed_kinds[model_id] == "memory_in_use"
+                        else []
+                    )
                     self._models[model_id].test_job = test.get("job")
                 # Downloaded but untested models stay unchecked; failed tests
                 # remain retryable so a successful retest can re-verify setup.
@@ -1838,6 +1878,16 @@ class SetupRunner:
                     i, test.get("kind"), test.get("error")
                 )
                 if i in self._models:
+                    self._models[i].in_use_models = (
+                        list(test.get("in_use_models") or ())
+                        if kinds[i] == "memory_in_use"
+                        else []
+                    )
+                    self._models[i].in_use_chats = (
+                        list(test.get("in_use_chats") or ())
+                        if kinds[i] == "memory_in_use"
+                        else []
+                    )
                     self._models[i].test_job = test.get("job")
                     # The friendly line may leave out the test's own words.
                     self._models[i].add_log(
@@ -1884,6 +1934,15 @@ class SetupRunner:
                 run.state, run.text = "ready", "GAIA is ready"
                 mark_initialized()
             run.note(run.error if problem else run.text)
+        if not problem:
+            # Setup's own test loaded every model; keep only what the features use.
+            from gaia.config import GaiaConfigError
+            from gaia.ui.routers import harness as features
+
+            try:
+                features.settle(free_models=True)
+            except (GaiaConfigError, ValueError) as e:
+                run.note(f"Settings › Features could not be applied: {e}")
 
     def _test_agent(self, run: SetupRun) -> Optional[str]:
         """One real turn through the agent, on the model chat will open on:

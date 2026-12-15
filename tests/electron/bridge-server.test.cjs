@@ -721,3 +721,102 @@ describe("the browser's own view of the page's frames", () => {
     expect(cdp.logs({ kind: "console", afterSeq: 0, errorsOnly: false, pattern: null, limit: 50 }).entries).toEqual([]);
   });
 });
+
+describe("the terminal op", () => {
+  const requests = fixture("requests.json");
+
+  /** The handlers with a fake host (which chat the window shows) and fake terminals. */
+  function terminalHandlers({ shown = "chat-1", terminals = undefined } = {}) {
+    const host = {
+      attachSession: (id) => (id === shown ? { status: "attached", tabId: null, paneVisible: false } : { status: "not_in_desktop" }),
+      requireSession: (id) => {
+        if (id !== shown) throw new BridgeError("not_in_desktop", "The user switched GAIA desktop to another chat.");
+      },
+    };
+    const calls = [];
+    const fake = terminals ?? {
+      status: (id) => ({ enabled: true, liveRun: null, id }),
+      run: (id, spec) => (calls.push(["run", id, spec]), { runId: "t9" }),
+      read: async (id, runId, waitMs) => (calls.push(["read", id, runId, waitMs]), { output: "", exitCode: 0, running: false, stopped: false, lastLine: "" }),
+      input: (id, runId, data) => (calls.push(["input", id, runId, data]), { typed: true }),
+      stop: async (id, runId) => (calls.push(["stop", id, runId]), { output: "", exitCode: null, running: false, stopped: true, lastLine: "" }),
+      reveal: (id) => (calls.push(["reveal", id]), { revealed: true }),
+    };
+    const handlers = createHandlers({ getHost: () => host, devServers: { list: () => [] }, appVersion: "x", getTerminals: () => fake });
+    const call = (key, over = {}) => handlers.terminal(parseRequest("terminal", { ...requests[key], ...over }).req);
+    return { handlers, calls, call };
+  }
+
+  test("status says whether this chat is the one open in the window", async () => {
+    const { call } = terminalHandlers();
+    await expect(call("terminal_status")).resolves.toMatchObject({ enabled: true, attached: true });
+    await expect(call("terminal_status", { sessionId: "chat-2" })).resolves.toMatchObject({ attached: false });
+  });
+
+  test("a chat starts a command only while it is the chat open in the window", async () => {
+    const { call, calls } = terminalHandlers({ shown: "chat-2" });
+    await expect(call("terminal_run")).rejects.toMatchObject({ code: "not_in_desktop" });
+    expect(calls).toEqual([]);
+  });
+
+  test("it follows the command it started after the user switched chats", async () => {
+    const { call, calls } = terminalHandlers({ shown: "chat-2" });
+    await call("terminal_read");
+    await call("terminal_input");
+    await call("terminal_stop");
+    expect(calls.map((c) => c[0])).toEqual(["read", "input", "stop"]);
+  });
+
+  test("passes on exactly the spec the agent sent", async () => {
+    const { call, calls } = terminalHandlers();
+    await expect(call("terminal_run")).resolves.toEqual({ runId: "t9" });
+    expect(calls).toEqual([["run", "chat-1", requests.terminal_run.spec]]);
+  });
+
+  test("the terminal's own refusals keep their codes; anything else is internal", async () => {
+    const refusing = (code) => ({ status: () => ({}), run: () => { throw Object.assign(new Error(`no: ${code}`), { code }); } });
+    for (const code of ["terminal_busy", "terminal_off", "no_such_run", "secret_prompt", "bad_request"]) {
+      const { call } = terminalHandlers({ terminals: refusing(code) });
+      await expect(call("terminal_run")).rejects.toMatchObject({ code, message: `no: ${code}` });
+    }
+    const { call } = terminalHandlers({ terminals: refusing("EPERM") });
+    await expect(call("terminal_run")).rejects.toThrow("no: EPERM");
+    await expect(call("terminal_run")).rejects.not.toBeInstanceOf(BridgeError);
+  });
+
+  test("a desktop app with no terminal says so", async () => {
+    const handlers = createHandlers({ getHost: () => null, devServers: { list: () => [] }, appVersion: "x" });
+    await expect(handlers.terminal(parseRequest("terminal", requests.terminal_status).req)).rejects.toMatchObject({ code: "terminal_off" });
+  });
+
+  test.each([
+    [{ op: "remove" }, /"op" must be one of status, run, read, input, stop, reveal/],
+    [{ op: "read", runId: "t1", waitMs: 60000 }, /"waitMs"/],
+    [{ op: "read", runId: 3, waitMs: 1 }, /"runId"/],
+    [{ op: "input", runId: "t1", data: "y".repeat(2002) }, /"data"/],
+    [{ op: "input", runId: "t1" }, /"data"/],
+    [{ op: "run", spec: null }, /"spec" must be an object/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, args: [1] } }, /"args"/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, args: Array(257).fill("a") } }, /"args"/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, env: { "BAD NAME": "x" } } }, /"env" entry/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, env: { A: 1 } } }, /"env" entry/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, pathPrepend: "C:/x" } }, /"pathPrepend"/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, pathAbsoluteOnly: "yes" } }, /"pathAbsoluteOnly"/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, timeoutSeconds: Infinity } }, /"timeoutSeconds"/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, timeoutSeconds: "300" } }, /"timeoutSeconds"/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, display: undefined } }, /"display"/],
+  ])("a bad terminal body names what is wrong (%#)", (over, message) => {
+    expect(() => parseRequest("terminal", { sessionId: "chat-1", ...over })).toThrow(message);
+  });
+
+  test("a terminal call from a web page, without the token, or for another host is refused before any handler", async () => {
+    const run = jest.fn();
+    const ctx = await running({ terminal: run });
+    const body = requests.terminal_run;
+    expect((await post(ctx.bridge.port, "terminal", body)).status).toBe(401);
+    expect((await post(ctx.bridge.port, "terminal", body, { ...ctx.auth, origin: "https://evil.example" })).status).toBe(403);
+    expect((await post(ctx.bridge.port, "terminal", body, { ...ctx.auth, host: "evil.example" })).status).toBe(403);
+    expect(run).not.toHaveBeenCalled();
+    await ctx.bridge.close();
+  });
+});

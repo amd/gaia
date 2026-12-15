@@ -17,9 +17,8 @@ import (
 
 	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/event"
+	"github.com/amd/gaia/tui/internal/gaiahome"
 	"github.com/amd/gaia/tui/internal/ui/theme"
-
-	"github.com/amd/gaia/tui/internal/catalog"
 )
 
 // The first screen suggests up to four things to try, each one a skill the
@@ -62,16 +61,11 @@ var starters = []starter{
 var skillsDir = userSkillsDir
 
 func userSkillsDir() string {
-	for _, name := range []string{"GAIA_HOME", "GAIA_CONFIG_DIR"} {
-		if dir := strings.TrimSpace(os.Getenv(name)); dir != "" {
-			return filepath.Join(os.ExpandEnv(catalog.ExpandHome(dir)), "skills")
-		}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	home := gaiahome.Dir()
+	if home == "" {
 		return ""
 	}
-	return filepath.Join(home, ".gaia", "skills")
+	return filepath.Join(home, "skills")
 }
 
 // startersWhere is the starters whose skill has() reports, at most four.

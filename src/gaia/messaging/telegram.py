@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
+import re
 import signal
 import tempfile
 import threading
@@ -78,7 +79,42 @@ def get_or_create_session(user_id: int) -> AgentSDK:
         return sdk
 
 
+_SAFE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,10}")
+
+
+def _upload_suffix(file_name: Optional[str]) -> str:
+    """The upload's extension, which RAG reads the file type from."""
+    suffix = os.path.splitext(os.path.basename(file_name or ""))[1]
+    return suffix.lower() if _SAFE_SUFFIX.fullmatch(suffix) else ""
+
+
+def _private_download_path(suffix: str) -> str:
+    """A new, unguessable, owner-only temp file for an upload to land in.
+
+    A fixed name in a shared temp folder lets another account on the PC
+    read the upload or plant a link where it is written.
+    """
+    fd, path = tempfile.mkstemp(prefix="gaia_telegram_", suffix=suffix)
+    os.close(fd)
+    return path
+
+
+def _remove_download(path: str) -> None:
+    """Delete an upload's temp copy once it has been ingested."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        log.warning("Could not delete Telegram download %s: %s", path, e)
+
+
 UNAUTHORIZED_REPLY = "Sorry — you're not authorized to use this bot."
+
+PRIVATE_CHAT_ONLY_REPLY = (
+    "I only answer in a private chat, so others in a group can't read your "
+    "answers. Message me directly instead."
+)
 
 #: Posted when the final reply edit could not be delivered. It deliberately
 #: repeats neither the answer nor the Bot API error: both can carry private
@@ -111,7 +147,7 @@ NO_ALLOWLIST_ERROR = (
     "allowlist would expose your local agent to the whole platform.\n"
     "Pass the numeric user IDs permitted to use it:\n"
     "\n"
-    "  gaia telegram start --token <token> --allowed-users 11111111,22222222\n"
+    "  gaia telegram start --token-stdin --allowed-users 11111111,22222222\n"
     "\n"
     "Find your own ID by messaging @userinfobot on Telegram.\n"
     "Docs: https://amd-gaia.ai/docs/guides/telegram-adapter"
@@ -146,6 +182,18 @@ def require_allowed(handler):
                 len(self.allowed_users),
             )
             await update.message.reply_text(UNAUTHORIZED_REPLY)
+            return None
+        # A group would show every member the answer, memories included.
+        chat_type = getattr(update.message, "chat_type", None)
+        if chat_type != "private":
+            log.warning(
+                "Refused Telegram message from user %s in a %s chat (handler=%s): "
+                "GAIA answers only in a private chat with the bot",
+                user.id,
+                chat_type or "unknown",
+                handler.__name__,
+            )
+            await update.message.reply_text(PRIVATE_CHAT_ONLY_REPLY)
             return None
         log.debug("Authorized Telegram user %s for %s", user.id, handler.__name__)
         return await handler(self, update, context)
@@ -319,19 +367,21 @@ class TelegramAdapter:
         user = update.effective_user
         text = update.message.text or ""
 
-        # If the user sent media, note it and download to tmp for later ingestion
+        # Ingestion blocks on the model, so it runs off the event loop.
+        loop = asyncio.get_running_loop()
         media_note = ""
         if update.message.photo:
-            media_note = "[photo uploaded]"
             file = await update.message.photo[-1].get_file()
-            tmp_dir = tempfile.gettempdir()
-            tmp_path = os.path.join(tmp_dir, f"gaia_telegram_{file.file_id}.jpg")
-            await file.download_to_drive(tmp_path)
-            # Hand tmp_path to VLM ingestion pipeline (async-safe wrapper)
-            vlm_result = ingest_image_to_vlm(tmp_path)
+            tmp_path = _private_download_path(".jpg")
+            try:
+                await file.download_to_drive(tmp_path)
+                vlm_result = await loop.run_in_executor(
+                    None, ingest_image_to_vlm, tmp_path
+                )
+            finally:
+                _remove_download(tmp_path)
             if vlm_result.get("status") == "success":
                 media_note = "[photo uploaded and processed]"
-                # Optionally include a short excerpt in the conversation
                 excerpt = vlm_result.get("text", "").strip()
                 if excerpt:
                     media_note += " - " + (
@@ -340,17 +390,24 @@ class TelegramAdapter:
             else:
                 media_note = "[photo uploaded - VLM failed]"
         elif update.message.document:
-            media_note = f"[file uploaded: {update.message.document.file_name}]"
+            file_name = update.message.document.file_name
             file = await update.message.document.get_file()
-            tmp_dir = tempfile.gettempdir()
-            tmp_path = os.path.join(tmp_dir, f"gaia_telegram_{file.file_id}")
-            await file.download_to_drive(tmp_path)
-            # Hand tmp_path to RAG ingestion pipeline
-            rag_result = ingest_document_to_rag(tmp_path)
-            if rag_result.get("success"):
-                media_note = f"[file indexed: {update.message.document.file_name}]"
+            tmp_path = _private_download_path(_upload_suffix(file_name))
+            try:
+                await file.download_to_drive(tmp_path)
+                chat = await loop.run_in_executor(None, get_or_create_session, user.id)
+                indexed = await loop.run_in_executor(
+                    None, ingest_document_to_rag, tmp_path, chat
+                )
+            except Exception:
+                log.exception("Could not index %s for user %s", file_name, user.id)
+                indexed = False
+            finally:
+                _remove_download(tmp_path)
+            if indexed:
+                media_note = f"[file indexed: {file_name}]"
             else:
-                media_note = f"[file uploaded: {update.message.document.file_name} - index failed]"
+                media_note = f"[file uploaded: {file_name} - index failed]"
         elif any(
             getattr(update.message, media_type, None)
             for media_type in (
@@ -378,8 +435,6 @@ class TelegramAdapter:
         # The session this turn sends on, once it has one; guarded by
         # _SESSIONS_LOCK together with `stopped`.
         used: Dict[str, AgentSDK] = {}
-
-        loop = asyncio.get_running_loop()
 
         def run_generation():
             stream = None
@@ -466,7 +521,8 @@ class TelegramAdapter:
             accumulated = text_chunk
             delivered = True
             outcome = EditOutcome.DELIVERED
-            if accumulated != last_edited:
+            # Nothing to show yet while the model reasons: keep "Thinking...".
+            if accumulated != last_edited and (accumulated or done):
                 if done and accumulated == content_rejected_text:
                     log.warning(
                         "Final Telegram edit for user %s was already rejected", user.id

@@ -83,6 +83,40 @@ def test_new_file_outside_scope_asks_once_and_is_written(layout):
     assert "outside" in shown[RISK_NOTE_ARG]
 
 
+@pytest.mark.parametrize(
+    "hidden, code",
+    [("\u200d", "[U+200D]"), ("\u202e", "[U+202E]"), ("\u200e", "[U+200E]")],
+)
+def test_the_outside_note_shows_hidden_characters_in_the_path_as_codes(
+    layout, hidden, code
+):
+    target = layout["docs"] / f"in{hidden}voice.txt"
+    console = _RecordingConsole(False)
+    agent = _WriteAgent(layout["scope"], console)
+
+    _write(agent, target)
+
+    shown = console.calls[0][1]
+    note = shown[RISK_NOTE_ARG]
+    assert hidden not in note
+    assert f"in{code}voice.txt is outside this chat's folders." in note
+    # The call itself is untouched: only the sentence a person reads is coded.
+    assert shown["file_path"] == str(target.resolve())
+    assert not target.exists()
+
+
+def test_the_outside_note_keeps_a_plain_windows_style_path_as_written(layout):
+    target = layout["docs"] / "Q3 report (final).txt"
+    console = _RecordingConsole(False)
+    agent = _WriteAgent(layout["scope"], console)
+
+    _write(agent, target)
+
+    note = console.calls[0][1][RISK_NOTE_ARG]
+    assert note.startswith(f"{target.resolve()} is outside")
+    assert "[U+" not in note
+
+
 def test_the_combined_prompt_offers_no_always(layout):
     console = _RecordingConsole(True)
     agent = _WriteAgent(layout["scope"], console)

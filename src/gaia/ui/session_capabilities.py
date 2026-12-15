@@ -106,7 +106,7 @@ def _from_sidecar(session_id: str, agent_type: str) -> List[Dict[str, str]]:
         handle = daemon_client.acquire_handle(profile.agent_id)
     except SidecarError as e:
         logger.error("Could not start the %s agent to list tools: %s", agent_type, e)
-        raise CapabilitiesError(503, profile.start_failed_text(e.kind)) from e
+        raise CapabilitiesError(503, profile.start_failed_text(e.kind, str(e))) from e
     if not tools_supported(profile, handle.api_version):
         raise CapabilitiesError(503, profile.tools_upgrade_message)
     try:

@@ -221,6 +221,24 @@ def test_upload_display_names_reads_the_composer_link_labels():
     }
 
 
+def test_upload_display_names_keeps_a_file_name_with_brackets():
+    root = uploads_dir().resolve()
+    message = f"read [report[1].pdf]({root}/abc.pdf)"
+    assert upload_display_names(message) == {"abc.pdf": "report[1].pdf"}
+
+
+def test_upload_display_names_handles_adjacent_bang_and_nested_malformed_links():
+    root = uploads_dir().resolve()
+    message = (
+        f"[!](u)[first.pdf]({root}/abc.pdf) "
+        f"[outer [second.pdf](/api/files/uploads/def.pdf) tail](not closed"
+    )
+    assert upload_display_names(message) == {
+        "abc.pdf": "first.pdf",
+        "def.pdf": "second.pdf",
+    }
+
+
 def test_upload_display_names_matches_the_uploads_folder_however_it_is_spelled():
     root = uploads_dir().resolve()
     spellings = {
@@ -639,3 +657,45 @@ def test_batch_rows_without_an_absolute_path_are_left_out():
         },
     )
     assert ledger.indexed_documents() == []
+
+
+def test_gaiacpp_web_search_results_populate_sources_and_sites():
+    ledger = TurnLedger()
+    _call(
+        ledger,
+        "search_web",
+        {"query": "amd gaia"},
+        {
+            "status": "success",
+            "query": "amd gaia",
+            "provider": "duckduckgo",
+            "count": 2,
+            "results": [
+                {
+                    "title": "GAIA Docs",
+                    "url": "https://amd-gaia.ai/docs",
+                    "snippet": "Docs",
+                },
+                {
+                    "title": "GAIA Repo",
+                    "url": "https://github.com/amd/gaia",
+                    "snippet": "Code",
+                },
+            ],
+        },
+    )
+    summary = ledger.summary(location=LOCAL)
+    assert summary["pages"] == [
+        {
+            "url": "https://amd-gaia.ai/docs",
+            "title": "GAIA Docs",
+            "kind": "search_result",
+        },
+        {
+            "url": "https://github.com/amd/gaia",
+            "title": "GAIA Repo",
+            "kind": "search_result",
+        },
+    ]
+    assert summary["sites"] == ["duckduckgo.com"]
+    assert summary["live_data"] == {"attempted": 1, "failed": 0}

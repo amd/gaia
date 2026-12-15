@@ -40,6 +40,7 @@ describe('localizeLiveStatus', () => {
             'Reading the tool results',
             'Reasoning',
             'Reasoning — 1,234 words so far',
+            'Reasoning — 1 word so far',
             'Loading Gemma-4-E4B-it-GGUF into memory',
             'Downloading Gemma-4-E4B-it-GGUF',
             'Reconnecting to the model server…',
@@ -72,6 +73,7 @@ describe('localizeLiveStatus', () => {
 
     it('keeps counts, attempts and model names in the Arabic line', () => {
         expect(ar('Reasoning — 1,234 words so far')).toContain('الكلمات حتى الآن: 1,234');
+        expect(ar('Reasoning — 1 word so far')).toContain('كلمة واحدة');
         expect(ar('Connection lost. Reconnecting (attempt 2 of 3)…')).toContain('المحاولة 2 من 3');
         expect(ar('Loading Gemma-4-E4B-it-GGUF into memory')).toContain('جارٍ تحميل Gemma-4-E4B-it-GGUF');
     });
@@ -138,6 +140,26 @@ describe('localizeLiveStatus', () => {
         );
         // A narration with no tool label keeps its own words, inside the translated line.
         expect(ar(unknown)).toContain('الوصول الكامل مفعّل، لذا لم يسأل GAIA أولًا. Frobbing the widget');
+    });
+
+    it('says Auto is checking a call in the chosen language', () => {
+        const checking = 'Checking whether this needs your OK…';
+        expect(localizeLiveStatus(tEn, checking)).toBe(checking);
+        expect(ar(checking)).toContain('يتحقق GAIA مما إذا كان هذا يحتاج إلى موافقتك…');
+    });
+
+    it('says a call Auto mode ran without asking in the chosen language, keeping the action', () => {
+        const auto = "Auto mode is on, so GAIA didn't ask first. Writing file: notes.txt";
+        expect(localizeLiveStatus(tEn, auto)).toBe(auto);
+        expect(ar(auto)).toBe(
+            "الوضع التلقائي مفعّل، لذا لم يسأل GAIA أولًا. كتابة ملف: notes.txt (Auto mode is on, so GAIA didn't ask first. Writing file: notes.txt)",
+        );
+    });
+
+    it('says a file edit Workspace access ran without asking in the chosen language', () => {
+        const workspace = "Workspace access is on, so GAIA didn't ask first. Editing file: notes.txt";
+        expect(localizeLiveStatus(tEn, workspace)).toBe(workspace);
+        expect(ar(workspace)).toContain('الوصول إلى مساحة العمل مفعّل، لذا لم يسأل GAIA أولًا. تحرير ملف: notes.txt');
     });
 
     it('shows a line it does not know as written', () => {

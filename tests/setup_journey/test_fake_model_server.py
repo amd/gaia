@@ -9,6 +9,7 @@ talks to the real server, not through hand-written requests.
 """
 
 import base64
+import contextlib
 import json
 import os
 import subprocess
@@ -343,9 +344,15 @@ class TestWithoutCatalog:
             proc.wait()
 
 
-def _chat(url: str, messages: list, key: str = "", stream: bool = False):
+def _chat(
+    url: str,
+    messages: list,
+    key: str = "",
+    stream: bool = False,
+    headers: dict | None = None,
+):
     """One chat request; the reply's message, or its HTTP status when refused."""
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", **(headers or {})}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     body = {"model": GEMMA, "messages": messages, "stream": stream}
@@ -387,6 +394,87 @@ class TestAsGaiasOwnServer:
         seen = [json.loads(line) for line in log.read_text().splitlines()]
         assert [(r["status"], r["auth"]) for r in seen] == [
             (401, "missing"),
+            (401, "wrong"),
+            (200, "ok"),
+        ]
+        assert "the-key" not in log.read_text()
+
+    def test_only_the_admin_key_may_send_llamacpp_flags(self, tmp_path):
+        """Lemonade's admin key: the API key may load, but not with GAIA's flags (#10220)."""
+        proc, url = _start(
+            tmp_path,
+            "--catalog",
+            "--model",
+            GEMMA,
+            "--api-key",
+            "the-key",
+            "--admin-key",
+            "admin",
+        )
+
+        def load(key: str, **extra) -> tuple:
+            request = urllib.request.Request(
+                f"{url}/load",
+                data=json.dumps({"model_name": GEMMA, **extra}).encode(),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {key}",
+                },
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=10) as reply:
+                    return reply.status, json.loads(reply.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+
+        try:
+            flags = {"llamacpp_args": "--no-mmap"}
+            assert load("the-key")[0] == 200
+            status, body = load("the-key", **flags)
+            assert (status, body["code"]) == (403, "admin_required")
+            assert load("admin", **flags)[0] == 200
+            assert load("wrong", **flags)[0] == 401
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_a_chat_is_logged_with_how_it_opens(self, tmp_path):
+        """The harness suite tells the Agent UI's background titles apart by this."""
+        log = tmp_path / "requests.jsonl"
+        proc, url = _start(tmp_path, "--log", str(log))
+        try:
+            _chat(url, [{"role": "system", "content": "x" * 200}])
+            _chat(url, [{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+        finally:
+            proc.kill()
+            proc.wait()
+        seen = [json.loads(line) for line in log.read_text().splitlines()]
+        assert [r.get("opening") for r in seen] == ["x" * 80, "hi"]
+
+    def test_a_named_key_header_is_checked_in_place_of_bearer(self, tmp_path):
+        log = tmp_path / "requests.jsonl"
+        proc, url = _start(
+            tmp_path,
+            "--api-key",
+            "the-key",
+            "--api-key-header",
+            "api-key",
+            "--log",
+            str(log),
+        )
+        try:
+            ask = [{"role": "user", "content": "hi"}]
+            assert _chat(url, ask, key="the-key") == 401
+            assert _chat(url, ask, headers={"api-key": "another-key"}) == 401
+            assert _chat(url, ask, key="the-key", headers={"api-key": "the-key"}) == 401
+            assert _chat(url, ask, headers={"api-key": "the-key"})["content"]
+        finally:
+            proc.kill()
+            proc.wait()
+        seen = [json.loads(line) for line in log.read_text().splitlines()]
+        assert [(r["status"], r["auth"]) for r in seen] == [
+            (401, "missing"),
+            (401, "wrong"),
             (401, "wrong"),
             (200, "ok"),
         ]
@@ -450,12 +538,187 @@ class TestAsGaiasOwnServer:
         script.write_text(json.dumps([{"when": "slow", "then": "Late.", "delay": 0.6}]))
         proc, url = _start(tmp_path, "--script", str(script))
         try:
-            started = time.monotonic()
+            # monotonic() ticks every 15.6 ms on Windows before 3.13.
+            started = time.perf_counter()
             assert (
                 _chat(url, [{"role": "user", "content": "slow one"}])["content"]
                 == "Late."
             )
-            assert time.monotonic() - started >= 0.6
+            assert time.perf_counter() - started >= 0.6
         finally:
             proc.kill()
             proc.wait()
+
+
+@contextlib.contextmanager
+def _server(tmp_path: Path, *args: str, **env: str):
+    """A fake started with extra arguments, stopped afterwards."""
+    proc, url = _start(tmp_path, *args, **env)
+    try:
+        yield url
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def _post(url: str, path: str, body: dict):
+    """(status, decoded body) of a POST, error statuses included."""
+    request = urllib.request.Request(
+        url + path,
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as reply:
+            return reply.status, reply.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+FLM = "gemma4-it-e4b-FLM"
+
+
+class TestFlmBackendState:
+    def test_an_installed_backend_lists_flm_models_and_takes_their_pull(self, tmp_path):
+        with _server(
+            tmp_path, "--catalog", "--model", FLM, FAKE_LEMONADE_NPU="1"
+        ) as url:
+            client = _client(url)
+            info = client.get_system_info()
+            assert info["recipes"]["flm"]["backends"]["npu"]["state"] == "installed"
+            listed = [m["id"] for m in client.list_models(show_all=True)["data"]]
+            assert FLM in listed
+            status, _ = _post(url, "/pull", {"model_name": FLM})
+            assert status == 200
+
+    def test_a_backend_that_is_not_installed_hides_flm_models(self, tmp_path):
+        with _server(
+            tmp_path,
+            "--catalog",
+            "--model",
+            FLM,
+            FAKE_LEMONADE_NPU="1",
+            FAKE_LEMONADE_FLM_STATE="installable",
+        ) as url:
+            client = _client(url)
+            info = client.get_system_info()
+            assert info["recipes"]["flm"]["backends"]["npu"]["state"] == "installable"
+            assert FLM not in [
+                m["id"] for m in client.list_models(show_all=True)["data"]
+            ]
+            request = urllib.request.Request(url + "/models/" + FLM)
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(request, timeout=10)
+            assert e.value.code == 404
+
+    def test_a_backend_that_is_not_installed_refuses_the_pull_with_the_real_shape(
+        self, tmp_path
+    ):
+        with _server(
+            tmp_path,
+            "--catalog",
+            FAKE_LEMONADE_NPU="1",
+            FAKE_LEMONADE_FLM_STATE="update_required",
+        ) as url:
+            status, text = _post(url, "/pull", {"model_name": FLM})
+            assert status == 400
+            assert "FLM backend" in json.loads(text)["error"]["message"]
+
+
+class TestLoadFailure:
+    def test_a_load_can_report_its_failure_inside_200(self, tmp_path):
+        with _server(
+            tmp_path,
+            "--catalog",
+            "--model",
+            GEMMA,
+            "--model",
+            "Qwen3.5-4B-GGUF",
+            FAKE_LEMONADE_LOAD_ERROR=GEMMA,
+        ) as url:
+            status, text = _post(url, "/load", {"model_name": GEMMA})
+            assert status == 200
+            body = json.loads(text)
+            assert body["status"] == "error" and "Failed to load" in body["message"]
+            # Isolation: another model still loads.
+            status, text = _post(url, "/load", {"model_name": "Qwen3.5-4B-GGUF"})
+            assert status == 200 and json.loads(text)["status"] == "success"
+
+
+class TestTokenize:
+    def test_an_npu_model_answers_the_real_unsupported_operation(self, tmp_path):
+        with _server(
+            tmp_path,
+            "--catalog",
+            FAKE_LEMONADE_TOKENIZE_UNSUPPORTED=FLM,
+        ) as url:
+            status, text = _post(
+                url, "/tokenize", {"model": FLM, "content": "hi there"}
+            )
+            assert status == 400
+            error = json.loads(text)["error"]
+            assert error["type"] == "unsupported_operation"
+            # Isolation: a supported model still tokenizes.
+            status, text = _post(
+                url, "/tokenize", {"model": GEMMA, "content": "hi there"}
+            )
+            assert status == 200 and isinstance(json.loads(text)["tokens"], list)
+
+
+class TestVersionAndCatalog:
+    def test_a_lemonade_below_the_minimum_still_starts_and_reports_its_version(
+        self, tmp_path
+    ):
+        with _server(tmp_path, "--lemonade-version", "0.0.1") as url:
+            assert _client(url).health_check()["version"] == "0.0.1"
+
+    def test_an_empty_catalog_lists_nothing_and_404s_a_model(self, tmp_path):
+        with _server(tmp_path, "--catalog", FAKE_LEMONADE_EMPTY_CATALOG="1") as url:
+            client = _client(url)
+            assert client.list_models()["data"] == []
+            assert client.list_models(show_all=True)["data"] == []
+            request = urllib.request.Request(url + "/models/" + GEMMA)
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(request, timeout=10)
+            assert e.value.code == 404
+
+
+class TestGaiaReadsTheFailures:
+    """GAIA's own decisions over the fake's failures, not only its endpoints."""
+
+    def test_an_unsupported_flm_backend_is_unusable_to_gaia(self, tmp_path):
+        from gaia.llm.model_device import recipe_unavailable_reason
+
+        with _server(
+            tmp_path,
+            "--catalog",
+            FAKE_LEMONADE_NPU="1",
+            FAKE_LEMONADE_FLM_STATE="unsupported",
+        ) as url:
+            info = _client(url).get_system_info()
+            reason = recipe_unavailable_reason("flm", info)
+            assert reason and "NPU" in reason
+
+    def test_gaia_refuses_the_large_model_on_an_old_lemonade(self, tmp_path):
+        from gaia.llm.lemonade_client import (
+            LARGE_DEFAULT_MODEL_NAME,
+            lemonade_too_old_for,
+        )
+
+        with _server(tmp_path, "--lemonade-version", "2026.44.1") as url:
+            why = lemonade_too_old_for(_client(url), LARGE_DEFAULT_MODEL_NAME)
+            assert why and "2026.50.3" in why
+
+    def test_the_installer_pull_path_sees_the_flm_refusal(self, tmp_path):
+        # The same pull_model() that gaia init uses, not a raw endpoint call.
+        with _server(
+            tmp_path,
+            "--catalog",
+            "--model",
+            FLM,
+            FAKE_LEMONADE_NPU="1",
+            FAKE_LEMONADE_FLM_STATE="installable",
+        ) as url:
+            ok, _events, errors = _pull(_client(url), FLM)
+            assert ok is False
+            assert errors and "isn't ready (installable)" in errors[0][0]

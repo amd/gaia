@@ -110,8 +110,8 @@ class _Agent(MemoryMixin, _Host):
         self._memory_context = "global"
         self._memory_write_failures = {}
         self._embedding_dim = 8
-        self._faiss_index = None
-        self._faiss_id_map = []
+        self._vector_index = None
+        self._vector_id_map = []
 
     def _embed_text(self, text):
         raise RuntimeError("no embedder in unit tests")
@@ -305,9 +305,14 @@ def dashboard(store):
     from fastapi.testclient import TestClient
 
     import gaia.ui.routers.memory as memory_router
+    from gaia.ui.database import ChatDatabase
+    from gaia.ui.dependencies import get_db
 
     app = FastAPI()
     app.include_router(memory_router.router)
+    # Saving a sensitive fact renames the chats named after it.
+    db = ChatDatabase(":memory:")
+    app.dependency_overrides[get_db] = lambda: db
     previous = memory_router._store
     memory_router._store = store
     try:

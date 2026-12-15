@@ -22,7 +22,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from gaia.canonical_path import UncheckablePathError, canonical_path
 from gaia.home import chat_data_dirs
@@ -200,6 +200,11 @@ _STARTUP_EXECUTION_DIR_MARKERS: Tuple[Tuple[str, ...], ...] = (
     ("launchagents",),
     ("launchdaemons",),
     ("windowspowershell",),
+    ("documents", "powershell"),
+    ("start menu", "programs", "startup"),
+    # gaiacpp's settings file picks the model server and the key sent there.
+    (".config", "gaiacpp"),
+    ("appdata", "roaming", "gaiacpp"),
 )
 
 
@@ -211,6 +216,8 @@ def _secret_directories() -> Set[str]:
         and key files, ``~/.aws/credentials`` is the key itself, and neither has
         a name the extension/name denylists would catch.
     """
+    from gaia.home import default_gaia_home, devices_dir
+
     home = Path.home()
     candidates = [
         home / ".ssh",
@@ -221,6 +228,9 @@ def _secret_directories() -> Set[str]:
         home / ".docker",
         home / ".config" / "gcloud",
         home / "AppData" / "Roaming" / "gcloud",
+        # The paired-device listener's private key and the device table.
+        devices_dir(),
+        devices_dir(default_gaia_home()),
     ]
     return _with_resolved_forms(candidates)
 
@@ -285,9 +295,9 @@ def _startup_execution_reason(real_path: Path) -> Optional[str]:
         for start in range(0, max(0, len(segments) - span)):
             if tuple(segments[start : start + span]) == marker:
                 return (
-                    f"'{real_path}' is inside '{'/'.join(marker)}', whose contents "
-                    f"are executed automatically at login, on a git operation, or "
-                    f"by the session manager"
+                    f"'{real_path}' is inside '{'/'.join(marker)}', whose files "
+                    f"run or are read on their own (at login, on a git command, "
+                    f"or when GAIA starts)"
                 )
     return None
 
@@ -334,6 +344,14 @@ def _is_gaia_user_content(norm_path: str, state_dir: str) -> bool:
         return False
     first_segment = relative.replace("\\", "/").split("/", 1)[0].lower()
     return first_segment in GAIA_STATE_USER_CONTENT_SUBDIRS
+
+
+def _is_gaia_state_dir(normalized: str) -> bool:
+    """Whether *normalized* (macOS ``/private`` stripped) is one of GAIA's state dirs."""
+    return any(
+        os.path.normpath(_normalize_macos_symlinks(d)) == normalized
+        for d in GAIA_STATE_DIRECTORIES
+    )
 
 
 #: The suffixes the image tool saves; nothing else in its folder is readable.
@@ -530,15 +548,61 @@ def protected_directory_of(path: Any) -> Optional[str]:
         normalized = os.path.normpath(_normalize_macos_symlinks(blocked_dir))
         if not _path_is_within(Path(real), Path(normalized)):
             continue
-        if normalized in GAIA_STATE_DIRECTORIES and _is_gaia_user_content(
-            real, normalized
-        ):
+        if _is_gaia_state_dir(normalized) and _is_gaia_user_content(real, normalized):
             continue
         return blocked_dir
     for secret_dir in sorted(SECRET_DIRECTORIES):
         if _path_is_within(Path(real), Path(secret_dir)):
             return secret_dir
     return None
+
+
+def secret_read_refusal(path: Any) -> str:
+    """Why *path* holds secrets GAIA never reads back, or "" when it doesn't.
+
+    The one copy of the read policy: a credential's file name, a certificate
+    or key extension, or a place inside a credential folder.
+
+    Raises:
+        OSError, UncheckablePathError: When the path can't be resolved;
+            callers fail closed.
+    """
+    real_path = Path(_real_path(path))
+    file_name = real_path.name.lower()
+    file_ext = real_path.suffix.lower()
+
+    if file_name in {
+        s.lower() for s in SENSITIVE_FILE_NAMES
+    } and not is_public_system_file(str(real_path)):
+        return (
+            f"Read blocked: '{real_path.name}' holds credentials, keys or "
+            f"secrets. Open it yourself if you need its contents — the "
+            f"agent is not allowed to read it into the conversation."
+        )
+
+    if file_ext in SENSITIVE_EXTENSIONS:
+        return (
+            f"Read blocked: files with extension '{file_ext}' are "
+            f"certificates or private keys. The agent is not allowed to "
+            f"read them into the conversation."
+        )
+
+    for secret_dir in SECRET_DIRECTORIES:
+        if _path_is_within(real_path, Path(secret_dir)):
+            return (
+                f"Read blocked: '{real_path}' is inside '{secret_dir}', "
+                f"which holds credentials. The agent is not allowed to "
+                f"read from it."
+            )
+
+    shared = secret_folder_sharing(real_path)
+    if shared:
+        return (
+            f"Read blocked: '{real_path}' is the same file as one inside "
+            f"'{shared}', which holds credentials. The agent is not "
+            f"allowed to read it."
+        )
+    return ""
 
 
 #: Added to a refusal of an operating-system file (the hosts file, /etc).
@@ -705,10 +769,12 @@ SCRATCH_PREFIX = "gaia-scratch-"
 
 
 def is_scratch_path(path: Path) -> bool:
-    """True when *path* lies in an agent scratch directory under the temp dir."""
+    """True when *path* lies in an agent scratch directory: under the temp
+    dir, or one GAIA made in a chat's folder."""
     temp = Path(tempfile.gettempdir()).resolve()
     return any(
-        parent.parent == temp and parent.name.startswith(SCRATCH_PREFIX)
+        (parent.parent == temp and parent.name.startswith(SCRATCH_PREFIX))
+        or (parent.name == FOLDER_SCRATCH_NAME and _made_by_gaia(parent))
         for parent in Path(path).resolve().parents
     )
 
@@ -868,6 +934,54 @@ def acquire_scratch_dir(anchor: str) -> Path:
     return path
 
 
+#: The scratch folder's name inside a chat's own folder.
+FOLDER_SCRATCH_NAME = ".gaia-scratch"
+
+
+#: What GAIA writes to ``.gitignore`` in a scratch folder it makes in a chat's
+#: folder: git ignores the folder, and GAIA knows the folder is its own.
+_FOLDER_SCRATCH_MARKER = (
+    "# Made by GAIA for throwaway files; removed when the chat closes.\n*\n"
+)
+
+
+def _made_by_gaia(path: Path) -> bool:
+    """Whether *path* is a scratch folder GAIA made, by its marker."""
+    try:
+        marker = (path / ".gitignore").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return marker == _FOLDER_SCRATCH_MARKER
+
+
+def _mark_as_gaias(path: Path) -> None:
+    (path / ".gitignore").write_text(_FOLDER_SCRATCH_MARKER, encoding="utf-8")
+
+
+def acquire_folder_scratch_dir(folder: str) -> Path:
+    """A scratch directory inside *folder*, counted as held like the temp one.
+
+    Throwaway files the agent writes in its chat's folder stay in scope, so
+    running or reading them later raises no "outside this chat" prompt. The
+    directory is ignored by git and removed when the last agent lets go of it
+    (:func:`release_scratch_dir`).
+
+    Raises:
+        OSError: If *folder* is missing, the directory cannot be made private,
+            or a ``.gaia-scratch`` GAIA didn't make is already there.
+    """
+    path = Path(folder).resolve() / FOLDER_SCRATCH_NAME
+    # It is deleted on close, so one GAIA didn't make is never taken over.
+    if (path.exists() or path.is_symlink()) and not _made_by_gaia(path):
+        raise OSError(f"{path} already exists and was not made by GAIA")
+    _make_private_dir(path)
+    _mark_as_gaias(path)
+    with _scratch_lock:
+        key = _scratch_key(path)
+        _scratch_holders[key] = _scratch_holders.get(key, 0) + 1
+    return path
+
+
 def release_scratch_dir(path: Path) -> bool:
     """Give back one hold on *path*; True when no agent in this process holds it.
 
@@ -904,6 +1018,8 @@ def ensure_scratch_dir(path: Path) -> bool:
     if path.is_dir() and not path.is_symlink():
         return False
     _make_private_dir(path)
+    if path.name == FOLDER_SCRATCH_NAME:
+        _mark_as_gaias(path)
     logger.warning("Scratch directory %s had been deleted; re-created it", path)
     return True
 
@@ -1050,48 +1166,8 @@ def read_block(path: str) -> Tuple[bool, str]:
         Tuple of (is_blocked, reason). If blocked, reason explains why.
     """
     try:
-        real_path = Path(_real_path(path))
-        file_name = real_path.name.lower()
-        file_ext = real_path.suffix.lower()
-
-        if file_name in {
-            s.lower() for s in SENSITIVE_FILE_NAMES
-        } and not is_public_system_file(str(real_path)):
-            return (
-                True,
-                f"Read blocked: '{real_path.name}' holds credentials, keys or "
-                f"secrets. Open it yourself if you need its contents — the "
-                f"agent is not allowed to read it into the conversation.",
-            )
-
-        if file_ext in SENSITIVE_EXTENSIONS:
-            return (
-                True,
-                f"Read blocked: files with extension '{file_ext}' are "
-                f"certificates or private keys. The agent is not allowed to "
-                f"read them into the conversation.",
-            )
-
-        for secret_dir in SECRET_DIRECTORIES:
-            if _path_is_within(real_path, Path(secret_dir)):
-                return (
-                    True,
-                    f"Read blocked: '{real_path}' is inside '{secret_dir}', "
-                    f"which holds credentials. The agent is not allowed to "
-                    f"read from it.",
-                )
-
-        shared = secret_folder_sharing(real_path)
-        if shared:
-            return (
-                True,
-                f"Read blocked: '{real_path}' is the same file as one inside "
-                f"'{shared}', which holds credentials. The agent is not "
-                f"allowed to read it.",
-            )
-
-        return (False, "")
-
+        reason = secret_read_refusal(path)
+        return (bool(reason), reason)
     except UncheckablePathError as e:
         return (True, f"Read blocked: {e}")
     except Exception as e:
@@ -1171,6 +1247,9 @@ class PathValidator:
         self.read_only_paths: Set[Path] = set()
         if self._env_scope is None:
             self.read_only_paths.add(Path(_scope_root(gaia_home() / "transcripts")))
+        # Readable folders whose scripts may also be run, e.g. a loaded skill's
+        # ``scripts/``. Never writable.
+        self.runnable_paths: Set[Path] = set()
         # Folders the user took away from this chat: refused, never prompted for.
         self.withheld_paths: Set[Path] = set()
         # Those that were files when withheld: a document taken off the chat.
@@ -1431,6 +1510,39 @@ class PathValidator:
         """
         self.read_only_paths.discard(Path(_real_path(path)))
 
+    def add_runnable_path(self, path: str) -> None:
+        """Let scripts under *path* be run, and read, without widening writes.
+
+        Args:
+            path: The folder holding the scripts.
+
+        Raises:
+            ValueError: *path* resolves to a drive root or covers the home folder.
+        """
+        self.add_read_only_path(path)
+        self.runnable_paths.add(Path(_real_path(path)))
+        logger.debug("Added runnable path: %s", path)
+
+    def remove_runnable_path(self, path: str) -> None:
+        """Withdraw a grant made by :meth:`add_runnable_path`, its read included."""
+        real = Path(_real_path(path))
+        if real in self.runnable_paths:
+            self.runnable_paths.discard(real)
+            self.read_only_paths.discard(real)
+
+    def is_runnable(self, path: str) -> bool:
+        """Whether *path* is a script under a :meth:`add_runnable_path` grant.
+
+        ``..`` and links are resolved first; a withheld or secret file is not.
+        """
+        try:
+            real = Path(_real_path(path))
+        except UncheckablePathError:
+            return False
+        if not any(_path_is_within(real, root) for root in self.runnable_paths):
+            return False
+        return self.validate_read(path, prompt_user=False)[0]
+
     def withhold_path(self, path: str, *, document: Optional[bool] = None) -> None:
         """Refuse everything under *path* until :meth:`release_path`.
 
@@ -1495,8 +1607,22 @@ class PathValidator:
         """Whether *real_path* itself, not a folder holding it, was granted."""
         return any(
             _path_is_within(real_path, granted) and _path_is_within(granted, real_path)
-            for granted in (Path(_scope_root(p)) for p in self.allowed_paths)
+            for granted in (
+                Path(_scope_root(p)) for p in self._grants_nearest_first(real_path)
+            )
         )
+
+    def _grants_nearest_first(self, real_path: Path) -> Iterator[Path]:
+        """Every grant, those naming *real_path* or a folder holding it first.
+
+        Grants are stored resolved, so the matching one is usually found by
+        spelling and a check need not canonicalise hundreds of file grants.
+        A miss still tries every grant.
+        """
+        grants = set(self.allowed_paths)
+        nearest = [p for p in (real_path, *real_path.parents) if p in grants]
+        yield from nearest
+        yield from (p for p in grants if p not in nearest)
 
     def _in_read_only_scope(self, path: str) -> bool:
         """Whether *path*, symlinks and ``..`` resolved, is under a read-only grant."""
@@ -1826,7 +1952,7 @@ class PathValidator:
             norm_real_path = _normalize_macos_symlinks(real_path_str)
 
             # Check if real path is within any allowed directory
-            for allowed_path in list(self.allowed_paths):
+            for allowed_path in self._grants_nearest_first(real_path):
                 try:
                     # Ensure allowed_path is also resolved to handle symlinks correctly
                     # IMPORTANT: Use str(allowed_path) as allowed_path might already be a Path object
@@ -2111,7 +2237,7 @@ class PathValidator:
                 cmp_norm = norm_path.lower() if fold else norm_path
                 cmp_blocked = normalized_blocked.lower() if fold else normalized_blocked
                 if cmp_norm.startswith(cmp_blocked + os.sep) or cmp_norm == cmp_blocked:
-                    if normalized_blocked in GAIA_STATE_DIRECTORIES and (
+                    if _is_gaia_state_dir(normalized_blocked) and (
                         _is_gaia_user_content(norm_path, normalized_blocked)
                     ):
                         continue

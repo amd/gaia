@@ -6,6 +6,7 @@ import { useChatStore } from '../stores/chatStore';
 import * as api from '../services/api';
 import type { Document } from '../types';
 import { waitsForServerReturn } from '../utils/documentFailure';
+import { DOCUMENTS_OFF } from '../utils/requestErrors';
 import { log } from '../utils/logger';
 
 function waitsOnServer(d: Document): boolean {
@@ -22,11 +23,15 @@ export const WAITING_RECHECK_MAX_MS = 60_000;
  * "waiting for the model server" holds: each time the server comes back, and
  * on a timer while one still waits with the server up, since an outage shorter
  * than the status poll is never seen as down. No timer runs with none waiting.
- * A document the server was too busy for stays on its row's Retry.
+ * A document the server was too busy for stays on its row's Retry, and so does one
+ * refused because Document search is off, until the server next comes back.
  */
 export function useRetryServerWaitingDocs(): void {
+    // Refused with features_documents_off: retrying can't help until Features changes.
+    const refused = useRef(new Set<string>());
+    const retryable = (d: Document) => waitsOnServer(d) && !refused.current.has(d.id);
     const serverUp = useChatStore((s) => s.systemStatus?.lemonade_running === true);
-    const anyWaiting = useChatStore((s) => s.documents.some(waitsOnServer));
+    const anyWaiting = useChatStore((s) => s.documents.some(retryable));
     const setDocuments = useChatStore((s) => s.setDocuments);
     const running = useRef(false);
     const lastPassAt = useRef(0);
@@ -42,11 +47,11 @@ export function useRetryServerWaitingDocs(): void {
         const pass = async (): Promise<void> => {
             lastPassAt.current = Date.now();
             const { documents } = await api.listDocuments();
-            const ids = (documents || []).filter(waitsOnServer).map((d) => d.id);
+            const ids = (documents || []).filter(retryable).map((d) => d.id);
             if (ids.length === 0) {
                 stuckPasses.current = 0;
                 // A stale waiting row in the store would keep the timer going for nothing.
-                if (useChatStore.getState().documents.some(waitsOnServer)) setDocuments(documents || []);
+                if (useChatStore.getState().documents.some(retryable)) setDocuments(documents || []);
                 return;
             }
             log.doc.info(`Model server is back; retrying ${ids.length} document(s) that were waiting for it`);
@@ -55,17 +60,23 @@ export function useRetryServerWaitingDocs(): void {
                 // Re-read each time: a manual Retry or a delete may have got there first.
                 const now = (await api.listDocuments()).documents || [];
                 const doc = now.find((d) => d.id === id);
-                if (!doc || !waitsOnServer(doc)) continue;
+                if (!doc || !retryable(doc)) continue;
                 setDocuments(now.map((d) => (d.id === id ? { ...d, indexing_status: 'indexing' } : d)));
                 try {
                     await api.reindexDocument(id);
                     log.doc.info(`Indexed "${doc.filename}" now the model server is back`);
                 } catch (err) {
+                    if ((err as { reason?: string | null } | null)?.reason === DOCUMENTS_OFF) {
+                        // The setting covers every document, so the rest would be refused too.
+                        log.doc.info('Document search is off under Settings › Features; not retrying the waiting documents');
+                        for (const rest of ids) refused.current.add(rest);
+                        break;
+                    }
                     log.doc.warn(`"${doc.filename}" still couldn't be indexed after the model server came back`, err);
                 }
             }
             const fresh = (await api.listDocuments()).documents || [];
-            stuckPasses.current = fresh.some(waitsOnServer) ? stuckPasses.current + 1 : 0;
+            stuckPasses.current = fresh.some(retryable) ? stuckPasses.current + 1 : 0;
             lastPassAt.current = Date.now();
             setDocuments(fresh);
         };
@@ -93,6 +104,7 @@ export function useRetryServerWaitingDocs(): void {
     useEffect(() => {
         if (!serverUp) return;
         stuckPasses.current = 0;
+        refused.current.clear();
         if (running.current) {
             cameBackAgain.current = true;
             return;

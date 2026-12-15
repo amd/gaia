@@ -90,6 +90,45 @@ const NOTICE_TEXT = {
       `تعذّر على GAIA فتح "${isolate(url)}": ${isolate(reason)}. ` +
       "تأكد من وجود تطبيق على هذا الجهاز مُعدّ لفتح هذا النوع من الروابط.",
   },
+  pt: {
+    blockedTitle: "Link bloqueado",
+    notOpenedTitle: "Link não aberto",
+    ok: "OK",
+    noScheme: "sem protocolo",
+    blocked: (url, scheme) =>
+      `O GAIA se recusou a abrir "${url}" (${scheme}). ` +
+      "Só links http, https e mailto abrem fora do app — um link que " +
+      "aponta para um arquivo local ou compartilhamento de rede nunca é aberto.",
+    openFailed: (url, reason) =>
+      `O GAIA não conseguiu abrir "${url}": ${reason}. ` +
+      "Verifique se este PC tem um app configurado para esse tipo de link.",
+  },
+  es: {
+    blockedTitle: "Enlace bloqueado",
+    notOpenedTitle: "Enlace no abierto",
+    ok: "OK",
+    noScheme: "sin protocolo",
+    blocked: (url, scheme) =>
+      `GAIA se negó a abrir "${url}" (${scheme}). ` +
+      "Solo los enlaces http, https y mailto se abren fuera de la app: un enlace " +
+      "que apunta a un archivo local o a una carpeta compartida en red nunca se abre.",
+    openFailed: (url, reason) =>
+      `GAIA no pudo abrir "${url}": ${reason}. ` +
+      "Verifica que esta PC tenga una app configurada para ese tipo de enlace.",
+  },
+  de: {
+    blockedTitle: "Link blockiert",
+    notOpenedTitle: "Link nicht geöffnet",
+    ok: "OK",
+    noScheme: "kein Protokoll",
+    blocked: (url, scheme) =>
+      `GAIA hat das Öffnen von „${url}“ (${scheme}) abgelehnt. ` +
+      "Nur http-, https- und mailto-Links öffnen sich außerhalb der App – ein Link, " +
+      "der auf eine lokale Datei oder eine Netzwerkfreigabe zeigt, wird nie gestartet.",
+    openFailed: (url, reason) =>
+      `GAIA konnte „${url}“ nicht öffnen: ${reason}. ` +
+      "Prüfe, ob auf diesem PC eine App für diese Art von Link eingerichtet ist.",
+  },
 };
 
 /** The link-notice strings for an OS locale such as "ar-EG"; English for any language without them. */

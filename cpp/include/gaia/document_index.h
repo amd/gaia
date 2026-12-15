@@ -9,9 +9,10 @@
 // with vector ranking when an embedding model is configured. Without one it is
 // keyword-only, and every result says which mode produced it.
 //
-// PDFs are read with `pdftotext -layout` (poppler), or on a Mac without it by the system's
-// PDFKit; form feeds give page
-// numbers; .docx with the zip's document.xml. Other formats go through
+// PDFs are read with `pdftotext -layout` (poppler) where it is installed; without it, on a Mac
+// by the system's PDFKit and elsewhere by the built-in reader (src/pdf_text.h). Form feeds give
+// page numbers. Office Open XML files (.docx, .xlsx, .pptx) are read directly from their zip XML
+// parts, with slide numbers for .pptx and sheet headers for .xlsx. Other formats go through
 // gaia::extractFile (plain text, Markdown, source) or registerExtractor().
 
 #pragma once
@@ -31,6 +32,10 @@
 
 namespace gaia {
 
+/// Turns text into vectors; throws on failure. Typically wraps
+/// LemonadeClient::embeddings for the configured embedding model.
+using EmbedFunction = std::function<std::vector<std::vector<float>>(const std::vector<std::string>&)>;
+
 struct GAIA_API DocumentChunk {
     std::string file;
     int page = 0;  // 1-based; 0 when the format has no pages
@@ -48,6 +53,13 @@ struct GAIA_API MissingDocumentReader : std::runtime_error {
     /// What failed and what the user can do, without the note what() adds for the model.
     static std::string remedy(const std::string& file, const std::string& program);
     std::string program;
+};
+
+/// How far an indexDirectory run got. `stopped` is set when shouldStop ended it early.
+struct GAIA_API DirectoryIndexReport {
+    size_t filesFound = 0;
+    size_t filesAttempted = 0;  // read, or tried and listed in failures
+    bool stopped = false;
 };
 
 class GAIA_API DocumentIndex {
@@ -70,10 +82,18 @@ public:
     /// Remove a file's chunks and vectors from the index.
     void removeFile(const std::string& path);
 
+    /// Remove every chunk and vector from the index.
+    void clear();
+
     /// Index every supported file under `root`, skipping what .gitignore
     /// ignores, VCS / dependency / build folders and files over 1 MB.
     /// `failures` collects "path: reason" for files that couldn't be read.
-    size_t indexDirectory(const std::string& root, std::vector<std::string>* failures = nullptr);
+    /// `shouldStop` (may be empty) is asked before each file; once it returns
+    /// true no new file is started, what was indexed stays, and `report` (if
+    /// given) says how far the run got.
+    size_t indexDirectory(const std::string& root, std::vector<std::string>* failures = nullptr,
+                          const std::function<bool()>& shouldStop = {},
+                          DirectoryIndexReport* report = nullptr);
 
     /// Top `k` chunks for `query`, optionally only from files whose path contains `fileFilter`.
     std::vector<DocumentHit> query(const std::string& query, size_t k = 5,
@@ -85,8 +105,12 @@ public:
     bool usesEmbeddings() const { return static_cast<bool>(embed_); }
     const std::string& embeddingModel() const { return embeddingModel_; }
 
+    /// Why there is no embedder, reported by the tools. Set before registerTools.
+    void setKeywordReason(std::string reason) { keywordReason_ = std::move(reason); }
+
     /// index_document, query_documents, list_indexed_documents. `checkPath`
     /// (may be empty) returns a refusal for paths the agent may not read.
+    /// index_document also refuses a credential file, as file_read does.
     void registerTools(ToolRegistry& registry,
                        std::function<std::string(const std::string&)> checkPath = {});
 
@@ -96,6 +120,7 @@ private:
 
     EmbedFunction embed_;
     std::string embeddingModel_;
+    std::string keywordReason_;
     ChunkingConfig chunking_;
 
     mutable std::mutex mutex_;
@@ -103,6 +128,7 @@ private:
     std::vector<std::map<std::string, int>> termFreq_;
     std::vector<size_t> lengths_;
     std::map<std::string, int> docFreq_;
+    std::map<std::string, size_t> fileChunks_;
     std::unique_ptr<VectorIndex> vectors_;
 };
 

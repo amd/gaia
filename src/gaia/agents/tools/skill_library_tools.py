@@ -160,18 +160,25 @@ def _failed_verification(agent: Any) -> Set[str]:
     return state[1]
 
 
-def _reject_bad_name(action: str, name: str) -> Dict[str, Any] | None:
+def _reject_bad_name(
+    action: str, name: str, *, plugin_skill: bool = False
+) -> Dict[str, Any] | None:
     """Refuse anything that is not a bare skill name; ``None`` when it is fine.
+
+    With *plugin_skill*, a Claude Code plugin's ``<plugin>:<skill>`` passes too:
+    those are read-only, so only loading takes one, never a path join.
 
     The substrate validates the same names now (:mod:`gaia.skills.naming`); this
     stays so the model gets a structured tool error naming the fix rather than a
     raised exception. Validated against the canonical ``NAME_PATTERN`` rather
     than a hand-rolled check, so the two can't drift.
     """
-    from gaia.skills.format import NAME_PATTERN
+    from gaia.skills.format import NAME_PATTERN, PLUGIN_SKILL_NAME_PATTERN
 
     text = (name or "").strip()
     if text and NAME_PATTERN.match(text):
+        return None
+    if text and plugin_skill and PLUGIN_SKILL_NAME_PATTERN.match(text):
         return None
     logger.warning("%s: refusing skill name %r", action, name)
     return {
@@ -274,7 +281,7 @@ class SkillLibraryToolsMixin:
         from gaia.skills.errors import SkillError
         from gaia.skills.manager import CLAUDE_ROOTS
 
-        rejection = _reject_bad_name("load_skill", name)
+        rejection = _reject_bad_name("load_skill", name, plugin_skill=True)
         if rejection is not None:
             return rejection
         skill_name = name.strip()
@@ -301,6 +308,12 @@ class SkillLibraryToolsMixin:
         if callable(activate):
             activate(skill_name)
         self._announce_skill(skill.name, how)
+        # The user typed /<name> and knows; a load the model chose is shown.
+        granted = (
+            self._announce_skill_grants(skill.name)
+            if how != "user" and not already_loaded
+            else []
+        )
 
         # Captured-but-unpromoted code never registered (gaia.skills.capture)
         # — report that honestly instead of listing tools that do not exist.
@@ -334,6 +347,8 @@ class SkillLibraryToolsMixin:
                 self.get_skills_system_prompt()
             ),
         }
+        if granted:
+            payload["command_grants"] = granted
         from gaia.agents.base.skill_catalog import companions
 
         unloaded_companions = [
@@ -479,6 +494,16 @@ class SkillLibraryToolsMixin:
                     f"{len(invalid)} skill folder(s) failed to parse and were "
                     "skipped — they are listed under 'invalid'. Tell the user; "
                     "a broken skill is missing, not absent."
+                )
+            folder = manager.withheld_project_folder()
+            withheld = manager.withheld_project_skills(folder) if folder else []
+            if withheld:
+                from gaia.skills.manager import untrusted_project_remedy
+
+                payload["project_skills_withheld"] = (
+                    f"{len(withheld)} skill(s) in {folder} are not listed: the "
+                    "user has not trusted that folder. If they ask for one, "
+                    f"tell them so; {untrusted_project_remedy(folder)}"
                 )
             hub_offered = getattr(agent, "model_features", FULL).skill_hub
             if not skills and hub_offered:

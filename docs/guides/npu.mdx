@@ -169,10 +169,12 @@ GAIA with the Agent UI backend on port 4200; see the
 
 ```bash
 # Run eval on GPU (baseline)
-gaia eval agent --device gpu
+gaia config set default_model Gemma-4-E4B-it-GGUF
+gaia eval agent --agent-model Gemma-4-E4B-it-GGUF
 
 # Run eval on NPU
-gaia eval agent --device npu
+gaia config set default_model gemma4-it-e4b-FLM
+gaia eval agent --agent-model gemma4-it-e4b-FLM
 
 # Compare results
 gaia eval agent --compare eval/results/run1/scorecard.json eval/results/run2/scorecard.json

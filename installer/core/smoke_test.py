@@ -31,7 +31,7 @@ from pathlib import Path
 
 #: What the Agent UI backend imports to index documents and keep sign-ins.
 BUNDLED_MODULES = [
-    "faiss",
+    "numpy",
     "pypdf",
     "pypdfium2",
     "docx",
@@ -51,6 +51,11 @@ BUNDLED_MODULES = [
     "gaia.audio.audio_recorder",
     "gaia.audio.kokoro_tts",
     "plyer",
+    # `gaia slack start`: the web client, Socket Mode and its ack.
+    "slack_sdk",
+    "slack_sdk.socket_mode",
+    "slack_sdk.socket_mode.response",
+    "gaia.messaging.slack.adapter",
 ]
 if sys.platform == "win32":
     BUNDLED_MODULES.append("plyer.platforms.win.notification")
@@ -148,11 +153,7 @@ NEVER_STARTED = {
 
 #: Commands that fail the walk today, each with its issue. Strict: once one
 #: starts cleanly the walk fails until its line is deleted.
-KNOWN_BROKEN = {
-    "youtube": "amd/gaia#7337",
-    "perf-vis": "amd/gaia#7337",
-    "agent init": "amd/gaia#7337",
-}
+KNOWN_BROKEN: dict = {}
 
 #: Output that means a command could not load its own code. A frozen app has no
 #: pip, so a remedy that names it is as dead as the import.

@@ -57,7 +57,10 @@ CSV, JSON, HTML (indexed as the page's readable text and table rows, without
 its scripts, styles or navigation), and common source code files. Legacy binary Office formats
 (`.doc`, `.ppt`, `.xls`) and OpenDocument files (`.odt`, `.ods`, `.odp`) are not
 supported — re-save them as `.docx` / `.pptx` / `.xlsx` or PDF. Any other binary
-file is refused with an error rather than indexed as text.
+file is refused with an error rather than indexed as text. An Excel workbook
+over 200 MB unpacked, 500,000 rows or 2,000,000 cells is refused before it is
+opened (`SpreadsheetReadError`, status `workbook_too_large`), so a hostile file
+can't exhaust memory.
 
 Images are indexed by the text the vision model (`RAGConfig.vlm_model`) reads
 from them. If that model isn't available on Lemonade, or `use_vlm=False`,
@@ -71,7 +74,7 @@ storing the pages as blank: `index_document` returns `error_type:
 "vision_model_failed"` with an error naming the model and its last error. One that
 fails after reading some images still indexes, listing those pages in
 `degraded_pages`.
-`RAGConfig.vlm_model` is `None` while the chat model runs on the NPU: images in documents are then skipped with a note, and indexing an image file raises `ImageExtractionError` saying why. Otherwise the default vision model is `Gemma-4-E4B-it-GGUF`, which `gaia init` downloads
+While the chat model runs on the NPU, `RAGConfig.vlm_model` is that model when it reads images (`gemma4-it-e4b-FLM` does), else `None`: images in documents are then skipped with a note, and indexing an image file raises `ImageExtractionError` saying why. Otherwise the default vision model is `Gemma-4-E4B-it-GGUF`, which `gaia init` downloads
 unless you set your own `default_model`; then run
 `lemonade pull Gemma-4-E4B-it-GGUF` to get it. The Agent UI's folder
 indexing skips images, so add them one at a time.
@@ -93,7 +96,7 @@ flowchart TD
     A(["PDF / DOCX / PPTX / XLSX Document"]) --> B(["EXTRACT TEXT"])
     B --> C(["SPLIT INTO CHUNKS"])
     C --> D(["GENERATE EMBEDDINGS"])
-    D --> E[("STORE IN FAISS")]
+    D --> E[("STORE IN VECTOR INDEX")]
 
     style A fill:#f8f9fa,stroke:#dee2e6,stroke-width:2px,color:#495057
     style B fill:#E2A33E,stroke:#A87B2D,stroke-width:2px,color:#1a1a1a
@@ -113,7 +116,7 @@ This happens each time you ask a question:
 flowchart TD
     F(["User Question"]) --> G(["EMBED QUESTION"])
     G --> H(["SIMILARITY SEARCH"])
-    I[("FAISS Index")] --> H
+    I[("Vector Index")] --> H
     H --> J(["RETRIEVE CHUNKS"])
     J --> K(["SEND TO LLM"])
     K --> L(["GENERATE ANSWER"])
@@ -156,7 +159,7 @@ print(answer)
 1. Extracts text from the PDF
 2. Splits into chunks (default: 500 tokens each)
 3. Generates embeddings for all chunks. A short, empty, or dimensionally inconsistent batch is retried under the existing two-retry policy, then fails indexing if still invalid with an actionable error; partial vectors are never paired with different chunks.
-4. Creates temporary FAISS index
+4. Creates a temporary vector index
 5. Searches for relevant chunks
 6. Sends chunks + question to LLM
 7. Returns the generated answer as a string
@@ -319,7 +322,7 @@ config = RAGConfig(
     max_chunks=5,              # How many chunks to retrieve per query
 
     # === Models ===
-    model="Qwen3.6-35B-A3B-GGUF",  # LLM for generation
+    model="Qwen4-35B-A3B-GGUF",  # LLM for generation
     embedding_model="user.embeddinggemma-300m-GGUF",  # Embedding model
 
     # === Storage ===
@@ -1342,7 +1345,7 @@ Embeddings convert text into vectors (lists of numbers) where similar meanings a
 
 **How similarity is calculated:**
 
-FAISS uses **cosine similarity**—measuring the angle between vectors:
+Similarity is **cosine similarity**—measuring the angle between vectors:
 
 ```
 Vectors pointing same direction    = Similar meaning (score ~1.0)

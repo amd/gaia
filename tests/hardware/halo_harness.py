@@ -65,6 +65,10 @@ _SCRUBBED_ENV = (
     "GAIA_LEMONADE_EMBEDDED",
     "LEMONADE_BASE_URL",
     "LEMONADE_API_KEY",
+    "GAIA_UI_TOKEN_FILE",
+    "GAIA_UI_ALLOWED_HOSTS",
+    "GAIA_POLICY_FILE",
+    "GAIA_ALWAYS_ALLOW_FILE",
 )
 
 #: A small built-in model: these bugs are about lifecycle, not model size.
@@ -208,6 +212,11 @@ class Scenario:
         if hf:
             env["HF_HOME"] = str(hf)
         env.pop("HF_HUB_CACHE", None)
+        # GAIA never grants a folder inside the system temp dir, and a runner's
+        # TMPDIR can hold the whole work root, so each user gets its own.
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        env["TMPDIR"] = str(tmp)
         self.env = env
         bindir = Path(sys.executable).parent
         self.gaia_bin = bindir / "gaia"
@@ -228,15 +237,47 @@ class Scenario:
     ) -> subprocess.CompletedProcess:
         env = {**self.env, **(extra_env or {})}
         print(f"$ {' '.join(argv)}", flush=True)
-        result = subprocess.run(
+        proc = subprocess.Popen(
             argv,
             env=env,
             cwd=str(self.home),
-            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
-            check=False,
         )
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # Say where it stalled: what it printed, and what it was running.
+            # Capture the children first: once they are killed their cmdline can
+            # already be gone, and the caller needs to know what was running.
+            children = psutil.Process(proc.pid).children(recursive=True)
+            running = []
+            for child in children:
+                try:
+                    running.append(f"  pid {child.pid}: {' '.join(child.cmdline())}")
+                except psutil.Error as e:
+                    running.append(f"  pid {child.pid}: gone before it was read ({e})")
+            for child in children:
+                try:
+                    child.kill()
+                except psutil.Error:
+                    pass
+            proc.kill()
+            stdout, stderr = proc.communicate()
+            # A killed child can stay in the process table for a moment, which
+            # on Windows makes an immediate liveness check call it running, so
+            # wait for the entries to go before returning to the caller.
+            psutil.wait_procs(children, timeout=10)
+            output = (stdout or "") + (stderr or "")
+            print(output, flush=True)
+            raise AssertionError(
+                f"`{' '.join(argv)}` still running after {timeout:.0f} s. It was "
+                f"running:\n{chr(10).join(running) or '  (no child processes)'}\n"
+                f"Its last output:\n{output[-4000:]}"
+            ) from None
+        result = subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
         output = (result.stdout or "") + (result.stderr or "")
         print(output, flush=True)
         if check and result.returncode != 0:
@@ -389,8 +430,18 @@ class Scenario:
             except psutil.NoSuchProcess:
                 pass
         dest = artifacts_dir() / self.name
-        dest.mkdir(parents=True, exist_ok=True)
-        for pattern in ("*.log", "**/*.log", "**/state.json", "**/last_port.json"):
+        # Two suites can share a scenario name; the later one must not overwrite.
+        n = 2
+        while dest.exists():
+            dest, n = artifacts_dir() / f"{self.name}-{n}", n + 1
+        dest.mkdir(parents=True)
+        for pattern in (
+            "*.log",
+            "**/*.log",
+            "**/state.json",
+            "**/last_port.json",
+            "**/failures/GF-*.json",
+        ):
             for path in self.root.glob(pattern):
                 if path.is_file() and "models--" not in str(path):
                     # upload-artifact drops hidden paths such as .gaia/.

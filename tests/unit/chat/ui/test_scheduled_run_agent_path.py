@@ -147,7 +147,7 @@ def test_a_relayed_scheduled_run_uses_the_model_the_user_picked(
     """Not the local default, which may not even fit this machine."""
     db.set_setting("custom_model", "fireworks.deepseek-v4p1-flash")
     monkeypatch.setattr(
-        chat_helpers_module, "_replay_cloud_key_for_relay", lambda *_a: None
+        chat_helpers_module, "_replay_cloud_key_for_relay", lambda *_a: True
     )
     proxy, _ = _sidecar_answers(monkeypatch, [_final("PONG")])
 
@@ -160,7 +160,7 @@ def test_a_relayed_scheduled_run_uses_the_model_the_user_picked(
 
 
 def test_an_in_process_scheduled_run_uses_the_model_the_user_picked(monkeypatch, db):
-    db.set_setting("custom_model", "Qwen3.6-35B-A3B-GGUF")
+    db.set_setting("custom_model", "Qwen4-35B-A3B-GGUF")
     registry = SimpleNamespace(
         get=lambda _id: SimpleNamespace(is_sidecar=False),
         get_load_error=lambda _id: None,
@@ -187,7 +187,7 @@ def test_an_in_process_scheduled_run_uses_the_model_the_user_picked(monkeypatch,
     server._run_scheduled_prompt(db, "hi")
 
     [config] = built
-    assert config.model_id == "Qwen3.6-35B-A3B-GGUF"
+    assert config.model_id == "Qwen4-35B-A3B-GGUF"
 
 
 def test_a_relayed_scheduled_run_raises_the_agents_error(

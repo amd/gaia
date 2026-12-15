@@ -1,0 +1,28 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+.developer-mode-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.developer-mode-state {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.developer-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+/* A model id is long; the choices wrap inside the card rather than run past it. */
+.developer-coder-models {
+    flex-wrap: wrap;
+    max-width: 100%;
+}

@@ -101,7 +101,7 @@ Then start the report:
 ```bash
 python $SK/test_report.py init $RUN --build "v0.25.4-rc3 Windows installer" \
     --machine "Strix Halo 128 GB, Windows 11" --scope $RUN/scope.json
-python $SK/test_report.py add $RUN --title "Arabic: settings and model picker" --area i18n --priority P1 \
+python $SK/test_report.py add $RUN --title "Arabic: settings and model picker" --area i18n --priority P2 \
     --expect "no English left, sizes read 9.7 MB, names truncate at their end"
 ```
 
@@ -178,7 +178,7 @@ exits non-zero when the answer lacks it.
 **Cover states, not just the happy path.** For each screen, check:
 
 - empty, running, failed, stopped mid-answer, long content, and a modal over a banner
-- English and Arabic, light and dark
+- English first, light and dark; then an Arabic pass, at lower priority
 - a restart: quit from the tray, relaunch on the same `--home`
 
 Arabic layout rules are in the `reviewing-agent-ui` skill.
@@ -283,10 +283,10 @@ findings into issues:
 ## 7. Fix in parallel
 
 **Check for auto-fix PRs first.** Filing with the `bug` label starts the repo's auto-fix
-workflow, which opens a draft PR per issue on an `autofix/issue-<N>` branch within
+workflow, which opens a PR per issue on an `autofix/issue-<N>` branch within
 minutes: `gh pr list -R amd/gaia --head autofix/issue-<N>`. Before starting
-fixes, decide per issue: leave it to the auto-fix draft and retest that branch, or fix it
-yourself and comment on the draft with your retested branch. Never open a second PR
+fixes, decide per issue: leave it to the auto-fix PR and retest that branch, or fix it
+yourself and comment on that PR with your retested branch. Never open a second PR
 without saying so on the first.
 
 Start **one session per issue** (`start_session`), in its own worktree, with
@@ -336,7 +336,7 @@ PRs.
    Before then, a packaged build of the integration branch is close enough to catch
    packaging-only bugs. Run
    `cd src/gaia/apps/webui && npx electron-builder --win dir --config electron-builder.yml --publish never`
-   to get an unsigned `dist-app/win-unpacked/gaia-desktop.exe`, with no installer, version
+   to get an unsigned `dist-app/win-unpacked/gaia-ui.exe`, with no installer, version
    file or signing needed. Launch it with `--wheel` set to the integration wheel. Computer
    use is often denied for unsigned or dev executables, so plan to drive it with
    `cdp.py` and take native captures with `capture_window.py --pid`, and say so in the report.

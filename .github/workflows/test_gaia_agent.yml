@@ -55,6 +55,7 @@ on:
       - 'tests/fixtures/answer_check_corpus/**'
       - 'tests/unit/agents/test_model_history.py'
       - 'tests/unit/agents/test_sidecar_card_drift.py'
+      - 'tests/unit/chat/ui/conftest.py'
       - 'tests/unit/chat/ui/test_sidecar_dispatch_coverage.py'
       - 'tests/unit/chat/ui/test_sidecar_relay_profiles.py'
       - 'tests/unit/messaging/**'
@@ -69,6 +70,7 @@ on:
       - 'tests/unit/test_starter_skills.py'
       - 'tests/unit/test_stdio_permission_control.py'
       - 'tests/unit/agents/test_engine_down_query_start.py'
+      - 'tests/unit/agents/test_workspace_mode_stdio.py'
       - 'tests/unit/test_tool_loader_token_budget.py'
       - 'tests/unit/test_tool_list_invariants.py'
       - 'tests/unit/test_skill_tools_pinned.py'
@@ -133,6 +135,7 @@ on:
       - 'tests/fixtures/answer_check_corpus/**'
       - 'tests/unit/agents/test_model_history.py'
       - 'tests/unit/agents/test_sidecar_card_drift.py'
+      - 'tests/unit/chat/ui/conftest.py'
       - 'tests/unit/chat/ui/test_sidecar_dispatch_coverage.py'
       - 'tests/unit/chat/ui/test_sidecar_relay_profiles.py'
       - 'tests/unit/messaging/**'
@@ -147,6 +150,7 @@ on:
       - 'tests/unit/test_starter_skills.py'
       - 'tests/unit/test_stdio_permission_control.py'
       - 'tests/unit/agents/test_engine_down_query_start.py'
+      - 'tests/unit/agents/test_workspace_mode_stdio.py'
       - 'tests/unit/test_tool_loader_token_budget.py'
       - 'tests/unit/test_tool_list_invariants.py'
       - 'tests/unit/test_skill_tools_pinned.py'
@@ -312,6 +316,7 @@ jobs:
             tests/unit/test_flagship_code_index_scope.py \
             tests/unit/test_stdio_permission_control.py \
             tests/unit/agents/test_engine_down_query_start.py \
+            tests/unit/agents/test_workspace_mode_stdio.py \
             tests/unit/test_starting_state_matrix.py \
             tests/unit/agents/test_answer_check_corpus.py \
             tests/unit/test_logger_import_purity.py \

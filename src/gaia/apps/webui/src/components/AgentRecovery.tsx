@@ -9,11 +9,12 @@ import { ref, type Param } from '../i18n/registry';
 import { requestErrorParam } from '../utils/requestErrors';
 import { log } from '../utils/logger';
 import { useActiveAgentStore } from '../stores/activeAgentStore';
-import { AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
+import { agentName, AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
 import { WHY } from './setup/AgentChoice';
 import type { AgentProblem, AgentProgram } from '../types';
 
-const NAME = 'gaiacpp';
+const ID = 'gaiacpp';
+const NAME = agentName(ID);
 
 interface Props {
     problem: AgentProblem;
@@ -54,7 +55,7 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
         api.getAgentPrograms()
             .then((listing) => {
                 if (!live.current) return;
-                setProgram(listing.programs.find((p) => p.id === NAME) ?? null);
+                setProgram(listing.programs.find((p) => p.id === ID) ?? null);
                 follow(listing.download);
             })
             .catch((err: unknown) => {
@@ -75,7 +76,7 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
             const listing = await api.getAgentPrograms();
             if (!live.current) return;
             if (listing.programs.find((p) => p.id === 'gaiapy')?.installed !== true) {
-                setSwitchError(ref('newChat.agent.pythonMissing', { name: NAME }));
+                setSwitchError(ref('newChat.agent.pythonMissing'));
                 return;
             }
             await api.updateSettings({ flagship_agent: 'gaiapy' });
@@ -109,7 +110,7 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
             {reason && <p className="new-chat-setup-failed-error">{t('newChat.agent.cantDownload', { name: NAME, reason })}</p>}
             {checkError && <p className="new-chat-setup-failed-error">{t('newChat.agent.checkFailed', { name: NAME, error: checkError })}</p>}
             {job && job.state !== 'idle' && (
-                <AgentDownloadRow job={job} name={NAME} onRetry={() => void start()} interrupted={interrupted} />
+                <AgentDownloadRow job={job} name={ID} onRetry={() => void start()} interrupted={interrupted} />
             )}
             {retrying && !downloading && (
                 <p className="agent-recovery-status" role="status">

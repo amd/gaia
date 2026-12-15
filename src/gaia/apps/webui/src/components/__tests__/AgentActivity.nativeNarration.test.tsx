@@ -30,9 +30,24 @@ describe('a gaiacpp step line', () => {
     it('words a memory write in Arabic, the saved text kept once as its own LTR island', () => {
         const text = rowText(nativeCall('remember', 'Saving to memory: My favourite fruit is mango.'));
 
-        expect(text).toContain('الحفظ في الذاكرة');
+        expect(text).toContain('حفظ في الذاكرة');
         expect(text).toContain(`${FSI}My favourite fruit is mango.${PDI}`);
         expect(text.split('My favourite fruit is mango.')).toHaveLength(2);
+    });
+
+    it('reads a finished memory save in the past tense, the saved text kept', () => {
+        useChatStore.setState({ locale: 'en' });
+
+        expect(rowText(nativeCall('remember', 'Saving to memory: I like oat milk.'))).toBe('Saved to memory: I like oat milk.');
+    });
+
+    it('keeps a running or failed memory save in the present tense', () => {
+        useChatStore.setState({ locale: 'en' });
+        const running = { ...nativeCall('remember', 'Saving to memory: I like oat milk.'), active: true, success: undefined, result: undefined };
+        const failed = { ...nativeCall('remember', 'Saving to memory: I like oat milk.'), success: false };
+
+        expect(rowText(running)).toBe('Saving to memory: I like oat milk.');
+        expect(rowText(failed)).not.toMatch(/^Saved/);
     });
 
     it('words a file write in Arabic, the file name kept as sent', () => {

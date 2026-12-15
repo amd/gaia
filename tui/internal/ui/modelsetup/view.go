@@ -564,6 +564,9 @@ func (m Model) caveat(it item) string {
 func (m Model) marks(it item, avail int) string {
 	r := it.row
 	var parts []string
+	if r.backendUntested {
+		parts = append(parts, accentStyle.Render(labelUntestedBackend))
+	}
 	switch {
 	case r.optional == setupapi.RoleImageCreation && m.imagesOff():
 		parts = append(parts, warnStyle.Render("[!] "+notWithThisChat))
@@ -642,6 +645,8 @@ func (m Model) noteLines(w int) []string {
 		add(warnStyle, noFitLine(*r.needGB, *r.haveGB))
 	case r.fits != nil && *r.fits && r.tight:
 		add(warnStyle, "[!] "+tightLine)
+	case r.fits == nil && !r.downloaded && r.haveGB != nil && r.needGB == nil:
+		add(warnStyle, "[?] "+fitNeedUnknownLine)
 	case r.fits == nil && !r.downloaded:
 		add(warnStyle, "[?] "+fitUnknownLine)
 	}

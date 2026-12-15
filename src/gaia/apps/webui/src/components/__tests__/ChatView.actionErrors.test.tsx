@@ -11,6 +11,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
+import { ensureModel } from '../../stores/modelNeededStore';
 import type { Document, Session } from '../../types';
 
 vi.mock('../../stores/modelNeededStore', async (importOriginal) => ({
@@ -125,6 +126,22 @@ describe('chat actions that fail say so', () => {
         const alert = await screen.findByRole('alert');
         expect(alert).toHaveTextContent("Couldn't add broken.pdf to your documents: File is damaged");
         expect(alert).toHaveTextContent("report.pdf is in your documents but isn't attached to this chat: database is locked");
+    });
+
+    it('a file dropped while Document search is off skips the model download and says why it was refused', async () => {
+        vi.mocked(ensureModel).mockClear();
+        stubFetch({
+            'GET /api/harness': () => json({ parts: { document_search: false } }),
+            'POST /api/documents/upload': () => json({ detail: { status: 'features_documents_off', message: 'Server sentence' } }, 409),
+        });
+        const { container } = render(<ChatView sessionId={session.id} />);
+        await act(async () => {
+            fireEvent.drop(container.querySelector('.task-view')!, { dataTransfer: { files: [new File(['x'], 'report.pdf')] } });
+        });
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent("Couldn't add report.pdf to your documents: The document library is turned off under Settings › Features.");
+        expect(alert).not.toHaveTextContent('Server sentence');
+        expect(ensureModel).not.toHaveBeenCalled();
     });
 
     it('a rename that works clears the error an earlier failed rename left', async () => {

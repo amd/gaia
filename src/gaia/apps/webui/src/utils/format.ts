@@ -22,6 +22,11 @@ export function formatSize(bytes: number): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
 
+/** Four places for a share of a cent, so it never reads as $0.00; else two. */
+export function formatUsd(n: number): string {
+  return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
+}
+
 /**
  * Get a short hash for a session ID (for linking/troubleshooting).
  * Strips hyphens from the UUID and returns the first 7 characters.
@@ -40,4 +45,11 @@ export function findSessionByHash(sessions: { id: string }[], hash: string): str
   if (!normalizedHash || normalizedHash.length < 4) return null;
   const match = sessions.find((s) => s.id.replace(/-/g, '').toLowerCase().startsWith(normalizedHash));
   return match ? match.id : null;
+}
+
+/** A token count in short form: 950, 1.2K, 32K, 1.5M. */
+export function formatTokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K`;
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
 }

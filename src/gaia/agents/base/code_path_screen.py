@@ -522,6 +522,9 @@ def script_path_refusal(validator: Any, path: Any) -> str:
         return reason if final in reason else f"{reason.rstrip('.')}. {final}."
     if validator is None or validator.is_path_allowed(path, prompt_user=False):
         return ""
+    runnable = getattr(validator, "is_runnable", None)
+    if callable(runnable) and runnable(path):
+        return ""
     if validator.grant_refusal_reason(path):
         return validator.access_denied_message(path)
     return ""

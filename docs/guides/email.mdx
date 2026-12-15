@@ -204,4 +204,4 @@ Expected, and it says so: `read_email` and `get_thread` return `turn_budget_exha
 
 ### "Nothing is waiting on you", but someone is
 
-`list_waiting_on_you` only counts a thread you already replied in, and only when the latest message asks you something directly. A first-contact request from someone new, or an ask phrased without a question to you, won't appear there. Ask for a full triage of the inbox instead, which judges every message.
+`list_waiting_on_you` only counts a thread you already replied in, and only when the latest message asks you something directly. A first-contact request from someone new, or an ask phrased without a question to you, won't appear there. When the list comes back empty, GAIA scans your unread inbox for direct asks before saying nobody is waiting. If it still misses one, ask for a full triage of the inbox, which judges every message.

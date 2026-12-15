@@ -12,6 +12,7 @@ cover every such module, and the release workflow has to install them.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import sys
@@ -31,11 +32,18 @@ RELEASE_WORKFLOW = (
 )
 
 
+LOCK_INPUT = (
+    Path(__file__).resolve().parents[1] / "packaging" / "requirements-freeze.in"
+)
+
+
 def _freeze_install_step() -> str:
+    """What the release freeze installs: its hashed lock's inputs."""
     text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
     start = text.index("- name: Install deps + PyInstaller (frozen-binary env)")
     end = text.index("- name:", start + 1)
-    return text[start:end]
+    assert '-r "${PACKAGING}/requirements-freeze.txt"' in text[start:end]
+    return LOCK_INPUT.read_text(encoding="utf-8")
 
 
 def test_claude_client_is_required():
@@ -187,6 +195,7 @@ def test_build_bundles_the_tokenizer_plugin_and_data(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "PyInstaller.__main__", pyinstaller_main)
     monkeypatch.setattr(freeze, "HERE", tmp_path)
     monkeypatch.setattr(freeze, "_verify_collect_targets", lambda: None)
+    monkeypatch.setattr(freeze, "system_alsa_only", contextlib.nullcontext)
     monkeypatch.setattr(freeze, "script_hidden_imports", lambda: [])
 
     def fake_stage(dest):

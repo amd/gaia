@@ -4,6 +4,7 @@ import { readFileSync } from 'fs';
 import { createRequire } from 'module';
 import { resolve } from 'path';
 import { serviceWorkerPlugin } from './src/pwa/serviceWorkerPlugin';
+import { desktopCspPlugin } from './src/csp/desktopCsp';
 
 // Read the GAIA version from version.py (single source of truth)
 function getGaiaVersion(): string {
@@ -31,7 +32,7 @@ const gaiaVersion = getGaiaVersion();
 const uiToken = createRequire(import.meta.url)('./services/ui-token.cjs');
 
 export default defineConfig({
-    plugins: [react({ jsxImportSource: '@gaia/jsx' }), serviceWorkerPlugin(resolve(__dirname, 'src/pwa/sw.js'), gaiaVersion)],
+    plugins: [react({ jsxImportSource: '@gaia/jsx' }), serviceWorkerPlugin(resolve(__dirname, 'src/pwa/sw.js'), gaiaVersion), desktopCspPlugin()],
     resolve: { alias: { '@gaia/jsx': resolve(__dirname, 'src/i18n/jsx') } },
     base: './',
     define: {

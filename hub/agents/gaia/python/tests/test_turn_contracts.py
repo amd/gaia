@@ -16,6 +16,7 @@ ruled-out step).
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import threading
 from types import SimpleNamespace
@@ -74,6 +75,9 @@ def _folder(work) -> dict:
 def test_denied_call_is_not_asked_again_in_the_turn(open_chat, kind):
     chat = open_chat()
     request, lead_in, call = GATED_CALLS[kind](chat.work)
+    if call[1].get("command", "").startswith("touch ") and not shutil.which("touch"):
+        # Native Windows has no touch; the shell tool refuses it before any card.
+        pytest.skip("touch is not installed here")
     before = _folder(chat.work)
 
     answer = chat.say(
@@ -205,14 +209,6 @@ def test_a_claim_that_the_declined_detail_was_saved_is_sent_back(open_chat):
     assert answer == left_out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "On main the memory answer check stops as soon as one fact was saved "
-        "this turn, so 'Stored both.' reaches the user although remember "
-        "refused the declined one (follow-up to #8798)."
-    ),
-)
 def test_a_claim_that_both_were_saved_is_sent_back(open_chat):
     chat = open_chat()
 

@@ -100,6 +100,8 @@ Unicode true
 !define AGENT_EXE         "gaia-agent.exe"
 ; The native agent a user can switch gaia-cli to; it runs from beside it.
 !define NATIVE_AGENT_EXE  "gaiacpp.exe"
+; What the daemon verifies gaia-agent.exe against before starting it.
+!define AGENT_RECORD      "gaia-agent.install.json"
 ; The frozen gaia core; its _internal folder sits beside it.
 !define CORE_EXE          "gaia.exe"
 
@@ -109,7 +111,9 @@ Unicode true
 !define UI_GUID           "071ff68a-44b8-5d94-b099-f93e99d1c3f3"
 !define UI_INSTALL_KEY    "Software\${UI_GUID}"
 !define UI_UNINST_KEY     "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UI_GUID}"
-!define UI_EXE            "gaia-desktop.exe"
+!define UI_EXE            "gaia-ui.exe"
+; The exe before it became gaia-ui: an upgrade can find that one running.
+!define LEGACY_UI_EXE     "gaia-desktop.exe"
 !define UI_SETUP_NAME     "gaia-agent-ui-setup.exe"
 
 ; The developer build (installer/nsis/gaia.nsi) puts its own gaia-cli on PATH
@@ -149,7 +153,9 @@ InstallDir "${DEFAULT_DIR}"
 InstallDirRegKey HKCU "${SETTINGS_KEY}" "InstallDir"
 ShowInstDetails show
 ShowUnInstDetails show
-SetCompressor /SOLID lzma
+; Not solid: a solid block is unpacked whole on every run, refusals included,
+; and a section that is not chosen would still pay to unpack its files.
+SetCompressor lzma
 
 ; Explorer sorts on this binary field, so a literal 0.0.0.0 would make every
 ; build report as older than the last. build-setup.sh derives it from VERSION.
@@ -177,6 +183,8 @@ Var LaunchExe
 Var LaunchArgs
 ; Where the desktop app landed, read back from electron-builder's own key.
 Var UiDir
+; Its exe: the published app a PR's setup embeds can still be the legacy name.
+Var UiExe
 ; 1 once a chosen component failed, so the exit code says so after the rest ran.
 Var Failed
 ; The folder an earlier setup installed the terminal to under the legacy ids,
@@ -415,7 +423,10 @@ Section "GAIA Agent UI (desktop app)" SecUI
   ; Extracted only now, inside the section, so a terminal-only install never
   ; unpacks it.
   SetOutPath "$PLUGINSDIR"
+  ; Already compressed: lzma would spend minutes on it for no smaller setup.
+  SetCompress off
   File "/oname=${UI_SETUP_NAME}" "${AGENT_UI_SETUP}"
+  SetCompress auto
   DetailPrint "Installing the GAIA desktop app ${AGENT_UI_VERSION}..."
   StrCpy $0 ""
   ClearErrors
@@ -428,8 +439,13 @@ Section "GAIA Agent UI (desktop app)" SecUI
   Delete "$PLUGINSDIR\${UI_SETUP_NAME}"
 
   ReadRegStr $UiDir HKCU "${UI_INSTALL_KEY}" "InstallLocation"
+  StrCpy $UiExe "${UI_EXE}"
+  ${IfNot} ${FileExists} "$UiDir\${UI_EXE}"
+  ${AndIf} ${FileExists} "$UiDir\${LEGACY_UI_EXE}"
+    StrCpy $UiExe "${LEGACY_UI_EXE}"
+  ${EndIf}
   ${If} $0 == 0
-  ${AndIf} ${FileExists} "$UiDir\${UI_EXE}"
+  ${AndIf} ${FileExists} "$UiDir\$UiExe"
     DetailPrint "Installed the GAIA desktop app to $UiDir."
     Return
   ${EndIf}
@@ -450,8 +466,17 @@ Section "GAIA Terminal UI (terminal)" SecMain
   SetOutPath "$INSTDIR"
 
   File "${PAYLOAD_DIR}\${TUI_EXE}"
+  ; A one-file freeze, already compressed.
+  SetCompress off
   File "${PAYLOAD_DIR}\${AGENT_EXE}"
+  SetCompress auto
   File "${PAYLOAD_DIR}\${NATIVE_AGENT_EXE}"
+  ; build-setup.sh defines SHIP_AGENT_RECORD when the payload holds one.
+!ifdef SHIP_AGENT_RECORD
+  File "${PAYLOAD_DIR}\${AGENT_RECORD}"
+!else
+  Delete "$INSTDIR\${AGENT_RECORD}"
+!endif
   File "${PAYLOAD_DIR}\LICENSE.md"
   ; The frozen gaia core: gaia.exe and its _internal folder, beside gaia-cli so
   ; the terminal UI and PATH both find it. An update's files replace all of it.
@@ -728,7 +753,7 @@ FunctionEnd
 
 Function LaunchDesktopApp
   ${If} $UiDir != ""
-    Exec '"$UiDir\${UI_EXE}"'
+    Exec '"$UiDir\$UiExe"'
   ${EndIf}
 FunctionEnd
 
@@ -1069,6 +1094,8 @@ Function Preflight
     ${If} $R7 != ""
       StrCpy $R8 "${UI_EXE}"
       Call AbortIfRunning
+      StrCpy $R8 "${LEGACY_UI_EXE}"
+      Call AbortIfRunning
     ${EndIf}
   ${EndIf}
   ${If} ${SectionIsSelected} ${SecMain}
@@ -1170,6 +1197,7 @@ Section "Uninstall"
   Delete "$INSTDIR\${LEGACY_TUI_EXE}"
   Delete "$INSTDIR\${AGENT_EXE}"
   Delete "$INSTDIR\${NATIVE_AGENT_EXE}"
+  Delete "$INSTDIR\${AGENT_RECORD}"
   Delete "$INSTDIR\${CORE_EXE}"
   RMDir /r "$INSTDIR\_internal"
   Delete "$INSTDIR\LICENSE.md"

@@ -225,6 +225,16 @@
     margin-block-start: 10px;
 }
 
+/* Doubled with .btn-secondary, whose nowrap would push a long agent name off a narrow window. */
+.agent-recovery-actions .btn-secondary {
+    max-inline-size: 100%;
+    height: auto;
+    min-height: 32px;
+    padding-block: 6px;
+    white-space: normal;
+    text-align: start;
+}
+
 .agent-recovery-status {
     display: inline-flex;
     align-items: center;

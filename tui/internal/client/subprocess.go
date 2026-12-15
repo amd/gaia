@@ -22,6 +22,7 @@ import (
 var (
 	_ ToolPermissionResponder = (*SubprocessClient)(nil)
 	_ FullAccessSetter        = (*SubprocessClient)(nil)
+	_ WorkspaceSetter         = (*SubprocessClient)(nil)
 	_ AgentCanceler           = (*SubprocessClient)(nil)
 	_ LocalAgentStopper       = (*SubprocessClient)(nil)
 	_ CapabilityReporter      = (*SubprocessClient)(nil)
@@ -37,8 +38,6 @@ const closeGrace = 2 * time.Second
 // last turns' memories first; killing it sooner drops them. A child with
 // nothing to save exits at once, so this only costs time when it is needed.
 const agentExitGrace = 20 * time.Second
-
-var subprocessLemonadePorts = []string{"13305"}
 
 // markEmbedded reports whether the URL handed to the child is GAIA's own
 // server, which moves port and key when the daemon restarts it.
@@ -63,7 +62,7 @@ func detectLemonadeURL() string {
 	if lemonade.GAIARunsLemonade() {
 		return ""
 	}
-	for _, port := range subprocessLemonadePorts {
+	for _, port := range lemonade.LocalPorts {
 		url := "http://localhost:" + port + "/api/v1"
 		client := lemonade.New(url)
 		client.HTTP.Timeout = 2 * time.Second
@@ -241,6 +240,8 @@ type SubprocessClient struct {
 	// acceptEdits is the session's "accept edits" mode, carried into a
 	// respawned child's argv the same way fullAccess is.
 	acceptEdits bool
+	// workspace is the session's workspace mode, carried the same way.
+	workspace bool
 	// respawned records that the child now backing this client is a REPLACEMENT
 	// for one that was killed. Read and cleared by the next Send, which reports
 	// it: the replacement has no loaded skills, no "always" grants and no prompt
@@ -268,6 +269,7 @@ func NewSubprocessClient(path string, args []string, debug bool) *SubprocessClie
 		exitGrace: agentExitGrace,
 	}
 	c.fullAccess = c.FullAccessAtLaunch()
+	c.workspace = c.WorkspaceAtLaunch()
 	return c
 }
 
@@ -282,7 +284,7 @@ func NewSubprocessClient(path string, args []string, debug bool) *SubprocessClie
 func (s *SubprocessClient) spawnArgs(fullAccess bool) []string {
 	out := make([]string, 0, len(s.args)+1)
 	for _, a := range s.args {
-		if a == FullAccessFlag || a == AcceptEditsFlag {
+		if a == FullAccessFlag || a == AcceptEditsFlag || a == WorkspaceFlag {
 			continue
 		}
 		out = append(out, a)
@@ -292,6 +294,9 @@ func (s *SubprocessClient) spawnArgs(fullAccess bool) []string {
 	}
 	if s.acceptEdits {
 		out = append(out, AcceptEditsFlag)
+	}
+	if s.workspace {
+		out = append(out, WorkspaceFlag)
 	}
 	return out
 }
@@ -901,6 +906,45 @@ func (s *SubprocessClient) AgentStarted() bool {
 	return s.started
 }
 
+// SetWorkspace turns workspace mode on or off for the session. Recorded on the
+// client like SetAcceptEdits, so a respawned child comes back in the same mode.
+func (s *SubprocessClient) SetWorkspace(enabled bool) error {
+	s.mu.Lock()
+	started := s.started
+	if !enabled || !started {
+		s.workspace = enabled
+	}
+	s.mu.Unlock()
+	if !started {
+		return nil
+	}
+	if err := s.writeControl(map[string]interface{}{
+		controlKey: "workspace",
+		"enabled":  enabled,
+	}); err != nil {
+		return err
+	}
+	if enabled {
+		s.mu.Lock()
+		s.workspace = true
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+// WorkspaceAtLaunch reports whether the child was spawned in workspace mode,
+// for a folder the user trusted, so the UI says so from the first frame.
+func (s *SubprocessClient) WorkspaceAtLaunch() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.args {
+		if a == WorkspaceFlag {
+			return true
+		}
+	}
+	return false
+}
+
 // FullAccessAtLaunch reports whether the child was spawned with full access already on,
 // so the UI can show the warning from the very first frame rather than only
 // after a toggle.
@@ -913,6 +957,13 @@ func (s *SubprocessClient) FullAccessAtLaunch() bool {
 		}
 	}
 	return false
+}
+
+// LaunchArgs is the command line the child is started with.
+func (s *SubprocessClient) LaunchArgs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.args...)
 }
 
 // ClaudeAtLaunch reports whether the child was spawned with --use-claude, so
