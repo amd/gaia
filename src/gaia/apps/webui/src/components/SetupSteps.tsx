@@ -7,7 +7,7 @@ import { useT } from '../i18n/useT';
 import type { GpuMemoryStatus, SetupPlan } from '../types';
 import { JobModels } from './setup/JobModels';
 import { ChecklistLoading, SelectionSummary, tooBigText } from './setup/ModelChecklist';
-import { formatSize } from './setup/format';
+import { formatMemorySize } from './setup/format';
 import { Reveal } from './setup/Reveal';
 import { SetupFooter } from './setup/SetupFooter';
 import { gpuGbAtSetting, restartLine } from './setup/GpuMemoryPanel';
@@ -32,6 +32,8 @@ interface ModelsStepProps {
     onContinue: (acknowledgeLowDisk: boolean) => void;
     busy: boolean;
     error: string | null;
+    /** GB of a picked agent that isn't on this PC yet; setup downloads it first. */
+    agentGb?: number;
 }
 
 /**
@@ -40,7 +42,7 @@ interface ModelsStepProps {
  */
 export function ModelsStep({
     plan, planError, onRetryPlan, onUseRecommended, selection, onSelection, cloud, keepTrying, onKeepTrying,
-    onBack, onContinue, busy, error,
+    onBack, onContinue, busy, error, agentGb = 0,
 }: ModelsStepProps) {
     const t = useT();
     const listRef = useRef<HTMLDivElement>(null);
@@ -107,7 +109,7 @@ export function ModelsStep({
                 </button>
             )}
             <div className="setup-models-footer">
-                <SelectionSummary plan={plan} selection={selection} />
+                <SelectionSummary plan={plan} selection={selection} agentGb={agentGb} />
                 <label className="setup-keep-trying">
                     <input type="checkbox" checked={keepTrying} onChange={(e) => onKeepTrying(e.target.checked)} disabled={busy} />
                     <span>{t('setup.keepTrying')}</span>
@@ -169,7 +171,7 @@ export function ReadySummary({ plan, chatModel, gpu }: ReadyProps) {
                 <div className="is-warn"><dt>{t('setup.ready.gpu')}</dt><dd><AlertTriangle size={13} aria-hidden="true" /> {restartLine(t, gpu ? gpuGbAtSetting(gpu, pending.setting_gb) : null)}</dd></div>
             )}
             {pending?.state === 'took_effect' && (
-                <div><dt>{t('setup.ready.gpu')}</dt><dd>{gpu?.gpu_gb != null ? t('setup.ready.gpuNow', { gb: formatSize(gpu.gpu_gb) }) : t('setup.ready.gpuChanged')}</dd></div>
+                <div><dt>{t('setup.ready.gpu')}</dt><dd>{gpu?.gpu_gb != null ? t('setup.ready.gpuNow', { gb: formatMemorySize(gpu.gpu_gb) }) : t('setup.ready.gpuChanged')}</dd></div>
             )}
         </dl>
     );

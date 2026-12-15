@@ -9,8 +9,9 @@ import { useSessionProgram } from '../hooks/useSessionProgram';
 import { pluralKey, type PluralKey, type Say } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { announceUndo } from '../utils/undoEvents';
-import { groupUntracked, untrackedWarning } from '../utils/untrackedWork';
+import { describeUntracked, groupUntracked, untrackedWarning } from '../utils/untrackedWork';
 import { ChangesReview } from './ChangesReview';
+import { QuietNote } from './QuietNote';
 import './TurnChanges.css';
 
 const sayCount = (say: Say, base: PluralKey, n: number) => say(pluralKey(base, n), { n });
@@ -79,9 +80,12 @@ export function TurnChanges({ sessionId, messageId, ranChangingTool = false, age
     if (!turn || unrecorded) {
         if (!ranChangingTool || program !== 'gaiacpp') return null;
         return (
-            <div className="turn-changes is-unavailable" role="note">
-                <Undo2 size={12} aria-hidden="true" />
-                <span>{t('turnChanges.nativeNoUndo', { name: 'gaiacpp' })}</span>
+            <div className="turn-changes is-unavailable">
+                <QuietNote
+                    icon={<Undo2 size={12} aria-hidden="true" />}
+                    label={t('turnChanges.nativeNoUndoShort')}
+                    text={t('turnChanges.nativeNoUndo', { name: 'gaiacpp' })}
+                />
             </div>
         );
     }
@@ -92,62 +96,67 @@ export function TurnChanges({ sessionId, messageId, ranChangingTool = false, age
 
     return (
         <div className="turn-changes" aria-label={t('turnChanges.label')}>
-            {count > 0 && (
+            {(count > 0 || turn.incomplete) && (
                 <div className="turn-changes-row">
-                    <span className="turn-changes-summary">
-                        {t.plural(undone ? 'turnChanges.changedUndone' : 'turnChanges.changed', count)}
-                    </span>
-                    <button type="button" className="turn-changes-btn" onClick={() => setReviewing(true)}>
-                        <FileDiffIcon size={12} aria-hidden="true" /> {t('chg.review')}
-                    </button>
-                    {!undone && phase !== 'confirm' && phase !== 'conflict' && (
-                        <button
-                            type="button"
-                            className="turn-changes-btn"
-                            onClick={() => setPhase('confirm')}
-                            disabled={phase === 'working'}
+                    {count > 0 && (
+                        <>
+                            <span className="turn-changes-summary">
+                                {t.plural(undone ? 'turnChanges.changedUndone' : 'turnChanges.changed', count)}
+                            </span>
+                            <button type="button" className="turn-changes-btn" onClick={() => setReviewing(true)}>
+                                <FileDiffIcon size={12} aria-hidden="true" /> {t('chg.review')}
+                            </button>
+                            {!undone && phase !== 'confirm' && phase !== 'conflict' && (
+                                <button
+                                    type="button"
+                                    className="turn-changes-btn"
+                                    onClick={() => setPhase('confirm')}
+                                    disabled={phase === 'working'}
+                                >
+                                    <Undo2 size={12} aria-hidden="true" /> {phase === 'working' ? t('chg.undoing') : t('turnChanges.undo')}
+                                </button>
+                            )}
+                            {phase === 'confirm' && (
+                                <span className="turn-changes-confirm" role="group" aria-label={t('turnChanges.confirmLabel')}>
+                                    {t.plural('turnChanges.confirm', count)}
+                                    <button type="button" className="turn-changes-btn is-primary" onClick={() => void undo(false)}>{t('turnChanges.confirmUndo')}</button>
+                                    <button type="button" className="turn-changes-btn" onClick={() => setPhase('idle')}>{t('turnChanges.cancel')}</button>
+                                </span>
+                            )}
+                        </>
+                    )}
+                    {turn.incomplete && (
+                        <QuietNote
+                            className="turn-changes-warning is-warning"
+                            icon={<AlertTriangle size={12} aria-hidden="true" />}
+                            label={t('untracked.chip', { work: describeUntracked(turn.untracked, t) })}
+                            text={untrackedWarning(turn.untracked, { also: count > 0 }, t)}
                         >
-                            <Undo2 size={12} aria-hidden="true" /> {phase === 'working' ? t('chg.undoing') : t('turnChanges.undo')}
-                        </button>
+                            {groups.length > 0 && (
+                                <ul>
+                                    {groups.map((g) => (
+                                        <li key={g.kind}>
+                                            {g.entries.length === 1 ? (
+                                                <span title={g.entries[0].detail || undefined}>{g.title}</span>
+                                            ) : (
+                                                <details>
+                                                    <summary>{g.title}</summary>
+                                                    <ul>
+                                                        {g.entries.map((e) => (
+                                                            <li key={e.detail} title={e.detail || undefined}>
+                                                                {e.label || t('untracked.noDescription')}
+                                                                {e.count > 1 && ` ×${e.count}`}
+                                                            </li>
+                                                        ))}
+                                                    </ul>
+                                                </details>
+                                            )}
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </QuietNote>
                     )}
-                    {phase === 'confirm' && (
-                        <span className="turn-changes-confirm" role="group" aria-label={t('turnChanges.confirmLabel')}>
-                            {t.plural('turnChanges.confirm', count)}
-                            <button type="button" className="turn-changes-btn is-primary" onClick={() => void undo(false)}>{t('turnChanges.confirmUndo')}</button>
-                            <button type="button" className="turn-changes-btn" onClick={() => setPhase('idle')}>{t('turnChanges.cancel')}</button>
-                        </span>
-                    )}
-                </div>
-            )}
-            {turn.incomplete && (
-                <div className="turn-changes-warning" role="note">
-                    <AlertTriangle size={12} aria-hidden="true" />
-                    <span>
-                        {untrackedWarning(turn.untracked, { also: count > 0 }, t)}
-                        {groups.length > 0 && (
-                            <ul>
-                                {groups.map((g) => (
-                                    <li key={g.kind}>
-                                        {g.entries.length === 1 ? (
-                                            <span title={g.entries[0].detail || undefined}>{g.title}</span>
-                                        ) : (
-                                            <details>
-                                                <summary>{g.title}</summary>
-                                                <ul>
-                                                    {g.entries.map((e) => (
-                                                        <li key={e.detail} title={e.detail || undefined}>
-                                                            {e.label || t('untracked.noDescription')}
-                                                            {e.count > 1 && ` ×${e.count}`}
-                                                        </li>
-                                                    ))}
-                                                </ul>
-                                            </details>
-                                        )}
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
-                    </span>
                 </div>
             )}
             {message && (

@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-#include "lower_ascii.h"
+#include "text_util.h"
 
 #include <nlohmann/json.hpp>
 
@@ -27,6 +27,7 @@ namespace gaia {
 
 using json = nlohmann::json;
 using detail::lowerAscii;
+using detail::programName;
 
 namespace {
 bool urlIsLocal(const std::string& url) {
@@ -584,19 +585,6 @@ std::vector<ShellToken> shellTokens(const std::string& line) {
     }
     flush();
     return out;
-}
-
-// The program a word runs: folders and a Windows suffix dropped, lowercased.
-std::string programName(const std::string& word) {
-    std::string name = lowerAscii(word.substr(word.find_last_of("/\\") + 1));
-    for (const char* ext : {".exe", ".cmd", ".bat", ".com"}) {
-        const size_t n = std::strlen(ext);
-        if (name.size() > n && name.compare(name.size() - n, n, ext) == 0) {
-            name.resize(name.size() - n);
-            break;
-        }
-    }
-    return name;
 }
 
 // The language an interpreter runs, or "" when `name` is not one.
@@ -1250,11 +1238,6 @@ bool commandLineGoesOnline(const std::string& line, CodeScan& scan, int depth, b
     }
     return clonesRemoteRepository(line, depth);
 }
-std::string loweredCode(const std::string& code) {
-    std::string lower;
-    for (const char c : code) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    return lower;
-}
 
 bool holdsAny(const std::string& lower, std::initializer_list<const char*> words) {
     return std::any_of(words.begin(), words.end(), [&](const char* w) { return lower.find(w) != std::string::npos; });
@@ -1262,7 +1245,7 @@ bool holdsAny(const std::string& lower, std::initializer_list<const char*> words
 
 // True when code decodes text and then runs it: what it connects to is not in its own text.
 bool decodesAndRuns(const std::string& code) {
-    const std::string lower = loweredCode(code);
+    const std::string lower = detail::lowerAscii(code);
     return holdsAny(lower, {"exec(", "eval(", "__import__(", "compile(", "new function(", "instance_eval"}) &&
            holdsAny(lower, {"b64decode", "base64", "fromhex", "codecs.", "atob(", "unhexlify", "marshal.", "rot13"});
 }
@@ -1270,7 +1253,7 @@ bool decodesAndRuns(const std::string& code) {
 // True when a script starts a program that reaches another computer, named as a quoted word or a
 // word of a command line of its own: subprocess.run(['curl', ...]), os.system("wget ...").
 bool spawnsNetworkProgram(const std::string& code) {
-    const std::string lower = loweredCode(code);
+    const std::string lower = detail::lowerAscii(code);
     if (!holdsAny(lower, {"subprocess", "os.system", "os.popen", "child_process", "system(", "popen(", "spawn(",
                           "exec(", "`", "shell_exec", "passthru("})) {
         return false;
@@ -1311,7 +1294,7 @@ std::string guardedRouteOnline(const std::string& asked, const std::map<std::str
     for (const auto& line : judged.resolvedLines) {
         if (decodesAndRuns(line)) return "which decodes text and runs it, so GAIA can't tell whether it goes online";
         // Code that starts another program and holds a web address.
-        if (holdsAny(loweredCode(line), {"subprocess", "os.system", "os.popen", "child_process", "system(", "popen(",
+        if (holdsAny(detail::lowerAscii(line), {"subprocess", "os.system", "os.popen", "child_process", "system(", "popen(",
                                          "spawn(", "exec(", "shell_exec", "passthru(", "execsync("}) &&
             mentionsRemoteUrl(line)) {
             return "which starts another program with a web address in hand";

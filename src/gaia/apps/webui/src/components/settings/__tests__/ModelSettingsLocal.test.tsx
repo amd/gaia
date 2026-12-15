@@ -67,6 +67,7 @@ beforeEach(() => {
     mockedApi.listProviderModels.mockResolvedValue({
         provider: 'local', models: MODELS, memory_gb: 112, memory_source: 'AMD iGPU', capacity_error: null,
     });
+    mockedApi.getContextCap.mockResolvedValue({ max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null });
     mockedThinking.getThinkingChoice.mockResolvedValue({ model: 'm', display_name: 'm', chosen: null, options: [] });
     mockedApi.getContextChoice.mockResolvedValue(CTX);
     mockedApi.setContextChoice.mockImplementation(async (_m, ctx) => ({
@@ -208,6 +209,13 @@ describe('ModelSettings local models', () => {
         await renderLocal();
         expect(screen.getByText('Installing the NPU backend')).toBeInTheDocument();
         expect(screen.getByText('40%')).toBeInTheDocument();
+    });
+
+    it("names a 1M window the user's server loaded as 1M under Automatic", async () => {
+        mockedApi.getContextChoice.mockResolvedValue({ ...CTX, automatic: 1048576, loaded_ctx: 1048576 });
+        await renderLocal();
+        const select = await screen.findByLabelText('Context size');
+        expect(within(select).getAllByRole('option')[0]).toHaveTextContent('Automatic (1M)');
     });
 
     it('offers context sizes up to what fits, with Automatic first', async () => {

@@ -44,6 +44,9 @@ class _RecordingState(stdio.PermissionState):
     def set_accept_edits(self, enabled):
         self.calls.append(("accept_edits", enabled))
 
+    def set_workspace_access(self, enabled, roots=None):
+        self.calls.append(("workspace", enabled))
+
     def cancel_active(self, reason="stdin closed mid-turn"):
         # The pump also cancels on EOF; only the host's verb counts here.
         if reason != "stdin closed mid-turn":
@@ -92,6 +95,7 @@ def test_each_control_verb_is_handled_by_the_stdin_pump(monkeypatch):
         json.dumps({STDIN["control_key"]: "tool_decision", "decision": "allow"}),
         json.dumps({STDIN["control_key"]: "full_access", "enabled": True}),
         json.dumps({STDIN["control_key"]: "accept_edits", "enabled": True}),
+        json.dumps({STDIN["control_key"]: "workspace", "enabled": True}),
         json.dumps({STDIN["control_key"]: "cancel"}),
         json.dumps({STDIN["control_key"]: "clear_history"}),
     ]
@@ -105,6 +109,7 @@ def test_each_control_verb_is_handled_by_the_stdin_pump(monkeypatch):
         ("tool_decision", "allow", None),
         ("full_access", True),
         ("accept_edits", True),
+        ("workspace", True),
         ("cancel", "host asked to cancel"),
     ]
     assert isinstance(drained[0], stdio._ClearHistory)
@@ -251,6 +256,22 @@ def _translated_events():
             "confirm_id": "c1",
             "always_scope": "gh issue list",
             "risk": "read",
+        },
+        {
+            # A re-run of a declined call (#9855): the question lifted onto the
+            # event, a person's answer required, and no scope to grant.
+            "type": "permission_request",
+            "tool": "run_shell_command",
+            "args": {"command": "git fetch origin main"},
+            "confirm_id": "c2",
+            "rerun_question": (
+                "You declined `git fetch origin` earlier in this request. "
+                "My next step runs `git fetch origin main` another way:"
+                "\n\ngit fetch origin main\n\n"
+                "I stopped instead of running it. Allow it once?"
+            ),
+            "needs_person": True,
+            "risk": "write",
         },
         {
             "type": "user_input_request",

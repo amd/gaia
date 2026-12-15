@@ -22,7 +22,7 @@ interface Listed {
 const CLOUD_KEY_TARGET = '[data-settings-target="cloud-key"]';
 
 /** Capabilities that only Full-featured (gaiapy) supports. */
-const FULL_AGENT_ONLY = new Set(['speech_to_text', 'images']);
+const FULL_AGENT_ONLY = new Set(['speech_to_text']);
 
 /** Local models a mode can run now: downloaded, and runnable on this PC. */
 function usable(m: ProviderModel, remote: boolean): boolean {
@@ -114,7 +114,8 @@ export function RunModeSettings() {
         const provider = mode.chat.provider_name ?? cloudProviderName('fireworks');
         const Icon = cloud ? Cloud : Cpu;
         const optionLabel = (m: ProviderModel) => {
-            const name = m.display_name ?? displayModelName(m.id);
+            const base = m.display_name ?? displayModelName(m.id);
+            const name = m.backend_untested ? `${base} · ${t.bare('setup.label.untestedBackend')}` : base;
             if (m.rank) return t.bare('runMode.settings.recommended', { name });
             return m.tight ? t.bare('runMode.settings.tight', { name }) : name;
         };

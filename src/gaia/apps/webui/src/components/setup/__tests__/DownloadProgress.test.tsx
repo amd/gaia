@@ -486,3 +486,34 @@ describe('speed after a resume', () => {
         expect(screen.getByText(/Overall/)).toHaveTextContent('100%');
     });
 });
+
+describe("a model the server refused to start with GAIA's key (#10220)", () => {
+    it('takes the admin key on its row and retries with it, deleting nothing', () => {
+        const onRetry = vi.fn();
+        render(<DownloadProgress
+            status={runStatus([progress({ id: QWEN.id, state: 'failed', bytes_done: 23.3e9, bytes_total: 23.3e9, error: 'x', error_kind: 'refused', can_retry: true })], { state: 'ready' })}
+            names={NAMES}
+            onRetry={onRetry}
+            askKey
+        />);
+        expect(screen.getByText(/refused GAIA's key/)).toBeInTheDocument();
+        const retry = screen.getByRole('button', { name: 'Retry' });
+        expect(retry).toBeDisabled();
+        fireEvent.change(screen.getByLabelText("The server's admin key"), { target: { value: 'admin-123' } });
+        fireEvent.click(retry);
+        expect(onRetry).toHaveBeenCalledWith(QWEN.id, 'refused', 'admin-123');
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+
+    it("asks no key on GAIA's own server, where a typed key would switch servers", () => {
+        const onRetry = vi.fn();
+        render(<DownloadProgress
+            status={runStatus([progress({ id: QWEN.id, state: 'failed', bytes_done: 23.3e9, bytes_total: 23.3e9, error: 'x', error_kind: 'refused', can_retry: true })], { state: 'ready' })}
+            names={NAMES}
+            onRetry={onRetry}
+        />);
+        expect(screen.queryByLabelText("The server's admin key")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(onRetry).toHaveBeenCalledWith(QWEN.id, 'refused');
+    });
+});

@@ -90,6 +90,23 @@ class TestSDIntegration:
         assert "generation_time_s" in result
         assert result["generation_time_s"] > 0
 
+    def test_generate_with_the_default_model(self, tmp_path):
+        """The image a user gets: SDXL-Turbo at its own default size."""
+        mixin = SDToolsMixin()
+        mixin.init_sd(output_dir=str(tmp_path))
+
+        result = mixin._generate_image(
+            prompt="a lighthouse on a cliff at dusk, simple illustration"
+        )
+
+        assert (
+            result["status"] == "success"
+        ), f"Generation failed: {result.get('error')}"
+        assert result["model"] == "SDXL-Turbo"
+        image_path = Path(result["image_path"])
+        assert image_path.exists(), f"Image file not found: {image_path}"
+        assert image_path.stat().st_size > 1000
+
     def test_generation_history_tracking(self, tmp_path):
         """Test that generations are tracked in history."""
         mixin = SDToolsMixin()

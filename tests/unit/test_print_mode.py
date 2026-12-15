@@ -17,6 +17,7 @@ import pytest
 
 from gaia import print_mode
 from gaia.cli import build_parser
+from gaia.cli import initialize_lemonade_for_agent as _real_initialize
 
 # ---------------------------------------------------------------------------
 # Argparse wiring
@@ -340,6 +341,9 @@ def test_gaia_p_reads_a_prompt_redirected_from_a_file(tmp_path):
 
     prompt = tmp_path / "prompt.txt"
     prompt.write_bytes(b"fix the bug in a.py\n")
+    # The child can't see conftest's pin: an unset agent there would be gaiacpp.
+    config = tmp_path / "config.json"
+    config.write_text('{"flagship_agent": "gaiapy"}', encoding="utf-8")
     echo = (
         "import sys\n"
         "from gaia import print_mode\n"
@@ -356,6 +360,7 @@ def test_gaia_p_reads_a_prompt_redirected_from_a_file(tmp_path):
             stdin=stdin,
             capture_output=True,
             cwd=tmp_path,
+            env={**os.environ, "GAIA_CONFIG_FILE": str(config)},
             timeout=120,
             check=False,
         )
@@ -1400,6 +1405,133 @@ def test_a_stopped_server_the_user_chose_is_named_not_started(
         "usually do, then try again."
     )
     assert "gaia init" not in error and "gaia daemon" not in error
+
+
+def _real_server_start(monkeypatch, ensure_ready):
+    """Run the real start-up path, with only the server's answer stubbed."""
+    monkeypatch.setattr("gaia.cli.initialize_lemonade_for_agent", _real_initialize)
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_service.ensure_daemon_owns_lemonade", lambda: None
+    )
+    monkeypatch.setattr("gaia.cli._configured_device", lambda: "gpu")
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_manager.LemonadeManager.ensure_ready", ensure_ready
+    )
+
+
+@pytest.mark.parametrize("output_format", ["json", "text"])
+def test_a_server_too_old_is_named_as_too_old_not_as_down(
+    stub_env, monkeypatch, capsys, output_format
+):
+    from gaia.llm.lemonade_client import LemonadeVersionError
+
+    url = "http://localhost:13305/api/v1"
+    _server_owner(monkeypatch, chosen=url, gaia_runs=False)
+
+    def too_old(**_kwargs):
+        raise LemonadeVersionError(
+            "11.8.1", "2026.44.1", "Update Lemonade Server, then try again.", url=url
+        )
+
+    _real_server_start(monkeypatch, too_old)
+    assert print_mode.run("q", model="m", output_format=output_format) == 1
+    captured = capsys.readouterr()
+    reason = (
+        f"Lemonade Server at {url} is v11.8.1, older than v2026.44.1, the "
+        "oldest version GAIA supports."
+    )
+    if output_format == "json":
+        error = json.loads(captured.out)["error"]
+        assert error.startswith(reason)
+        assert "Update Lemonade Server" in error
+    else:
+        assert captured.out == ""
+    assert reason in captured.err
+    assert "isn't answering" not in captured.out + captured.err
+    # Said once, as the run's result, not also as a stray start-up line.
+    assert captured.err.count("older than v2026.44.1") == 1
+    assert _StubAgent.instances == []
+
+
+def test_a_server_that_is_down_is_still_reported_as_not_answering(
+    stub_env, monkeypatch, capsys
+):
+    url = "http://localhost:13305/api/v1"
+    _server_owner(monkeypatch, chosen=url, gaia_runs=False)
+    _real_server_start(monkeypatch, lambda **_kwargs: False)
+    assert print_mode.run("q", model="m", output_format="json") == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error.startswith(f"The model server at {url} isn't answering.")
+    assert "older than" not in error
+
+
+def test_a_failure_before_the_turn_carries_gaiacpps_json_fields(
+    stub_env, monkeypatch, capsys
+):
+    """``error_kind`` and ``result``, as gaiacpp's -p record has them."""
+    _server_owner(monkeypatch, chosen=None, gaia_runs=True)
+    stub_env.return_value = (False, None)
+    assert print_mode.run("q", model="m", output_format="json") == 1
+    record = json.loads(capsys.readouterr().out)
+    assert record["error_kind"] == "model_unreachable"
+    assert record["result"] == record["error"]
+    assert "could not be started" in record["result"]
+
+
+def test_an_undownloaded_model_nobody_can_confirm_is_model_missing(
+    stub_env, monkeypatch, capsys
+):
+    _config(monkeypatch)
+    _Catalog.downloaded = False
+    stdin = MagicMock()
+    stdin.isatty.return_value = False
+    monkeypatch.setattr(sys, "stdin", stdin)
+    assert print_mode.run("q", model="m1", output_format="json") == 1
+    assert json.loads(capsys.readouterr().out)["error_kind"] == "model_missing"
+
+
+def test_an_empty_prompt_is_a_setup_failure(stub_env, capsys):
+    assert print_mode.run("   ", model="m", output_format="json") == 1
+    record = json.loads(capsys.readouterr().out)
+    assert record["error_kind"] == "setup"
+    assert record["result"] == "gaia -p was given an empty prompt."
+
+
+@pytest.mark.parametrize(
+    "make, kind",
+    [
+        (lambda lc, lp: lc.LemonadeServerDownError("http://x:1"), "model_unreachable"),
+        (lambda lc, lp: lc.LemonadeUnresponsiveError("busy"), "model_unreachable"),
+        (lambda lc, lp: lc.LemonadeAuthError("bad key"), "auth"),
+        (lambda lc, lp: lp.LemonadeModelNotFoundError("m"), "model_missing"),
+        (
+            lambda lc, lp: lc.LemonadeVersionError("1", "2", "Update.", url="u"),
+            "setup",
+        ),
+        (lambda lc, lp: KeyboardInterrupt(), "cancelled"),
+        (lambda lc, lp: print_mode.DownloadStopped("stopped"), "cancelled"),
+        # A plain ValueError is a bad flag or input, whatever its words say.
+        (lambda lc, lp: ValueError("connection refused"), "setup"),
+        (lambda lc, lp: RuntimeError("boom"), "setup"),
+    ],
+)
+def test_failure_kind_follows_the_failures_type(make, kind):
+    from gaia.llm import lemonade_client as lc
+    from gaia.llm.providers import lemonade as lp
+
+    assert print_mode.failure_kind(make(lc, lp)) == kind
+
+
+def test_a_failure_kind_survives_being_rewrapped_for_the_user():
+    from gaia.llm.lemonade_client import LemonadeServerDownError
+
+    try:
+        try:
+            raise LemonadeServerDownError("http://127.0.0.1:1")
+        except LemonadeServerDownError as exc:
+            raise RuntimeError("the turn could not start") from exc
+    except RuntimeError as wrapped:
+        assert print_mode.failure_kind(wrapped) == "model_unreachable"
 
 
 def test_run_reads_the_prompt_from_stdin(stub_env, monkeypatch, capsys):

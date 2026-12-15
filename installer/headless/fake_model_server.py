@@ -17,11 +17,15 @@ runs. That needs hardware and is the job of the eval and hardware lanes.
     # then LEMONADE_BASE_URL=http://127.0.0.1:<port>/api/v1
 
 Every request is appended to --log, so a turn that fails shows which endpoint
-the client wanted and what it was told.
+the client wanted and what it was told. A chat request's line also carries the
+start of its first message (``opening``), so a test can tell what asked.
 
 With --api-key it is a server that has a key, as GAIA's own Lemonade does: a
 request without ``Authorization: Bearer <key>`` gets 401, and each log line
 says whether the key was ``ok``, ``missing`` or ``wrong`` (never the key).
+With --admin-key as well it has Lemonade's separate admin key: that key works
+for every request, and a /load that sets llama.cpp options without it gets
+Lemonade's 403 ``admin_required``.
 With --api-key-header NAME as well it plays an API gateway that checks
 ``NAME: <key>`` instead, and refuses a request that also sends Authorization.
 
@@ -62,6 +66,16 @@ labelled vision accepts an image. Environment:
                                    the oldest, as Lemonade's one chat slot does
                                    (default: no limit)
     FAKE_LEMONADE_NPU              1: /system-info reports a ready NPU
+    FAKE_LEMONADE_FLM_STATE       installed (default) | installable | update_required |
+                                   unsupported: what /system-info says of flm:npu. Unless
+                                   it is installed, the real server hides FLM models and
+                                   400s their pull, and so does this one
+    FAKE_LEMONADE_LOAD_ERROR      comma-separated model ids whose /load answers 200 with
+                                   {"status": "error", "message": ...}, as the real one can
+    FAKE_LEMONADE_TOKENIZE_UNSUPPORTED
+                                   comma-separated model ids whose /tokenize answers the
+                                   real 400 unsupported_operation; * for every model
+    FAKE_LEMONADE_EMPTY_CATALOG   1: /models lists nothing, as a server with no catalog
 
 A model whose id ends in -FLM is a FastFlowLM one: recipe flm, on the NPU.
 
@@ -154,7 +168,8 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "recipe": "kokoro",
         "checkpoint": "mikkoph/kokoro-onnx",
     },
-    # Lemonade's Loom engine, which GAIA hasn't tested: setup must not offer it.
+    # Lemonade's Loom engine, which GAIA hasn't tested: offered only with
+    # Experimental backends on.
     "Qwen4-35B-A3B-Loom": {
         "size": 4.0,
         "labels": ["chat", "vision", "tool-calling"],
@@ -189,6 +204,7 @@ _pull_failures_left = 0
 #: --api-key: the bearer token every request must carry; empty means none.
 _api_key = ""
 _api_key_header = ""
+_admin_key = ""
 _script_path: Optional[Path] = None
 
 
@@ -252,11 +268,35 @@ def _is_downloaded(model_id: Optional[str]) -> bool:
     return not _catalog or bool(_downloaded.get(_listed_id(model_id)))
 
 
+def _flm_state() -> str:
+    """The flm:npu state /system-info reports."""
+    return os.environ.get("FAKE_LEMONADE_FLM_STATE") or "installed"
+
+
+def _flm_hidden() -> bool:
+    """The real server lists FLM models only when the state is exactly installed."""
+    return _flm_state() != "installed"
+
+
+def _is_flm(model_id: Optional[str]) -> bool:
+    return bool(model_id) and _recipe(model_id) == "flm"
+
+
+def _named_models(name: str) -> set:
+    """The model ids in the comma-separated list *name*, or {"*"} for all."""
+    return {m.strip() for m in (os.environ.get(name) or "").split(",") if m.strip()}
+
+
 def _known_models(show_all: bool = False) -> List[str]:
     with _lock:
         if not _catalog:
             return sorted(_loaded)
-        return sorted(_catalog) if show_all else sorted(_downloaded)
+        ids = sorted(_catalog) if show_all else sorted(_downloaded)
+    if os.environ.get("FAKE_LEMONADE_EMPTY_CATALOG") == "1":
+        return []
+    if _flm_hidden():
+        ids = [m for m in ids if not _is_flm(m)]
+    return ids
 
 
 def _fake_png() -> bytes:
@@ -370,6 +410,7 @@ def _system_info() -> Dict[str, Any]:
             "whispercpp": recipe("whispercpp", "cpu"),
             "kokoro": recipe("kokoro", "cpu"),
             "sd-cpp": recipe("sd-cpp", "cpu"),
+            "loom": recipe("loom", "cpu"),
             **(
                 {
                     "flm": {
@@ -377,7 +418,7 @@ def _system_info() -> Dict[str, Any]:
                         "backends": {
                             "npu": {
                                 "devices": ["amd_npu"],
-                                "state": "installed",
+                                "state": _flm_state(),
                                 "tier": "core",
                             }
                         },
@@ -496,6 +537,12 @@ def _text(content: Any) -> str:
             str(part.get("text", "")) for part in content if isinstance(part, dict)
         )
     return "" if content is None else str(content)
+
+
+def _opening(body: Dict[str, Any]) -> str:
+    """The first 80 characters of a chat request's first message."""
+    first = (body.get("messages") or [None])[0]
+    return _text(first.get("content") if isinstance(first, dict) else None)[:80]
 
 
 def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -641,6 +688,9 @@ class Handler(BaseHTTPRequestHandler):
                 "status": status,
                 "body_keys": sorted(body) if body else [],
                 "model": (body or {}).get("model") or (body or {}).get("model_name"),
+                **(
+                    {"opening": _opening(body)} if body and body.get("messages") else {}
+                ),
                 **({"auth": self._auth()} if _api_key else {}),
                 **(
                     {"llamacpp_args": body["llamacpp_args"]}
@@ -662,11 +712,13 @@ class Handler(BaseHTTPRequestHandler):
         sent = (self.headers.get("Authorization") or "").strip()
         if not sent:
             return "missing"
+        if _admin_key and sent == f"Bearer {_admin_key}":
+            return "admin"
         return "ok" if sent == f"Bearer {_api_key}" else "wrong"
 
     def _refused_for_key(self) -> bool:
         """Answer 401 when --api-key is set and this request lacks it."""
-        if not _api_key or self._auth() == "ok":
+        if not _api_key or self._auth() in ("ok", "admin"):
             return False
         self._json(401, {"error": {"message": "Invalid or missing API key"}})
         return True
@@ -710,7 +762,11 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path.startswith("/models/"):
             model_id = path[len("/models/") :]
-            if _catalog and _listed_id(model_id) not in _catalog:
+            if (
+                os.environ.get("FAKE_LEMONADE_EMPTY_CATALOG") == "1"
+                or (_flm_hidden() and _is_flm(model_id))
+                or (_catalog and _listed_id(model_id) not in _catalog)
+            ):
                 self._refuse(404, f"no model {model_id}", {})
                 return
             if not _catalog:
@@ -734,6 +790,14 @@ class Handler(BaseHTTPRequestHandler):
         if path in _NEEDS_A_DOWNLOADED_MODEL and not _is_downloaded(model):
             self._refuse(404, f"{model} is not downloaded", body)
             return
+        if path == "/pull" and _flm_hidden() and _is_flm(model):
+            # The real server refuses a model it does not list.
+            self._refuse(
+                400,
+                f"{model} needs the FLM backend, which is {_flm_state()}, not installed",
+                body,
+            )
+            return
         if path == "/pull" and _catalog:
             problem = _pull_problem(body, model)
             if problem:
@@ -745,6 +809,21 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(_env_float("FAKE_LEMONADE_LOAD_SECONDS", 0))
         if (
             path == "/load"
+            and _admin_key
+            and body.get("llamacpp_args")
+            and self._auth() != "admin"
+        ):
+            self._json(
+                403,
+                {
+                    "error": "The request changes backend arguments or a collection "
+                    "manifest source without admin authorization",
+                    "code": "admin_required",
+                },
+            )
+            return
+        if (
+            path == "/load"
             and os.environ.get("FAKE_LEMONADE_GPU") == "igpu+dgpu"
             and "token_embd=Vulkan0" in str(body.get("llamacpp_args") or "")
         ):
@@ -753,6 +832,15 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/load", "/chat/completions") and _load_fails(model):
             # A chat request loads its model first, as Lemonade's does.
             self._refuse(500, f"llama-server failed to start for {model}", body)
+            return
+        if path == "/load" and _listed_id(model) in _named_models(
+            "FAKE_LEMONADE_LOAD_ERROR"
+        ):
+            # Lemonade can report a failed load inside an HTTP 200, which the
+            # client reads as {"status": "error", "message": ...}.
+            self._json(
+                200, {"status": "error", "message": f"Failed to load model {model}"}
+            )
             return
         if path in ("/load", "/pull"):
             _remember(_catalog_id(model), body.get("ctx_size"))
@@ -833,6 +921,22 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/install":
             _installed_backends[f"{body.get('recipe')}:{body.get('backend')}"] = True
             self._json(200, {"status": "success"})
+        elif path == "/tokenize":
+            unsupported = _named_models("FAKE_LEMONADE_TOKENIZE_UNSUPPORTED")
+            if "*" in unsupported or _listed_id(model) in unsupported:
+                # The real server has no tokenizer for an NPU model (#10089).
+                self._json(
+                    400,
+                    {
+                        "error": {
+                            "message": f"Operation 'tokenize' is not supported for model {model}",
+                            "type": "unsupported_operation",
+                        }
+                    },
+                )
+                return
+            text = str(body.get("content") or "")
+            self._json(200, {"tokens": list(range(len(text.split()) or 1))})
         elif path in ("/params", "/uninstall"):
             self._json(200, {"status": "success"})
         else:
@@ -1043,13 +1147,15 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(argv: Optional[List[str]] = None) -> int:
     global _log_path, _lemonade_version, _pull_failures_left, _api_key, _script_path
-    global _api_key_header
+    global _api_key_header, _admin_key
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=0, help="0 picks a free port")
     ap.add_argument("--port-file", help="write the bound port here once listening")
+    # A venv's python.exe on Windows runs the server as its child: the caller's pid isn't it.
+    ap.add_argument("--pid-file", help="write this process's pid here once listening")
     ap.add_argument("--log", help="append one JSON line per request here")
     ap.add_argument(
         "--lemonade-version",
@@ -1068,6 +1174,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--api-key", default="", help="refuse requests without this bearer token"
     )
     ap.add_argument(
+        "--admin-key",
+        default="",
+        help="Lemonade's admin key: only it may send llama.cpp options to /load",
+    )
+    ap.add_argument(
         "--api-key-header",
         default="",
         help="check --api-key in this header (e.g. api-key) instead of a bearer token",
@@ -1078,6 +1189,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = ap.parse_args(argv)
     _api_key = args.api_key
     _api_key_header = args.api_key_header
+    _admin_key = args.admin_key
     _script_path = Path(args.script) if args.script else None
     fail = os.environ.get("FAKE_LEMONADE_PULL_FAIL")
     if fail and fail not in PULL_ERRORS:
@@ -1118,6 +1230,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         _also_on_ipv6(port)
     if args.port_file:
         Path(args.port_file).write_text(str(port), encoding="utf-8")
+    if args.pid_file:
+        Path(args.pid_file).write_text(str(os.getpid()), encoding="utf-8")
     print(
         f"fake Lemonade {version} listening on http://{args.host}:{port}/api/v1",
         flush=True,

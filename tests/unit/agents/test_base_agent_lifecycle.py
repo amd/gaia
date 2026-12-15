@@ -21,7 +21,7 @@ from gaia.agents.base.agent import (
     resolve_agent_provider,
 )
 from gaia.agents.base.history import SessionHistory
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import tool
 from gaia.llm import lemonade_client
 from gaia.llm.cloud_keys import CloudKeyError
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
@@ -43,14 +43,6 @@ class _PlainAgent(Agent):
                 limit: How many results to return.
             """
             return {"status": "success", "term": term, "limit": limit}
-
-
-@pytest.fixture(autouse=True)
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
 
 
 def _agent(replies=(), **kwargs):

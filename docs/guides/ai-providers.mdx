@@ -6,8 +6,8 @@ description: "Run GAIA locally, connect Fireworks AI or the AMD LLM Gateway, or 
 GAIA's terminal UI offers **Local**, **Fireworks AI**, and **AMD LLM Gateway**.
 Lemonade runs local models and routes cloud chat requests. The header names the
 active provider and marks remote inference; document and memory embeddings stay
-on your Lemonade server. With a cloud chat model selected, GAIA does not load a
-local chat model when it starts. The Agent UI can also
+on your Lemonade server. GAIA loads no chat model when it starts; a local one
+loads when you pick it or send your first message. The Agent UI can also
 [add another provider](#add-another-provider) with an OpenAI-compatible API.
 [Local only](#keep-every-ai-request-off-the-cloud) turns the cloud choices off.
 
@@ -244,9 +244,14 @@ model sends its full size again.
 | Strix Halo 128 GB (96 GB carve-out) | ~96 GB | 1,048,576 | 26.8 GB |
 | Strix Halo 64 GB | ~48 GB | 73,728 | 1.9 GB |
 | 48 GB GPU | 48 GB | 73,728 | 1.9 GB |
-| 32 GB GPU | 32 GB | Qwen4 not picked; Gemma at 65,536 | — |
+| 32 GB GPU | 32 GB | Qwen4 not picked; Gemma at 131,072 | — |
 
-Gemma 4 E4B stays at 65,536 tokens on every PC.
+Every other chat model grows the same way, up to its own native window: Gemma 4
+E4B to 131,072 tokens, and Qwen3.5 4B and 2B to 262,144. A PC that can't hold
+the full window gets the largest one that fits, never below the model's smallest.
+To use less memory, set a **Context cap** in Settings › Agent & model, or run
+`gaia config set max_context_tokens <tokens>`; it lowers the window GAIA picks
+for every model, and `0` removes it.
 
 ### Give the GPU more memory
 

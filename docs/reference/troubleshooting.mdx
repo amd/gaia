@@ -476,18 +476,21 @@ What GAIA does on a small PC:
   memory, not just the PC's total. When it won't fit, they pick the next smaller
   model and say how much the larger one needs and how much is free.
 - **The context window shrinks to fit.** Gemma-4-E4B and the Qwen3.5 models load
-  with a 65,536-token window when there is room, and otherwise steps down in 8,192-token steps to no
-  less than 32,768. The log says so. Restart GAIA after freeing memory to get the
+  with their full window when there is room (131,072 tokens for Gemma, 262,144 for
+  Qwen3.5, or your **Context cap** if lower), and otherwise step down in 8,192-token
+  steps to no less than 32,768. The log says so. Restart GAIA after freeing memory to get the
   full window back.
 - **Below 32,768 tokens, GAIA refuses.** The flagship's prompt and tools alone
   take about 20,000 tokens, so a smaller window could not answer.
 - **`gaia init` picks the chat model by free memory too.** A PC that could hold
   Qwen4-35B-A3B but is short on free memory at setup gets Gemma-4-E4B, and setup
   says why. Close other apps and re-run `gaia init` to get Qwen4.
-- **Under 24 GB of RAM, the Agent UI loads the model with your first message**,
-  not at startup. That first answer takes longer.
-- **A new chat's first answer takes minutes on a small GPU.** At startup GAIA
-  reads its instructions into the model once, and each new chat reuses that
+- **The Agent UI loads the model when you pick it or send your first message**,
+  never at startup, so an open app holds no model memory until you use it. The
+  chat says "Loading … into memory" while it waits, and that first answer takes
+  longer.
+- **A new chat's first answer takes minutes on a small GPU.** The first message
+  reads GAIA's instructions into the model once, and later chats reuse that
   read. Search `~/.gaia/gaia.log` for `PROMPT_PREFIX`: each chat's first request
   logs how many prompt tokens the model reused. A `WARNING` line there means a
   chat could not reuse them and names the prompt section or tools that changed
@@ -970,7 +973,7 @@ error. To run the chat model in the cloud instead, see
     Turn GPU acceleration off:
     ```bash
     GAIA_DISABLE_GPU=1 ./gaia-agent-ui-*.AppImage   # AppImage
-    GAIA_DISABLE_GPU=1 gaia-desktop                 # .deb install
+    GAIA_DISABLE_GPU=1 gaia-ui                      # .deb install
     ```
     To make it stick, export `GAIA_DISABLE_GPU=1` in your shell profile
     (covers terminal launches), and add it to the `Exec=` line of the
@@ -989,7 +992,7 @@ error. To run the chat model in the cloud instead, see
     run it under XWayland:
     ```bash
     ./gaia-agent-ui-*.AppImage --ozone-platform=x11   # AppImage
-    gaia-desktop --ozone-platform=x11                 # .deb install
+    gaia-ui --ozone-platform=x11                      # .deb install
     ```
     To keep it, add `--ozone-platform=x11` to the desktop entry's `Exec=`
     line, using the same `~/.local/share/applications/` copy for the

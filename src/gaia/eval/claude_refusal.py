@@ -5,7 +5,9 @@
 Three places decide "out of quota, so try the other account": the CI account
 picker (``util/classify_claude_probe.py``), the eval runner
 (:mod:`gaia.eval.claude_outage`), and ``claude-run.yml``. They read this list,
-and a unit test pins the workflow's copy to it, so they cannot disagree.
+and a unit test pins the workflow's copy to it, so they cannot disagree. The
+eval runner and the account picker also read the reset time with
+:func:`reset_time` here.
 
 The rule for HTTP 429: only wording moves a job to the other account. A
 subscription that is out says so ("You've hit your limit · resets 3pm"), whatever
@@ -21,6 +23,8 @@ phrases must match around, never on.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
+from typing import Optional
 
 #: Matched case-insensitively. Each says the account is spent, not throttled.
 QUOTA_PHRASES: tuple[str, ...] = (
@@ -63,6 +67,12 @@ THROTTLE_PHRASES: tuple[str, ...] = ("rate limit", "rate_limit_error")
 QUOTA_CODES: tuple[int, ...] = (402,)
 CREDENTIAL_CODES: tuple[int, ...] = (401, 403)
 
+# U+00B7 and U+2219 are the CLI's separators; the reset time ends at either.
+_RESET_TEXT = re.compile(
+    r"\bresets?\s+(?:at\s+)?([^|\"\n\u00b7\u2219]{1,60})", re.IGNORECASE
+)
+_RESET_EPOCH = re.compile(r"limit reached\|(\d{9,11})\b", re.IGNORECASE)
+
 
 def _hits(text: str, phrases: tuple[str, ...], codes: tuple[int, ...]) -> list[str]:
     lowered = text.lower()
@@ -80,6 +90,18 @@ def quota_hits(text: str) -> list[str]:
 def credential_hits(text: str) -> list[str]:
     """The credential phrases and codes in *text*."""
     return _hits(text, CREDENTIAL_PHRASES, CREDENTIAL_CODES)
+
+
+def reset_time(text: str) -> Optional[str]:
+    """The reset the CLI quoted, e.g. ``3pm (UTC)``; ``None`` when it named none."""
+    epoch = _RESET_EPOCH.search(text)
+    if epoch:
+        when = datetime.fromtimestamp(int(epoch.group(1)), tz=timezone.utc)
+        return when.strftime("%Y-%m-%d %H:%M UTC")
+    match = _RESET_TEXT.search(text)
+    if match:
+        return match.group(1).strip().rstrip(".,;")
+    return None
 
 
 def grep_pattern(phrases: tuple[str, ...]) -> str:

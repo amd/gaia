@@ -20,6 +20,7 @@ from gaia.agents.base.agent import (
 )
 from gaia.agents.base.completion import (
     CompletionEvidence,
+    destination_paths,
     incomplete_answer,
     save_obligations,
 )
@@ -416,6 +417,112 @@ def test_permission_denied_paths_are_not_probed(ledger, monkeypatch):
 )
 def test_destination_scope(text, expected):
     assert save_obligations(text) == expected
+
+
+def test_a_bare_identifier_is_a_path_only_when_the_caller_knows_it():
+    """#10327: a backticked automation id is a word, not an output."""
+    sentence = "The automation is set up as `c04033ed`."
+    assert destination_paths(sentence) == ["c04033ed"]  # a request may name it
+    assert destination_paths(sentence, bare_names=set()) == []
+    assert destination_paths(sentence, bare_names={"c04033ed"}) == ["c04033ed"]
+
+
+def test_an_automation_id_in_the_answer_is_not_a_claimed_file(tmp_path):
+    """#10327: the id in backticks must not add a write the turn never owed."""
+    query = (
+        "Set up a recurring automation that tidies my downloads, and write a "
+        "short setup record in the task folder."
+    )
+    ledger = CompletionEvidence(query, str(tmp_path))
+    record = tmp_path / "setup-confirmation.md"
+    record.write_text("# Automation\n\nRuns every Monday.\n")
+    ledger.record(
+        "write_file",
+        {"file_path": str(record)},
+        {"file_path": str(record), "content": record.read_text()},
+        True,
+    )
+    read(ledger, str(record), record.read_text())
+    answer = (
+        "The automation is set up as `c04033ed`, and I wrote the setup record "
+        "to `setup-confirmation.md`."
+    )
+    assert gaps(ledger, answer) == []
+
+
+def test_a_backticked_file_name_with_an_extension_still_needs_a_write(ledger):
+    assert "No successful write to `report.md` is recorded for this turn." in gaps(
+        ledger, "Saved to `report.md`."
+    )
+
+
+def test_a_backticked_relative_path_stays_a_path():
+    assert destination_paths("Saved to `reports/output.json`.", bare_names=set()) == [
+        "reports/output.json"
+    ]
+
+
+def test_an_explicitly_requested_folder_without_an_extension_is_kept(tmp_path):
+    assert save_obligations("Save the notes in the `reports` folder.") == (
+        ["reports"],
+        True,
+    )
+    ledger = CompletionEvidence(
+        "Save the notes in the `reports` folder.", str(tmp_path)
+    )
+    (tmp_path / "reports").mkdir()
+    saved = tmp_path / "reports" / "notes.md"
+    saved.write_text("x")
+    ledger.record(
+        "write_file",
+        {"file_path": str(saved)},
+        {"file_path": str(saved), "content": "x"},
+        True,
+    )
+    read(ledger, str(saved), "x")
+    assert gaps(ledger, "Saved the notes in `reports`.") == []
+
+
+def test_a_bare_name_of_a_file_written_this_turn_is_kept(tmp_path):
+    ledger = CompletionEvidence("Save the log.", str(tmp_path))
+    runlog = tmp_path / "runlog"
+    runlog.write_text("x")
+    ledger.record(
+        "write_file",
+        {"file_path": str(runlog)},
+        {"file_path": str(runlog), "content": "x"},
+        True,
+    )
+    assert "runlog" in ledger._bare_names()
+    assert destination_paths("Saved to `runlog`.", bare_names=ledger._bare_names()) == [
+        "runlog"
+    ]
+
+
+def test_a_file_type_alone_is_still_never_an_output():
+    """#8586: ".txt" says the format, while the named folder is the destination."""
+    assert save_obligations("Write a haiku and save it as a .txt file in `notes`.")[
+        0
+    ] == ["notes"]
+
+
+def test_a_terse_deletion_of_an_extensionless_file_is_still_checked(tmp_path):
+    """The deletion verb is the context a bare name needs, as before."""
+    (tmp_path / "runlog").write_text("x")
+    ledger = CompletionEvidence("Tidy up.", str(tmp_path))
+    assert any(
+        "No removal of" in gap and "runlog" in gap
+        for gap in gaps(ledger, "Deleted `runlog`.")
+    )
+
+
+def test_a_summary_saved_as_a_bare_name_still_gets_a_missing_write_gap(tmp_path):
+    """ "as `notes`" names no path, so the pathless fallback carries the warning."""
+    ledger = CompletionEvidence("Save the summary.", str(tmp_path))
+    assert gaps(ledger, "I saved the summary as a file called `notes`.") == [
+        "The requested output file has no recorded successful write; "
+        "an earlier side-effect file does not fulfill that save."
+    ]
 
 
 def test_archived_single_page_does_not_prove_full_file_read(ledger):
@@ -2343,3 +2450,98 @@ def test_without_the_shells_folder_the_write_is_not_found(tmp_path):
     ledger = CompletionEvidence("Write setup_summary.md with the steps.", str(tmp_path))
     _shell_writes(ledger, task, "setup_summary.md", report_cwd=False)
     assert ledger.unwritten_outputs() == ["setup_summary.md"]
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "A relayed turn's `final` carries `performance`, so a trace can be"
+        " rebuilt from what's saved.",
+        "Bob's notes cover `x` and it's saved.",
+        "The users' files are where it's saved.",
+        "Don't worry, the team's report is saved.",
+    ],
+)
+def test_apostrophes_in_words_are_not_quoted_paths(sentence):
+    """An apostrophe inside a word never opens a quoted file name."""
+    assert not any("'" in p or "`" in p for p in destination_paths(sentence))
+
+
+@pytest.mark.parametrize(
+    "sentence, path",
+    [
+        ("I saved it to 'notes.md'.", "notes.md"),
+        ("It's saved to 'out/report.csv', as asked.", "out/report.csv"),
+        ("Saved as 'my file.txt'", "my file.txt"),
+    ],
+)
+def test_single_quoted_paths_are_still_found(sentence, path):
+    assert path in destination_paths(sentence)
+
+
+def test_a_possessive_reply_raises_no_save_gap(tmp_path):
+    """The prose of a reply that saved nothing is not read as a save claim."""
+    answer = (
+        "I also re-saved the issue body locally. A relayed turn's `final`"
+        " carries `performance`, so a trace can be rebuilt from what's saved."
+    )
+    ledger = CompletionEvidence(
+        "file this issue: Title: Allow trace downloads", str(tmp_path)
+    )
+    soft = []
+    ledger.gaps(answer, _claims_file_write, soft=soft)
+    assert not any("`s " in gap for gap in soft), soft
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # The write is in a later clause; the backticked name sits in another.
+        "The `final` event carries data, so a trace can be rebuilt from what's"
+        " saved — but the sidecar's file is written on its disk.",
+        # The name after ", which" describes something else.
+        "The sidecar's file is written on its disk, which needs a `profiles.py`"
+        " capability floor.",
+        # A command-line flag is not a file name.
+        "The sidecar's own `--trace` file is written on its disk.",
+    ],
+)
+def test_a_name_outside_the_save_clause_is_not_claimed_saved(tmp_path, answer):
+    ledger = CompletionEvidence("file this issue", str(tmp_path))
+    soft = []
+    gaps = ledger.gaps(answer, _claims_file_write, soft=soft)
+    named = [g for g in gaps + soft if "`" in g]
+    assert named == [], named
+
+
+@pytest.mark.parametrize(
+    "answer, path",
+    [
+        ("I saved the report to out/report.md.", "out/report.md"),
+        ("I saved the report to out/report.md, which has the totals.", "out/report.md"),
+        ("The run finished; I wrote the results to results.csv.", "results.csv"),
+        ("I saved it as `notes.md` — the `final` section is short.", "notes.md"),
+        ("I wrote `--trace` output to trace.json.", "trace.json"),
+    ],
+)
+def test_a_real_save_claim_is_still_checked(tmp_path, answer, path):
+    """The control: a save the turn never made is still reported."""
+    ledger = CompletionEvidence("summarize this", str(tmp_path))
+    gaps = ledger.gaps(answer, _claims_file_write, soft=[])
+    assert any(f"`{path}`" in gap for gap in gaps), gaps
+
+
+@pytest.mark.parametrize(
+    "answer, saved, other",
+    [
+        ("I saved `notes.md`; read it to `check.txt` later.", "notes.md", "check.txt"),
+        ("I saved it to `a.txt` - copy it to `b.txt` if needed.", "a.txt", "b.txt"),
+        ("I saved it to `a.txt` and then send it to `out.md`.", "a.txt", "out.md"),
+    ],
+)
+def test_the_save_clause_still_ends_at_the_next_action(tmp_path, answer, saved, other):
+    """A name after a ';', a dash or 'and then <verb>' is not the save's target."""
+    ledger = CompletionEvidence("summarize this", str(tmp_path))
+    gaps = ledger.gaps(answer, _claims_file_write, soft=[])
+    assert any(f"`{saved}`" in gap for gap in gaps), gaps
+    assert not any(f"`{other}`" in gap for gap in gaps), gaps

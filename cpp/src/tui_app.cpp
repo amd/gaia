@@ -18,19 +18,13 @@
 
 #include "gaia/agent.h"
 #include "gaia/console.h"
+#include "text_util.h"
 
 namespace gaia {
 
 using namespace ftxui;
 
 namespace {
-
-std::string trimCopy(const std::string& s) {
-    auto start = s.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos) return "";
-    auto end = s.find_last_not_of(" \t\r\n");
-    return s.substr(start, end - start + 1);
-}
 
 constexpr int kScrollStep = 5;
 constexpr auto kTokenRedrawInterval = std::chrono::milliseconds(33);
@@ -147,11 +141,6 @@ void TuiConfirmBroker::shutdown() {
         pendingId_ = 0;
     }
     cv_.notify_all();
-}
-
-bool TuiConfirmBroker::isShutdown() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return shutdown_;
 }
 
 // ---------------------------------------------------------------------------
@@ -423,7 +412,7 @@ void TuiApp::recallHistory(int delta) {
 }
 
 void TuiApp::submit() {
-    std::string line = trimCopy(inputText_);
+    std::string line = detail::trim(inputText_);
     if (line.empty()) {
         inputText_.clear();
         cursorPos_ = 0;

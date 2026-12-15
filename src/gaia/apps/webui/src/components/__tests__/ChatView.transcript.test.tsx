@@ -69,7 +69,8 @@ afterEach(() => {
 it('renders the latest message after closing and reopening a long conversation', async () => {
     const view = render(<ChatView sessionId={session.id} />);
     await waitFor(() => expect(screen.getByText('Transcript entry 205')).toBeInTheDocument());
-    expect(screen.getByText('Transcript entry 1')).toBeInTheDocument();
+    // The newest turns draw first; the oldest follow in a background render.
+    await waitFor(() => expect(screen.getByText('Transcript entry 1')).toBeInTheDocument());
     expect(useChatStore.getState().messages).toHaveLength(205);
     view.unmount();
 

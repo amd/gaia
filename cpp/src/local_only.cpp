@@ -13,6 +13,7 @@
 #include "gaia/http_client.h"
 #include "gaia/types.h"
 #include "path_utils.h"
+#include "text_util.h"
 
 namespace gaia {
 
@@ -159,13 +160,8 @@ bool readsAsLocalOnly(const std::string& raw) {
     return !(level->is_string() && level->get<std::string>() == "cloud_allowed");
 }
 
-std::string lowered(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
 std::string withoutUserPrefix(const std::string& id) {
-    const std::string low = lowered(id);
+    const std::string low = detail::lowerAscii(id);
     return low.rfind("user.", 0) == 0 ? low.substr(5) : low;
 }
 
@@ -174,8 +170,8 @@ std::string hostOf(const std::string& url) {
     std::string host = scheme == std::string::npos ? url : url.substr(scheme + 3);
     host = host.substr(0, host.find_first_of("/?#"));
     if (const std::size_t at = host.rfind('@'); at != std::string::npos) host = host.substr(at + 1);
-    if (!host.empty() && host[0] == '[') return lowered(host.substr(0, host.find(']') + 1));
-    return lowered(host.substr(0, host.find(':')));
+    if (!host.empty() && host[0] == '[') return detail::lowerAscii(host.substr(0, host.find(']') + 1));
+    return detail::lowerAscii(host.substr(0, host.find(':')));
 }
 
 // Servers that only ever run models in the cloud, named so the refusal can say where.
@@ -188,10 +184,6 @@ std::string cloudServerName(const std::string& baseUrl) {
     if (under("openai.com")) return "OpenAI";
     if (under("anthropic.com")) return "Anthropic";
     return "";
-}
-
-bool endsWith(const std::string& s, const std::string& tail) {
-    return s.size() >= tail.size() && s.compare(s.size() - tail.size(), tail.size(), tail) == 0;
 }
 
 }  // namespace
@@ -226,7 +218,7 @@ bool localOnly() { return localOnlyAt(policyPath()); }
 bool isLocalRecipe(const std::string& recipe) {
     // Python's LOCAL_RECIPES. A new local recipe is refused until it is listed: a loud error, never a leak.
     static const std::set<std::string> local = {
-        "llamacpp", "llamacpp-hrx", "flm", "ryzenai-llm", "vllm", "onnxruntime", "sd-cpp", "whispercpp",
+        "llamacpp", "llamacpp-hrx", "flm", "gufo", "loom", "ryzenai-llm", "vllm", "onnxruntime", "sd-cpp", "whispercpp",
         "moonshine", "kokoro", "thenoise", "openmoss", "thinksound", "acestep", "trellis", "ds4"};
     return local.count(recipe) != 0;
 }
@@ -257,7 +249,7 @@ std::string localOnlyRefusal(const std::string& model, const std::string& baseUr
     const std::string hint = kLocalOnlyHint;
     const std::string cloud = cloudServerName(baseUrl);
     if (!cloud.empty()) return "Local only is on, so GAIA won't send this chat to " + cloud + ". Pick a local model. " + hint;
-    if (!endsWith(baseUrl, "/api/v1")) {
+    if (!detail::endsWith(baseUrl, "/api/v1")) {
         if (isLoopbackUrl(baseUrl)) return "";
         return "Local only is on, and the model server at " + redactUrlCredentials(baseUrl) +
                " isn't Lemonade or on this PC, so GAIA can't confirm '" + model +

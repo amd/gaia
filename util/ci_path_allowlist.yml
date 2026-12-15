@@ -19,6 +19,34 @@ dependencies:
       every import, which test_unit.yml's unit and import-every-module jobs
       catch; they trigger on all of src/**.
 
+  test_agent_ui_setup_hw.yml:
+    src/gaia/apps/webui/**: >-
+      A real model download on a fresh Strix Halo, hours of a scarce
+      self-hosted machine, so pull requests run it only when they change this
+      workflow. Changes to the setup screens are checked per PR against a fake
+      Lemonade by test_setup_journey.yml, and this lane runs them on real
+      hardware on RC tags, Mondays and main pushes that touch setup.
+    .github/actions/setup-venv/**: >-
+      Same reason as src/gaia/apps/webui/**.
+
+  test_sd.yml:
+    src/gaia/audio/lemonade_asr.py: >-
+      test_sd.yml runs only the Gemma vision test of
+      tests/integration/test_media_live.py. The speech tests in that file, which
+      import these modules, run in test_gaia_cli_windows.yml, which triggers on
+      src/gaia/audio/**.
+    src/gaia/audio/lemonade_tts.py: >-
+      Same reason as src/gaia/audio/lemonade_asr.py.
+    src/gaia/audio/media.py: >-
+      Same reason as src/gaia/audio/lemonade_asr.py.
+
+  flaky_rerun.yml:
+    "**": >-
+      A nightly report, not a pull-request gate. Its pull_request trigger only
+      self-tests a change to the workflow or util/flaky_rerun.py; the tests it
+      re-runs belong to the lanes that gate them (Unit Tests, C++, TUI,
+      Electron).
+
   test_gaia_agent.yml:
     docs/guides/talk.mdx: >-
       tests/unit/test_flagship_ci.py names it as the docs page that must NOT
@@ -48,6 +76,13 @@ dependencies:
       Same reason as installer/headless/fake_model_server.py.
     docs/cpp/gaia-agent.mdx: >-
       Same reason as installer/headless/fake_model_server.py.
+
+  build_openssl_prebuilt.yml:
+    cpp/prebuilt/openssl.json: >-
+      The pin file is this workflow's output, not its input: it builds OpenSSL
+      from vcpkg and prints checksums for a maintainer to commit. A pin change
+      is tested where it is read, by build_agents.yml, which triggers on cpp/**
+      and downloads and checks the pinned archives.
 
   test_unit.yml:
     cpp/packaging/package_agents.py: >-
@@ -84,6 +119,10 @@ dependencies:
       util/select_tests.py names it in FULL_RUN_FILES for the unit-test
       selection. This workflow runs only its lane-scope command, which reads
       build_tui.yml's own paths filter, never test_unit.yml.
+    tests/unit/test_unit_daemon_isolation.py: >-
+      util/select_tests.py names it as CONFTEST_SMOKE_TEST for the unit-test
+      selection, never reading it. This workflow runs only its lane-scope
+      command; test_unit.yml runs the test itself on any change to it.
 
   build-installers.yml:
     src/gaia/apps/webui/**: >-
@@ -91,5 +130,12 @@ dependencies:
       compiled and tested by test_electron.yml (tsc + vitest) and built by
       pypi.yml. This lane triggers on the files that change packaging:
       electron-builder.yml, package.json, main.cjs, bin/ and services/.
+
+  test_mobile.yml:
+    src/gaia/apps/webui/**: >-
+      The phone app installs the Agent UI's packages only so its type-check can
+      follow @webui imports. It triggers on what that reads: the Agent UI's
+      src/, package.json, lockfile and tsconfig. The rest of the folder (build,
+      Electron, visual tests) is covered by test_electron.yml.
 
 orphans: {}

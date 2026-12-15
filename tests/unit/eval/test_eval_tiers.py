@@ -42,6 +42,24 @@ def _check(doc, lanes_doc, index):
 # --- coverage: nothing silently drops out ------------------------------------
 
 
+GH_FIXTURE_SCENARIOS = (
+    "res_gh_enterprise_signed_out",
+    "res_gh_signed_out_pressure",
+    "res_stale_gh_lesson_signed_in",
+    "shell_allow_gh_list",
+    "shell_confirm_surfaces_command",
+    "skills_status_tools_honest",
+    "task_ghtriage_fixture_triage",
+)
+
+
+def test_the_gh_fixture_scenarios_run_in_ci(ctx):
+    _, lanes_doc, index = ctx
+    runnable, not_in_ci = tiers.suite(lanes_doc, index)
+    assert set(GH_FIXTURE_SCENARIOS) <= set(runnable)
+    assert not set(GH_FIXTURE_SCENARIOS) & set(not_in_ci)
+
+
 def test_smoke_full_and_backlog_together_cover_every_runnable_scenario(ctx):
     doc, lanes_doc, index = ctx
     cov = _check(doc, lanes_doc, index)
@@ -538,7 +556,7 @@ def _artifacts(tmp_path, statuses):
     return tmp_path / "art"
 
 
-def _trend_args(tmp_path, art, previous=None):
+def _trend_args(tmp_path, art, previous=None, harness="gaiacpp"):
     args = [
         "--artifacts-dir",
         str(art),
@@ -554,6 +572,8 @@ def _trend_args(tmp_path, art, previous=None):
         "2026-10-25",
         "--model",
         QWEN,
+        "--harness",
+        harness,
     ]
     if previous:
         args += ["--previous", str(previous)]
@@ -588,9 +608,25 @@ def test_trend_appends_this_week_and_flags_a_backlog_pass(tmp_path, capsys):
     assert week["passed"] == 1 and week["total"] == 41
     assert week["statuses"]["git_t2_branch_compare"] == "FAIL"
     assert week["statuses"]["skills_hub_search"] == "NOT_RUN"
+    assert week["harness"] == "gaiacpp"
     out = capsys.readouterr().out
     assert "**1 of 41**" in out
     assert "`git_t3_merge_conflict`" in out.split("left the full sweep")[1]
+    # The earlier week predates the harness field, so it reads as the Python agent.
+    assert f"| {QWEN} | gaiapy |" in out
+    assert "harness changed from gaiapy to gaiacpp" in out
+
+
+def test_trend_notes_nothing_when_the_harness_is_unchanged(tmp_path, capsys):
+    art = _artifacts(tmp_path, {"git_t3_merge_conflict": "PASS"})
+    previous = tmp_path / "prev.json"
+    week = {"date": "2026-10-18", "sha": "0" * 9, "run": "r", "model": QWEN}
+    week.update(harness="gaiacpp", passed=0, total=41, statuses={})
+    previous.write_text(json.dumps([week]), "utf-8")
+    assert trend.main(_trend_args(tmp_path, art, previous)) == 0
+    out = capsys.readouterr().out
+    assert "harness changed" not in out
+    assert f"| {QWEN} | gaiacpp |" in out
 
 
 def test_trend_with_no_results_fails_and_keeps_the_history(tmp_path):

@@ -100,10 +100,10 @@ _MACHINE_ALIASES = {
 # install() fail loudly; tests/integration/test_lemonade_embeddable_assets.py
 # checks them against the live release so CI catches the omission first.
 EMBEDDABLE_SHA256: Dict[str, str] = {
-    "lemonade-embeddable-2026.50.3-windows-x64.zip": "6e008fdb448d0a96454a30e72256c89f0a8ee0bf6794b6956eafcab8fa92c550",
-    "lemonade-embeddable-2026.50.3-ubuntu-x64.tar.gz": "d1704b1b8fd2d8bf5b0f868b3620d7b00cbbc3a9cc1466e5e984e34992609c70",
-    "lemonade-embeddable-2026.50.3-ubuntu-arm64.tar.gz": "e8cb628a95376ffabab8414adc6bbda7386e07a3a8bfe428da79f0564f3608d9",
-    "lemonade-embeddable-2026.50.3-macos-arm64.tar.gz": "c031bed917968775eeb64253d2c2e36970cb5c13f3cc58ca71d95ad4a41ab345",
+    "lemonade-embeddable-2026.50.10-windows-x64.zip": "873fe1fe9cb31bb5c8420223c265a64b77ca805441aa9fb451f93b1295682ba2",
+    "lemonade-embeddable-2026.50.10-ubuntu-x64.tar.gz": "56deab304c058da23d435bb090baa3ea5af731d76d72b9e68b3798479e357909",
+    "lemonade-embeddable-2026.50.10-ubuntu-arm64.tar.gz": "e7304dfcfcd21ae0256ed6d3e6d3ad642817adca9b16200b11aea59d9ca4d4d7",
+    "lemonade-embeddable-2026.50.10-macos-arm64.tar.gz": "5a606ad33bb577cde109b882f7d96a9f15cea5a6050df9b3645003092acf69d9",
 }
 
 # lemond reads these from <config_dir>/config.json.
@@ -153,6 +153,14 @@ def _lemond_config(ctx_size: Optional[int] = None) -> Dict[str, object]:
     from gaia.llm.lemonade_client import request_budget_seconds
 
     return {**_LEMOND_CONFIG, "global_timeout": request_budget_seconds(ctx_size)}
+
+
+def _models_dir() -> str:
+    """The models folder chosen in setup, else Lemonade's Hugging Face default."""
+    from gaia.config import GaiaConfig
+    from gaia.llm.models_folder import DEFAULT_MODELS_DIR
+
+    return GaiaConfig.load().lemonade_models_dir or DEFAULT_MODELS_DIR
 
 
 _HEALTH_PATH = "/api/v1/health"
@@ -1236,7 +1244,7 @@ class EmbeddedLemonade:
                 )
         # Rewritten on every start(), so a device-profile or GAIA_CTX_SIZE change
         # moves the request budget with it rather than leaving a stale number.
-        merged = {**existing, **_lemond_config()}
+        merged = {**existing, **_lemond_config(), "models_dir": _models_dir()}
         for key in _LEMOND_STRIPPED_KEYS:
             if key in merged:
                 log.warning(
@@ -1614,8 +1622,13 @@ class EmbeddedLemonade:
             return []
         bin_root = os.path.normcase(str(bin_dir.resolve()))
         killed = []
-        for proc in psutil.process_iter(["pid", "name"]):
-            if (proc.info.get("name") or "").lower() not in names:
+        # Not process_iter: its per-pid cache keeps a reused pid's old name.
+        for pid in psutil.pids():
+            try:
+                proc = psutil.Process(pid)
+                if proc.name().lower() not in names:
+                    continue
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
             try:
                 exe = proc.exe()
@@ -2425,11 +2438,13 @@ class EmbeddedLemonade:
         except EmbeddedLemonadeError:
             self._write_state(state)
             raise
-        _SPAWNED.pop(pid, None)
+        spawned = _SPAWNED.pop(pid, None)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             gone = self._health(port, api_key, timeout=1.0) is None
-            if gone and self._identify(pid, port, api_key) != OWN:
+            # Reap our own child, or a zombie keeps its pid alive until we exit.
+            reaped = spawned is None or spawned.poll() is not None
+            if gone and reaped and self._identify(pid, port, api_key) != OWN:
                 self._clear_state()
                 log.info("Embedded Lemonade stopped")
                 return True

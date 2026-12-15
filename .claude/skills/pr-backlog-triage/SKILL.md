@@ -83,6 +83,9 @@ security review first; report a vulnerability privately to the maintainer, never
   known flake, an infra/installer/hardware lane, or a network or rate-limit error on a non-test
   job. Read the log to decide. Never merge past a failure in the PR's own area, or past a test
   job that never ran.
+- **"Known flake" means recorded, not remembered:** the test is `flaky` in a recent nightly
+  `flaky-report` (`flaky_rerun.yml`) or carries a `quarantine(issue=N)` marker. A new flake
+  gets an issue before it is waved through; see "Flaky tests" in `docs/reference/dev.mdx`.
 - Model-behaviour changes still need eval evidence (dispatch item 6).
 
 ## Finding the work
@@ -129,7 +132,7 @@ approval doesn't clear a PR on your hold list; check the list first.
 
 ## Keeping the backlog moving
 
-- **Mark bot drafts ready** when they pass the bar. Close one whose fix already landed or that
+- **Mark bot drafts ready** when they pass the bar (auto-fix now opens its PRs ready; older ones may still be drafts). Close one whose fix already landed or that
   a maintainer PR covers.
 - **Fix `main` before the PRs.** The same test failing on many unrelated PRs is broken on
   `main`: fix it once, have a verifier merge it first, then merge `main` into the held PRs.

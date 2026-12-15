@@ -15,6 +15,17 @@ import gaia.rag.sdk as rag_sdk
 from gaia.agents import install_hints
 
 
+def _rag_warnings(caplog):
+    # Other tests' background memory-extraction threads can log into this
+    # test's capture, so count only the RAG warning under test.
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING
+        and r.getMessage().startswith("RAG not available")
+    ]
+
+
 def _bare():
     agent = ChatAgent.__new__(ChatAgent)
     agent.observers = []
@@ -29,7 +40,7 @@ def test_missing_extra_logs_the_exceptions_own_hint_once(caplog):
     with caplog.at_level(logging.WARNING):
         agent._record_rag_failure(exc, missing=True)
         agent._record_rag_failure(exc, missing=True)
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = _rag_warnings(caplog)
     assert len(warnings) == 1
     assert "isn't bundled" in warnings[0]
     assert "pip install -e" not in warnings[0]
@@ -51,7 +62,7 @@ def _real_missing_extra_warning(caplog, monkeypatch, *, frozen, editable_root):
     with caplog.at_level(logging.WARNING):
         assert agent.rag is None
         assert agent.rag is None
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = _rag_warnings(caplog)
     assert len(warnings) == 1
     return warnings[0]
 

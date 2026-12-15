@@ -21,6 +21,7 @@ from gaia.llm.lemonade_client import (
     PROBE_TIMEOUT,
     ContextReloadUnverifiedError,
     InsufficientMemoryError,
+    LemonadeAuthError,
     LemonadeClient,
     LemonadeClientError,
     LemonadeStatus,
@@ -1643,8 +1644,8 @@ class LemonadeManager:
                 prompt=False,
                 auto_download=True,
             )
-        except InsufficientMemoryError:
-            # Already says how much memory is needed; a restart would not help.
+        except (InsufficientMemoryError, LemonadeAuthError):
+            # Each names its own remedy (memory, the server's key); a restart would not help.
             raise
         except Exception as e:
             raise LemonadeClientError(
@@ -1724,6 +1725,21 @@ class LemonadeManager:
             return False
         if own_window_of and not _model_ids_match(model_id, own_window_of):
             # The window is the incoming model's; its load replaces this one.
+            return True
+
+        from gaia.llm.lemonade_choice import is_users_server
+
+        if is_users_server(client.base_url):
+            # "Use mine": the owner picked this window; a reload would evict their load.
+            message = (
+                f"'{model_id}' is loaded on your Lemonade Server at "
+                f"{cls._context_size} tokens; GAIA asks for {min_context_size} "
+                "but does not reload models on your server. Long chats may not "
+                "fit: reload it there with a larger ctx_size if they don't."
+            )
+            cls._log.warning(message)
+            if not quiet:
+                print(f"\n⚠️  {message}", file=sys.stderr, flush=True)
             return True
 
         # Proactive clamp (#2992): the model is already loaded, so its

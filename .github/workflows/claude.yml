@@ -1212,9 +1212,9 @@ jobs:
   # to verify the fix.
   #
   # Self-selecting: Claude triages each bug and picks one outcome. A PR is the
-  # DEFAULT whenever a concrete fix is possible — it opens as a draft when the fix
-  # can't be validated in-job (non-Python/OS-specific/needs hardware) or the agent
-  # isn't fully sure, carrying a manual test plan for a human. Comment-only patches
+  # DEFAULT whenever a concrete fix is possible — it opens ready for review; when the
+  # fix can't be validated in-job (non-Python/OS-specific/needs hardware) or the agent
+  # isn't fully sure, its test plan says so and carries the manual steps for a human. Comment-only patches
   # are a rare exception, and declining is for bugs with no testable fix. PRs that
   # the job CAN validate must pass lint + unit tests (PHASE 3) before opening.
   #
@@ -1346,7 +1346,7 @@ jobs:
       - name: Attempt auto-fix
         if: steps.existing.outputs.pr == ''
         id: claude   # referenced by the Notify step's execution_file check below
-        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c  # v1.0.290
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         with:
           # Prefer subscription OAuth, fall back to API key — see "Authentication" in the file header.
           anthropic_api_key: ${{ steps.claude_account.outputs.account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -1468,21 +1468,22 @@ jobs:
             ## PHASE 1.5: ROUTING (pick exactly one outcome)
 
             **The default is A.** If you can write a concrete fix, open a PR — do NOT post the
-            patch as a comment and leave the developer to turn it into a PR by hand. A draft PR
-            is the tool for "fix is ready but a human must validate / sign off."
+            patch as a comment and leave the developer to turn it into a PR by hand. A PR whose
+            test plan names the manual check is the tool for "fix is ready but a human must
+            validate / sign off."
 
             **A — PR (the default):** root cause is locatable and you can write a targeted,
             low-risk fix → go to PHASE 2. This holds EVEN IF you can't fully validate the fix in
             this job (non-Python code, OS-specific, needs hardware/Lemonade/a live install) and
-            EVEN IF you are not fully confident it is correct — open it as a draft PR (PHASE 4)
-            and carry the manual validation / your open questions in the test plan for a human
-            to run. Uncertainty and un-runnable validation are reasons to mark the PR DRAFT,
-            not reasons to avoid opening one.
+            EVEN IF you are not fully confident it is correct — open the PR (PHASE 4) and carry
+            the manual validation / your open questions in the test plan for a human to run.
+            Uncertainty and un-runnable validation belong in the test plan; they are not
+            reasons to avoid opening one.
             **B — PROPOSE (rare exception):** only when a PR genuinely cannot be opened cleanly
             — e.g. the change is so large or speculative it spans many files and would be noise
             as a diff (that is usually really a DECLINE), or you can describe the fix but cannot
             actually implement it in-repo. Neither "I can't run the final check myself" nor "I'm
-            not 100% sure it's correct" qualifies — both are draft PRs (outcome A). When B truly
+            not 100% sure it's correct" qualifies — both are PRs (outcome A). When B truly
             applies, post ONE issue comment (write to /tmp/propose.md first, then
             `gh issue comment ${{ env.ISSUE_NUMBER }} --body-file /tmp/propose.md`)
             with: one-sentence root cause (`file.py:line`), a fenced ```diff block of the
@@ -1556,7 +1557,7 @@ jobs:
             fine. Do the validation you CAN (read the change back carefully; run any applicable
             check), then carry the real repro into the PR's manual test plan. Being unable to
             run the final repro here is normal for these fixes and is NOT a reason to abandon or
-            downgrade to a comment — proceed to Phase 4 and open the PR (as a draft, per PHASE 4).
+            downgrade to a comment — proceed to Phase 4 and open the PR.
 
             ## PHASE 4: HAND OVER THE PR
 
@@ -1567,13 +1568,7 @@ jobs:
             1. `/tmp/autofix/pr-title.txt` — one line, conventional commits:
                `fix(<scope>): <description>`
 
-            2. `/tmp/autofix/draft` — `yes` whenever the fix needs a human before merge — i.e. it
-               could NOT be fully validated in this job (non-Python code, OS-specific, needs
-               hardware/Lemonade/a live install) OR you are not fully confident it's correct.
-               Otherwise `no`. A draft PR with open questions is still far more useful than a
-               comment patch.
-
-            3. `/tmp/autofix/pr-body.md` — part 1 (the summary + the Test plan)
+            2. `/tmp/autofix/pr-body.md` — part 1 (the summary + the Test plan)
                stays VISIBLE; deep implementation detail goes in the collapsed part 2:
                ```
                <1 paragraph: before-state (what was broken), after-state (what now works).
@@ -1606,7 +1601,7 @@ jobs:
                > <platform/hardware> by <concrete steps> before merging.
                ```
 
-            4. `/tmp/autofix/issue-comment.md` — the follow-up comment, so the developer who
+            3. `/tmp/autofix/issue-comment.md` — the follow-up comment, so the developer who
                reported the bug knows the fix exists and how to test it. Don't post it yourself;
                the step that opens the PR posts it under a line linking the PR.
 
@@ -1621,12 +1616,12 @@ jobs:
                4. Confirm the error no longer occurs
 
                <If fully CI-validated:> The PR includes passing lint and unit tests.
-               <If it needs manual validation:> The PR is a draft — lint and unit tests pass
+               <If it needs manual validation:> Lint and unit tests pass
                (no Python regression), but the fix itself needs manual validation on
                <platform>; steps above. A maintainer can validate and merge.
                ```
 
-            5. **Write the outcome file** (`Outcome: A`), then stop.
+            4. **Write the outcome file** (`Outcome: A`), then stop.
 
             ## HARD CONSTRAINTS (non-negotiable)
 
@@ -1643,7 +1638,7 @@ jobs:
               If you see that error, abandon as in PHASE 3 and quote it.
             - This JOB must never execute against the Lemonade server, AMD hardware, or external
               services — do not run them here. This does NOT bar fixing bugs that need those to
-              validate: open the PR (as a draft) and put that validation in the manual test plan
+              validate: open the PR and put that validation in the manual test plan
               for a human to run (see PHASE 1 / 1.5 / 4).
             - SECURITY issues: do NOT fix and do NOT post details. Comment only "🔒 This looks
               like a security issue — please open a private security advisory" and tag
@@ -1825,10 +1820,8 @@ jobs:
               exit 1
             fi
           fi
-          draft=""
-          if [ "$(cat "$FIX_DIR/draft")" = yes ]; then draft="--draft"; fi
           url=$(gh pr create --repo "$REPO" --base main --head "$branch" \
-            --title "$(cat "$FIX_DIR/pr-title.txt")" --body-file "$FIX_DIR/pr-body.md" ${draft:+"$draft"})
+            --title "$(cat "$FIX_DIR/pr-title.txt")" --body-file "$FIX_DIR/pr-body.md")
           pr=${url##*/}
           { printf 'Opened #%s with a fix.\n\n' "$pr"; cat "$FIX_DIR/issue-comment.md"; } > "$RUNNER_TEMP/issue-comment.md"
           gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body-file "$RUNNER_TEMP/issue-comment.md"

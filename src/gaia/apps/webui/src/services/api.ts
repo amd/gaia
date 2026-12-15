@@ -3,7 +3,7 @@
 
 /** API client for GAIA Agent UI backend. */
 
-import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, RunModeId, RunModesView, UsageReport, HarnessUpdate, HarnessView } from '../types';
+import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, CloudPriceList, SpendingReport, ChatSpending, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, UsageReport } from '../types';
 import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
@@ -11,11 +11,14 @@ import { getApiBase } from '../utils/apiBase';
 import { log } from '../utils/logger';
 import { noteBackendAnswer } from '../stores/uiAuthStore';
 import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
+import { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
 
 // -- Helpers -------------------------------------------------------------------
 
 export { parseErrorDetail, parseErrorStatus, parseErrorFields, ApiError, getFriendlyError, UI_HEADER, redactSecrets, apiFetch } from './apiFetch';
 import { parseErrorDetail, parseErrorStatus, parseErrorBody, isBareInternalError, ApiError, getFriendlyError, UI_HEADER, apiFetch } from './apiFetch';
+
+export { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
 
 // -- System --------------------------------------------------------------------
 
@@ -46,6 +49,11 @@ export async function getModelServer(): Promise<ModelServerInfo> {
 /** Save the llama.cpp backend for chat models (`auto` or a name Lemonade offers). */
 export async function setModelServerBackend(backend: string): Promise<ModelServerInfo> {
     return apiFetch<ModelServerInfo>('PUT', '/system/model-server/backend', { backend });
+}
+
+/** Offer backends GAIA hasn't tested, and their models, or stop offering them. */
+export async function setExperimentalBackends(enabled: boolean): Promise<ModelServerInfo> {
+    return apiFetch<ModelServerInfo>('PUT', '/system/model-server/experimental', { enabled });
 }
 
 // -- Settings ------------------------------------------------------------------
@@ -191,133 +199,9 @@ export async function setLemonadeTarget(body: LemonadeTargetBody): Promise<Lemon
     }
 }
 
-// -- AI providers and models (the TUI's /provider) -------------------------------
+// -- AI providers, models, run modes and features (the TUI's /provider) --------
 
-export async function listProviders(): Promise<ProvidersResponse> {
-    return apiFetch('GET', '/providers');
-}
-
-export async function getActiveModel(): Promise<ActiveModel> {
-    return apiFetch('GET', '/providers/active');
-}
-
-/** Register a cloud provider. A blank key keeps the one Lemonade or the OS store already has. */
-export async function connectProvider(
-    provider: string,
-    body: ConnectProviderBody,
-): Promise<ProviderInfo & { remembered: boolean; remember_error: string | null }> {
-    return apiFetch('POST', `/providers/${encodeURIComponent(provider)}/connect`, body);
-}
-
-/** How often a connect held up by an OS credential prompt asks again. */
-export const CONNECT_RETRY_MS = 2000;
-
-/**
- * Connect, waiting out an OS credential-store prompt: a 409 means the OS is
- * still asking the user, so say so and ask again until they answer.
- */
-export async function connectProviderWaitingForOs(
-    provider: string,
-    body: ConnectProviderBody,
-    onWaiting: (message: string) => void,
-    stopped: () => boolean = () => false,
-): Promise<ProviderInfo & { remembered: boolean; remember_error: string | null }> {
-    for (;;) {
-        try {
-            return await connectProvider(provider, body);
-        } catch (err) {
-            if (!(err instanceof ApiError) || err.httpStatus !== 409 || stopped()) throw err;
-            onWaiting(err.detail);
-            await new Promise((resolve) => setTimeout(resolve, CONNECT_RETRY_MS));
-        }
-    }
-}
-
-/** After the user closed the OS key store's unlock prompt: let GAIA ask once more. */
-export async function retryKeyStore(): Promise<{ retrying: boolean }> {
-    return apiFetch('POST', '/providers/key-store/retry');
-}
-
-export async function forgetProviderKey(provider: string): Promise<{ removed: boolean }> {
-    return apiFetch('DELETE', `/providers/${encodeURIComponent(provider)}/key`);
-}
-
-export async function listProviderModels(provider: string): Promise<ProviderModelsResponse> {
-    return apiFetch('GET', `/providers/${encodeURIComponent(provider)}/models`);
-}
-
-export async function getContextChoice(model: string): Promise<ContextChoice> {
-    return apiFetch('GET', `/providers/local/context?model=${encodeURIComponent(model)}`);
-}
-
-/** Remember a context size for a model; null returns it to Automatic. */
-export async function setContextChoice(model: string, ctxSize: number | null): Promise<ContextChoice> {
-    return apiFetch('PUT', '/providers/local/context', { model, ctx_size: ctxSize });
-}
-
-export async function getLocalModelStatus(): Promise<LocalModelStatus> {
-    return apiFetch('GET', '/providers/local/status');
-}
-
-/** Start the model server if stopped, then reload the chat model. */
-export async function restartLocalModel(confirm = false): Promise<{ status: string; model: string; starting_server: boolean }> {
-    return apiFetch('POST', '/providers/local/restart', { confirm });
-}
-
-export async function selectModel(model: string): Promise<ActiveModel> {
-    return apiFetch('POST', '/providers/select', { model });
-}
-
-// -- Run modes: Local or Cloud ---------------------------------------------------
-
-export async function getRunModes(): Promise<RunModesView> {
-    return apiFetch('GET', '/run-modes');
-}
-
-/** Switch to *mode* on its own chat model; refused, with the reason, when that can't run. */
-export async function selectRunMode(mode: RunModeId): Promise<RunModesView> {
-    return apiFetch('POST', '/run-modes/select', { mode });
-}
-
-/** Set a mode's chat model; in the mode in use this switches the model now. */
-export async function updateRunMode(mode: RunModeId, chat: string): Promise<RunModesView> {
-    return apiFetch('PUT', `/run-modes/${mode}`, { chat });
-}
-
-export async function resetRunMode(mode: RunModeId): Promise<RunModesView> {
-    return apiFetch('POST', `/run-modes/${mode}/reset`);
-}
-
-// -- Features: how much of the agent runs ---------------------------------------
-
-export async function getHarness(): Promise<HarnessView> {
-    return apiFetch('GET', '/harness');
-}
-
-/** Refused with 409 while a chat answers or setup runs; applies from the next message. */
-export async function updateHarness(body: HarnessUpdate): Promise<HarnessView> {
-    return apiFetch('PUT', '/harness', body);
-}
-
-export async function postHarnessNotice(): Promise<HarnessView> {
-    return apiFetch('POST', '/harness/notice');
-}
-
-/** Check a pasted Hugging Face link; nothing is saved or downloaded. */
-/** `quant` is a quantization or one of its file names. */
-export async function checkCustomModel(url: string, quant?: string): Promise<CustomModelReport> {
-    return apiFetch('POST', '/providers/local/custom/check', { url, quant: quant || null });
-}
-
-/** Add the model a link names to the local model list (downloads on first use). */
-export async function addCustomModel(url: string, quant?: string): Promise<{ report: CustomModelReport }> {
-    return apiFetch('POST', '/providers/local/custom', { url, quant: quant || null });
-}
-
-/** Remove a model the user added, and its download. */
-export async function removeCustomModel(model: string): Promise<CustomModelRemoved> {
-    return apiFetch('DELETE', `/providers/local/custom/${encodeURIComponent(model)}`);
-}
+export * from './modelsApi';
 
 // -- Cloud prices and spending (#5258) ------------------------------------------
 
@@ -412,8 +296,8 @@ export async function updateSession(id: string, data: { title?: string; title_is
     return apiFetch('PUT', `/sessions/${id}`, data);
 }
 
-export async function deleteSession(id: string): Promise<void> {
-    await apiFetch('DELETE', `/sessions/${id}`);
+export async function deleteSession(id: string, options?: { keepalive?: boolean }): Promise<void> {
+    await apiFetch('DELETE', `/sessions/${id}`, undefined, undefined, undefined, options?.keepalive);
     // Unsent text must not outlive the chat it was typed into.
     clearSavedDraft(chatDraftKey(id));
 }
@@ -603,30 +487,6 @@ export const SEND_WAITING_NOTICE_TEXT = 'Waiting for GAIA to start this answerâ€
 /** An attach replays at once; a slower answer means the backend is stuck or unreachable. */
 export const ATTACH_HEADER_TIMEOUT_MS = 30_000;
 
-/** The stream went silent past STREAM_IDLE_MS; the run may still be going server-side. */
-export class StreamStalledError extends Error {
-    constructor(readonly idleMs: number) {
-        super(`The connection to GAIA went silent for ${Math.round(idleMs / 1000)} s.`);
-        this.name = 'StreamStalledError';
-    }
-}
-
-/** The connection broke after the run started (network switch, proxy reset, restart). */
-export class StreamDroppedError extends Error {
-    /** `unreachable`: the request never reached GAIA, so nothing there is still answering. */
-    constructor(readonly cause: unknown, readonly unreachable = false) {
-        super(`The connection to GAIA was cut: ${cause instanceof Error ? cause.message : String(cause)}`);
-        this.name = 'StreamDroppedError';
-    }
-}
-
-/** The backend never started answering the request. */
-export class StreamTimeoutError extends Error {
-    constructor(readonly endpoint: 'send' | 'attach', readonly timeoutMs: number) {
-        super(`GAIA did not start answering within ${Math.round(timeoutMs / 1000)} s.`);
-        this.name = 'StreamTimeoutError';
-    }
-}
 
 /** Bound the wait for response headers, and say so when it runs long. */
 function watchHeaders(
@@ -888,8 +748,10 @@ export async function listDocuments(): Promise<{ documents: Document[]; total: n
     return apiFetch('GET', '/documents');
 }
 
-export async function uploadDocumentByPath(filepath: string): Promise<Document> {
-    return apiFetch('POST', '/documents/upload-path', { filepath });
+/** Away from the PC, the file must be in the folders of the chat `sessionId` names. */
+export async function uploadDocumentByPath(filepath: string, sessionId?: string | null): Promise<Document> {
+    const params = withChat(new URLSearchParams(), sessionId).toString();
+    return apiFetch('POST', `/documents/upload-path${params ? `?${params}` : ''}`, { filepath });
 }
 
 function uploadError(status: number, errorText: string): ApiError {
@@ -940,14 +802,8 @@ export async function deleteDocument(id: string): Promise<void> {
     return apiFetch('DELETE', `/documents/${id}`);
 }
 
-/** How far a running index has got: PDF pages read, then chunks embedded. */
-export interface IndexProgress {
-    /** `starting`: waiting for GAIA's model server to start, at launch. */
-    phase: 'starting' | 'reading' | 'embedding';
-    done: number;
-    /** Null when the count isn't known upfront (e.g. pages of a non-PDF). */
-    total: number | null;
-}
+import type { IndexProgress } from '../utils/documentLibrary.core';
+export type { IndexProgress };
 
 export async function getDocumentStatus(id: string): Promise<{
     id: string;
@@ -963,10 +819,12 @@ export async function getDocumentStatus(id: string): Promise<{
 /**
  * Where a library document opens, at `page` when given. Absolute, so it opens
  * the same in a browser tab and, from the desktop app's file:// page, in the
- * system browser (the shell hands http links to it).
+ * system browser (the shell hands http links to it). Away from the PC only the
+ * chat `sessionId` names may open its documents.
  */
-export function documentFileUrl(id: string, page?: number): string {
+export function documentFileUrl(id: string, sessionId?: string | null, page?: number): string {
     const url = new URL(`${getApiBase()}/documents/${encodeURIComponent(id)}/file`, window.location.href);
+    if (sessionId) url.searchParams.set('session_id', sessionId);
     if (page) url.hash = `page=${page}`;
     return url.href;
 }
@@ -989,13 +847,21 @@ export async function detachDocument(sessionId: string, documentId: string): Pro
 
 // -- File Browser -----------------------------------------------------------------
 
-export async function browseFiles(path?: string): Promise<BrowseResponse> {
-    const params = path ? `?path=${encodeURIComponent(path)}` : '';
-    return apiFetch('GET', `/files/browse${params}`);
+/** On a paired device, file reads name the chat and see only its folders. */
+function withChat(params: URLSearchParams, sessionId?: string | null): URLSearchParams {
+    if (sessionId) params.set('session_id', sessionId);
+    return params;
 }
 
-export async function indexFolder(folderPath: string, recursive: boolean = true): Promise<IndexFolderResponse> {
-    return apiFetch('POST', '/documents/index-folder', { folder_path: folderPath, recursive });
+export async function browseFiles(path?: string, sessionId?: string | null): Promise<BrowseResponse> {
+    const params = withChat(new URLSearchParams(path ? { path } : {}), sessionId).toString();
+    return apiFetch('GET', `/files/browse${params ? `?${params}` : ''}`);
+}
+
+/** Away from the PC, the folder must be in the folders of the chat `sessionId` names. */
+export async function indexFolder(folderPath: string, recursive: boolean = true, sessionId?: string | null): Promise<IndexFolderResponse> {
+    const params = withChat(new URLSearchParams(), sessionId).toString();
+    return apiFetch('POST', `/documents/index-folder${params ? `?${params}` : ''}`, { folder_path: folderPath, recursive });
 }
 
 export async function openFileOrFolder(path: string, reveal: boolean = true, sessionId?: string): Promise<{ status: string; path: string }> {
@@ -1077,7 +943,7 @@ export function uploadMedia(file: File, onProgress: (percent: number) => void, s
 
 // -- File Search & Preview ----------------------------------------------------------
 
-export async function searchFiles(query: string, fileTypes?: string, maxResults?: number): Promise<{
+export async function searchFiles(query: string, fileTypes?: string, maxResults?: number, sessionId?: string | null): Promise<{
     results: Array<{ name: string; path: string; size: number; size_display: string; extension: string; modified: string; directory: string }>;
     total: number;
     query: string;
@@ -1087,10 +953,10 @@ export async function searchFiles(query: string, fileTypes?: string, maxResults?
     const params = new URLSearchParams({ query });
     if (fileTypes) params.set('file_types', fileTypes);
     if (maxResults) params.set('max_results', String(maxResults));
-    return apiFetch('GET', `/files/search?${params}`);
+    return apiFetch('GET', `/files/search?${withChat(params, sessionId)}`);
 }
 
-export async function previewFile(path: string, lines?: number): Promise<{
+export async function previewFile(path: string, lines?: number, sessionId?: string | null): Promise<{
     path: string;
     name: string;
     size: number;
@@ -1105,7 +971,7 @@ export async function previewFile(path: string, lines?: number): Promise<{
 }> {
     const params = new URLSearchParams({ path });
     if (lines) params.set('lines', String(lines));
-    return apiFetch('GET', `/files/preview?${params}`);
+    return apiFetch('GET', `/files/preview?${withChat(params, sessionId)}`);
 }
 
 // -- Mobile Access / Tunnel -------------------------------------------------------
