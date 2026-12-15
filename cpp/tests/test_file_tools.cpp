@@ -358,6 +358,49 @@ TEST_F(FileToolsTest, FileWriteAndEdit_RelativePathReturnsAbsolutePath) {
     EXPECT_EQ(readFile((tempDir_ / "rel_notes.md").string()), "hello gaia\n");
 }
 
+TEST_F(FileToolsTest, FileWrite_RefusesARelativePathThatRepeatsTheWorkingFolder) {
+    const fs::path work = tempDir_ / "todo-3" / "work";
+    fs::create_directories(work);
+    struct CwdGuard {
+        fs::path prev = fs::current_path();
+        explicit CwdGuard(const fs::path& dir) { fs::current_path(dir); }
+        ~CwdGuard() {
+            std::error_code ec;
+            fs::current_path(prev, ec);
+        }
+    } cwd(work);
+
+    for (const std::string path : {"todo-3/work/summary.md", "work/summary.md"}) {
+        json result = FileIOTools::fileWrite().callback({{"path", path}, {"content", "notes\n"}});
+        ASSERT_TRUE(result.contains("error")) << path << ": " << result.dump();
+        const std::string error = result["error"].get<std::string>();
+        EXPECT_NE(error.find("Nothing was written"), std::string::npos) << error;
+        EXPECT_NE(error.find((fs::current_path() / "summary.md").u8string()), std::string::npos) << error;
+        EXPECT_FALSE(fs::exists(work / "todo-3")) << path;
+        EXPECT_FALSE(fs::exists(work / "work")) << path;
+        EXPECT_NE(error.find("absolute path"), std::string::npos) << "a wanted subfolder stays reachable: " << error;
+    }
+
+    // A same-named subfolder the model does want (mysite/mysite/) is written by its absolute path.
+    json nested =
+        FileIOTools::fileWrite().callback({{"path", (work / "work" / "settings.py").u8string()}, {"content", "x"}});
+    ASSERT_FALSE(nested.contains("error")) << nested.dump();
+    EXPECT_TRUE(fs::exists(work / "work" / "settings.py"));
+    fs::remove_all(work / "work");
+
+    json plain = FileIOTools::fileWrite().callback({{"path", "summary.md"}, {"content", "notes\n"}});
+    ASSERT_FALSE(plain.contains("error")) << plain.dump();
+    EXPECT_TRUE(fs::exists(work / "summary.md"));
+
+    json other = FileIOTools::fileWrite().callback({{"path", "drafts/work/a.md"}, {"content", "x"}});
+    ASSERT_FALSE(other.contains("error")) << other.dump();
+
+    fs::create_directories(work / "work");
+    json existing = FileIOTools::fileWrite().callback({{"path", "work/b.md"}, {"content", "x"}});
+    ASSERT_FALSE(existing.contains("error")) << existing.dump();
+    EXPECT_TRUE(fs::exists(work / "work" / "b.md"));
+}
+
 TEST_F(FileToolsTest, FileWrite_EmptyPath) {
     ToolInfo tool = FileIOTools::fileWrite();
     json result = tool.callback({{"path", ""}, {"content", "data"}});
