@@ -364,7 +364,7 @@ def test_run_switches_together_all_reach_gaiacpp_before_the_prompt(
         "--json-schema": '{"type":"object"}',
         "--disallowed-tools": "search_web",
         "--allowed-tools": "file_*",
-        "--max-turn-seconds": "90",
+        "--time-limit": "90",
         "--max-turn-tokens": "20000",
     }
     for flag, value in pairs.items():
@@ -389,9 +389,11 @@ def test_allowed_tools_reach_gaiacpp_as_one_list(monkeypatch, gaiacpp, started):
     ]
 
 
-def test_time_limit_reaches_gaiacpp_as_its_turn_seconds(monkeypatch, gaiacpp, started):
+def test_time_limit_reaches_gaiacpp_as_its_own_time_limit(
+    monkeypatch, gaiacpp, started
+):
     assert _main(monkeypatch, ["-p", "hi", "--time-limit", "120"]) == 0
-    assert started == [[str(gaiacpp), "-p", "--max-turn-seconds", "120", "--", "hi"]]
+    assert started == [[str(gaiacpp), "-p", "--time-limit", "120", "--", "hi"]]
 
 
 def test_max_turn_tokens_zero_reaches_gaiacpp_to_lift_a_settings_limit(
@@ -757,14 +759,23 @@ def test_a_gaiacpp_switch_that_is_not_for_p_is_refused_by_name(
     assert started == []
 
 
-def test_time_limit_with_max_turn_seconds_is_a_usage_error(
-    monkeypatch, gaiacpp, started, capsys
+def test_time_limit_with_max_turn_seconds_reaches_gaiacpp_as_two_limits(
+    monkeypatch, gaiacpp, started
 ):
-    argv = ["-p", "hi", "--time-limit", "60", "--max-turn-seconds", "30"]
-    assert _main(monkeypatch, argv) == 2
-    err = capsys.readouterr().err
-    assert "--time-limit and --max-turn-seconds set the same limit" in err
-    assert started == []
+    argv = ["-p", "hi", "--time-limit", "60", "--max-turn-seconds", "90"]
+    assert _main(monkeypatch, argv) == 0
+    assert started == [
+        [
+            str(gaiacpp),
+            "-p",
+            "--time-limit",
+            "60",
+            "--max-turn-seconds",
+            "90",
+            "--",
+            "hi",
+        ]
+    ]
 
 
 def test_max_turn_seconds_alone_reaches_gaiacpp_once(monkeypatch, gaiacpp, started):
