@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "gaia/export.h"
 #include "text_util.h"
 
 namespace gaia::detail {
@@ -20,11 +21,11 @@ struct ShellWords {
 
 /// Words by segment: any shell's operators end a command, `$(` and backquotes open one, and a
 /// redirection's target is set aside. Quotes are removed and nothing is expanded.
-ShellWords shellWords(const std::string& command);
+GAIA_API ShellWords shellWords(const std::string& command);
 
 /// Where the program of `segment` is, past variable settings, wrappers (sudo, env, xargs) and
 /// their options; segment.size() when it names none.
-size_t programIndex(const std::vector<std::string>& segment);
+GAIA_API size_t programIndex(const std::vector<std::string>& segment);
 
 /// What a read of many files at once takes in.
 struct FolderWideRead {
