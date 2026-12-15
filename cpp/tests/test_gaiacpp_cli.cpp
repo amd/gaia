@@ -3164,22 +3164,62 @@ TEST_F(GaiacppCli, SkillsListIncludesBundledStarterSkillsOnCleanHome) {
 }
 #endif
 
-TEST_F(GaiacppCli, PrintModeResolvesExplicitHybridModel) {
-    bench::MockLlmServer mock;
-    mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("from hybrid")}}})}}.dump());
-    const fs::path cfg = dir_ / "gaia-config.json";
-    std::ofstream(cfg) << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
-    std::string bin = GAIACPP_BIN;
-    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
-    auto env = isolated();
-    env["GAIA_CONFIG_FILE"] = cfg.string();
-    const std::string cmd = bin + " -p hi -m hybrid --base-url " + mock.baseUrl() +
-                            " --native-tools always --output-format json --no-memory --no-skills --no-web";
-    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
-    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
-    EXPECT_EQ(json::parse(r.stdout_output)["result"], "from hybrid");
-    ASSERT_EQ(mock.receivedBodies().size(), 1u);
-    EXPECT_EQ(json::parse(mock.receivedBodies()[0]).value("model", ""), "amd.CustomCheap");
+// -p with "hybrid" asks the classifier about the prompt, then answers on the model it picks,
+// saying which on stderr and in the JSON's route.
+TEST_F(GaiacppCli, PrintModeRoutesAHybridRun) {
+    std::vector<std::string> lastBodies;
+    const auto run = [&](const json& label, const std::string& answer, json& out, std::string& err) {
+        bench::MockLlmServer mock;
+        mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","downloaded":true},
+            {"id":"amd.Strong","recipe":"cloud","labels":["cloud","chat"]}]})");
+        mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer(label.dump())}}})}}.dump());
+        mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer(answer)}}})}}.dump());
+        const fs::path cfg = dir_ / "gaia-config.json";
+        std::ofstream(cfg) << json{{"hybrid_cheap_model", "Qwen4-35B-A3B-GGUF"},
+                                   {"hybrid_strong_model", "amd.Strong"},
+                                   {"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "low"}}}}
+                                  .dump();
+        std::string bin = GAIACPP_BIN;
+        if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+        auto env = isolated();
+        env["GAIA_CONFIG_FILE"] = cfg.string();
+        const std::string cmd = bin + " -p hi -m hybrid --base-url " + mock.baseUrl() +
+                                " --native-tools always --output-format json --no-memory --no-skills --no-web";
+        const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        out = json::parse(r.stdout_output);
+        err = r.stderr_output;
+        std::vector<std::string> models;
+        lastBodies = mock.receivedBodies();
+        for (const auto& body : lastBodies) models.push_back(json::parse(body).value("model", ""));
+        return models;
+    };
+    json out;
+    std::string err;
+    auto models = run({{"kind", "write_prose"}, {"difficulty", 1}, {"stakes", "low"}}, "from cheap", out, err);
+    EXPECT_EQ(out["result"], "from cheap");
+    EXPECT_EQ(models, (std::vector<std::string>{"Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-GGUF"}));
+    EXPECT_EQ(out["model"], "Qwen4-35B-A3B-GGUF");
+    EXPECT_EQ(json::parse(lastBodies.back()).value("reasoning_effort", ""), "low") << "the cheap model's own level";
+    EXPECT_EQ(out["route"].value("kind", ""), "write_prose");
+    EXPECT_NE(err.find("hybrid runs this turn on Qwen4-35B-A3B-GGUF (write_prose, difficulty 1, low stakes)"),
+              std::string::npos)
+        << err;
+
+    models = run({{"kind", "change_code"}, {"difficulty", 5}, {"stakes", "high"}}, "from strong", out, err);
+    EXPECT_FALSE(json::parse(lastBodies.back()).contains("reasoning_effort"))
+        << "the strong model runs at its own thinking level, not the cheap model's: " << lastBodies.back();
+    EXPECT_EQ(out["result"], "from strong");
+    EXPECT_EQ(models, (std::vector<std::string>{"Qwen4-35B-A3B-GGUF", "amd.Strong"}));
+    EXPECT_EQ(out["route"].value("model", ""), "amd.Strong");
+
+    // A label that can't be read: strong, with the fix worded for the command line.
+    models = run({{"kind", "poetry"}}, "strong by default", out, err);
+    EXPECT_EQ(models.back(), "amd.Strong");
+    EXPECT_FALSE(out["route"].value("classified", true));
+    EXPECT_NE(err.find("`gaia config set hybrid_classifier_model <model id>`"), std::string::npos) << err;
+    EXPECT_EQ(out["route"].value("fix", "").find("config.json in your GAIA folder"), std::string::npos)
+        << out["route"].dump();
 }
 
 // Opening a link, rewriting or deleting a memory, and running git in a repository whose settings name a

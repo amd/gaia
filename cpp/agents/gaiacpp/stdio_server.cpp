@@ -206,6 +206,13 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       acceptEdits_(options_.acceptEdits),
       workspace_(options_.workspace) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
+    if (options_.hybrid) {
+        hybrid_ = std::make_unique<HybridRouter>(
+            HybridSettings::load(),
+            [this](const json& body, int timeoutSec) { return agent_.lemonade().chatCompletions(body, timeoutSec); },
+            [this](const std::string& model) { agent_.lemonade().refuseUnderLocalOnly(model); });
+        hybrid_->stopped = [this] { return cancelled_.load(); };
+    }
     if (options_.confirmTimeout.count() <= 0) {
         throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
                                     std::to_string(options_.confirmTimeout.count()));
@@ -689,9 +696,20 @@ json StdioServer::runModelCommand(const std::string& arg) {
         return {{"type", "error"}, {"detail", "Could not switch to " + arg + ". " + listError + " The model was not changed."}};
     }
     std::string wanted = arg;
+    std::unique_ptr<HybridRouter> router;
     if (isHybridModel(arg)) {
         try {
-            wanted = resolveHybridModel(arg);
+            router = std::make_unique<HybridRouter>(
+                HybridSettings::load(),
+                [this](const json& body, int timeoutSec) { return agent_.lemonade().chatCompletions(body, timeoutSec); },
+                [this](const std::string& model) { agent_.lemonade().refuseUnderLocalOnly(model); });
+            // As a turn would: Local only refuses a cloud model before the switch, not at the first message.
+            for (const auto& model : {router->settings().cheapModel, router->settings().strongModel,
+                                      router->settings().classifierModel}) {
+                agent_.lemonade().refuseUnderLocalOnly(model);
+            }
+            router->stopped = [this] { return cancelled_.load(); };
+            wanted = router->settings().cheapModel;
         } catch (const std::exception& e) {
             return {{"type", "error"}, {"detail", e.what()}};
         }
@@ -710,15 +728,28 @@ json StdioServer::runModelCommand(const std::string& arg) {
                 {"detail", "Unknown model '" + arg + "'. Models this server can run now: " +
                                (names.empty() ? std::string("(none downloaded)") : names) + "."}};
     }
-    std::string nextEffort = options_.launchEffort;
-    if (nextEffort.empty()) {
-        try {
-            nextEffort = savedThinkingLevel(target);
-        } catch (const std::exception& e) {
-            return {{"type", "error"}, {"detail", e.what()}};
-        }
+    try {
+        useModel(target);
+    } catch (const std::exception& e) {
+        return {{"type", "error"}, {"detail", e.what()}};
     }
-    AgentConfig cfg = current;
+    hybrid_ = std::move(router);  // a model picked by name stops routing
+    if (hybrid_) {
+        return {{"type", "final"},
+                {"answer", "Switched to **hybrid**: each turn runs on `" + hybrid_->settings().cheapModel + "` or `" +
+                               hybrid_->settings().strongModel + "`."}};
+    }
+    const AgentConfig now = agent_.config();
+    const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
+                                                                  : agent_.resolveCloudProvider(now);
+    return {{"type", "final"},
+            {"answer", "Switched to **" + target + "** " +
+                           (provider.empty() ? "(runs on this PC)." : "(cloud: chat is sent to " + provider + ").")}};
+}
+
+void StdioServer::useModel(const std::string& target) {
+    const std::string nextEffort = options_.launchEffort.empty() ? savedThinkingLevel(target) : options_.launchEffort;
+    AgentConfig cfg = agent_.config();
     cfg.modelId = target;
     cfg.reasoningEffort = nextEffort;
     const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
@@ -728,9 +759,23 @@ json StdioServer::runModelCommand(const std::string& arg) {
     agent_.setConfig(cfg);
     agent_.rebuildSystemPrompt();
     write(statusEvent());
-    return {{"type", "final"},
-            {"answer", "Switched to **" + target + "** " +
-                           (provider.empty() ? "(runs on this PC)." : "(cloud: chat is sent to " + provider + ").")}};
+}
+
+std::optional<RouteDecision> StdioServer::routeTurn(const std::string& query) {
+    if (!hybrid_) return std::nullopt;
+    const RouteDecision d = hybrid_->decide(query);
+    if (!d.notice.empty()) write({{"type", "status"}, {"message", d.notice}});
+    if (d.model != agent_.config().modelId) {
+        try {
+            useModel(d.model);
+        } catch (const std::exception& e) {
+            const std::string why = explainHybridRouteFailure(hybrid_->settings(), d.model, e);
+            if (why.empty()) throw;
+            throw HybridModelError(why);
+        }
+    }
+    hybrid_->ran(d);
+    return d;
 }
 
 void StdioServer::resizeUnsetWindow(AgentConfig& cfg, bool cloud) const {
@@ -834,6 +879,7 @@ json StdioServer::memoryDump() {
 // A fresh conversation starts with nothing pre-approved: the "always" answers went with the old one.
 void StdioServer::clearConversation() {
     agent_.clearHistory();
+    if (hybrid_) hybrid_->reset();  // a new conversation is routed afresh
     grants_->clearAll();
     if (transcript_) transcript_->clear();
     listing([](SessionIndex& index) { index.cleared(); });
@@ -842,6 +888,7 @@ void StdioServer::clearConversation() {
 void StdioServer::runQuery(const std::string& query, bool events) {
     json terminal;
     std::optional<json> turn;  // an agent turn's result: the library writes its terminal event
+    std::optional<RouteDecision> route;  // a hybrid session's pick for this turn
     try {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -874,6 +921,7 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                 terminal = runSkillsCommand(at == std::string::npos ? "" : trimmed.substr(at));
             } else {
                 declinedPaths_.clear();
+                route = routeTurn(query);
                 // One turn's level never carries into the next: with none at launch, the level
                 // saved for this model in Settings.
                 if (options_.launchEffort.empty()) {
@@ -909,7 +957,9 @@ void StdioServer::runQuery(const std::string& query, bool events) {
             }
         }
     } catch (const std::exception& e) {
-        terminal = {{"type", "error"}, {"detail", e.what()}};
+        const bool stopped = cancelled_.load();
+        // A stop that ended the turn before it ran (the hybrid label, say) is a stop, not a failure.
+        terminal = stopped && !turn ? json{{"type", "final"}, {"answer", ""}} : json{{"type", "error"}, {"detail", e.what()}};
     } catch (...) {
         // Anything else would end the process and the session with it.
         terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}};
@@ -940,7 +990,15 @@ void StdioServer::runQuery(const std::string& query, bool events) {
         waiting = waitingOwed_;
         waitingOwed_ = false;
     }
-    if (turn) events_->emitRunResult(*turn);
+    std::string routedFailure;  // a routed model's failure, naming the hybrid setting that chose it
+    if (turn && route && hybrid_ && turn->value("status", "") == "error") {
+        std::string told = turn->value("result", "");
+        const std::string llmError = "LLM error: ";
+        if (const size_t at = told.find(llmError); at != std::string::npos) told = told.substr(at + llmError.size());
+        routedFailure = explainHybridRouteFailure(hybrid_->settings(), route->model, std::runtime_error(told));
+    }
+    if (!routedFailure.empty()) events_->emitRunError(routedFailure);
+    else if (turn) events_->emitRunResult(*turn);  // the routed model went out in the status ping
     else write(terminal);
     if (waiting && agent_.eventInbox()->hasPending()) eventsWaiting();
 }

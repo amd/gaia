@@ -7395,55 +7395,86 @@ TEST_F(GaiacppSidecar, CleanHomeListsBundledSkillsAndRunsResearch) {
 }
 #endif
 
-TEST_F(GaiacppSidecar, HybridModelInQueryResolvesAndEmitsRoute) {
+// A classifier label the mock model server answers with.
+std::string hybridLabel(const std::string& kind, int difficulty, const std::string& stakes) {
+    return reply(json{{"kind", kind}, {"difficulty", difficulty}, {"stakes", stakes}, {"reason", "test"}}.dump());
+}
+
+// "hybrid" asks its classifier first, then runs the turn where the label sends it; a chat the
+// classifier once sent to the strong model stays there.
+TEST_F(GaiacppSidecar, HybridModelRoutesEachTurnAndEmitsTheRoute) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
-    // 1. No hybrid_cheap_model configured: falls back to GAIA's default hybrid cheap model.
-    mock().pushResponse(answerReply("From default hybrid."));
-    Turn t1(port_, queryBody("r-hyb-1", "hello", {{"session_id", "s-hyb"}, {"model", "hybrid"}}));
+    // 1. No hybrid settings: GAIA's defaults. A low-stakes question runs on the cheap model.
+    mock().pushResponse(hybridLabel("answer_question", 1, "low"));
+    mock().pushResponse(answerReply("From the cheap model."));
+    Turn t1(port_, queryBody("r-hyb-1", "What is DNS?", {{"session_id", "s-hyb"}, {"model", "hybrid"}}));
     ASSERT_TRUE(t1.waitDone()) << t1.describe();
-    ASSERT_EQ(t1.status(), 200) << t1.describe();
     expectSingleTerminal(t1.events(), "final");
     const json f1 = t1.events().back();
-    EXPECT_EQ(f1.value("answer", ""), "From default hybrid.");
+    EXPECT_EQ(f1.value("answer", ""), "From the cheap model.");
     ASSERT_TRUE(f1.contains("route") && f1["route"].is_object()) << f1.dump();
     EXPECT_EQ(f1["route"].value("model", ""), "amd.DeepSeek-V4.1-Flash");
-    ASSERT_EQ(mock().receivedBodies().size(), 1u);
-    EXPECT_EQ(json::parse(mock().receivedBodies()[0]).value("model", ""), "amd.DeepSeek-V4.1-Flash");
+    EXPECT_TRUE(f1["route"].value("classified", false));
+    EXPECT_EQ(f1["route"].value("kind", ""), "answer_question");
+    ASSERT_EQ(mock().receivedBodies().size(), 2u);
+    const json asked = json::parse(mock().receivedBodies()[0]);
+    EXPECT_EQ(asked.value("model", ""), "amd.DeepSeek-V4.1-Flash") << "the classifier defaults to the cheap model";
+    EXPECT_EQ(asked["response_format"].value("type", ""), "json_object");
+    EXPECT_FALSE(asked.contains("tools"));
+    EXPECT_EQ(json::parse(mock().receivedBodies()[1]).value("model", ""), "amd.DeepSeek-V4.1-Flash");
     for (const auto& body : mock().receivedLoadBodies()) {
         EXPECT_NE(json::parse(body).value("model_name", ""), "hybrid");
     }
 
-    // 2. Custom hybrid_cheap_model in config.json (case/whitespace insensitive " Hybrid ").
-    std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "fireworks.glm-5p3-flash"}}.dump();
-    mock().pushResponse(reply("From custom hybrid."));
-    Turn t2(port_, queryBody("r-hyb-2", "second turn", {{"session_id", "s-hyb"}, {"model", " Hybrid "}}));
+    // 2. Custom models. High-stakes work goes strong, and the chat stays there.
+    std::ofstream(root_ / "home" / "config.json")
+        << json{{"hybrid_cheap_model", "mock-cheap"}, {"hybrid_strong_model", "mock-strong"}}.dump();
+    mock().pushResponse(hybridLabel("find_defects", 4, "high"));
+    mock().pushResponse(answerReply("From the strong model."));
+    Turn t2(port_, queryBody("r-hyb-2", "Review this patch", {{"session_id", "s-hyb"}, {"model", " Hybrid "}}));
     ASSERT_TRUE(t2.waitDone()) << t2.describe();
-    ASSERT_EQ(t2.status(), 200) << t2.describe();
     expectSingleTerminal(t2.events(), "final");
-    const json f2 = t2.events().back();
-    EXPECT_EQ(f2.value("answer", ""), "From custom hybrid.");
-    ASSERT_TRUE(f2.contains("route") && f2["route"].is_object()) << f2.dump();
-    EXPECT_EQ(f2["route"].value("model", ""), "fireworks.glm-5p3-flash");
-    ASSERT_EQ(mock().receivedBodies().size(), 2u);
-    EXPECT_EQ(json::parse(mock().receivedBodies()[1]).value("model", ""), "fireworks.glm-5p3-flash");
+    EXPECT_EQ(t2.events().back()["route"].value("model", ""), "mock-strong");
+    ASSERT_EQ(mock().receivedBodies().size(), 4u);
+    EXPECT_EQ(json::parse(mock().receivedBodies()[2]).value("model", ""), "mock-cheap");
+    EXPECT_EQ(json::parse(mock().receivedBodies()[3]).value("model", ""), "mock-strong");
 
-    // 3. Switching back to a concrete model on the same session must not leak a stale route.
-    mock().pushResponse(answerReply("Concrete model."));
-    Turn t3(port_, queryBody("r-hyb-3", "third turn", {{"session_id", "s-hyb"}, {"model", "mock-model"}}));
+    mock().pushResponse(answerReply("Still strong."));
+    Turn t3(port_, queryBody("r-hyb-3", "Now a haiku", {{"session_id", "s-hyb"}, {"model", "hybrid"}}));
     ASSERT_TRUE(t3.waitDone()) << t3.describe();
-    ASSERT_EQ(t3.status(), 200) << t3.describe();
     expectSingleTerminal(t3.events(), "final");
-    EXPECT_FALSE(t3.events().back().contains("route")) << t3.events().back().dump();
+    EXPECT_EQ(t3.events().back()["route"].value("model", ""), "mock-strong");
+    EXPECT_TRUE(t3.events().back()["route"].value("sticky", false));
+    ASSERT_EQ(mock().receivedBodies().size(), 5u) << "a sticky chat asks no classifier";
 
-    // 4. Self-referential hybrid_cheap_model fails loudly without calling Lemonade.
-    std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "hybrid"}}.dump();
-    Turn t4(port_, queryBody("r-hyb-4", "bad config", {{"session_id", "s-hyb"}, {"model", "hybrid"}}));
+    // 3. A concrete model on the same chat carries no route.
+    mock().pushResponse(answerReply("Concrete model."));
+    Turn t4(port_, queryBody("r-hyb-4", "third turn", {{"session_id", "s-hyb"}, {"model", "mock-model"}}));
     ASSERT_TRUE(t4.waitDone()) << t4.describe();
-    expectSingleTerminal(t4.events(), "error");
-    EXPECT_NE(t4.events().back().value("detail", "").find("hybrid_cheap_model"), std::string::npos)
-        << t4.events().back().dump();
-    EXPECT_EQ(mock().receivedBodies().size(), 3u);
+    expectSingleTerminal(t4.events(), "final");
+    EXPECT_FALSE(t4.events().back().contains("route")) << t4.events().back().dump();
+
+    // 4. A label that can't be read sends a new chat's turn strong, with the fix, and pins nothing.
+    mock().pushResponse(reply("It is an easy one."));
+    mock().pushResponse(answerReply("Strong by default."));
+    Turn t5(port_, queryBody("r-hyb-5", "Summarize this", {{"session_id", "s-hyb-2"}, {"model", "hybrid"}}));
+    ASSERT_TRUE(t5.waitDone()) << t5.describe();
+    expectSingleTerminal(t5.events(), "final");
+    const json route5 = t5.events().back()["route"];
+    EXPECT_EQ(route5.value("model", ""), "mock-strong");
+    EXPECT_FALSE(route5.value("classified", true));
+    EXPECT_NE(route5.value("fix", "").find("hybrid_classifier_model"), std::string::npos) << route5.dump();
+
+    // 5. A self-referential setting fails loudly before any model is asked.
+    std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "hybrid"}}.dump();
+    const size_t before = mock().receivedBodies().size();
+    Turn t6(port_, queryBody("r-hyb-6", "bad config", {{"session_id", "s-hyb"}, {"model", "hybrid"}}));
+    ASSERT_TRUE(t6.waitDone()) << t6.describe();
+    expectSingleTerminal(t6.events(), "error");
+    EXPECT_NE(t6.events().back().value("detail", "").find("hybrid_cheap_model"), std::string::npos)
+        << t6.events().back().dump();
+    EXPECT_EQ(mock().receivedBodies().size(), before);
 }
 
 TEST_F(GaiacppSidecar, HybridLaunchModelResolvesInInitAndQuery) {
@@ -7456,8 +7487,9 @@ TEST_F(GaiacppSidecar, HybridLaunchModelResolvesInInitAndQuery) {
     ASSERT_TRUE(init);
     ASSERT_EQ(init->status, 200) << init->body;
     const json initJson = json::parse(init->body);
-    EXPECT_EQ(initJson["model"].value("id", ""), "amd.CustomCheap");
+    EXPECT_EQ(initJson["model"].value("id", ""), "amd.CustomCheap") << "a hybrid chat starts on its cheap model";
 
+    mock().pushResponse(hybridLabel("write_prose", 1, "low"));
     mock().pushResponse(answerReply("From launch hybrid."));
     Turn t(port_, queryBody("r-hyb-launch", "hi"));
     ASSERT_TRUE(t.waitDone()) << t.describe();
@@ -7465,8 +7497,9 @@ TEST_F(GaiacppSidecar, HybridLaunchModelResolvesInInitAndQuery) {
     expectSingleTerminal(t.events(), "final");
     ASSERT_TRUE(t.events().back().contains("route")) << t.events().back().dump();
     EXPECT_EQ(t.events().back()["route"].value("model", ""), "amd.CustomCheap");
-    ASSERT_EQ(mock().receivedBodies().size(), 1u);
+    ASSERT_EQ(mock().receivedBodies().size(), 2u);
     EXPECT_EQ(json::parse(mock().receivedBodies()[0]).value("model", ""), "amd.CustomCheap");
+    EXPECT_EQ(json::parse(mock().receivedBodies()[1]).value("model", ""), "amd.CustomCheap");
 }
 
 // Full access means no card: deleting a memory and opening a link run unasked. A loopback link gets

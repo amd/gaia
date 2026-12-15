@@ -289,12 +289,12 @@ model:
 
 ```bash
 gaia gateway use hybrid                                       # make it the default for agent chats
-gaia -p "Summarize README.md" --model hybrid --harness gaiapy  # or for one headless run
+gaia -p "Summarize README.md" --model hybrid                 # or for one headless run
 gaia-cli --model hybrid                                       # or in the terminal UI
 ```
 
-A headless run routes on the Python agent: plain `gaia -p` runs `gaiacpp`, which
-refuses `hybrid` and names `--harness gaiapy`.
+A headless run prints the model it picked and why on stderr, and with
+`--output-format json` its record carries a `route` with the label.
 
 In a running chat, `/model hybrid` turns routing on and `/model <id>` turns it
 off. The terminal UI checks the cheap, strong and classifier models before it

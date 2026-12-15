@@ -5384,7 +5384,6 @@ def main(argv=None):
             from gaia.harness_cli import (
                 PYTHON_PRINT_HINT,
                 run_print,
-                saved_hybrid_setting,
                 unsupported_print_flags,
             )
 
@@ -5395,13 +5394,6 @@ def main(argv=None):
                     f"{', '.join(unsupported)}: {harness}, which `gaia -p` runs, "
                     f"has no such option. Drop it, or run the Python agent: "
                     f"{PYTHON_PRINT_HINT}."
-                )
-            hybrid_setting = native and saved_hybrid_setting(args)
-            if hybrid_setting:
-                parser.error(
-                    f"the saved model ({hybrid_setting}) is hybrid, and {harness}, "
-                    "which `gaia -p` runs, can't route turns. Pass --model <id>, "
-                    f"or run the Python agent: {PYTHON_PRINT_HINT}."
                 )
             sys.exit(run_print(args, harness))
         from gaia.harness_cli import native_only_print_flags

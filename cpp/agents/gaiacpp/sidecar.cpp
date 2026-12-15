@@ -48,6 +48,7 @@
 #include "embedded_skills.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "hybrid_router.h"
 #include "model_turns.h"
 #include "stdio_server.h"
 #include "wire_util.h"
@@ -371,6 +372,9 @@ struct Session {
     std::set<std::string> indexed;      // attached documents already indexed
     std::set<std::string> skillsUsed;   // skills this chat was given, for the idle review
     bool scoped = false;                // ever given a folder or file: never falls back to home
+    // Picks each turn's model while the chat runs on "hybrid"; holds the chat's sticky escalation.
+    std::unique_ptr<HybridRouter> hybrid;
+    std::string hybridServer;  // the server `hybrid` asks its classifier on
 
     std::set<std::string> effectiveRoots() const {
         std::set<std::string> out = folderRoots;
@@ -863,6 +867,54 @@ private:
         m.apiKey = keyForNamedServer(own, m.baseUrl, lemonadeKey_, m.origin);
         m.usersServer = isUsersServer(m.baseUrl);
         return m;
+    }
+
+    // The model a "hybrid" turn runs on, decided by the chat's router before any step. A changed
+    // hybrid setting starts a new router, so a session never stays pinned to a model no longer set.
+    RouteDecision routeHybridTurn(Session& s, Run& run, const ModelServer& server, const std::string& text) {
+        const HybridSettings settings = HybridSettings::load();
+        const auto same = [](const HybridSettings& a, const HybridSettings& b) {
+            return a.cheapModel == b.cheapModel && a.strongModel == b.strongModel &&
+                   a.classifierModel == b.classifierModel && a.classifierTimeoutSec == b.classifierTimeoutSec &&
+                   a.policy == b.policy;
+        };
+        const std::string where = server.baseUrl + "\n" + server.apiKey;
+        if (!s.hybrid || !same(s.hybrid->settings(), settings) || s.hybridServer != where) {
+            auto client = std::make_shared<LemonadeClient>(server.baseUrl);
+            client->setApiKey(server.apiKey);
+            // A stopped turn stops waiting on its label too.
+            client->setAbortCheck([&s] {
+                std::lock_guard<std::mutex> lock(s.currentMu);
+                return s.current && s.current->cancelled.load();
+            });
+            s.hybridServer = where;
+            s.hybrid = std::make_unique<HybridRouter>(
+                settings,
+                [client](const json& body, int timeoutSec) { return client->chatCompletions(body, timeoutSec); },
+                [client](const std::string& model) { client->refuseUnderLocalOnly(model); });
+            s.hybrid->log = [](const std::string& line) { std::cerr << line << std::endl; };
+            s.hybrid->stopped = [&s] {
+                std::lock_guard<std::mutex> lock(s.currentMu);
+                return s.current && s.current->cancelled.load();
+            };
+        }
+        RouteDecision d = s.hybrid->decide(text);
+        if (!d.notice.empty()) run.push({{"type", "status"}, {"message", d.notice}});
+        s.hybrid->ran(d);
+        return d;
+    }
+
+    // A routed model's failure, restated with the hybrid setting that chose the model.
+    static void explainRoutedFailure(const HybridRouter& router, const RouteDecision& d, json& terminal) {
+        const std::string type = terminal.value("type", "");
+        const char* field = type == "error" ? "detail" : terminal.value("failed", false) ? "failure" : nullptr;
+        if (!field || !terminal.contains(field) || !terminal[field].is_string()) return;
+        const std::string told = terminal[field].get<std::string>();
+        if (told.find("hybrid routed this turn") != std::string::npos) return;
+        const std::string explained = explainHybridRouteFailure(router.settings(), d.model, std::runtime_error(told));
+        if (explained.empty()) return;
+        terminal[field] = explained;
+        if (type != "error" && terminal.value("answer", "") == told) terminal["answer"] = explained;
     }
 
     std::string defaultModel() const {
@@ -2262,6 +2314,7 @@ private:
             json terminal;
             std::vector<std::string> withheld;
             std::string routedModel;
+            std::optional<RouteDecision> route;
             const bool started = !run->cancelled;
             // The turn's file changes, kept for the Agent UI's undo.
             std::unique_ptr<TurnRecorder> recorder;
@@ -2384,7 +2437,8 @@ private:
                 const bool requestedHybrid =
                     isHybridModel(model) || (model.empty() && isHybridModel(opts_.defaultModel));
                 if (requestedHybrid) {
-                    cfg.modelId = resolveHybridModel(model.empty() ? opts_.defaultModel : model);
+                    route = routeHybridTurn(*s, *run, server, text);
+                    cfg.modelId = route->model;
                     routedModel = cfg.modelId;
                 } else if (!model.empty()) {
                     cfg.modelId = model;
@@ -2641,14 +2695,8 @@ private:
                 }
             }
             if (!run->refusedAction.empty()) terminal = unattendedRefusal(*run);
-            if (!routedModel.empty() && terminal.value("type", "") == "final") {
-                terminal["route"] = {{"model", routedModel},
-                                     {"reason", "Uses the fast hybrid model."},
-                                     {"classified", false},
-                                     {"sticky", false},
-                                     {"degraded", false},
-                                     {"notice", ""}};
-            }
+            if (route && s->hybrid) explainRoutedFailure(*s->hybrid, *route, terminal);
+            if (route && terminal.value("type", "") == "final") terminal["route"] = route->toJson();
             if (!withheld.empty() && terminal.value("type", "") == "final") terminal["withheld_tools"] = withheld;
             // What the next message will find in the window. A failure notice is not a turn the next one carries.
             if (started && s->agent && !run->cancelled && terminal.value("type", "") == "final" &&

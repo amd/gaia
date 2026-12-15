@@ -50,6 +50,7 @@
 #include "gaia/security.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "hybrid_router.h"
 #include "learning.h"
 #include "result_schema.h"
 #include "sidecar.h"
@@ -988,6 +989,9 @@ struct Settings {
     std::string launchEffort;
     std::string appendSystemPrompt;  // the settings file's "appendSystemPrompt" (-p only)
     bool windowSet = false;  // --ctx-size, GAIA_CONTEXT_SIZE or the settings file chose the window
+    // The run asked for "hybrid" (a flag, or GAIA's saved pick): cfg.modelId is its cheap model,
+    // and -p routes the prompt before it runs.
+    bool hybrid = false;
 };
 
 // The window a model starts from when nobody set one, before its own floor.
@@ -1131,15 +1135,16 @@ Settings buildSettings(const Cli& cli) {
     const bool appChild = cli.mode == Cli::Mode::Stdio;
     const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;
     std::optional<gaia::GaiaServer> resolvedServer;  // resolveGaiaServer(), when already read
+    bool hybrid = false;
     if (!merged.contains("modelId") && provider == "fireworks") {
         // GAIA's local default isn't served by Fireworks.
         merged["modelId"] = reachesModel ? gaia::resolveFireworksModel(order) : gaia::kFireworksDefaultModel;
     } else if (!merged.contains("modelId") && !reachesModel) {
         merged["modelId"] = gaia::kGaiaFallbackModel;
     } else if (!merged.contains("modelId")) {
-        const std::string chosen = gaia::resolveGaiaModel(order);
+        const std::string chosen = gaia::resolveGaiaModel(order, &hybrid);
         const std::string onFireworks = gaia::fireworksModelId(chosen);
-        bool ownServer = !onFireworks.empty() && !appChild && !merged.contains("baseUrl") &&
+        bool ownServer = !onFireworks.empty() && !hybrid && !appChild && !merged.contains("baseUrl") &&
                          !merged.contains("apiKeyEnv") && provider.empty();
         if (ownServer) {
             // A Lemonade the user named (LEMONADE_BASE_URL, `gaia lemonade connect`) serves the pick itself.
@@ -1161,6 +1166,7 @@ Settings buildSettings(const Cli& cli) {
         }
     } else if (reachesModel && gaia::isHybridModel(merged.value("modelId", ""))) {
         merged["modelId"] = gaia::resolveHybridModel(merged["modelId"].get<std::string>());
+        hybrid = true;
     }
     // GAIA's running server is read either way: an explicit URL may still be that server.
     gaia::GaiaServer gaiaServer = reachesModel ? gaia::runningGaiaServer() : gaia::GaiaServer{};
@@ -1195,6 +1201,7 @@ Settings buildSettings(const Cli& cli) {
 
     Settings s;
     s.windowSet = windowGiven;
+    s.hybrid = hybrid;
     if (merged.contains("appendSystemPrompt")) {
         // Read by -p only; every other mode ignores the key with a note, blank or not.
         if (cli.mode == Cli::Mode::Print) {
@@ -1553,6 +1560,7 @@ int runStdio(const Cli& cli) {
         so.nativeTools = launchMode;
         so.launchEffort = settings.launchEffort;
         so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
+        so.hybrid = settings.hybrid;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
         so.historyFile = cli.historyFile;
@@ -1769,6 +1777,27 @@ gaia::json printErrorKind(bool isError, const std::string& status, bool refused,
     return "task_failed";
 }
 
+// The model a hybrid -p run answers on, chosen for `prompt` before anything runs: one run is
+// one session, so nothing is sticky. The pick and its reason go to stderr.
+gaia::RouteDecision routePrintRun(const std::string& prompt, const gaia::HybridSettings& hybrid, const Settings& settings) {
+    auto client = std::make_shared<gaia::LemonadeClient>(settings.cfg.baseUrl);
+    client->setApiKey(gaia::resolveApiKey(settings.cfg), settings.cfg.apiKeyHeader);
+    gaia::HybridRouter router(
+        hybrid, [client](const gaia::json& body, int timeoutSec) { return client->chatCompletions(body, timeoutSec); },
+        [client](const std::string& model) { client->refuseUnderLocalOnly(model); });
+    const gaia::RouteDecision d = router.decide(prompt);
+    const std::string label = d.classified ? d.kind + ", difficulty " + std::to_string(d.difficulty.value_or(0)) +
+                                                 ", " + d.stakes + " stakes"
+                                           : d.reason;
+    std::cerr << "[gaiacpp] hybrid runs this turn on " << d.model << " (" << label << ")\n";
+    if (!d.notice.empty()) {
+        std::cerr << "[gaiacpp] " << gaia::hybridCliWording(d.notice) << "\n";
+    } else if (!d.fix.empty()) {
+        std::cerr << "[gaiacpp] hybrid's classifier failed. To fix: " << gaia::hybridCliWording(d.fix) << "\n";
+    }
+    return d;
+}
+
 int runPrint(const Cli& cli) {
     // Another program reads this run's output: colour codes would only be noise in it.
     gaia::ansi::setColourOff(cli.outputFormat == "json" || !gaia::ReplRunner::isInteractiveTerminal());
@@ -1785,7 +1814,7 @@ int runPrint(const Cli& cli) {
         usageError("-p needs a prompt: pass it as an argument, with --prompt-file, or on stdin");
     }
 
-    const Settings settings = buildSettings(cli);
+    Settings settings = buildSettings(cli);
     // The flag beats the settings file. Passed on as written, as the prompt is.
     std::string appendSystemPrompt = settings.appendSystemPrompt;
     if (cli.appendSystemPrompt) {
@@ -1807,6 +1836,19 @@ int runPrint(const Cli& cli) {
     if (!cli.noSessionPersistence || cli.resumeGiven || cli.continueLast) sessions.emplace();
     const std::string folder = gaia::workingFolderUtf8();
     PrintSession session = sessions ? openPrintSession(cli, *sessions, folder) : PrintSession{};
+    std::optional<gaia::RouteDecision> route;
+    std::optional<gaia::HybridSettings> hybridSettings;
+    if (settings.hybrid) {
+        hybridSettings = gaia::HybridSettings::load();
+        route = routePrintRun(prompt, *hybridSettings, settings);
+        // Window, thinking level and provider are the routed model's own, as if it were named.
+        if (route->model != settings.cfg.modelId) {
+            Cli routed = cli;
+            routed.model = route->model;
+            settings = buildSettings(routed);
+            settings.hybrid = true;
+        }
+    }
     checkModelOnDisk(cli, settings);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;  // stdout carries only the answer
@@ -1963,6 +2005,21 @@ int runPrint(const Cli& cli) {
     // What ended an incomplete turn early, such as time_limit_reached; absent when nothing did.
     if (result.contains("stop_reason") && result["stop_reason"].is_string()) out["stop_reason"] = result["stop_reason"];
     out["error_kind"] = printErrorKind(out["is_error"].get<bool>(), status, !refusal.empty(), result);
+    if (route) {
+        gaia::json record = route->toJson();
+        for (const char* key : {"fix", "notice"}) record[key] = gaia::hybridCliWording(record[key].get<std::string>());
+        out["route"] = record;
+        // A routed model's failure names the hybrid setting that chose it.
+        if (out["is_error"].get<bool>() && refusal.empty() && hybridSettings) {
+            const std::string told = result.value("result", "");
+            const std::string why =
+                gaia::explainHybridRouteFailure(*hybridSettings, route->model, std::runtime_error(told));
+            if (!why.empty()) {
+                out["error"] = gaia::hybridCliWording(why);
+                std::cerr << "[gaiacpp] " << out["error"].get<std::string>() << "\n";
+            }
+        }
+    }
     if (!cli.noSessionPersistence) {
         if (sessionSaveError.empty()) {
             out["session_id"] = session.id;

@@ -64,6 +64,9 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--mcp": "another way to run gaiacpp",
     "--stdio": "another way to run gaiacpp",
     "--dev": "goes with --stdio",
+    "--history-file": "goes with --stdio",
+    "--session-kind": "goes with --stdio",
+    "--workspace": "goes with --stdio",
     "--host": "goes with serve",
     "--port": "goes with serve",
     "--server-key-env": "goes with serve",
@@ -215,12 +218,9 @@ def names_other_model_server(args) -> bool:
 
 def unsupported_print_flags(args) -> List[str]:
     """The ``gaia -p`` flags gaiacpp has no equivalent for, as typed."""
-    from gaia.llm.hybrid import is_hybrid_model
-
     given = (
         ("--attempts", args.print_attempts is not None),
         ("--verbose", args.print_verbose),
-        ("--model hybrid", is_hybrid_model(args.print_model)),
     )
     return [flag for flag, used in given if used]
 
@@ -247,18 +247,6 @@ def native_only_print_flags(args) -> List[str]:
         ("--max-turn-tokens", args.print_max_turn_tokens is not None),
     )
     return [flag for flag, used in given if used] + passed_switch_names(args)
-
-
-def saved_hybrid_setting(args) -> Optional[str]:
-    """The config key that makes an unflagged ``gaia -p`` run ``hybrid``, if one does."""
-    if args.print_model or os.environ.get("GAIA_MODEL_ID"):
-        return None
-    from gaia.config import GaiaConfig
-    from gaia.llm.hybrid import is_hybrid_model
-
-    config = GaiaConfig.load()
-    setting = "last_model" if config.last_model else "default_model"
-    return setting if is_hybrid_model(getattr(config, setting)) else None
 
 
 def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:

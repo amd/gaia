@@ -33,6 +33,7 @@
 #include <gaia/types.h>
 #include <gaia/visible_text.h>
 
+#include "hybrid_router.h"
 #include "session_files.h"
 
 namespace gaia {
@@ -72,6 +73,8 @@ struct StdioOptions {
     std::string historyFile;
     // --session-kind: also keep a listing beside historyFile, so a host can show and reopen the session.
     std::string sessionKind;
+    // The session started on "hybrid": each turn runs on the model the hybrid router picks.
+    bool hybrid = false;
 };
 
 /// "fireworks" or "amd" for a cloud model Lemonade routes to, "" for a local one.
@@ -142,6 +145,12 @@ private:
     void eventsWaiting();
     static json inboxStatus(const std::string& state, const std::string& message);
     json runModelCommand(const std::string& arg);
+    /// Run the next turns on `target`, at its saved thinking level, and say so on the wire.
+    /// @throws std::runtime_error when the saved levels can't be read.
+    void useModel(const std::string& target);
+    /// Route a hybrid session's turn and switch to its model; nullopt when the session isn't hybrid.
+    /// @throws CloudDisabledError, HybridConfigError or HybridModelError: the turn must not run.
+    std::optional<RouteDecision> routeTurn(const std::string& query);
     json warmUp();
     /// `/skills`: the installed skills, after sending the refreshed list for the host's palette.
     json runSkillsCommand(const std::string& arg);
@@ -177,6 +186,7 @@ private:
     std::condition_variable queueCv_;
     std::deque<Item> queue_;
 
+    std::unique_ptr<HybridRouter> hybrid_;  // set while the session runs on "hybrid"
     std::unique_ptr<SessionTranscript> transcript_;
     std::unique_ptr<SessionIndex> index_;
     std::atomic<bool> listingFailing_{false};

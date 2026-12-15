@@ -265,9 +265,9 @@ subcommand instead.
 
 `gaiacpp` prints the same core fields, from `is_error` to `error_count`, without
 `type` and with a few of its own (`usage`, `steps`, `peak_rss_mb`). The fields
-that depend on `--time-limit`, `--attempts`, `--verbose`, `--disallowed-tools`
-and `--model hybrid` come from the Python agent only; `gaiacpp` reports a time
-or token limit in `stop_reason` instead.
+that depend on `--time-limit`, `--attempts`, `--verbose` and `--disallowed-tools`
+come from the Python agent only; `gaiacpp` reports a time or token limit in
+`stop_reason` instead. Both print `route` for `--model hybrid`.
 
 **Exit codes.** `0` when the turn succeeded; `1` when it did not (any status other
 than `success`), when the model server could not be started, or when no prompt was

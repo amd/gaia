@@ -561,6 +561,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/session_files.cpp
         agents/gaiacpp/gaia_setup.cpp
+        agents/gaiacpp/hybrid_router.cpp
         agents/gaiacpp/result_schema.cpp
         agents/gaiacpp/embedded_skills.cpp
     )
@@ -884,7 +885,8 @@ if(GAIA_BUILD_TESTS)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_cli.cpp tests/test_gaiacpp_sidecar.cpp)
         target_sources(tests_mock PRIVATE tests/test_long_input.cpp tests/test_shell_confinement.cpp
                        tests/test_shell_confinement_windows.cpp)
-        target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
+        target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp
+                       agents/gaiacpp/hybrid_router.cpp tests/test_hybrid_router.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
         target_compile_definitions(tests_mock PRIVATE
             GAIACPP_BIN="$<TARGET_FILE:gaiacpp>"

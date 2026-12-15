@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia_setup.h"
+#include "hybrid_router.h"
 
 #include "gaia/agent.h"
 #include "gaia/history_summary.h"
@@ -43,8 +44,6 @@ namespace gaia {
 namespace {
 
 constexpr const char* kStandardUrl = "http://localhost:13305/api/v1";
-// Hybrid's cheap model when hybrid_cheap_model is unset (gaia.llm.hybrid.DEFAULT_CHEAP_MODEL).
-constexpr const char* kHybridCheapModel = "amd.DeepSeek-V4.1-Flash";
 // In the app GAIA is already open, so "Open GAIA" would send the user nowhere.
 std::string startGaia(Surface surface) {
     return surface == Surface::App
@@ -712,19 +711,16 @@ bool isUsersServer(const std::string& url) {
 
 namespace {
 
+// A run outside an agent turn starts on the cheap model, the one a hybrid session is built on.
 std::string resolveHybridInConfig(const json& cfg, const fs::path& path) {
-    const std::string cheap = gaia::detail::trim(stringSetting(cfg, "hybrid_cheap_model", path));
-    if (isHybridModel(cheap)) {
-        throw std::runtime_error("GAIA's settings at " + path.u8string() +
-                                 ": \"hybrid_cheap_model\" is 'hybrid', which would route to itself. "
-                                 "Set it to another model id.");
-    }
-    return cheap.empty() ? std::string(kHybridCheapModel) : cheap;
+    return HybridSettings::fromConfig(cfg, path).cheapModel;
 }
 
 }  // namespace
 
-bool isHybridModel(const std::string& modelId) { return gaia::detail::lowerAscii(gaia::detail::trim(modelId)) == "hybrid"; }
+bool isHybridModel(const std::string& modelId) { return isHybridModelId(modelId); }
+
+json readGaiaSettings(const fs::path& path) { return readJsonObject(path); }
 
 std::string resolveHybridModel(const std::string& modelId) {
     if (!isHybridModel(modelId)) return modelId;
@@ -732,15 +728,17 @@ std::string resolveHybridModel(const std::string& modelId) {
     return resolveHybridInConfig(readJsonObject(path), path);
 }
 
-std::string resolveGaiaModel(ModelOrder order) {
+std::string resolveGaiaModel(ModelOrder order, bool* pickedHybrid) {
     const fs::path path = gaiaConfigFile();
     const json cfg = readJsonObject(path);
     const bool lastFirst = order == ModelOrder::LastPickFirst;
     for (const char* key : {lastFirst ? "last_model" : "default_model", lastFirst ? "default_model" : "last_model"}) {
         std::string model = stringSetting(cfg, key, path);
-        if (isHybridModel(model)) model = resolveHybridInConfig(cfg, path);
+        const bool hybrid = isHybridModel(model);
+        if (hybrid) model = resolveHybridInConfig(cfg, path);
         // Lemonade can't run a Claude id (resolve_local_chat_model skips it too).
         if (model.empty() || model.rfind("claude-", 0) == 0) continue;
+        if (pickedHybrid) *pickedHybrid = hybrid;
         return model;
     }
     return kGaiaFallbackModel;

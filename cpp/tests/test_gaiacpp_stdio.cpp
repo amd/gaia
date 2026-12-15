@@ -2697,14 +2697,27 @@ TEST_F(GaiacppStdio, ModelSwitchUsesTheServersSpellingOfAUserModel) {
     }
 }
 
-TEST_F(GaiacppStdio, ModelCommandResolvesHybrid) {
+// `/model hybrid` routes every turn: the classifier first, then the turn on the model it picks.
+// A strong pick sticks until /clear, and a model picked by name stops the routing.
+TEST_F(GaiacppStdio, ModelCommandHybridRoutesEachTurn) {
     const fs::path cfg = work_ / "gaia-config.json";
-    std::ofstream(cfg) << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
+    std::ofstream(cfg) << json{{"hybrid_cheap_model", "amd.CustomCheap"}, {"hybrid_strong_model", "amd.Strong"}}.dump();
     configGuard_.set(cfg.string());
     mock_.setModelsList(R"({"data":[
         {"id":"mock-model","downloaded":true},
-        {"id":"amd.CustomCheap","recipe":"cloud","labels":["cloud","chat"]}]})");
-    mock_.pushResponse(answer("from hybrid stdio"));
+        {"id":"amd.CustomCheap","recipe":"cloud","labels":["cloud","chat"]},
+        {"id":"amd.Strong","recipe":"cloud","labels":["cloud","chat"]}]})");
+    const auto label = [](const std::string& kind, int difficulty, const std::string& stakes) {
+        return answer(json{{"kind", kind}, {"difficulty", difficulty}, {"stakes", stakes}}.dump());
+    };
+    mock_.pushResponse(label("answer_question", 1, "low"));
+    mock_.pushResponse(answer("cheap answer"));
+    mock_.pushResponse(label("find_defects", 5, "high"));
+    mock_.pushResponse(answer("strong answer"));
+    mock_.pushResponse(answer("still strong"));
+    mock_.pushResponse(label("write_prose", 1, "low"));
+    mock_.pushResponse(answer("cheap again"));
+    mock_.pushResponse(answer("by name"));
     start();
     ASSERT_TRUE(waitFor("status").is_object());
 
@@ -2712,13 +2725,55 @@ TEST_F(GaiacppStdio, ModelCommandResolvesHybrid) {
     const json switched = waitTerminal(queries_);
     ASSERT_TRUE(switched.is_object());
     ASSERT_EQ(switched["type"], "final") << switched.dump();
+    EXPECT_NE(switched["answer"].get<std::string>().find("`amd.CustomCheap` or `amd.Strong`"), std::string::npos);
     EXPECT_EQ(agent_->config().modelId, "amd.CustomCheap");
 
-    ask("who answers?");
-    const json final = waitTerminal(queries_);
-    ASSERT_TRUE(final.is_object());
-    ASSERT_EQ(final["type"], "final") << final.dump();
-    EXPECT_EQ(json::parse(mock_.receivedBodies().at(0))["model"], "amd.CustomCheap");
+    const auto turn = [&](const std::string& q) {
+        ask(q);
+        const json final = waitTerminal(queries_);
+        EXPECT_TRUE(final.is_object());
+        EXPECT_EQ(final.value("type", ""), "final") << final.dump();
+        return final;
+    };
+    EXPECT_EQ(turn("What is DNS?")["answer"], "cheap answer");
+    EXPECT_EQ(turn("Review this patch")["answer"], "strong answer");
+    EXPECT_EQ(agent_->config().modelId, "amd.Strong");
+    // The switch told the host which model now answers.
+    std::string pinged;
+    for (const auto& e : events()) {
+        if (e.value("type", "") == "status" && e.contains("model_id")) pinged = e["model_id"];
+    }
+    EXPECT_EQ(pinged, "amd.Strong");
+    EXPECT_EQ(turn("And a haiku")["answer"], "still strong");
+
+    ask(std::string("\0gaia:clear_conversation\0", 25));
+    ASSERT_TRUE(waitTerminal(queries_).is_object());
+    EXPECT_EQ(turn("Write a note")["answer"], "cheap again") << "/clear routes afresh";
+
+    ask("/model mock-model");
+    ASSERT_TRUE(waitTerminal(queries_).is_object());
+    EXPECT_EQ(turn("plain turn")["answer"], "by name");
+
+    std::vector<std::string> models;
+    for (const auto& body : mock_.receivedBodies()) models.push_back(json::parse(body).value("model", ""));
+    EXPECT_EQ(models, (std::vector<std::string>{"amd.CustomCheap", "amd.CustomCheap", "amd.CustomCheap", "amd.Strong",
+                                                "amd.Strong", "amd.CustomCheap", "amd.CustomCheap", "mock-model"}));
+    finish();
+}
+
+// A hybrid setting that can't route refuses the switch with the setting to fix.
+TEST_F(GaiacppStdio, ModelCommandHybridRefusesABadSetting) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << json{{"hybrid_strong_model", "hybrid"}}.dump();
+    configGuard_.set(cfg.string());
+    start();
+    ASSERT_TRUE(waitFor("status").is_object());
+    ask("/model hybrid");
+    const json refused = waitTerminal(queries_);
+    ASSERT_TRUE(refused.is_object());
+    EXPECT_EQ(refused["type"], "error") << refused.dump();
+    EXPECT_NE(refused.value("detail", "").find("hybrid_strong_model"), std::string::npos) << refused.dump();
+    EXPECT_EQ(agent_->config().modelId, "mock-model");
     finish();
 }
 

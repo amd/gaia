@@ -846,8 +846,12 @@
       "note": "gaiacpp runs the command; the tool host builds the sandbox and sets aside what it left, with the Python agent's own rules, so they stay one copy. Without a tool host (the terminal app today) commands ask, and the status says why (no_toolhost)."
     },
     "hybrid local/cloud routing": {
-      "outcome": "port",
-      "batch": "M"
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/hybrid_router.cpp",
+        "text": "RouteDecision HybridRouter::decide("
+      },
+      "note": "The same router, labels, policies and settings, on the sidecar, --stdio and -p. The sidecar and -p report each turn's route; --stdio names the routed model in its status line, as gaiapy's does."
     },
     "memory: facts saved from a finished turn (extraction)": {
       "outcome": "port",
