@@ -1080,14 +1080,19 @@ def test_a_listed_image_model_is_removed_like_any_other_model(
         ({"id": "fireworks.glm-5p3-flash", "labels": ["chat"]}, False),
         ({"id": "openrouter.some-model", "labels": ["chat", "cloud"]}, False),
         ({"id": "user.My-Local-GGUF", "labels": ["chat"], "device": "none"}, True),
-        # Engines GAIA hasn't evaluated chat on are not offered (#10110).
+        # Engines GAIA hasn't evaluated chat on are not offered (#10110)...
+        (
+            {"id": "Flint-Loom", "labels": ["chat"], "recipe": "loom"},
+            False,
+        ),
+        # ...except a model GAIA's evals cover on that engine.
         (
             {
                 "id": "Qwen4-35B-A3B-Loom",
                 "labels": ["chat", "vision"],
                 "recipe": "loom",
             },
-            False,
+            True,
         ),
         (
             {"id": "Some-Model-Hybrid", "labels": ["chat"], "recipe": "ryzenai-llm"},

@@ -148,7 +148,9 @@ does not install. Required before any query succeeds:
 2. The machine's default chat model downloaded — run `gaia init`. It picks
    `Qwen4-35B-A3B-GGUF` where a GPU holds it (~42 GB for models,
    weights plus context cache — a 64 GB+ Strix Halo or a 48 GB GPU; needs
-   Lemonade 2026.50.3+) and
+   Lemonade 2026.50.3+; `Qwen4-35B-A3B-Loom`, the same model on AMD's Loom
+   runtime, where Lemonade runs Loom and ~49 GB fits, such as a 128 GB Strix
+   Halo, with Lemonade 2026.50.10+) and
    `Gemma-4-E4B-it-GGUF` on 24 GB+ PCs and 10–24 GB GPUs, `Qwen3.5-4B-GGUF` on an
    8 GB GPU, and `Qwen3.5-2B-GGUF` on PCs with 16 GB of RAM or less (CPU-only
    included), and records the pick as

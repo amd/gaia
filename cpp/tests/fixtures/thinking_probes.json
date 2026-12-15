@@ -13,6 +13,7 @@
     "Qwen3.5-2B-Text-GGUF": false,
     "USER.QWEN3.5-4B-TEXT-GGUF": false,
     "Qwen4-35B-A3B-GGUF": true,
+    "Qwen4-35B-A3B-Loom": true,
     "qwen4-35b-a3b-gguf": true,
     "user.Qwen4-35B-A3B-GGUF": true,
     "Qwen3.6-35B-A3B-GGUF": true,

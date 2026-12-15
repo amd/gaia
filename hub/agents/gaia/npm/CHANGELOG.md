@@ -8,6 +8,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Qwen4 on Loom is the default where Loom runs and fits.** `gaia init`
+  picks `Qwen4-35B-A3B-Loom`, Qwen4 compiled for AMD's Loom runtime and
+  writing about 1.6 times as fast, on a PC whose Lemonade (2026.50.10+) runs Loom and has
+  ~49 GB to spare beside other apps, such as a 128 GB Strix Halo. Elsewhere
+  the pick is unchanged, and it is never offered where Lemonade reports no
+  Loom backend.
 - **`GET /health` reports `active_runs`.** The number of turns running or
   waiting on an answer, so GAIA's background service never restarts the agent
   on another program in the middle of someone's answer.

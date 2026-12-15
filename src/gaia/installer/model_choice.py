@@ -383,8 +383,8 @@ def memory_fit(
                 "tight": False,
             }
     mr = find_model_requirement(model_id)
-    kv = kv_cache_for(mr, capacity) if mr else 0.0
-    kv += runtime_extra_gb(recipe, float(size_gb))
+    # A MODELS entry's charge already holds its engine's extra memory.
+    kv = kv_cache_for(mr, capacity) if mr else runtime_extra_gb(recipe, float(size_gb))
     memory_only = MachineCapacity(capacity.memory_gb, capacity.memory_source, None)
     verdict = check_fit(float(size_gb), memory_only, kv)
     need = required_memory_gb(float(size_gb), kv)

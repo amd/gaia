@@ -483,6 +483,12 @@ DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 # gaia.llm.model_fit says it fits, and records the pick as ``default_model``.
 LARGE_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-GGUF"
 
+# The same Qwen4 compiled for Loom, AMD's HRX runtime: the pick above the GGUF
+# build where Lemonade runs Loom (Strix Halo and Radeon gfx120X) and the ~49 GB
+# it holds fits beside other apps, which takes a 128 GB Strix Halo. Lemonade
+# 2026.50.10 is the first to serve it.
+LOOM_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-Loom"
+
 # The large default before Qwen4: out of the ladder, still offered as an
 # option. `gaia init` moves a saved ``default_model`` of it to Qwen4 once, where
 # Qwen4 is the pick (``gaia.installer.init_command._retired_default_upgrade``).
@@ -575,6 +581,7 @@ VISION_CHAT_MODELS = frozenset(
     {
         DEFAULT_MODEL_NAME,
         LARGE_DEFAULT_MODEL_NAME,
+        LOOM_DEFAULT_MODEL_NAME,
         RETIRED_LARGE_DEFAULT_MODEL_NAME,
         FLASH_OPTION_MODEL_NAME,
         MUSE_GLIMMER_MODEL_NAME,
@@ -1508,7 +1515,7 @@ def _footprint_gb(requirement: "ModelRequirement", ctx: int) -> float:
 
     return required_memory_gb(
         requirement.size_gb or 0.0,
-        kv_cache_gb(requirement.kv_bytes_per_token, ctx),
+        kv_cache_gb(requirement.kv_bytes_per_token, ctx) + requirement.engine_extra_gb,
     )
 
 
@@ -1566,7 +1573,8 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
     free = _with_own_memory(free, resident, requirement)
     return check_free_memory(
         requirement.size_gb or 0.0,
-        kv_cache_gb(requirement.kv_bytes_per_token, window),
+        kv_cache_gb(requirement.kv_bytes_per_token, window)
+        + requirement.engine_extra_gb,
         free.limit_gb,
     )
 
@@ -1725,7 +1733,7 @@ def fit_ctx_to_free_memory(
                 and not _model_ids_match(co.model_id, requirement.model_id)
                 and not any(_model_ids_match(n, co.model_id) for n in resident)
             ):
-                reserve += required_memory_gb(co.size_gb)
+                reserve += required_memory_gb(co.size_gb, co.engine_extra_gb)
         fitted = context_for_free_memory(
             size_gb=requirement.size_gb,
             kv_bytes_per_token=requirement.kv_bytes_per_token,
@@ -1808,19 +1816,24 @@ def co_resident_reserve_gb(_capacity) -> float:
     for model_id in CO_RESIDENT_MODELS:
         mr = find_model_requirement(model_id)
         if mr is not None and mr.size_gb:
-            total += required_memory_gb(mr.size_gb)
+            total += required_memory_gb(mr.size_gb, mr.engine_extra_gb)
     return total
 
 
 def kv_cache_for(requirement: "ModelRequirement", capacity) -> float:
-    """KV cache, in GB, at the window *requirement*'s model loads with here.
+    """KV cache, in GB, at the window *requirement*'s model loads with here,
+    plus what its engine holds beyond that (``engine_extra_gb``).
 
     What the fit check charges, so a model is judged at the window it gets.
     """
     from gaia.llm.model_fit import kv_cache_gb
 
-    return kv_cache_gb(
-        requirement.kv_bytes_per_token, context_for_capacity(requirement, capacity)
+    return (
+        kv_cache_gb(
+            requirement.kv_bytes_per_token,
+            context_for_capacity(requirement, capacity),
+        )
+        + requirement.engine_extra_gb
     )
 
 
@@ -2309,6 +2322,13 @@ class ModelRequirement:
     feature_tier: str = "full"
 
     @property
+    def engine_extra_gb(self) -> float:
+        """Memory the engine holds beyond the weights and window (Loom's runtime)."""
+        from gaia.llm.model_fit import runtime_extra_gb
+
+        return runtime_extra_gb(self.recipe, self.size_gb or 0.0)
+
+    @property
     def scales_with_memory(self) -> bool:
         """The window is sized to this machine's memory, not fixed."""
         return bool(
@@ -2517,6 +2537,23 @@ MODELS = {
         # indexer key stored raw and pooled at f16 (0.5 KiB): 25 KiB/token,
         # 1.7 GB at 64K, 6.7 GB at 256K.
         kv_bytes_per_token=25600,
+    ),
+    # --- Qwen4 35B A3B on Loom: the default where Loom runs and it fits ---
+    # The same model as above, compiled for Loom and pulled by name. Its bundle
+    # fixes the window (1M) and Loom sizes its own cache, so GAIA sends no
+    # window and the fit check charges Loom's runtime instead
+    # (model_fit.runtime_extra_gb).
+    "qwen4-35b-a3b-loom": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=LOOM_DEFAULT_MODEL_NAME,
+        display_name="Qwen4 35B A3B on Loom (Multimodal)",
+        min_ctx_size=GPU_CTX_SIZE,
+        tool_calling=True,
+        thinking=True,
+        thinking_levels=("low", "high", "xhigh"),
+        recipe="loom",
+        # As Lemonade lists it.
+        size_gb=38.2,
     ),
     # --- Qwen3.6 35B A3B: the retired large default, never picked now ---
     # 35B MoE (3B active), a Lemonade built-in on llama.cpp (UD-Q4_K_XL +
@@ -2912,6 +2949,7 @@ MODEL_SAMPLING_PROFILES: Dict[str, CardSampling] = {
         },
     ),
     LARGE_DEFAULT_MODEL_NAME: _QWEN4_35B_A3B,
+    LOOM_DEFAULT_MODEL_NAME: _QWEN4_35B_A3B,
     # The MTP build is the same weights plus a speculative-decoding head.
     "Qwen3.6-35B-A3B-GGUF": _QWEN3_6_35B_A3B,
     "Qwen3.6-35B-A3B-MTP-GGUF": _QWEN3_6_35B_A3B,
@@ -3269,7 +3307,10 @@ def lemonade_server_version(client: "LemonadeClient") -> Optional[str]:
 
 #: The oldest Lemonade that can download and load each ladder model it names.
 #: An older server is not offered it, so setup never fails at the download.
-MIN_LEMONADE_FOR_MODEL = {LARGE_DEFAULT_MODEL_NAME: "2026.50.3"}
+MIN_LEMONADE_FOR_MODEL = {
+    LARGE_DEFAULT_MODEL_NAME: "2026.50.3",
+    LOOM_DEFAULT_MODEL_NAME: "2026.50.10",
+}
 
 
 def lemonade_too_old_for(client, model_id: str) -> Optional[str]:
@@ -3296,6 +3337,7 @@ def lemonade_too_old_for(client, model_id: str) -> Optional[str]:
 
 #: Largest-first default chat models; the last is the floor every machine gets.
 DEFAULT_MODEL_LADDER = (
+    LOOM_DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
     DEFAULT_MODEL_NAME,
     SMALL_DEFAULT_MODEL_NAME,
@@ -3489,6 +3531,36 @@ def free_memory_shortfall(client, requirement, capacity) -> Optional[str]:
     )
 
 
+def _engine_unavailable_for(client, requirement) -> Optional[str]:
+    """Why this PC can't run *requirement*'s engine, for a ladder model off llama.cpp.
+
+    Lemonade's ``/system-info`` says which GPUs each engine runs on; Loom's
+    lists Strix Halo and Radeon gfx120X only. A default needs a backend
+    Lemonade reports as usable here, not merely none reported as unusable.
+    """
+    from gaia.llm.model_device import recipe_unavailable_reason
+    from gaia.llm.model_server_info import _USABLE_STATES
+
+    recipe = requirement.recipe if requirement else None
+    if recipe in (None, "llamacpp"):
+        return None
+    if client is None:
+        return f"Lemonade has not said whether this PC runs {recipe} models"
+    info = client.get_system_info()
+    reason = recipe_unavailable_reason(recipe, info)
+    if reason:
+        return reason
+    recipes = info.get("recipes") if isinstance(info, dict) else None
+    entry = recipes.get(recipe) if isinstance(recipes, dict) else None
+    backends = entry.get("backends") if isinstance(entry, dict) else None
+    if isinstance(backends, dict) and any(
+        isinstance(b, dict) and b.get("state") in _USABLE_STATES
+        for b in backends.values()
+    ):
+        return None
+    return f"this Lemonade reports no {recipe} backend for this PC"
+
+
 def ladder_verdict(
     client, model_id: str, capacity, judge_free_memory: bool = True
 ) -> Tuple[Optional[bool], Optional[str]]:
@@ -3511,6 +3583,9 @@ def ladder_verdict(
     too_old = lemonade_too_old_for(client, model_id)
     if too_old:
         return False, too_old
+    engine = _engine_unavailable_for(client, mr)
+    if engine:
+        return False, engine
     if above_gemma(model_id) and not capacity.on_gpu:
         # A product rule, not a fit rule: a CPU-only PC could hold it in RAM
         # but runs it too slowly to be the default.

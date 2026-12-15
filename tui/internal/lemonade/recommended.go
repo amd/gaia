@@ -38,9 +38,12 @@ type Recommended struct {
 	SizeGB     float64 `json:"size_gb"`
 	Checkpoint string  `json:"checkpoint"`
 	Recipe     string  `json:"recipe"`
-	MMProj     string  `json:"mmproj"`
-	Vision     bool    `json:"vision"`
-	Reasoning  bool    `json:"reasoning"`
+	// Engine is the Lemonade recipe a built-in runs on, for the fit check
+	// only; Recipe stays empty because a pull naming one for a built-in 400s.
+	Engine    string `json:"engine"`
+	MMProj    string `json:"mmproj"`
+	Vision    bool   `json:"vision"`
+	Reasoning bool   `json:"reasoning"`
 	// MinCtxSize is the window GAIA loads the model with at the least, and
 	// KVBytesPerToken its KV cache per token of window; 0 when the fit rule's
 	// shared margin covers the cache.

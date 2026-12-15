@@ -28,6 +28,37 @@ type Capacity struct {
 	// InstalledRAMGB is the PC's RAM, an APU's carve-out included; 0 when
 	// Lemonade did not report it. Mirrors MachineCapacity.installed_ram_gb.
 	InstalledRAMGB float64
+	// noEngine holds the recipes Lemonade can run no backend of on this PC,
+	// as gaia.llm.model_device.recipe_unavailable_reason judges them.
+	noEngine map[string]bool
+}
+
+// usableBackendStates mirrors gaia.llm.model_server_info._USABLE_STATES.
+var usableBackendStates = map[string]bool{"installed": true, "installable": true, "update_required": true, "update_available": true}
+
+// RunsEngine reports whether Lemonade can run a backend of recipe here. A
+// recipe Lemonade reports no backends for has nothing to rule it out.
+func (c Capacity) RunsEngine(recipe string) bool { return !c.noEngine[strings.ToLower(recipe)] }
+
+// enginesNotRunnable is the recipes with no usable backend in info.
+func enginesNotRunnable(info systemInfo) map[string]bool {
+	out := map[string]bool{}
+	for _, r := range info.UnavailableRecipes {
+		out[strings.ToLower(r)] = true
+	}
+	for name, recipe := range info.Recipes {
+		if len(recipe.Backends) == 0 {
+			continue
+		}
+		usable := false
+		for _, b := range recipe.Backends {
+			usable = usable || usableBackendStates[b.State]
+		}
+		if !usable {
+			out[strings.ToLower(name)] = true
+		}
+	}
+	return out
 }
 
 // sharedRAMSources are the MemorySource values whose pool is the PC's own RAM,
@@ -100,6 +131,12 @@ type systemInfo struct {
 	Storage *struct {
 		FreeBytes *float64 `json:"free_bytes"`
 	} `json:"model_storage"`
+	Recipes map[string]struct {
+		Backends map[string]struct {
+			State string `json:"state"`
+		} `json:"backends"`
+	} `json:"recipes"`
+	UnavailableRecipes []string `json:"unavailable_recipes"`
 }
 
 var physicalGB = regexp.MustCompile(`([\d.]+)\s*GB`)
@@ -144,6 +181,7 @@ func capacityFrom(info systemInfo) (Capacity, error) {
 	c, err := gpuCapacityFrom(info)
 	c.NPUMemoryGB = npuMemoryGB(info)
 	c.InstalledRAMGB = installedRAMGB(info)
+	c.noEngine = enginesNotRunnable(info)
 	return c, err
 }
 
