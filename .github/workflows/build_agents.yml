@@ -24,6 +24,8 @@ on:
     tags: [ 'v*' ]
     paths:
       - 'cpp/**'
+      # gaiacpp stamps this version; lanes that install main's build check it.
+      - 'src/gaia/version.py'
       - 'util/check_glibc_floor.py'
       - 'util/openssl_prebuilt.py'
       - '.github/workflows/build_agents.yml'

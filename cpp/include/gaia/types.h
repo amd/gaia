@@ -328,6 +328,10 @@ struct ToolInfo {
     /// The file a draft is for, from the string arguments written before it
     /// (absolute, UTF-8). "" or a throw leaves the draft unnamed. Needs draftArgument.
     std::function<std::string(const json& written)> draftTarget;
+
+    /// False only when the tool never reads or changes the process's working folder
+    /// (including relative paths), so a multi-chat host can run it without locking it.
+    bool usesWorkingFolder = true;
 };
 
 // ---- LLM Usage Statistics ----
@@ -340,6 +344,10 @@ struct UsageStats {
     int cachedTokens = 0;
     /// Largest single call, prompt plus completion: how full the window got.
     int peakContextTokens = 0;
+    /// Lemonade's own count of the latest call's whole prompt (x_lemonade_context); 0 when not sent.
+    int serverPromptTokens = 0;
+    /// The window one request gets on that server (capacity_tokens); 0 when not sent.
+    int serverWindow = 0;
 
     void operator+=(const UsageStats& other) {
         promptTokens += other.promptTokens;
@@ -347,6 +355,11 @@ struct UsageStats {
         totalTokens += other.totalTokens;
         cachedTokens += other.cachedTokens;
         peakContextTokens = (std::max)(peakContextTokens, other.peakContextTokens);  // parenthesised: windows.h defines max()
+        // A count describes one request, so the latest one stands.
+        if (other.serverPromptTokens > 0) {
+            serverPromptTokens = other.serverPromptTokens;
+            serverWindow = other.serverWindow;
+        }
     }
 
     json toJson() const {

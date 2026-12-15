@@ -124,8 +124,10 @@ def resolve_inputs(
     for raw in paths:
         p = Path(os.path.expanduser(str(raw).strip().strip('"')))
         if p.is_dir():
+            # list_readable returns resolved paths; match the glob against the resolved folder.
+            root = p.resolve()
             for fp in listed(p, True):
-                if wanted(fp, p):
+                if wanted(fp, root):
                     add(fp, explicit=False)
         elif p.is_file():
             add(p, explicit=True)

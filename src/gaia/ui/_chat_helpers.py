@@ -250,14 +250,20 @@ def refuse_unstreamed_sidecar_chat(agent_type: str) -> None:
 
 
 def _native_flagship_chosen() -> bool:
-    """Whether the saved harness is anything but the Python one.
+    """Whether the agent starts off the Python one: a terminal's pin, else the saved choice.
 
-    A harness this version can't run still relays, so the daemon's spawn reports
-    why instead of the Python agent quietly answering in its place.
+    A harness this version can't run, or an unreadable pin, still relays, so the
+    daemon's spawn reports why instead of the Python agent quietly answering in
+    its place.
     """
     from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import SidecarError
 
-    return fetch.saved_flagship() != fetch.PYTHON_FLAGSHIP
+    try:
+        program = fetch.pinned_flagship() or fetch.saved_flagship()
+    except SidecarError:
+        return True
+    return program != fetch.PYTHON_FLAGSHIP
 
 
 def _should_relay_to_sidecar(agent_type: str, registry) -> bool:
@@ -1093,10 +1099,41 @@ def _same_title(a: str, b: str) -> bool:
     return _norm(a or "") == _norm(b or "")
 
 
+def _private_title(title: str, created_at: Optional[str]) -> bool:
+    """Whether *title* names a fact the user marked sensitive."""
+    from gaia.ui.routers import memory as _mem_router
+
+    return _mem_router._get_store().names_private_fact(title, since=created_at)
+
+
+def _hide_private_titles(db: ChatDatabase) -> None:
+    """Rename every chat whose auto title names a fact marked sensitive."""
+    from gaia.ui.routers import memory as _mem_router
+
+    hidden = db.hide_private_titles(_mem_router._get_store().private_fact_matcher())
+    if hidden:
+        logger.info("Auto-title: renamed %d chat(s) that named a private fact", hidden)
+
+
 def _set_provisional_title(db: ChatDatabase, session_id: str, user_msg: str) -> None:
     """Name a still-untitled chat after the question the server just took."""
+    from gaia.agents.base.memory_store import says_sensitive
+
     title = _title_from_question(user_msg)
-    if title and db.set_provisional_title(session_id, title):
+    if not title or says_sensitive(user_msg):
+        # A question that asks to keep something private is no name for its chat.
+        return
+    try:
+        private = _private_title(title, None)
+    except sqlite3.Error as exc:
+        # The chat stays unnamed until its after-turn title; the send goes on.
+        logger.warning(
+            "Auto-title: could not check session %s's question against memory: %s",
+            session_id[:8],
+            exc,
+        )
+        return
+    if not private and db.set_provisional_title(session_id, title):
         logger.info("Named session %s after its first question", session_id[:8])
 
 
@@ -1344,6 +1381,10 @@ async def _maybe_update_session_title(
     with its reason, and the chat keeps its provisional title until a later
     turn's try succeeds.
     """
+    from gaia.agents.base.memory_store import says_sensitive
+
+    # A fact marked or forgotten since (here or on the Memory page) stops naming chats.
+    _hide_private_titles(db)
     # Lookup current session.  If it's gone (deleted while we were
     # generating), bail silently.
     session = db.get_session(session_id)
@@ -1353,7 +1394,7 @@ async def _maybe_update_session_title(
         return
     current_title = session.get("title") or ""
     title_is_custom = bool(session.get("title_is_custom"))
-    latest_msg = user_msg
+    latest_msg = said = user_msg
     # Name the chat after its first question, even when that turn was stopped.
     user_msg, assistant_msg = _first_exchange(db, session_id, user_msg, assistant_msg)
     # A later turn is title material only when the model already found no
@@ -1380,7 +1421,8 @@ async def _maybe_update_session_title(
     from gaia.llm.lemonade_client import resolve_lemonade_base_url
     from gaia.llm.lemonade_manager import LemonadeManager
 
-    if at_turn_start and not _ui_cloud_provider(title_model):
+    if at_turn_start and (not _ui_cloud_provider(title_model) or says_sensitive(said)):
+        # A private fact is saved by the turn: name the chat once it is.
         return
     # Use the same Lemonade endpoint the chat just used.
     base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
@@ -1429,6 +1471,12 @@ async def _maybe_update_session_title(
         with _AUTO_TITLE_LOCK:
             _AUTO_TITLE_SETTLED.add(session_id)
             _AUTO_TITLE_NO_TOPIC.discard(session_id)
+        return
+    if _private_title(new_title, session.get("created_at")):
+        logger.info(
+            "Auto-title: the title for session %s names a private fact; not used",
+            session_id[:8],
+        )
         return
     try:
         # A no-op when the user renamed the chat while the title was written.
@@ -4699,12 +4747,22 @@ def _turn_retryable(
 
 
 def _turn_program(agent_type: str) -> Optional[str]:
-    """``gaiapy`` or ``gaiacpp`` for a flagship turn, else None."""
+    """``gaiapy`` or ``gaiacpp`` for a flagship turn, else None.
+
+    A terminal's pin wins over the saved choice: the UI's ensure sends no
+    program, so the daemon starts the agent on the pinned one.
+    """
     from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import SidecarError
 
     if agent_type != FLAGSHIP_AGENT_ID:
         return None
-    program = fetch.saved_flagship()
+    try:
+        program = fetch.pinned_flagship() or fetch.saved_flagship()
+    except SidecarError as e:
+        # The agent's own start reports the bad pin; this only labels the turn.
+        logger.warning("chat: cannot tell which program the agent runs on: %s", e)
+        return None
     return (
         program if program in (fetch.PYTHON_FLAGSHIP, fetch.NATIVE_FLAGSHIP) else None
     )
@@ -4721,9 +4779,9 @@ def _failed_turn_program(
     """
     from gaia.daemon.sidecars import fetch
 
-    if agent_type != FLAGSHIP_AGENT_ID or failure in _NOT_THE_AGENTS_FAULT:
+    if failure in _NOT_THE_AGENTS_FAULT:
         return None
-    if fetch.saved_flagship() != fetch.NATIVE_FLAGSHIP:
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
         return None
     return fetch.NATIVE_FLAGSHIP
 
@@ -5041,9 +5099,7 @@ def _preflight_load(
             _refuse_unrunnable_model(model_id)
         logger.info("Pre-flight load: %s → loading %s", reason, model_id)
         if sse_handler is not None:
-            sse_handler._emit(
-                {"type": "status", "status": "info", "message": "Loading LLM model..."}
-            )
+            sse_handler.report_phase("loading_model", f"Loading {model_id} into memory")
 
         from gaia.daemon.broker_client import model_lease
         from gaia.llm.lemonade_client import LemonadeClient
@@ -5172,6 +5228,25 @@ def _preflight_load(
             f"Could not load {model_id} before answering: {exc}. Send the "
             f"message again. {APP_RESTART_HINT}"
         ) from exc
+
+
+def _load_for_sidecar_turn(model_id: Optional[str], sse_handler, cancel_event) -> None:
+    """Load a local model the sidecar turn needs, showing the load in the chat.
+
+    The sidecar would load it silently; loading here first says what the wait
+    is. A model already loaded is left at its window: that is the sidecar's.
+    """
+    from gaia.llm.lemonade_client import LemonadeClient
+
+    # Hybrid picks its model per turn inside the sidecar.
+    if not model_id or _ui_cloud_provider(model_id) or is_hybrid_model(model_id):
+        return
+    client = LemonadeClient(verbose=False)
+    status = client.get_status(include_catalog=False)
+    # pylint: disable=protected-access
+    if status.running and client._find_loaded_entry(status, model_id):
+        return
+    _maybe_load_expected_model(model_id, sse_handler, cancel_event)
 
 
 def _maybe_load_expected_model(
@@ -5866,13 +5941,17 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     # returns HERE, before the shared trunk below (which
                     # assumes a constructed in-process `agent` and calls
                     # `agent.process_query`/`_maybe_load_expected_model`).
-                    # The sidecar owns its own model lifecycle; nothing below
-                    # this branch may run for a sidecar turn.
+                    # The UI loads a missing local model first so the wait
+                    # shows; the sidecar owns everything after that, and
+                    # nothing below this branch may run for a sidecar turn.
                     logger.info(
                         "chat: relaying %s query (sidecar) for session %s",
                         agent_type,
                         session_id[:8],
                     )
+                    _load_for_sidecar_turn(model_id, sse_handler, cancel_event)
+                    if sse_handler.cancelled.is_set() or cancel_event.is_set():
+                        return
                     relayed_env = load_environment(db, session_id)
                     _dispatch_sidecar_query(
                         sse_handler,

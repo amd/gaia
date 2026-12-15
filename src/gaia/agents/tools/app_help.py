@@ -367,7 +367,8 @@ def search(
     *prefer* names places the topic is about: their tab's name joins the search
     words, and the guide's own section on that tab ranks first.
     """
-    tabs = {tab_of(pid) for pid in prefer}
+    # In order, so the query is the same on every run (and in gaiacpp's port).
+    tabs = list(dict.fromkeys(tab_of(pid) for pid in prefer))
     # A topic that names a tab by another word ("Gmail") is also about the tab.
     labels = " ".join(SETTINGS_TABS.get(tab.partition(".")[2], "") for tab in tabs)
     query = list(dict.fromkeys(_tokens(f"{topic} {labels}")))
@@ -389,7 +390,7 @@ def search(
             score += weight * seen * 2.2 / (seen + long)
             if word in section.title_words:
                 score += weight * 1.5
-        if tabs.intersection(section.title_places):
+        if any(tab in section.title_places for tab in tabs):
             score = score * 1.5 + 2 * max(idf.values(), default=1.0)
         if score > 0:
             scored.append((score, section))

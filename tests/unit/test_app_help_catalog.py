@@ -48,6 +48,17 @@ def test_the_catalog_is_what_the_guides_say_today():
     )
 
 
+def test_gaiacpps_catalog_and_its_expected_answers_are_current():
+    """gaiacpp compiles the same catalog in and is tested against these answers."""
+    builder = _builder()
+    built = builder.render(builder.build())
+    for path, text in builder._outputs(built).items():
+        assert path.read_text(encoding="utf-8") == text, (
+            f"{path.relative_to(REPO)} is behind the app-help catalog. "
+            "Run: python util/build_app_help.py"
+        )
+
+
 @pytest.mark.parametrize(
     "line",
     [
