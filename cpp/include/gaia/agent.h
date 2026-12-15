@@ -355,6 +355,15 @@ public:
     /// Waits on `gate` before each model request, so agents sharing a server don't unload each other's model.
     void setModelGate(ModelGate gate) { modelGate_ = std::move(gate); }
 
+    /// Where the next turn's prompt cache lives on a local llama.cpp server: the slot its
+    /// model calls name, and a saved cache to read into that slot first ("" = none).
+    struct ChatCache {
+        int slot = 0;
+        std::string restoreFile;
+    };
+    /// Set before a turn; nullopt leaves the choice of slot to the server.
+    void setChatCache(std::optional<ChatCache> cache) { chatCache_ = std::move(cache); }
+
     /// Check whether a cancel has been requested, or the running turn's run budget is spent.
     bool isCancelled() const { return cancelRequested(); }
 
@@ -827,6 +836,7 @@ private:
         std::make_shared<const std::vector<AddedCancelCheck>>();
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
+    std::optional<ChatCache> chatCache_;
     ToolRunner toolRunner_;
     ModelGate modelGate_;
     RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)

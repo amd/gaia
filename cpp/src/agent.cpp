@@ -1027,6 +1027,19 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         }
     }
 
+    if (chatCache_ && !chatCache_->restoreFile.empty()) {
+        // Once, whatever happens: without the file the server reads the history again, which is always right.
+        const std::string file = std::exchange(chatCache_->restoreFile, {});
+        try {
+            const int tokens = lemonade_.restoreSlot(cfg.modelId, chatCache_->slot, file);
+            std::cerr << "chat cache: restored " << tokens << " tokens from " << file << std::endl;
+        } catch (const std::exception& e) {
+            if (cancelRequested()) throw;
+            std::cerr << "chat cache: could not restore " << file << ", so the chat is read again: " << e.what()
+                      << std::endl;
+        }
+    }
+
     requestSentAt_.reset();
     firstPieceAt_.reset();
 
@@ -1063,6 +1076,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     }
 
     requestBody["messages"] = msgArray;
+    // A summary call has its own prompt and would overwrite the conversation's cache.
+    if (chatCache_ && sideCallTimeoutSec_ == 0) requestBody["id_slot"] = chatCache_->slot;
 
     // Native OpenAI tool calling — the request keeps exactly its legacy shape
     // when this is off, so non-tool-calling models see a byte-identical body.

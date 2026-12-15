@@ -585,6 +585,49 @@ TEST(LemonadeClientLoad, GaiasOwnServerStillReloadsATooSmallWindow) {
     EXPECT_EQ(large.unloads.load(), 0);
 }
 
+// Lemonade names each model's own llama-server in /health; the restore goes there, not to Lemonade.
+TEST(LemonadeClientSlots, ASavedCacheIsRestoredOnTheModelsOwnServer) {
+    httplib::Server backend;
+    std::string path, body;
+    backend.Post(R"(/slots/(\d+))", [&](const httplib::Request& req, httplib::Response& res) {
+        path = req.path + "?action=" + req.get_param_value("action");
+        body = req.body;
+        res.set_content(R"({"id_slot":0,"filename":"chat-a.kv","n_restored":1484})", "application/json");
+    });
+    const int port = backend.bind_to_any_port("127.0.0.1");
+    std::thread thread([&] { backend.listen_after_bind(); });
+    ASSERT_TRUE(testsupport::waitListening(backend));
+
+    const auto health = [&](const std::string& recipe, const std::string& address) {
+        json embedder = {{"model_name", "embedder"}, {"recipe", "llamacpp"}, {"backend_url", "http://127.0.0.1:9/v1"}};
+        json chat = {{"model_name", "chat"}, {"recipe", recipe}, {"backend_url", address}};
+        return json{{"status", "ok"}, {"all_models_loaded", json::array({embedder, chat})}}.dump();
+    };
+    const std::string address = "http://127.0.0.1:" + std::to_string(port) + "/v1";
+    {
+        HealthServer server(health("llamacpp", address));
+        LemonadeClient c(LemonadeClientConfig{server.url(), "chat", 0});
+        EXPECT_EQ(c.restoreSlot("chat", 0, "chat-a.kv"), 1484);
+        EXPECT_EQ(path, "/slots/0?action=restore");
+        EXPECT_EQ(json::parse(body), json({{"filename", "chat-a.kv"}}));
+        EXPECT_THROW(c.restoreSlot("not-loaded", 0, "chat-a.kv"), std::runtime_error);
+    }
+    path.clear();
+    {
+        HealthServer server(health("flm", address));
+        LemonadeClient c(LemonadeClientConfig{server.url(), "chat", 0});
+        EXPECT_THROW(c.restoreSlot("chat", 0, "chat-a.kv"), std::runtime_error) << "FastFlowLM has no slots";
+    }
+    {
+        HealthServer server(health("llamacpp", "http://192.0.2.1:8001/v1"));
+        LemonadeClient c(LemonadeClientConfig{server.url(), "chat", 0});
+        EXPECT_THROW(c.restoreSlot("chat", 0, "chat-a.kv"), std::runtime_error) << "another machine's address";
+    }
+    EXPECT_EQ(path, "");
+    backend.stop();
+    thread.join();
+}
+
 TEST(LemonadeClientLoad, AModelMissingFromTheUsersServerIsStillLoaded) {
     HealthServer server(loadedAt(8192));
     LemonadeClient c(LemonadeClientConfig{server.url(), "another-model", 65536});

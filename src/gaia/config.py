@@ -308,6 +308,12 @@ class GaiaConfig:
             many minutes, so a GAIA left in the tray gives its memory back.
             The next message loads the model again. 0 keeps models loaded for
             as long as an app is open.
+        save_chat_caches: Keep what a local model has read of each chat on disk,
+            so going back to a chat, or sending a message after the model was
+            unloaded, doesn't read the whole chat again. See
+            :mod:`gaia.daemon.chat_caches`.
+        chat_caches_max_gb: Disk space those files may take together; the least
+            recently used go first.
         llamacpp_backend: The llama.cpp backend GAIA asks Lemonade for when it
             loads a local chat model. Only ``TESTED_LLAMACPP_BACKENDS``
             (``vulkan``) can be set, or any backend while
@@ -442,6 +448,8 @@ class GaiaConfig:
     lemonade_env_url_ignored: Optional[str] = None
     lemonade_idle_timeout_minutes: int = 15
     hidden_idle_unload_minutes: int = 15
+    save_chat_caches: bool = True
+    chat_caches_max_gb: int = 10
     llamacpp_backend: Optional[str] = None
     experimental_backends: bool = False
     cloud_reasoning_effort: str = "off"

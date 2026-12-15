@@ -3,7 +3,21 @@ title: Saved chat caches
 description: Save each chat's KV cache to disk so GAIA can free the model's memory when idle, switch between many chats, and pick a chat back up without re-reading it
 ---
 
-**Status: Scoped, not built.** Measured on Lemonade 2026.50.3 (the version GAIA pins) on a Strix Halo PC.
+**Status: Phases 3 and 4 are built for gaiacpp** (save and restore on a chat switch, and before an unload). Settings and gaiapy are not. [What was built](#what-was-built) says where it differs from the proposal below it. The figures were measured on Lemonade 2026.50.3 on a Strix Halo PC.
+
+## What was built
+
+The daemon owns the saved chats (`src/gaia/daemon/chat_caches.py`). It does GAIA's idle unloads and relays terminal turns. The Agent UI sends its turns straight to the agent, so it tells the daemon when one begins and ends.
+
+- **No change in Lemonade.** `/health` gives the address of each model's own llama-server, so GAIA asks that server directly. Lemonade's slots route, which names no model, isn't used.
+- **`--slot-save-path` is set once**, in the `config.json` of GAIA's own Lemonade, which adds it to every load. llama-server won't start if that folder is missing, so it is Lemonade's cache folder, which holds llama-server itself.
+- **The daemon picks the slot, per turn.** One chat at a time gets the conversation slot. A second chat running at the same moment gets the spare slot and is not saved, so side-by-side chats still work.
+- **gaiacpp restores**, after it has loaded the model and before its first request. A failed restore is logged, and the chat is read again.
+- **A slot is saved only if its last request was that chat's.** If another program used it, the save is dropped, so one chat's text never lands in another's file.
+- **The file's note names the weights file and the llama-server program** (path, size, date). The window size need not match, and llama.cpp itself refuses a different KV cache type.
+- **Nothing is saved** for private chats, turns with no chat id, chats under 2,048 tokens, a disk with under 10 GB free, or a Lemonade the user runs.
+
+Pictures in a chat are saved and restored too. Still to do: measure on Qwen4, the Settings controls and status lines, gaiapy, and moving the date out of gaiacpp's system prompt.
 
 ## Verdict
 
@@ -26,7 +40,7 @@ description: Save each chat's KV cache to disk so GAIA can free the model's memo
 | User switches chats | Slot 0 is reused for the new chat | The new chat is re-read from the first token that differs |
 | Two chats send turns | `turn_queue` runs them one at a time | Each switch re-reads the other chat |
 
-The chat model loads with `--parallel 3 --kv-unified --cache-ram 0` (`CHAT_LLAMACPP_ARGS`): three slots share one KV pool, the conversation is pinned to slot 0 and side jobs (titles, memory extraction) to slot 1. `--cache-ram 0` turns off llama.cpp's own host-RAM prompt cache, because copying a large context to RAM took over a minute. The compact model server uses one slot. gaiacpp sends no slot id and relies on llama.cpp's prompt-similarity matching.
+The chat model loads with `--parallel 3 --kv-unified --cache-ram 0 --ctx-checkpoints 16` (`CHAT_LLAMACPP_ARGS`): three slots share one KV pool, the conversation is pinned to slot 0 and side jobs (titles, memory extraction) to slot 1. `--cache-ram 0` turns off llama.cpp's own host-RAM prompt cache, because copying a large context to RAM took over a minute. The compact model server uses one slot. gaiacpp sends no slot id and relies on llama.cpp's prompt-similarity matching.
 
 ## Evidence
 
@@ -56,8 +70,8 @@ Qwen4-35B-A3B could not be loaded for this test: other sessions on the PC held t
 
 ### What the numbers mean
 
-- **Restore is close to free.** It is a file read at disk speed, a third of a second for a 20K-token chat. The time that matters is the re-read it avoids, which grows faster than the chat's length: 28 seconds at 20K tokens on Gemma, and more on Qwen4.
-- **A restore doesn't skip every token.** The next turn re-read about the last exchange (530 tokens here) whatever the chat's length. Models with sliding-window or linear-attention layers can't roll back a few tokens without a checkpoint, and the file holds none. It is a fixed cost, so it matters only for short chats.
+- **Restore is close to free.** It is a file read at disk speed, about as fast as the save (a third of a second for a 20K-token chat). The time that matters is the re-read it avoids, which grows faster than the chat's length: 28 seconds at 20K tokens on Gemma, and more on Qwen4.
+- **A restore doesn't skip every token.** The next turn re-read about the last exchange (530 tokens here) whatever the chat's length. Models with sliding-window or linear-attention layers can't roll back a few tokens without a checkpoint, and the file held none in 2026.50.3. Lemonade 2026.50.10's llama.cpp saves the checkpoints with the chat, so less is re-read. It is a fixed cost, so it matters only for short chats.
 - **Short chats on a small model gain little.** Qwen3.5-2B re-reads a 2K-token chat in 0.7 seconds. Skip saving below a few thousand tokens.
 - **Disk is the real cost.** A long chat is a few hundred MB. Hundreds of chats need a cap and eviction, not a file per chat forever.
 

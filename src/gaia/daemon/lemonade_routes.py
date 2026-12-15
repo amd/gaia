@@ -34,6 +34,12 @@ from gaia.logger import get_logger
 logger = get_logger(__name__)
 
 
+class BeginTurnRequest(BaseModel):
+    model: str
+    session_id: Optional[str] = None
+    pid: Optional[int] = None
+
+
 class RegisterClientRequest(BaseModel):
     """A front end that is using GAIA's Lemonade; see gaia.daemon.lemonade_clients."""
 
@@ -171,6 +177,49 @@ def build_clients_router(token: str, clients, owner) -> APIRouter:
     @router.get("")
     def list_clients() -> dict:
         return clients.snapshot()
+
+    return router
+
+
+def build_chats_router(token: str, caches) -> APIRouter:
+    """``/daemon/v1/lemonade/chats`` -- what a local model has read of each chat,
+    kept on disk (see :class:`gaia.daemon.chat_caches.ChatCaches`).
+
+    The Agent UI sends its turns straight to the agent, so it says here when one
+    begins and ends; the relay does the same for a terminal's turns in-process.
+    """
+    from gaia.daemon.app import build_require_token
+
+    router = APIRouter(
+        prefix=f"{API_PREFIX}/lemonade/chats",
+        tags=["lemonade"],
+        dependencies=[Depends(build_require_token(token))],
+    )
+
+    @router.post("/turns")
+    def begin(body: BeginTurnRequest) -> dict:
+        turn_id, chat_cache = caches.begin_turn(body.model, body.session_id, body.pid)
+        return {"turn_id": turn_id, "chat_cache": chat_cache}
+
+    @router.delete("/turns/{turn_id}")
+    def end(turn_id: str) -> dict:
+        caches.end_turn(turn_id)
+        return {"ended": True}
+
+    @router.get("")
+    def usage() -> dict:
+        return caches.usage()
+
+    @router.delete("")
+    def clear() -> dict:
+        try:
+            return caches.clear()
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
+
+    @router.delete("/saved/{session_id}")
+    def forget(session_id: str) -> dict:
+        return {"removed": caches.forget(session_id)}
 
     return router
 

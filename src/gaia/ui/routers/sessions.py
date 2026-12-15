@@ -22,6 +22,8 @@ from pydantic import Field
 from gaia.agents.base import file_snapshots
 from gaia.agents.base.history_compaction import forget_chat
 from gaia.config import GaiaConfigError, gaia_agents_dir
+from gaia.daemon.client import forget_saved_chat
+from gaia.daemon.errors import DaemonError
 from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
@@ -658,6 +660,11 @@ async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
     except OSError as e:
         # The chat is gone; its summary file expires with the retention limit.
         logger.error("Could not delete the chat summary of %s: %s", session_id, e)
+    try:
+        await asyncio.to_thread(forget_saved_chat, session_id)
+    except (DaemonError, OSError) as e:
+        # The chat is gone; its cache goes when the disk limit needs the space.
+        logger.error("Could not delete the saved cache of %s: %s", session_id, e)
     try:
         await asyncio.to_thread(file_snapshots.delete_session, session_id)
     except OSError as e:

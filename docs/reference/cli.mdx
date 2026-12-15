@@ -2114,6 +2114,8 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `last_provider`, `last_model` | _(unset)_ | The model last chosen in `gaia-cli` or the Agent UI, restored on its next launch and used by `gaia schedule` runs (on `hybrid`, each run's prompt is routed like a chat turn and runs on the cheap or strong model it picks) — see [Your model is remembered](/guides/ai-providers#your-model-is-remembered). `gaia config set last_model ""` forgets it |
 | `lemonade_idle_timeout_minutes` | `15` | Stop GAIA's own Lemonade Server once no GAIA process has held it, and it has served no request, for this many minutes; `0` keeps it running until `gaia daemon stop` — see [GAIA's Lemonade Server](#gaias-lemonade-server) |
 | `hidden_idle_unload_minutes` | `15` | Unload every model from GAIA's own Lemonade Server once the desktop app has sat in the tray or minimised, with no request served, for this many minutes. The next message loads the model again. A window that is on screen, GAIA in a browser tab, `gaia-cli` and a running `gaia` command each keep the models. `0` keeps them loaded for as long as an app is open |
+| `save_chat_caches` | `true` | Save what a local model has read of each chat before another chat or an unload takes its place, so going back doesn't read the whole chat again. GAIA's own Lemonade Server, models that run on llama.cpp, and the `gaiacpp` agent only. Turning it off keeps the files already saved; `gaia cache clear --chats` removes them |
+| `chat_caches_max_gb` | `10` | Gigabytes those files may use together; the least recently used go first |
 | `lemonade_mode` | _(unset)_ | `gaia` runs GAIA's own Lemonade Server; `external` uses yours at `lemonade_base_url` and never starts one. Unset means not chosen yet, which runs GAIA's own. Setting `external` checks the server first; either change tells a running daemon. See [Use a Lemonade you already run](#use-a-lemonade-you-already-run) |
 | `lemonade_base_url` | _(unset)_ | Your Lemonade Server's address, for `lemonade_mode external` |
 | `lemonade_api_key_stored` | `false` | Set by `gaia lemonade connect` when your server's API key is in the OS credential store. The key is never written to this file |
@@ -4551,14 +4553,15 @@ gaia cache {status,clear} [OPTIONS]
 
 | Action | Description |
 |--------|-------------|
-| `status` | List each folder in the cache directory with its size and file count, largest first, then Context7's service and rate-limit status |
-| `clear` | Clear the Context7 cache (flags below) |
+| `status` | List each folder in the cache directory with its size and file count, largest first, then the space saved chats take, and Context7's service and rate-limit status |
+| `clear` | Clear saved chats or the Context7 cache (flags below) |
 
 **Flags for `clear`:**
 
 | Flag | Description |
 |------|-------------|
-| `--all` | Clear every cache `gaia cache clear` manages; today that is only the Context7 cache |
+| `--all` | Clear every cache `gaia cache clear` manages: saved chats and the Context7 cache |
+| `--chats` | Clear what local models saved of your chats for a quick return (`save_chat_caches`). The chats themselves stay |
 | `--context7` | Clear only the Context7 MCP library-docs cache |
 
 **Examples:**

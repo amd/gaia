@@ -32,7 +32,9 @@ SERVICE_ID = "gaia-daemon"
 # MINOR 5 added POST /daemon/v1/lemonade/reconfigure and GET .../lemonade/target
 # (the saved "use my Lemonade" choice). Clients that need it restart an older
 # daemon rather than leave it on the old server.
-DAEMON_API_VERSION = "1.5"
+# MINOR 6 added /daemon/v1/lemonade/chats (chats a local model has read, kept on
+# disk). An older daemon answers 404, and the turn runs without a saved chat.
+DAEMON_API_VERSION = "1.6"
 
 # Client-token auth: header name and scheme.
 AUTH_SCHEME = "Bearer"

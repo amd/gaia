@@ -3513,6 +3513,49 @@ def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | Non
     return resolve_ctx_size(model_id)
 
 
+def _begin_chat_cache(
+    proxy, agent_type: str, model_id: str | None, session_id: str | None, memory: str
+) -> tuple[str | None, dict | None]:
+    """Have the daemon make the model's slot ready for this chat.
+
+    Returns the turn to end and the ``chat_cache`` field, both None for a turn
+    with nothing to manage. Only a speed-up: a failure is logged and the turn
+    reads its history again.
+    """
+    import requests
+
+    from gaia.daemon import client as daemon
+    from gaia.daemon.errors import DaemonError
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import SidecarError
+
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None, None
+    if not model_id or _ui_cloud_provider(model_id):
+        return None, None
+    try:
+        if proxy.capabilities().get("chat_cache") is not True:
+            return None, None
+        return daemon.begin_chat_turn(
+            model_id, None if memory == "private" else session_id
+        )
+    except (DaemonError, SidecarError, requests.exceptions.RequestException) as e:
+        logger.warning("This turn runs without its saved chat: %s", e)
+        return None, None
+
+
+def _end_chat_cache(turn_id: str | None) -> None:
+    from gaia.daemon import client as daemon
+    from gaia.daemon.errors import DaemonError
+
+    if turn_id is None:
+        return
+    try:
+        daemon.end_chat_turn(turn_id)
+    except DaemonError as e:
+        logger.warning("This turn's chat will not be saved: %s", e)
+
+
 def _dispatch_sidecar_query(
     sse_handler,
     request: ChatRequest,
@@ -3973,6 +4016,7 @@ def _dispatch_sidecar_query(
         )
     else:
         sse_handler._emit({"type": "followup_unavailable"})
+    cache_turn = None
     try:
         if ignores_internet and hold_internet_off is not None:
             # Read under the switch's lock, so a later flip to off ends this turn.
@@ -3983,6 +4027,9 @@ def _dispatch_sidecar_query(
                     )
                     return
                 sse_handler.relay_ignores_internet = True
+        cache_turn, chat_cache = _begin_chat_cache(
+            proxy, agent_type, model_id, session_id, memory
+        )
         relay_query(
             sse_handler,
             proxy,
@@ -4034,12 +4081,14 @@ def _dispatch_sidecar_query(
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
             ctx_size=ctx_size,
+            chat_cache=chat_cache,
             max_steps=max_steps,
             turns=relayed_turns,
             turns_complete=turns_complete,
             on_followup_taken=inbox.mark_taken if inbox is not None else None,
         )
     finally:
+        _end_chat_cache(cache_turn)
         sse_handler.relay_ignores_internet = False
         if inbox is not None:
             untaken = followups.close_relay_inbox(session_id, inbox)

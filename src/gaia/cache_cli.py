@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""CLI for ``gaia cache {status|clear}``: GAIA's caches, their sizes, and the Context7 cache."""
+"""CLI for ``gaia cache {status|clear}``: GAIA's caches, their sizes, saved chats, and the Context7 cache."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
     """Register ``gaia cache`` and its actions."""
     cache_parser = subparsers.add_parser(
         "cache",
-        help="Show GAIA's caches and their sizes, or clear the Context7 cache",
+        help="Show GAIA's caches and their sizes, or clear saved chats or Context7's",
     )
     cache_subparsers = cache_parser.add_subparsers(
         dest="cache_action", help="Cache action to perform"
@@ -29,6 +29,11 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
     cache_clear_parser = cache_subparsers.add_parser("clear", help="Clear cached data")
     cache_clear_parser.add_argument(
         "--context7", action="store_true", help="Clear Context7 cache"
+    )
+    cache_clear_parser.add_argument(
+        "--chats",
+        action="store_true",
+        help="Clear what local models saved of your chats (the chats stay)",
     )
     cache_clear_parser.add_argument(
         "--all", action="store_true", help="Clear all caches"
@@ -109,6 +114,13 @@ def _print_cache_folders() -> None:
     print(f"  {'Total':<{width}}  {format_size(total_size):>10}  {count(total_files)}")
 
 
+def _chats_line(usage: dict) -> str:
+    from gaia.utils.sizes import format_size
+
+    chats = usage["chats"]
+    return f"{chats} {'chat' if chats == 1 else 'chats'}, {format_size(usage['bytes'])}"
+
+
 def handle(args):
     """Handle the cache management command.
 
@@ -121,12 +133,16 @@ def handle(args):
         print("Run 'gaia cache --help' for more information")
         sys.exit(1)
 
+    from gaia.daemon import client as daemon
     from gaia.mcp.context7_cache import Context7Cache, Context7RateLimiter
     from gaia.mcp.external_services import Context7Service
 
     try:
         if args.cache_action == "status":
             _print_cache_folders()
+
+            print("\n=== Saved chats (what local models have read) ===")
+            print(_chats_line(daemon.saved_chats()))
 
             is_available = Context7Service.check_availability()
 
@@ -186,9 +202,13 @@ def handle(args):
                 cache = Context7Cache()
                 cache.clear()
                 print("✓ Context7 cache cleared")
-            else:
+            if args.all or args.chats:
+                print(
+                    f"✓ Saved chats cleared: {_chats_line(daemon.clear_saved_chats())}"
+                )
+            if not (args.all or args.context7 or args.chats):
                 # Same refusal-must-not-report-success rule as `gaia kill`.
-                print("❌ Specify --context7 or --all to clear caches")
+                print("❌ Specify --context7, --chats or --all to clear caches")
                 print("Run 'gaia cache clear --help' for more information")
                 sys.exit(1)
 

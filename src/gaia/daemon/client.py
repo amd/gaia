@@ -22,6 +22,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
+from urllib.parse import quote
 
 from gaia.daemon import paths
 from gaia.daemon.constants import API_PREFIX, AUTH_SCHEME, DAEMON_API_VERSION
@@ -98,6 +99,10 @@ _REQUIRED_LEMONADE_MINOR = 2
 _REQUIRED_CLIENTS_MINOR = 4
 # The MINOR that added /daemon/v1/lemonade/reconfigure.
 _REQUIRED_RECONFIGURE_MINOR = 5
+# The MINOR that added /daemon/v1/lemonade/chats.
+_REQUIRED_CHATS_MINOR = 6
+# Saving one chat and finding another's file: a file copy, behind at most one more.
+_CHAT_TURN_TIMEOUT = (2.0, 45.0)
 # Registration and release are loopback bookkeeping; an exiting app must not
 # hang on them.
 _CLIENTS_TIMEOUT = (2.0, 10.0)
@@ -1226,6 +1231,97 @@ def release_lemonade_client(
     if r.status_code != 200:
         raise DaemonError(f"the daemon refused the release: {error_detail(r)}")
     return r.json()
+
+
+def _call_chats(method: str, path: str = "", timeout=None, **kwargs) -> Optional[dict]:
+    """One ``/daemon/v1/lemonade/chats`` request; None when no daemon is running,
+    or the one that is predates saved chats.
+
+    Raises:
+        DaemonError: The daemon could not be reached or refused.
+    """
+    import requests
+
+    inst = attach(patient=False)
+    if inst is None or _minor(inst) < _REQUIRED_CHATS_MINOR:
+        return None
+    try:
+        r = requests.request(
+            method,
+            f"{inst.base_url}{API_PREFIX}/lemonade/chats{path}",
+            headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
+            timeout=timeout or _CLIENTS_TIMEOUT,
+            **kwargs,
+        )
+    except requests.exceptions.RequestException as e:
+        raise DaemonError(
+            f"could not reach the daemon at {inst.base_url} about saved chats: {e}"
+        ) from e
+    if r.status_code != 200:
+        raise DaemonError(f"the daemon refused: {error_detail(r)}")
+    return r.json()
+
+
+def begin_chat_turn(model: str, session_id: Optional[str]) -> tuple:
+    """Say a turn on a local model begins, so another chat's cache is saved first.
+
+    Returns:
+        ``(turn_id, chat_cache)``: what to end the turn with, and the agent's
+        ``chat_cache`` field. Both None when the daemon doesn't manage it.
+
+    Raises:
+        DaemonError: The daemon could not be reached or refused.
+    """
+    reply = _call_chats(
+        "POST",
+        "/turns",
+        timeout=_CHAT_TURN_TIMEOUT,
+        json={"model": model, "session_id": session_id, "pid": os.getpid()},
+    )
+    return (reply["turn_id"], reply["chat_cache"]) if reply else (None, None)
+
+
+def end_chat_turn(turn_id: str) -> None:
+    """End a turn :func:`begin_chat_turn` opened. Raises :class:`DaemonError`."""
+    _call_chats("DELETE", f"/turns/{turn_id}", timeout=_CHAT_TURN_TIMEOUT)
+
+
+def _saved_chats_dir() -> Path:
+    from gaia.llm.lemonade_embedded import EmbeddedLemonade
+
+    return EmbeddedLemonade().cache_dir
+
+
+def saved_chats() -> dict:
+    """``{"chats", "bytes"}`` that saved chats hold on disk. Raises :class:`DaemonError`."""
+    from gaia.daemon.chat_caches import saved_usage
+
+    reply = _call_chats("GET")
+    return saved_usage(_saved_chats_dir()) if reply is None else reply
+
+
+def clear_saved_chats() -> dict:
+    """Delete every saved chat and return what there was.
+
+    Raises:
+        DaemonError: The daemon could not be reached or refused.
+        OSError: With no daemon running, a file could not be deleted.
+    """
+    from gaia.daemon.chat_caches import clear_saved
+
+    reply = _call_chats("DELETE")
+    return clear_saved(_saved_chats_dir()) if reply is None else reply
+
+
+def forget_saved_chat(session_id: str) -> int:
+    """Delete what is saved of one chat, through the daemon or, with none
+    running, directly. Returns the files removed. Raises :class:`DaemonError`."""
+    from gaia.daemon.chat_caches import forget_saved
+
+    reply = _call_chats("DELETE", f"/saved/{quote(session_id, safe='')}")
+    if reply is None:
+        return forget_saved(_saved_chats_dir(), session_id)
+    return reply["removed"]
 
 
 def request_shutdown(inst: DaemonInstance, timeout: float = 5.0) -> bool:

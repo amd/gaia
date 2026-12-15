@@ -483,6 +483,31 @@ class TestConfig:
         assert config["cloud_providers"] == providers
         assert config["broadcast"] is False
 
+    def test_chats_are_saved_in_a_folder_that_exists_whenever_a_model_can_load(
+        self, manager
+    ):
+        # llama-server refuses to start when this folder is missing.
+        config = json.loads(manager.write_config().read_text(encoding="utf-8"))
+        folder = manager.cache_dir.as_posix()
+        assert config["llamacpp"]["args"] == f'--slot-save-path "{folder}"'
+
+    def test_the_llamacpp_settings_lemonade_saved_survive_a_rewrite(self, manager):
+        manager.config_dir.mkdir(parents=True, exist_ok=True)
+        path = manager.config_dir / "config.json"
+        section = {
+            "backend": "vulkan",
+            "args": '--override-kv "a  b" --slot-save-path "/old home/cache" --no-mmap',
+        }
+        path.write_text(json.dumps({"llamacpp": section}), encoding="utf-8")
+
+        for _ in range(2):  # a second start adds nothing more
+            config = json.loads(manager.write_config().read_text(encoding="utf-8"))
+
+        args = config["llamacpp"]["args"]
+        assert config["llamacpp"]["backend"] == "vulkan"
+        assert '--override-kv "a  b"' in args and "--no-mmap" in args
+        assert args.count("--slot-save-path") == 1 and "/old home" not in args
+
     def test_gaia_owned_keys_are_still_updated(self, manager, monkeypatch):
         monkeypatch.setenv(REQUEST_BUDGET_ENV, "4321")
         manager.config_dir.mkdir(parents=True, exist_ok=True)

@@ -1212,6 +1212,23 @@ class EmbeddedLemonade:
                 if binary.is_file():
                     binary.chmod(binary.stat().st_mode | 0o111)
 
+    def _llamacpp_config(self, existing: object) -> Dict[str, object]:
+        """Lemonade's llama.cpp section, with the folder chat caches are saved in.
+
+        Lemonade adds these args to every load. llama-server refuses to start
+        when the folder is missing, so it is ``cache_dir``: that holds
+        llama-server itself, and no model could load without it anyway.
+        """
+        section = dict(existing) if isinstance(existing, dict) else {}
+        args = re.sub(
+            r"""--slot-save-path\s+("[^"]*"|'[^']*'|\S+)""",
+            "",
+            str(section.get("args") or ""),
+        )
+        ours = f'--slot-save-path "{self.cache_dir.as_posix()}"'
+        section["args"] = f"{args.strip()} {ours}".strip()
+        return section
+
     def write_config(self) -> Path:
         """Write ``config.json`` into the lemond config directory.
 
@@ -1244,7 +1261,12 @@ class EmbeddedLemonade:
                 )
         # Rewritten on every start(), so a device-profile or GAIA_CTX_SIZE change
         # moves the request budget with it rather than leaving a stale number.
-        merged = {**existing, **_lemond_config(), "models_dir": _models_dir()}
+        merged = {
+            **existing,
+            **_lemond_config(),
+            "models_dir": _models_dir(),
+            "llamacpp": self._llamacpp_config(existing.get("llamacpp")),
+        }
         for key in _LEMOND_STRIPPED_KEYS:
             if key in merged:
                 log.warning(
