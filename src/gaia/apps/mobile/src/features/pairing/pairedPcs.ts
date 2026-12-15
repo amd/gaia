@@ -8,7 +8,7 @@ import { normalizeBaseUrl } from '@/api/http';
 import { dropAllTurns } from '@/data';
 import { useChatAlertBannerStore } from '@/state/chatAlertBanner';
 import { resetChatRuns } from '@/state/chatRuns';
-import { pcOf, useConnectionStore } from '@/state/connection';
+import { pcOf, useConnectionStore, type ConnectionConfig } from '@/state/connection';
 import { clearNotifications } from '@/state/notifications';
 
 import { getPairingService } from './registry';
@@ -18,13 +18,15 @@ const PCS_KEY = ['pairing', 'pcs'] as const;
 
 /** Read again whenever the PC in use changes: pairing another PC adds one, and the screen stays mounted in the drawer. */
 export function usePairedPcs() {
-    const baseUrl = useConnectionStore((s) => s.connection?.baseUrl) ?? null;
-    return useQuery({ queryKey: [...PCS_KEY, baseUrl], queryFn: () => getPairingService().list(), placeholderData: keepPreviousData });
+    const connection = useConnectionStore((s) => s.connection);
+    return useQuery({ queryKey: [...PCS_KEY, pcOf(connection), connection?.baseUrl ?? null], queryFn: () => getPairingService().list(), placeholderData: keepPreviousData });
 }
 
-/** Whether the app is talking to this PC now. */
-export function isCurrentPc(pc: PairedPc, baseUrl: string | undefined): boolean {
-    return !!baseUrl && normalizeBaseUrl(pc.connection.baseUrl) === normalizeBaseUrl(baseUrl);
+/** Whether the app is talking to this PC now. Two PCs can have had the same address, so it decides only for a connection that names no PC. */
+export function isCurrentPc(pc: PairedPc, connection: ConnectionConfig | null): boolean {
+    if (!connection) return false;
+    if (connection.pcId) return pc.id === connection.pcId;
+    return normalizeBaseUrl(pc.connection.baseUrl) === normalizeBaseUrl(connection.baseUrl);
 }
 
 /** Chats, notifications and the rest belong to the PC they came from, so none outlive a change of PC, whatever changed it. */
@@ -61,7 +63,7 @@ export function useForgetPc() {
     return useMutation({
         mutationFn: async (pc: PairedPc) => {
             await getPairingService().forget(pc.id);
-            if (isCurrentPc(pc, useConnectionStore.getState().connection?.baseUrl)) useConnectionStore.getState().clearConnection();
+            if (isCurrentPc(pc, useConnectionStore.getState().connection)) useConnectionStore.getState().clearConnection();
         },
         onSuccess: () => queryClient.invalidateQueries({ queryKey: PCS_KEY }),
     });
@@ -73,7 +75,7 @@ export function usePairAgain() {
     return useMutation({
         mutationFn: async () => {
             const pcs = await getPairingService().list();
-            const pc = pcs.find((p) => isCurrentPc(p, useConnectionStore.getState().connection?.baseUrl));
+            const pc = pcs.find((p) => isCurrentPc(p, useConnectionStore.getState().connection));
             if (pc) await forget.mutateAsync(pc);
             else useConnectionStore.getState().clearConnection();
         },

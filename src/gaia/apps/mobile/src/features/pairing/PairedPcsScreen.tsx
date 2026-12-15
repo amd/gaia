@@ -16,7 +16,7 @@ import type { PairedPc } from './service';
 export function PairedPcsScreen({ onAdd }: { onAdd: () => void }) {
     const t = useT();
     const pcs = usePairedPcs();
-    const baseUrl = useConnectionStore((s) => s.connection?.baseUrl);
+    const connection = useConnectionStore((s) => s.connection);
     const use = useUsePc();
     const forget = useForgetPc();
     const [target, setTarget] = useState<{ pc: PairedPc; mode: 'menu' | 'confirm' } | null>(null);
@@ -36,7 +36,7 @@ export function PairedPcsScreen({ onAdd }: { onAdd: () => void }) {
                 {pcs.error ? <ErrorState title={describeError(pcs.error, t)} onRetry={() => void pcs.refetch()} /> : null}
                 {pcs.data?.length === 0 ? <EmptyState title={t('mobileApp.pairing.pcs.empty')} /> : null}
                 {pcs.data?.map((item) => {
-                    const current = isCurrentPc(item, baseUrl);
+                    const current = isCurrentPc(item, connection);
                     return (
                         <ListRow
                             key={item.id}
@@ -72,7 +72,7 @@ export function PairedPcsScreen({ onAdd }: { onAdd: () => void }) {
                 onClose={close}
                 title={pc?.name}
                 actions={[
-                    ...(pc && !isCurrentPc(pc, baseUrl) ? [{ label: t('mobileApp.pairing.pcs.use'), onPress: () => use.mutate(pc) }] : []),
+                    ...(pc && !isCurrentPc(pc, connection) ? [{ label: t('mobileApp.pairing.pcs.use'), onPress: () => use.mutate(pc) }] : []),
                     { label: t('mobileApp.pairing.pcs.forget'), icon: Trash2, destructive: true, onPress: () => pc && setTarget({ pc, mode: 'confirm' }) },
                 ]}
             />

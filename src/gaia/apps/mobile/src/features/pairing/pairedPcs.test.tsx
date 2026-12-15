@@ -3,7 +3,7 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, renderHook } from '@testing-library/react-native';
+import { act, renderHook, waitFor } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
 import { Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -15,7 +15,7 @@ import { useConnectionStore } from '@/state/connection';
 import { addNotification, useNotificationStore } from '@/state/notifications';
 import { UIProvider } from '@/ui';
 
-import { useForgetPc, usePairAgain, useUsePc } from './pairedPcs';
+import { isCurrentPc, useForgetPc, usePairAgain, usePairedPcs, useUsePc } from './pairedPcs';
 import { PairingFlow } from './PairingFlow';
 import { PairingGate } from './PairingGate';
 import { createPinnedPairingService } from './pinnedPairingService';
@@ -33,6 +33,26 @@ jest.mock('../../../modules/gaia-transport', () => ({
 }));
 
 const pc = (id: string, baseUrl: string): PairedPc => ({ id, name: id, connection: { baseUrl } });
+
+describe('isCurrentPc', () => {
+    const office = pc('office', 'https://192.168.1.20:4243');
+    const home = pc('home', 'https://192.168.1.20:4243');
+
+    it('goes by the PC, not the address, when two PCs have had the same one', () => {
+        const connection = { baseUrl: 'https://192.168.1.20:4243', pcId: 'home', pinned: true as const };
+        expect([office, home].map((p) => isCurrentPc(p, connection))).toEqual([false, true]);
+    });
+
+    it('is the same PC when it was paired again at a new address', () => {
+        expect(isCurrentPc(office, { baseUrl: 'https://192.168.1.99:4243', pcId: 'office' })).toBe(true);
+    });
+
+    it('goes by the address for a connection that names no PC, and is none without a connection', () => {
+        expect(isCurrentPc(office, { baseUrl: 'https://192.168.1.20:4243/' })).toBe(true);
+        expect(isCurrentPc(office, { baseUrl: 'https://192.168.1.30:4243' })).toBe(false);
+        expect(isCurrentPc(office, null)).toBe(false);
+    });
+});
 
 describe('useForgetPc', () => {
     afterEach(() => setPairingService(null));
@@ -82,7 +102,7 @@ describeNative("what one PC sent, once the phone talks to another", () => {
                 </SafeAreaProvider>
             </QueryClientProvider>
         );
-        const hooks = await renderHook(() => ({ forget: useForgetPc(), use: useUsePc(), pairAgain: usePairAgain() }), { wrapper });
+        const hooks = await renderHook(() => ({ forget: useForgetPc(), use: useUsePc(), pairAgain: usePairAgain(), pcs: usePairedPcs() }), { wrapper });
         queryClient.setQueryData(['sessions'], { sessions: [{ id: 'c1', title: 'Office payroll' }], total: 1 });
         queryClient.setQueryData(['messages', 'c1'], { messages: [], total: 0 });
         useChatStreamStore.setState({ turns: { c1: { ...IDLE_TURN, liveText: 'Salaries' } } });
@@ -115,6 +135,31 @@ describeNative("what one PC sent, once the phone talks to another", () => {
         const hooks = await connected({ pcs: [OFFICE, HOME] });
         await act(async () => { await hooks.current.pairAgain.mutateAsync(); });
         expect(kept()).toEqual({ pc: 'home', chats: 0, turns: 0, notifications: 0 });
+    });
+
+    it('keeps the other PC in use when both had the same address, whichever one is forgotten', async () => {
+        const hooks = await connected({ pcs: [OFFICE, { ...HOME, origin: OFFICE.origin }] });
+        const [, home] = await getPairingService().list();
+        await act(async () => { await hooks.current.forget.mutateAsync(home); });
+        expect(kept()).toMatchObject({ pc: 'office', chats: 2 });
+    });
+
+    it.each(['forget', 'pairAgain'] as const)('moves to the other PC at the same address: %s', async (how) => {
+        const hooks = await connected({ pcs: [{ ...HOME, origin: OFFICE.origin }, OFFICE] });
+        const office = (await getPairingService().list()).find((p) => p.id === 'office')!;
+        await act(async () => { await (how === 'forget' ? hooks.current.forget.mutateAsync(office) : hooks.current.pairAgain.mutateAsync()); });
+        expect(kept()).toMatchObject({ pc: 'home', chats: 0 });
+        expect((await getPairingService().list()).map((p) => p.id)).toEqual(['home']);
+    });
+
+    it('lists a PC paired at the address of the one before it', async () => {
+        const hooks = await connected({ pcs: [OFFICE] });
+        const listed = () => hooks.current.pcs.data?.map((p) => p.id);
+        await waitFor(() => expect(listed()).toEqual(['office']));
+        const list = getPairingService().list;
+        getPairingService().list = async () => [...(await list()), pc('cabin', OFFICE.origin)];
+        await act(async () => useConnectionStore.getState().setConnection({ baseUrl: OFFICE.origin, pcId: 'cabin', pinned: true }));
+        await waitFor(() => expect(listed()).toEqual(['office', 'cabin']));
     });
 
     it('is kept when another PC is forgotten, and dropped when the person switches', async () => {
