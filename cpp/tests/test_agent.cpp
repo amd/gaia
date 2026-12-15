@@ -589,3 +589,65 @@ TEST(AgentTest, EachModelRequestTakesTheModelGateForItsModel) {
     ASSERT_GE(asked.size(), 2u) << "one hold per model request";
     for (const auto& model : asked) EXPECT_EQ(model, "mock-model");
 }
+
+TEST(AgentTest, AutoStagesParsesThinkTagWrappedJson) {
+    bench::MockLlmServer mock;
+    const std::string gateContent =
+        "<think>This task needs three distinct steps.</think>\n"
+        R"({"stages": ["Gather prices", "Compare trends", "Give verdict"]})";
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", gateContent}}}}})}}.dump());
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", "All done."}}}}})}}.dump());
+
+    AgentConfig cfg = mockLoopConfig(mock, 4);
+    cfg.modelId = "Qwen3.5-2B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    MockAgent agent(cfg);
+
+    std::vector<json> planCalls;
+    agent.tools().registerTool(
+        "update_plan", "Update the task plan",
+        [&](const json& args) -> json {
+            planCalls.push_back(args);
+            return json{{"status", "ok"}};
+        });
+
+    const json res = agent.processQuery("Look up ETH price and compare its trend to SOL, then give a verdict.");
+    EXPECT_EQ(res["status"], "success");
+    ASSERT_FALSE(planCalls.empty()) << "autoStages should have emitted update_plan";
+    ASSERT_TRUE(planCalls.front().contains("items") && planCalls.front()["items"].is_array());
+    ASSERT_EQ(planCalls.front()["items"].size(), 3u);
+    EXPECT_EQ(planCalls.front()["items"][0]["content"], "Gather prices");
+    EXPECT_EQ(planCalls.front()["items"][1]["content"], "Compare trends");
+    EXPECT_EQ(planCalls.front()["items"][2]["content"], "Give verdict");
+}
+
+TEST(AgentTest, AutoStagesParsesProseWrappedJson) {
+    bench::MockLlmServer mock;
+    const std::string gateContent =
+        "Sure, here are the stages:\n"
+        R"({"stages": ["Inspect files", "Summarize findings"]})"
+        "\nLet me know if you want changes.";
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", gateContent}}}}})}}.dump());
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", "Summary ready."}}}}})}}.dump());
+
+    AgentConfig cfg = mockLoopConfig(mock, 4);
+    cfg.modelId = "Qwen3.5-2B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    MockAgent agent(cfg);
+
+    std::vector<json> planCalls;
+    agent.tools().registerTool(
+        "update_plan", "Update the task plan",
+        [&](const json& args) -> json {
+            planCalls.push_back(args);
+            return json{{"status", "ok"}};
+        });
+
+    const json res = agent.processQuery("Find where auth tokens are checked in this repo and summarize it.");
+    EXPECT_EQ(res["status"], "success");
+    ASSERT_FALSE(planCalls.empty()) << "autoStages should have emitted update_plan";
+    ASSERT_TRUE(planCalls.front().contains("items") && planCalls.front()["items"].is_array());
+    ASSERT_EQ(planCalls.front()["items"].size(), 2u);
+    EXPECT_EQ(planCalls.front()["items"][0]["content"], "Inspect files");
+    EXPECT_EQ(planCalls.front()["items"][1]["content"], "Summarize findings");
+}

@@ -752,7 +752,51 @@ def vision_reader(
     that says ``downloaded: false`` refuses, as in the VLM client; a catalog
     that can't be read leaves the request to report what fails.
     """
+    from gaia.config import GaiaConfig
     from gaia.llm.surface_hints import VISION_DOWNLOAD_HINT
+
+    # If the user is chatting on a vision-capable cloud model and didn't pin a
+    # separate vision_model in config, let the cloud model read images directly
+    # instead of cold-loading a local VLM.
+    if chat_model and not GaiaConfig.load().vision_model:
+        is_cloud = chat_model.startswith("claude-") or bool(
+            cloud_model_provider(chat_model) or is_cloud_model(chat_model)
+        )
+        if is_cloud:
+            lower = chat_model.lower()
+            known_cloud_vision = any(
+                k in lower
+                for k in (
+                    "deepseek-v4",
+                    "claude",
+                    "gpt-4",
+                    "gpt-5",
+                    "gemini",
+                    "qwen",
+                    "kimi",
+                    "glm",
+                    "llama-4",
+                    "pixtral",
+                )
+            )
+            if known_cloud_vision:
+                return chat_model, None
+            try:
+                catalog = client.list_models(show_all=True)
+                entries = catalog.get("data", []) if isinstance(catalog, dict) else []
+                entry = next(
+                    (
+                        m
+                        for m in entries
+                        if isinstance(m, dict)
+                        and _model_ids_match(m.get("id"), chat_model)
+                    ),
+                    None,
+                )
+                if entry and "vision" in (entry.get("labels") or []):
+                    return chat_model, None
+            except LemonadeClientError as e:
+                log.warning("Could not check vision labels for %s: %s", chat_model, e)
 
     picked = resolve_default_vision_model(chat_model)
     if picked is None:
