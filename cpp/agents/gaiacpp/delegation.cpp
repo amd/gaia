@@ -105,6 +105,7 @@ const char* const kEvidenceBrief =
 namespace {
 constexpr size_t kEvidenceQuotes = 12;     // most quotes looked up in one answer
 constexpr size_t kEvidenceMinChars = 12;   // shortest quote looked up, after folding
+constexpr size_t kUnmatchedShownBytes = 400;  // an unmatched quote as listed, then an ellipsis where cut
 constexpr size_t kEvidenceListed = 3;      // most unconfirmed quotes, and unopened paths, listed
 constexpr std::uintmax_t kEvidenceFileBytes = 4u << 20;  // a quote past this counts as not found
 
@@ -367,7 +368,10 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
         if (files.empty()) continue;
         for (const auto& raw : quotesIn(line)) {
             if (quotes >= kEvidenceQuotes) break;
-            const std::string quote = fold(unwrapQuote(raw));
+            std::string quote = fold(unwrapQuote(raw));
+            // A lone mark left at an end, as in "\"<li>..." with nothing to pair it, is not part of the quote.
+            while (!quote.empty() && quote.front() == '\'') quote.erase(0, 1);
+            while (!quote.empty() && quote.back() == '\'') quote.pop_back();
             if (quote.size() < kEvidenceMinChars) continue;
             // Unanchored, only prose counts: not a name, path or number, and not the task's own words.
             if (unnamed && (quote.find(' ') == std::string::npos ||
@@ -394,7 +398,10 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
             if (found) {
                 ++matched;
             } else if (unmatched.size() < kEvidenceListed) {
-                unmatched.push_back(utf8Clip(detail::trim(raw), 120));
+                const std::string said = detail::trim(raw);
+                std::string shown = utf8Clip(said, kUnmatchedShownBytes);
+                if (shown.size() < said.size()) shown += "\xE2\x80\xA6";
+                unmatched.push_back(std::move(shown));
             }
         }
     }

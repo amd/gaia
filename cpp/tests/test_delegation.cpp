@@ -522,6 +522,31 @@ TEST(HelperEvidence, AQuoteWhoseInnerQuoteMarksWereSwappedStillMatches) {
     EXPECT_EQ(e["matched"], 2) << "a swapped quote mark is no difference; a changed word still is" << e.dump();
 }
 
+TEST(HelperEvidence, ALoneQuoteMarkAtAnEndIsNotPartOfTheQuote) {
+    Workdir w;
+    const std::string page = writeFile(w.path, "minutes.html",
+                                       "<li><a href=\"#3f9a\">smcgruer to put together a matrix of authenticators</a>\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}};
+    const json e = checkHelperEvidence(
+        "minutes.html: `\"<li><a href=\"#3f9a\">smcgruer to put together a matrix of authenticators`", {page}, calls, "");
+    EXPECT_EQ(e["quotes"], 1) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << e.dump();
+}
+
+TEST(HelperEvidence, ALongUnmatchedQuoteIsListedWithAnEllipsisWhereCut) {
+    Workdir w;
+    const std::string notes = writeFile(w.path, "notes.md", "short\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", notes}}, true}};
+    const std::string invented(600, 'q');
+    const json e = checkHelperEvidence("notes.md: \"made up " + invented + "\"", {notes}, calls, "");
+    ASSERT_TRUE(e.contains("unmatched")) << e.dump();
+    const std::string shown = e["unmatched"][0];
+    EXPECT_EQ(shown.size(), 400u + 3u) << shown;
+    EXPECT_EQ(shown.substr(shown.size() - 3), "\xE2\x80\xA6");
+    const json whole = checkHelperEvidence("notes.md: \"made up words here\"", {notes}, calls, "");
+    EXPECT_EQ(whole["unmatched"][0], "made up words here") << "a short one is listed whole";
+}
+
 TEST(HelperEvidence, AGivenFileNeverReadIsListedAndSoIsAnUnlookedAbsence) {
     Workdir w;
     const std::string a = writeFile(w.path, "a.md", "alpha\n");

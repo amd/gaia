@@ -1750,6 +1750,27 @@ def test_a_quote_whose_inner_quote_marks_were_swapped_still_matches(work):
     assert e["quotes"] == 2 and e["matched"] == 1, e
 
 
+def test_a_lone_quote_mark_at_an_end_is_not_part_of_the_quote(work):
+    notes = work / "notes.md"
+    notes.write_text("smcgruer to put together a matrix of authenticators\n")
+    e = check_helper_evidence(
+        'notes.md: `"smcgruer to put together a matrix of authenticators`',
+        [str(notes)],
+        [_read(notes)],
+    )
+    assert e == {"quotes": 1, "matched": 1}
+
+
+def test_a_long_unmatched_quote_is_listed_with_an_ellipsis_where_cut(work):
+    notes = work / "notes.md"
+    notes.write_text("short\n")
+    e = check_helper_evidence(
+        'notes.md: "made up ' + "q" * 600 + '"', [str(notes)], [_read(notes)]
+    )
+    assert len(e["unmatched"][0]) == 401
+    assert e["unmatched"][0].endswith("\u2026")
+
+
 def test_spacing_case_and_left_out_middles_still_match(work):
     notes = work / "notes.md"
     notes.write_text(

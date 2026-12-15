@@ -120,6 +120,7 @@ ABSENCE_PHRASES = (
 )
 #: A file is read up to this much for the check; a quote past it counts as not found.
 _EVIDENCE_FILE_BYTES = 4 << 20
+_UNMATCHED_SHOWN_CHARS = 400  # an unmatched quote as listed, then an ellipsis where cut
 #: What a reading helper is told when its quotes will be checked.
 EVIDENCE_BRIEF = (
     "Your quotes are checked against the files: copy each one exactly, in double "
@@ -1739,7 +1740,8 @@ def check_helper_evidence(
         for raw in _quotes_in(line):
             if quotes >= EVIDENCE_QUOTES:
                 break
-            quote = _fold(raw)
+            # A lone mark left at an end, with nothing to pair it, is not part of the quote.
+            quote = _fold(raw).strip("'")
             if len(quote.encode()) < EVIDENCE_MIN_CHARS:
                 continue
             # A file's own name or path in quotes is not a quote from it.
@@ -1754,7 +1756,9 @@ def check_helper_evidence(
             if any(all(p in text_of(f) for p in pieces) for f in files):
                 matched += 1
             elif len(unmatched) < EVIDENCE_LISTED:
-                unmatched.append(_clip(raw.strip(_WHITE_SPACE), 120))
+                said = raw.strip(_WHITE_SPACE)
+                shown = _clip(said, _UNMATCHED_SHOWN_CHARS)
+                unmatched.append(shown + ("\u2026" if len(shown) < len(said) else ""))
 
     said = answer.translate(_UPPER_TO_LOWER).replace("\u2019", "'")
     absence = any(phrase in said for phrase in ABSENCE_PHRASES)
