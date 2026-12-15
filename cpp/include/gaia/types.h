@@ -394,6 +394,8 @@ struct ParsedResponse {
     std::optional<std::string> malformedToolCall;
     // Further tag-written calls in the same reply; only the first one is run.
     size_t droppedToolCalls = 0;
+    // A call written in a text reply, as written: one copied out of a file read is a quote.
+    std::string callText;
 };
 
 // ---- Agent Configuration ----
