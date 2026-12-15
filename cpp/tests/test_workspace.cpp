@@ -218,6 +218,20 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
         EXPECT_EQ(ws.checkCommand(code, true), "") << code;
         EXPECT_EQ(ws.checkCommand(code, false), "") << code;
     }
+    // A sed or awk replacement (a newline, a backreference, an empty one) names no host either.
+    for (const char* code : {"sed 's/<row /\\n<row /g' x.xml > rows.txt",
+                             "sed -e \"s/<c /\\n<c /g\" -e \"s/<[^>]*>//g\" x.xml",
+                             "grep E x.log | sed 's/^\\([0-9-]* [0-9:,]*\\).*- /\\1 /' | sort",
+                             "cut -c31-110 x.log | sed 's/2005[^ ]* //g' | sort",
+                             "awk '{ gsub(/&amp;/, \"\\\\&\", t); print t }' x.xml"}) {
+        EXPECT_EQ(ws.checkCommand(code, true), "") << code;
+    }
+    EXPECT_NE(ws.checkCommand("cat //server/share/x", true), "") << "a share as a whole argument still is one";
+    // A file a sed script reads or writes is still judged.
+    const std::string outside = (d.other / "x.txt").generic_string();
+    EXPECT_NE(ws.checkCommand("sed 's/a/b/w " + outside + "' f.txt", true), "");
+    EXPECT_NE(ws.checkCommand("sed -n '1r " + outside + "' f.txt", true), "");
+    EXPECT_NE(ws.checkCommand("sed 's/a/b/' " + outside, true), "") << "a file after the script";
 #ifdef _WIN32
     // Git Bash spells a drive as /c/.
     EXPECT_NE(ws.checkCommand("cat /c/Users/Public/x.txt"), "");

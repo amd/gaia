@@ -935,9 +935,31 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         }
         return sawProgram;
     };
+    // Inside a quoted sed script, past its start: s/<row /\n<row /g has no path, but `w /x` and `r /x` name files.
+    const auto inSedScript = [&](size_t at) {
+        if (programBefore(at) != "sed") return false;
+        const size_t segStart = command.find_last_of(";|&\n(", at);
+        char quote = 0;
+        size_t opened = 0;
+        for (size_t i = segStart == std::string::npos ? 0 : segStart + 1; i < at; ++i) {
+            if (quote == 0 && (command[i] == '\'' || command[i] == '"')) {
+                quote = command[i];
+                opened = i;
+            } else if (command[i] == quote && (quote == '\'' || command[i - 1] != '\\')) {
+                quote = 0;
+            }
+        }
+        if (quote == 0 || opened + 1 == at) return false;
+        const size_t lead = command.find_last_not_of(" \t", at - 1);
+        if (lead == std::string::npos || lead <= opened) return true;
+        const bool fileCommand = std::string("wrWR").find(command[lead]) != std::string::npos &&
+                                 !std::isalpha(static_cast<unsigned char>(command[lead - 1]));
+        return !fileCommand;
+    };
     for (const auto& [tokenAt, tokenText] : pathWords) {
         std::string token = tokenText;
         if (!posixShell && looksLikeCmdSwitch(token)) continue;
+        if (posixShell && inSedScript(tokenAt)) continue;
         // A size is not the files' contents: a folder df or du -s names gets a run card, never a grant of it.
         if (reportsOnlySizes(programBefore(tokenAt), argsAround(tokenAt))) continue;
         if (token.rfind("//", 0) == 0) {
@@ -960,7 +982,10 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
                 return refused(refusal(token));
             }
             bool share = true;  // //host/share
-#ifndef _WIN32
+#ifdef _WIN32
+            // sed's s/x//g: a one-letter name with no share after it is a flag, as with \\ below.
+            if (name + 1 == token.size()) continue;
+#else
             // Outside Windows //name is /name and is judged below as that path: //TODO passes, //Users doesn't.
             share = token.find('/', name) != std::string::npos;
 #endif
@@ -973,6 +998,8 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             const std::string host =
                 from == std::string::npos ? "" : token.substr(from, token.find_first_of("\\/", from) - from);
             if (host.find_first_of(kRegexSyntax) != std::string::npos) continue;
+            // sed's s/x/\n/ or s/x/\1/: a one-letter name with nothing after it is an escape.
+            if (host.size() == 1 && from + 1 == token.size()) continue;
         }
         if (token == "/") {
             // The root only as a standalone word (find / …), not a regex
