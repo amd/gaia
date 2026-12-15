@@ -88,7 +88,8 @@ TEST(CredentialReadGuards, AFileNamedExactlyAsks) {
 // sort, uniq and sed -n print a file as cat does, and a backslash in "..." names a folder on Windows.
 TEST(CredentialReadGuards, SortUniqSedAndQuotedBackslashesKeepTheFolderAndCredentialRules) {
     const fs::path dir = projectWithCredentials("sortsed");
-    const fs::path other = freshDir("sortsed_other");
+    // Not in the temporary folder: /tmp is a system folder any command may read.
+    const fs::path other = fs::current_path() / dir.filename();
     put(other / "x.txt", "private\n");
     const Workspace ws(std::vector<std::string>{dir.u8string()});
     const std::string cwd = dir.u8string();
