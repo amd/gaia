@@ -1115,6 +1115,29 @@ func TestRerunQuestionIsShownOnTheCard(t *testing.T) {
 	}
 }
 
+// A call too long for the screen scrolls, and must still open with why it is unusual.
+func TestAScrollingCardStillSaysWhatTheUserDeclined(t *testing.T) {
+	long := strings.Repeat("echo one more line\n", 60)
+	m := NewConfirmationModel("run-1", "run_shell_command", long, "").
+		WithLiveChannel("cid-1", "").
+		WithRerunQuestion("You declined `git fetch origin` earlier in this request.\n\n" + long + "\n\nAllow it once?")
+	m.SetMaxRows(20)
+	if !m.scrolls() {
+		t.Fatal("the card should scroll")
+	}
+	if view := stripANSI(m.View()); !strings.Contains(view, "You declined `git fetch origin` earlier") {
+		t.Errorf("the scrolling card hides that this was declined:\n%s", view)
+	}
+
+	calendar := NewConfirmationModel("run-2", "create_event", `{"calendar_account":"jane.work@example.com","notes":"`+long+`"}`, "").
+		WithLiveChannel("cid-2", "")
+	calendar.SetMaxRows(20)
+	calendar.calendarAccount = "jane.work@example.com"
+	if view := stripANSI(calendar.View()); !strings.Contains(view, "Calendar: jane.work@example.com") {
+		t.Errorf("the scrolling card hides whose calendar it changes:\n%s", view)
+	}
+}
+
 // A re-run is allowed once or not at all. The agent sends no scope for it, and
 // the card must not offer "always" even if a scope arrived by mistake.
 func TestRerunNeverOffersAlways(t *testing.T) {

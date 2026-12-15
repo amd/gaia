@@ -318,7 +318,7 @@ func TestScriptRollbackStopsAtTheFirstScriptThatHonoursTheTag(t *testing.T) {
 	}
 	for _, tag := range []string{"v0.25.1-rc2", "v0.25.0", "v0.25.0-rc19", "v0.20.0"} {
 		_, err := NewPlan(Release{Tag: tag, Assets: assets}, true)
-		if err == nil || !strings.Contains(err.Error(), "v0.25.1-rc3 is the oldest") {
+		if err == nil || !strings.Contains(err.Error(), oldestVerifiedTag+" is the oldest") {
 			t.Errorf("%s: err = %v; its install script would install the latest release", tag, err)
 		}
 	}
