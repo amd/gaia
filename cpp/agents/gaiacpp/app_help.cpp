@@ -19,6 +19,8 @@
 #include <utility>
 #include <vector>
 
+#include "text_util.h"
+
 namespace gaia {
 
 namespace {
@@ -72,22 +74,10 @@ constexpr const char* kNoTerminalRule =
     "The user is in the desktop app and may have no terminal: give the way inside the app, never a command to "
     "type.";
 
-std::vector<std::string> splitNames(const char* joined) {
-    std::vector<std::string> out;
-    const std::string all(joined);
-    if (all.empty()) return out;
-    size_t start = 0;
-    for (size_t bar = all.find('|'); bar != std::string::npos; bar = all.find('|', start)) {
-        out.push_back(all.substr(start, bar - start));
-        start = bar + 1;
-    }
-    out.push_back(all.substr(start));
-    return out;
-}
+using detail::endsWith;
+using detail::trimAllSpace;
 
-bool endsWith(const std::string& word, const std::string& tail) {
-    return word.size() >= tail.size() && word.compare(word.size() - tail.size(), tail.size(), tail) == 0;
-}
+std::vector<std::string> splitNames(const char* joined) { return detail::splitNonEmpty(joined, '|'); }
 
 std::string stem(std::string word) {
     if (word.size() > 4 && endsWith(word, "ing")) return word.substr(0, word.size() - 3);
@@ -402,17 +392,7 @@ std::string withoutCommands(const std::string& text) {
         newlines = c == '\n' ? newlines + 1 : 0;
         if (newlines <= 2) out += c;
     }
-    const char* space = " \t\n\r\v\f";
-    const size_t first = out.find_first_not_of(space);
-    if (first == std::string::npos) return "";
-    return out.substr(first, out.find_last_not_of(space) - first + 1);
-}
-
-std::string trimmed(const std::string& text) {
-    const char* space = " \t\n\r\v\f";
-    const size_t first = text.find_first_not_of(space);
-    if (first == std::string::npos) return "";
-    return text.substr(first, text.find_last_not_of(space) - first + 1);
+    return trimAllSpace(out);
 }
 
 // `text` as Python's repr() writes a str, so the notes read as the Python agent's.
@@ -453,7 +433,7 @@ const char* appName(const std::string& app) { return app == "tui" ? "GAIA termin
 }  // namespace
 
 json appHelp(const json& topicArg, const std::string& surface) {
-    if (!topicArg.is_string() || trimmed(topicArg.get<std::string>()).empty()) {
+    if (!topicArg.is_string() || trimAllSpace(topicArg.get<std::string>()).empty()) {
         return {{"status", "error"},
                 {"error", "app_help needs topic as a few words naming what the user asked about; got " +
                               pyRepr(topicArg) + ". Send e.g. topic=\"turn on dark mode\"."}};
@@ -487,7 +467,7 @@ json appHelp(const json& topicArg, const std::string& surface) {
         notes.emplace_back(kAnswerRule);
         if (inApp) notes.emplace_back(kNoTerminalRule);
     } else {
-        notes.push_back("No guide section matches " + pyRepr(trimmed(topic)) +
+        notes.push_back("No guide section matches " + pyRepr(trimAllSpace(topic)) +
                         ". Try once with other words; if that finds nothing, tell the user you don't know and "
                         "point them to " +
                         (surface == "tui" ? kTuiDocs : kAgentUiDocs) + ". Do not guess.");
@@ -503,9 +483,7 @@ json appHelp(const json& topicArg, const std::string& surface) {
     } else if (!sections.empty()) {
         notes.emplace_back("You cannot change app settings. Tell the user where to go, by the names written here.");
     }
-    std::string note;
-    for (const auto& n : notes) note += (note.empty() ? "" : " ") + n;
-    result["note"] = note;
+    result["note"] = detail::join(notes, " ");
     return result;
 }
 
