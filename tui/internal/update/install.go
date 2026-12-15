@@ -662,13 +662,36 @@ func download(ctx context.Context, url, dest string) error {
 	return fetchTo(ctx, downloadClient, url, dest)
 }
 
+// downloadStall is how long a download may go without a byte. A var for tests.
+var downloadStall = 60 * time.Second
+
+var errDownloadStalled = errors.New("the server stopped sending")
+
+// stallReader restarts timer on every byte, so it fires after limit of silence.
+type stallReader struct {
+	r     io.Reader
+	timer *time.Timer
+	limit time.Duration
+}
+
+func (s *stallReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 {
+		s.timer.Reset(s.limit)
+	}
+	return n, err
+}
+
 func fetchTo(ctx context.Context, client *http.Client, url, dest string) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
 	// No overall timeout: an installer is large. A server that never answers
-	// still fails, through the client's header timeout.
+	// fails through the client's header timeout, one that goes quiet through
+	// stallReader.
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("cannot download %s: %w", url, err)
@@ -681,8 +704,13 @@ func fetchTo(ctx context.Context, client *http.Client, url, dest string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	stall := time.AfterFunc(downloadStall, func() { cancel(errDownloadStalled) })
+	defer stall.Stop()
+	if _, err := io.Copy(f, &stallReader{resp.Body, stall, downloadStall}); err != nil {
 		f.Close()
+		if errors.Is(context.Cause(ctx), errDownloadStalled) {
+			err = fmt.Errorf("%w for %s; check your connection and try again", errDownloadStalled, downloadStall)
+		}
 		return fmt.Errorf("download of %s stopped: %w", url, err)
 	}
 	return f.Close()
