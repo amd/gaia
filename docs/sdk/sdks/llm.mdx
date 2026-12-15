@@ -170,12 +170,10 @@ launched running when the client closes.
 |--------|--------------|
 | `list_models(show_all=False)` / `list_sd_models(show_all=False)` | List models, or image-generation models |
 | `get_model_info(model_name)` | Download size and status from the catalog |
-| `get_model_details(model_id)` | Detailed information about one model |
 | `get_model_max_context_window(model_id, ...)` | Trained context ceiling of a model |
 | `check_model_available(model_id)` / `check_model_loaded(model_id)` | Downloaded on the server, or loaded in memory |
 | `pull_model(model_name, ...)` / `pull_model_stream(model_name, ...)` | Install a model, the second with streaming progress |
 | `ensure_model_downloaded(model_name, show_progress=True, ...)` | Download a model if it is missing |
-| `cancel_download(model_name)` / `get_active_downloads()` | Stop waiting on a download; list active downloads |
 | `load_model(model_name, ...)` / `unload_model(model_name=None, ...)` | Load or unload a model |
 | `delete_model(model_name)` | Delete a model from the server |
 | `refresh_cloud_models()` / `cloud_model_provider(model)` | Re-read the catalog; the provider of a cloud model |
@@ -184,7 +182,7 @@ launched running when the client closes.
 
 | Method | What it does |
 |--------|--------------|
-| `install_backend(spec, force=False)` / `uninstall_backend(spec)` | Install or uninstall a Lemonade backend |
+| `install_backend(spec, force=False)` | Install a Lemonade backend |
 | `ensure_npu_backend(model_name)` | Install the FLM backend an FLM model needs |
 | `get_recipe_status(recipe)` | Status of one recipe from system-info |
 | `get_stats()` | Performance statistics from the last request |
@@ -198,9 +196,6 @@ launched running when the client closes.
 |--------|--------------|
 | `get_agent_profile(agent)` / `list_agents()` | One agent profile, or all of them |
 | `get_required_models(agent="all")` | Model IDs an agent (or all agents) needs |
-| `download_agent_models(agent="all")` | Download the models an agent needs, with progress |
-
-The module-level `initialize_lemonade()` creates a temporary client and runs `initialize` on it.
 
 ---
 

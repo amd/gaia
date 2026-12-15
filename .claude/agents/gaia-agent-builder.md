@@ -145,8 +145,11 @@ The registry discovers packaged agents by scanning the `gaia.agent` entry-point 
 | Skill library (list/search/install/load/unload) | `SkillLibraryToolsMixin` (`skills`) | `src/gaia/agents/tools/skill_library_tools.py` |
 | Persist lessons learned in a skill | `SkillLearningToolsMixin` (`skill_learning`) | `src/gaia/agents/tools/skill_learning_tools.py` |
 | Transcribe audio/video, label speakers, subtitles | `AudioToolsMixin` (`audio`) | `src/gaia/agents/tools/audio_tools.py` |
+| Turn a document into an MP3 or WAV | `DictationToolsMixin` (`dictation`) | `src/gaia/agents/tools/dictation_tools.py` |
 | Generate WAV music and sound effects | `AudioGenerationToolsMixin` (`audio_generation`) | `src/gaia/agents/tools/audio_generation_tools.py` |
 | `sleep` up to 300 s | `WaitToolsMixin` (`wait`) | `src/gaia/agents/tools/wait_tools.py` |
+| Answer questions about the GAIA app | `AppHelpToolsMixin` (`app_help`) | `src/gaia/agents/tools/app_help_tools.py` |
+| Ask the user a question mid-turn | `UserInputToolsMixin` (`user_input`) | `src/gaia/agents/tools/user_input_tools.py` |
 | Per-step reasoning effort (gpt-oss) | `ReasoningEffortToolsMixin` (`reasoning_effort`) | `src/gaia/agents/tools/reasoning_tools.py` |
 
 That's the full `KNOWN_TOOLS` set — re-read `registry.py` rather than trusting this table if it looks short.

@@ -299,8 +299,6 @@ Text-to-speech against a running Lemonade Server; failures raise `LemonadeTTSErr
 |--------|--------------|
 | `synthesize(text, voice=DEFAULT_VOICE, speed=1.0)` | Returns `(float32 samples in -1..1, sample_rate)` |
 | `synthesize_to_wav(text, output_path, voice, speed)` | Write a 16-bit mono WAV; returns its duration in seconds |
-| `synthesize_long(text, voice, speed, limit=1800)` | Synthesize long text in sentence-sized chunks and join the PCM |
-| `synthesize_to_wav_long(text, output_path, voice, speed, limit=1800)` | The same, written to one WAV |
 | `ensure_model(say=None)` / `check_model_available()` | Pull the speech model now, or check it is downloaded without pulling |
 | `voice_catalog()` (module function) | Every Kokoro voice as `id`, `name`, `accent`, `gender`, `quality` |
 | `write_wav(path, samples, rate)` (module function) | Write float samples as a 16-bit mono WAV |

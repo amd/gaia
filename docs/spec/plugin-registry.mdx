@@ -67,13 +67,14 @@ KNOWN_TOOLS = {
     "screenshot":  ("gaia.agents.tools.screenshot_tools","ScreenshotToolsMixin"),
     "sd":          ("gaia.sd.mixin",                     "SDToolsMixin"),
     "vlm":         ("gaia.vlm.mixin",                    "VLMToolsMixin"),
-    # ... 13 more
+    # ... and the rest, listed below
 }
 ```
 
-The map has 21 keys. The rest are `file_monitor`, `cli_setup`, `filesystem`,
-`scratchpad`, `browser`, `browser_use`, `email`, `skills`, `skill_learning`,
-`audio`, `audio_generation`, `wait` and `reasoning_effort`. See the
+The other keys are `file_monitor`, `cli_setup`, `filesystem`, `scratchpad`,
+`browser`, `browser_use`, `email`, `skills`, `skill_learning`, `audio`,
+`dictation`, `audio_generation`, `wait`, `app_help`, `user_input` and
+`reasoning_effort`. See the
 [tool mixins reference](/sdk/mixins/tool-mixins) for each mixin's tools.
 
 ### `AgentRegistration`

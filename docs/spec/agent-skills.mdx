@@ -441,33 +441,32 @@ The review a promote would do happens before the skill ships instead: CI audits
 every bundled skill that ships code and fails unless `gaia skill audit` returns
 `ALLOW`, and `python util/lint.py --tool-descriptions` holds its tools to the
 same description budget as core tools. Domain capability belongs here — a
-skill's own `tools.py` — while the core agent keeps only generic tools. A
-hypothetical `log-triage` skill (not a bundled skill; see `hub/skills/guides/` for a real one):
+skill's own `tools.py` — while the core agent keeps only generic tools. The
+bundled `log-triage` skill, shortened to two of its parameters:
 
 ```python
-# log-triage/tools.py
+# hub/skills/log-triage/tools.py
+from typing import List
+
 from gaia.agents.base.tools import tool
 
 @tool
-def count_errors(path: str) -> dict:
-    """Count ERROR lines in a log file.
-
-    Args:
-        path: Log file to read.
-    """
+def triage_logs(paths: List[str], output_path: str = "") -> dict:
+    """Find what went wrong in log files: call this first for any log question."""
     ...
 ```
 
 ```yaml
-# log-triage/SKILL.md — under metadata.gaia
+# hub/skills/log-triage/SKILL.md — under metadata.gaia
 tools:
-  - name: count_errors
-    description: Count ERROR lines in a log file.
+  - name: triage_logs
+    description: Parse, template and rank log files; return anomalies, bursts and baseline.
     parameters:
-      path: {type: string, required: true}
+      paths: {type: array, required: true}
+      output_path: {type: string, required: false, default: ""}
 ```
 
-Loaded, it is `log-triage/count_errors`. Checks that classify tools by name
+Loaded, it is `log-triage/triage_logs`. Checks that classify tools by name
 read the bare name, so a skill tool is held to the rule its core namesake
 meets: a `write_*` / `edit_*` tool counts as a file change for the
 verify-after-change check and the turn-scope guard, and one named like a
@@ -624,7 +623,7 @@ with, rundown).
 
 The list depends only on what is installed, so it is identical on every turn and
 stays in the cached head of the prompt. It costs about one line per skill (the `gaia` agent
-bundles 25: 22 under `hub/skills/` and 3 in its own package) plus a ~96-token sourcing rule: facts about live
+bundles those under `hub/skills/` and a few in its own package) plus a ~96-token sourcing rule: facts about live
 external state must come from a tool call, never from memory. A description is
 cut at 480 characters in the list, so put the "use when" triggers early. A skill
 already under LOADED SKILLS stays listed, and the model is told not to load it
