@@ -1182,14 +1182,17 @@ TEST(DelegateTask, CancellingTheParentStopsItsHelpers) {
     GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
     std::atomic<bool> stop{false};
     agent.setCancelCheck([&] { return stop.load(); });
+    // Timed from Stop: starting the helpers can take long on a busy machine.
+    std::chrono::steady_clock::time_point stoppedAt;
     std::thread stopper([&] {
         EXPECT_TRUE(testsupport::waitUntil([&] { return n.load() >= 8; }, "the helpers to be asking the model"));
+        stoppedAt = std::chrono::steady_clock::now();
         stop.store(true);
     });
-    const auto t0 = std::chrono::steady_clock::now();
     const json r = delegate(agent, tasksFor({"1", "2", "3", "4", "5", "6", "7", "8"}));
-    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const auto returned = std::chrono::steady_clock::now();
     stopper.join();
+    const double secs = std::chrono::duration<double>(returned - stoppedAt).count();
     EXPECT_LT(secs, 10.0);
     EXPECT_EQ(r.value("status", ""), "error");
     for (const auto& h : r["helpers"]) {
@@ -1798,14 +1801,17 @@ TEST(DelegateTask, StopAnswersAtOnceWhileAHelperWaitsOnTheModel) {
     HelperRowsConsole* console = HelperRowsConsole::attach(agent);
     std::atomic<bool> stop{false};
     agent.setCancelCheck([&] { return stop.load(); });
+    // Timed from Stop: starting the helpers can take long on a busy machine.
+    std::chrono::steady_clock::time_point stoppedAt;
     std::thread stopper([&] {
         EXPECT_TRUE(testsupport::waitUntil([&] { return asked.load() >= 2; }, "both helpers to ask the model"));
+        stoppedAt = std::chrono::steady_clock::now();
         stop.store(true);
     });
-    const auto t0 = std::chrono::steady_clock::now();
     const json r = delegate(agent, tasksFor({"first", "second", "third"}));
-    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const auto returned = std::chrono::steady_clock::now();
     stopper.join();
+    const double secs = std::chrono::duration<double>(returned - stoppedAt).count();
     // The cancel check is the next turn's from here on; a helper still ending never reads it.
     agent.setCancelCheck(nullptr);
 
