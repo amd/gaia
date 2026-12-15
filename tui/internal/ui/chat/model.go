@@ -315,6 +315,17 @@ type ChatModel struct {
 	// acceptEdits is the "accept edits" permission mode: file edits in the
 	// workspace run unasked. Set only after the transport confirmed it.
 	acceptEdits bool
+	// workspace is the workspace permission mode: file edits in the workspace
+	// and shell commands that start there run unasked, the commands inside the
+	// OS sandbox. Set only after the transport confirmed it.
+	workspace bool
+	// permissionModes are the modes the agent said it offers (the status
+	// ping's permission_modes); nil until it says, and from an agent that
+	// never does, which is then offered no workspace mode.
+	permissionModes []string
+	// commandsAsk is why workspace mode's commands still ask on this PC, as
+	// the agent reported it; "" when they run in the sandbox.
+	commandsAsk string
 
 	// readAloud is the reply being read aloud, nil when none is; readAloudSeq
 	// tells a stopped reading's late messages from the current one's.
@@ -609,7 +620,7 @@ func NewChatModel(c client.AgentClient, agentName string, initialQuery string) C
 	m.spinner.Spinner = m.motion.spinnerFor()
 	// Reads the transport, never a saved preference: full access and Claude mode
 	// are off on a fresh launch unless THIS launch asked on the command line.
-	return m.applyLaunchFullAccess().applyLaunchClaude()
+	return m.applyLaunchFullAccess().applyLaunchWorkspace().applyLaunchClaude()
 }
 
 // composerKeyMap adds the Windows word-delete keys to the textarea defaults.
@@ -1217,7 +1228,7 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.resolveConfirmationDecision(msg)
 
 	case confirmActionResultMsg:
-		word := "denied"
+		word := "declined by you"
 		if msg.Approved {
 			word = "approved"
 		}
@@ -1228,7 +1239,7 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
-			Content: sanitizeErrorText(fmt.Sprintf("could not deliver the %s decision for '%s': %v", word, msg.Action, msg.err)),
+			Content: sanitizeErrorText(fmt.Sprintf("could not deliver the decision (%s) for '%s': %v", word, msg.Action, msg.err)),
 		})
 		m.updateViewport()
 		return m, nil
@@ -1314,8 +1325,11 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case capabilitiesProbedMsg:
 		if msg.err != nil {
 			control.Logf("chat: capability probe failed (%v); gated commands stay in their 'unknown' (shown) state", msg.err)
+			// Unknown is not "no": a launch in a trusted folder stays on, and
+			// the first message says plainly if the agent can't carry it.
+			return m, nil
 		}
-		return m, nil
+		return m.reconcileLaunchWorkspace(), nil
 
 	case fileOpenResultMsg:
 		if msg.err != nil {
@@ -1924,6 +1938,10 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		if arg := modelCommandArg(query); arg != "" && !client.IsClaudeModelID(arg) {
 			query = modelCommandPrefix + " " + m.followFeatures(arg)
 		}
+		// gaiacpp's own list is every model the server knows, tested or not.
+		if modelCommandArg(query) == "" && m.nativeAgent() {
+			return m.openModelPicker()
+		}
 		// The relay has no `/model` turn: sent as one it is a question.
 		if sw, ok := m.relayedSwitcher(); ok {
 			if m.relayedSwitching {
@@ -2073,6 +2091,25 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 
 	case "/full-access never":
 		return m.setFullAccessDefault(false)
+
+	case "/workspace", "/workspace on":
+		return m.toWorkspace()
+
+	case "/workspace off":
+		if !m.workspace {
+			return m.statusNote("Workspace mode is already off."), nil
+		}
+		next, _ := m.setWorkspace(false)
+		if cm := next.(ChatModel); !cm.workspace {
+			return cm.statusNote("[✓] Workspace off — you will be asked again before gated tools run."), nil
+		}
+		return next, nil
+
+	case "/workspace always":
+		return m.setWorkspaceTrust(true)
+
+	case "/workspace never":
+		return m.setWorkspaceTrust(false)
 
 	case "/models", "/gpu":
 		if m.agentID != setupAgentID {
@@ -3746,7 +3783,7 @@ func (m ChatModel) agentIdentity() string {
 	}
 	if m.nativeAgent() {
 		// Two programs can answer as this agent; say which one is.
-		identity += " (" + catalog.HarnessLabel(catalog.NativeAgentBinary) + " · Beta)"
+		identity += " (" + catalog.HarnessLabel(catalog.NativeAgentBinary) + ")"
 	}
 	return identity
 }

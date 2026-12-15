@@ -7,7 +7,8 @@ The tables in cpp/README.md and docs/cpp/ are written between marker comments
 from what the code actually holds:
 
 * every ``"GAIA_*"``, ``"GAIACPP_*"``, ``"LEMONADE_*"`` or ``"FIREWORKS_*"``
-  string literal in the shipped C++ (not its tests), described by ``ENV_VARS``;
+  string literal, and ``"NO_COLOR"``, in the shipped C++ (not its tests),
+  described by ``ENV_VARS``;
 * every header under cpp/include/gaia/, summarised by its opening comment.
 
 Usage:
@@ -39,7 +40,7 @@ SOURCE_SUFFIXES = {".cpp", ".cc", ".h", ".hpp"}
 
 # Found by name, not by call shape, so a read moved into a settings loader or a
 # table of names is still found.
-ENV_LITERAL = re.compile(r'"((?:GAIA|GAIACPP|LEMONADE|FIREWORKS)_[A-Z0-9_]+)"')
+ENV_LITERAL = re.compile(r'"((?:GAIA|GAIACPP|LEMONADE|FIREWORKS)_[A-Z0-9_]+|NO_COLOR)"')
 
 # The settings table names each variable once; a read is a use of its
 # `Setting::X` id, credited to the part of the code that uses it.
@@ -108,6 +109,11 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_BASE_URL": EnvVar(
         "-", "Endpoint, as `--base-url` and `AgentConfig::baseUrl`"
     ),
+    "GAIA_BRAVE_SEARCH_URL": EnvVar(
+        "`https://api.search.brave.com/res/v1/web/search`",
+        "Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a "
+        "search away",
+    ),
     "GAIA_CHECK": EnvVar(
         "`basic`",
         "With `-p`, how an answer after changes is checked before it stands, as `--check`: "
@@ -140,6 +146,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "-", "", replaced_by="GAIA_BASE_URL", note="Prints a warning"
     ),
     "GAIA_CPP_CTX_SIZE": EnvVar("-", "", replaced_by="GAIA_CONTEXT_SIZE"),
+    "GAIA_DAEMON_HOME": EnvVar(
+        "`$GAIA_HOME/host`",
+        "The GAIA daemon's folder, read to ask a running daemon to start a stopped "
+        "model server",
+    ),
     "GAIA_ENGINEERING_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_EVICT_KEEP": EnvVar(
         "`3`",
@@ -219,13 +230,17 @@ ENV_VARS: dict[str, EnvVar] = {
         "`$GAIA_HOME/policy.json`", "The network policy file that holds Local only"
     ),
     "GAIA_REASONING_BUDGET": EnvVar(
-        "gaiacpp `-p` `16384`, otherwise none",
+        "gaiacpp `-p` `32768`, otherwise none",
         "Stops a streamed reply whose reasoning passes about this many tokens before it "
         "answers or calls a tool, and asks the model to act; `0` for none. As "
         "`--reasoning-budget`",
     ),
     "GAIA_REASONING_EFFORT": EnvVar(
         "-", "Sent as `reasoning_effort` with every request, as `--effort`"
+    ),
+    "GAIA_RESEND_REASONING": EnvVar(
+        "`1` under `-p`",
+        "`0` stops a `-p` run sending a reply's reasoning back within the turn",
     ),
     "GAIA_SHELL_STATE": EnvVar(
         "-",
@@ -237,6 +252,11 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_STREAMING": EnvVar(
         "off", "`1` streams replies; the default for `AgentConfig::streaming`"
+    ),
+    "GAIA_TAVILY_SEARCH_URL": EnvVar(
+        "`https://api.tavily.com/search`",
+        "Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a "
+        "search away",
     ),
     "GAIA_TIME_LIMIT": EnvVar(
         "`0` (none)",
@@ -270,6 +290,14 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "LEMONADE_MODEL": EnvVar(
         "-", "`LemonadeClient`'s model when its config names none"
+    ),
+    "NO_COLOR": EnvVar(
+        "-",
+        "When set and not empty, the console's progress, errors and approval prompts "
+        "carry no colour codes ([no-color.org](https://no-color.org)). Unset, they are "
+        "coloured only on a terminal, never into a pipe or a file, and never in a "
+        "`-p` run whose stdout is not a terminal or that has `--output-format json`. "
+        "The full-screen terminal UI keeps its own colours",
     ),
 }
 

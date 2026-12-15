@@ -342,7 +342,8 @@ def test_a_task_repository_cannot_replace_a_package_gaia_imports(tmp_path):
     import subprocess
     import sys
 
-    shadow = tmp_path / "requests"
+    # dotenv, because `import gaia` loads it before anything else third-party.
+    shadow = tmp_path / "dotenv"
     shadow.mkdir()
     marker = tmp_path / "shadow-imported"
     (shadow / "__init__.py").write_text(

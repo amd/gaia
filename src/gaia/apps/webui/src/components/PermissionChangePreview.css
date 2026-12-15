@@ -19,7 +19,9 @@
 .perm-card-change .perm-card-code {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    /* Left to right, isolated: no character in the file can flip the order it reads in. */
+    /* Left to right, isolated: the paragraph itself cannot flip, but plain RTL
+       text still reorders numbers after it, so RTL letter and Arabic-Indic
+       digit runs are wrapped in <bdi> when rendered (IsolatedRuns). */
     direction: ltr;
     unicode-bidi: isolate;
     text-align: left;

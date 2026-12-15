@@ -50,6 +50,9 @@ struct StdioOptions {
     NativeToolCalls nativeTools = NativeToolCalls::Auto;
     // Effort set explicitly at launch; empty means read config.json's thinking_levels per model.
     std::string launchEffort;
+    // The window each model starts from when nobody set one; 0 = one was set at launch
+    // (--ctx-size, GAIA_CONTEXT_SIZE, the settings file) and every model keeps it.
+    int unsetWindow = 0;
     std::ostream* log = nullptr;  // diagnostics; null = std::cerr
     // Whether anyone can still read stdout. Asked once stdin has closed, so a
     // host that left stops the work at once; unset = stdout is trusted until a
@@ -77,6 +80,9 @@ std::string workingFolderUtf8();
 /// dot-folder, a folder on PATH, a file cmd.exe would run in place of a
 /// program). A home folder or a drive root never counts as a root.
 bool editIsInside(const std::string& target, const std::vector<std::string>& roots);
+
+/// True when `tool` is a file_write or file_edit whose path editIsInside() accepts.
+bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots);
 
 class StdioServer {
 public:
@@ -128,6 +134,8 @@ private:
     static json inboxStatus(const std::string& state, const std::string& message);
     json runModelCommand(const std::string& arg);
     json warmUp();
+    // Sizes cfg's window to its model when no window was set at launch.
+    void resizeUnsetWindow(AgentConfig& cfg, bool cloud) const;
     json memoryDump();
     json switchableModels();
     ToolConfirmResult decide(const std::string& tool, const json& args,

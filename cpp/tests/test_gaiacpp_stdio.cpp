@@ -390,6 +390,7 @@ struct Start {
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
     NativeToolCalls nativeTools = NativeToolCalls::Always;
     std::string launchEffort;
+    int unsetWindow = 0;
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -449,6 +450,7 @@ protected:
         so.memoryPath = o.memoryPath;
         so.nativeTools = s.nativeTools;
         so.launchEffort = s.launchEffort;
+        so.unsetWindow = s.unsetWindow;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
         so.confirmTimeout = s.confirmTimeout;
@@ -582,6 +584,34 @@ TEST_F(GaiacppStdio, AnAnswerEndsInOneFinalWithUsage) {
     EXPECT_EQ(final["usage"]["input_tokens"], 100);
     EXPECT_EQ(final["usage"]["tokens"], 7);
     EXPECT_EQ(count("token"), 0u);
+}
+
+TEST_F(GaiacppStdio, EachCallLemonadeCountedMovesTheContextMeter) {
+    // Lemonade's own count of each request: the terminal UI's meter shows it as the turn runs.
+    const fs::path notes = work_ / "notes.txt";
+    std::ofstream(notes) << "remember the milk";
+    const auto counted = [](std::string body, int prompt) {
+        json r = json::parse(body);
+        r["x_lemonade_context"] = {{"last_prompt_tokens", prompt}, {"capacity_tokens", 262144}, {"slot_id", 0}};
+        return r.dump();
+    };
+    mock_.pushResponse(counted(toolCall("file_read", {{"path", notes.string()}}), 1200));
+    mock_.pushResponse(counted(answer("It says to remember the milk."), 1500));
+    start();
+    ask("what do my notes say?");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    std::vector<int> used;
+    for (const auto& e : events()) {
+        if (e.value("type", "") != "context_usage") continue;
+        used.push_back(e["used"].get<int>());
+        EXPECT_EQ(e["window"], 262144) << e.dump();
+        EXPECT_EQ(e["measured"]["source"], "lemonade") << e.dump();
+        for (const auto& f : wireFixture()["events"]["context_usage"]["fields"]) {
+            EXPECT_TRUE(e.contains(f.get<std::string>())) << f;
+        }
+    }
+    EXPECT_EQ(used, (std::vector<int>{1207, 1507}));
 }
 
 TEST_F(GaiacppStdio, AToolTurnReportsCallThenResultThenFinal) {
@@ -1259,7 +1289,7 @@ TEST_F(GaiacppStdio, DenyAndTimeoutLeaveTheToolUnrun) {
         EXPECT_FALSE(fs::exists(out)) << decision;
         const json result = waitFor("tool_result", queries_);
         // A timeout is nobody's no, and is worded as one.
-        EXPECT_NE(result["data"].dump().find(decision == "deny" ? "denied by user" : "nobody could give it"),
+        EXPECT_NE(result["data"].dump().find(decision == "deny" ? "declined by the user" : "nobody could give it"),
                   std::string::npos)
             << result.dump();
     }
@@ -1286,7 +1316,7 @@ TEST_F(GaiacppStdio, AnUnansweredApprovalIsRefusedWhenItsWaitRunsOut) {
     const json result = waitFor("tool_result");
     ASSERT_TRUE(result.is_object());
     EXPECT_NE(result["data"].dump().find("nobody could give it"), std::string::npos) << result.dump();
-    EXPECT_EQ(result["data"].dump().find("denied by user"), std::string::npos) << result.dump();
+    EXPECT_EQ(result["data"].dump().find("declined by the user"), std::string::npos) << result.dump();
     EXPECT_TRUE(logBuf_.contains("denied file_write: no answer to the approval request in 200 ms"));
 
     // A yes that comes after the wait ran out runs nothing.
@@ -1569,6 +1599,25 @@ TEST_F(GaiacppStdio, AcceptEditsCoversEditsInTheFolderButNotHiddenOnes) {
     decide("deny", shell["confirm_id"]);
     ASSERT_TRUE(waitTerminal(3).is_object());
     EXPECT_FALSE(fs::exists(work_ / "made"));
+}
+
+// Workspace mode is the Python agent's (its commands run in an OS sandbox).
+// gaiacpp knows the verb so the shared contract holds, but changes nothing.
+TEST_F(GaiacppStdio, WorkspaceChangesNothingHereAndSaysSo) {
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
+    mock_.pushResponse(answer("Shell."));
+    Start s;
+    s.shell = true;
+    start(s);
+    control({{"gaia_control", "workspace"}, {"enabled", true}});
+    ask("run a command");
+    const json shell = waitFor("needs_confirmation");
+    ASSERT_TRUE(shell.is_object()) << "a shell command still asks";
+    decide("deny", shell["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_FALSE(fs::exists(work_ / "made"));
+    EXPECT_TRUE(logBuf_.contains("workspace mode is not available in gaiacpp"));
+    EXPECT_FALSE(logBuf_.contains("unknown control verb"));
 }
 
 TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {
@@ -2388,6 +2437,65 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesToCustomCloudProvider) {
     finish();
 }
 
+TEST_F(GaiacppStdio, ModelSwitchSizesAnUnsetWindowToTheModel) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"fireworks.fast","recipe":"cloud","downloaded":false},
+        {"id":"venice.fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    Start s;
+    s.unsetWindow = 32768;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model fireworks.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 131072);
+
+    ask("/model mock-model");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 32768) << "a switch back to a local model drops the hosted window";
+
+    ask("/model venice.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 131072) << "a cloud model Lemonade routes is hosted too";
+    finish();
+}
+
+TEST_F(GaiacppStdio, ModelSwitchGivesAHostedModelTheWindowItsCatalogueLists) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"fireworks.small","recipe":"cloud","max_context_window":32768,"context_length":4096},
+        {"id":"venice.big","recipe":"cloud","cloud_provider":"venice","max_context_window":200000,
+         "labels":["cloud","chat"]}]})");
+    Start s;
+    s.unsetWindow = 32768;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model venice.big");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 200000);
+
+    ask("/model fireworks.small");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 32768) << "a provider's 32K is not raised to 131072";
+    finish();
+}
+
+TEST_F(GaiacppStdio, ModelSwitchKeepsAWindowSetAtLaunch) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"fireworks.fast","recipe":"cloud","downloaded":false}]})");
+    start();  // unsetWindow 0: the launch named a window
+    ASSERT_TRUE(waitFor("status").is_object());
+    const int launch = agent_->config().contextSize;
+
+    ask("/model fireworks.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, launch);
+    finish();
+}
+
 TEST_F(GaiacppStdio, ModelSwitchFailsLoudlyWhenTheServerIsGone) {
     Start s;
     s.baseUrl = deadUrl();
@@ -3138,7 +3246,11 @@ TEST_F(GaiacppStdioBinary, ClaudeFlagsAndUnknownFlagsFailLoudly) {
     if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
     const ProcessResult headless = ProcessRunner::run(bin + " -p hi --dev", 60000, (dir_ / "work").string());
     EXPECT_EQ(headless.exitCode, 2);
-    EXPECT_NE(headless.stderr_output.find("go with --stdio"), std::string::npos) << headless.stderr_output;
+    EXPECT_NE(headless.stderr_output.find("--dev goes with --stdio"), std::string::npos) << headless.stderr_output;
+    const ProcessResult mcp = ProcessRunner::run(bin + " --mcp --accept-edits", 60000, (dir_ / "work").string());
+    EXPECT_EQ(mcp.exitCode, 2);
+    EXPECT_NE(mcp.stderr_output.find("--accept-edits goes with --stdio or -p"), std::string::npos)
+        << mcp.stderr_output;
     EXPECT_EQ(mock.requestCount(), 0);
 }
 

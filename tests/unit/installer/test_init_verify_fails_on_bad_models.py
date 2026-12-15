@@ -29,6 +29,18 @@ def _isolate_remote_env(monkeypatch):
     monkeypatch.delenv("LEMONADE_BASE_URL", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _fixed_window(monkeypatch):
+    """The mocked server and config report no memory; size every window at 64K."""
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_client.resolve_ctx_size", lambda *_a, **_k: 65536
+    )
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_client.fit_ctx_to_free_memory",
+        lambda _model, ctx, *_a, **_k: ctx,
+    )
+
+
 def _healthy_client():
     client = MagicMock()
     client.health_check.return_value = {"status": "ok"}
@@ -41,6 +53,7 @@ def _run_init(inference, config_cls=None):
     cmd = InitCommand(profile="minimal", yes=True)
     config_cls = config_cls or MagicMock()
     config_cls.load.return_value.vision_model = None
+    config_cls.load.return_value.llamacpp_backend = None
     with (
         patch.object(cmd, "_ensure_lemonade_ready", return_value=True),
         patch.object(cmd, "_download_models", return_value=True),

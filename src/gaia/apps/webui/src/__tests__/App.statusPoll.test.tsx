@@ -53,6 +53,7 @@ beforeEach(() => {
     });
     mocked.checkSetup.mockResolvedValue(READY);
     mocked.requestWarmUp.mockResolvedValue({ state: 'ready' });
+    mocked.getWarmUp.mockResolvedValue({ state: 'ready' });
     mocked.getSystemStatus.mockResolvedValue({
         lemonade_running: true,
         model_loaded: 'Gemma-4-E4B-it-GGUF',

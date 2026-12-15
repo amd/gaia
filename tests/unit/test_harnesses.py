@@ -9,10 +9,14 @@ from pathlib import Path
 import pytest
 
 from gaia.config import GaiaConfig
+from gaia.daemon.sidecars import gaiacpp_fetch
 from gaia.harnesses import (
     DEFAULT_HARNESS,
     HARNESSES,
+    NATIVE_DEFAULT_PLATFORMS,
+    PYTHON_HARNESS,
     HarnessUnavailableError,
+    default_harness,
     harness,
     require_runnable,
 )
@@ -25,16 +29,39 @@ _TUI_TABLE = (
     / "harnesses.json"
 )
 
+pytestmark = pytest.mark.real_default_flagship
+
 
 def test_the_tui_reads_the_same_harnesses():
-    rows = json.loads(_TUI_TABLE.read_text(encoding="utf-8"))["harnesses"]
-    assert rows == [dataclasses.asdict(h) for h in HARNESSES]
+    doc = json.loads(_TUI_TABLE.read_text(encoding="utf-8"))
+    assert doc["harnesses"] == [dataclasses.asdict(h) for h in HARNESSES]
+    assert doc["default"] == {
+        "harness": DEFAULT_HARNESS,
+        "native_platforms": list(NATIVE_DEFAULT_PLATFORMS),
+        "elsewhere": PYTHON_HARNESS,
+    }
 
 
-def test_the_python_agent_is_the_recommended_default():
-    assert DEFAULT_HARNESS == "gaiapy"
-    assert harness("gaiapy").status == "recommended"
-    assert [h.name for h in HARNESSES if h.status == "recommended"] == ["gaiapy"]
+def test_gaiacpp_is_the_recommended_default_and_not_beta():
+    assert DEFAULT_HARNESS == "gaiacpp"
+    assert [h.name for h in HARNESSES if h.status == "recommended"] == ["gaiacpp"]
+    assert [h.name for h in HARNESSES if h.status == "beta"] == ["gaiacode"]
+    # The Python agent stays a runnable choice.
+    assert harness("gaiapy").runnable
+
+
+@pytest.mark.parametrize("key", ["win32-x64", "linux-x64", "darwin-arm64"])
+def test_the_default_is_gaiacpp_where_a_release_builds_it(key):
+    assert default_harness(key) == "gaiacpp"
+
+
+@pytest.mark.parametrize("key", ["darwin-x64", "linux-arm64", "win32-arm64"])
+def test_the_default_is_gaiapy_where_no_gaiacpp_can_be_downloaded(key):
+    assert default_harness(key) == "gaiapy"
+
+
+def test_the_default_platforms_are_the_ones_a_release_attaches():
+    assert set(NATIVE_DEFAULT_PLATFORMS) == set(gaiacpp_fetch.ASSETS)
 
 
 def test_gaiacode_is_known_but_not_yet_runnable():

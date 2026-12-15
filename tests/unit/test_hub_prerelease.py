@@ -411,7 +411,7 @@ class TestInit:
             patch.object(installer, "install") as install,
             patch("gaia.hub.catalog.load_index") as load_index,
         ):
-            cmd._ensure_hub_agent_installed()
+            cmd._ensure_hub_agent_package()
         load_index.assert_not_called()  # the hub catalog is not consulted
         return install
 
@@ -441,7 +441,7 @@ class TestInit:
             ),
             pytest.raises(prerelease.PrereleaseFlagshipError),
         ):
-            cmd._ensure_hub_agent_installed()
+            cmd._ensure_hub_agent_package()
 
 
 class TestFinalReleaseReplacesACandidatesBuild:
@@ -475,7 +475,7 @@ class TestFinalReleaseReplacesACandidatesBuild:
             patch.object(InitCommand, "_restart_replaced_agent") as restart,
             patch.object(InitCommand, "_print_warning") as warn,
         ):
-            cmd._ensure_hub_agent_installed()
+            cmd._ensure_hub_agent_package()
         return install, restart, warn
 
     def test_a_candidates_build_is_replaced_and_restarted(self):

@@ -398,12 +398,16 @@ def run(host: str = HOST) -> None:
     from gaia.daemon.relay import RelayTurns
 
     relay_turns = RelayTurns()
+
     # An idle sidecar does not hold the models; a turn relayed to one does.
+    def _relaying() -> bool:
+        return relay_turns.count > 0
+
     lemonade_clients = LemonadeClients(
         lemonade_owner,
-        busy=lambda: relay_turns.count > 0,
+        busy=_relaying,
         agent_pids=registry.process_ids,
-        stop_agents=registry.stop_idle,
+        stop_agents=lambda: registry.stop_idle(busy=_relaying),
     )
 
     # The machine's model server. The daemon owns the process: front-ends ask

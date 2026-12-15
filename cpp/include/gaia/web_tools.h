@@ -38,6 +38,7 @@ public:
         std::string url;          // after redirects
         std::string contentType;
         std::string text;
+        bool cut = false;         // the download stopped at the size cap
     };
 
     std::optional<Page> get(const std::string& url) const;
@@ -93,8 +94,11 @@ public:
 
     /// web_search: query DuckDuckGo (html endpoint, falling back to lite on
     /// rate-limit/bot-check responses) and return structured results
-    /// ({title, url, snippet}). Both endpoints share one kTimeLimitSec. Policy: ALLOW (matches Full-featured search_web;
-    /// still refused when internet-off or --no-web is active).
+    /// ({title, url, snippet}). Both endpoints share one kTimeLimitSec. Once DuckDuckGo
+    /// turns a search away, Tavily, Brave Search or SearXNG is asked only when the user set
+    /// its key or URL (TAVILY_API_KEY, BRAVE_API_KEY or their Settings > Connectors entry,
+    /// SEARXNG_URL). A search that succeeded is reused for five minutes. Policy: ALLOW (matches
+    /// Full-featured search_web; still refused when internet-off or --no-web is active).
     static ToolInfo webSearch();
 
     /// Starts the default browser on a URL; false when none could be started.
@@ -132,8 +136,11 @@ public:
     /// Tests: replace kTimeLimitSec; zero restores it.
     static void setTimeLimitForTests(std::chrono::milliseconds limit);
 
-    /// Tests: forget every search provider that turned a search away, so it is searched again.
+    /// Tests: forget every search provider that turned a search away, and every search remembered.
     static void resetSearchCooldownsForTests();
+
+    /// Tests: forget every search remembered, leaving the providers' waits as they are.
+    static void clearSearchCacheForTests();
 
     /// The address screen web_fetch, web_search and open_url apply to a host.
     struct HostCheck {
@@ -150,6 +157,18 @@ public:
     /// With `allowLoopback`, 127.0.0.0/8 and ::1 pass; every other local address is still blocked.
     static HostCheck checkHost(const std::string& host, const std::function<bool()>& giveUp = {},
                                bool allowLoopback = false);
+
+    /// The address `host` names when it is written as an IP literal (IPv6, or
+    /// IPv4 in decimal, octal, hex or short form) and that address is local or
+    /// private, or "" when it is public, a name, or malformed. No name is
+    /// looked up. Honors the same settings as the web tools: with
+    /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1 nothing is blocked, and a loopback
+    /// literal passes when GAIA_WEB_ALLOWED_HOSTS names `host` exactly.
+    static std::string blockedLiteralAddress(const std::string& host);
+
+    /// True when GAIA_WEB_ALLOWED_HOSTS names `host` exactly, as the web
+    /// tools read it for a loopback host.
+    static bool loopbackAllowed(const std::string& host);
 
     /// Tests: called with each host name handed to the system resolver.
     static void setLookupObserverForTests(std::function<void(const std::string& host)> observer);

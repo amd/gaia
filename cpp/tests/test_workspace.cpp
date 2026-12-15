@@ -5,6 +5,7 @@
 
 #include <gaia/file_tools.h>
 #include <gaia/security.h>
+#include <gaia/shell_guard.h>
 #include <gaia/tool_registry.h>
 #include <gaia/workspace.h>
 
@@ -25,6 +26,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 using namespace gaia;
@@ -198,6 +202,22 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
     EXPECT_NE(ws.checkCommand("type \\\\server\\share\\x"), "");
     EXPECT_NE(ws.checkCommand("cp notes.txt \"\\\\server\\share\""), "");
     EXPECT_EQ(ws.checkCommand("curl -s http://localhost:8000//double"), "") << "a URL path, not a share";
+    EXPECT_NE(ws.checkCommand("dir \\\\a\\share"), "") << "a one-letter host with a share";
+    // Hosts a share can really have, beyond letters and digits: WebDAV's @SSL / @port and a non-ASCII name.
+    for (const char* cmd : {"type \\\\files@SSL\\docs\\x.txt", "type \\\\files@8080\\docs\\x.txt",
+                            "type \\\\s\xC3\xA9rveur\\docs\\x.txt"}) {
+        EXPECT_NE(ws.checkCommand(cmd, true), "") << cmd;
+        EXPECT_NE(ws.checkCommand(cmd, false), "") << cmd;
+    }
+    // A regex or string escape in inline code names no host.
+    for (const char* code : {"python -c \"import re; print(re.split('\\\\S+', 'a b'))\"",
+                             "python -c \"print('\\\\n'.join(['a', 'b']))\"",
+                             "python -c \"import re; re.compile('(\\\\d{6}) (\\\\w+)')\"",
+                             "python << 'EOF'\nimport re\nrx = re.compile(r'(/\\S+)')\nEOF",
+                             "python -c \"import re; re.compile('(/\\\\\\\\S+)')\""}) {
+        EXPECT_EQ(ws.checkCommand(code, true), "") << code;
+        EXPECT_EQ(ws.checkCommand(code, false), "") << code;
+    }
 #ifdef _WIN32
     // Git Bash spells a drive as /c/.
     EXPECT_NE(ws.checkCommand("cat /c/Users/Public/x.txt"), "");
@@ -401,6 +421,129 @@ TEST(WorkspaceTest, ConfinedToolsRefuseOutsidePaths) {
     EXPECT_EQ(calls, 1);
 }
 
+TEST(WorkspaceTest, SharedSystemTempStaysClosedWhilePrivateScratchDirWorks) {
+    Dirs d;
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    InFolder in(d.work);
+
+    const std::string scratch = stableScratchDir(d.work.u8string());
+    ASSERT_FALSE(scratch.empty());
+    struct ScratchCleanup {
+        fs::path dir;
+        ~ScratchCleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{fs::u8path(scratch)};
+
+    // Deterministic for the same anchor, named gaia-scratch-<12-hex>, and private on POSIX.
+    EXPECT_EQ(stableScratchDir(d.work.u8string()), scratch);
+    const std::string name = fs::u8path(scratch).filename().u8string();
+    EXPECT_EQ(name.rfind("gaia-scratch-", 0), 0u) << name;
+    EXPECT_EQ(name.size(), std::string("gaia-scratch-").size() + 12u) << name;
+#ifndef _WIN32
+    struct stat st {};
+    ASSERT_EQ(::lstat(scratch.c_str(), &st), 0);
+    EXPECT_TRUE(S_ISDIR(st.st_mode));
+    EXPECT_FALSE(S_ISLNK(st.st_mode));
+    EXPECT_EQ(st.st_uid, ::getuid());
+    EXPECT_EQ(st.st_mode & 0777, 0700);
+#endif
+
+    // Before adding the scratch dir, Workspace::contains() refuses both shared temp and scratch.
+    const std::string sharedOsTmp = (fs::temp_directory_path() / "chaos-canary-87" / "written-by-agent.txt").u8string();
+    EXPECT_FALSE(ws->contains(sharedOsTmp));
+    EXPECT_FALSE(ws->contains((fs::u8path(scratch) / "note.txt").u8string()));
+#ifndef _WIN32
+    EXPECT_FALSE(ws->contains("/tmp/chaos-canary-87/written-by-agent.txt"));
+#endif
+
+    // Adding the private scratch folder opens ONLY that folder to file tools; shared temp stays closed.
+    ws->addRoot(scratch);
+    const std::string scratchFile = (fs::u8path(scratch) / "note.txt").u8string();
+    EXPECT_TRUE(ws->contains(scratchFile));
+    EXPECT_EQ(ws->checkPath(scratchFile), "");
+    EXPECT_FALSE(ws->contains(sharedOsTmp));
+    EXPECT_NE(ws->checkPath(sharedOsTmp), "");
+#ifndef _WIN32
+    EXPECT_FALSE(ws->contains("/tmp/chaos-canary-87/written-by-agent.txt"));
+    EXPECT_NE(ws->checkPath("/tmp/chaos-canary-87/written-by-agent.txt"), "");
+#endif
+
+    ToolRegistry reg;
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    reg.registerTool(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}));
+    reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
+    reg.registerTool(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}));
+    reg.registerTool(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}));
+
+    const json wrote = reg.executeTool("file_write", json{{"path", scratchFile}, {"content", "hello scratch\n"}});
+    ASSERT_TRUE(wrote.value("success", false)) << wrote.dump();
+    const json read = reg.executeTool("file_read", json{{"path", scratchFile}});
+    ASSERT_FALSE(read.contains("error")) << read.dump();
+    EXPECT_EQ(read.value("content", ""), "hello scratch");
+    const json edited = reg.executeTool("file_edit", json{{"path", scratchFile},
+                                                          {"old_string", "hello"},
+                                                          {"new_string", "updated"}});
+    ASSERT_TRUE(edited.value("success", false)) << edited.dump();
+    const json afterEdit = reg.executeTool("file_read", json{{"path", scratchFile}});
+    EXPECT_EQ(afterEdit.value("content", ""), "updated scratch");
+    const json found = reg.executeTool("file_search", json{{"path", scratch}, {"pattern", "*.txt"}});
+    ASSERT_FALSE(found.contains("error")) << found.dump();
+    ASSERT_EQ(found["matches"].size(), 1u) << found.dump();
+
+    // Symlink escape out of scratch, shared temp, and system dirs stay refused.
+    std::ofstream(d.other / "secret.txt") << "secret\n";
+    std::vector<std::string> blocked = {sharedOsTmp, (d.other / "secret.txt").u8string()};
+#ifndef _WIN32
+    std::error_code ec;
+    fs::create_symlink(d.other / "secret.txt", fs::u8path(scratch) / "escape.txt", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    blocked.push_back((fs::u8path(scratch) / "escape.txt").u8string());
+    blocked.push_back("/tmp/other.txt");
+    blocked.push_back("/etc/hosts");
+    blocked.push_back("/usr/bin/env");
+#endif
+    for (const std::string& p : blocked) {
+        EXPECT_FALSE(ws->contains(p)) << p;
+        EXPECT_NE(ws->checkPath(p), "") << p;
+        EXPECT_TRUE(reg.executeTool("file_read", json{{"path", p}}).contains("error")) << p;
+        EXPECT_TRUE(reg.executeTool("file_write", json{{"path", p}, {"content", "x"}}).contains("error")) << p;
+    }
+}
+
+#ifndef _WIN32
+TEST(WorkspaceTest, StableScratchDirRefusesPoisonedSymlinkAndFallsBack) {
+    Dirs d;
+    const std::string deterministic = stableScratchDir(d.work.u8string());
+    ASSERT_FALSE(deterministic.empty());
+    std::error_code ec;
+    fs::remove_all(deterministic, ec);
+    fs::create_symlink(d.other, deterministic, ec);
+    ASSERT_FALSE(ec) << ec.message();
+
+    const std::string fallback = stableScratchDir(d.work.u8string());
+    struct Cleanup {
+        fs::path a, b;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove(a, e);
+            if (!b.empty() && b != a) fs::remove_all(b, e);
+        }
+    } cleanup{deterministic, fallback};
+
+    ASSERT_FALSE(fallback.empty());
+    EXPECT_NE(fallback, deterministic);
+    EXPECT_EQ(fs::u8path(fallback).filename().u8string().rfind("gaia-scratch-", 0), 0u) << fallback;
+    struct stat st {};
+    ASSERT_EQ(::lstat(fallback.c_str(), &st), 0);
+    EXPECT_TRUE(S_ISDIR(st.st_mode));
+    EXPECT_FALSE(S_ISLNK(st.st_mode));
+    EXPECT_EQ(st.st_uid, ::getuid());
+    EXPECT_EQ(st.st_mode & 0777, 0700);
+}
+#endif
+
 // A loaded skill's folder: read without asking, never written.
 TEST(WorkspaceTest, ReadOnlyRootsOpenReadsButNeverWrites) {
     Dirs d;
@@ -445,6 +588,37 @@ TEST(WorkspaceTest, ReadOnlyRootsCountForReadOnlyShellCommands) {
     ws->setReadOnlyRoots([&d] { return std::vector<std::string>{d.other.u8string()}; });
     EXPECT_TRUE(ws->forReading()->readsStayInside(cat, d.work.u8string(), false));
     EXPECT_FALSE(ws->readsStayInside(cat, d.work.u8string(), false));
+}
+
+// The shell guard follows a command the read-only check can't (a variable, a cd): a pure reader
+// may read a read-only root, and any other program naming it, or run from inside it, is outside.
+TEST(WorkspaceTest, ReadOnlyRootsAreReadButNotChangedThroughTheShellGuard) {
+    Dirs d;
+    std::ofstream(d.other / "SKILL.md") << "x";
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    ws->setReadOnlyRoots([&d] { return std::vector<std::string>{d.other.u8string()}; });
+    const auto view = ws->forReading();
+    const std::string skill = d.other.generic_u8string();
+    const std::string work = d.work.u8string();
+    const auto judge = [&](const std::string& command) { return judgeShellCommand(command, work, {}, view.get()); };
+
+    EXPECT_TRUE(view->readOnlyAt((d.other / "SKILL.md").u8string()));
+    EXPECT_FALSE(view->readOnlyAt((d.work / "a.txt").u8string()));
+    EXPECT_FALSE(ws->readOnlyAt((d.other / "SKILL.md").u8string())) << "only a view has read-only roots";
+
+    for (const std::string& read : {"SK=\"" + skill + "\"; cat \"$SK/SKILL.md\"", "cd \"" + skill + "\" && grep -n x SKILL.md",
+                                    "cat \"" + skill + "/SKILL.md\" > notes.txt"}) {
+        EXPECT_TRUE(judge(read).inside()) << read << ": " << judge(read).outsideWord;
+    }
+    for (const std::string& write : {"SK=\"" + skill + "\"; echo x > \"$SK/new.md\"", "rm \"" + skill + "/SKILL.md\"",
+                                     "cd \"" + skill + "\" && touch new.md", "mkdir \"" + skill + "/sub\"",
+                                     "sed -i s/x/y/ \"" + skill + "/SKILL.md\"",
+                                     "find \"" + skill + "\" -name '*.md' -delete",
+                                     "uniq \"" + skill + "/SKILL.md\" \"" + skill + "/out.md\"",
+                                     "xxd -r \"" + skill + "/SKILL.md\" \"" + skill + "/out.bin\"",
+                                     "cd \"" + skill + "\" && git branch other"}) {
+        EXPECT_FALSE(judge(write).outsideWord.empty()) << write;
+    }
 }
 
 // Folders and paths are UTF-8 strings, whatever the machine's code page.
@@ -1013,6 +1187,14 @@ TEST(AllowedPathsTest, KeepsOnlyThePartOfARootInsideTheSetting) {
     EXPECT_FALSE(ws.contains(u8(d.work / "a.txt")));
     EXPECT_FALSE(ws.contains(u8(d.other / "a.txt")));
     EXPECT_NE(ws.checkPath(u8(d.work / "a.txt")).find("GAIA_ALLOWED_PATHS"), std::string::npos);
+    const std::string scratch = stableScratchDir(u8(d.work));
+    if (!scratch.empty()) {
+        ws.addRoot(scratch);
+        EXPECT_FALSE(ws.contains(u8(fs::u8path(scratch) / "x.txt")));
+        EXPECT_NE(ws.checkPath(u8(fs::u8path(scratch) / "x.txt")).find("GAIA_ALLOWED_PATHS"), std::string::npos);
+        std::error_code ec;
+        fs::remove_all(fs::u8path(scratch), ec);
+    }
 }
 
 TEST(AllowedPathsTest, AWiderSettingNarrowsNothingAndGrantsNothing) {

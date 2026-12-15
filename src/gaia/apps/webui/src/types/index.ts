@@ -233,6 +233,12 @@ export interface ConnectorRow {
     oauth_setup_fields: ConnectorConfigField[];
     /** Label, example and help for each ``mcp_env_keys`` entry. */
     config_fields?: ConnectorConfigField[];
+    /**
+     * GAIA can create this connector's credential itself (mint on Connect),
+     * so the tile offers **Generate** beside the paste field. Only connectors
+     * whose service exposes a key-creation endpoint set this.
+     */
+    can_generate?: boolean;
     /** The service's page that creates what the user pastes back (a pre-filled Slack app). */
     setup_url?: string | null;
     /**
@@ -332,7 +338,20 @@ export interface TurnRoute {
     notice?: string;
 }
 
-/** Estimated tokens the next model call holds, by kind (GET /api/chat/context). */
+/** The model server's own count of the chat's latest request (Lemonade's `x_lemonade_context`). */
+export interface ContextMeasured {
+    source: 'lemonade';
+    model?: string | null;
+    prompt_tokens: number;
+    /** What the request wrote back, thinking included. */
+    completion_tokens: number;
+    /** The window one request gets on the server, when it reports it. */
+    window?: number;
+    cached_tokens?: number;
+    slot?: number;
+}
+
+/** Tokens a model call holds, by kind (GET /api/chat/context, and streamed after every call). */
 export interface ContextUsage {
     window: number;
     reply_reserve: number;
@@ -341,11 +360,22 @@ export interface ContextUsage {
     documents: number;
     history: number;
     query: number;
+    /** With `measured`, the server's count of the latest request; else the estimate. */
     used: number;
+    /** Reasoning sent back to the model. */
+    thinking?: number;
+    /** Counted by the server but not itemized: chat formatting and the like. */
+    other?: number;
+    /** The sum of the itemized estimates, before fitting them to `measured`. */
+    estimated_used?: number;
+    /** Absent or null: every number is an estimate. */
+    measured?: ContextMeasured | null;
     history_budget: number;
     history_used: number;
     turns_in_view: number;
     turns_hidden: number;
+    /** Earlier turns a stored summary stands in for; neither in view nor hidden. */
+    turns_summarized?: number;
     /** Oldest turns the next overflow drops, by their question. */
     at_risk: string[];
     at_risk_tokens: number;
@@ -356,7 +386,7 @@ export interface ContextUsage {
     tool_definitions?: number;
     /** Between turns only: whether the counts came from the model's own tokenizer. */
     tokenizer?: { exact: true; model: string } | { exact: false; reason: string };
-    /** Between turns only: the panel's categories; their tokens add up to `used`. */
+    /** The panel's categories; their tokens add up to `used`. Streamed reports carry them too. */
     categories?: Array<{ key: string; label: string; tokens: number }>;
     tool_loading?: { loaded: string[]; on_demand: string[] };
     model?: string | null;
@@ -471,7 +501,7 @@ export interface RetryResult {
 /** GET /api/chat/context: the meter's numbers, or why there are none yet. */
 export type ContextUsageResult =
     | ({ available: true } & ContextUsage)
-    | { available: false; reason: string; reason_code?: string };
+    | { available: false; reason: string; reason_code?: string; reason_detail?: string };
 
 /** POST /api/chat/retry-with/choose: which answer the chat now continues from. */
 export type RetryChoice = { kept: 'original' } | {
@@ -500,17 +530,19 @@ export interface Message {
     stopState?: 'stopped' | 'unconfirmed';
     /** Error the server reported while a stopped turn was closing. */
     stopError?: string;
-    /** Client-side: this reply stands in for a turn that failed before answering. */
+    /** A model failure ended this turn (saved by the server, or on `done`), or, client-side, this reply stands in for a turn that failed before answering. */
     failed?: boolean;
     /** Client-side: GAIA never started this turn in time. Shown as an error, but the
      *  run may still finish server-side, so it offers no Try again. */
     stalled?: boolean;
     /** Client-side: the raw error, to recognize the server's saved copy of this failure. */
     failureText?: string;
-    /** Client-side: the cause a failed turn named (`done.failure`), for its fix. */
+    /** The cause a failed turn named, saved by the server or carried on `done`, for its fix. */
     failure?: string;
     /** Client-side: `gaiacpp` when the failed turn ran on the native agent (`done.agent_program`). */
     agentProgram?: string;
+    /** Server-saved or on `done`: whether asking again could succeed. Absent is unknown, and Try again stays. */
+    retryable?: boolean;
     /** Set when this turn pushed older turns out of the model's view. */
     historyNotice?: string;
     /** Sources, files and data flow of the turn, for the side rail (#5222). */
@@ -612,6 +644,8 @@ export interface AgentProgram {
 export interface AgentPrograms {
     /** The saved choice as written; may name a harness this version can't run (none of `programs`). */
     current: string;
+    /** The program the GAIA agent runs on right now; null when it isn't running. Can differ from `current`. */
+    running?: string | null;
     programs: AgentProgram[];
     download: AgentDownload;
 }
@@ -708,6 +742,10 @@ export interface SystemStatus {
     start_instruction?: string | null;
     /** Shell command, or null on hosts started from a GUI (tray / app). */
     start_command?: string | null;
+    /** Structured start hint: a stable code, words it in the UI language. */
+    start_hint_key?: string | null;
+    /** Parts of the hint above (address, commands, context size). */
+    start_hint_params?: Record<string, string | number>;
     model_loaded: string | null;
     embedding_model_loaded: boolean;
     disk_space_gb: number;
@@ -761,6 +799,8 @@ export interface SystemStatus {
     probe_warnings?: string[];
     /** The folder that holds the chat database. */
     data_dir?: string | null;
+    /** The system the backend runs on, which is where a command runs. */
+    host_os?: 'windows' | 'macos' | 'linux';
 }
 
 /**
@@ -917,6 +957,10 @@ export interface AgentStep {
     label: string;
     /** Detailed content shown when expanded. */
     detail?: string;
+    /** A structured warning's locale key (#7116); rendered over `label` when known. */
+    key?: string;
+    /** Interpolation params for `key`, as the backend sent them. */
+    params?: Record<string, string>;
     /** Tool name (for type='tool'). */
     tool?: string;
     /** Governance decision (for type='policy_alert'). */
@@ -1233,6 +1277,35 @@ export interface ContextChoice {
     reload?: { started: boolean; reason: 'busy' | 'warm_up' | 'already_loaded' | 'restarting' | 'not_gaias_server' | null } | null;
 }
 
+/** Why a chat's older turns can't be summarized before its window shrinks. */
+export type SummaryBlocker = 'harness' | 'locked' | 'off';
+
+/** GET /api/chat/context-fit/{id}: the chat's replayed history against its model's window. */
+export type ContextFit = { model: string | null; local: false; summaries: { available: boolean; blocker: SummaryBlocker | null } } | {
+    model: string;
+    local: true;
+    window: number;
+    turns: number;
+    history_tokens: number;
+    history_budget: number;
+    /** False until the chat's agent has measured its prompt and tools since GAIA started. */
+    overhead_measured: boolean;
+    summaries: { available: boolean; blocker: SummaryBlocker | null };
+    /** With `ctx_size`: whether that window holds the history. */
+    fit?: { ctx_size: number; history_budget: number; fits: boolean; turns_hidden: number };
+};
+
+/** POST /api/chat/compact/{id}: older turns folded into the chat's summary. */
+export interface ChatCompacted {
+    ctx_size: number;
+    history_budget: number;
+    turns_folded: number;
+    tokens_before: number;
+    tokens_after: number;
+    summary_tokens: number;
+    fits: boolean;
+}
+
 /** GET/PUT /api/providers/local/thinking — the levels a local model takes; none means no choice. */
 export interface ThinkingChoice {
     model: string;
@@ -1395,13 +1468,7 @@ export interface ConnectProviderBody {
 
 // ── Tool permissions (GET /api/chat/permissions) ─────────────────────────
 
-export type PermissionMode = 'ask' | 'auto' | 'full_access';
-
-export interface SessionPermissions {
-    session_id: string;
-    mode: PermissionMode;
-    grants: Array<{ key: string; label: string }>;
-}
+export * from './permissions';
 
 // ── Skills (GET /api/skills) ──────────────────────────────────────────────
 

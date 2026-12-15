@@ -288,6 +288,7 @@ add_library(gaia_core
     src/agent.cpp
     src/final_check.cpp
     src/context_eviction.cpp
+    src/context_load.cpp
     src/history_summary.cpp
     src/agent_events.cpp
     src/run_budget.cpp
@@ -295,6 +296,7 @@ add_library(gaia_core
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
+    src/shell_private_fetch.cpp
     src/internet_refusal.cpp
     src/sse_parser.cpp
     src/process.cpp
@@ -320,6 +322,7 @@ add_library(gaia_core
     src/workspace.cpp
     src/shell_guard.cpp
     src/document_index.cpp
+    src/pdf_text.cpp
     src/memory_store.cpp
     src/automation_store.cpp
     src/replace_file.cpp
@@ -471,7 +474,8 @@ endif()
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" ON)
 else()
-    option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" OFF)
+    # The tests link it, so a sub-project that turns them on gets it too.
+    option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" ${GAIA_BUILD_TESTS})
 endif()
 if(GAIA_BUILD_TESTING_LIB)
     add_library(gaia_testing STATIC tests/support/mock_llm_server.cpp)
@@ -538,6 +542,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/stdio_server.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
+        agents/gaiacpp/app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/gaia_setup.cpp
@@ -685,6 +690,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_final_check.cpp
         tests/test_context_eviction.cpp
         tests/test_context_eviction_adversarial.cpp
+        tests/test_context_load.cpp
         tests/test_history_summary.cpp
         tests/test_run_budget.cpp
         tests/test_secure_random.cpp
@@ -699,6 +705,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_read_guards.cpp
         tests/test_credential_read_guards.cpp
         tests/test_document_index.cpp
+        tests/test_pdf_text.cpp
         tests/test_gaia_agent.cpp
         tests/test_gaia_voice.cpp
         tests/test_launch_role.cpp
@@ -720,6 +727,8 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
+        agents/gaiacpp/app_help.cpp
+        tests/test_app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp

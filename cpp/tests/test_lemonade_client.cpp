@@ -36,6 +36,16 @@ TEST(LemonadeClientTest, ConstantsValues) {
     EXPECT_EQ(LEMONADE_MODEL_LOAD_TIMEOUT, 12000);
 }
 
+TEST(LemonadeClientTest, ModelIdsMatchToleratesUserPrefixCaseAndSpaces) {
+    EXPECT_TRUE(modelIdsMatch("Gemma-4-E4B-it-GGUF", "gemma-4-e4b-it-gguf"));
+    EXPECT_TRUE(modelIdsMatch("user.Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-GGUF"));
+    EXPECT_TRUE(modelIdsMatch("Qwen4-35B-A3B-GGUF", "USER.qwen4-35b-a3b-gguf"));
+    EXPECT_TRUE(modelIdsMatch(" Qwen4-35B-A3B-GGUF\n", "qwen4-35b-a3b-gguf"));
+    EXPECT_FALSE(modelIdsMatch("", ""));
+    EXPECT_FALSE(modelIdsMatch("user.", "user."));
+    EXPECT_FALSE(modelIdsMatch("Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"));
+}
+
 // ---------------------------------------------------------------------------
 // Construction
 // ---------------------------------------------------------------------------
@@ -324,26 +334,110 @@ TEST(LemonadeClientPull, CheckpointOrRecipeNeedsUserPrefix) {
     EXPECT_THROW(c.pullModel(""), std::invalid_argument);
 }
 
-TEST(LemonadeClientPull, BuiltInPullSendsNameOnly) {
-    httplib::Server srv;
-    std::string seen;
-    srv.Post("/api/v1/pull", [&seen](const httplib::Request& req, httplib::Response& res) {
-        seen = req.body;
-        res.set_content(R"({"status":"success"})", "application/json");
-    });
-    const int port = srv.bind_to_any_port("127.0.0.1");
-    std::thread t([&srv] { srv.listen_after_bind(); });
-    EXPECT_TRUE(testsupport::waitListening(srv));
-    LemonadeClient c(LemonadeClientConfig{"http://127.0.0.1:" + std::to_string(port) + "/api/v1"});
+TEST(LemonadeClientPull, BuiltInPullSendsNameOnlyAndAsksForAStream) {
+    bench::MockLlmServer mock;
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
     c.pullModel("Gemma-4-E4B-it-GGUF");
-    const json built = json::parse(seen);
-    EXPECT_EQ(built, json({{"model_name", "Gemma-4-E4B-it-GGUF"}})) << "no recipe for a built-in (#1655)";
     c.pullModel("user.My-Model", "org/repo:Q4_K_M", "llamacpp");
-    const json reg = json::parse(seen);
-    EXPECT_EQ(reg["recipe"], "llamacpp");
-    EXPECT_EQ(reg["checkpoint"], "org/repo:Q4_K_M");
-    srv.stop();
-    t.join();
+    const auto sent = mock.receivedPullBodies();
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(json::parse(sent[0]), json({{"model_name", "Gemma-4-E4B-it-GGUF"}, {"stream", true}}))
+        << "no recipe for a built-in (#1655)";
+    EXPECT_EQ(json::parse(sent[1]), json({{"model_name", "user.My-Model"},
+                                          {"stream", true},
+                                          {"checkpoint", "org/repo:Q4_K_M"},
+                                          {"recipe", "llamacpp"}}));
+}
+
+namespace {
+std::string pullEvent(const std::string& kind, const json& data) {
+    return "event: " + kind + "\ndata: " + data.dump() + "\n\n";
+}
+
+json pullProgress(const std::string& file, int index, uint64_t done, uint64_t total) {
+    return {{"file", file},           {"file_index", index},     {"total_files", 2},
+            {"bytes_downloaded", done}, {"bytes_total", total}, {"percent", done * 100 / total}};
+}
+}  // namespace
+
+TEST(LemonadeClientPull, EachProgressEventReachesTheCallerAndCompleteIsReturned) {
+    bench::MockLlmServer mock;
+    mock.setPullStream(pullEvent("progress", pullProgress("a.gguf", 1, 500, 1000)) +
+                       pullEvent("progress", pullProgress("a.gguf", 1, 1000, 1000)) +
+                       "event: progress\r\ndata: " + pullProgress("b.gguf", 2, 250, 1000).dump() + "\r\n\r\n" +
+                       pullEvent("complete", {{"file_index", 2}, {"total_files", 2}, {"percent", 100}}));
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    std::vector<PullProgress> seen;
+    const json done = c.pullModel("Big-GGUF", "", "", [&seen](const PullProgress& p) { seen.push_back(p); });
+    ASSERT_EQ(seen.size(), 3u) << "a CRLF stream is read the same";
+    EXPECT_EQ(seen[0].file, "a.gguf");
+    EXPECT_EQ(seen[0].bytesDownloaded, 500u);
+    EXPECT_EQ(seen[2].file, "b.gguf");
+    EXPECT_EQ(seen[2].fileIndex, 2);
+    EXPECT_EQ(seen[2].totalFiles, 2);
+    EXPECT_EQ(seen[2].bytesTotal, 1000u);
+    EXPECT_EQ(done.value("percent", 0), 100);
+}
+
+TEST(LemonadeClientPull, AnErrorEventFailsWithTheServersReason) {
+    bench::MockLlmServer mock;
+    mock.setPullStream(pullEvent("progress", pullProgress("a.gguf", 1, 10, 1000)) +
+                       pullEvent("error", {{"error", "disk full"}}));
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    try {
+        c.pullModel("Big-GGUF");
+        FAIL() << "an error event must not read as downloaded";
+    } catch (const std::runtime_error& e) {
+        const std::string msg = e.what();
+        EXPECT_NE(msg.find("Downloading Big-GGUF"), std::string::npos) << msg;
+        EXPECT_NE(msg.find("disk full"), std::string::npos) << msg;
+    }
+}
+
+TEST(LemonadeClientPull, AStreamThatEndsWithoutCompleteFails) {
+    bench::MockLlmServer mock;
+    mock.setPullStream(pullEvent("progress", pullProgress("a.gguf", 1, 10, 1000)));
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    try {
+        c.pullModel("Big-GGUF");
+        FAIL() << "a cut-off stream must not read as downloaded";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("without saying it was complete"), std::string::npos) << e.what();
+    }
+}
+
+TEST(LemonadeClientPull, AnErrorBodyInsteadOfAStreamIsTheServersReason) {
+    bench::MockLlmServer mock;
+    mock.setPullStream(R"({"error":"model not found"})");
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    try {
+        c.pullModel("Nope-GGUF");
+        FAIL() << "a refusal must not read as downloaded";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("model not found"), std::string::npos) << e.what();
+    }
+}
+
+TEST(LemonadeClientPull, AnEventThatIsNotJsonFails) {
+    bench::MockLlmServer mock;
+    mock.setPullStream("event: progress\ndata: {not json\n\n" +
+                       pullEvent("complete", {{"percent", 100}}));
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    EXPECT_THROW(c.pullModel("Big-GGUF"), std::runtime_error);
+}
+
+TEST(LemonadeClientPull, TheAbortCheckStopsTheDownload) {
+    bench::MockLlmServer mock;
+    mock.setPullStream(pullEvent("progress", pullProgress("a.gguf", 1, 10, 1000)) +
+                       pullEvent("complete", {{"percent", 100}}));
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    c.setAbortCheck([] { return true; });
+    try {
+        c.pullModel("Big-GGUF");
+        FAIL() << "a stopped download must not read as downloaded";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("was stopped"), std::string::npos) << e.what();
+    }
 }
 
 TEST(LemonadeClientRequests, InvalidUtf8InAMessageIsSentNotThrown) {
@@ -560,6 +654,98 @@ TEST(LemonadeClientLoad, AServerThatFailsItsHealthCheckIsNotAskedToLoad) {
         EXPECT_NE(std::string(e.what()).find("did not answer its health check"), std::string::npos) << e.what();
     }
     EXPECT_EQ(loads, 0);
+    srv.stop();
+    t.join();
+}
+
+// Downloaded on the mock (/models) and, in the first half, also in memory (/health).
+static const char* kDownloadedModels =
+    R"({"object":"list","data":[{"id":"mock-model"},{"id":"Other-Model-GGUF"},{"id":"embed-GGUF"}]})";
+
+TEST(LemonadeClientLoaded, AModelInHealthIsLoadedAndADownloadedOneIsNot) {
+    bench::MockLlmServer mock;  // /health reports mock-model loaded
+    mock.setModelsList(kDownloadedModels);
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl(), "mock-model"});
+    EXPECT_TRUE(c.checkModelLoaded("mock-model"));
+    EXPECT_TRUE(c.checkModelLoaded(" Mock-Model ")) << "names compare without case or outer spaces";
+    EXPECT_TRUE(c.checkModelLoaded("user.mock-model")) << "a user. prefix names the same model";
+    EXPECT_FALSE(c.checkModelLoaded("Other-Model-GGUF")) << "downloaded is not loaded";
+    EXPECT_FALSE(c.checkModelLoaded("mock"));
+
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
+    EXPECT_FALSE(c.checkModelLoaded("mock-model")) << "still downloaded, no longer in memory";
+    mock.setHealth(R"({"status":"ok"})");
+    EXPECT_FALSE(c.checkModelLoaded("mock-model"));
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"user.Mock-Model"},7,{"model_name":3}]})");
+    EXPECT_TRUE(c.checkModelLoaded("mock-model"));
+}
+
+TEST(LemonadeClientLoaded, StatusListsWhatIsInMemoryNotWhatIsDownloaded) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(kDownloadedModels);
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[)"
+                   R"({"model_name":"mock-model","type":"llm","recipe_options":{"ctx_size":16384}},)"
+                   R"({"checkpoint":"org/embed-GGUF","type":"embedding"}]})");
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl(), "mock-model"});
+    const LemonadeStatus s = c.getStatus();
+    EXPECT_TRUE(s.running);
+    EXPECT_TRUE(s.error.empty());
+    ASSERT_EQ(s.loadedModels.size(), 2u) << "three are downloaded, two are in memory";
+    EXPECT_EQ(s.loadedModels[0].value("id", ""), "mock-model");
+    EXPECT_EQ(s.loadedModels[0].value("model_name", ""), "mock-model");
+    EXPECT_EQ(s.loadedModels[0].value("type", ""), "llm");
+    EXPECT_EQ(s.loadedModels[1].value("id", ""), "org/embed-GGUF");
+
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
+    EXPECT_TRUE(c.getStatus().loadedModels.empty());
+}
+
+TEST(LemonadeClientLoaded, AServerThatIsDownFailsTheCheckAndIsNamedInTheStatus) {
+    LemonadeClient c("http://127.0.0.1:19753");
+    try {
+        c.checkModelLoaded("mock-model");
+        ADD_FAILURE() << "an unreachable server must not read as 'not loaded'";
+    } catch (const HttpError& e) {
+        const std::string what = e.what();
+        EXPECT_NE(what.find("Could not check whether mock-model is loaded"), std::string::npos) << what;
+        EXPECT_NE(what.find("http://127.0.0.1:19753/api/v1"), std::string::npos) << what;
+        EXPECT_EQ(e.status(), 0);
+    }
+    const LemonadeStatus s = c.getStatus();
+    EXPECT_FALSE(s.running);
+    EXPECT_FALSE(s.error.empty()) << "the status says why the server is not running";
+}
+
+TEST(LemonadeClientLoaded, AnErrorReplyOrABodyThatIsNotJsonFailsTheCheck) {
+    {
+        HealthServer server("<html>not lemonade</html>");
+        LemonadeClient c(LemonadeClientConfig{server.url(), "m"});
+        try {
+            c.checkModelLoaded("m");
+            ADD_FAILURE() << "a body that is not JSON must not read as 'not loaded'";
+        } catch (const HttpError&) {
+            ADD_FAILURE() << "the server answered; this is not a transport failure";
+        } catch (const std::runtime_error& e) {
+            EXPECT_NE(std::string(e.what()).find("not JSON"), std::string::npos) << e.what();
+        }
+    }
+    {
+        HealthServer server("[]");
+        LemonadeClient c(LemonadeClientConfig{server.url(), "m"});
+        EXPECT_THROW(c.checkModelLoaded("m"), std::runtime_error);
+    }
+    httplib::Server srv;
+    srv.Get("/api/v1/health", [](const httplib::Request&, httplib::Response& res) { res.status = 503; });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    std::thread t([&srv] { srv.listen_after_bind(); });
+    EXPECT_TRUE(testsupport::waitListening(srv));
+    LemonadeClient c(LemonadeClientConfig{"http://127.0.0.1:" + std::to_string(port) + "/api/v1", "m"});
+    try {
+        c.checkModelLoaded("m");
+        ADD_FAILURE() << "a 503 must not read as 'not loaded'";
+    } catch (const HttpError& e) {
+        EXPECT_EQ(e.status(), 503);
+    }
     srv.stop();
     t.join();
 }
@@ -1354,4 +1540,109 @@ TEST(LemonadeClientLoadParity, UnloadSettleTimeoutFailsLoudly) {
     }
     EXPECT_EQ(srv.unloadBodies.size(), 1u);
     EXPECT_TRUE(srv.loadBodies.empty()) << "must not call /load if /unload never settled";
+}
+
+// ---------------------------------------------------------------------------
+// A hosted model's window: the provider's, read off the catalogue
+// ---------------------------------------------------------------------------
+
+TEST(HostedContextWindow, ACloudEntryListsItsProvidersWindowNotItsLoadedOne) {
+    EXPECT_EQ(catalogContextWindow(json{{"id", "x"}, {"recipe", "cloud"}, {"max_context_window", 200000},
+                                        {"context_length", 4096}}),
+              200000);
+    EXPECT_EQ(catalogContextWindow(json{{"cloud_provider", "venice"}, {"max_context_window", 32768}}), 32768);
+    EXPECT_EQ(catalogContextWindow(json{{"recipe", "llamacpp"}, {"context_length", 65536},
+                                        {"max_context_window", 262144}}),
+              65536)
+        << "a local entry's window is its context_length";
+}
+
+TEST(HostedContextWindow, AWindowThatIsNotAPositiveWholeNumberIsNone) {
+    for (const json& bad : {json("200000"), json(0), json(-32768), json(2.5), json(true), json(nullptr),
+                            json(5000000000LL), json::array({200000}), json::object()}) {
+        EXPECT_EQ(catalogContextWindow(json{{"recipe", "cloud"}, {"max_context_window", bad}}), 0) << bad.dump();
+    }
+    EXPECT_EQ(catalogContextWindow(json{{"recipe", "cloud"}}), 0);
+    EXPECT_EQ(catalogContextWindow(json{{"recipe", "cloud"}, {"context_length", 4096}}), 0)
+        << "a cloud entry's context_length is the window Lemonade last loaded it at, never the provider's";
+    EXPECT_EQ(catalogContextWindow(json("not an entry")), 0);
+    EXPECT_EQ(catalogContextWindow(json{{"recipe", 7}, {"cloud_provider", 3}, {"context_length", 8192}}), 8192)
+        << "fields of the wrong type don't make an entry cloud";
+}
+
+TEST(HostedContextWindow, TheListedWindowWinsTheDefaultFillsInAndTheCapLimitsBoth) {
+    EXPECT_EQ(hostedWindowFor(200000, 0), 200000);
+    EXPECT_EQ(hostedWindowFor(32768, 0), 32768) << "a provider's 32K is never raised to the default";
+    EXPECT_EQ(hostedWindowFor(0, 0), kHostedDefaultWindow);
+    EXPECT_EQ(hostedWindowFor(-5, 0), kHostedDefaultWindow);
+    EXPECT_EQ(hostedWindowFor(200000, 65536), 65536);
+    EXPECT_EQ(hostedWindowFor(0, 65536), 65536);
+    EXPECT_EQ(hostedWindowFor(32768, 65536), 32768) << "the cap never raises a window";
+    EXPECT_EQ(kHostedDefaultWindow, 131072);
+}
+
+TEST(HostedContextWindow, TheCapIsMaxContextTokensFromGaiasConfig) {
+    {
+        TempGaiaConfig cfg;
+        EXPECT_EQ(savedContextCap(), 0) << "no key, no cap";
+    }
+    {
+        TempGaiaConfig cfg(json{{"max_context_tokens", 0}});
+        EXPECT_EQ(savedContextCap(), 0);
+    }
+    {
+        TempGaiaConfig cfg(json{{"max_context_tokens", 65536}});
+        EXPECT_EQ(savedContextCap(), 65536);
+    }
+    for (const json& bad : {json(100), json(-1), json(16777217), json("65536"), json(65536.5)}) {
+        TempGaiaConfig cfg(json{{"max_context_tokens", bad}});
+        try {
+            (void)savedContextCap();
+            ADD_FAILURE() << "accepted " << bad.dump();
+        } catch (const std::runtime_error& e) {
+            EXPECT_NE(std::string(e.what()).find("gaia config set max_context_tokens 0"), std::string::npos)
+                << e.what();
+        }
+    }
+}
+
+TEST(HostedContextWindow, AModelGetsTheWindowItsCatalogueListsCappedByTheUser) {
+    TempGaiaConfig noCap;
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[
+        {"id":"big.model","recipe":"cloud","max_context_window":200000,"context_length":4096},
+        {"id":"small.model","recipe":"cloud","max_context_window":32768},
+        {"id":"quiet.model","recipe":"cloud"},
+        {"id":"zero.model","recipe":"cloud","max_context_window":0},
+        {"id":"negative.model","recipe":"cloud","max_context_window":-200000},
+        {"id":"text.model","recipe":"cloud","max_context_window":"200000"}]})");
+    LemonadeClient client(LemonadeClientConfig{mock.baseUrl(), "big.model", 4096, false});
+    EXPECT_EQ(hostedContextWindow(client, "big.model"), 200000);
+    EXPECT_EQ(hostedContextWindow(client, "small.model"), 32768);
+    EXPECT_EQ(hostedContextWindow(client, "quiet.model"), 131072) << "none listed";
+    EXPECT_EQ(hostedContextWindow(client, "zero.model"), 131072);
+    EXPECT_EQ(hostedContextWindow(client, "negative.model"), 131072);
+    EXPECT_EQ(hostedContextWindow(client, "text.model"), 131072);
+    EXPECT_EQ(hostedContextWindow(client, "missing.model"), 131072) << "not in the catalogue";
+
+    TempGaiaConfig capped(json{{"max_context_tokens", 65536}});
+    EXPECT_EQ(hostedContextWindow(client, "big.model"), 65536);
+    EXPECT_EQ(hostedContextWindow(client, "small.model"), 32768);
+    EXPECT_EQ(hostedContextWindow(client, "missing.model"), 65536);
+}
+
+TEST(HostedContextWindow, ACatalogueThatCannotBeReadGivesTheDefault) {
+    TempGaiaConfig noCap;
+    bench::MockLlmServer mock;
+    mock.setModelsList("not a catalog");
+    LemonadeClient client(LemonadeClientConfig{mock.baseUrl(), "big.model", 4096, false});
+    EXPECT_FALSE(catalogEntry(client, "big.model").has_value());
+    EXPECT_EQ(hostedContextWindow(client, "big.model"), 131072);
+
+    mock.setModelsList(R"({"data":"not a list"})");
+    EXPECT_FALSE(catalogEntry(client, "big.model").has_value());
+
+    LemonadeClient nobody(LemonadeClientConfig{"http://127.0.0.1:1", "big.model", 4096, false});
+    EXPECT_FALSE(catalogEntry(nobody, "big.model").has_value());
+    EXPECT_EQ(hostedContextWindow(nobody, "big.model"), 131072);
 }

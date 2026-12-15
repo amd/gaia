@@ -5,14 +5,20 @@
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "sha256.h"
 #include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <functional>
+#include <iomanip>
+#include <iostream>
 #include <iterator>
+#include <random>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -25,6 +31,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -399,6 +408,119 @@ bool isVenvScriptsFolder(const std::string& name) {
 #endif
 }
 
+namespace {
+
+bool makePrivateDir(const fs::path& dir, std::string& error) {
+#ifdef _WIN32
+    std::error_code ec;
+    fs::create_directory(dir, ec);
+    if (ec) {
+        error = ec.message();
+        return false;
+    }
+    const fs::file_status st = fs::symlink_status(dir, ec);
+    if (ec || isLink(st) || st.type() != fs::file_type::directory) {
+        error = "not a directory";
+        return false;
+    }
+    return true;
+#else
+    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+        error = std::strerror(errno);
+        return false;
+    }
+    struct stat st {};
+    if (::lstat(dir.c_str(), &st) != 0) {
+        error = std::strerror(errno);
+        return false;
+    }
+    if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
+        error = "not a directory";
+        return false;
+    }
+    if (st.st_uid != ::getuid()) {
+        error = "owned by another user";
+        return false;
+    }
+    if ((st.st_mode & 0777) != 0700 && ::chmod(dir.c_str(), 0700) != 0) {
+        error = std::strerror(errno);
+        return false;
+    }
+    return true;
+#endif
+}
+
+std::string canonicalOrRaw(const fs::path& p) {
+    std::error_code ec;
+    const fs::path real = fs::canonical(p, ec);
+    return (ec ? p : real).u8string();
+}
+
+}  // namespace
+
+std::string stableScratchDir(const std::string& anchor) {
+    constexpr const char* kScratchPrefix = "gaia-scratch-";
+    std::error_code ec;
+    const fs::path tempRoot = fs::temp_directory_path(ec);
+    if (ec || tempRoot.empty()) return "";
+
+#ifdef _WIN32
+    const std::string owner = getEnvVar("USERNAME");
+#else
+    const std::string owner = std::to_string(static_cast<unsigned long>(::getuid()));
+#endif
+    const fs::path anchorPath = anchor.empty() ? fs::current_path(ec) : fs::u8path(expandHome(anchor));
+    std::string resolvedAnchor = normalized(anchorPath);
+    if (resolvedAnchor.empty()) {
+        resolvedAnchor = spelled(fs::absolute(anchorPath, ec).lexically_normal());
+    }
+
+    Sha256 hasher;
+    const std::string key = owner + ":" + resolvedAnchor;
+    hasher.update(key.data(), key.size());
+    const std::string digest = hasher.hex().substr(0, 12);
+
+    const fs::path candidate = tempRoot / (std::string(kScratchPrefix) + digest);
+    std::string err;
+    if (makePrivateDir(candidate, err)) {
+        return canonicalOrRaw(candidate);
+    }
+
+    // The deterministic path is unusable (symlink, wrong owner, non-directory, etc.):
+    // fall back to a fresh unique private directory and warn loudly, matching gaiapy.
+#ifdef _WIN32
+    std::mt19937_64 rng(std::random_device{}());
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        std::ostringstream oss;
+        oss << kScratchPrefix << std::hex << std::setw(12) << std::setfill('0') << (rng() & 0xffffffffffffULL);
+        const fs::path fallback = tempRoot / oss.str();
+        std::error_code fbEc;
+        if (fs::create_directory(fallback, fbEc) && !fbEc) {
+            const fs::file_status st = fs::symlink_status(fallback, fbEc);
+            if (!fbEc && !isLink(st) && st.type() == fs::file_type::directory) {
+                const std::string chosen = canonicalOrRaw(fallback);
+                std::cerr << "gaiacpp: scratch directory " << candidate.u8string() << " is unusable (" << err
+                          << "); using " << chosen << " for this session\n";
+                return chosen;
+            }
+        }
+    }
+#else
+    const std::string tmpl = (tempRoot / (std::string(kScratchPrefix) + "XXXXXX")).string();
+    std::vector<char> buf(tmpl.begin(), tmpl.end());
+    buf.push_back('\0');
+    if (char* made = ::mkdtemp(buf.data())) {
+        const std::string chosen = canonicalOrRaw(fs::path(made));
+        std::cerr << "gaiacpp: scratch directory " << candidate.u8string() << " is unusable (" << err
+                  << "); using " << chosen << " for this session\n";
+        return chosen;
+    }
+#endif
+    std::cerr << "gaiacpp: scratch directory " << candidate.u8string() << " is unusable (" << err
+              << ") and no fallback scratch directory could be created\n";
+    return "";
+}
+
 // The folder of the virtual environment whose python `path` is (<venv>/bin/python* or, on
 // Windows, <venv>\Scripts\python*, beside <venv>/pyvenv.cfg), or "" when it is not one.
 std::string venvRootOf(const std::string& path) {
@@ -526,15 +648,36 @@ std::shared_ptr<const Workspace> Workspace::forReading() const {
         provider = readOnly_;
         remedy = remedy_;
     }
-    if (provider) {
-        for (const auto& extra : provider()) {
-            if (!extra.empty()) roots.push_back(extra);
-        }
-    }
     // The constructor holds every root to GAIA_ALLOWED_PATHS again.
     auto view = std::make_shared<Workspace>(std::move(roots));
     view->setRemedy(std::move(remedy));
+    if (!provider) return view;
+    for (const auto& extra : provider()) {
+        if (extra.empty()) continue;
+        for (auto& kept : view->withinCeiling(normalized(fs::u8path(expandHome(extra))))) {
+            std::lock_guard<std::mutex> lock(view->mu_);
+            if (std::find(view->roots_.begin(), view->roots_.end(), kept) != view->roots_.end()) continue;
+            view->roots_.push_back(kept);
+            view->readOnlyRoots_.push_back(std::move(kept));
+        }
+    }
     return view;
+}
+
+bool Workspace::readOnlyAt(const std::string& real) const {
+    if (real.empty()) return false;
+    const std::string abs = spelled(fs::u8path(real));
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto readOnly = [&](const std::string& r) {
+        return std::find(readOnlyRoots_.begin(), readOnlyRoots_.end(), r) != readOnlyRoots_.end();
+    };
+    bool inReadOnly = false;
+    for (const auto& r : roots_) {
+        if (!under(abs, r)) continue;
+        if (!readOnly(r)) return false;
+        inReadOnly = true;
+    }
+    return inReadOnly;
 }
 
 bool Workspace::contains(const std::string& path) const {
@@ -622,6 +765,9 @@ bool looksLikeCmdSwitch(const std::string& token) {
     static const std::regex switchRe(R"(/-?[A-Za-z?](?::[^/\\]*)?)");
     return token.size() <= 64 && std::regex_match(token, switchRe);
 }
+
+// No network-share host holds these, so a "host" that does is a regex (`\\S+`, `/\d{3}`).
+const char* const kRegexSyntax = "+*{}()[]|^$";
 } // namespace
 
 bool Workspace::isGitBashDevicePath(const std::string& path) {
@@ -821,6 +967,13 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             if (share) return refused(refusal(token));
             token.erase(0, name - 1);
         }
+        // `(/\S+)` in inline code is a regex: Windows would read /\ as a network root, and no host is named S+.
+        if (token.size() > 2 && token[0] == '/' && token[1] == '\\') {
+            const size_t from = token.find_first_not_of("\\/");
+            const std::string host =
+                from == std::string::npos ? "" : token.substr(from, token.find_first_of("\\/", from) - from);
+            if (host.find_first_of(kRegexSyntax) != std::string::npos) continue;
+        }
         if (token == "/") {
             // The root only as a standalone word (find / …), not a regex
             // delimiter such as awk's gsub(/ /, …).
@@ -898,7 +1051,15 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         static const std::string kBefore = " \t\n\v\f\r'\"=(,`", kEnds = " \t\n\v\f\r\\'\"";
         if (at > 0 && kBefore.find(command[at - 1]) == std::string::npos) continue;
         const size_t end = (std::min)(command.find_first_of(kEnds, at + 2), command.size());
-        if (end > at + 2) return refused(refusal(command.substr(at, end - at)));
+        if (end <= at + 2) continue;
+        // A regex or string escape (`'\\S+'`, `'\\n'`) names no host: no host name holds + { ( and the like,
+        // and a one-letter name with no share after it is an escape.
+        const size_t hostEnd = (std::min)(command.find_first_of("\\/", at + 2), end);
+        const std::string host = command.substr(at + 2, hostEnd - at - 2);
+        const bool regexLike = host.find_first_of(kRegexSyntax) != std::string::npos;
+        const bool shareAfter = hostEnd < command.size() && (command[hostEnd] == '\\' || command[hostEnd] == '/');
+        if (regexLike || (host.size() == 1 && host != "?" && host != "." && !shareAfter)) continue;
+        return refused(refusal(command.substr(at, end - at)));
     }
     // A relative `cd` out of the folders: every later relative name would be read from there.
     {
@@ -1520,13 +1681,14 @@ ToolInfo Workspace::confineRead(ToolInfo tool, std::shared_ptr<const Workspace> 
 ToolInfo Workspace::confineShell(ToolInfo tool, std::shared_ptr<const Workspace> ws,
                                  std::string commandArg, bool posixShell,
                                  std::function<bool(const json&)> provenInside,
-                                 std::function<std::string()> shellCwd) {
+                                 std::function<std::string()> shellCwd,
+                                 std::function<std::shared_ptr<const Workspace>(const std::string&)> scopeFor) {
     ToolCallback inner = std::move(tool.callback);
-    tool.callback = [inner, ws, commandArg, posixShell, provenInside, shellCwd](const json& args) -> json {
+    tool.callback = [inner, ws, commandArg, posixShell, provenInside, shellCwd, scopeFor](const json& args) -> json {
         if (args.contains(commandArg) && args[commandArg].is_string() && !(provenInside && provenInside(args))) {
-            const std::string why = ws->judgeCommand(args[commandArg].get<std::string>(), posixShell,
-                                                     shellCwd ? shellCwd() : "")
-                                        .refusal;
+            const std::string command = args[commandArg].get<std::string>();
+            const std::shared_ptr<const Workspace> scope = scopeFor ? scopeFor(command) : ws;
+            const std::string why = scope->judgeCommand(command, posixShell, shellCwd ? shellCwd() : "").refusal;
             if (!why.empty()) return json{{"status", "error"}, {"error", why}};
         }
         return inner(args);

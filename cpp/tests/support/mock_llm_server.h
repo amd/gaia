@@ -170,6 +170,8 @@ public:
     int unloadRequestCount() const { return unloadCount_.load(); }
     /// Number of GETs to /test/slow that have reached the server so far.
     int slowRequestCount() const { return slowCount_.load(); }
+    /// Number of GETs to /api/v1/models (the whole catalog) seen so far.
+    int modelsRequestCount() const { return modelsCount_.load(); }
 
     /// Body GET /api/v1/health answers with from now on.
     void setHealth(const std::string& body) {
@@ -181,6 +183,19 @@ public:
     void setModelsList(const std::string& body) {
         std::lock_guard<std::mutex> lk(mu_);
         modelsList_ = body;
+    }
+
+    /// Body every later POST /api/v1/pull answers with, as an event stream (one
+    /// `complete` event by default).
+    void setPullStream(const std::string& rawSse) {
+        std::lock_guard<std::mutex> lk(mu_);
+        pullStream_ = rawSse;
+    }
+
+    /// All captured request bodies posted to /api/v1/pull, in order.
+    std::vector<std::string> receivedPullBodies() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return receivedPullBodies_;
     }
 
     /// Status every later POST /api/v1/load answers with (200 by default).
@@ -283,7 +298,14 @@ private:
             res.set_content(R"({"status":"ok"})", "application/json");
         });
 
+        server_->Post("/api/v1/pull", [this](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lk(mu_);
+            receivedPullBodies_.push_back(req.body);
+            res.set_content(pullStream_, "text/event-stream");
+        });
+
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
+            ++modelsCount_;
             std::lock_guard<std::mutex> lk(mu_);
             res.set_content(modelsList_, "application/json");
         });
@@ -503,6 +525,8 @@ private:
     std::string modelsList_ = kModelsList;
     std::string health_;
     std::string loadError_ = R"({"error":"load refused"})";
+    std::string pullStream_ = "event: complete\ndata: {\"file_index\":1,\"total_files\":1,\"percent\":100}\n\n";
+    std::vector<std::string> receivedPullBodies_;
     mutable std::mutex mu_;
     std::deque<QueuedResponse> responseQueue_;
     std::deque<std::string> sseQueue_;
@@ -517,6 +541,7 @@ private:
     std::atomic<int> loadCount_{0};
     std::atomic<int> unloadCount_{0};
     std::atomic<int> slowCount_{0};
+    std::atomic<int> modelsCount_{0};
     std::atomic<bool> sseStreaming_{false};
 };
 

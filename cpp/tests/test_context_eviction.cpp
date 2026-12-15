@@ -194,6 +194,15 @@ protected:
     std::string getSystemPrompt() const override { return "test"; }
 };
 
+// The small-model load of issue 10243: instructions plus tools under about 2,500 tokens,
+// at the 3.6 chars a token estimateTokens() uses.
+class SmallModelFileAgent : public FileAgent {
+public:
+    using FileAgent::FileAgent;
+    static constexpr size_t kPromptChars = 9000;
+    std::string getSystemPrompt() const override { return std::string(kPromptChars, 'i'); }
+};
+
 std::string callTool(const std::string& id, const std::string& name, const json& args) {
     return json{{"choices",
                  json::array({{{"message",
@@ -272,6 +281,87 @@ TEST(ContextEviction, ASixteenKWindowNeverOverflowsAndAnEvictedFactReadsBack) {
     }
 }
 
+TEST(ContextEviction, TheTurnResultCountsTheClearedResultsOfThatTurnOnly) {
+    CleanEvictionEnv clean;
+    constexpr int kReads = 12;
+    bench::MockLlmServer mock;
+    for (int n = 1; n <= kReads; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
+    mock.pushResponse(answerWith("done"));
+    mock.pushResponse(answerWith("still done"));
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = 16384;
+    cfg.maxSteps = kReads + 5;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxToolResultChars = 20000;
+    FileAgent agent(cfg);
+    agent.initForTest();
+    long loggedResults = 0, loggedTokens = 0;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") != "context_evict") return;
+        loggedResults += step.value("evicted_results", 0L);
+        loggedTokens += step.value("evicted_tokens_est", 0L);
+    });
+    const json r = agent.processQuery("read twelve files");
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump().substr(0, 2000);
+    EXPECT_GT(r.value("cleared_tool_results", 0L), 0) << "twelve reads on a 16K window must clear some";
+    EXPECT_EQ(r.value("cleared_tool_results", 0L), loggedResults) << "the result and the step log agree";
+    EXPECT_EQ(r.value("cleared_tool_tokens", 0L), loggedTokens);
+    EXPECT_GT(r.value("cleared_tool_tokens", 0L), 0);
+
+    // The next turn may clear turn one's results again, which history keeps whole; it reports only its own.
+    loggedResults = 0;
+    loggedTokens = 0;
+    const json next = agent.processQuery("anything else?");
+    EXPECT_EQ(next.value("cleared_tool_results", -1L), loggedResults) << "the counts are the turn's own, not the chat's";
+    EXPECT_EQ(next.value("cleared_tool_tokens", -1L), loggedTokens);
+}
+
+TEST(ContextEviction, ASmallModelLoadAt16KClearsSeveralWindowsOfReadsWithoutOverflowing) {
+    CleanEvictionEnv clean;
+    constexpr int kWindow = 16384;
+    constexpr int kReads = 30;
+    ASSERT_EQ(estimateTokens(std::string(SmallModelFileAgent::kPromptChars, 'i')), 2500);
+    // Thirty reads at about 1,667 estimated tokens each: over three windows of tool output.
+    ASSERT_GT(kReads * estimateTokens(fileText(1)), 3L * kWindow);
+    bench::MockLlmServer mock;
+    for (int n = 1; n <= kReads; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
+    mock.pushResponse(answerWith("done"));
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.contextSize = kWindow;
+    cfg.maxSteps = kReads + 5;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxToolResultChars = 20000;
+    SmallModelFileAgent agent(cfg);
+    agent.initForTest();
+    long loggedResults = 0, loggedTokens = 0;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") != "context_evict") return;
+        loggedResults += step.value("evicted_results", 0L);
+        loggedTokens += step.value("evicted_tokens_est", 0L);
+    });
+    const json r = agent.processQuery("read thirty files");
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump().substr(0, 2000);
+    EXPECT_EQ(r.value("result", "").find("no longer fits"), std::string::npos);
+    EXPECT_GT(r.value("cleared_tool_results", 0L), 0);
+    EXPECT_GE(r.value("cleared_tool_tokens", 0L), evictionLimits(kWindow).minBatch);
+    EXPECT_EQ(r.value("cleared_tool_results", 0L), loggedResults);
+    EXPECT_EQ(r.value("cleared_tool_tokens", 0L), loggedTokens);
+    // No request ever needed the overflow retry: prompt estimate plus the reply reserve fits.
+    const long reserve = cfg.replyTokenLimit();
+    const auto bodies = mock.receivedBodies();
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        EXPECT_LE(estimateTokens(bodies[i]) + reserve, kWindow) << "request " << i + 1;
+    }
+}
+
 TEST(ContextEviction, OffSendsEveryResultWhole) {
     CleanEvictionEnv clean;
     testsupport::setEnv("GAIA_CONTEXT_EVICTION", "off");
@@ -288,7 +378,9 @@ TEST(ContextEviction, OffSendsEveryResultWhole) {
     cfg.maxToolResultChars = 20000;
     FileAgent agent(cfg);
     agent.initForTest();
-    agent.processQuery("read six files");
+    const json r = agent.processQuery("read six files");
+    EXPECT_EQ(r.value("cleared_tool_results", -1L), 0);
+    EXPECT_EQ(r.value("cleared_tool_tokens", -1L), 0);
     const auto last = toolTexts(json::parse(mock.receivedBodies().back())["messages"]);
     ASSERT_EQ(last.size(), 6u);
     for (const auto& t : last) EXPECT_EQ(t.rfind("[evicted:", 0), std::string::npos);
@@ -319,9 +411,10 @@ TEST(ContextEviction, ADigestStaysInsideItsBudgetAndSplitsNoCharacter) {
     EXPECT_NO_THROW((void)json(clipped).dump());  // valid UTF-8, or dump() throws
 }
 
-TEST(ContextEviction, ASmallWindowEvictsInBiggerBatches) {
-    EXPECT_EQ(evictionLimits(8192).minBatch, 2457);
-    EXPECT_EQ(evictionLimits(16384).minBatch, 4915);
+TEST(ContextEviction, TheBatchShareIs15PercentAtEveryWindow) {
+    // A bigger batch at 16K formed too late next to the small-model load and the reply reserve.
+    EXPECT_EQ(evictionLimits(8192).minBatch, 1228);
+    EXPECT_EQ(evictionLimits(16384).minBatch, 2457);
     EXPECT_EQ(evictionLimits(16385).minBatch, 2457);
     EXPECT_EQ(evictionLimits(16384, 0, 9).minBatch, 9);
 }

@@ -11,6 +11,7 @@ import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
 import { runModesView } from '../../../test/runModes';
+import { translate } from '../../../i18n/registry';
 import type { ActiveModel, ProviderInfo, ProviderModel } from '../../../types';
 
 vi.mock('../../../services/api');
@@ -224,12 +225,9 @@ describe('RunModeSettings', () => {
         expect(await card('Local')).toBeInTheDocument();
     });
 
-    it('reflects Fast and light (gaiacpp) capabilities without advertising Whisper, SDXL or EmbeddingGemma', async () => {
+    it('reflects Fast and light (gaiacpp) capabilities without advertising Whisper or EmbeddingGemma', async () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         const view = runModesView('cloud', { local: GEMMA, cloud: DEEPSEEK });
-        // Local card has images marked chat_model by backend; gaiacpp should explain it's Fast and light instead.
-        view.modes[0].capabilities = view.modes[0].capabilities.map((c) => (
-            c.id === 'images' ? { ...c, model: null, display_name: null, unavailable: 'chat_model' } : c));
         mockedApi.getRunModes.mockResolvedValue(view);
 
         render(<RunModeSettings />);
@@ -237,13 +235,51 @@ describe('RunModeSettings', () => {
         const cloud = await card('Cloud');
         for (const section of [local, cloud]) {
             expect(within(section).queryByText(/Whisper/i)).not.toBeInTheDocument();
-            expect(within(section).queryByText(/SDXL/i)).not.toBeInTheDocument();
             expect(within(section).queryByText(/EmbeddingGemma/i)).not.toBeInTheDocument();
-            expect(within(section).queryByText('Not available with this chat model')).not.toBeInTheDocument();
-            expect(within(section).getAllByText('Not available on Fast and light')).toHaveLength(2);
+            expect(within(section).getAllByText('Not available on Fast and light')).toHaveLength(1);
             expect(within(section).getByText('This PC · Word search (no search model)')).toBeInTheDocument();
-            // Only Read aloud keeps Change; Creating images hides its broken Change button.
-            expect(within(section).getAllByRole('button', { name: 'Change' })).toHaveLength(1);
         }
     });
+    it('offers image creation on Fast and light, which makes pictures too', async () => {
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        const view = runModesView('cloud', { local: GEMMA, cloud: DEEPSEEK });
+        mockedApi.getRunModes.mockResolvedValue(view);
+
+        render(<RunModeSettings />);
+        const cloud = await card('Cloud');
+        const images = view.modes[1].capabilities.find((c) => c.id === 'images')!;
+        const row = within(cloud).getByText('Creating images').closest('.run-mode-row') as HTMLElement;
+        expect(row).toHaveTextContent(images.display_name as string);
+        expect(row).not.toHaveTextContent('Not available on Fast and light');
+        fireEvent.click(within(row).getByRole('button', { name: 'Change' }));
+        expect(useChatStore.getState().settingsSection).toBe('images');
+    });
+    // #10120: the agent in use changes what this pane offers, so both run.
+    it.each(['gaiapy', 'gaiacpp'] as const)(
+        'marks what Fast and light cannot run, with %s in use',
+        async (agent) => {
+            useActiveAgentStore.setState({ current: agent });
+            const view = runModesView('local', { local: GEMMA, cloud: DEEPSEEK });
+            mockedApi.getRunModes.mockResolvedValue(view);
+            render(<RunModeSettings />);
+            const local = await card('Local');
+            for (const capability of view.modes[0].capabilities) {
+                const row = within(local)
+                    .getByText(translate('en', `runMode.cap.${capability.id}`))
+                    .closest('.run-mode-row') as HTMLElement;
+                if (row.textContent?.includes('Not available on Fast and light')) {
+                    expect(agent).toBe('gaiacpp');
+                    expect(row).not.toHaveTextContent(capability.display_name as string);
+                } else if (agent === 'gaiacpp' && capability.id === 'documents') {
+                    // Fast and light searches by keyword, so it names no search model.
+                    expect(row).toHaveTextContent('Word search');
+                } else {
+                    expect(row).toHaveTextContent(capability.display_name as string);
+                }
+            }
+            if (agent === 'gaiacpp') {
+                expect(within(local).queryAllByText('Not available on Fast and light').length).toBeGreaterThan(0);
+            }
+        },
+    );
 });

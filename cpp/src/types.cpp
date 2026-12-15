@@ -190,6 +190,9 @@ json Message::toJson() const {
     }
     if (name.has_value()) j["name"] = name.value();
     if (toolCallId.has_value()) j["tool_call_id"] = toolCallId.value();
+    if (role == MessageRole::ASSISTANT && reasoning.has_value() && !reasoning->empty()) {
+        j[reasoningField.empty() ? std::string("reasoning_content") : reasoningField] = *reasoning;
+    }
     // tool_calls belong to assistant turns only — emitting them on a tool or
     // user message produces a body OpenAI-compatible servers reject.
     if (role == MessageRole::ASSISTANT && !toolCalls.empty()) {
@@ -503,6 +506,7 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.timeLimitSec          = j.value("timeLimitSec",          c.timeLimitSec);
     c.finalCheck            = j.value("finalCheck",            c.finalCheck);
     c.freshReview           = j.value("freshReview",           c.freshReview);
+    c.resendReasoning       = j.value("resendReasoning",       c.resendReasoning);
     c.headless              = j.value("headless",              c.headless);
     c.reasoningEffort       = j.value("reasoningEffort",       c.reasoningEffort);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
@@ -604,6 +608,7 @@ json AgentConfig::toJson() const {
         {"timeLimitSec",          timeLimitSec},
         {"finalCheck",            finalCheck},
         {"freshReview",           freshReview},
+        {"resendReasoning",       resendReasoning},
         {"headless",              headless},
         {"reasoningEffort",       reasoningEffort},
         {"responseMode",          responseModeToString(responseMode)},

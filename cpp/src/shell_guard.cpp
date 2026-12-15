@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <optional>
 #include <set>
+#include <utility>
 
 #include "gaia/types.h"
 #include "gaia/workspace.h"
@@ -574,6 +575,16 @@ const Names& changingPrograms() {
     return names;
 }
 
+// Programs that only ever read the files they name, whatever their flags: the only ones a
+// read-only folder (a loaded skill's) is opened to. find qualifies without its actions.
+const Names& pureReaders() {
+    static const Names names = {"cat", "head", "tail", "wc", "ls", "dir", "grep", "egrep", "fgrep", "stat",
+                                "du", "df", "realpath", "readlink", "basename", "dirname", "md5sum", "sha1sum",
+                                "sha256sum", "sha512sum", "cksum", "nl", "diff", "cmp", "find", "cd", "pushd",
+                                "chdir", "pwd", "echo", "printf", "test", "[", "[[", "true", "false", ":"};
+    return names;
+}
+
 // Run by the shell itself, never looked up as a file.
 const Names& shellBuiltins() {
     static const Names names = {":", "true", "false", "echo", "printf", "pwd", "exit", "return", "break", "continue",
@@ -830,12 +841,56 @@ std::vector<std::string> merged(std::vector<std::string> a, const std::vector<st
     return a;
 }
 
+// Quoted text as the shell would read it back: in single quotes, or double quotes when it holds one.
+std::string requoted(const std::string& text) {
+    if (text.find('\'') == std::string::npos) return "'" + text + "'";
+    std::string s = "\"";
+    for (const char c : text) {
+        if (c == '"' || c == '\\' || c == '$' || c == '`') s += '\\';
+        s += c;
+    }
+    return s + "\"";
+}
+
+// A word as the shell reads it, for quoting a command back: quoted text stays quoted.
+std::string written(const Word& w) {
+    std::string s;
+    for (const auto& p : w.parts) {
+        std::string part;
+        switch (p.kind) {
+            case Part::Lit:
+                // An empty quoted part only marks the word quoted; it stands alone only as ''.
+                if (p.quoted && p.text.empty() && w.parts.size() > 1) continue;
+                s += p.quoted ? requoted(p.text) : p.text;
+                continue;
+            case Part::Var: part = "$" + p.text; break;
+            case Part::Sub: part = "$(" + p.text + ")"; break;
+            case Part::Unknown:
+                if (p.text.rfind("arith:", 0) == 0) part = "$((" + p.text.substr(6) + "))";
+                else if (p.text.size() == 1) part = "$" + p.text;
+                else if (!p.text.empty()) part = "${" + p.text + "}";
+                break;
+        }
+        s += p.quoted && !part.empty() ? "\"" + part + "\"" : part;
+    }
+    return s;
+}
+
 struct Field {
     std::string pattern;
     bool unknown = false;
     bool wildcard = false;
     std::string text() const { return unescaped(pattern); }
 };
+
+// True for a certutil invocation hashing a file, by bare name or by path: the caller passes the
+// basename as it computed it (lowercased, .exe set aside).
+bool isCertutilHashfile(const std::string& baseName, const std::vector<Field>& fields, size_t from) {
+    return baseName == "certutil" &&
+           std::any_of(fields.begin() + static_cast<long>(from) + 1, fields.end(), [](const Field& f) {
+               return !f.unknown && gaia::detail::lowerAscii(f.text()) == "-hashfile";
+           });
+}
 
 class Judge {
 public:
@@ -873,7 +928,9 @@ private:
     // --- findings ---------------------------------------------------------
 
     void opaque(const std::string& why) {
-        if (out_.opaque.empty()) out_.opaque = why;
+        if (!out_.opaque.empty()) return;
+        out_.opaque = why;
+        out_.opaqueAt = current_;
     }
     void hide(const std::string& why) {
         if (out_.hidden.empty()) out_.hidden = why;
@@ -1181,7 +1238,8 @@ private:
 
     void place(const std::string& path, const std::string& base, const std::string& word, bool onePlace, bool write) {
         const Workspace::Place where = ws_->locate(path, base);
-        if (!where.allowed) {
+        // A folder that may only be read (a loaded skill's) is outside to any program but a pure reader.
+        if (!where.allowed || ((write || changing_ || !reader_) && !where.system && ws_->readOnlyAt(where.real))) {
             outside(word, onePlace ? where.real : "");
             return;
         }
@@ -1471,14 +1529,29 @@ private:
                                             [&](const std::string& d) { return name.rfind(d, 0) == 0; }) &&
                                 name.find("..") == std::string::npos;
             if (!system) {
+                // A certutil by path hashes a file just the same: name the checked equivalent.
+                const size_t slashAt = name.find_last_of("/\\");
+                std::string baseName = gaia::detail::lowerAscii(slashAt == std::string::npos ? name : name.substr(slashAt + 1));
+                if (baseName.size() > 4 && baseName.compare(baseName.size() - 4, 4, ".exe") == 0) baseName.resize(baseName.size() - 4);
+                const bool certutilHash = isCertutilHashfile(baseName, fields, from);
                 if (!venvPython(name, st)) {
                     // A virtual environment outside the folders is asked about as itself, not
                     // as the interpreter its python links to somewhere else.
                     const std::string root = venvRoot(name, st);
                     if (!root.empty()) place(root, "", name, true, false);
-                    else pathIfLikely(name, st);
+                    else {
+                        pathIfLikely(name, st);
+                        // The same program by its bare name is one GAIA has a rule for: say so.
+                        if (out_.outsideWord == name && out_.outsideWhy.empty() && certutilHash) {
+                            out_.outsideWhy = "For hashing a file, sha256sum (in Git Bash) is the checked equivalent GAIA allows.";
+                        } else if (out_.outsideWord == name && out_.outsideWhy.empty() &&
+                                   (pathPrograms().count(baseName) > 0 || inertPrograms().count(baseName) > 0)) {
+                            out_.outsideWhy = "Run `" + baseName + "` by name instead. GAIA can check it that way.";
+                        }
+                    }
                 }
-                opaque("it runs the program file " + named(name) + ", which GAIA can't inspect");
+                opaque("it runs the program file " + named(name) + ", which GAIA can't inspect" +
+                       std::string(certutilHash ? "; for hashing a file, sha256sum (in Git Bash) is the checked equivalent GAIA allows" : ""));
                 noteScript("file", first, st);
                 looseOperands(fields, from + 1, st);
                 return;
@@ -1486,6 +1559,28 @@ private:
         }
         name = gaia::detail::lowerAscii(name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1));
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
+
+        // A program this one runs (find -exec, a wrapper) is judged as itself, then this one again.
+        struct KeepReader {
+            bool& reader;
+            const bool was;
+            ~KeepReader() { reader = was; }
+        } keepReader{reader_, reader_};
+        reader_ = pureReaders().count(name) > 0;
+        if (name == "find") {
+            for (size_t i = from + 1; i < fields.size() && reader_; ++i) {
+                static const Names actions = {"-delete", "-exec", "-execdir", "-ok", "-okdir",
+                                              "-fprint", "-fprint0", "-fprintf", "-fls"};
+                if (fields[i].unknown || actions.count(fields[i].text())) reader_ = false;
+            }
+        }
+        // Standing in a read-only folder, a program that may write there writes with no name to judge.
+        if (ws_ && !reader_) {
+            for (const auto& folder : st.folders) {
+                if (ws_->readOnlyAt(folder)) outside(folder, folder, "It may only be read, and this command runs " +
+                                                                         named(name) + " there.");
+            }
+        }
 
         for (const auto& variable : call.prefixEnv) {
             // Set for one command only, cd reads these too, and their values are not followed here.
@@ -1772,7 +1867,11 @@ private:
             bounded(fields, from, st, name);
             return;
         }
-        opaque("GAIA has no rule for what " + named(name) + " reads or writes");
+        std::string why = "GAIA has no rule for what " + named(name) + " reads or writes";
+        if (isCertutilHashfile(name, fields, from)) {
+            why += "; for hashing a file, sha256sum (in Git Bash) is the checked equivalent GAIA allows";
+        }
+        opaque(why);
         looseOperands(fields, from + 1, st);
     }
 
@@ -2210,10 +2309,22 @@ private:
             if (shortFlags.find('x') != std::string::npos || std::any_of(fields.begin(), fields.end(), [](const Field& f) {
                     return !f.unknown && (f.text() == "--extract" || f.text() == "--get");
                 })) {
-                unpacks_ = true;
+                unpacking();
             }
         } else if (name == "unzip" || name == "gunzip" || name == "bunzip2" || name == "unxz") {
-            if (name == "unzip") unpacks_ = true;
+            if (name == "unzip") {
+                // -l, -t, -v, -Z and -p only list, test or print. Any extraction flag present
+                // (-o, -x, -d, -j, -q and their kin, in any short cluster) makes it an unpack.
+                const bool listed = shortFlags.find_first_of("ltvZp") != std::string::npos;
+                bool extracts = shortFlags.find_first_of("confuxdjq") != std::string::npos;
+                for (size_t i = from + 1; i < fields.size() && !extracts; ++i) {
+                    if (fields[i].unknown) continue;
+                    const std::string t = text(i);
+                    if (t == "--") break;
+                    if (t.rfind("--", 0) == 0) extracts = true;
+                }
+                if (!listed || extracts) unpacking();
+            }
         } else if (name == "ln") {
             link(fields, from, st, flag('s'));
             return;
@@ -2225,7 +2336,7 @@ private:
                     if (fields[i].unknown || isOption(fields[i])) continue;
                     for (const auto& base : st.folders) {
                         const std::string real = (fs::u8path(base) / fs::u8path(fields[i].text())).u8string();
-                        if (Workspace::holdsLinks(isAbsolute(fields[i].text()) ? fields[i].text() : real)) movesLinks_ = true;
+                        if (Workspace::holdsLinks(isAbsolute(fields[i].text()) ? fields[i].text() : real)) movingLinks();
                     }
                 }
             }
@@ -2334,7 +2445,11 @@ private:
                 continue;
             }
             if (t[i].kind == Token::Op) {
-                if (t[i].text != "\n") out_.compound = true;
+                // The && after a leading cd into an allowed folder is not a second command.
+                if (!(t[i].text == "&&" && leadingCd_)) {
+                    leadingCd_ = false;
+                    if (t[i].text != "\n") out_.compound = true;
+                }
                 before = t[i].text;
                 if (before != "&&") {
                     st.folders = merged(std::move(st.folders), fallback);
@@ -2482,8 +2597,20 @@ private:
 
     void simple(const std::vector<std::pair<std::string, Word>>& assigns, const std::vector<Word>& words,
                 const std::vector<const Token*>& redirs, const std::vector<Word>& targets, State& st, bool pipedIn) {
-        if (++commands_ > 1) out_.compound = true;
+        // The command after a leading cd into an allowed folder counts as the first one.
+        const bool afterLeadingCd = leadingCd_;
+        leadingCd_ = false;
+        if (++commands_ > 1 && !afterLeadingCd) out_.compound = true;
         changing_ = false;
+        // This command, for a refusal to quote; a substitution judged inside it restores it.
+        std::string mine;
+        for (const auto& [name, word] : assigns) mine += (mine.empty() ? "" : " ") + name + "=" + written(word);
+        for (const auto& w : words) mine += (mine.empty() ? "" : " ") + written(w);
+        struct Restore {
+            std::string& slot;
+            std::string saved;
+            ~Restore() { slot = std::move(saved); }
+        } restore{current_, std::exchange(current_, std::move(mine))};
         std::vector<std::string> subs;
         std::vector<Field> fields;
         bool programMulti = false;
@@ -2592,6 +2719,16 @@ private:
             }
         }
         run(fields, st, call, 0);
+        // A first-command cd that certainly landed in a folder the agent may use (and may
+        // change) is set aside for the && and the one command after it: they are judged as
+        // that command alone would be. Anything else about the line keeps counting.
+        if (!afterLeadingCd && commands_ == 1 && depth_ == 0 && !control_ && ws_ && !fields[0].unknown &&
+            fields[0].text() == "cd" && out_.outsideWord.empty() && out_.opaque.empty() && out_.hidden.empty() &&
+            !st.folderUnknown && st.movedSurely && !st.folders.empty() &&
+            std::all_of(st.folders.begin(), st.folders.end(),
+                        [&](const std::string& folder) { return ws_->locate(folder, "").allowed && !ws_->readOnlyAt(folder); })) {
+            leadingCd_ = true;
+        }
     }
 
     const Workspace* ws_;
@@ -2602,15 +2739,28 @@ private:
     size_t words_ = 0;
     size_t entriesSeen_ = 0;
     bool multi_ = false;
+    bool leadingCd_ = false;  // a leading cd into an allowed folder, set aside for one && command
     bool control_ = false;  // an if, a loop or a group was seen: a command may be skipped or repeated
     bool changing_ = false;  // the program being judged makes or changes the files it names
+    bool reader_ = true;     // the program being judged only reads (pureReaders()), so may read a read-only folder
     std::vector<std::string> searchPath_;
     std::optional<std::string> outText_, pipeText_;
     std::optional<Field> outFile_, pipeFile_;
+    std::string current_;  // the command being judged, roughly as written
+
+    void unpacking() {
+        if (!unpacks_) unpackAt_ = current_;
+        unpacks_ = true;
+    }
+    void movingLinks() {
+        if (!movesLinks_) linkAt_ = current_;
+        movesLinks_ = true;
+    }
 
 public:
     bool unpacks_ = false;     // an archive is unpacked: links it holds appear mid-line
     bool movesLinks_ = false;  // a link is moved or copied as a link
+    std::string unpackAt_, linkAt_;
 };
 
 }  // namespace
@@ -2648,8 +2798,9 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
     judge.script(command, st, 0);
     // A link that appears part-way through a line can't be followed by a check made before the line runs.
     if (out.compound && (judge.unpacks_ || judge.movesLinks_) && out.opaque.empty()) {
-        out.opaque = judge.unpacks_ ? "it unpacks an archive and then runs more commands, and the archive may hold links"
+        out.opaque = judge.unpacks_ ? "it unpacks an archive, and the archive may hold links: run the unpack as its own command"
                                     : "it moves a link and then runs more commands";
+        out.opaqueAt = judge.unpacks_ ? judge.unpackAt_ : judge.linkAt_;
     }
     return out;
 }
