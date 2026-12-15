@@ -39,6 +39,7 @@ log = get_logger(__name__)
 try:
     from bs4 import BeautifulSoup
 
+    # pylint: disable-next=ungrouped-imports
     from gaia.utils.html_text import inline_text, page_text
 
     BS4_AVAILABLE = True

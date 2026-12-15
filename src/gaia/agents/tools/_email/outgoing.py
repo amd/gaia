@@ -294,6 +294,8 @@ class _TextExtractor(HTMLParser):
         # The message's own whitespace may already separate the two.
         if self._separator in data[: len(data) - len(text)]:
             self._separator = ""
+        if not text and self._separator == "\n":
+            return
         if text:
             data, self._separator = self._separator + data, ""
         self.parts.append(data)

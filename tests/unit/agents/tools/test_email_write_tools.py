@@ -934,7 +934,7 @@ def test_graph_forward_turns_html_into_the_text_shown(outlook, agent_for):
     "html, expected",
     [
         ("<div>Hi</div>Bye", "Hi\nBye"),
-        ("<div>Hi</div> <b>Bye</b>", "Hi \nBye"),
+        ("<div>Hi</div> <b>Bye</b>", "Hi\nBye"),
         ("<tr><td>Total</td><td>$<b>5</b></td></tr>", "Total $5"),
         ("<div>One</div><div>Two</div>", "One\nTwo"),
         ("<p>One</p>\n<p>Two</p>", "One\n\nTwo"),
