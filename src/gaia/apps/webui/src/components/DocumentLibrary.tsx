@@ -469,7 +469,7 @@ export function DocumentLibrary() {
         } finally {
             setUploadStatus('');
         }
-    }, [attachIndexed, currentSessionId, setDocuments, t]);
+    }, [attachIndexed, setDocuments, t]);
 
     /** Index a document by a server-side filesystem path (used by the file browser and path input). */
     const uploadFile = useCallback(async (filepath: string, filename: string) => {
@@ -478,7 +478,7 @@ export function DocumentLibrary() {
             () => api.uploadDocumentByPath(filepath),
             () => indexFolderPath(filepath, filename),
         );
-    }, [runUpload, indexFolderPath, currentSessionId]);
+    }, [runUpload, indexFolderPath]);
 
     /**
      * Index a document by uploading its bytes directly (used by drag-and-drop).

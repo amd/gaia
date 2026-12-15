@@ -4869,7 +4869,7 @@ async def _add_indexed_documents_to_library(
     )
 
 
-# Tight timeout for pre-flight load_model. The default Lemonade
+# Timeout for pre-flight load_model. The default Lemonade
 # DEFAULT_MODEL_LOAD_TIMEOUT is 12000 s (200 min) — a hung Lemonade
 # would block the chat thread that long. The first message does the cold
 # load, and a 20-40 GB model from a hard disk takes minutes.
@@ -4973,9 +4973,9 @@ def _preflight_load(
          when ``active_ctx`` was 0 / missing, leaving a 0-ctx model
          in place.  The new guard treats missing ctx as "needs reload".
 
-    On reload we use a tight ``_PREFLIGHT_LOAD_TIMEOUT_S`` (15 min)
-    so a hung Lemonade fails fast instead of blocking the chat thread
-    for the default 200-minute timeout.
+    On reload the wait is capped at ``_PREFLIGHT_LOAD_TIMEOUT_S`` (15 min),
+    so a hung Lemonade doesn't block the chat thread for the default
+    200-minute timeout.
 
     VLMs (``type="vlm"``) count as valid chat models for the model-name
     check, since the multimodal backbone serves text completions.
