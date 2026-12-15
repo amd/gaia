@@ -215,8 +215,6 @@ def plan(categories: list[str], stage_home: Path, port: int, agent_root: Path) -
         extra_args = [
             "--exclude-tag",
             "live",
-            "--exclude-tag",
-            "local_blocked_win_shim",
         ]
     return {
         "env": env,
