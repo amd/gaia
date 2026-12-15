@@ -864,6 +864,25 @@ def display_name(model_id: str) -> str:
     return model_id.split(".", 1)[1].rsplit("/", 1)[-1]
 
 
+def runs_light(model_id: str) -> bool:
+    """Whether the chosen agent runs *model_id* in light mode (gaiacpp only).
+
+    Raises ``GaiaConfigError`` when the forced feature tier is not one GAIA has,
+    which stops the agent starting too.
+    """
+    from gaia.agents.base.model_features import light_mode
+    from gaia.config import GaiaConfigError
+    from gaia.daemon.sidecars.fetch import saved_flagship
+    from gaia.harnesses import DEFAULT_HARNESS
+
+    if saved_flagship() != DEFAULT_HARNESS:
+        return False
+    try:
+        return light_mode(model_id)
+    except ValueError as e:
+        raise GaiaConfigError(str(e)) from e
+
+
 def _active_view(db: ChatDatabase) -> Dict[str, Any]:
     from gaia.config import GaiaConfigError
 
@@ -875,6 +894,7 @@ def _active_view(db: ChatDatabase) -> Dict[str, Any]:
         model = chosen or resolved_default_model()
         _learn_cloud_models(model)
         cloud = cloud_provider_name(model)
+        light = runs_light(model)
     except (GaiaConfigError, HybridConfigError) as e:
         # A new chat cannot start either; say why rather than name a model.
         return {
@@ -886,6 +906,7 @@ def _active_view(db: ChatDatabase) -> Dict[str, Any]:
             "provider_name": None,
             "is_default": True,
             "config_error": str(e),
+            "light_mode": False,
         }
     return {
         # The provider tab; ``local`` for a cloud provider GAIA has no tab for.
@@ -897,6 +918,7 @@ def _active_view(db: ChatDatabase) -> Dict[str, Any]:
         "provider_name": cloud,
         "is_default": not chosen,
         "config_error": None,
+        "light_mode": light,
         **_new_chat_location(model, chosen or None),
     }
 
@@ -1211,6 +1233,7 @@ class ProviderActiveView(WireModel):
     provider_name: Optional[str]
     is_default: bool
     config_error: Optional[str]
+    light_mode: bool = False
     inference_remote: Optional[bool] = None
     inference_description: Optional[str] = None
 
@@ -1300,6 +1323,7 @@ class ProviderModelEntry(WireModel):
     npu_problems: Optional[List[ProviderNpuProblem]] = None
     tokens_per_second: Optional[float] = None
     download_progress: Optional[DownloadProgress] = None
+    light_mode: Optional[bool] = None
 
 
 class ProviderModelsResponse(WireModel):
@@ -2366,6 +2390,7 @@ def local_unavailable_reason(model_id: str) -> Optional[str]:
 
 
 def _local_report(models: List[Dict[str, Any]], db: ChatDatabase) -> Dict[str, Any]:
+    from gaia.config import GaiaConfigError
     from gaia.installer.model_choice import to_decimal_gb
 
     from ..local_models import measured_speeds
@@ -2378,6 +2403,10 @@ def _local_report(models: List[Dict[str, Any]], db: ChatDatabase) -> Dict[str, A
     )
     for m in annotated:
         m["download_progress"] = _get_download_progress(m["id"])
+        try:
+            m["light_mode"] = runs_light(m["id"])
+        except GaiaConfigError as e:
+            raise ProviderError(str(e), 500) from e
     return {
         "models": annotated,
         # Decimal GB, as the setup plan and the GPU memory pane report it.

@@ -599,7 +599,11 @@ On a narrow terminal this segment is the first thing to give way, never the mode
 chip next to it.
 
 The model chip says where chat runs, **Local** or **Cloud**, then names the chat
-model (a cloud model with its provider, `Cloud · Fireworks AI · glm-5p3-flash`). It
+model (a cloud model with its provider, `Cloud · Fireworks AI · glm-5p3-flash`). A
+small model of about 2B or fewer, such as Qwen3.5-2B, runs in light mode, with a reduced
+tool set it can drive reliably, and the chip says so: `Local · Qwen3.5-2B-GGUF light mode`.
+`/mode` explains it. Light mode isn't the **Light** preset in `/features`, which you pick
+to save memory; this one follows the model on its own. It
 does so from the moment the chat opens, local included: the one the startup check loaded, until the agent reports the model it
 actually runs. The model you last picked is restored on the next launch, and the
 status bar says `restoring <model>…` until it is; if it can't be, the chat says

@@ -40,7 +40,7 @@ type relayedSwitchMsg struct {
 // relayedHeader is what the header showed, so a refused switch can restore it.
 type relayedHeader struct {
 	modelID, modelDisplay, modelBackend string
-	modelRemote                         bool
+	modelRemote, lightMode              bool
 }
 
 // relayedPending is a switch the next turn carries but the agent has not
@@ -163,12 +163,13 @@ func (m ChatModel) handleRelayedSwitch(msg relayedSwitchMsg) (tea.Model, tea.Cmd
 	m.relayedPending = &relayedPending{
 		choice:   savedChoice{provider: msg.provider, model: msg.target},
 		prevTurn: sw.TurnModel(),
-		prev:     relayedHeader{m.modelID, m.modelDisplay, m.modelBackend, m.modelRemote},
+		prev:     relayedHeader{m.modelID, m.modelDisplay, m.modelBackend, m.modelRemote, m.lightMode},
 	}
 	sw.SetTurnModel(msg.target)
 	m.modelID = msg.target
 	m.modelDisplay = msg.target
 	m.modelRemote = msg.provider != "local"
+	m.lightMode = false
 	m.modelBackend = "lemonade"
 	if m.modelRemote {
 		m.modelBackend = msg.provider
@@ -204,8 +205,8 @@ func (m *ChatModel) revertRelayedSwitch(err error) bool {
 		sw.SetTurnModel(m.relayedPending.prevTurn)
 	}
 	prev := m.relayedPending.prev
-	m.modelID, m.modelDisplay, m.modelBackend, m.modelRemote =
-		prev.modelID, prev.modelDisplay, prev.modelBackend, prev.modelRemote
+	m.modelID, m.modelDisplay, m.modelBackend, m.modelRemote, m.lightMode =
+		prev.modelID, prev.modelDisplay, prev.modelBackend, prev.modelRemote, prev.lightMode
 	m.relayedPending = nil
 	return true
 }

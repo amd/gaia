@@ -21,6 +21,7 @@
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "../agents/gaiacpp/bash_tools.h"
+#include <gaia/model_registry.h>
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
@@ -2289,6 +2290,47 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("with env_inspect"), std::string::npos);
     EXPECT_GT(fullBody.dump().size(), compactBody.dump().size() + 4000);
+}
+
+TEST(GaiaAgentTest, ATinyModelRunsInLightModeWithoutTheAdvancedTools) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Hi."), 3);
+    GaiaAgent::Options opts = optionsFor(w);
+    opts.automationsPath = (w.path / "automations.json").u8string();
+    AgentConfig tiny = cfgFor(mock);
+    tiny.modelId = "Qwen3.5-2B-GGUF";
+    tiny.nativeToolCalls = NativeToolCalls::Always;
+    ASSERT_TRUE(tiny.lightFeatures());
+    EXPECT_TRUE(isTinyModel("qwen3.5-2b-gguf")) << "Lemonade's case";
+    EXPECT_TRUE(isTinyModel("LFM3-1.7B-GGUF")) << "listed without user.";
+    GaiaAgent agent(tiny, opts);
+    agent.processQuery("hello");
+    const json lightBody = json::parse(mock.receivedBodies().back());
+    const auto light = toolNamesIn(lightBody);
+    for (const auto& name : tinyWithheldTools()) EXPECT_FALSE(has(light, name)) << name;
+    EXPECT_TRUE(has(light, "bash_execute"));
+    EXPECT_TRUE(has(light, "file_write"));
+    EXPECT_EQ(lightBody["messages"][0]["content"].get<std::string>().find("create_automation"), std::string::npos)
+        << "the prompt never names a tool it doesn't offer";
+
+    // Gemma is compact but not light: it keeps automations.
+    AgentConfig gemma = tiny;
+    gemma.modelId = "Gemma-4-E4B-it-GGUF";
+    ASSERT_FALSE(gemma.lightFeatures());
+    agent.setConfig(gemma);
+    agent.processQuery("hello again");
+    const auto compact = toolNamesIn(json::parse(mock.receivedBodies().back()));
+    EXPECT_TRUE(has(compact, "create_automation"));
+    EXPECT_TRUE(has(compact, "search_tools"));
+
+    // Forcing the full tier turns light mode off on the 2B too.
+    AgentConfig full = tiny;
+    full.featureTier = "full";
+    EXPECT_FALSE(full.lightFeatures());
+    agent.setConfig(full);
+    agent.processQuery("and again");
+    EXPECT_TRUE(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "create_automation"));
 }
 
 TEST(GaiaAgentTest, FeatureTierIsValidatedAndRoundTrips) {

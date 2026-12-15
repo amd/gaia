@@ -257,6 +257,10 @@ bool AgentConfig::compactFeatures() const {
     return isCompactModel(modelId);
 }
 
+bool AgentConfig::lightFeatures() const {
+    return compactFeatures() && isTinyModel(modelId);
+}
+
 int localMaxOutputTokens(int contextSize) {
     const int window = std::max(contextSize, 0);
     return std::max(std::min(8192, window / 2), std::min(32768, window / 4));

@@ -125,6 +125,28 @@ reloads its model and never starts that server for you.
 
 </Accordion>
 
+### Light mode
+
+The smallest local models run in light mode: GAIA gives them fewer tools so they stay reliable. The model pill at the bottom of the sidebar says **Light mode** above the model's name, and it switches on by itself when you pick one of these models.
+
+<Accordion title="Which models, and what light mode leaves out">
+
+Light mode applies when the **Fast and light** agent runs a model of about 2B or
+fewer, such as Qwen3.5 2B, the model GAIA picks on PCs with 16 GB of RAM or less.
+Besides the features every small model goes without, such as email and the
+scratchpad (see [Smaller models](/guides/gaia#smaller-models)), the model isn't
+offered automations and reminders, skills, tool search, CLI installs, or the
+controls for its shell session. These models fill in those longer requests wrongly,
+so leaving them out keeps their answers dependable.
+
+Click the model pill to read the same note in its popover. In the model list, a
+light-mode model's info icon says so, and **Settings → Agent & model** tags its
+row **Light mode**. Pick a larger model for the full set; the tools come back from
+your next message. **Tools for small models → All tools** on the Developer screen
+turns light mode off too.
+
+</Accordion>
+
 ### Cloud providers and keys
 
 Add a provider's key in **Settings → Agent & model** and its models join the list. Keys are masked and kept in your PC's credential store. [Choose an AI provider](/guides/ai-providers) explains the providers.

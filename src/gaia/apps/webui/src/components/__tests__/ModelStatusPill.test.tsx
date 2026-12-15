@@ -100,6 +100,33 @@ describe('ModelStatusPill', () => {
         expect(pill.title).toMatch(/^Local · Gemma 4 E4B\./);
     });
 
+    it('tags a light-mode model beside its name and explains it in the popover', async () => {
+        mockedApi.getLocalModelStatus.mockResolvedValue({ ...LOADED, model: 'Qwen3.5-2B-GGUF', display_name: 'Qwen3.5 2B' });
+        useModelStore.setState({
+            active: {
+                provider: 'local', model: 'Qwen3.5-2B-GGUF', display_name: 'Qwen3.5 2B', label: 'Qwen', remote: false,
+                is_default: true, inference_remote: false, light_mode: true,
+            },
+        });
+        useChatStore.setState({ systemStatus: { lemonade_running: true, model_loaded: 'Qwen3.5-2B-GGUF' } as SystemStatus });
+        render(<ModelStatusPill />);
+        const pill = screen.getByRole('button', { name: 'Local · Qwen3.5 2B · Light mode, model loaded' });
+        expect(pill.querySelector('.sb-location-place')).toHaveTextContent('Local · Light mode');
+        expect(pill.querySelector('.sb-location-name')).toHaveTextContent('Qwen3.5 2B');
+        fireEvent.click(pill);
+        const dialog = await screen.findByRole('dialog', { name: 'Model status' });
+        expect(await within(dialog).findByText(/^Light mode: this small model gets a reduced tool set/)).toBeInTheDocument();
+    });
+
+    it('shows no light-mode tag or note for a model that runs with every tool', async () => {
+        mockedApi.getLocalModelStatus.mockResolvedValue(LOADED);
+        render(<ModelStatusPill />);
+        expect(screen.queryByText('Light mode')).not.toBeInTheDocument();
+        const dialog = await open();
+        expect(await within(dialog).findByText('Loaded')).toBeInTheDocument();
+        expect(within(dialog).queryByText(/^Light mode:/)).not.toBeInTheDocument();
+    });
+
     it('opens the live status instead of Settings', async () => {
         mockedApi.getLocalModelStatus.mockResolvedValue(LOADED);
         render(<ModelStatusPill />);

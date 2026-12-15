@@ -1249,7 +1249,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                 : std::string()) +
            "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
            turnResearchBrief_ +
-           (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
+           (skills_ ? "\n" + skills_->renderPrompt(!config().lightFeatures()) : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
 }
 
@@ -1649,11 +1649,14 @@ void GaiaAgent::onTurnStart() {
     }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
+    // The model can change between turns, so its tier is applied per turn.
+    const bool compact = config().compactFeatures();
+    const bool tiny = config().lightFeatures();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
         // With skills off the library holds only the configured set: no skill tools to offer.
-        const bool hasSkills = options_.skills && !skills_->skills().empty();
+        const bool hasSkills = options_.skills && !skills_->skills().empty() && !tiny;
         if (hasSkills && !skillToolsRegistered_) {
             skills_->registerTools(toolRegistry());
             skillToolsRegistered_ = true;
@@ -1665,8 +1668,6 @@ void GaiaAgent::onTurnStart() {
         }
         rebuildSystemPrompt();
     }
-    // The model can change between turns, so its tier is applied per turn.
-    const bool compact = config().compactFeatures();
     // Memory tools also follow the chat's switch, so the model isn't offered a tool it would be refused.
     const bool memOff = memoryOff();
     const bool memPrivate = memoryPrivate();
@@ -1688,6 +1689,21 @@ void GaiaAgent::onTurnStart() {
         if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != learn) {
             toolRegistry().setEnabled(name, learn);
         }
+    }
+    // A tiny model gets none of the advanced tools; a background goal run still needs set_loop_state.
+    {
+        const bool goalRun = goalRunCheck_ && goalRunCheck_();
+        bool changed = false;
+        for (const auto& name : tinyWithheldTools()) {
+            if (name == "list_skills" || name == "load_skill") continue;  // the skills block above decides them
+            const bool on = !tiny || (name == "set_loop_state" && goalRun);
+            if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) {
+                toolRegistry().setEnabled(name, on);
+                changed = true;
+            }
+        }
+        // The prompt names automations and skills only while their tools are offered.
+        if (changed) rebuildSystemPrompt();
     }
     // A compact model gets helpers only when asked for by number: its evals have not earned them.
     if (toolRegistry().hasTool("delegate_task")) {

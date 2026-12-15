@@ -248,6 +248,25 @@ const std::vector<std::string>& compactWithheldTools() {
     return kWithheld;
 }
 
+bool isTinyModel(const std::string& modelId) {
+    static const std::vector<std::string> kTiny = {
+        "Qwen3.5-2B-GGUF", "user.Qwen3.5-2B-GGUF", "qwen3.5-2b-FLM", "Qwen3-0.6B-GGUF", "user.LFM3-1.7B-GGUF",
+    };
+    const std::string wanted = normalizedModelId(visionOriginal(modelId));
+    return std::any_of(kTiny.begin(), kTiny.end(),
+                       [&wanted](const std::string& id) { return normalizedModelId(id) == wanted; });
+}
+
+const std::vector<std::string>& tinyWithheldTools() {
+    static const std::vector<std::string> kWithheld = {
+        "create_automation", "edit_automation", "remove_automation", "pause_automation", "resume_automation",
+        "list_automations", "wait_for_condition", "set_loop_state",  // long schemas it fills in wrong
+        "list_skills", "load_skill", "check_cli_setup", "install_cli",  // multi-step playbooks
+        "search_tools", "get_shell_state", "reset_shell_session",
+    };
+    return kWithheld;
+}
+
 bool isToolCallingModel(const std::string& modelId) {
     // Unknown model — conservative. See header for the rationale.
     return knownToolCalling(modelId).value_or(false);

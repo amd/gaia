@@ -66,6 +66,7 @@ function modelDetails(m: ProviderModel, remote: boolean, t: Translate): DetailIt
             : null,
         rank,
         m.custom ? { key: 'custom', content: t('settings.model.custom') } : null,
+        m.light_mode ? { key: 'light', content: t('modelStatus.lightModeNote') } : null,
     ];
     return items.filter((x): x is DetailItem => x !== null);
 }

@@ -726,6 +726,11 @@ html[dir='rtl'] .sb-row-menu-id {
     animation-timeline: scroll(self inline);
 }
 
+/* Beside the place, so the model name keeps the pill's full width. */
+.sb-location-light {
+    color: var(--accent-blue);
+}
+
 .sb-location:hover {
     background: var(--bg-hover);
     color: var(--text-primary);

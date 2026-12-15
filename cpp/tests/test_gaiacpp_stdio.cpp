@@ -273,7 +273,7 @@ json wireFixture() {
 std::set<std::string> allowedKeys(const json& spec) {
     std::set<std::string> keys = {"type"};
     for (const char* list : {"fields", "stdio_extension", "phase_extension", "history_cut_extension",
-                             "retracts_answer_extension", "event_inbox_extension"}) {
+                             "retracts_answer_extension", "event_inbox_extension", "light_mode_extension"}) {
         if (!spec.contains(list)) continue;
         for (const auto& k : spec[list]) keys.insert(k.get<std::string>());
     }
@@ -535,7 +535,17 @@ TEST_F(GaiacppStdio, StartupStatusCarriesTheModelPing) {
     EXPECT_EQ(status["lemonade_reachable"], true);
     EXPECT_EQ(status["lemonade_base_url"], mock_.baseUrl() + "/api/v1");
     EXPECT_EQ(status["agent_version"], "9.9.9");
+    EXPECT_EQ(status["light_mode"], false);
     EXPECT_EQ(events().front(), status) << "the ping is the first line on the wire";
+}
+
+TEST_F(GaiacppStdio, StartupStatusSaysWhenATinyModelRunsInLightMode) {
+    Start s;
+    s.model = "Qwen3.5-2B-GGUF";
+    start(s);
+    const json status = waitFor("status");
+    ASSERT_TRUE(status.is_object());
+    EXPECT_EQ(status["light_mode"], true) << status.dump();
 }
 
 TEST_F(GaiacppStdio, StartupStatusIsSentWhenNoModelServerAnswers) {

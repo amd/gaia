@@ -102,6 +102,8 @@ const messages: Messages = {
     'modelStatus.runsOn': 'يعمل على',
     'modelStatus.memory': 'الذاكرة',
     'modelStatus.context': 'نافذة السياق',
+    'modelStatus.lightMode': 'الوضع الخفيف',
+    'modelStatus.lightModeNote': 'الوضع الخفيف: يحصل هذا النموذج الصغير على مجموعة أدوات أصغر (بلا مهام تلقائية أو مهارات أو بحث عن الأدوات) ليبقى موثوقًا.',
     'modelStatus.memoryUsed': 'يستخدم النموذج {size}',
     'modelStatus.memoryFree': 'المتاح: {size}',
     'modelStatus.memoryTotal': '{size} ({source})',

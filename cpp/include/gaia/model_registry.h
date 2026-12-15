@@ -105,4 +105,12 @@ GAIA_API bool isCompactModel(const std::string& modelId);
 /// equivalent, and their schemas cost every step.
 GAIA_API const std::vector<std::string>& compactWithheldTools();
 
+/// True for a compact model of about 2B parameters or fewer. On top of the
+/// compact cut, it is not offered tools it can't drive reliably: automations,
+/// skills, tool search, CLI installs and shell-session controls.
+GAIA_API bool isTinyModel(const std::string& modelId);
+
+/// Tools a tiny model is not offered, beyond compactWithheldTools().
+GAIA_API const std::vector<std::string>& tinyWithheldTools();
+
 } // namespace gaia

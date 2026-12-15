@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: MIT
 """Which features each model tier gets — the table, not an agent."""
 
+import re
 import sys
 from dataclasses import fields
+from pathlib import Path
 
 import pytest
 
@@ -12,11 +14,13 @@ from gaia.agents.base.model_features import (
     COMPACT,
     FEATURE_TOOLS,
     FULL,
+    LIGHT_MODE_MODELS,
     SPEECH_OUTPUT_TOOLS,
     TIER_ENV,
     TIERS,
     ModelFeatures,
     features_for_model,
+    light_mode,
     platform_withheld_prompt,
     platform_withheld_tools,
     withheld_tools,
@@ -186,3 +190,58 @@ def test_a_saved_tier_gaia_does_not_have_is_named_not_ignored(monkeypatch, tmp_p
     monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
     with pytest.raises(ValueError, match="feature_tier in ~/.gaia/config.json"):
         model_features.features_for_model("Gemma-4-E4B-it-GGUF")
+
+
+_CPP_REGISTRY = (
+    Path(__file__).resolve().parents[3] / "cpp" / "src" / "model_registry.cpp"
+)
+
+
+def _cpp_tiny_models():
+    source = _CPP_REGISTRY.read_text(encoding="utf-8")
+    match = re.search(
+        r"bool isTinyModel\(.*?kTiny = \{(?P<body>.*?)\};", source, re.DOTALL
+    )
+    assert match, f"no kTiny list found in {_CPP_REGISTRY}"
+    return set(re.findall(r'"([^"]+)"', match["body"]))
+
+
+def test_the_light_mode_models_match_gaiacpp():
+    assert LIGHT_MODE_MODELS == _cpp_tiny_models()
+
+
+@pytest.fixture
+def _no_saved_tier(monkeypatch, tmp_path):
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "Qwen3.5-2B-GGUF",
+        "user.Qwen3.5-2B-Text-GGUF",
+        "qwen3.5-2b-flm",
+        "user.Qwen3-0.6B-GGUF",
+        "LFM3-1.7B-GGUF",
+    ],
+)
+def test_tiny_models_run_in_light_mode(model_id, _no_saved_tier):
+    assert light_mode(model_id)
+
+
+@pytest.mark.parametrize(
+    "model_id", [DEFAULT_MODEL_NAME, "Qwen3.5-4B-GGUF", LARGE_DEFAULT_MODEL_NAME, None]
+)
+def test_larger_models_do_not_run_in_light_mode(model_id, _no_saved_tier):
+    assert not light_mode(model_id)
+
+
+def test_a_forced_full_tier_turns_light_mode_off(monkeypatch, _no_saved_tier):
+    monkeypatch.setenv(TIER_ENV, "full")
+    assert not light_mode("Qwen3.5-2B-GGUF")
+    monkeypatch.setenv(TIER_ENV, "compact")
+    assert light_mode("Qwen3.5-2B-GGUF")
+    monkeypatch.setenv(TIER_ENV, "tiny")
+    with pytest.raises(ValueError, match="GAIA_FEATURE_TIER='tiny'"):
+        light_mode("Qwen3.5-2B-GGUF")

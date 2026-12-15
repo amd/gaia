@@ -103,6 +103,8 @@ export const enMessages = {
     'modelStatus.runsOn': 'Runs on',
     'modelStatus.memory': 'Memory',
     'modelStatus.context': 'Context window',
+    'modelStatus.lightMode': 'Light mode',
+    'modelStatus.lightModeNote': 'Light mode: this small model gets a reduced tool set (no automations, skills or tool search) so it stays reliable.',
     'modelStatus.memoryUsed': '{size} used by the model',
     'modelStatus.memoryFree': '{size} free',
     'modelStatus.memoryTotal': '{size} ({source})',

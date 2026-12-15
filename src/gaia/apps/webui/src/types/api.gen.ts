@@ -462,6 +462,7 @@ export interface ActiveModelResponse {
   inference_remote?: boolean | null;
   is_default: boolean;
   label: string | null;
+  light_mode?: boolean;
   model: string | null;
   provider: string;
   provider_name: string | null;
@@ -3259,6 +3260,7 @@ export interface ProviderActiveView {
   inference_remote?: boolean | null;
   is_default: boolean;
   label: string | null;
+  light_mode?: boolean;
   model: string | null;
   provider: string;
   provider_name: string | null;
@@ -3360,6 +3362,7 @@ export interface ProviderModelEntry {
   fits?: boolean | null;
   id: string;
   labels: string[];
+  light_mode?: boolean | null;
   note: string | null;
   npu_problems?: ProviderNpuProblem[] | null;
   placement?: ProviderPlacement | null;

@@ -120,3 +120,22 @@ describe('ModelRow backend tag', () => {
         expect(screen.queryByText('Untested backend')).not.toBeInTheDocument();
     });
 });
+
+describe('ModelRow light mode', () => {
+    const TINY: ProviderModel = { id: 'Qwen3.5-2B-GGUF', context_length: null, downloaded: true, labels: [], rank: null, note: null, evidence: null };
+    const renderLocal = (model: ProviderModel) => render(
+        <ModelRow model={model} label="Qwen3.5 2B" current={false} remote={false} busy={null} onUse={() => {}} onDownload={() => {}} onAskRemove={() => {}} />,
+    );
+
+    it('tags a model gaiacpp runs in light mode, with what that means in its title', () => {
+        renderLocal({ ...TINY, light_mode: true });
+        const tag = screen.getByText('Light mode');
+        expect(tag).toHaveClass('mc-chip');
+        expect(tag.title).toMatch(/^Light mode: this small model gets a reduced tool set/);
+    });
+
+    it('leaves every other model untagged', () => {
+        renderLocal({ ...TINY, light_mode: false });
+        expect(screen.queryByText('Light mode')).not.toBeInTheDocument();
+    });
+});

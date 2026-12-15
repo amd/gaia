@@ -27,6 +27,7 @@ func (m ChatModel) applySetupChatModel(model string) (ChatModel, tea.Cmd) {
 		m.modelDisplay = model
 		m.modelBackend = "lemonade"
 		m.modelRemote = false
+		m.lightMode = false
 		m.claudeMode = false
 		m.rememberModel(savedChoice{provider: "local", model: model})
 		return m, nil

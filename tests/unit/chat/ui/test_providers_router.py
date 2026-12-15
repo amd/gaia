@@ -1865,6 +1865,67 @@ def test_local_models_show_their_configured_window(client, lemonade):
     assert row["context_length"] == 65536
 
 
+def _tiny_and_small_models():
+    return [
+        {
+            "id": model_id,
+            "downloaded": True,
+            "labels": [],
+            "recipe": "llamacpp",
+        }
+        for model_id in ("Qwen3.5-2B-GGUF", "Qwen3-4B-GGUF")
+    ]
+
+
+@pytest.mark.parametrize(
+    "agent, light", [("gaiacpp", {"Qwen3.5-2B-GGUF"}), ("gaiapy", set())]
+)
+def test_local_models_say_which_run_in_light_mode(client, lemonade, agent, light):
+    _write_config({"flagship_agent": agent})
+    lemonade.models = _tiny_and_small_models()
+    models = client.get("/api/providers/local/models").json()["models"]
+    assert {m["id"] for m in models if m["light_mode"]} == light
+
+
+def test_a_forced_full_tier_takes_light_mode_off_the_list(
+    client, lemonade, monkeypatch
+):
+    _write_config({"flagship_agent": "gaiacpp"})
+    monkeypatch.setenv("GAIA_FEATURE_TIER", "full")
+    lemonade.models = _tiny_and_small_models()
+    models = client.get("/api/providers/local/models").json()["models"]
+    assert not any(m["light_mode"] for m in models)
+
+
+def test_an_unknown_forced_tier_fails_the_list_loudly(client, lemonade, monkeypatch):
+    _write_config({"flagship_agent": "gaiacpp"})
+    monkeypatch.setenv("GAIA_FEATURE_TIER", "tiny")
+    lemonade.models = _tiny_and_small_models()
+    resp = client.get("/api/providers/local/models")
+    assert resp.status_code == 500
+    assert "GAIA_FEATURE_TIER='tiny'" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "tier, light", [(None, True), ("full", False), ("compact", True)]
+)
+def test_the_active_tiny_model_says_it_runs_in_light_mode(
+    client, lemonade, keys, db, monkeypatch, tier, light
+):
+    _write_config({"flagship_agent": "gaiacpp"})
+    if tier:
+        monkeypatch.setenv("GAIA_FEATURE_TIER", tier)
+    db.set_setting("custom_model", "Qwen3.5-2B-GGUF")
+    body = client.get("/api/providers/active").json()
+    assert body["model"] == "Qwen3.5-2B-GGUF"
+    assert body["light_mode"] is light
+
+
+def test_the_default_model_does_not_run_in_light_mode(client, lemonade, keys):
+    _write_config({"flagship_agent": "gaiacpp"})
+    assert client.get("/api/providers/active").json()["light_mode"] is False
+
+
 def test_local_models_are_downloaded_chat_models_plus_the_default(client, lemonade):
     lemonade.models = _CATALOG
     resp = client.get("/api/providers/local/models")

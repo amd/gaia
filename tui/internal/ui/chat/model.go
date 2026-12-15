@@ -437,6 +437,8 @@ type ChatModel struct {
 	modelDisplay string
 	modelBackend string
 	modelRemote  bool
+	// lightMode is the ping's light_mode: a tiny model with a reduced tool set.
+	lightMode bool
 	// plan is the running turn's plan checklist (plan.go).
 	plan livePlan
 	// ctxMeter is how full the model's context is (context.go).
