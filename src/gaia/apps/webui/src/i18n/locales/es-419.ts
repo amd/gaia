@@ -4968,6 +4968,7 @@ const messages: Messages = {
     'mobileApp.pairing.pinMismatch.action': 'Volver a vincular',
     'mobileApp.pairing.removed': 'Este celular se quitó de {pc}. Vuelve a vincularlo para usar GAIA aquí.',
     'mobileApp.chat.notFound': 'Ese chat ya no está en tu PC.',
+    'mobileApp.chat.refreshFailed': 'No se pudo actualizar este chat. Es posible que falten mensajes.',
     'mobileApp.mem.goalTasksDone': '{done} de {total} tareas hechas',
     'mobileApp.banner.openOnPc': 'Abre GAIA en tu PC para iniciar el servidor de modelos.',
     'mobileApp.banner.openChat': 'Abrir chat',

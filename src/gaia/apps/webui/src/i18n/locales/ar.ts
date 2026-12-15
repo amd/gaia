@@ -5208,6 +5208,7 @@ const messages: Messages = {
     'mobileApp.pairing.pinMismatch.action': 'أعد الاقتران',
     'mobileApp.pairing.removed': 'أُزيل هذا الهاتف من {pc}. اقرنه مرة أخرى لاستخدام GAIA هنا.',
     'mobileApp.chat.notFound': 'هذه المحادثة لم تعد موجودة على جهاز الكمبيوتر.',
+    'mobileApp.chat.refreshFailed': 'تعذّر تحديث هذه المحادثة. قد تكون بعض الرسائل ناقصة.',
     'mobileApp.mem.goalTasksDone': 'اكتملت {done} من {total} مهام',
     'mobileApp.goals.intro': 'مهام أكبر يعمل عليها GAIA بنفسه على الكمبيوتر لديك، خطوة بخطوة. أنشئ الأهداف أو اقبلها أو ألغها في GAIA على الكمبيوتر لديك.',
     'mobileApp.goals.empty': 'لا توجد أهداف بعد. تظهر هنا الأهداف التي تنشئها أو تقبلها في GAIA على الكمبيوتر لديك.',

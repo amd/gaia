@@ -5213,6 +5213,7 @@ export const enMessages = {
     'mobileApp.pairing.pinMismatch.action': 'Pair again',
     'mobileApp.pairing.removed': 'This phone was removed from {pc}. Pair it again to use GAIA here.',
     'mobileApp.chat.notFound': 'That chat is no longer on your PC.',
+    'mobileApp.chat.refreshFailed': "Couldn't refresh this chat. Messages may be missing.",
     'mobileApp.mem.goalTasksDone': '{done} of {total} tasks done',
     'mobileApp.goals.intro': 'Bigger jobs GAIA works on by itself on your PC, step by step. Create, accept or cancel goals in GAIA on your PC.',
     'mobileApp.goals.empty': 'No goals yet. Goals you create or accept in GAIA on your PC appear here.',
