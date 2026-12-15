@@ -290,8 +290,10 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
   baseline folder on the default branch. A folder with `meta.json` and no scorecards is
   "no baseline yet": CI does not compare those runs and reports NOT CHECKED.
 - The `eval issues` source counts an issue as eval-found when its body cites a collected
-  eval run by id, the way findings are filed (`Run: 49144778847`). It searches for runs of
-  the last 30 days and re-reads stored issues by number; it needs `GITHUB_TOKEN`, since
+  eval run by id, the way findings are filed (`Run: 49144778847`), or when it carries the
+  `eval-finding` label, for findings from runs not collected here (a local eval, say). It
+  searches for runs of the last 30 days and for the label, and re-reads stored issues by
+  number; it needs `GITHUB_TOKEN`, since
   the pull requests that close an issue come from the GraphQL API.
 - SWE-bench tasks whose model backend never answered are stored as `INFRA_ERROR`, not
   `FAIL`, so a broken backend does not look like a broken agent.

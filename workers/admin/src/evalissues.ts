@@ -4,9 +4,10 @@
 /**
  * Issues the evals found. An issue counts when its body cites a collected eval
  * run by its id (the way eval findings are filed: "Run: 49144778847", or the
- * run's URL), which needs no label and cannot match an issue that merely talks
- * about evals. GitHub's search finds candidates, then the body is checked for
- * the exact id, since search also matches on other tokens.
+ * run's URL), or when it carries the `eval-finding` label, for findings from
+ * runs this dashboard does not collect (a local eval, a dispatched lane).
+ * GitHub's search finds candidates, then the body is checked for the exact id,
+ * since search also matches on other tokens.
  *
  * Read with GraphQL: the REST API does not report the pull requests that close
  * an issue.
@@ -20,6 +21,7 @@ export const ISSUE_SEARCH_DAYS = 30;
 const IDS_PER_SEARCH = 6;
 const REFRESH_BATCH = 40;
 const MAX_SEARCH_PAGES = 10;
+export const EVAL_FINDING_LABEL = "eval-finding";
 
 export interface FixPr {
   number: number;
@@ -48,10 +50,11 @@ interface GqlIssue {
   closedAt: string | null;
   url: string;
   body: string;
+  labels?: { nodes: { name: string }[] };
   closedByPullRequestsReferences: { nodes: FixPr[] };
 }
 
-const FIELDS = `number title state stateReason createdAt closedAt url body
+const FIELDS = `number title state stateReason createdAt closedAt url body labels(first: 30) { nodes { name } }
   closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { number state url title } }`;
 
 /** The stored eval runs an issue body cites, by exact id; empty when it cites none. */
@@ -66,7 +69,8 @@ export function citedRuns(body: string, runIds: Set<number>): number[] {
 
 export function toEvalIssue(i: GqlIssue, runIds: Set<number>): EvalIssue | null {
   const runs = citedRuns(i.body ?? "", runIds);
-  if (!runs.length) return null;
+  const labelled = (i.labels?.nodes ?? []).some((l) => l.name === EVAL_FINDING_LABEL);
+  if (!runs.length && !labelled) return null;
   return {
     number: i.number,
     title: i.title,
@@ -103,24 +107,30 @@ async function graphql<T>(env: CollectEnv, f: Fetcher, query: string, variables:
   return (await res.json()) as GqlResponse<T>;
 }
 
-/** Issues that GitHub's search returns for any of these run ids (candidates; the body is checked after). */
-async function searchByRuns(env: CollectEnv, f: Fetcher, ids: number[]): Promise<GqlIssue[]> {
+/** Every issue GitHub's search returns for one query, across pages (candidates; the caller checks each). */
+async function searchIssues(env: CollectEnv, f: Fetcher, q: string): Promise<GqlIssue[]> {
   const out: GqlIssue[] = [];
   const query = `query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 100, after: $after) {
     pageInfo { hasNextPage endCursor } nodes { ... on Issue { ${FIELDS} } } } }`;
-  for (let i = 0; i < ids.length; i += IDS_PER_SEARCH) {
-    const q = `repo:${env.GITHUB_REPO} is:issue ${ids.slice(i, i + IDS_PER_SEARCH).join(" OR ")}`;
-    let after: string | null = null;
-    for (let page = 1; ; page++) {
-      if (page > MAX_SEARCH_PAGES) throw new Error(`Hit the ${MAX_SEARCH_PAGES}-page guard searching issues for "${q}".`);
-      const r: GqlResponse<{ search: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: (GqlIssue | Record<string, never>)[] } }> =
-        await graphql(env, f, query, { q, after });
-      if (r.errors?.length || !r.data) throw new Error(`Searching issues for "${q}" failed: ${(r.errors ?? []).map((e) => e.message).join("; ") || "no data"}`);
-      out.push(...r.data.search.nodes.filter((n): n is GqlIssue => typeof (n as GqlIssue).number === "number"));
-      if (!r.data.search.pageInfo.hasNextPage) break;
-      after = r.data.search.pageInfo.endCursor;
-    }
+  let after: string | null = null;
+  for (let page = 1; ; page++) {
+    if (page > MAX_SEARCH_PAGES) throw new Error(`Hit the ${MAX_SEARCH_PAGES}-page guard searching issues for "${q}".`);
+    const r: GqlResponse<{ search: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: (GqlIssue | Record<string, never>)[] } }> =
+      await graphql(env, f, query, { q, after });
+    if (r.errors?.length || !r.data) throw new Error(`Searching issues for "${q}" failed: ${(r.errors ?? []).map((e) => e.message).join("; ") || "no data"}`);
+    out.push(...r.data.search.nodes.filter((n): n is GqlIssue => typeof (n as GqlIssue).number === "number"));
+    if (!r.data.search.pageInfo.hasNextPage) return out;
+    after = r.data.search.pageInfo.endCursor;
   }
+}
+
+/** Issues that cite any of these run ids, plus every issue labelled `eval-finding`. */
+async function searchCandidates(env: CollectEnv, f: Fetcher, ids: number[]): Promise<GqlIssue[]> {
+  const out: GqlIssue[] = [];
+  for (let i = 0; i < ids.length; i += IDS_PER_SEARCH) {
+    out.push(...(await searchIssues(env, f, `repo:${env.GITHUB_REPO} is:issue ${ids.slice(i, i + IDS_PER_SEARCH).join(" OR ")}`)));
+  }
+  out.push(...(await searchIssues(env, f, `repo:${env.GITHUB_REPO} is:issue label:${EVAL_FINDING_LABEL}`)));
   return out;
 }
 
@@ -154,7 +164,7 @@ export async function collectEvalIssues(env: CollectEnv, f: Fetcher, today: Date
   const stored = (await env.DB.prepare("SELECT number FROM eval_issues").all<{ number: number }>()).results.map((r) => r.number);
 
   const found = new Map<number, EvalIssue>();
-  for (const c of await searchByRuns(env, f, recent)) {
+  for (const c of await searchCandidates(env, f, recent)) {
     const e = toEvalIssue(c, runIds);
     if (e) found.set(e.number, e);
   }
@@ -163,7 +173,7 @@ export async function collectEvalIssues(env: CollectEnv, f: Fetcher, today: Date
   for (const c of issues) {
     const e = toEvalIssue(c, runIds);
     if (e) found.set(e.number, e);
-    // Its body no longer cites an eval run (edited), so it is no longer counted as one.
+    // It no longer cites an eval run or carries the label, so it is no longer counted as one.
     else dropped.push(c.number);
   }
   const at = new Date().toISOString();
@@ -178,6 +188,6 @@ export async function collectEvalIssues(env: CollectEnv, f: Fetcher, today: Date
   return (
     `${list.length} eval issues (${open} open), from ${recent.length} runs searched` +
     (gone.length ? `; ${gone.length} no longer on GitHub (#${gone.join(", #")}), removed` : "") +
-    (dropped.length > gone.length ? `; ${dropped.length - gone.length} no longer cite an eval run, removed` : "")
+    (dropped.length > gone.length ? `; ${dropped.length - gone.length} no longer cite an eval run or carry the ${EVAL_FINDING_LABEL} label, removed` : "")
   );
 }

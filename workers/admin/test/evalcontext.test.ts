@@ -130,7 +130,30 @@ describe("collectEvalIssues", () => {
     const db = await seeded([1, ...Array.from({ length: 8 }, (_, i) => 49000000000 + i)]);
     const calls: Gql[] = [];
     await collectEvalIssues(env(db), graphql(() => search([]), calls), new Date());
-    expect(calls.map((c) => String(c.variables.q).split(" OR ").length)).toEqual([6, 2]);
+    expect(calls.map((c) => String(c.variables.q).split(" OR ").length)).toEqual([6, 2, 1]);
+  });
+
+  it("keeps an eval-finding issue that cites no collected run, and drops it once the label is removed", async () => {
+    const db = await seeded([1, 49144778847]);
+    const calls: Gql[] = [];
+    const labelled = (n: number, names: string[]) => issue(n, "Found in a local eval run.", { labels: { nodes: names.map((name) => ({ name })) } });
+    const f = graphql(
+      (q) =>
+        String(q.variables.q).includes("label:eval-finding")
+          ? search([labelled(10534, ["bug", "eval-finding"]), labelled(10535, ["bug"])])
+          : search([]),
+      calls,
+    );
+    expect(await collectEvalIssues(env(db), f, new Date())).toBe("1 eval issues (1 open), from 1 runs searched");
+    expect(calls.map((c) => c.variables.q)).toEqual(["repo:amd/gaia is:issue 49144778847", "repo:amd/gaia is:issue label:eval-finding"]);
+    expect(await db.prepare("SELECT number, runs FROM eval_issues").all()).toMatchObject({ results: [{ number: 10534, runs: "[]" }] });
+
+    const unlabelled = graphql((q) =>
+      q.query.includes("search(") ? search([]) : { data: { repository: { i10534: labelled(10534, ["bug"]) } } },
+    );
+    expect(await collectEvalIssues(env(db), unlabelled, new Date())).toBe(
+      "0 eval issues (0 open), from 1 runs searched; 1 no longer cite an eval run or carry the eval-finding label, removed",
+    );
   });
 
   it("re-reads stored issues by number, and drops ones GitHub no longer has", async () => {
