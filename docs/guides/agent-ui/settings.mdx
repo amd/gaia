@@ -265,8 +265,10 @@ gaia config set lemonade_idle_timeout_minutes 30
 
 The new value applies within seconds; no restart is needed.
 
-While its window is on screen, GAIA keeps its models loaded so every message
-answers at once. A desktop app that sits in the tray or minimised gives that
+GAIA doesn't load a model when it opens. The model loads when you pick it, or
+with your first message, and the chat says "Loading … into memory" while it
+waits. Once loaded, GAIA keeps it loaded while its window is on screen, so every
+message after that answers at once. A desktop app that sits in the tray or minimised gives that
 memory back after 15 minutes without a request. Your next message loads the
 model again, which takes about as long as the first message after a start.
 Change the wait, or keep the models loaded with `0`:

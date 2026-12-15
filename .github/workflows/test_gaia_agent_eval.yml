@@ -443,6 +443,20 @@ jobs:
             -RedirectStandardError (Join-Path $PWD "eval-out\fixtures.err.log") `
             -NoNewWindow -PassThru
 
+          # The provider fault proxy fronts Lemonade for the gaia_resilience
+          # scenarios, which arm it per scenario (src/gaia/eval/provider_fault.py).
+          # Forwarding is transparent until armed, so pointing the backend at
+          # it changes nothing for the other scenarios in this run.
+          $lemonadeUpstream = $env:LEMONADE_BASE_URL
+          $env:LEMONADE_BASE_URL = "http://127.0.0.1:13306"
+          $env:GAIA_PROVIDER_FAULT_URL = "http://127.0.0.1:13306"
+          $providerFault = Start-Process -FilePath $env:VENV_PY `
+            -ArgumentList "src/gaia/eval/provider_fault.py","--port","13306","--upstream","$lemonadeUpstream" `
+            -WorkingDirectory $PWD `
+            -RedirectStandardOutput (Join-Path $PWD "eval-out\provider-fault.log") `
+            -RedirectStandardError (Join-Path $PWD "eval-out\provider-fault.err.log") `
+            -NoNewWindow -PassThru
+
           # The github-triage scenarios are written against the staged fake gh.
           # Without it first on PATH the agent runs the runner's real gh, and
           # auto-approved writes are aimed at real GitHub.
@@ -457,12 +471,24 @@ jobs:
             -RedirectStandardError $errLog `
             -NoNewWindow -PassThru
           if ($backupToken) { $env:CLAUDE_CODE_OAUTH_TOKEN_BACKUP = $backupToken }
-          if (-not $backend -or -not $fixture) {
-            Write-Host "::error::Could not start gaia.ui.server / serve_fixtures.py - the venv install is broken."
+          if (-not $backend -or -not $fixture -or -not $providerFault) {
+            Write-Host "::error::Could not start gaia.ui.server / serve_fixtures.py / provider_fault.py - the venv install is broken."
             exit 1
           }
 
           try {
+            # The proxy must answer before the backend talks Lemonade through it.
+            $faultReady = $false
+            foreach ($attempt in 1..12) {
+              if ($providerFault.HasExited) { break }
+              try { Invoke-RestMethod -Uri "http://127.0.0.1:13306/__provider_fault__/state" -TimeoutSec 5 | Out-Null; $faultReady = $true; break }
+              catch { Start-Sleep -Seconds 5 }
+            }
+            if (-not $faultReady) {
+              Write-Host "::error::Provider fault proxy not serving on port 13306 (see eval-out\provider-fault.err.log); the gaia_resilience provider fault scenarios depend on it."
+              Get-Content (Join-Path $PWD "eval-out\provider-fault.err.log") -ErrorAction SilentlyContinue
+              exit 1
+            }
             Write-Host "Waiting ~10 min for the GAIA UI backend on $env:BACKEND_URL (pid $($backend.Id))..."
             $ready = $false
             foreach ($attempt in 1..120) {
@@ -597,7 +623,7 @@ jobs:
           finally {
             # Persistent runner: never leave the stub registered for the next job.
             & $env:VENV_PY tests/fixtures/gaia/mcp_stub/stage_mcp_stub.py remove
-            foreach ($proc in @($backend, $fixture)) {
+            foreach ($proc in @($backend, $fixture, $providerFault)) {
               if ($proc -and -not $proc.HasExited) {
                 Write-Host "Stopping pid $($proc.Id)..."
                 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue

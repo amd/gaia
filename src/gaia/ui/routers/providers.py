@@ -1681,7 +1681,7 @@ def _install(provider: str, body: "ConnectRequest") -> None:
 )
 def active_model(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     """The model new turns run, plus the once-per-run restore notice."""
-    restore = restore_last_model(db)
+    restore = restore_last_model(db, load=False)
     view = _active_view(db)
     return {**view, "downloaded": _local_downloaded(view), "restore": restore}
 

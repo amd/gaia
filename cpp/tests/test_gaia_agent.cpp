@@ -5660,6 +5660,22 @@ TEST(GaiaAgentTest, ALaterPassAnswersAFailureOfAnotherCommand) {
     EXPECT_EQ(wider->kind, ClaimGap::Kind::Contradicted);
 }
 
+// A failed run is quoted by what it ran, not by the `cd` that only picked its folder.
+TEST(GaiaAgentTest, AFailedRunIsQuotedWithoutItsCdPrefix) {
+    const std::string answer = "All tests pass.";
+    const std::string longDir = "cd \"/home/user/projects/a-rather-long-folder-name/with/several/levels/deep\"";
+    const auto gap = GaiaAgent::unsupportedTestClaim(
+        answer, {edit("a.py"), shellRun(longDir + " && pytest -q", 1, "== 1 failed, 9 passed in 0.3s ==\n"),
+                 shellRun("pytest tests/test_new.py -q", 0, "== 2 passed in 0.1s ==\n")});
+    ASSERT_TRUE(gap);
+    EXPECT_EQ(gap->reason, "`pytest -q` didn't pass when it last ran");
+    const auto chained = GaiaAgent::unsupportedTestClaim(
+        answer, {edit("a.py"), shellRun("cd app; cd 'sub dir' && make check", 2, "1 test failed\nFAIL\n"),
+                 shellRun("pytest tests/test_new.py -q", 0, "== 2 passed in 0.1s ==\n")});
+    ASSERT_TRUE(chained);
+    EXPECT_EQ(chained->reason, "`make check` didn't pass when it last ran");
+}
+
 // A failing run is never dropped for words in its output: "command not found" or "No tests found"
 // printed by the code under test, with a summary that shows tests failed, is a failure.
 TEST(GaiaAgentTest, AFailingRunIsNeverDroppedForWordsInItsOutput) {

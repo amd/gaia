@@ -17,7 +17,10 @@ import {
   type RangeSummary,
 } from "./momentum";
 import {
+  baselineFor,
   categoryBreakdown,
+  configKey,
+  hardware,
   filterRuns,
   isSweBench,
   matchesTrigger,
@@ -27,6 +30,7 @@ import {
   scenarioReliability,
   summarizeRuns,
   tierLabel,
+  type BaselineInfo,
   type EvalRunRow,
   type EvalScenarioRow,
 } from "./evalstats";
@@ -361,7 +365,7 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     const f = parseFilter(url.searchParams);
     const SCEN_COLS =
       "s.run_id, s.category, s.scenario_id, s.status, s.score, s.elapsed_s, s.cost_usd, s.tps, s.ttft_s, s.input_tokens, s.output_tokens, s.tool_calls, s.turns, s.root_cause, s.kind";
-    const RUN_COLS = "run_id, workflow, event, ref, is_tag, sha, created_at, conclusion, tier, agent_model, judge_model, minutes, html_url";
+    const RUN_COLS = "run_id, workflow, event, ref, is_tag, sha, created_at, conclusion, tier, agent_model, harness, judge_model, minutes, html_url";
     // Every run, with just enough counted to classify it; the comparison to "the previous run" must not depend on the range.
     const allRuns = await all<EvalRunRow & { scen: number; tasks: number }>(
       `SELECT ${RUN_COLS},
@@ -374,8 +378,7 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
       r.conclusion !== "cancelled" &&
       (f.suite === "swebench") === isSweBench(r) &&
       matchesTrigger(runKind(r), f.trig) &&
-      (!f.tier || tierLabel(r, r.scen || r.tasks) === f.tier) &&
-      (!f.model || r.agent_model === f.model);
+      (!f.tier || tierLabel(r, r.scen || r.tasks) === f.tier);
     const since = sinceIso(days);
     const inRange = allRuns.filter((r) => r.created_at >= since);
     const rows = await all<EvalScenarioRow>(
@@ -385,10 +388,13 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     const everyRun = summarizeRuns(inRange, rows);
     // A run's tier is a property of the whole run, so a category filter must not change it.
     const tierOf = new Map(everyRun.map((r) => [r.run_id, r.tierLabel]));
+    const baselines = await all<BaselineInfo>(
+      "SELECT harness, model, dir, scorecards, eval_model, source_run, commit_sha, captured_on, checked_at FROM eval_baselines ORDER BY harness, model",
+    );
     const shown = filterRuns(
       summarizeRuns(inRange, rows, f.category).map((r) => ({ ...r, tierLabel: tierOf.get(r.run_id) ?? r.tierLabel })),
       f,
-    );
+    ).map((r) => ({ ...r, hardware: hardware(r), baselineScorecards: baselineFor(r, baselines)?.scorecards ?? null }));
     const shownIds = new Set(shown.map((r) => r.run_id));
     const requested = Number(url.searchParams.get("run"));
     const selected = shownIds.has(requested) ? requested : (shown.at(-1)?.run_id ?? 0);
@@ -398,8 +404,8 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     let categories: ReturnType<typeof categoryBreakdown> = [];
     if (selRun) {
       const selRows = byCat(await all<EvalScenarioRow>(`SELECT ${SCEN_COLS} FROM eval_scenarios s WHERE s.run_id = ?`, selected));
-      // Up to 40 earlier comparable runs, whatever the range: enough to find each scenario's last result.
-      const earlier = allRuns.filter((r) => r.created_at < selRun.created_at && comparable(r)).slice(-40);
+      // Up to 40 earlier comparable runs of the same harness and model, whatever the range: enough to find each scenario's last result.
+      const earlier = allRuns.filter((r) => r.created_at < selRun.created_at && comparable(r) && configKey(r) === configKey(selRun)).slice(-40);
       const earlierRows = earlier.length
         ? byCat(
             await all<EvalScenarioRow>(
@@ -413,19 +419,35 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     }
     const shownRows = byCat(rows.filter((r) => shownIds.has(r.run_id)));
     const measuredRows = shownRows.filter((r) => r.kind !== "task" || f.suite === "swebench");
+    // Headline numbers cover one harness and model: the newest shown run's, unless the filters pick one.
+    const focus = shown.at(-1) ?? null;
+    const focusIds = new Set(shown.filter((r) => focus && configKey(r) === configKey(focus)).map((r) => r.run_id));
+    const configOf = new Map(allRuns.map((r) => [r.run_id, r]));
+    const issues = (
+      await all<{ number: number; title: string; state: string; state_reason: string | null; created_at: string; closed_at: string | null; html_url: string; runs: string; prs: string }>(
+        "SELECT number, title, state, state_reason, created_at, closed_at, html_url, runs, prs FROM eval_issues ORDER BY state DESC, number DESC",
+      )
+    ).map((i) => {
+      const runs = JSON.parse(i.runs) as number[];
+      const configs = [...new Set(runs.map((id) => configOf.get(id)).filter((r) => !!r).map((r) => configKey(r!)))];
+      return { ...i, runs, prs: JSON.parse(i.prs) as unknown[], configs };
+    });
     // Categories to offer as filter buttons: those measured by the runs the other filters select.
     const baseIds = new Set(filterRuns(everyRun, f).map((r) => r.run_id));
     const catList = [...new Set(rows.filter((r) => baseIds.has(r.run_id) && r.kind !== "task").map((r) => r.category))].sort();
     return json({
       filter: f,
-      allRuns: everyRun.map((r) => ({ run_id: r.run_id, workflow: r.workflow, kind: r.kind, tierLabel: r.tierLabel, agent_model: r.agent_model })),
+      allRuns: everyRun.map((r) => ({ run_id: r.run_id, workflow: r.workflow, kind: r.kind, tierLabel: r.tierLabel, agent_model: r.agent_model, harness: r.harness, hardware: hardware(r) })),
       runs: shown,
       categoriesAvailable: catList,
       selected,
       scenarios,
       categories,
       reliability: scenarioReliability(shown, measuredRows).slice(0, 300),
-      medianScenarioSeconds: median(measuredRows.map((r) => r.elapsed_s).filter((x): x is number => x != null)),
+      focus: focus ? { harness: focus.harness, agent_model: focus.agent_model } : null,
+      medianScenarioSeconds: median(measuredRows.filter((r) => focusIds.has(r.run_id)).map((r) => r.elapsed_s).filter((x): x is number => x != null)),
+      baselines,
+      issues,
     });
   }
 

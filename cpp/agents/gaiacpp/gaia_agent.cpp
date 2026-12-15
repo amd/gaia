@@ -422,6 +422,13 @@ std::string fileStamps(const std::vector<std::string>& paths) {
     return out;
 }
 
+// A command for a refusal: its first 80 bytes, cut between characters.
+std::string briefCommand(const std::string& command) {
+    size_t cut = std::min<size_t>(command.size(), 80);
+    while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
+    return command.substr(0, cut) + (cut < command.size() ? "…" : "");
+}
+
 std::string joinNames(const std::vector<std::string>& names) {
     std::string out;
     for (const auto& n : names) out += (out.empty() ? "" : ", ") + n;
@@ -739,6 +746,19 @@ void GaiaAgent::registerTools() {
             }
         }
         if (!ws) return std::nullopt;
+        // As on the Python agent: with nobody to ask, a command that changes a protected folder is final.
+        if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string() &&
+            (options_.unattended || preApprovalActive() || (unattendedCheck_ && unattendedCheck_()))) {
+            const std::string folder = shellProtectedFolder(
+                tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>());
+            if (!folder.empty()) {
+                return json{{"status", "error"},
+                            {"error", "Not run: `" + briefCommand(args["command"].get<std::string>()) +
+                                      "` reaches the protected folder " + folder + ", which stays off limits "
+                                      "whatever anyone approves. Tell the user it was not done."},
+                            {"executed", false}};
+            }
+        }
         // Asks the user about each outside place the call names; "" once it may run.
         const auto openOutside = [this, &ws](const std::function<Workspace::Outside()>& judge) -> std::string {
             std::string asked;
@@ -1090,6 +1110,15 @@ ShellJudgement GaiaAgent::judgeShell(const std::string& command, const Workspace
         return out;
     }
     return judgeShellCommand(command, session.cwd(), session.environment(), in ? in : workspace_.get());
+}
+
+std::string GaiaAgent::shellProtectedFolder(const std::string& command) const {
+    if (!workspace_) return "";
+    for (const auto& path : judgeShell(command).changed) {
+        const std::string folder = protectedFolderOf(path);
+        if (!folder.empty()) return folder;
+    }
+    return "";
 }
 
 std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
@@ -4939,7 +4968,11 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
         return TestClaimGap{claim, "the tests run this turn didn't pass", Kind::Contradicted};
     }
     if (hiddenFailure && !failureReported) {
-        std::string shown = hiddenFailure->command;
+        // A long `cd "…" &&` prefix would fill the quote and hide what failed.
+        static const std::regex leadingCd(R"(^\s*(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+)");
+        std::string shown = std::regex_replace(hiddenFailure->command, leadingCd, "",
+                                               std::regex_constants::format_first_only);
+        if (shown.find_first_not_of(" \t\r\n") == std::string::npos) shown = hiddenFailure->command;
         if (shown.size() > 80) shown = shown.substr(0, 77) + "...";
         return TestClaimGap{claim, "`" + shown + "` didn't pass when it last ran", Kind::Contradicted};
     }
