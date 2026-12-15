@@ -642,6 +642,7 @@ async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
         if not db.delete_session(session_id):
             return False
         session_locks.pop(session_id, None)
+        app.state.document_locks.pop(session_id, None)
         evict_session_agent(session_id)
         forget_relayed_context(session_id)
         session_permissions.forget_session(session_id)

@@ -124,6 +124,7 @@ var toolPhrases = map[string]toolPhrase{
 	"recall":                    {With: "Checking memory for %s", Without: "Checking memory", Arg: "query"},
 	"update_memory":             {Without: "Updating memory"},
 	"forget":                    {Without: "Deleting from memory"},
+	"forget_everything":         {Without: "Erasing all memory"},
 	"search_past_conversations": {With: "Searching past chats for %s", Without: "Searching past chats", Arg: "query"},
 	"set_loop_state":            {Without: "Tracking progress"},
 	"take_screenshot":           {Without: "Taking a screenshot"},

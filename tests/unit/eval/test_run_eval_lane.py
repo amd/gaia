@@ -39,8 +39,6 @@ def test_a_gaia_lane_runs_the_fake_gh_from_the_staged_fixtures(tmp_path):
     assert p["extra_args"] == [
         "--exclude-tag",
         "live",
-        "--exclude-tag",
-        "local_blocked_win_shim",
     ]
     assert p["env"]["GAIA_MEMORY_DISABLED"] == "0"
 

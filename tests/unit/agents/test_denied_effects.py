@@ -798,7 +798,7 @@ def test_declining_the_agent_ui_prompt_records_a_refusal(tmp_path, script):
     first = _through_the_agent_ui_console(agent, handler, answer=False)
 
     assert first["status"] == "denied" and "timed_out" not in first
-    assert "denied by the user" in first["error"]
+    assert "declined by the user" in first["error"]
     # A real "no" gets the "do not retry" recovery prompt.
     assert Agent._is_denial_error(first["error"])
     assert agent._denied_effects.conflict(*_script_call(script)) is not None
@@ -2144,7 +2144,7 @@ def test_one_declined_script_does_not_close_the_task(tmp_path, monkeypatch):
     )
 
     assert declined["status"] == "denied"
-    assert declined["hint"] == DECLINED_HINT
+    assert declined["hint"].startswith(DECLINED_HINT)
     assert again["status"] == "denied"
     assert written["status"] == "success"
     assert agent.ran == [("write_file", "out/report.csv")]

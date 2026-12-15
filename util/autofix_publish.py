@@ -7,7 +7,7 @@ Usage:
   autofix_publish.py verify  --issue N --dir DIR --main-ref REF
 
 The auto-fix agent runs with a read-only token, so it commits locally and writes
-its PR title, body, draft flag and issue comment to META-DIR. ``package`` checks
+its PR title, body and issue comment to META-DIR. ``package`` checks
 that branch and bundles it with the metadata. ``verify`` runs in the job that holds
 the write token: it trusts nothing from the agent's runner, so it re-checks the
 bundle from scratch and leaves ``autofix/issue-N`` ready to push. Model text is
@@ -30,7 +30,6 @@ MAX_BODY_CHARS = 60000
 BUNDLE = "fix.bundle"
 TITLE = "pr-title.txt"
 BODY = "pr-body.md"
-DRAFT = "draft"
 COMMENT = "issue-comment.md"
 # CI config changes are refused outright; every other file still needs a human to
 # read the diff before CI runs on the branch, since CI runs it with repo secrets.
@@ -102,7 +101,7 @@ def check_commits(repo: Path, base: str, tip: str) -> None:
 
 
 def read_meta(meta_dir: Path, issue: int) -> dict[str, str]:
-    """The PR title, body, draft flag and issue comment, each checked."""
+    """The PR title, body and issue comment, each checked."""
 
     def text(name: str) -> str:
         path = meta_dir / name
@@ -115,9 +114,6 @@ def read_meta(meta_dir: Path, issue: int) -> dict[str, str]:
         raise PublishError(f"{TITLE} must be one non-empty line of plain text")
     if len(title) > MAX_TITLE_CHARS:
         raise PublishError(f"{TITLE} is longer than {MAX_TITLE_CHARS} characters")
-    draft = text(DRAFT).strip()
-    if draft not in ("yes", "no"):
-        raise PublishError(f"{DRAFT} must say yes or no")
     body = text(BODY).strip()
     comment = text(COMMENT).strip()
     for name, value in ((BODY, body), (COMMENT, comment)):
@@ -127,7 +123,7 @@ def read_meta(meta_dir: Path, issue: int) -> dict[str, str]:
             raise PublishError(f"{name} is longer than {MAX_BODY_CHARS} characters")
     if not re.search(rf"#{issue}\b", body):
         body += f"\n\nCloses #{issue}"
-    return {TITLE: title, BODY: body, DRAFT: draft, COMMENT: comment}
+    return {TITLE: title, BODY: body, COMMENT: comment}
 
 
 def write_meta(meta: dict[str, str], out: Path) -> None:

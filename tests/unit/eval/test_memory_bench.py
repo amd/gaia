@@ -52,6 +52,20 @@ def test_the_pr_suite_holds_its_baseline():
     )
 
 
+def test_the_lesson_plan_lab_safety_fact_stays_shown():
+    """Regression: growing the stable-prompt instructions must not shrink the
+    personal-memory budget enough to push an older preference out of the
+    fitted prompt (the lab-safety lesson-plan fact sits deep in its pool)."""
+    result = runner.run_suite("pr", only=["alex_three_months_of_life"])
+    lesson = [
+        c for c in result.checks if c["probe"] == "lesson_plan" and c["check"] == "seen"
+    ]
+    assert lesson, "lesson_plan seen checks did not run"
+    assert all(c["passed"] for c in lesson), [
+        c["key"] for c in lesson if not c["passed"]
+    ]
+
+
 def test_every_scenario_loads():
     scenarios = load_scenarios()
     assert len(scenarios) >= 6

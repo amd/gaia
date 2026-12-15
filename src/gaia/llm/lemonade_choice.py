@@ -569,11 +569,12 @@ def use_external(url: str, api_key: Optional[str] = None) -> ProbeResult:
     result = probe(base, key)
     if not result.usable:
         raise LemonadeChoiceError(result.message(), result.status)
+    cfg = GaiaConfig.load()
     if key:
         _store_key(key)
-    else:
+    elif cfg.lemonade_api_key_stored:
+        # Only touch the keyring when a key is saved: a locked one can block forever.
         _forget_key()
-    cfg = GaiaConfig.load()
     cfg.lemonade_mode = MODE_EXTERNAL
     cfg.lemonade_base_url = base
     cfg.lemonade_api_key_stored = bool(key)

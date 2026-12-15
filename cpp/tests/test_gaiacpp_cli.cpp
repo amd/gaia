@@ -810,12 +810,16 @@ TEST_F(GaiacppCli, AGatedToolWithNobodyToAskEndsTheRunFailedAndNamesTheFlag) {
     EXPECT_EQ(out["error_kind"], "refused") << out.dump();
     EXPECT_NE(out.value("error", "").find("'file_write'"), std::string::npos) << out.dump();
     EXPECT_NE(out.value("error", "").find("--dangerously-skip-permissions"), std::string::npos) << out.dump();
+    ASSERT_EQ(out["tool_calls"].size(), 1u) << out.dump();
+    EXPECT_EQ(out["tool_calls"][0]["refused"], true) << "the write never ran: " << out.dump();
+    EXPECT_EQ(out["tool_calls"][0]["ok"], false);
     EXPECT_EQ(mock.requestCount(), 1) << "the model is not asked again after the refusal";
 }
 
 TEST_F(GaiacppCli, ALoopTheModelThenAnswersFromIsASuccessAndExitsZero) {
     bench::MockLlmServer mock;
-    for (int i = 0; i < 8; ++i) {
+    // The read runs once, its repeat is refused, and a third ends the loop.
+    for (int i = 0; i < 3; ++i) {
         mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
     }
     mock.pushResponse(withUsage(finalAnswer("The note says hello."), 100, 0, 5));
@@ -825,7 +829,7 @@ TEST_F(GaiacppCli, ALoopTheModelThenAnswersFromIsASuccessAndExitsZero) {
     EXPECT_EQ(out["status"], "success") << out.dump();
     EXPECT_EQ(out["is_error"], false);
     EXPECT_EQ(out["result"], "The note says hello.");
-    EXPECT_EQ(out["num_llm_calls"], 9);
+    EXPECT_EQ(out["num_llm_calls"], 4);
 }
 
 TEST_F(GaiacppCli, EitherStepLimitVariableIsHonouredAndTheFlagWins) {
