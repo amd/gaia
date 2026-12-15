@@ -4457,6 +4457,8 @@ const messages: Messages = {
     'mem.about.add': 'Hinzufügen',
     'mem.about.forgotten': 'Vergessen: „{content}“ – GAIA lernt es nicht erneut aus alten Chats.',
     'mem.about.forgottenSensitive': 'Vergessen: eine vertrauliche Erinnerung – GAIA lernt sie nicht erneut aus alten Chats.',
+    'mem.about.forgottenMany': 'Vergessen: „{content}“ und die anderen Einträge, die dasselbe sagten, insgesamt {count} – GAIA lernt es nicht erneut aus alten Chats.',
+    'mem.about.forgottenSensitiveMany': 'Vergessen: eine vertrauliche Erinnerung, gespeichert in {count} Einträgen – GAIA lernt sie nicht erneut aus alten Chats.',
     'mem.about.undo': 'Rückgängig',
     'mem.about.loadFailed': 'Deine Erinnerungen konnten nicht geladen werden: {error}',
     'mem.store.change': 'Agent unter Einstellungen › {tab} wechseln',

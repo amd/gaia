@@ -70,7 +70,8 @@ CREATE TABLE IF NOT EXISTS knowledge (
     reminded_at TEXT,
     embedding   BLOB,
     superseded_by TEXT,
-    decayed_at  TEXT
+    decayed_at  TEXT,
+    fact_id     TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(content, domain, category, tokenize='porter unicode61');
 CREATE TABLE IF NOT EXISTS meta (
@@ -141,7 +142,7 @@ END;
 
 // The version a fresh database is stamped with: the Python store's _SCHEMA_VERSION when
 // kSharedSchema was copied. Below kOldestShared the knowledge table lacks superseded_by.
-constexpr int kSchemaVersion = 8;
+constexpr int kSchemaVersion = 9;
 constexpr int kOldestShared = 2;
 constexpr size_t kMaxFact = 2000;  // MAX_CONTENT_LENGTH
 constexpr size_t kMaxTurn = 4000;  // MAX_TURN_LENGTH

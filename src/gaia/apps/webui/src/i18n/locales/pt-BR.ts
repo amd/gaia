@@ -4567,6 +4567,8 @@ const messages: Messages = {
     'mem.about.add': 'Adicionar',
     'mem.about.forgotten': 'Esquecido: “{content}” — o GAIA não vai aprender isso de novo com conversas antigas.',
     'mem.about.forgottenSensitive': 'Esquecido: uma memória confidencial — o GAIA não vai aprendê-la de novo com conversas antigas.',
+    'mem.about.forgottenMany': 'Esquecido: “{content}” e as outras entradas que diziam o mesmo, {count} no total — o GAIA não vai aprender isso de novo com conversas antigas.',
+    'mem.about.forgottenSensitiveMany': 'Esquecido: uma memória confidencial, salva em {count} entradas — o GAIA não vai aprendê-la de novo com conversas antigas.',
     'mem.about.undo': 'Desfazer',
     'mem.about.loadFailed': 'Não foi possível carregar suas memórias: {error}',
     'mem.store.change': 'Trocar o agente em Configurações › {tab}',
