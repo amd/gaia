@@ -723,3 +723,40 @@ def test_a_table_that_fails_when_read_does_not_stop_gaia_starting(
     asyncio.run(access.resume())
     assert "malformed" in access.status()["error_detail"]
     asyncio.run(access.shutdown())
+
+
+@pytest.mark.parametrize(
+    "method, path, broken",
+    [
+        ("GET", "/api/devices", "devices"),
+        ("POST", "/api/devices/some-id/allow", "allow"),
+        ("DELETE", "/api/devices/some-id", "revoke"),
+    ],
+)
+def test_a_table_that_breaks_while_access_is_on_says_why(
+    tmp_path, monkeypatch, method, path, broken
+):
+    GaiaConfig.save_key("device_pairing", True)
+    folder = storage.ensure_private_folder(tmp_path / "devices")
+    DeviceStore(folder / "paired.db").close()
+
+    def unreadable(*_args, **_kwargs):
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(DeviceStore, broken, unreadable)
+    monkeypatch.setattr(DeviceAccess, "listening", True)
+    app = create_app(db_path=":memory:")
+    access = DeviceAccess(app, folder=folder, host="127.0.0.1", port=0)
+    app.state.devices = access
+    client = TestClient(
+        app,
+        client=PC,
+        base_url="http://127.0.0.1:4200",
+        headers={
+            "X-Gaia-UI": "1",
+            "Authorization": f"Bearer {app.state.ui_api_token}",
+        },
+    )
+    reply = client.request(method, path)
+    assert reply.status_code == 409, reply.text
+    assert "Reset pairing" in reply.json()["detail"]["message"]

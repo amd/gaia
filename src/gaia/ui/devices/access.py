@@ -165,11 +165,11 @@ class DeviceAccess:
             try:
                 self._store = DeviceStore(self.folder / TABLE_NAME, clock=self._clock)
             except sqlite3.Error as e:
-                raise self._unreadable(e) from e
+                raise self.unreadable(e) from e
         return self._store
 
     @staticmethod
-    def _unreadable(error: sqlite3.Error) -> ListenerError:
+    def unreadable(error: sqlite3.Error) -> ListenerError:
         return ListenerError(
             "start_failed",
             f"GAIA can't use its list of paired devices ({error}). Restart GAIA to "
@@ -226,7 +226,7 @@ class DeviceAccess:
             store.set_setting(_LISTENER_SETTING, "on")
         except sqlite3.Error as e:
             await listener.stop()
-            raise self._failed(self._unreadable(e)) from e
+            raise self._failed(self.unreadable(e)) from e
         self._listener, self._pin = listener, identity.pin
         self._housekeeping = asyncio.create_task(self._housekeep())
 
@@ -270,7 +270,7 @@ class DeviceAccess:
             self._failed(e)
             return
         except sqlite3.Error as e:
-            self._failed(self._unreadable(e))
+            self._failed(self.unreadable(e))
             return
         try:
             await self.start()
@@ -340,7 +340,7 @@ class DeviceAccess:
         except (ListenerError, sqlite3.Error) as e:
             if self.listening:
                 raise
-            self._failed(e if isinstance(e, ListenerError) else self._unreadable(e))
+            self._failed(e if isinstance(e, ListenerError) else self.unreadable(e))
             return []
 
     def now(self) -> float:
