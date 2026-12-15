@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -208,12 +209,17 @@ public:
     /// file_search: Search for files by glob pattern and/or content pattern.
     /// Args: {"pattern": string, "path"?: string, "content_pattern"?: string, "max_results"?: int}
     /// Returns: {"matches": [{"path": string, "line"?: int, "context"?: string}],
-    ///           "total": int, "ignored_skipped": int, "credential_files_skipped"?: int}
+    ///           "total": int, "ignored_skipped": int, "credential_files_skipped"?: int,
+    ///           "partial"?: true, "note"?: string}
+    /// Stop (a CommandCancelScope on the calling thread) ends it with an error. Past 60 seconds
+    /// it returns what it found, with `partial` and a note.
     /// Paths excluded by `.gitignore` (and `.git/` itself) are skipped and
     /// counted in ignored_skipped, so a thin result set is explained rather
     /// than mysterious.
     /// On error: {"error": string}
     static ToolInfo fileSearch();
+    /// Replace file_search's time limit; 0 or less restores it.
+    static void setSearchTimeLimitForTests(std::chrono::milliseconds limit);
 
     /// The grant family file_write and file_edit share: "always" on one covers the other.
     static constexpr const char* kFileChangeFamily = "file_change";

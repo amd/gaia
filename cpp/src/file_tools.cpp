@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "gaia/ignore.h"
+#include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "text_util.h"
 #include "utf8_encode.h"
@@ -2012,6 +2013,40 @@ json FileIOTools::doFileEdit(const json& args) {
 // fileSearch
 // ---------------------------------------------------------------------------
 
+namespace {
+
+constexpr std::chrono::milliseconds kSearchTimeLimit{60000};
+std::atomic<long long> searchLimitOverrideMs{0};
+
+// Asked at every entry and every few lines of a file: whether the search must end now.
+class SearchClock {
+public:
+    bool ended() {
+        if (!stopped_ && !expired_) {
+            stopped_ = CommandCancelScope::requested();
+            expired_ = std::chrono::steady_clock::now() >= deadline_;
+        }
+        return stopped_ || expired_;
+    }
+    bool stopped() const { return stopped_; }
+    bool expired() const { return expired_; }
+
+private:
+    static std::chrono::milliseconds limit() {
+        const long long ms = searchLimitOverrideMs.load();
+        return ms > 0 ? std::chrono::milliseconds(ms) : kSearchTimeLimit;
+    }
+    const std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::now() + limit();
+    bool stopped_ = false;
+    bool expired_ = false;
+};
+
+}  // namespace
+
+void FileIOTools::setSearchTimeLimitForTests(std::chrono::milliseconds limit) {
+    searchLimitOverrideMs.store(limit.count());
+}
+
 ToolInfo FileIOTools::fileSearch() {
     ToolInfo info;
     info.name = "file_search";
@@ -2103,9 +2138,10 @@ json FileIOTools::doFileSearch(const json& args) {
         // getline reads a file with no line breaks into one string.
         constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
 
+        SearchClock clock;
         std::error_code ec;
         for (auto it = fs::recursive_directory_iterator(searchDir, fs::directory_options::skip_permission_denied, ec);
-             it != fs::recursive_directory_iterator(); it.increment(ec)) {
+             it != fs::recursive_directory_iterator() && !clock.ended(); it.increment(ec)) {
             if (ec) {
                 ec.clear();
                 continue;
@@ -2187,6 +2223,7 @@ json FileIOTools::doFileSearch(const json& args) {
                 int lineNum = 0;
                 while (std::getline(file, line)) {
                     ++lineNum;
+                    if (lineNum % 1024 == 0 && clock.ended()) break;
                     if (line.find(contentPattern) != std::string::npos) {
                         ++total;
                         if (static_cast<int>(matches.size()) < maxResults) {
@@ -2214,11 +2251,18 @@ json FileIOTools::doFileSearch(const json& args) {
             }
         }
 
+        if (clock.stopped()) return json{{"error", "Stopped before the search of " + searchPath + " finished."}};
         json result{
             {"matches", matches},
             {"total", total},
             {"ignored_skipped", ignoredSkipped},
         };
+        if (clock.expired()) {
+            result["partial"] = true;
+            result["note"] = "The search of " + searchPath +
+                             " reached its time limit before every folder was read, so there may be more matches. "
+                             "Search a smaller folder with path.";
+        }
         if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
         if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
         return result;

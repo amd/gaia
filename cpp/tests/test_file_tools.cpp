@@ -4,13 +4,16 @@
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/file_tools.h>
+#include <gaia/process.h>
 #include <gaia/tool_registry.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 using namespace gaia;
@@ -1524,6 +1527,57 @@ TEST_F(FileToolsTest, FileRead_ACredentialFileIsRefusedByName) {
     }
     const std::string example = writeFile(".env.example", "DB_PASSWORD=\n");
     EXPECT_FALSE(read({{"path", example}}).contains("error"));
+}
+
+TEST_F(FileToolsTest, FileSearch_StopEndsTheWalkAtOnce) {
+    for (int i = 0; i < 50; ++i) writeFile("many/f" + std::to_string(i) + ".txt", "x\n");
+    int asked = 0;
+    json r;
+    {
+        const CommandCancelScope stop([&] { return ++asked > 5; });
+        r = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", (tempDir_ / "many").string()}});
+    }
+    EXPECT_NE(r.value("error", "").find("Stopped before the search"), std::string::npos) << r.dump();
+    EXPECT_EQ(asked, 6) << "nothing is read after Stop";
+}
+
+TEST_F(FileToolsTest, FileSearch_StopEndsAContentSearchInsideABigFile) {
+    std::string body;
+    for (int i = 0; i < 50000; ++i) body += "needle\n";
+    writeFile("big/log.txt", body);
+    int asked = 0;
+    json r;
+    {
+        const CommandCancelScope stop([&] { return ++asked > 3; });
+        r = FileIOTools::fileSearch().callback(
+            {{"pattern", "*.txt"}, {"path", (tempDir_ / "big").string()}, {"content_pattern", "needle"}});
+    }
+    EXPECT_TRUE(r.contains("error")) << r.dump();
+    EXPECT_EQ(asked, 4);
+}
+
+TEST_F(FileToolsTest, FileSearch_PastItsTimeLimitReturnsWhatItFoundAndSaysSo) {
+    for (int i = 0; i < 50; ++i) writeFile("slow/f" + std::to_string(i) + ".txt", "x\n");
+    const json args = {{"pattern", "*.txt"}, {"path", (tempDir_ / "slow").string()}};
+    json cut;
+    {
+        // Each look at Stop takes 20 ms, as a slow disk would.
+        const CommandCancelScope slow([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return false;
+        });
+        FileIOTools::setSearchTimeLimitForTests(std::chrono::milliseconds(200));
+        cut = FileIOTools::fileSearch().callback(args);
+        FileIOTools::setSearchTimeLimitForTests(std::chrono::milliseconds(0));
+    }
+    ASSERT_FALSE(cut.contains("error")) << cut.dump();
+    EXPECT_TRUE(cut.value("partial", false));
+    EXPECT_NE(cut.value("note", "").find("time limit"), std::string::npos) << cut.dump();
+    EXPECT_LT(cut["total"].get<int>(), 50);
+
+    const json whole = FileIOTools::fileSearch().callback(args);
+    EXPECT_EQ(whole["total"], 50);
+    EXPECT_FALSE(whole.contains("partial")) << "a finished search says nothing about limits";
 }
 
 TEST_F(FileToolsTest, FileSearch_AContentSearchSkipsCredentialFiles) {
