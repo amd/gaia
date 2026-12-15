@@ -1032,3 +1032,17 @@ def test_a_chosen_vision_model_is_tested_even_with_gemma_skipped(monkeypatch):
 def test_gemma_reads_images_when_nothing_was_skipped(monkeypatch):
     cmd = _vision_setup(monkeypatch, "user.ggml-gpt-oss-20b-MXFP4-GGUF", [])
     assert cmd._vision_test_model(MagicMock()) == "Gemma-4-E4B-it-GGUF"
+
+
+def test_a_failed_health_check_says_why():
+    cmd = _command()
+    client = _client()
+    client.health_check.side_effect = LemonadeClientError(
+        "Request failed: connection refused"
+    )
+
+    assert _verify(cmd, client, lambda c, m: (True, None)) is False
+
+    server = [e for e in _tests(cmd) if e["job"] == "server"][-1]
+    assert server["state"] == "failed"
+    assert "connection refused" in server["error"]
