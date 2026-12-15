@@ -1029,7 +1029,7 @@ func (m ConfirmationModel) resultOrHint(inner int) string {
 		return confirmationOkStyle.Render(WrapText(
 			"approved — "+m.alwaysScope+" won't ask again this session", inner))
 	case ConfirmationDenied:
-		return confirmationNoStyle.Render("denied")
+		return confirmationNoStyle.Render(WrapText("declined by you", inner))
 	case ConfirmationTimedOut:
 		return confirmationWarnStyle.Render(WrapText(
 			"no answer in "+HumanTimeout(m.timeout())+

@@ -93,6 +93,7 @@ def ensure_private_folder(folder: Path) -> Path:
             # Inherited, so every file made inside is owner-only too.
             lock_down_windows_acl(folder, inherit=True)
         else:
+            # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- private dir mode 0o700 by design
             os.chmod(folder, 0o700)  # mkdir's mode is narrowed by the umask only
     check_private(folder, folder=True)
     return folder
@@ -217,5 +218,6 @@ def reset_folder(folder: Path) -> None:
         if os.name == "nt":
             lock_down_windows_acl(folder, inherit=True)
         else:
+            # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- private dir mode 0o700 by design
             os.chmod(folder, 0o700)
     ensure_private_folder(folder)

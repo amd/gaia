@@ -586,6 +586,34 @@ TEST_F(GaiacppStdio, AnAnswerEndsInOneFinalWithUsage) {
     EXPECT_EQ(count("token"), 0u);
 }
 
+TEST_F(GaiacppStdio, EachCallLemonadeCountedMovesTheContextMeter) {
+    // Lemonade's own count of each request: the terminal UI's meter shows it as the turn runs.
+    const fs::path notes = work_ / "notes.txt";
+    std::ofstream(notes) << "remember the milk";
+    const auto counted = [](std::string body, int prompt) {
+        json r = json::parse(body);
+        r["x_lemonade_context"] = {{"last_prompt_tokens", prompt}, {"capacity_tokens", 262144}, {"slot_id", 0}};
+        return r.dump();
+    };
+    mock_.pushResponse(counted(toolCall("file_read", {{"path", notes.string()}}), 1200));
+    mock_.pushResponse(counted(answer("It says to remember the milk."), 1500));
+    start();
+    ask("what do my notes say?");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    std::vector<int> used;
+    for (const auto& e : events()) {
+        if (e.value("type", "") != "context_usage") continue;
+        used.push_back(e["used"].get<int>());
+        EXPECT_EQ(e["window"], 262144) << e.dump();
+        EXPECT_EQ(e["measured"]["source"], "lemonade") << e.dump();
+        for (const auto& f : wireFixture()["events"]["context_usage"]["fields"]) {
+            EXPECT_TRUE(e.contains(f.get<std::string>())) << f;
+        }
+    }
+    EXPECT_EQ(used, (std::vector<int>{1207, 1507}));
+}
+
 TEST_F(GaiacppStdio, AToolTurnReportsCallThenResultThenFinal) {
     const fs::path notes = work_ / "notes.txt";
     std::ofstream(notes) << "remember the milk";
@@ -1261,7 +1289,7 @@ TEST_F(GaiacppStdio, DenyAndTimeoutLeaveTheToolUnrun) {
         EXPECT_FALSE(fs::exists(out)) << decision;
         const json result = waitFor("tool_result", queries_);
         // A timeout is nobody's no, and is worded as one.
-        EXPECT_NE(result["data"].dump().find(decision == "deny" ? "denied by user" : "nobody could give it"),
+        EXPECT_NE(result["data"].dump().find(decision == "deny" ? "declined by the user" : "nobody could give it"),
                   std::string::npos)
             << result.dump();
     }
@@ -1288,7 +1316,7 @@ TEST_F(GaiacppStdio, AnUnansweredApprovalIsRefusedWhenItsWaitRunsOut) {
     const json result = waitFor("tool_result");
     ASSERT_TRUE(result.is_object());
     EXPECT_NE(result["data"].dump().find("nobody could give it"), std::string::npos) << result.dump();
-    EXPECT_EQ(result["data"].dump().find("denied by user"), std::string::npos) << result.dump();
+    EXPECT_EQ(result["data"].dump().find("declined by the user"), std::string::npos) << result.dump();
     EXPECT_TRUE(logBuf_.contains("denied file_write: no answer to the approval request in 200 ms"));
 
     // A yes that comes after the wait ran out runs nothing.

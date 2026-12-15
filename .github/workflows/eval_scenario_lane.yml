@@ -525,7 +525,7 @@ jobs:
               Write-Host "::error::Could not start tests/fixtures/gaia/serve_fixtures.py."
               exit 1
             }
-            $extraArgs = @('--exclude-tag', 'live', '--exclude-tag', 'local_blocked_win_shim')
+            $extraArgs = @('--exclude-tag', 'live')
           }
 
           try {

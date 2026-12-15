@@ -143,7 +143,7 @@ class AgentProcessManager extends EventEmitter {
 
     console.log(`[agent-mgr] Starting agent ${agentId}: ${binaryPath}`);
 
-    const child = spawn(binaryPath, ["--stdio"], {
+    const child = spawn(binaryPath, ["--stdio"], { // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- array-form spawn, shell defaults false, resolved binary
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env },
       detached: false,
