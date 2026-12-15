@@ -1201,7 +1201,7 @@ struct ShellSession::Impl {
                  "}\n";
             // Given to the shell, so `~` is the folder judgeShellCommand checked. PWD is the shell's own spelling of it.
             if (const std::string home = shellHomeFallback(); !home.empty()) {
-                s << "cd " << posixQuote(home) << " 2>/dev/null && HOME=$PWD && export HOME && cd \"$OLDPWD\"\n";
+                s << "export HOME=" << posixQuote(home) << "; cd \"$HOME\" 2>/dev/null && HOME=$PWD && cd \"$OLDPWD\"\n";
             }
             s << "cd " << posixQuote(genericPath(cwd)) << " || exit 127\n";
             if (!baselineFile.empty()) {
