@@ -1705,8 +1705,8 @@ void GaiaAgent::onTurnStart() {
             }
         }
         // Searching documents that aren't there is a light model's favorite wrong turn on a live
-        // question: offer it only with documents attached or one named in this message.
-        static const std::regex namesDocument(R"(\.(?:pdf|docx?|pptx?|xlsx?|md|txt|csv|html?|rtf|odt|epub)\b)",
+        // question: offer it only with documents attached or one named in this message (text files are read directly).
+        static const std::regex namesDocument(R"(\.(?:pdf|docx?|pptx?|xlsx?|rtf|odt|epub)\b)",
                                               std::regex::icase);
         const bool docs = !tiny || (docs_ && !docs_->files().empty()) ||
                           std::regex_search(turnRequest(), namesDocument);
@@ -4831,6 +4831,146 @@ std::optional<std::string> GaiaAgent::swappedFileNote(const std::string& answer,
     return std::nullopt;
 }
 
+namespace {
+
+// Paths with an extension the request names, relative or absolute: data, documents and scripts.
+std::vector<std::string> namedPathsIn(const std::string& request) {
+    static const std::regex named(
+        R"((?:^|[\s`'"(])([\w~.\\/:-]*\w\.(?:md|txt|csv|tsv|json|ya?ml|ini|toml|log|xml|html?|pdf|docx?|xlsx?)"
+        R"(|pptx?|py|sh|ps1|js|bat))(?=$|[\s`'"),;:!?]|\.(?:\s|$)))",
+        std::regex::icase);
+    std::vector<std::string> out;
+    for (std::sregex_iterator it(request.begin(), request.end(), named), end; it != end; ++it) {
+        out.push_back((*it)[1].str());
+    }
+    return out;
+}
+
+bool isScriptPath(const std::string& path) {
+    static const std::regex script(R"(\.(?:py|sh|ps1|js|bat)$)", std::regex::icase);
+    return std::regex_search(path, script);
+}
+
+size_t editDistance(const std::string& a, const std::string& b) {
+    std::vector<size_t> row(b.size() + 1);
+    for (size_t j = 0; j <= b.size(); ++j) row[j] = j;
+    for (size_t i = 1; i <= a.size(); ++i) {
+        size_t diag = row[0];
+        row[0] = i;
+        for (size_t j = 1; j <= b.size(); ++j) {
+            const size_t up = row[j];
+            row[j] = (std::min)({row[j] + 1, row[j - 1] + 1, diag + (a[i - 1] == b[j - 1] ? 0 : 1)});
+            diag = up;
+        }
+    }
+    return row[b.size()];
+}
+
+}  // namespace
+
+std::optional<std::string> GaiaAgent::untouchedNamedFileNote(const std::string& request, const std::string& answer,
+                                                             const std::vector<CallSeen>& calls,
+                                                             const std::function<bool(const std::string&)>& exists) {
+    if (asksForNoAction(request)) return std::nullopt;
+    auto touched = [&calls](const std::string& leaf) {
+        return std::any_of(calls.begin(), calls.end(), [&leaf](const CallSeen& c) {
+            return c.succeeded && c.args.dump().find(leaf) != std::string::npos;
+        });
+    };
+    const bool ranAnything = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) { return c.succeeded; });
+    for (const auto& path : namedPathsIn(request)) {
+        const std::string leaf = fs::u8path(path).filename().u8string();
+        if (leaf.empty()) continue;
+        if (exists(path)) {
+            // Only a turn that ran nothing: a program may have read the file without naming it.
+            if (touched(leaf) || ranAnything) continue;
+            // A file to write over is an output, not something to read first.
+            static const std::regex makes(R"(\b(?:write|save|create|make|export|generate|overwrite)\b)",
+                                          std::regex::icase);
+            const size_t at = request.find(path);
+            const std::string before = request.substr(at > 60 ? at - 60 : 0, at > 60 ? 60 : at);
+            if (std::regex_search(before, makes)) continue;
+            if (isScriptPath(path)) {
+                return "The user asked you to use " + path + ", and you never ran it. Run it with bash_execute "
+                       "and answer from its output, then give your whole answer again.";
+            }
+            static const std::regex figure(R"(\d)");
+            if (!std::regex_search(answer, figure)) continue;
+            return "The user named " + path + ", and you never opened it. Read it first: don't take figures or "
+                   "claims in the request on trust, and correct any the file contradicts. Then give your whole "
+                   "answer again.";
+        }
+        if (answer.find(leaf) != std::string::npos) continue;
+        // A near-named file the run used instead, for example q3_summary.md for q3_sumary.md.
+        const std::string ext = fs::u8path(leaf).extension().u8string();
+        static const std::regex token(R"([\w.-]+)");
+        for (const auto& c : calls) {
+            if (!c.succeeded) continue;
+            const std::string args = c.args.dump();
+            for (std::sregex_iterator it(args.begin(), args.end(), token), end; it != end; ++it) {
+                const std::string used = it->str();
+                if (used == leaf || fs::u8path(used).extension().u8string() != ext) continue;
+                if (editDistance(detail::lowerAscii(used), detail::lowerAscii(leaf)) > 2) continue;
+                return "The user asked for " + leaf + ", which does not exist; you used " + used +
+                       " instead and your answer doesn't say so. Give your whole answer again and state that " +
+                       leaf + " does not exist and that you used " + used + ".";
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> GaiaAgent::unbackedSaveNote(const std::string& request, const std::string& answer,
+                                                       const std::vector<CallSeen>& calls, bool canRemind,
+                                                       bool canRemember) {
+    static const std::regex sentence(R"([^.!?\n]+)");
+    static const std::regex hedge(R"(\b(?:can'?t|cannot|unable|don'?t|didn'?t|not|no|if|would|could)\b)",
+                                  std::regex::icase);
+    static const std::regex reminderClaim(
+        R"(\b(?:(?:i'?ve|i\s+have|i'?ll|i\s+will)\s+(?:set|scheduled|created|added)\s+(?:up\s+)?(?:a|the|your)?\s*reminder)"
+        R"(|(?:i'?ll|i\s+will)\s+remind\s+you|reminder\s+(?:is|has\s+been)\s+(?:set|scheduled|created))\b)",
+        std::regex::icase);
+    static const std::regex asksToRemember(R"(\b(?:remember|keep\s+in\s+mind|don'?t\s+forget|note\s+that)\b)",
+                                           std::regex::icase);
+    static const std::regex memoryClaim(
+        R"(\b(?:(?:i'?ve|i\s+have)\s+(?:noted|saved|stored|remembered)|(?:i'?ll|i\s+will)\s+)"
+        R"((?:remember|keep\s+(?:that|it)\s+in\s+mind|note)|(?:noted|saved|stored)\s+(?:that|your|it))\b)",
+        std::regex::icase);
+    auto claims = [&](const std::regex& what) {
+        for (std::sregex_iterator it(answer.begin(), answer.end(), sentence), end; it != end; ++it) {
+            const std::string part = it->str();
+            std::smatch m;
+            if (std::regex_search(part, m, what) && !std::regex_search(part.substr(0, m.position(0)), hedge)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto called = [&calls](std::initializer_list<const char*> names) {
+        return std::any_of(calls.begin(), calls.end(), [&names](const CallSeen& c) {
+            return c.succeeded && std::any_of(names.begin(), names.end(), [&c](const char* n) { return c.name == n; });
+        });
+    };
+    if (claims(reminderClaim) && !called({"create_automation", "edit_automation", "resume_automation"})) {
+        if (canRemind) {
+            return std::string("Your answer says a reminder is set, but no reminder was created. Create it with "
+                               "create_automation now, or say it wasn't set.");
+        }
+        return std::string("Your answer says a reminder is set, but you have no way to set reminders in this chat "
+                           "and none was set. Say so plainly (a phone or calendar reminder would do it) and give "
+                           "your whole answer again.");
+    }
+    if (std::regex_search(request, asksToRemember) && claims(memoryClaim) && !called({"remember", "update_memory"})) {
+        if (canRemember) {
+            return std::string("Your answer says you'll remember this, but nothing was saved. Save it with "
+                               "remember now, then answer.");
+        }
+        return std::string("Your answer says you'll remember this, but memory is off in this chat, so nothing was "
+                           "saved. Say so plainly and give your whole answer again.");
+    }
+    return std::nullopt;
+}
+
 std::optional<std::string> GaiaAgent::uncomputedFiguresNote(const std::string& answer,
                                                             const std::vector<CallSeen>& calls) {
     static const std::regex figure(
@@ -6001,6 +6141,17 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         }
         if (auto note = handBackNote(answer, seen)) notes.push_back(*note);
         if (auto note = swappedFileNote(answer, seen)) notes.push_back(*note);
+        {
+            std::vector<CallSeen> ran;
+            for (const auto& c : calls) ran.push_back({c.name, c.args, c.output, c.succeeded});
+            auto there = [&](const std::string& p) { return locate(p).has_value(); };
+            if (auto note = untouchedNamedFileNote(turnRequest(), answer, ran, there)) notes.push_back(*note);
+            const bool canRemind = tools().hasTool("create_automation") && tools().isEnabled("create_automation");
+            const bool canRemember = tools().hasTool("remember") && tools().isEnabled("remember");
+            if (auto note = unbackedSaveNote(turnRequest(), answer, ran, canRemind, canRemember)) {
+                notes.push_back(*note);
+            }
+        }
         if (auto note = skippedQuestionsNote(turnRequest(), answer)) notes.push_back(*note);
         if (auto note = failedScriptNote(answer, seen)) notes.push_back(*note);
         if (auto note = zeroForAbsentNote(answer, seen)) notes.push_back(*note);

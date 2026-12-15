@@ -443,6 +443,19 @@ public:
     static std::optional<std::string> swappedFileNote(const std::string& answer,
                                                       const std::vector<CallSeen>& calls);
 
+    /// In a turn that ran no tool, a script the request names was never run, or an answer with
+    /// figures never opened the file the request names; or, when a named file doesn't exist, a
+    /// near-named one was used without saying so. exists: whether a named path is there.
+    static std::optional<std::string> untouchedNamedFileNote(const std::string& request,
+                                                             const std::string& answer,
+                                                             const std::vector<CallSeen>& calls,
+                                                             const std::function<bool(const std::string&)>& exists);
+
+    /// The answer says a reminder was set, or something saved to memory, with no call that did it.
+    static std::optional<std::string> unbackedSaveNote(const std::string& request, const std::string& answer,
+                                                       const std::vector<CallSeen>& calls, bool canRemind,
+                                                       bool canRemember);
+
     /// The answer gives totals or rates from a data file no program computed.
     static std::optional<std::string> uncomputedFiguresNote(const std::string& answer,
                                                             const std::vector<CallSeen>& calls);
