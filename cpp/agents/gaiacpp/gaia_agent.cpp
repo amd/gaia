@@ -1874,7 +1874,7 @@ void GaiaAgent::onTurnStart() {
             turnChecklist_ = list.u8string();
         }
         // The tree as the turn began: whether the turn changed anything is read from it at the end.
-        turnFolder_ = fs::current_path(ec).u8string();
+        turnFolder_ = here.u8string();
         turnGitRoot_ = fresh::gitRoot(turnFolder_);
         turnTree_ = turnGitRoot_.empty() ? fresh::folderState(turnFolder_) : fresh::treeState(turnGitRoot_);
         // The base a fresh check diffs against: HEAD, or a stash commit only when the user had
