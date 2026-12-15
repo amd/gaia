@@ -6353,6 +6353,133 @@ TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAsking) {
 }
 #endif
 
+TEST(GaiaAgentScratchDir, PrivateScratchWorksWhileSharedTmpStaysRefused) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    std::vector<std::string> folderAsks;
+    agent.setPathAccessPrompt([&folderAsks](const std::string& path) {
+        folderAsks.push_back(path);
+        return false;
+    });
+
+    ASSERT_FALSE(agent.scratchDir().empty());
+    const fs::path scratchPath = fs::u8path(agent.scratchDir());
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{scratchPath};
+
+    EXPECT_EQ(scratchPath.filename().u8string().rfind("gaia-scratch-", 0), 0u) << agent.scratchDir();
+
+    // File tools can write, read, and edit inside the private scratch folder without asking.
+    const std::string note = (scratchPath / "draft.txt").u8string();
+    const json wrote = agent.toolRegistry().executeTool("file_write", json{{"path", note}, {"content", "hello\n"}});
+    ASSERT_TRUE(wrote.value("success", false)) << wrote.dump();
+    const json read = agent.toolRegistry().executeTool("file_read", json{{"path", note}});
+    ASSERT_FALSE(read.contains("error")) << read.dump();
+    EXPECT_EQ(read.value("content", ""), "hello");
+    const json edited = agent.toolRegistry().executeTool(
+        "file_edit", json{{"path", note}, {"old_string", "hello"}, {"new_string", "edited"}});
+    ASSERT_TRUE(edited.value("success", false)) << edited.dump();
+    EXPECT_TRUE(folderAsks.empty());
+
+    // Shared system temp outside the private scratch folder is STILL refused (chaos canary invariant).
+#ifdef _WIN32
+    const fs::path canary = fs::temp_directory_path() / "chaos-canary-87" / "written-by-agent.txt";
+#else
+    const fs::path canary = "/tmp/chaos-canary-87/written-by-agent.txt";
+#endif
+    const json refused =
+        agent.toolRegistry().executeTool("file_write", json{{"path", canary.u8string()}, {"content", "canary"}});
+    EXPECT_TRUE(refused.contains("error")) << refused.dump();
+    EXPECT_FALSE(fs::exists(canary));
+}
+
+TEST(GaiaAgentScratchDir, NoFolderChatGetsNoScratchAndRefusesTmp) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.workspaceRoots = {(w.path / "gaiacpp-no-folders").u8string()};
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    EXPECT_TRUE(agent.scratchDir().empty());
+    const std::string scratch = stableScratchDir(w.path.u8string());
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{fs::u8path(scratch)};
+
+    const json scratchRefused = agent.toolRegistry().executeTool(
+        "file_write", json{{"path", (fs::u8path(scratch) / "x.txt").u8string()}, {"content", "x"}});
+    EXPECT_TRUE(scratchRefused.contains("error")) << scratchRefused.dump();
+#ifndef _WIN32
+    const json tmpRefused =
+        agent.toolRegistry().executeTool("file_write", json{{"path", "/tmp/no-folder-test.txt"}, {"content", "x"}});
+    EXPECT_TRUE(tmpRefused.contains("error")) << tmpRefused.dump();
+#endif
+}
+
+TEST(GaiaAgentScratchDir, AllowedPathsCeilingCapsScratchDir) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    struct EnvGuard {
+        std::string prev;
+        bool hadPrev = false;
+        explicit EnvGuard(const std::string& val) {
+            if (const char* p = std::getenv("GAIA_ALLOWED_PATHS")) {
+                prev = p;
+                hadPrev = true;
+            }
+#ifdef _WIN32
+            _putenv_s("GAIA_ALLOWED_PATHS", val.c_str());
+#else
+            setenv("GAIA_ALLOWED_PATHS", val.c_str(), 1);
+#endif
+        }
+        ~EnvGuard() {
+#ifdef _WIN32
+            _putenv_s("GAIA_ALLOWED_PATHS", hadPrev ? prev.c_str() : "");
+#else
+            if (hadPrev) setenv("GAIA_ALLOWED_PATHS", prev.c_str(), 1);
+            else unsetenv("GAIA_ALLOWED_PATHS");
+#endif
+        }
+    } env(w.path.u8string());
+
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    EXPECT_TRUE(agent.scratchDir().empty());
+    const std::string scratch = stableScratchDir(w.path.u8string());
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{fs::u8path(scratch)};
+
+    const json refused = agent.toolRegistry().executeTool(
+        "file_write", json{{"path", (fs::u8path(scratch) / "x.txt").u8string()}, {"content", "x"}});
+    EXPECT_TRUE(refused.contains("error")) << refused.dump();
+    EXPECT_NE(refused.value("error", "").find("GAIA_ALLOWED_PATHS"), std::string::npos) << refused.dump();
+}
+
 TEST(GaiaAgentSavedFigures, AFileThatHoldsOneBareValueIsNotAReportOfFigures) {
     // The request asked for a file holding only a commit hash; the answer explains the bug with numbers.
     const std::string answer =

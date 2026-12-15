@@ -47,6 +47,8 @@ public:
         // Folders the tools may touch; empty = the working directory. Ignored
         // with fullAccess, which lets the tools reach anywhere the user can.
         std::vector<std::string> workspaceRoots;
+        // Private user-owned scratch folder in temp (gaia-scratch-<hash>); false for no-folder chats.
+        bool scratchDir = true;
         bool fullAccess = false;
         // Approvals are answered by a switch, not a person (a headless run, MCP, serve). A shell
         // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
@@ -100,6 +102,9 @@ public:
 
     /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check.
     bool preApprovableShellCommand(const std::string& command) const;
+
+    /// Private scratch folder created for this agent, or "" when disabled, fullAccess, or excluded by GAIA_ALLOWED_PATHS.
+    const std::string& scratchDir() const { return scratchDir_; }
 
     /// Files the user took off this chat; the prompt names them so the model leaves them alone.
     void setRemovedDocuments(std::vector<std::string> paths);
@@ -592,6 +597,7 @@ private:
 
     json delegateTasks(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access
+    std::string scratchDir_;                // private 0700 scratch dir in temp, when active and allowed
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool()> goalRunCheck_;

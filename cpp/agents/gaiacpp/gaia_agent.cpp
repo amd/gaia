@@ -518,9 +518,25 @@ void GaiaAgent::registerTools() {
         toolRegistry().registerTool(BashTools::getShellState(options_.shell));
         toolRegistry().registerTool(BashTools::resetShellSession(options_.shell));
     } else {
+        const bool isNoFolderChat =
+            options_.workspaceRoots.size() == 1 &&
+            fs::u8path(options_.workspaceRoots[0]).filename() == "gaiacpp-no-folders";
         ws = std::make_shared<Workspace>(options_.workspaceRoots);
         // The prompt lists the folders the tools really accept.
         if (envAllowedPaths()) options_.workspaceRoots = ws->roots();
+        // Private, user-owned scratch folder in temp (mirroring gaiapy's gaia-scratch-<hash>),
+        // skipped for no-folder chats and still capped by GAIA_ALLOWED_PATHS via Workspace::addRoot().
+        if (options_.scratchDir && !isNoFolderChat) {
+            std::error_code anchorEc;
+            const std::string anchor = !options_.workspaceRoots.empty()
+                                           ? options_.workspaceRoots.front()
+                                           : fs::current_path(anchorEc).u8string();
+            const std::string scratch = stableScratchDir(anchor);
+            if (!scratch.empty()) {
+                ws->addRoot(scratch);
+                if (ws->contains(scratch)) scratchDir_ = scratch;
+            }
+        }
         // A loaded skill's files are read without a card, as the Python agent does; never written.
         ws->setReadOnlyRoots([this] {
             return skills_ ? skills_->loadedDirectories() : std::vector<std::string>{};
@@ -1921,6 +1937,10 @@ std::string GaiaAgent::systemContext() const {
         }
         out << ". Tools refuse other locations, so don't search the whole disk or the home "
                "folder. If a file the user needs isn't in these folders, say so.\n";
+        if (!scratchDir_.empty()) {
+            out << "- Private scratch folder for temporary files: " << scratchDir_
+                << " (put temporary files here; the shared system temp folder stays closed to file tools).\n";
+        }
     }
     if (docs_) {
         const auto indexed = docs_->files();
