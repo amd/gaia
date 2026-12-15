@@ -4040,11 +4040,23 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // One chance for the agent to send a final answer back (reviewFinalAnswer), and one
     // more push when the answer after it still claims work that isn't there.
     int announcePushes = 0;
+    // A check that can't handle its input is skipped and logged, never fatal to the turn: MSVC's
+    // std::regex throws error_stack on long text.
+    const auto checked = [&](const char* name, auto&& check) -> decltype(check()) {
+        try {
+            return check();
+        } catch (const std::regex_error& e) {
+            if (stepLogger_) stepLogger_({{"kind", "check_error"}, {"check", name}, {"error", e.what()}});
+            std::cerr << "[answer-check] " << name << " skipped: " << e.what() << std::endl;
+            return {};
+        }
+    };
     auto reviewCore = [&](const std::string& answer) -> std::optional<Message> {
         if (stepsTaken >= stepsLimit) return std::nullopt;
         // A small model narrates "next I will read X" between tool calls; that is not an answer.
         if (announcePushes < 3) {
-            if (const std::optional<std::string> note = announcedStepNote(answer)) {
+            if (const std::optional<std::string> note =
+                    checked("announcedStepNote", [&] { return announcedStepNote(answer); })) {
                 ++announcePushes;
                 if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *note}});
                 console_->printAnswerRetracted("Answer sent back: " + *note);
@@ -4057,7 +4069,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (answerReviewed) {
             if (!answerSentBack || claimPushed) return std::nullopt;
             claimPushed = true;
-            const std::optional<std::string> still = unresolvedClaims(answer);
+            const std::optional<std::string> still =
+                checked("unresolvedClaims", [&] { return unresolvedClaims(answer); });
             if (!still || still->empty()) return std::nullopt;
             if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *still}});
             console_->printAnswerRetracted("Answer sent back: " + *still);
@@ -4069,7 +4082,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             return m;
         }
         answerReviewed = true;
-        std::optional<std::string> note = reviewFinalAnswer(answer);
+        std::optional<std::string> note = checked("reviewFinalAnswer", [&] { return reviewFinalAnswer(answer); });
         if (!note) return std::nullopt;
         answerSentBack = true;
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *note}});
@@ -4107,7 +4120,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // the workspace, can leave the one existing test a change broke unrun).
         if (!wholeSuiteAsked) {
             wholeSuiteAsked = true;
-            if (const std::optional<std::string> note = partialSuiteNote()) {
+            if (const std::optional<std::string> note =
+                    checked("partialSuiteNote", [&] { return partialSuiteNote(); })) {
                 answerBeforeCheck = answer;  // kept in case the run it asks for uses up the room
                 if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *note}});
                 console_->printAnswerRetracted("Answer sent back: " + *note);
@@ -4168,7 +4182,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     auto withUnresolved = [&](std::string answer) {
         std::string notes;
         if (answerSentBack) {
-            const std::optional<std::string> still = unresolvedClaims(answer);
+            const std::optional<std::string> still =
+                checked("unresolvedClaims", [&] { return unresolvedClaims(answer); });
             if (still && !still->empty()) {
                 notes = *still;
                 // A claim still untrue after the send-back is not a finished task either.
@@ -4176,7 +4191,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 unresolvedNoted = true;  // claims work that isn't there: never a caveat only
             }
         }
-        const std::optional<ClaimGap> unconfirmed = unconfirmedClaims(answer);
+        const std::optional<ClaimGap> unconfirmed =
+            checked("unconfirmedClaims", [&] { return unconfirmedClaims(answer); });
         if (unconfirmed && !unconfirmed->text.empty()) {
             notes += (notes.empty() ? "" : "\n\n") + unconfirmed->text;
             // A result the turn never showed is not a finished task.

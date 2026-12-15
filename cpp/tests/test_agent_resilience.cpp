@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <regex>
 #include <set>
 
 #include <gaia/agent.h>
@@ -4104,6 +4105,48 @@ TEST(AgentHeadlessChecks, APartialTestRunNoteIsOnlyUnattendedAndKeepsTheAnswer) 
         EXPECT_EQ(agent.asked, 1);
         EXPECT_EQ(out["result"], "Done: 3 passed.") << out.dump();
     }
+}
+
+namespace {
+// Every answer check throws what MSVC's std::regex throws on long text.
+class OverflowingChecksAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+    std::set<std::string> asked;
+
+protected:
+    [[noreturn]] void overflow(const std::string& check) {
+        asked.insert(check);
+        throw std::regex_error(std::regex_constants::error_stack);
+    }
+    std::optional<std::string> reviewFinalAnswer(const std::string&) override { overflow("review"); }
+    std::optional<std::string> announcedStepNote(const std::string&) override { overflow("announced"); }
+    std::optional<std::string> unresolvedClaims(const std::string&) override { overflow("unresolved"); }
+    std::optional<ClaimGap> unconfirmedClaims(const std::string&) override { overflow("unconfirmed"); }
+    std::optional<std::string> partialSuiteNote() override { overflow("partialSuite"); }
+};
+}  // namespace
+
+// A check that can't handle its input is skipped and logged; the turn still ends with its answer.
+TEST(AgentHeadlessChecks, AnAnswerCheckThatOverflowsIsSkippedNotFatal) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(answerReply("Checked: done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    OverflowingChecksAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> steps;
+    agent.setStepLogger([&](const json& s) { steps.push_back(s); });
+    json out;
+    ASSERT_NO_THROW(out = agent.processQuery("fix it"));
+    EXPECT_EQ(out["result"], "Checked: done.") << out.dump();
+    EXPECT_EQ(agent.asked, (std::set<std::string>{"review", "announced", "unconfirmed", "partialSuite"}));
+    const auto logged = std::count_if(steps.begin(), steps.end(), [](const json& s) {
+        return s.value("kind", "") == "check_error";
+    });
+    EXPECT_GE(logged, 4) << "each skipped check is logged";
 }
 
 TEST(WebToolsTest, RefusesAnAddressWithASignInPart) {
