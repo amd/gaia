@@ -41,14 +41,14 @@ class _Caches:
         self.error = error
         self.calls = []
 
-    def begin_turn(self, model, session_id, pid=None):
+    def begin_turn(self, model, session_id, pid=None, temporary=False):
         self.calls.append(("begin", model, session_id, pid))
         if self.error:
             raise self.error
         return "t1", self.field
 
-    def end_turn(self, turn_id, wait=True):
-        self.calls.append(("end", turn_id, wait))
+    def end_turn(self, turn_id, tokens=None, wait=True):
+        self.calls.append(("end", turn_id, tokens, wait))
 
     def usage(self):
         return {"chats": 2, "bytes": 10}
@@ -93,7 +93,10 @@ def test_a_terminal_turn_carries_its_slot_and_saved_chat(monkeypatch):
     caches = _Caches()
     body = {"query": "hi", "model": MODEL, "session_id": "chat-1"}
     assert _relay(monkeypatch, caches, body) == {**body, "chat_cache": caches.field}
-    assert caches.calls == [("begin", MODEL, "chat-1", None), ("end", "t1", False)]
+    assert caches.calls == [
+        ("begin", MODEL, "chat-1", None),
+        ("end", "t1", None, False),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -157,16 +160,27 @@ def through_client(monkeypatch):
 def test_the_client_begins_ends_lists_clears_and_forgets(through_client):
     caches, _ = through_client
     assert daemon_client.begin_chat_turn(MODEL, "a") == ("t1", caches.field)
-    daemon_client.end_chat_turn("t1")
+    daemon_client.end_chat_turn("t1", 900)
     assert daemon_client.saved_chats() == {"chats": 2, "bytes": 10}
     assert daemon_client.clear_saved_chats() == {"chats": 2, "bytes": 10}
     assert daemon_client.forget_saved_chat("chat 1") == 1
     assert caches.calls == [
         ("begin", MODEL, "a", os.getpid()),
-        ("end", "t1", True),
+        ("end", "t1", 900, True),
         ("clear",),
         ("forget", "chat 1"),
     ]
+
+
+def test_a_daemon_that_cannot_be_asked_deletes_the_chat_later(monkeypatch, tmp_path):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    folder = EmbeddedLemonade().cache_dir
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(
+        daemon_client, "_call_chats", mock.Mock(side_effect=DaemonError("busy"))
+    )
+    daemon_client.forget_saved_chat("a")
+    assert [p.name[:7] for p in folder.iterdir()] == ["forget-"]
 
 
 def test_an_older_daemon_is_not_asked(through_client):
@@ -330,6 +344,93 @@ def test_an_unreachable_daemon_never_stops_an_agent_ui_turn(monkeypatch, ui, cap
     monkeypatch.setattr(daemon_client, "end_chat_turn", failing)
     got = ui._begin_chat_cache(_proxy(), "gaia", MODEL, "c", "on")
     assert got == (None, None)
-    ui._end_chat_cache("t1")
+    ui._end_chat_cache("t1", 900)
     assert "without its saved chat" in caplog.text
     assert "will not be saved" in caplog.text
+
+
+def test_the_token_count_in_the_agents_last_event_is_kept():
+    from gaia.daemon.chat_caches import reported_chat_tokens
+    from gaia.ui.sidecar.relay import _dispatch_one
+    from gaia.ui.sse_handler import SSEOutputHandler
+
+    handler = SSEOutputHandler()
+    event = {"type": "final", "answer": "hi", "chat_cache": {"tokens": 900}}
+    assert _dispatch_one(handler, event) is True
+    assert handler.relay_chat_tokens == 900
+    for odd in ({}, {"chat_cache": 5}, {"chat_cache": {"tokens": "9"}}):
+        assert reported_chat_tokens(odd) is None
+
+
+def test_the_relay_reads_the_token_count():
+    from gaia.daemon.relay import _SSEWatcher
+
+    final = {"type": "final", "answer": "hi", "chat_cache": {"tokens": 900}}
+    watcher = _SSEWatcher()
+    watcher.feed(f"data: {json.dumps(final)}\n\n".encode())
+    assert watcher.terminal_seen and watcher.chat_tokens == 900
+
+
+@pytest.fixture
+def app_chat(monkeypatch):
+    """The Agent UI's API, one chat with two messages, and what it forgot."""
+    from fastapi.testclient import TestClient
+
+    import gaia.ui.routers.sessions as sessions
+    from gaia.ui.server import create_app
+
+    forgotten = []
+    monkeypatch.setattr(sessions, "forget_saved_chat", forgotten.append)
+    app = create_app(db_path=":memory:")
+    client = TestClient(app, headers={"X-Gaia-UI": "1"})
+    chat = client.post("/api/sessions", json={"title": "t"}).json()["id"]
+    ids = [app.state.db.add_message(chat, role, "x") for role in ("user", "assistant")]
+    return client, chat, ids, forgotten
+
+
+def test_making_a_chat_private_deletes_what_was_saved_of_it(app_chat):
+    client, chat, _, forgotten = app_chat
+    assert client.patch(f"/api/sessions/{chat}/private").status_code == 200
+    assert forgotten == [chat]
+    client.patch(f"/api/sessions/{chat}/private")  # public again: nothing to delete
+    assert forgotten == [chat]
+
+
+@pytest.mark.parametrize("below", ["", "/and-below"])
+def test_deleting_messages_deletes_the_saved_text_too(app_chat, below):
+    client, chat, ids, forgotten = app_chat
+    reply = client.delete(f"/api/sessions/{chat}/messages/{ids[0]}{below}")
+    assert reply.status_code == 200
+    assert forgotten == [chat]
+
+
+def test_a_chat_is_deleted_even_when_its_saved_text_is_in_use(app_chat, monkeypatch):
+    import gaia.ui.routers.sessions as sessions
+
+    client, chat, _, _ = app_chat
+    monkeypatch.setattr(
+        sessions, "forget_saved_chat", mock.Mock(side_effect=OSError("in use"))
+    )
+    assert client.delete(f"/api/sessions/{chat}").status_code == 200
+    assert client.get(f"/api/sessions/{chat}").status_code == 404
+
+
+def test_settings_reads_saves_and_clears(app_chat, through_client, monkeypatch):
+    caches, _ = through_client
+    client = app_chat[0]
+    url = "/api/settings/saved-chats"
+    assert client.get(url).json() == {
+        "enabled": True,
+        "max_gb": 10,
+        "chats": 2,
+        "bytes": 10,
+    }
+    saved = client.put(url, json={"enabled": False, "max_gb": 25}).json()
+    assert (saved["enabled"], saved["max_gb"]) == (False, 25)
+    assert client.get(url).json() == saved
+    assert client.put(url, json={"enabled": True, "max_gb": 0}).status_code == 422
+    assert client.delete(url).status_code == 200
+    assert caches.calls == [("clear",)]
+    caches.clear = mock.Mock(side_effect=OSError("1 file is in use"))
+    refused = client.delete(url)
+    assert refused.status_code == 500 and "in use" in refused.json()["detail"]

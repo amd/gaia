@@ -1077,7 +1077,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
     requestBody["messages"] = msgArray;
     // A summary call has its own prompt and would overwrite the conversation's cache.
-    if (chatCache_ && sideCallTimeoutSec_ == 0) requestBody["id_slot"] = chatCache_->slot;
+    if (chatCache_ && sideCallTimeoutSec_ == 0) {
+        requestBody["id_slot"] = chatCache_->slot;
+        chatCacheTokens_ = 0;
+    }
 
     // Native OpenAI tool calling — the request keeps exactly its legacy shape
     // when this is off, so non-tool-calling models see a byte-identical body.
@@ -4574,6 +4577,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
+        if (chatCache_) chatCacheTokens_ = llmResult.usage.promptTokens + llmResult.usage.completionTokens;
         reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);
         logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
                    turnRateLimited_ - rateLimitedBefore);
@@ -5206,6 +5210,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 LlmResult closingResult =
                     callLlmResilient(messages, evictedOriginals, closingPrompt, closingCfg, false);
                 totalUsage += closingResult.usage;
+                if (chatCache_) {
+                    chatCacheTokens_ = closingResult.usage.promptTokens + closingResult.usage.completionTokens;
+                }
                 reportContext(closingResult.usage, messages, closingPrompt, cfg);
                 logLlmCall(stepsTaken, closingStarted, closingResult,
                            turnLlmRetries_ - closingRetriesBefore,

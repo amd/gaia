@@ -1194,6 +1194,9 @@ Deleting a chat deletes its copies.
     a remote.
   </Accordion>
 
+  <Accordion title="GET, PUT and DELETE /api/settings/saved-chats">
+    What local models save of each chat for a quick return: `{"enabled": true, "max_gb": 10, "chats": 14, "bytes": 3900000000}`. `PUT` takes `enabled` and `max_gb` (1–1000). `DELETE` removes every saved file and keeps the chats. All three answer with the same state.
+  </Accordion>
   <Accordion title="GET /api/settings/chat-retention">
     `{"days": 0}`: chats with no activity in this many days are deleted; `0`
     keeps everything. Stored as `chat_retention_days` in `~/.gaia/config.json`.

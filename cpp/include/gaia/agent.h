@@ -362,7 +362,13 @@ public:
         std::string restoreFile;
     };
     /// Set before a turn; nullopt leaves the choice of slot to the server.
-    void setChatCache(std::optional<ChatCache> cache) { chatCache_ = std::move(cache); }
+    void setChatCache(std::optional<ChatCache> cache) {
+        chatCache_ = std::move(cache);
+        chatCacheTokens_ = 0;
+    }
+    /// Prompt and reply tokens of the last finished call in that slot: how the caller tells the slot still
+    /// holds this chat. 0 when the last call was cut off.
+    int chatCacheTokens() const { return chatCacheTokens_; }
 
     /// Check whether a cancel has been requested, or the running turn's run budget is spent.
     bool isCancelled() const { return cancelRequested(); }
@@ -837,6 +843,7 @@ private:
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
     std::optional<ChatCache> chatCache_;
+    int chatCacheTokens_ = 0;
     ToolRunner toolRunner_;
     ModelGate modelGate_;
     RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)

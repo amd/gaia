@@ -22,7 +22,6 @@ import sys
 import time
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
-from urllib.parse import quote
 
 from gaia.daemon import paths
 from gaia.daemon.constants import API_PREFIX, AUTH_SCHEME, DAEMON_API_VERSION
@@ -1281,9 +1280,19 @@ def begin_chat_turn(model: str, session_id: Optional[str]) -> tuple:
     return (reply["turn_id"], reply["chat_cache"]) if reply else (None, None)
 
 
-def end_chat_turn(turn_id: str) -> None:
-    """End a turn :func:`begin_chat_turn` opened. Raises :class:`DaemonError`."""
-    _call_chats("DELETE", f"/turns/{turn_id}", timeout=_CHAT_TURN_TIMEOUT)
+def end_chat_turn(turn_id: str, tokens: Optional[int] = None) -> None:
+    """End a turn :func:`begin_chat_turn` opened. Raises :class:`DaemonError`.
+
+    Args:
+        tokens: What the agent said its last request left in the slot. None
+            saves nothing of this turn.
+    """
+    _call_chats(
+        "POST",
+        f"/turns/{turn_id}/end",
+        timeout=_CHAT_TURN_TIMEOUT,
+        json={"tokens": tokens},
+    )
 
 
 def _saved_chats_dir() -> Path:
@@ -1314,11 +1323,23 @@ def clear_saved_chats() -> dict:
 
 
 def forget_saved_chat(session_id: str) -> int:
-    """Delete what is saved of one chat, through the daemon or, with none
-    running, directly. Returns the files removed. Raises :class:`DaemonError`."""
-    from gaia.daemon.chat_caches import forget_saved
+    """Delete what is saved of one chat. Returns the files removed.
 
-    reply = _call_chats("DELETE", f"/saved/{quote(session_id, safe='')}")
+    A daemon that can't be asked deletes the rest before its next local turn.
+
+    Raises:
+        OSError: A file is in use; the daemon deletes it later.
+    """
+    from gaia.daemon.chat_caches import ask_to_forget, forget_saved
+
+    try:
+        reply = _call_chats("POST", "/forget", json={"session_id": session_id})
+    except DaemonError as e:
+        logger.warning("deleting a saved chat without the daemon: %s", e)
+        directory = _saved_chats_dir()
+        removed = forget_saved(directory, session_id)
+        ask_to_forget(directory, session_id)  # it may still hold the chat unsaved
+        return removed
     if reply is None:
         return forget_saved(_saved_chats_dir(), session_id)
     return reply["removed"]

@@ -2390,6 +2390,9 @@ private:
                                      {"notice", ""}};
             }
             if (!withheld.empty() && terminal.value("type", "") == "final") terminal["withheld_tools"] = withheld;
+            if (s->agent && s->agent->chatCacheTokens() > 0 && terminal.value("type", "") == "final") {
+                terminal["chat_cache"] = {{"tokens", s->agent->chatCacheTokens()}};
+            }
             {
                 std::string outcome = "answered";
                 std::string why;

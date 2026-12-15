@@ -8,6 +8,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <iosfwd>
 #include <optional>
 #include <stdexcept>
@@ -15,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "gaia/agent.h"
 #include "gaia/lemonade_client.h"
 #include "gaia/types.h"
 
@@ -95,6 +97,28 @@ GaiaServer resolveGaiaServer();
 /// daemon that can't start it throws, saying why and where its log is.
 /// Only for a run or a message that needs the model now: a probe never starts it.
 GaiaServer startStoppedGaiaServer(GaiaServer s);
+
+/// The terminal's chat, as GAIA's daemon keeps its prompt cache: saved before another chat or
+/// an unload takes the model's slot, and read back on the next turn. The Agent UI and the
+/// daemon's relay do this for their own turns. Only a speed-up: with no daemon, another
+/// server, or a failure (logged), the chat is read again. The chat lives only in this
+/// process, so its file goes with it.
+class TerminalChatCache {
+public:
+    explicit TerminalChatCache(std::function<void(const std::string&)> log);
+    /// Call right before and after a turn, on the thread that runs it.
+    void begin(Agent& agent);
+    void end(Agent& agent);
+    /// Delete what was saved, and carry on as a new chat.
+    void forget();
+
+private:
+    json ask(const std::string& path, const json& body, int timeoutSec);
+    std::function<void(const std::string&)> log_;
+    std::string chat_;
+    std::string turn_;
+    bool used_ = false;  // the daemon may hold a file of this chat
+};
 
 /// A running GAIA daemon couldn't start GAIA's stopped server.
 struct GaiaServerStartFailed : std::runtime_error {

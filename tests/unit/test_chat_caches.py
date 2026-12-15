@@ -10,6 +10,7 @@ import json
 import os
 import random
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -39,6 +40,8 @@ class FakeServer:
         self.save_flag = True
         self.refuse = None  # an HTTP status every save answers with
         self.truncate = False
+        self.busy = False
+        self.intruder = None  # whose prompt takes the slot just before a save
         self.calls = []
         self.task = 0
         self.pid = 100
@@ -101,7 +104,7 @@ class FakeServer:
         return {"all_models_loaded": [other] + ([entry] if self.loaded else [])}
 
     def slot_list(self):
-        slot = {"id": 0, "n_prompt_tokens": self.tokens, "is_processing": False}
+        slot = {"id": 0, "n_prompt_tokens": self.tokens, "is_processing": self.busy}
         if self.task is not None:
             slot["id_task"] = self.task
         return [{"id": 1, "id_task": 9999}, slot]
@@ -110,6 +113,8 @@ class FakeServer:
         self.calls.append((action, self.owner))
         path = self.folder / filename
         if action == "save":
+            if self.intruder:
+                self.prompt(self.intruder)
             if self.refuse:
                 return self.refuse, {"error": "refused"}
             data = json.dumps([self.owner, self.tokens]).encode()
@@ -165,8 +170,13 @@ def turn(caches, server, chat, tokens=LONG, owner=None, model=MODEL):
         assert server.act("restore", field["restore"])[0] == 200
     read = server.prompt(owner or chat, tokens)
     if turn_id:
-        caches.end_turn(turn_id)
+        caches.end_turn(turn_id, reported(tokens))
     return read
+
+
+def reported(tokens=LONG):
+    """What the agent says it used; llama.cpp never reads back the last token."""
+    return tokens + 1
 
 
 def files(server):
@@ -274,19 +284,49 @@ def test_a_second_chat_at_once_gets_its_own_slot(server, caches):
     assert caches.begin_turn(MODEL, "d")[1] == {"slot": 0}
 
 
-def test_a_chat_that_shared_the_server_with_an_unplaced_one_is_not_saved(
-    server, caches
-):
+def test_a_chat_the_server_placed_is_never_saved_as_another(server, caches):
     server.slots = 2
     first, _ = caches.begin_turn(MODEL, "a")
-    second, field = caches.begin_turn(MODEL, "b")
+    unplaced, field = caches.begin_turn(MODEL, "private one")
     assert field is None
     server.prompt("a")
-    server.prompt("b")  # the server may place it in the conversation slot
-    caches.end_turn(second)
-    caches.end_turn(first)
+    caches.end_turn(first, reported())
+    again, _ = caches.begin_turn(MODEL, "a")  # starts while the other still runs
+    server.prompt("a", LONG + 9)
+    server.prompt("private one", LONG + 500)  # the server put it in the same slot
+    caches.end_turn(again, reported(LONG + 9))
+    caches.end_turn(unplaced, reported(LONG + 500))
+    caches.save_open_chat()
+    assert "private one" not in server.saves
+
+
+@pytest.mark.parametrize("said", [None, 0, LONG - 5, LONG + 40])
+def test_a_slot_that_holds_anything_but_the_turns_own_request_is_not_saved(
+    server, caches, said
+):
+    """None is a turn the user stopped: nobody knows what its slot holds."""
+    turn_id, _ = caches.begin_turn(MODEL, "a")
+    server.prompt("somebody else")
+    caches.end_turn(turn_id, said)
     caches.save_open_chat()
     assert server.saves == []
+
+
+def test_a_turn_nobody_ended_gives_the_slot_back_once_it_is_idle_for_long(server):
+    now = [0.0]
+    caches = make(server, clock=lambda: now[0])
+    caches.begin_turn(MODEL, "a")
+    now[0] = chat_caches.STALE_TURN_S - 1
+    second, field = caches.begin_turn(MODEL, "b")
+    assert field == {"slot": 2}
+    caches.end_turn(second)
+    now[0] += 2
+    server.busy = True
+    third, field = caches.begin_turn(MODEL, "b")
+    assert field == {"slot": 2}, "still answering, so it is not stale"
+    caches.end_turn(third)
+    server.busy = False
+    assert caches.begin_turn(MODEL, "b")[1] == {"slot": 0}
 
 
 def test_a_turn_whose_app_crashed_gives_the_slot_back(server):
@@ -306,7 +346,7 @@ def test_a_chats_next_turn_replaces_one_nobody_ended(server, caches):
 def test_ending_without_waiting_is_settled_by_the_next_turn(server, caches):
     turn_id, _ = caches.begin_turn(MODEL, "a")
     server.prompt("a")
-    caches.end_turn(turn_id, wait=False)
+    caches.end_turn(turn_id, reported(), wait=False)
     assert caches.begin_turn(MODEL, "b")[1] == {"slot": 0}
     assert server.saves == ["a"]
 
@@ -314,7 +354,7 @@ def test_ending_without_waiting_is_settled_by_the_next_turn(server, caches):
 def test_ending_twice_or_an_unknown_turn_is_harmless(server, caches):
     turn_id, _ = caches.begin_turn(MODEL, "a")
     server.prompt("a")
-    caches.end_turn(turn_id)
+    caches.end_turn(turn_id, reported())
     caches.end_turn(turn_id)
     caches.end_turn("no such turn")
     caches.save_open_chat()
@@ -563,3 +603,114 @@ def test_many_threads_leave_no_turn_behind(server, caches):
     assert errors == []
     caches._settle()
     assert caches._turns == {}
+
+
+def test_a_prompt_that_slips_in_before_the_save_is_not_kept(server, caches):
+    turn(caches, server, "a")
+    server.intruder = "somebody else"
+    caches.save_open_chat()
+    assert files(server) == [] and not list(server.folder.glob("partial-*"))
+
+
+@pytest.mark.parametrize("remove", ["forget", "clear"])
+def test_deleting_takes_what_a_cut_off_save_left(server, caches, remove):
+    turn(caches, server, "a")
+    caches.save_open_chat()
+    (kept,) = server.folder.glob("chat-*.kv")
+    partial = server.folder / f"partial-{kept.name}"
+    partial.write_bytes(b"half of the chat")
+    caches.forget("a") if remove == "forget" else caches.clear()
+    assert not partial.exists() and not kept.exists()
+
+
+def test_a_save_that_cannot_replace_the_old_file_leaves_neither_usable(
+    server, caches, monkeypatch
+):
+    turn(caches, server, "a")
+    caches.save_open_chat()
+    server.weights.write_bytes(b"a new build of the weights")
+    server.load()
+    turn(caches, server, "a")
+
+    def locked(*_args):
+        raise PermissionError("the file is open")
+
+    monkeypatch.setattr(chat_caches.os, "replace", locked)
+    caches.save_open_chat()
+    monkeypatch.undo()
+    later = make(server)  # the daemon restarted before it could save again
+    assert "restore" not in later.begin_turn(MODEL, "a")[1]
+
+
+def test_a_file_in_use_is_deleted_as_soon_as_it_can_be(server, caches, monkeypatch):
+    turn(caches, server, "a")
+    caches.save_open_chat()
+    real = chat_caches.Path.unlink
+
+    def locked(path, *args, **kwargs):
+        if path.suffix == ".kv":
+            raise PermissionError("the file is open")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(chat_caches.Path, "unlink", locked)
+    with pytest.raises(OSError, match="in use"):
+        caches.forget("a")
+    monkeypatch.undo()
+    assert files(server)
+    make(server, enabled=lambda: False).begin_turn(MODEL, "b")
+    assert files(server) == [] and not list(server.folder.glob("forget-*"))
+
+
+def test_a_chat_forgotten_behind_the_daemons_back_is_not_saved(server, caches):
+    """The app deleted it while the daemon was too busy to answer."""
+    turn(caches, server, "a")
+    chat_caches.ask_to_forget(server.folder, "a")
+    caches.save_open_chat()
+    assert server.saves == [] and files(server) == []
+
+
+def test_a_terminals_chat_goes_when_the_terminal_was_killed(server):
+    running = {7, 8}
+    caches = make(server, alive=lambda pid: pid in running)
+    for chat, pid in (("terminal", 7), ("other", 8)):
+        turn_id, _ = caches.begin_turn(MODEL, chat, pid=pid, temporary=True)
+        server.prompt(chat)
+        caches.end_turn(turn_id, reported())
+    caches.save_open_chat()
+    running.discard(7)
+    caches.tidy()
+    assert caches._path("other", MODEL).exists()
+    assert not caches._path("terminal", MODEL).exists()
+
+
+def test_a_stop_with_no_time_left_does_not_wait_for_a_save(server, caches, caplog):
+    turn(caches, server, "a")
+    caches.save_open_chat(timeout=0)
+    assert server.saves == [] and "no time left" in caplog.text
+
+
+def test_settings_that_cannot_be_read_do_not_lose_the_next_turns(server, caplog):
+    from gaia.config import GaiaConfigError
+
+    broken = []
+
+    def health():
+        if broken:
+            raise GaiaConfigError("config.json is empty")
+        return server.health()
+
+    caches = make(server)
+    caches._health = health
+    turn_id, _ = caches.begin_turn(MODEL, "a")
+    server.prompt("a")
+    broken.append(True)
+    caches.end_turn(turn_id, reported(), wait=False)
+    for _ in range(100):
+        if "could not settle" in caplog.text:
+            break
+        time.sleep(0.02)
+    assert "could not settle" in caplog.text
+    broken.clear()
+    turn(caches, server, "b")
+    caches.save_open_chat()
+    assert server.saves == ["b"]

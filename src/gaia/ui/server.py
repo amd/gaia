@@ -100,6 +100,7 @@ from .routers import providers as providers_router_mod
 from .routers import resources as resources_router_mod
 from .routers import retention as retention_router_mod
 from .routers import run_modes as run_modes_router_mod
+from .routers import saved_chats as saved_chats_router_mod
 from .routers import schedules as schedules_router_mod
 from .routers import sessions as sessions_router_mod
 from .routers import setup as setup_router_mod
@@ -857,6 +858,7 @@ def create_app(
     app.include_router(agents_router_mod.router)
     app.include_router(sessions_router_mod.router)
     app.include_router(retention_router_mod.router)
+    app.include_router(saved_chats_router_mod.router)
     app.include_router(chat_router_mod.router)
     app.include_router(changes_router_mod.router)
     app.include_router(artifacts_router_mod.router)

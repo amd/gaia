@@ -68,6 +68,7 @@ from fastapi.responses import Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from gaia.config import GaiaConfigError, gaia_agents_dir
+from gaia.daemon.chat_caches import reported_chat_tokens
 from gaia.daemon.sidecars.errors import (
     SidecarError,
     SidecarNotRunningError,
@@ -75,6 +76,7 @@ from gaia.daemon.sidecars.errors import (
     UnknownAgentError,
 )
 from gaia.daemon.timeouts import agent_read_timeout
+from gaia.llm.lemonade_choice import LemonadeChoiceError
 from gaia.logger import get_logger
 from gaia.utils.background_tasks import spawn_background
 
@@ -369,6 +371,8 @@ class _SSEWatcher:
         # have passed unseen — terminal classification is unknown from then on.
         self.degraded = False
         self.terminal_seen = False
+        #: See :func:`gaia.daemon.chat_caches.reported_chat_tokens`.
+        self.chat_tokens: Optional[int] = None
         self.run_id = run_id
 
     @property
@@ -430,6 +434,7 @@ class _SSEWatcher:
                 self.run_id = rid
             if event.get("type") in TERMINAL_TYPES:
                 self.terminal_seen = True
+                self.chat_tokens = reported_chat_tokens(event)
 
 
 async def _with_chat_cache(
@@ -440,9 +445,11 @@ async def _with_chat_cache(
     body: bytes,
     base_url: str,
     bearer: str,
+    tokens: Callable[[], Optional[int]],
 ) -> Tuple[bytes, Callable[[], None]]:
     """*body* with the ``chat_cache`` its model slot needs, and what to call once
-    the turn ends. Unchanged for a turn :class:`ChatCaches` doesn't manage."""
+    the turn ends. Unchanged for a turn :class:`ChatCaches` doesn't manage.
+    *tokens* says what the agent reported its last request left in the slot."""
 
     def _nothing() -> None:
         return None
@@ -468,7 +475,7 @@ async def _with_chat_cache(
         turn_id, chat_cache = await run_in_threadpool(
             caches.begin_turn, model, session_id
         )
-    except (GaiaConfigError, OSError) as e:
+    except (GaiaConfigError, LemonadeChoiceError, OSError) as e:
         logger.error("daemon relay: a turn runs without its saved chat: %s", e)
         return body, _nothing
     if turn_id is None:
@@ -476,7 +483,7 @@ async def _with_chat_cache(
     if chat_cache is not None:
         payload["chat_cache"] = chat_cache
         body = json.dumps(payload).encode("utf-8")
-    return body, lambda: caches.end_turn(turn_id, wait=False)
+    return body, lambda: caches.end_turn(turn_id, tokens(), wait=False)
 
 
 def build_relay_router(
@@ -582,8 +589,16 @@ def build_relay_router(
             content = await _with_turn_window(
                 agent_id, path, request.method, body, base_url, bearer
             )
+            watcher = _SSEWatcher(run_id=_run_id_from_body(body))
             content, end_cache = await _with_chat_cache(
-                chat_caches, agent_id, path, request.method, content, base_url, bearer
+                chat_caches,
+                agent_id,
+                path,
+                request.method,
+                content,
+                base_url,
+                bearer,
+                lambda: watcher.chat_tokens,
             )
             ends.append(end_cache)
             upstream_headers = {
@@ -646,8 +661,6 @@ def build_relay_router(
                 status_code=upstream.status_code,
                 headers=response_headers,
             )
-
-        watcher = _SSEWatcher(run_id=_run_id_from_body(body))
 
         async def _finalize(reason: str) -> None:
             """Propagate cancel upstream if the run never terminated, then

@@ -35,9 +35,20 @@ logger = get_logger(__name__)
 
 
 class BeginTurnRequest(BaseModel):
+    """See :meth:`gaia.daemon.chat_caches.ChatCaches.begin_turn`."""
+
     model: str
     session_id: Optional[str] = None
     pid: Optional[int] = None
+    temporary: bool = False
+
+
+class EndTurnRequest(BaseModel):
+    tokens: Optional[int] = None
+
+
+class ForgetChatRequest(BaseModel):
+    session_id: str = Field(min_length=1)
 
 
 class RegisterClientRequest(BaseModel):
@@ -185,8 +196,9 @@ def build_chats_router(token: str, caches) -> APIRouter:
     """``/daemon/v1/lemonade/chats`` -- what a local model has read of each chat,
     kept on disk (see :class:`gaia.daemon.chat_caches.ChatCaches`).
 
-    The Agent UI sends its turns straight to the agent, so it says here when one
-    begins and ends; the relay does the same for a terminal's turns in-process.
+    The Agent UI and the terminal app send their turns straight to the agent, so
+    whoever runs the turn says here when it begins and ends; the relay does the
+    same in-process for the turns it passes on.
     """
     from gaia.daemon.app import build_require_token
 
@@ -198,12 +210,14 @@ def build_chats_router(token: str, caches) -> APIRouter:
 
     @router.post("/turns")
     def begin(body: BeginTurnRequest) -> dict:
-        turn_id, chat_cache = caches.begin_turn(body.model, body.session_id, body.pid)
+        turn_id, chat_cache = caches.begin_turn(
+            body.model, body.session_id, body.pid, body.temporary
+        )
         return {"turn_id": turn_id, "chat_cache": chat_cache}
 
-    @router.delete("/turns/{turn_id}")
-    def end(turn_id: str) -> dict:
-        caches.end_turn(turn_id)
+    @router.post("/turns/{turn_id}/end")
+    def end(turn_id: str, body: EndTurnRequest) -> dict:
+        caches.end_turn(turn_id, body.tokens)
         return {"ended": True}
 
     @router.get("")
@@ -217,9 +231,12 @@ def build_chats_router(token: str, caches) -> APIRouter:
         except OSError as e:
             raise HTTPException(status_code=500, detail=str(e)) from e
 
-    @router.delete("/saved/{session_id}")
-    def forget(session_id: str) -> dict:
-        return {"removed": caches.forget(session_id)}
+    @router.post("/forget")
+    def forget(body: ForgetChatRequest) -> dict:
+        try:
+            return {"removed": caches.forget(body.session_id)}
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
 
     return router
 

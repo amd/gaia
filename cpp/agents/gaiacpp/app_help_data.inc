@@ -2466,7 +2466,7 @@ constexpr SectionEntry kSections[] = {
      "Models, control and privacy \342\200\272 Privacy \342\200\272 Privacy settings in detail",
      "- **Local only.** **Settings \342\206\222 Privacy \342\206\222 Local only** refuses every cloud provider, so no chat can leave this PC. See Cloud providers and keys.\n"
          "- **Where your data is kept.** **Settings \342\206\222 Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see Where things live.\n"
-         "- **Saved chats for a quick return.** What a local model has read of a chat is also kept on disk, so going back to the chat is quick. It goes when you delete the chat; see When GAIA's model server runs.\n"
+         "- **Saved chats for a quick return.** What a local model has read of a chat is also kept on disk, so going back to the chat is quick. It goes when you delete the chat. **Settings \342\206\222 Privacy \342\206\222 Quick return to long chats** turns it off or clears it.\n"
          "- **Private chats** aren't saved to memory; see Private chat.\n"
          "- **Deleting chats.** **Settings \342\206\222 Privacy \342\206\222 Delete all chats** removes every chat; see Delete a chat for what goes with them.\n"
          "- **Deleting old chats.** **Settings \342\206\222 Privacy \342\206\222 Delete chats older than** deletes chats with no activity in that many days (1\342\200\2233650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions and the messaging adapters' transcripts follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).\n"
@@ -3224,7 +3224,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings",
-     "| **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n"
+     "| **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Quick return to long chats**, **Delete all chats** and **Delete chats older than** | Privacy |\n"
          "| **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | The model server, Logs |\n"
          "| **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | Improve GAIA while using it |\n"
          "| **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |",
@@ -3472,28 +3472,27 @@ constexpr SectionEntry kSections[] = {
          "model has read of the chat to disk, and reads that back instead of the whole\n"
          "chat. It does this for models on the GPU or CPU with the fast and light agent\n"
          "(`gaiacpp`); NPU and cloud models have nothing to save. A saved chat takes up to\n"
-         "a few hundred megabytes, more for a very long one. Together they take at most\n"
-         "10 GB, and the ones you used longest ago go first.",
+         "a few hundred megabytes, more for a very long one. On a PC with 32 GB of memory\n"
+         "or less, GAIA saves after each reply instead of when you leave the chat.",
      "",
      ""},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 The model server \342\200\272 When GAIA's model server runs \342\200\272 When GAIA's model server runs, in full",
      "The files are in `lemonade/cache` in GAIA's folder and hold the text of the\n"
-         "chat, like the chat itself. Deleting a chat in the app deletes its file, and\n"
-         "private chats are never saved this way.\n"
-         "Change the limit, turn saving off, or clear the saved files (your chats stay):\n"
+         "chat, like the chat itself. They go when you delete the chat, delete messages\n"
+         "from it, or make it private, and private chats\n"
+         "are never saved. What a chat in the terminal app leaves goes when you close it.\n"
+         "Files are deleted, not overwritten, so a recovery tool may still find them.\n"
          "\n"
-         "```bash\n"
-         "gaia config set chat_caches_max_gb 20\n"
-         "gaia config set save_chat_caches false\n"
-         "gaia cache clear --chats\n"
-         "```\n"
+         "**Settings \342\206\222 Privacy \342\206\222 Quick return to long chats** turns saving off, sets the\n"
+         "space the files may take together (10 GB at first; the chats you haven't used for\n"
+         "longest go first), and clears them. Your chats stay.\n"
          "\n"
          "None of this applies to a Lemonade Server you run yourself and point GAIA at\n"
          "with `LEMONADE_BASE_URL`: GAIA never unloads its models or stops it, and saves\n"
          "no chats from it.",
      "",
-     ""},
+     "settings.privacy"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 The model server \342\200\272 Which server and which GPU backend",
      "**Settings \342\206\222 Advanced** shows which server is running and what each loaded model runs on, and switches to a model server you already run.",

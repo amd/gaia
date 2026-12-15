@@ -3544,14 +3544,14 @@ def _begin_chat_cache(
         return None, None
 
 
-def _end_chat_cache(turn_id: str | None) -> None:
+def _end_chat_cache(turn_id: str | None, tokens: int | None) -> None:
     from gaia.daemon import client as daemon
     from gaia.daemon.errors import DaemonError
 
     if turn_id is None:
         return
     try:
-        daemon.end_chat_turn(turn_id)
+        daemon.end_chat_turn(turn_id, tokens)
     except DaemonError as e:
         logger.warning("This turn's chat will not be saved: %s", e)
 
@@ -4088,7 +4088,7 @@ def _dispatch_sidecar_query(
             on_followup_taken=inbox.mark_taken if inbox is not None else None,
         )
     finally:
-        _end_chat_cache(cache_turn)
+        _end_chat_cache(cache_turn, getattr(sse_handler, "relay_chat_tokens", None))
         sse_handler.relay_ignores_internet = False
         if inbox is not None:
             untaken = followups.close_relay_inbox(session_id, inbox)

@@ -11,6 +11,7 @@ import { TroubleshootingReport, type ReportClasses } from '../TroubleshootingRep
 import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { ChatRetentionSettings } from './ChatRetentionSettings';
+import { SavedChatsSettings } from './SavedChatsSettings';
 import { UndoHistorySettings } from './UndoHistorySettings';
 
 const REPORT_CLASSES: ReportClasses = {
@@ -195,6 +196,9 @@ export function PrivacySettings() {
             </section>
             <SettingsDisclosure title={t('settings.privacy.undo')} targetId="undo-history">
                 <UndoHistorySettings />
+            </SettingsDisclosure>
+            <SettingsDisclosure title={t('settings.privacy.savedChats')} targetId="saved-chats">
+                <SavedChatsSettings />
             </SettingsDisclosure>
             <SettingsDisclosure title={t('settings.privacy.retention')} targetId="chat-retention">
                 <ChatRetentionSettings />

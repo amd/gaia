@@ -722,6 +722,7 @@ export async function withSettingsPanes(page: Page, options: { networkPolicy?: '
         },
         'GET /mcp/status': { servers: [{ name: 'github', connected: true, tool_count: 12, error: null }, { name: 'calendar', connected: false, tool_count: 0, error: 'Connection refused' }] },
         'GET /settings/undo': { retention_days: 30, max_mb: 500, used_bytes: 12_400_000, turns: 8, path: 'C:\\Users\\you\\.gaia\\undo' },
+        'GET /settings/saved-chats': { enabled: true, max_gb: 10, chats: 14, bytes: 3_900_000_000 },
         'GET /settings/chat-retention': { days: 30 },
         'PUT /settings/chat-retention': { days: 90, deleted: 4 },
     };

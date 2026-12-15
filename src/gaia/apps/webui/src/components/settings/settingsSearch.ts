@@ -114,6 +114,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.privacy.whereTitle', section: 'privacy', target: '#privacy-where-title', words: 'settings.search.words.data' },
     { label: 'settings.privacy.reportTitle', section: 'privacy', target: '#privacy-report-title', also: ['settings.privacy.reportNote'], words: 'settings.search.words.report' },
     { label: 'settings.privacy.undo', section: 'privacy', target: pick('undo-history'), also: ['settings.undo.days', 'settings.undo.mb'], words: 'settings.search.words.undo' },
+    { label: 'settings.privacy.savedChats', section: 'privacy', target: pick('saved-chats'), also: ['settings.savedChats.enable', 'settings.savedChats.limit'], words: 'settings.search.words.savedChats' },
     { label: 'settings.privacy.retention', section: 'privacy', target: pick('chat-retention'), also: ['settings.retention.enable', 'settings.retention.hint'], words: 'settings.search.words.retention' },
     { label: 'settings.privacy.deleteTitle', section: 'privacy', target: '#privacy-delete-title', also: ['settings.privacy.delete', 'settings.privacy.deleteWarning'], words: 'settings.search.words.deleteChats' },
 

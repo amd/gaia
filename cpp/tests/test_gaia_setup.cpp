@@ -200,6 +200,80 @@ TEST_F(DaemonStart, AStoppedServerIsStartedThroughTheRunningDaemon) {
     EXPECT_EQ(embeddedKeyFor(s, s.baseUrl), "restarted-key");
 }
 
+// The daemon keeping a terminal chat's prompt cache: what it was asked, and the slot it answers with.
+class TerminalCache : public DaemonStart {
+protected:
+    void serve(const std::string& apiVersion = "1.6", int status = 200) {
+        srv_.Post(R"(/daemon/v1/lemonade/chats/(.+))", [=](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lock(mu_);
+            asked_.push_back({req.matches[1].str(), json::parse(req.body)});
+            res.status = status;
+            const bool begin = req.matches[1].str() == "turns";
+            res.set_content(begin ? R"({"turn_id": "t1", "chat_cache": {"slot": 0, "restore": "chat-a.kv"}})" : "{}",
+                            "application/json");
+        });
+        writeState(42777, "key", ownPid());
+        runDaemon(200, "{}", ownPid(), apiVersion);
+    }
+    static AgentConfig local() {
+        AgentConfig c;
+        c.baseUrl = "http://localhost:42777/api/v1";
+        c.modelId = "Some-Model-GGUF";
+        c.silentMode = true;
+        return c;
+    }
+    std::vector<std::pair<std::string, json>> asked_;
+    std::vector<std::string> logged_;
+    std::mutex mu_;
+    TerminalChatCache cache_{[this](const std::string& line) { logged_.push_back(line); }};
+};
+
+TEST_F(TerminalCache, ATurnIsBegunAndEndedAndTheChatGoesWithTheTerminal) {
+    serve();
+    Agent agent(local());
+    agent.setConfig(local());
+    cache_.begin(agent);
+    cache_.end(agent);
+    cache_.forget();
+    ASSERT_EQ(asked_.size(), 3u);
+    const json& begun = asked_[0].second;
+    EXPECT_EQ(asked_[0].first, "turns");
+    EXPECT_EQ(begun["model"], "Some-Model-GGUF");
+    EXPECT_EQ(begun["pid"], ownPid());
+    EXPECT_EQ(begun["temporary"], true);
+    EXPECT_EQ(asked_[1].first, "turns/t1/end");
+    EXPECT_TRUE(asked_[1].second["tokens"].is_null()) << "no model call, so nothing of this chat is in the slot";
+    EXPECT_EQ(asked_[2].first, "forget");
+    EXPECT_EQ(asked_[2].second["session_id"], begun["session_id"]);
+    cache_.begin(agent);
+    EXPECT_NE(asked_[3].second["session_id"], begun["session_id"]) << "a cleared chat is a new one";
+    EXPECT_TRUE(logged_.empty());
+}
+
+TEST_F(TerminalCache, AnotherServerOrAnOlderDaemonIsNeverAsked) {
+    serve("1.5");
+    Agent agent(local());
+    agent.setConfig(local());
+    cache_.begin(agent);
+    AgentConfig other = local();
+    other.baseUrl = "http://192.0.2.1:8000/api/v1";
+    agent.setConfig(other);
+    cache_.begin(agent);
+    cache_.end(agent);
+    cache_.forget();
+    EXPECT_TRUE(asked_.empty());
+}
+
+TEST_F(TerminalCache, ADaemonThatRefusesIsLoggedAndTheTurnGoesOn) {
+    serve("1.6", 500);
+    Agent agent(local());
+    agent.setConfig(local());
+    EXPECT_NO_THROW(cache_.begin(agent));
+    EXPECT_NO_THROW(cache_.end(agent));
+    ASSERT_EQ(logged_.size(), 1u);
+    EXPECT_NE(logged_[0].find("without its saved chat"), std::string::npos) << logged_[0];
+}
+
 TEST_F(DaemonStart, ARunningServerNeverAsksTheDaemon) {
     writeState(41234, "embedded-key", ownPid());
     runDaemon(200, "{}", ownPid());
