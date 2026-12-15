@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -59,3 +60,27 @@ def test_a_file_held_for_good_still_fails_and_leaves_no_temp_file(
     with pytest.raises(PermissionError):
         SAVES[store](tmp_path)
     assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+
+LOADS = {
+    "accounts": accounts._load_index,
+    "activations": activations.load_activations,
+    "grants": grants.load_grants,
+    "mcp_server": mcp_server._read_mcp_servers_json,
+}
+
+
+@pytest.mark.parametrize("store", sorted(LOADS))
+def test_a_read_outlasts_a_save_in_progress(store, held_file, tmp_path, monkeypatch):
+    SAVES[store](tmp_path)
+    real = Path.read_text
+    refusals = [PermissionError(13, "Permission denied")] * 2
+
+    def read_text(self, *args, **kwargs):
+        if refusals:
+            raise refusals.pop()
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    LOADS[store]()
+    assert refusals == []

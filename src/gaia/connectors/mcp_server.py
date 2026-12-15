@@ -43,7 +43,7 @@ from gaia.connectors.errors import (
 from gaia.connectors.handler import register_handler
 from gaia.connectors.spec import ConnectorSpec, MintSpec
 from gaia.connectors.store import SERVICE_NAME
-from gaia.daemon.paths import _replace_file
+from gaia.daemon.paths import _read_replaced_text, _replace_file
 
 logger = logging.getLogger(__name__)
 
@@ -151,8 +151,7 @@ def _read_mcp_servers_json() -> Dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = json.loads(_read_replaced_text(path))
         return data.get("mcpServers", data.get("servers", {}))
     except (json.JSONDecodeError, OSError) as e:
         raise ConnectorsError(

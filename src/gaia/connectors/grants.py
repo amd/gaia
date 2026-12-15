@@ -49,7 +49,7 @@ from gaia.connectors.errors import (
     ScopeNotAllowedError,
     UnknownConnectorError,
 )
-from gaia.daemon.paths import _replace_file
+from gaia.daemon.paths import _read_replaced_text, _replace_file
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +92,7 @@ def load_grants() -> Dict[str, Dict[str, List[str]]]:
     if not path.exists():
         return {}
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = json.loads(_read_replaced_text(path))
     except json.JSONDecodeError as e:
         raise ConnectorsError(
             f"Grants ledger at {path} is corrupted ({e.msg} at line "

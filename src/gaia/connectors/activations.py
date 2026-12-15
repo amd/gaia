@@ -69,7 +69,7 @@ from typing import Dict, List
 
 from gaia.config import gaia_home
 from gaia.connectors.errors import ConnectorsError
-from gaia.daemon.paths import _replace_file
+from gaia.daemon.paths import _read_replaced_text, _replace_file
 
 logger = logging.getLogger(__name__)
 
@@ -132,8 +132,7 @@ def _load_activations_raw() -> Dict[str, object]:
     if not path.exists():
         return _empty_ledger()
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = json.loads(_read_replaced_text(path))
     except json.JSONDecodeError as e:
         raise ActivationsLedgerCorrupt(
             f"Activations ledger at {path} is corrupted ({e.msg} at line "

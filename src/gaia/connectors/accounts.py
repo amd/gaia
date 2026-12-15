@@ -60,7 +60,7 @@ from gaia.connectors.store import (
     save_connection,
 )
 from gaia.daemon.lock import try_lock, unlock
-from gaia.daemon.paths import _replace_file
+from gaia.daemon.paths import _read_replaced_text, _replace_file
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +154,7 @@ def _load_index() -> Dict[str, Any]:
     if not path.exists():
         return {"version": _INDEX_VERSION, "connectors": {}}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_read_replaced_text(path))
     except (OSError, json.JSONDecodeError) as e:
         raise ConnectorsError(
             f"The connected-account list at {path} could not be read ({e}). "

@@ -113,20 +113,28 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
-def _replace_file(source: Path, target: Path) -> None:
-    """Replace *target* with *source*, retrying transient Windows share violations."""
+def _retry_share_violation(action):
+    """Run *action*, retrying transient Windows share violations; the last one raises."""
     if not _is_windows():
-        os.replace(str(source), str(target))
-        return
+        return action()
 
     for attempt in range(_WINDOWS_REPLACE_ATTEMPTS):
         try:
-            os.replace(str(source), str(target))
-            return
+            return action()
         except PermissionError:
             if attempt == _WINDOWS_REPLACE_ATTEMPTS - 1:
                 raise
             time.sleep(_WINDOWS_REPLACE_INITIAL_DELAY * (2**attempt))
+
+
+def _replace_file(source: Path, target: Path) -> None:
+    """Replace *target* with *source*, retrying transient Windows share violations."""
+    _retry_share_violation(lambda: os.replace(str(source), str(target)))
+
+
+def _read_replaced_text(path: Path) -> str:
+    """Read a UTF-8 file that ``_replace_file`` may be swapping: Windows refuses to open it then."""
+    return _retry_share_violation(lambda: Path(path).read_text(encoding="utf-8"))
 
 
 def atomic_write_json(path: Path, payload, mode: int = 0o600) -> None:
