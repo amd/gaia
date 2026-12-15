@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -416,6 +417,17 @@ public:
     static std::optional<std::string> unlookedAbsentNote(const std::string& request,
                                                          const std::string& answer,
                                                          const std::vector<CallSeen>& calls);
+
+    /// Files the request asks to be written ("write the summary to notes.md", "create fib.py").
+    static std::vector<std::string> requestedOutputs(const std::string& request);
+
+    /// A file the request asks to be written that no call this turn touched and that does not exist:
+    /// a note to write it, or, forUser, a line telling the user it was not written.
+    static std::optional<std::string> unwrittenOutputNote(const std::string& request,
+                                                          const std::string& answer,
+                                                          const std::function<bool(const std::string&)>& exists,
+                                                          const std::vector<CallSeen>& calls,
+                                                          bool forUser);
 
     /// Whether a request asks for something live (weather, news, a price, a score), and if so
     /// whether a web lookup this turn succeeded, failed, or never ran.
