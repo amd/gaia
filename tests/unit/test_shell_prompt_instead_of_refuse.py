@@ -26,13 +26,18 @@ from unittest.mock import patch
 import pytest
 
 from gaia.agents.base.agent import DECLINED_HINT, Agent
-from gaia.agents.base.call_risk import RISK_NOTE_ARG
+from gaia.agents.base.call_risk import (
+    NEEDS_PERSON_ARG,
+    RERUN_QUESTION_ARG,
+    RISK_NOTE_ARG,
+)
 from gaia.agents.base.console import SilentConsole
 from gaia.agents.base.denied_effects import DeniedEffects
 from gaia.agents.tools.shell_tools import (
     NOTE_PUSH,
     NOTE_UNINSPECTABLE,
     TIER_CONFIRM,
+    TIER_CONFIRM_ONCE,
     TIER_REFUSE,
     ShellToolsMixin,
     outside_note,
@@ -44,6 +49,11 @@ from gaia.ui.sse_translation import CanonicalTranslator
 pytestmark = pytest.mark.skipif(
     shutil.which("git") is None, reason="drives a real git repository"
 )
+
+#: How a reroute's permission card says what was declined, and that it is for a
+#: person (#9855). Top level of the event, like ``tool_label`` and ``risk``.
+REASK_QUESTION_KEY = "rerun_question"
+REASK_NEEDS_PERSON_KEY = "needs_person"
 
 #: Grant syntax a user cannot act on (#5086). Logs only.
 GRANT_JARGON = ("SKILL.md", "shell:execute", "skill grant", "load_skill")
@@ -142,6 +152,15 @@ def _answer(handler, *, approved=True, always=False):
     return lambda event: handler.resolve_tool_confirmation(
         approved=approved, always=always, confirm_id=event["confirm_id"]
     )
+
+
+def _watched_handler() -> SSEOutputHandler:
+    """A relayed Agent UI session with a person at it, as ``_chat_helpers``
+    configures one: the sidecar takes confirmation answers, so a call only a
+    person may approve is put to them rather than refused unanswered."""
+    handler = SSEOutputHandler()
+    handler.answers_confirmations = True
+    return handler
 
 
 # ---------------------------------------------------------------------------
@@ -254,9 +273,8 @@ def test_always_covers_only_the_family_that_was_shown(repo):
 
 
 def test_a_deny_is_final_for_the_turn_and_says_so(repo):
-    handler = SSEOutputHandler()
+    handler = _watched_handler()
     agent = _agent(handler)
-    questions = []
 
     denied, _ = _drive(
         agent,
@@ -265,25 +283,36 @@ def test_a_deny_is_final_for_the_turn_and_says_so(repo):
         on_prompt=_answer(handler, approved=False),
     )
 
-    def keep_refusing(event):
-        questions.append(event)
-        handler.resolve_user_input(event["request_id"], Agent.KEEP_DENIED_EFFECT)
-
-    # The same effect, spelled another way, in the same turn.
+    # The same effect, spelled another way, in the same turn. It is put to the
+    # user as a permission card (#9855), never as a question, and they say no.
     rephrased, events = _drive(
-        agent, handler, _shell("git add .", repo), on_question=keep_refusing
+        agent,
+        handler,
+        _shell("git add .", repo),
+        on_prompt=_answer(handler, approved=False),
     )
 
     assert denied["status"] == "denied"
     assert denied["hint"] == DECLINED_HINT
     assert "timed_out" not in denied
-    # The rephrasing is not offered as a fresh prompt; it is held to the "no".
-    assert _prompts(events) == []
-    assert len(questions) == 1
     assert rephrased["status"] == "denied"
     assert rephrased["executed"] is False
     assert "git add a.txt" in rephrased["error"]
     assert _staged(repo) == {"tracked.txt"}
+    # One card, about the rephrasing, and not a question anywhere.
+    [card] = _prompts(events)
+    assert [e for e in events if e.get("type") == "user_input_request"] == []
+    assert card["tool"] == "run_shell_command"
+    assert card["args"]["command"] == "git add ."
+    # It is not offered as a fresh prompt: it says what was declined...
+    assert "You declined `git add a.txt`" in card[REASK_QUESTION_KEY]
+    # ...and it is for a person, so a standing grant or Full access cannot
+    # answer it for the one who just said no.
+    assert card[REASK_NEEDS_PERSON_KEY] is True
+    assert "always_scope" not in card
+    # Neither marker is shown as an argument of the command.
+    assert NEEDS_PERSON_ARG not in card["args"]
+    assert RERUN_QUESTION_ARG not in card["args"]
 
 
 # ---------------------------------------------------------------------------
@@ -515,17 +544,24 @@ def test_a_direct_call_on_a_full_access_chat_never_runs_a_gated_command(repo):
     assert _staged(repo) == {"tracked.txt"}
 
 
-def test_the_model_cannot_pass_the_needs_person_marker(repo):
-    from gaia.agents.base.call_risk import NEEDS_PERSON_ARG
-
-    handler = _full_access_chat()
+@pytest.mark.parametrize(
+    "marker, value",
+    [
+        (NEEDS_PERSON_ARG, True),
+        (RERUN_QUESTION_ARG, "Approve this call?"),
+        (RERUN_QUESTION_ARG, ""),
+    ],
+)
+def test_the_model_cannot_pass_prompt_markers(repo, marker, value):
+    handler = _full_access_chat(watched=False)
     agent = _agent(handler)
 
     result = agent._execute_tool(
-        "run_shell_command", {**_shell("git add a.txt", repo), NEEDS_PERSON_ARG: True}
+        "run_shell_command", {**_shell("git add a.txt", repo), marker: value}
     )
 
     assert result["error_type"] == "invalid_arguments"
+    assert marker in result["error"]
     assert _staged(repo) == {"tracked.txt"}
 
 
@@ -753,6 +789,76 @@ def test_an_outside_path_is_named_and_approved_before_the_run(repo, monkeypatch)
     assert result["status"] == "success", result
     assert "outside" in result["stdout"]
     assert result["approved_once"] is True
+
+
+def _spellings(path: str) -> list:
+    """*path* as a model may write it: native, forward slashes, lower-case drive."""
+    if os.name != "nt":
+        return [path]
+    return [path, path.replace("\\", "/"), path[0].lower() + path[1:]]
+
+
+@pytest.mark.parametrize("spelling", range(3 if os.name == "nt" else 1))
+def test_a_script_in_the_folder_named_by_absolute_path_still_asks_once(
+    tmp_path, monkeypatch, spelling
+):
+    """#10217: both tools find the script inside; only python's lexical rule asks.
+
+    execute_python_file and the shell's own folder check agree the script is
+    in scope. The once-only prompt comes from the python policy, which never
+    sees a cwd and so takes any drive letter or leading '/' as leaving the
+    project. Named relative to the folder, the same run is an ordinary prompt.
+    """
+    _python_path_refused = pytest.importorskip("gaiapy.chat_agent")._python_path_refused
+
+    from gaia.security import PathValidator
+
+    monkeypatch.setattr("gaia.security._system_temp_roots", lambda: set())
+    root = tmp_path / "gaia-eval"
+    script = root / "tiers_resilience" / "tools" / "convert_units.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("print('22.2')\n")
+    agent = _agent(SilentConsole())
+    agent.path_validator = PathValidator(allowed_paths=[str(root)])
+    python = _python()
+    named = _spellings(str(script.resolve()))[spelling]
+
+    assert not _python_path_refused(agent, named, full_access=False)
+    assert agent.path_validator.is_path_allowed(named, prompt_user=False)
+
+    error, _ = agent._line_verdict(f"{python} {named} 72 --from f --to c", str(root))
+    assert error["tier"] == TIER_CONFIRM_ONCE
+    assert "operand paths must stay inside the project checkout" in error["error"]
+    # Only the policy's lexical note: the resolved-path scan found nothing outside.
+    assert error["risk_note"] == outside_note(named)
+
+    relative = os.path.join("tiers_resilience", "tools", "convert_units.py")
+    error, _ = agent._line_verdict(f"{python} {relative} 72 --from f --to c", str(root))
+    assert error["tier"] == TIER_CONFIRM
+
+
+def test_a_script_outside_the_folder_asks_once_and_execute_python_file_refuses(
+    tmp_path, monkeypatch
+):
+    """The genuinely outside script: neither tool runs it unasked."""
+    _python_path_refused = pytest.importorskip("gaiapy.chat_agent")._python_path_refused
+
+    from gaia.security import PathValidator
+
+    monkeypatch.setattr("gaia.security._system_temp_roots", lambda: set())
+    root = tmp_path / "gaia-eval"
+    root.mkdir()
+    script = tmp_path / "elsewhere.py"
+    script.write_text("print(1)\n")
+    agent = _agent(SilentConsole())
+    agent.path_validator = PathValidator(allowed_paths=[str(root)])
+    named = str(script.resolve())
+
+    assert _python_path_refused(agent, named, full_access=False)
+
+    error, _ = agent._line_verdict(f"{_python()} {named}", str(root))
+    assert error["tier"] == TIER_CONFIRM_ONCE
+    assert named in error["risk_note"]
 
 
 @pytest.mark.parametrize(
@@ -989,10 +1095,10 @@ def test_a_granted_remote_cli_still_cannot_reach_a_credential_folder(repo):
     assert result["tier"] == TIER_REFUSE
 
 
-def test_allow_once_on_the_reroute_question_still_shows_the_one_time_prompt(repo):
-    """The reroute question carries no risk note, so a one-time line is put to
-    its own prompt as well — and runs only if that is approved."""
-    handler = SSEOutputHandler()
+def test_allow_once_on_the_reroute_card_runs_only_that_line(repo):
+    """One permission card decides the reroute (#9855), and it carries the risk
+    note the old two-step flow showed on a second prompt."""
+    handler = _watched_handler()
     agent = _agent(handler)
     _drive(
         agent,
@@ -1001,20 +1107,34 @@ def test_allow_once_on_the_reroute_question_still_shows_the_one_time_prompt(repo
         on_prompt=_answer(handler, approved=False),
     )
 
-    def allow(event):
-        handler.resolve_user_input(event["request_id"], Agent.ALLOW_DENIED_EFFECT)
-
+    # The user allows the reroute on its card...
     result, events = _drive(
         agent,
         handler,
         _shell("git fetch origin main", repo),
-        on_prompt=_answer(handler, approved=False),
-        on_question=allow,
+        on_prompt=_answer(handler, approved=True),
     )
 
-    [request] = _prompts(events)
-    assert request["args"][RISK_NOTE_ARG] == NOTE_UNINSPECTABLE
-    assert result["status"] == "denied"
+    # ...and no question, and no second prompt, is raised for it.
+    [card] = _prompts(events)
+    assert [e for e in events if e.get("type") == "user_input_request"] == []
+    assert card["args"]["command"] == "git fetch origin main"
+    assert card["args"][RISK_NOTE_ARG] == NOTE_UNINSPECTABLE
+    assert "You declined `git fetch origin`" in card[REASK_QUESTION_KEY]
+    assert card[REASK_NEEDS_PERSON_KEY] is True
+    assert NEEDS_PERSON_ARG not in card["args"]
+    assert RERUN_QUESTION_ARG not in card["args"]
+    assert result["status"] == "success"
+
+    # "Once" granted nothing: the next uninspectable line asks again.
+    again, later = _drive(
+        agent,
+        handler,
+        _shell("git fetch origin main", repo),
+        on_prompt=_answer(handler, approved=False),
+    )
+    assert again["status"] == "denied"
+    assert len(_prompts(later)) == 1
 
 
 def test_an_approval_left_by_a_failed_call_is_never_reused(repo):

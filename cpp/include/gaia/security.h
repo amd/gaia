@@ -64,6 +64,29 @@ GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
 /// Workspace::readsStayInside(). Anything uncertain is false.
 GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell = true);
 
+/// Why `command` may not run because it reads a credential file, or "" when it names none.
+/// Counts a file given to a program that prints, searches, copies, encodes or uploads it
+/// (cat, grep, sed, cp, base64, openssl, Get-Content, curl -F x=@f...), one read with `<`,
+/// and one sourced. Relative words resolve against `cwd` ("" = the current folder); a bare
+/// word counts only when that file exists, since grep's pattern is no file. A wildcard
+/// is left to the workspace check, which asks. No approval lifts this refusal.
+GAIA_API std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd);
+
+/// The approval note for `command` when a fetcher on it (curl, wget, fetch, or a
+/// PowerShell Invoke-WebRequest/Invoke-RestMethod under any spelling) reaches
+/// a local or private address, or "" when none does. A host written as an IP
+/// literal is judged by the web tools' own address screen
+/// (WebTools::blockedLiteralAddress) with no name lookup, so decimal, octal,
+/// hex and short loopback forms, RFC1918, link-local and cloud-metadata
+/// addresses and private IPv6 forms count; a name counts only when it is
+/// localhost or a name that always answers locally. Honors
+/// GAIA_WEB_FETCH_ALLOW_PRIVATE and GAIA_WEB_ALLOWED_HOSTS as the web tools
+/// do. gaiacpp shows it on an approval card each time, never covered by a
+/// standing grant, as gaiapy asks once for the same command.
+/// Words a fetcher does not connect to (an -o output file, a header, data)
+/// are not destinations.
+GAIA_API std::string shellPrivateFetchNote(const std::string& command);
+
 struct ToolInfo;
 
 /// Why `tool` must not run while the internet is off for a chat, or "" when
@@ -98,6 +121,22 @@ GAIA_API std::string webFetchRefusal(const ToolInfo& tool, const json& args,
 /// .gaia under the home folder (USERPROFILE on Windows, HOME elsewhere).
 /// Empty when neither is set. Every per-user default path starts here.
 GAIA_API std::string gaiaHome();
+
+/// Creates *dir* and its parents, then makes *dir* readable by this account
+/// only (0700). The mode is left alone on Windows, whose profiles are
+/// private. Throws std::runtime_error when it cannot.
+GAIA_API void makePrivateDir(const std::string& dir);
+
+/// Creates *path* empty and owner-only (0600) when missing, else clears its
+/// group and other bits. A symlink is left alone. No-op on Windows. Throws
+/// std::runtime_error when it cannot.
+GAIA_API void makePrivateFile(const std::string& path);
+
+/// Makes GAIA's homes and their chat, session, memory and log stores
+/// owner-only, so an install from before GAIA did this is fixed at startup.
+/// A home another account owns is skipped. Returns the homes it checked;
+/// empty on Windows. Throws std::runtime_error when a mode can't be changed.
+GAIA_API std::vector<std::string> hardenGaiaHome();
 
 /// The folders GAIA_ALLOWED_PATHS narrows every agent's file scope to, as
 /// absolute UTF-8 paths with links followed; nullopt when it is unset. Entries

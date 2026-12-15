@@ -672,6 +672,7 @@ def test_a_turn_on_a_blocked_npu_model_says_why_instead_of_try_again(monkeypatch
     model = "gemma4-it-e4b-FLM"
     monkeypatch.setattr(npu_linux, "_on_linux", lambda: True)
     monkeypatch.setattr(npu_linux, "problems", lambda: list(MEMLOCK))
+    monkeypatch.setattr(npu_linux, "_reported_npu_is_this_pcs", lambda: True)
     answers = {
         "system-info": linux_system_info(),
         "health": {"all_models_loaded": []},

@@ -15,36 +15,17 @@
 #include <string>
 
 #include "gaia/types.h"
-
-#ifdef _WIN32
-#include "win_env.h"
-#endif
+#include "text_util.h"
 
 namespace gaia {
 namespace paths {
 
 /// Python's str.strip() for the ASCII whitespace environment values carry.
-inline std::string trim(const std::string& value) {
-    constexpr const char* kWhitespace = " \t\r\n\f\v";
-    const std::string::size_type first = value.find_first_not_of(kWhitespace);
-    if (first == std::string::npos) return "";
-    const std::string::size_type last = value.find_last_not_of(kWhitespace);
-    return value.substr(first, last - first + 1);
-}
+inline std::string trim(const std::string& value) { return detail::trimAllSpace(value); }
 
-/// The environment variable as UTF-8 on Windows, where the narrow environment
-/// is in the active code page, with no way to tell an unset variable from an
-/// empty one other than the return value.
-inline bool readEnv(const std::string& name, std::string& value) {
-#ifdef _WIN32
-    return detail::readEnvUtf8(name, value);
-#else
-    const char* raw = std::getenv(name.c_str());
-    if (!raw) return false;
-    value = raw;
-    return true;
-#endif
-}
+/// The environment variable as UTF-8, with no way to tell an unset variable
+/// from an empty one other than the return value.
+inline bool readEnv(const std::string& name, std::string& value) { return readEnvVar(name.c_str(), value); }
 
 /// The variable as UTF-8, or empty when it is unset.
 inline std::string envValue(const std::string& name) {
@@ -63,7 +44,7 @@ inline bool isSet(const std::string& name) {
 /// The user's home folder: USERPROFILE on Windows, HOME elsewhere.
 inline std::string homeDir() {
 #ifdef _WIN32
-    return trim(detail::userProfile());
+    return trim(getEnvVar("USERPROFILE"));
 #else
     return trim(getEnvVar("HOME"));
 #endif

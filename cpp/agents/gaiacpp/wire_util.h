@@ -7,10 +7,11 @@
 
 #include <chrono>
 #include <cstddef>
-#include <random>
 #include <string>
 
 #include <nlohmann/json.hpp>
+
+#include <gaia/secure_random.h>
 
 namespace gaia::wire {
 
@@ -19,14 +20,8 @@ inline std::string dumps(const nlohmann::json& j) {
     return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
-/// @p n random hex digits, for ids such as a confirmation's.
-inline std::string randomHex(size_t n) {
-    static thread_local std::mt19937_64 rng(std::random_device{}());
-    static const char* hex = "0123456789abcdef";
-    std::string s;
-    for (size_t i = 0; i < n; ++i) s.push_back(hex[rng() & 0xF]);
-    return s;
-}
+/// @p n hex digits from the OS generator, for ids nobody may guess, such as a confirmation's.
+inline std::string randomHex(size_t n) { return secureRandomHex(n); }
 
 /// An approval wait in words: "10 minutes", "1 second", "200 ms".
 inline std::string waitWords(std::chrono::milliseconds wait) {

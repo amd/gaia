@@ -48,9 +48,24 @@ from typing import (
 )
 from uuid import uuid4
 
+from gaia.credential_shapes import redact_credentials, redact_credentials_in
+from gaia.home import make_private_dir, make_private_sqlite
 from gaia.utils.sqlite_wal import enable_wal
 
 logger = logging.getLogger(__name__)
+
+
+class ForgetOutcome(NamedTuple):
+    """What ``MemoryStore.forget_with_copies`` erased.
+
+    ``content`` is the memory's text as it read when it was deleted.
+    ``sensitive`` is true when any erased row, a copy or an older version
+    included, was sensitive.
+    """
+
+    ids: List[str]
+    content: str
+    sensitive: bool
 
 
 class SkillOutcomeRecord(NamedTuple):
@@ -963,8 +978,7 @@ def resolve_memory_db_path() -> Path:
         logger.info("[MemoryStore] using %s override: %s", env_var, candidate)
         return candidate
 
-    gaia_dir = Path.home() / ".gaia"
-    gaia_dir.mkdir(parents=True, exist_ok=True)
+    gaia_dir = make_private_dir(Path.home() / ".gaia")
     return gaia_dir / "memory.db"
 
 
@@ -995,6 +1009,8 @@ class MemoryStore:
             db_path.parent.mkdir(parents=True, exist_ok=True)
 
         self._db_path = db_path
+        if str(db_path) != ":memory:":
+            make_private_sqlite(db_path)
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._lock = threading.Lock()
         self._closed = False
@@ -1019,6 +1035,8 @@ class MemoryStore:
             # prevents spurious errors when the dashboard REST singleton and
             # the ChatAgent instance share the same WAL file concurrently.
             self._conn.execute("PRAGMA busy_timeout=5000")
+            # Forgotten memories are zeroed in the file, not left in free pages.
+            self._conn.execute("PRAGMA secure_delete=ON")
             if self._schema_is_current_locked():
                 return
             # One write transaction, not one per statement: another process
@@ -1864,6 +1882,8 @@ class MemoryStore:
         )
         row = cursor.fetchone()
         if row:
+            # A deleted memory's stale search entry can hold this reused rowid.
+            self._conn.execute("DELETE FROM knowledge_fts WHERE rowid = ?", (row[0],))
             self._conn.execute(
                 "INSERT INTO knowledge_fts (rowid, content, domain, category) "
                 "VALUES (?, ?, ?, ?)",
@@ -1953,6 +1973,74 @@ class MemoryStore:
                 self._count_use_locked(results)
 
         return results
+
+    def count_sensitive_matches(
+        self,
+        query: str = "",
+        category: str | None = None,
+        context: str | None = None,
+        entity: str | None = None,
+        domain: str | None = None,
+        time_from: str | None = None,
+        time_to: str | None = None,
+    ) -> int:
+        """Count active sensitive rows matching *query* and the filters.
+
+        Returns only a count, never content, so ``recall`` can report how
+        many sensitive entries a gated search left out. With a query the
+        match is the FTS5 search above (AND, with the OR fallback when AND
+        finds nothing); without one it is every active sensitive row the
+        filters name.
+        """
+        conditions = ["k.superseded_by IS NULL", "COALESCE(k.sensitive, 0) = 1"]
+        params: list = []
+        if category is not None:
+            conditions.append("k.category = ?")
+            params.append(category)
+        if context is not None:
+            conditions.append("k.context = ?")
+            params.append(context)
+        if entity is not None:
+            conditions.append("k.entity = ?")
+            params.append(entity)
+        if domain is not None:
+            conditions.append("k.domain = ?")
+            params.append(domain)
+        if time_from is not None:
+            conditions.append("k.created_at >= ?")
+            params.append(time_from)
+        if time_to is not None:
+            conditions.append("k.created_at <= ?")
+            params.append(time_to)
+
+        def _count(match: str) -> int:
+            where = " AND ".join(conditions + ["knowledge_fts MATCH ?"])
+            sql = (
+                "SELECT COUNT(*) FROM knowledge k "
+                f"JOIN knowledge_fts f ON k.rowid = f.rowid WHERE {where}"
+            )
+            with self._locked():
+                return self._conn.execute(sql, (*params, match)).fetchone()[0]
+
+        if not query:
+            where = " AND ".join(conditions)
+            sql = f"SELECT COUNT(*) FROM knowledge k WHERE {where}"
+            with self._locked():
+                return self._conn.execute(sql, tuple(params)).fetchone()[0]
+        try:
+            safe = _sanitize_fts5_query(query, use_and=True)
+            if not safe:
+                return 0
+            found = _count(safe)
+            if found:
+                return found
+            or_query = _sanitize_fts5_query(query, use_and=False)
+            if or_query and or_query != safe:
+                return _count(or_query)
+            return 0
+        except sqlite3.OperationalError as e:
+            logger.debug("[MemoryStore] FTS5 sensitive count error: %s", e)
+            return 0
 
     def count_use(self, items: List[Dict]) -> None:
         """Record that *items* were recalled: confidence, use count, last used.
@@ -2456,60 +2544,70 @@ class MemoryStore:
         """
         with self._locked():
             try:
-                if (
-                    self._conn.execute(
-                        "SELECT 1 FROM knowledge WHERE id = ?", (knowledge_id,)
-                    ).fetchone()
-                    is None
-                ):
-                    return False
-                ids = [
-                    r[0]
-                    for r in self._conn.execute(
-                        """
-                        WITH RECURSIVE chain(id) AS (
-                            SELECT ?
-                            UNION
-                            SELECT k.id FROM knowledge k
-                            JOIN chain c ON k.superseded_by = c.id
-                        )
-                        SELECT id FROM chain
-                        """,
-                        (knowledge_id,),
-                    ).fetchall()
-                ]
-                rows = {}
-                for kid in ids:
-                    self._validate_existing_category_locked(
-                        kid, allow_privileged=allow_privileged, where="forget"
-                    )
-                    rows[kid] = self._conn.execute(
-                        "SELECT content, category, sensitive FROM knowledge "
-                        "WHERE id = ?",
-                        (kid,),
-                    ).fetchone()
-                sensitive = sensitive or any(r[2] for r in rows.values())
-                now = _now_iso()
-                for kid, (content, category, _flagged) in rows.items():
-                    if sensitive:
-                        content = " ".join(sorted(content_stems(content)))
-                    self._conn.execute(
-                        "DELETE FROM knowledge_fts WHERE rowid = "
-                        "(SELECT rowid FROM knowledge WHERE id = ?)",
-                        (kid,),
-                    )
-                    self._conn.execute("DELETE FROM knowledge WHERE id = ?", (kid,))
-                    self._conn.execute(
-                        "INSERT INTO forgotten "
-                        "(content, category, sensitive, forgotten_at) "
-                        "VALUES (?, ?, ?, ?)",
-                        (content, category, int(bool(sensitive)), now),
-                    )
+                forgot = self._forget_locked(knowledge_id, allow_privileged, sensitive)
                 self._conn.commit()
-                return True
+                return forgot is not None
             except Exception:
                 self._conn.rollback()
                 raise
+
+    def _forget_locked(
+        self, knowledge_id: str, allow_privileged: bool, sensitive: bool
+    ) -> Optional[bool]:
+        """``forget``'s writes, uncommitted.
+
+        None when *knowledge_id* is not found, else whether it and its older
+        versions were forgotten as sensitive.
+        """
+        if (
+            self._conn.execute(
+                "SELECT 1 FROM knowledge WHERE id = ?", (knowledge_id,)
+            ).fetchone()
+            is None
+        ):
+            return None
+        ids = [
+            r[0]
+            for r in self._conn.execute(
+                """
+                WITH RECURSIVE chain(id) AS (
+                    SELECT ?
+                    UNION
+                    SELECT k.id FROM knowledge k
+                    JOIN chain c ON k.superseded_by = c.id
+                )
+                SELECT id FROM chain
+                """,
+                (knowledge_id,),
+            ).fetchall()
+        ]
+        rows = {}
+        for kid in ids:
+            self._validate_existing_category_locked(
+                kid, allow_privileged=allow_privileged, where="forget"
+            )
+            rows[kid] = self._conn.execute(
+                "SELECT content, category, sensitive FROM knowledge WHERE id = ?",
+                (kid,),
+            ).fetchone()
+        sensitive = sensitive or any(r[2] for r in rows.values())
+        now = _now_iso()
+        for kid, (content, category, _flagged) in rows.items():
+            if sensitive:
+                content = " ".join(sorted(content_stems(content)))
+            self._conn.execute(
+                "DELETE FROM knowledge_fts WHERE rowid = "
+                "(SELECT rowid FROM knowledge WHERE id = ?)",
+                (kid,),
+            )
+            self._conn.execute("DELETE FROM knowledge WHERE id = ?", (kid,))
+            self._conn.execute(
+                "INSERT INTO forgotten "
+                "(content, category, sensitive, forgotten_at) "
+                "VALUES (?, ?, ?, ?)",
+                (content, category, int(bool(sensitive)), now),
+            )
+        return sensitive
 
     def copies_of(
         self, knowledge_id: str, contexts: Optional[Tuple[str, ...]] = None
@@ -2524,25 +2622,30 @@ class MemoryStore:
         None searches all. Forgetting one memory must take these with it.
         """
         with self._locked():
-            row = self._conn.execute(
-                "SELECT content, entity, sensitive FROM knowledge WHERE id = ?",
-                (knowledge_id,),
-            ).fetchone()
-            if row is None:
-                return []
-            content, entity, flagged = row
-            same_subject, params = _same_subject_sql(entity)
-            kinds = sorted(EXTRACTABLE_CATEGORIES)
-            sql = (
-                "SELECT k.id, k.content, k.sensitive FROM knowledge k WHERE k.id != ? "
-                f"AND {same_subject} AND k.superseded_by IS NULL "
-                f"AND k.category IN ({','.join('?' * len(kinds))})"
-            )
-            args: tuple = (knowledge_id, *params, *kinds)
-            if contexts is not None:
-                sql += f" AND k.context IN ({','.join('?' * len(contexts))})"
-                args += tuple(contexts)
-            rows = self._conn.execute(sql, args).fetchall()
+            return self._copies_of_locked(knowledge_id, contexts)
+
+    def _copies_of_locked(
+        self, knowledge_id: str, contexts: Optional[Tuple[str, ...]]
+    ) -> List[str]:
+        row = self._conn.execute(
+            "SELECT content, entity, sensitive FROM knowledge WHERE id = ?",
+            (knowledge_id,),
+        ).fetchone()
+        if row is None:
+            return []
+        content, entity, flagged = row
+        same_subject, params = _same_subject_sql(entity)
+        kinds = sorted(EXTRACTABLE_CATEGORIES)
+        sql = (
+            "SELECT k.id, k.content, k.sensitive FROM knowledge k WHERE k.id != ? "
+            f"AND {same_subject} AND k.superseded_by IS NULL "
+            f"AND k.category IN ({','.join('?' * len(kinds))})"
+        )
+        args: tuple = (knowledge_id, *params, *kinds)
+        if contexts is not None:
+            sql += f" AND k.context IN ({','.join('?' * len(contexts))})"
+            args += tuple(contexts)
+        rows = self._conn.execute(sql, args).fetchall()
         words, stems = _plain_fact_words(content), content_stems(content)
         return [
             kid
@@ -2562,31 +2665,48 @@ class MemoryStore:
         contexts: Optional[Tuple[str, ...]] = None,
         *,
         allow_privileged: bool = False,
-    ) -> List[str]:
-        """``forget`` *knowledge_id* and its ``copies_of``; the ids erased.
+    ) -> Optional[ForgetOutcome]:
+        """``forget`` *knowledge_id* and its ``copies_of`` in one transaction.
 
         If any of them is sensitive, all are forgotten as sensitive, so an
         unflagged copy can't leave the fact's words in ``forgotten``.
-        Returns [] when *knowledge_id* is not found.
+        Returns None when *knowledge_id* is not found.
         """
-        copies = self.copies_of(knowledge_id, contexts)
-        group = (knowledge_id, *copies)
         with self._locked():
-            sensitive = (
-                self._conn.execute(
-                    "SELECT 1 FROM knowledge WHERE sensitive AND id IN "
-                    f"({','.join('?' * len(group))})",
-                    group,
+            if not self._conn.in_transaction:
+                self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                head = self._conn.execute(
+                    "SELECT content FROM knowledge WHERE id = ?", (knowledge_id,)
                 ).fetchone()
-                is not None
-            )
-        if not self.forget(
-            knowledge_id, allow_privileged=allow_privileged, sensitive=sensitive
-        ):
-            return []
-        return [knowledge_id] + [
-            kid for kid in copies if self.forget(kid, sensitive=sensitive)
-        ]
+                if head is None:
+                    self._conn.commit()
+                    return None
+                copies = self._copies_of_locked(knowledge_id, contexts)
+                group = (knowledge_id, *copies)
+                sensitive = (
+                    self._conn.execute(
+                        "SELECT 1 FROM knowledge WHERE sensitive AND id IN "
+                        f"({','.join('?' * len(group))})",
+                        group,
+                    ).fetchone()
+                    is not None
+                )
+                forgot = [
+                    self._forget_locked(
+                        kid, allow_privileged and kid == knowledge_id, sensitive
+                    )
+                    for kid in group
+                ]
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return ForgetOutcome(
+            ids=[kid for kid, flag in zip(group, forgot) if flag is not None],
+            content=head[0],
+            sensitive=any(forgot),
+        )
 
     def _forgotten_rows(self, said_before: Optional[str]) -> List[tuple]:
         """``(content, sensitive)`` of what was forgotten, newest first.
@@ -3215,7 +3335,10 @@ class MemoryStore:
         (``erase_count`` as read then).
         """
         now = _now_iso()
-        args_json = _bounded_args_json(args)
+        # Masked before truncation, so a cut can't leave part of a token behind.
+        args_json = _bounded_args_json(redact_credentials_in(args))
+        result_summary = redact_credentials(result_summary)
+        error = redact_credentials(error)
         # Truncate the text columns to MAX_FTS_QUERY_LENGTH chars. Tool args,
         # results, and error messages can all be arbitrarily large (e.g.
         # write_file called with 100 KB content).
@@ -5444,6 +5567,14 @@ class MemoryStore:
             except Exception:
                 self._conn.rollback()
                 raise
+            busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if busy:
+            logger.warning(
+                "[MemoryStore] the deleted chat %s may stay in %s-wal until the "
+                "next checkpoint: another connection kept the log from being cleared.",
+                session_id,
+                self._db_path,
+            )
         logger.info(
             "[MemoryStore] deleted session %s: %d conversation turns, %d tool calls",
             session_id,

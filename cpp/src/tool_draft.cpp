@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/tool_draft.h"
+#include "utf8_encode.h"
 
 #include <cctype>
 #include <cstdint>
@@ -35,24 +36,6 @@ std::optional<std::uint32_t> hex4(const std::string& s, size_t at) {
         unit = unit * 16 + (std::isdigit(c) ? c - '0' : std::tolower(c) - 'a' + 10);
     }
     return unit;
-}
-
-void appendUtf8(std::string& out, std::uint32_t cp) {
-    if (cp < 0x80) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp < 0x800) {
-        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else if (cp < 0x10000) {
-        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else {
-        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    }
 }
 
 /// Drops a multi-byte character the stream cut in half at the end.
@@ -110,7 +93,7 @@ std::optional<std::string> partialJsonString(const std::string& arguments, const
             unit = 0x10000 + ((*unit - 0xD800) << 10) + (*low - 0xDC00);
             used = 12;
         }
-        appendUtf8(out, *unit);
+        detail::appendUtf8(out, *unit);
         i += used;
     }
     if (!closed) dropCutCharacter(out);

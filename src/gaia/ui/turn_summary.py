@@ -196,12 +196,14 @@ class TurnLedger:
         if not self._calls or self._calls[-1]["done"]:
             return
         call = self._calls[-1]
-        call.update(done=True, success=success, data=_payload(data))
+        call["success"] = success
+        call["data"] = _payload(data)
+        call["done"] = True
 
     # ── Aggregation ─────────────────────────────────────────────────────
 
     def _finished(self) -> Iterable[Dict[str, Any]]:
-        return (c for c in self._calls if c["done"])
+        return (c for c in list(self._calls) if c.get("done"))
 
     def _pages(self) -> List[Dict[str, Any]]:
         read: Dict[str, Dict[str, Any]] = {}
@@ -302,6 +304,10 @@ class TurnLedger:
             if host and host not in sites:
                 sites.append(host)
         return sites
+
+    def written_files(self) -> List[str]:
+        """Unique absolute paths written by finished tool calls so far in this turn."""
+        return list(dict.fromkeys(self._written()))
 
     def _written(self) -> List[str]:
         paths: List[str] = []

@@ -86,6 +86,7 @@ class _StubAgent(FileIOToolsMixin):
     _active_skill_filter = None
 
     skill_manager = Agent.skill_manager
+    _project_skills_trusted = Agent._project_skills_trusted
     loaded_skills = Agent.loaded_skills
     granted_binaries = Agent.granted_binaries
     _tools_registry = Agent._tools_registry

@@ -41,6 +41,13 @@ RISK_NOTE_ARG = "_risk_note"
 #: pre-approves tools still asks about it, and never shows the marker itself.
 NEEDS_PERSON_ARG = "_needs_person"
 
+#: Prompt argument carrying what a re-run card says (#9855): the call that was
+#: declined and the one now stopped. Display only. The console lifts it onto
+#: the permission request and never shows it as an argument of the call. Like a
+#: risk note, the call is approved once or not at all, so no "always" is
+#: offered and none can cover it.
+RERUN_QUESTION_ARG = "_rerun_question"
+
 #: Display-only prompt argument carrying the literal text a person is approving,
 #: such as a whole email. Every front-end shows it in full, never shortened.
 EXACT_TEXT_ARG = "_exact_text"
@@ -441,6 +448,7 @@ __all__ = [
     "EXACT_TEXT_ARG",
     "NEEDS_PERSON_ARG",
     "READ",
+    "RERUN_QUESTION_ARG",
     "RISK_NOTE_ARG",
     "SCRIPT_ARG",
     "SHELL_TOOLS",

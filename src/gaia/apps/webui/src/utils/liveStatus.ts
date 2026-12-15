@@ -3,8 +3,8 @@
 
 import { enMessages } from '../i18n/locales/en';
 import { isMessageKey, ref, stripIsolates, type MessageKey, type MessageRef, type Param } from '../i18n/registry';
-import type { Translate } from '../i18n/useT';
-import { placeInLine } from './chatAlerts';
+import type { Translate } from '../i18n/translator';
+import { placeInLine } from './chatAlerts.core';
 
 let toolActions: Map<string, MessageKey> | null = null;
 
@@ -34,8 +34,13 @@ function toolAction(text: string): MessageKey | undefined {
 export function splitToolAction(t: Translate, line: string): [string, string] | null {
     const m = /^(.+?): (.+)$/s.exec(line);
     if (!m) return null;
+    const action = stripIsolates(m[1]);
     for (const key of toolActionMap().values()) {
-        if (stripIsolates(t(key)) === stripIsolates(m[1])) return [m[1], m[2]];
+        // A finished row opens with the past tense ("Deleted from memory").
+        const done = key.replace(/\.active$/, '.done') as MessageKey;
+        if (stripIsolates(t(key)) === action || (done in enMessages && stripIsolates(t(done)) === action)) {
+            return [m[1], m[2]];
+        }
     }
     return null;
 }
@@ -144,7 +149,10 @@ const EXACT: Record<string, Parameters<Translate>[0]> = {
     'Thinking...': 'msg.thinking',
     'Reading your request': 'live.readingRequest',
     'Going over what it found': 'live.readingResults',
+    'Reading the tool results': 'live.readingResults',
     'Thinking it through': 'live.reasoning',
+    'Reasoning': 'live.reasoning',
+    'Checking whether this needs your OK…': 'live.autoChecking',
     'Reconnecting to the model server…': 'live.reconnectingServer',
     'Waiting for GAIA to start this answer…': 'live.waitingStart',
     'The model server stopped. GAIA is restarting it…': 'live.serverRestarting',
@@ -177,9 +185,12 @@ export function localizeLiveStatus(t: Translate, label: string): string {
         const reason = SKILL_RELOAD_REASONS.get(skill[2]);
         if (reason) return t(reason, { skill: skill[1] });
     }
-    let m = /^(Full access|Accept edits) is on, so GAIA didn't ask first\. (.+)$/s.exec(label);
-    if (m) return t(m[1] === 'Full access' ? 'live.fullAccessAuto' : 'live.acceptEditsAuto', { action: narrationParam(m[2]) });
-    m = /^Thinking it through — ([\d,]+) words? so far$/.exec(label);
+    let m = /^(Full access|Accept edits|Auto mode|Workspace access) is on, so GAIA didn't ask first\. (.+)$/s.exec(label);
+    if (m) {
+        const key = m[1] === 'Full access' ? 'live.fullAccessAuto' : m[1] === 'Auto mode' ? 'live.autoModeAuto' : m[1] === 'Workspace access' ? 'live.workspaceAuto' : 'live.acceptEditsAuto';
+        return t(key, { action: narrationParam(m[2]) });
+    }
+    m = /^(?:Thinking it through|Reasoning) — ([\d,]+) words? so far$/.exec(label);
     if (m) return m[1] === '1' ? t.plural('chat.reasoningWords', 1, { n: m[1] }) : t('live.reasoningWords', { n: m[1] });
     m = /^Connection lost\. Reconnecting \(attempt (\d+) of (\d+)\)…$/.exec(label);
     if (m) return t('live.reconnectingStream', { attempt: m[1], max: m[2] });

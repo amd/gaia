@@ -3,6 +3,8 @@
 
 #include "gaia/file_tools.h"
 
+#include "path_utils.h"
+#include "settings.h"
 #include "sha256.h"
 #include "windows_name.h"
 
@@ -27,6 +29,8 @@
 
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
+#include "text_util.h"
+#include "utf8_encode.h"
 
 namespace fs = std::filesystem;
 
@@ -276,18 +280,14 @@ std::string nearNamedFile(const std::string& path) {
     const fs::path asked = fs::u8path(path);
     const fs::path dir = asked.has_parent_path() ? asked.parent_path() : fs::path(".");
     if (fs::exists(asked, ec) || !fs::is_directory(dir, ec)) return "";
-    auto lower = [](std::string s) {
-        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return s;
-    };
-    const std::string want = lower(asked.filename().u8string());
+    const std::string want = gaia::detail::lowerAscii(asked.filename().u8string());
     if (want.size() < 4) return "";
     std::string best;
     size_t bestDistance = 3, seen = 0;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (++seen > 2000) break;
         if (!entry.is_regular_file(ec)) continue;
-        const std::string have = lower(entry.path().filename().u8string());
+        const std::string have = gaia::detail::lowerAscii(entry.path().filename().u8string());
         const size_t gap = have.size() > want.size() ? have.size() - want.size() : want.size() - have.size();
         if (gap > 2) continue;
         std::vector<size_t> row(have.size() + 1);
@@ -383,22 +383,6 @@ void FileStateTracker::recordHash(const std::string& path,
     record.hash = hash;
     record.size = size;
     storage.records[trackerKey(path)] = std::move(record);
-}
-
-std::string FileStateTracker::recordFromDisk(const std::string& path) {
-    const std::string hash = hashFile(path);
-    if (hash.empty()) return "";
-
-    std::error_code ec;
-    const auto size = fs::file_size(fs::u8path(path), ec);
-
-    Impl& storage = impl();
-    std::lock_guard<std::mutex> lock(storage.mutex);
-    Impl::Record record;
-    record.hash = hash;
-    record.size = ec ? 0 : static_cast<std::uint64_t>(size);
-    storage.records[trackerKey(path)] = record;
-    return hash;
 }
 
 FileStateTracker::Divergence FileStateTracker::check(
@@ -627,7 +611,7 @@ ToolInfo FileIOTools::fileRead() {
 }
 
 /// UTF-16 text as UTF-8; the byte order comes from the mark, else from which bytes are NUL.
-static std::string utf16ToUtf8(const std::string& raw) {
+std::string utf16ToUtf8(const std::string& raw) {
     const auto byte = [&raw](size_t i) { return static_cast<unsigned char>(raw[i]); };
     size_t at = 0;
     bool little = true;
@@ -652,30 +636,70 @@ static std::string utf16ToUtf8(const std::string& raw) {
             }
         }
         if (cp >= 0xD800 && cp < 0xE000) cp = 0xFFFD;  // half of a pair on its own
-        if (cp < 0x80) out.push_back(static_cast<char>(cp));
-        else if (cp < 0x800) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else if (cp < 0x10000) {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else {
-            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        }
+        detail::appendUtf8(out, cp);
     }
     return out;
 }
 
+/// Windows-1252 bytes 0x80-0x9F as code points; 0x81, 0x8D, 0x8F, 0x90 and 0x9D are undefined.
+static const std::uint16_t kHigh[32] = {0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+                                        0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+                                        0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+                                        0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
+
+static void appendWindows1252(std::string& out, unsigned char c) {
+    const std::uint32_t cp = c < 0xA0 ? kHigh[c - 0x80] : c;
+    if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+    } else {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+    }
+    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+}
+
+/// Whether legacy bytes read as Western Windows-1252 text: no undefined byte, and most non-ASCII
+/// bytes are an accent inside an ASCII word or a currency sign by a digit. Cyrillic and Greek
+/// letters run together instead, and would decode to gibberish.
+static bool looksLikeWindows1252(const std::string& sample) {
+    const auto byte = [&sample](size_t i) { return static_cast<unsigned char>(sample[i]); };
+    const auto asciiLetter = [](unsigned char c) { return c < 0x80 && std::isalpha(c); };
+    const auto digit = [](unsigned char c) { return c >= '0' && c <= '9'; };
+    size_t high = 0, glued = 0;
+    for (size_t i = 0; i < sample.size(); ++i) {
+        const unsigned char c = byte(i);
+        if (c < 0x80) continue;
+        if (c == 0x81 || c == 0x8D || c == 0x8F || c == 0x90 || c == 0x9D) return false;
+        ++high;
+        const unsigned char before = i > 0 ? byte(i - 1) : ' ';
+        const unsigned char after = i + 1 < sample.size() ? byte(i + 1) : ' ';
+        const bool currency = c == 0x80 || c == 0xA2 || c == 0xA3 || c == 0xA4 || c == 0xA5;
+        if (asciiLetter(before) || asciiLetter(after) || (currency && (digit(before) || digit(after)))) ++glued;
+    }
+    return glued > 0 && glued * 2 >= high;
+}
+
+static std::string windows1252ToUtf8(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + text.size() / 4);
+    for (const char ch : text) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x80) out.push_back(ch);
+        else appendWindows1252(out, c);
+    }
+    return out;
+}
+
+std::string decodeLegacyText(const std::string& raw) {
+    const std::string head = raw.substr(0, 8192);
+    const TextKind kind = textKind(head);
+    if (kind == TextKind::Utf16) return utf16ToUtf8(raw);
+    if (kind == TextKind::LegacyEncoding && looksLikeWindows1252(head)) return windows1252ToUtf8(raw);
+    return raw;
+}
+
 /// Rewrites bytes that are not UTF-8 as the Windows-1252 characters they most likely are.
 static size_t repairLegacyBytes(std::string& text) {
-    static const std::uint16_t kHigh[32] = {0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
-                                            0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
-                                            0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
-                                            0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
     std::string out;
     size_t repaired = 0;
     for (size_t i = 0; i < text.size();) {
@@ -690,14 +714,7 @@ static size_t repairLegacyBytes(std::string& text) {
             i += len;
             continue;
         }
-        const std::uint32_t cp = c < 0xA0 ? kHigh[c - 0x80] : c;
-        if (cp < 0x800) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-        } else {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        }
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        appendWindows1252(out, c);
         ++repaired;
         ++i;
     }
@@ -710,20 +727,10 @@ static size_t repairLegacyBytes(std::string& text) {
 static std::string tableSummary(const std::vector<std::string>& names,
                                 const std::vector<std::vector<std::string>>& data) {
     if (data.size() < 2 || names.size() < 2 || names.size() > 12) return "";
-    auto trim = [](std::string v) {
-        while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back()))) v.pop_back();
-        size_t lead = 0;
-        while (lead < v.size() && std::isspace(static_cast<unsigned char>(v[lead]))) ++lead;
-        return v.substr(lead);
-    };
-    auto lower = [](std::string v) {
-        for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return v;
-    };
-    auto number = [&trim](const std::string& raw, double& value) {
+    auto number = [](const std::string& raw, double& value) {
         std::string v;
         bool negative = false;
-        std::string cell = trim(raw);
+        std::string cell = gaia::detail::trimAllSpace(raw);
         // 1200,50 is a decimal comma; a thousands comma is followed by three digits.
         const size_t lastComma = cell.rfind(','), lastDot = cell.rfind('.');
         if (lastComma != std::string::npos && lastDot != std::string::npos && lastDot < lastComma) {
@@ -745,8 +752,8 @@ static std::string tableSummary(const std::vector<std::string>& names,
         if (negative) value = -value;
         return true;
     };
-    auto month = [&trim](const std::string& raw) -> std::string {
-        const std::string v = trim(raw);
+    auto month = [](const std::string& raw) -> std::string {
+        const std::string v = gaia::detail::trimAllSpace(raw);
         auto digits = [&v](size_t from, size_t count) {
             for (size_t i = from; i < from + count; ++i) {
                 if (i >= v.size() || !std::isdigit(static_cast<unsigned char>(v[i]))) return false;
@@ -774,8 +781,8 @@ static std::string tableSummary(const std::vector<std::string>& names,
         bool shortText = true;
         Column& col = cols[c];
         for (const auto& row : data) {
-            const std::string cell = c < row.size() ? trim(row[c]) : "";
-            std::string key = lower(cell);
+            const std::string cell = c < row.size() ? gaia::detail::trimAllSpace(row[c]) : "";
+            std::string key = gaia::detail::lowerAscii(cell);
             if (!cell.empty()) {
                 ++filled;
                 double v = 0;
@@ -793,7 +800,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
             }
             col.keys.push_back(key);
         }
-        const std::string name = lower(trim(names[c]));
+        const std::string name = gaia::detail::lowerAscii(gaia::detail::trimAllSpace(names[c]));
         const bool identifier = name == "id" || name == "year" || name == "zip" ||
                                 (name.size() > 2 && (name.compare(name.size() - 2, 2, "id") == 0));
         if (!filled) continue;
@@ -831,7 +838,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
             total += v;
             ++count;
         }
-        std::string line = trim(names[n]) + ": total " + shown(total, cols[n].whole) + " over " +
+        std::string line = gaia::detail::trimAllSpace(names[n]) + ": total " + shown(total, cols[n].whole) + " over " +
                            std::to_string(count) + " rows (average " +
                            shown(count ? total / static_cast<double>(count) : 0, false) + ", lowest " +
                            shown(low, cols[n].whole) + ", highest " +
@@ -846,7 +853,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
             if (!key.empty()) ++counts[key];
         }
         if (numbers.empty() && counts.size() == data.size()) continue;  // every row its own label
-        std::string line = "rows by " + trim(names[g]) + ":";
+        std::string line = "rows by " + gaia::detail::trimAllSpace(names[g]) + ":";
         for (const auto& [key, count] : counts) line += " " + group.shown.at(key) + " " + std::to_string(count) + ",";
         line.pop_back();
         add(line);
@@ -868,7 +875,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
                 std::stable_sort(order.begin(), order.end(),
                                  [](const auto& a, const auto& b) { return a.second > b.second; });
             }
-            line = trim(names[n]) + " by " + trim(names[g]) + ":";
+            line = gaia::detail::trimAllSpace(names[n]) + " by " + gaia::detail::trimAllSpace(names[g]) + ":";
             for (const auto& [key, sum] : order) {
                 line += " " + group.shown.at(key) + " " + shown(sum, cols[n].whole);
                 if (!signedValues && total > 0) {
@@ -883,7 +890,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
             if (group.kind != Kind::Label || sums.size() == data.size()) continue;  // one row each: nothing to average
             for (auto& entry : order) entry.second /= static_cast<double>(cells[entry.first]);
             std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-            line = "average " + trim(names[n]) + " by " + trim(names[g]) + ":";
+            line = "average " + gaia::detail::trimAllSpace(names[n]) + " by " + gaia::detail::trimAllSpace(names[g]) + ":";
             for (const auto& [key, mean] : order) line += " " + group.shown.at(key) + " " + shown(mean, false) + ",";
             line.pop_back();
             add(line);
@@ -912,9 +919,9 @@ json FileIOTools::doFileRead(const json& args) {
         // shown — a second read could hash a version the model never saw.
         std::ifstream file(fs::u8path(path), std::ios::binary);
         if (!file.is_open()) {
-            const std::string near = nearNamedFile(path);
-            if (!near.empty()) {
-                return json{{"error", path + " does not exist. " + near + " is in the same folder and has nearly the "
+            const std::string nearby = nearNamedFile(path);
+            if (!nearby.empty()) {
+                return json{{"error", path + " does not exist. " + nearby + " is in the same folder and has nearly the "
                                       "same name. If you read that one, tell the user the name they gave does not "
                                       "exist and which file you used instead."}};
             }
@@ -1033,7 +1040,9 @@ json FileIOTools::doFileRead(const json& args) {
             if (truncated) content += "\n... [output truncated at 32 KB]";
             decodedUtf16 = true;
         }
-        if (kind == TextKind::LegacyEncoding) {
+        const bool decodedWindows1252 = kind == TextKind::LegacyEncoding && looksLikeWindows1252(head);
+        if (decodedWindows1252) content = windows1252ToUtf8(content);
+        if (kind == TextKind::LegacyEncoding && !decodedWindows1252) {
             return json{{"error", path + " is text in a legacy encoding, not UTF-8 (for example Windows-1252, "
                                       "CP1251 or Shift-JIS). Read it with a program that names the encoding, for "
                                       "example Python's open(path, encoding='cp1252')."},
@@ -1085,7 +1094,7 @@ json FileIOTools::doFileRead(const json& args) {
         }
 
         // Read to the end, so a character cut by the size limit is not taken for a stray byte.
-        const size_t legacyBytes = truncated ? 0 : repairLegacyBytes(content);
+        const size_t legacyBytes = truncated || decodedWindows1252 ? 0 : repairLegacyBytes(content);
         json out{
             {"content", content},
             {"lines", totalLines},
@@ -1094,6 +1103,11 @@ json FileIOTools::doFileRead(const json& args) {
             {"content_hash", shortHash(hash)},
         };
         if (crlfFile && !decodedUtf16) out["line_endings"] = "crlf";
+        if (decodedWindows1252) {
+            out["note"] = "This file is Windows-1252 text; the content shown is decoded. A program that opens it "
+                          "must name the encoding (Python: encoding='cp1252'), and file_edit can change only its "
+                          "ASCII text.";
+        }
         if (decodedUtf16) {
             out["note"] = "This file is UTF-16; the content shown is decoded. A program that opens it must name "
                           "the encoding (Python: encoding='utf-16'), and file_edit cannot change it.";
@@ -1106,7 +1120,7 @@ json FileIOTools::doFileRead(const json& args) {
         }
         // Small models copy rows into a script and get them wrong; point at the file instead.
         std::string ext = fs::u8path(path).extension().u8string();
-        for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        ext = gaia::detail::lowerAscii(std::move(ext));
         if ((ext == ".csv" || ext == ".tsv") && totalLines > 20) {
             out["note"] = (out.contains("note") ? out["note"].get<std::string>() + " " : std::string()) + "To total, count or compare this data, read the file by its path in a script "
                           "(pandas.read_csv or the csv module). Don't paste its rows into a command.";
@@ -1130,7 +1144,7 @@ json FileIOTools::doFileRead(const json& args) {
                 size_t lead = 0;
                 while (lead < v.size() && std::isspace(static_cast<unsigned char>(v[lead]))) ++lead;
                 v.erase(0, lead);
-                for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                v = gaia::detail::lowerAscii(std::move(v));
                 return v;
             };
             if (!rows.empty() && !blank(rows[0])) {
@@ -1199,7 +1213,7 @@ json FileIOTools::doFileRead(const json& args) {
                     for (fs::directory_iterator it(fs::u8path(path).parent_path(), ec), end;
                          it != end && !ec && budget-- > 0 && named < 3; it.increment(ec)) {
                         std::string e = it->path().extension().u8string();
-                        for (auto& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        e = gaia::detail::lowerAscii(std::move(e));
                         if (!it->is_regular_file(ec) || (e != ".log" && e != ".txt" && e != ".err")) continue;
                         logs += (named++ ? ", " : "") + it->path().filename().u8string();
                     }
@@ -1228,10 +1242,10 @@ json FileIOTools::doFileRead(const json& args) {
         static const std::set<std::string> kDocuments = {".md", ".txt", ".pdf", ".docx", ".html", ".htm", ".rst"};
         auto series = [](const fs::path& file, long& number) -> std::string {
             std::string ext = file.extension().u8string();
-            for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            ext = gaia::detail::lowerAscii(std::move(ext));
             if (!kDocuments.count(ext)) return "";
             std::string stem = file.stem().u8string();
-            for (auto& c : stem) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            stem = gaia::detail::lowerAscii(std::move(stem));
             size_t digits = stem.size();
             while (digits && std::isdigit(static_cast<unsigned char>(stem[digits - 1]))) --digits;
             const std::string num = stem.substr(digits);
@@ -1318,8 +1332,6 @@ TextKind textKind(const std::string& head) {
     return TextKind::Utf8;
 }
 
-bool looksBinary(const std::string& head) { return textKind(head) == TextKind::Binary; }
-
 static std::string absoluteResultPath(const std::string& path) {
     const fs::path p = fs::u8path(path);
     if (p.is_absolute()) return path;
@@ -1329,20 +1341,6 @@ static std::string absoluteResultPath(const std::string& path) {
 }
 
 namespace {
-std::string lowerAscii(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
-std::vector<std::string> splitNonEmpty(const std::string& s, char sep) {
-    std::vector<std::string> out;
-    std::stringstream parts(s);
-    for (std::string part; std::getline(parts, part, sep);) {
-        if (!part.empty()) out.push_back(part);
-    }
-    return out;
-}
-
 #ifdef _WIN32
 constexpr char kPathListSep = ';';
 #else
@@ -1357,17 +1355,17 @@ std::string pathKey(const fs::path& p) {
     std::string key = real.generic_u8string();
     while (key.size() > 1 && key.back() == '/' && key[key.size() - 2] != ':') key.pop_back();
 #ifdef _WIN32
-    key = lowerAscii(key);
+    key = gaia::detail::lowerAscii(key);
 #endif
     return key;
 }
 
 bool shadowsAProgram(const fs::path& target, const std::string& pathList, const std::string& pathext) {
-    const std::string ext = lowerAscii(target.extension().u8string());
-    const std::vector<std::string> exts = splitNonEmpty(lowerAscii(pathext), ';');
+    const std::string ext = gaia::detail::lowerAscii(target.extension().u8string());
+    const std::vector<std::string> exts = gaia::detail::splitNonEmpty(gaia::detail::lowerAscii(pathext), ';');
     if (ext.empty() || std::find(exts.begin(), exts.end(), ext) == exts.end()) return false;
     const std::string stem = target.stem().u8string();
-    for (const auto& dir : splitNonEmpty(pathList, kPathListSep)) {
+    for (const auto& dir : gaia::detail::splitNonEmpty(pathList, kPathListSep)) {
         for (const auto& e : exts) {
             std::error_code ec;
             if (fs::exists(fs::u8path(dir) / fs::u8path(stem + e), ec)) return true;
@@ -1376,13 +1374,115 @@ bool shadowsAProgram(const fs::path& target, const std::string& pathList, const 
     return false;
 }
 
+namespace {
+// gaiapy's STARTUP_EXECUTION_FILE_NAMES: files a shell, a login or git runs on their own.
+const std::set<std::string>& startupFileNames() {
+    static const std::set<std::string> names = {
+        ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".zshrc",
+        ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".kshrc", ".cshrc", ".tcshrc", ".login", ".logout",
+        ".inputrc", "config.fish", ".xinitrc", ".xprofile", ".xsession", ".xsessionrc", "profile.ps1",
+        "microsoft.powershell_profile.ps1", "microsoft.vscode_profile.ps1", ".gitconfig", "gitconfig",
+        "crontab"};
+    return names;
+}
+
+// Folders whose contents run regardless of name, as runs of lower-case path parts above the file.
+const std::vector<std::vector<std::string>>& startupFolderMarkers() {
+    static const std::vector<std::vector<std::string>> markers = {
+        {".git"},
+        {".config", "autostart"},
+        {".config", "systemd", "user"},
+        {"launchagents"},
+        {"launchdaemons"},
+        {"windowspowershell"},
+        {"documents", "powershell"},
+        {"start menu", "programs", "startup"},
+        // gaiacpp's settings file: it picks the model server and the key sent there.
+        {".config", "gaiacpp"},
+        {"appdata", "roaming", "gaiacpp"}};
+    return markers;
+}
+
+// What sits directly in GAIA's home and decides what GAIA runs or may do.
+const std::set<std::string>& gaiaSettingsEntries() {
+    static const std::set<std::string> entries = {
+        "config.json", "policy.json", "mcp_servers.json", "project_trust.json", "gateway.json", "security",
+        "skills", "connectors", "agents", "mcp", "host", "daemon", "automations", "lemonade", "bin", "hooks"};
+    return entries;
+}
+
+std::vector<std::string> lowerParts(const fs::path& p) {
+    std::vector<std::string> parts;
+    for (const auto& part : p) {
+        const std::string s = part.u8string();
+        if (s.empty() || s == "/" || s == "\\") continue;
+        parts.push_back(gaia::detail::lowerAscii(s));
+    }
+    return parts;
+}
+
+std::string writeBlockOf(const fs::path& p) {
+    const std::string name = gaia::detail::lowerAscii(p.filename().u8string());
+    if (startupFileNames().count(name)) {
+        return "'" + p.filename().u8string() + "' runs on its own when a shell, a login or a git command starts";
+    }
+    const std::vector<std::string> parts = lowerParts(p.parent_path());
+    for (const auto& marker : startupFolderMarkers()) {
+        if (marker.size() > parts.size()) continue;
+        for (size_t at = 0; at + marker.size() <= parts.size(); ++at) {
+            if (std::equal(marker.begin(), marker.end(), parts.begin() + static_cast<std::ptrdiff_t>(at))) {
+                std::string joined;
+                for (const auto& m : marker) joined += (joined.empty() ? "" : "/") + m;
+                return "'" + p.u8string() + "' is inside '" + joined +
+                       "', whose files run or are read on their own (at login, on a git command, or when GAIA starts)";
+            }
+        }
+    }
+    std::vector<std::string> homes = {paths::gaiaHome(), paths::defaultGaiaHome(),
+                                      paths::normalize(paths::envValue("GAIA_CONFIG_DIR"))};
+    const std::string target = pathKey(p);
+    for (const auto& home : homes) {
+        if (home.empty()) continue;
+        const std::string root = pathKey(fs::u8path(home));
+        if (target.size() <= root.size() + 1 || target.compare(0, root.size(), root) != 0 || target[root.size()] != '/') {
+            continue;
+        }
+        const std::string rest = target.substr(root.size() + 1);
+        if (gaiaSettingsEntries().count(gaia::detail::lowerAscii(rest.substr(0, rest.find('/'))))) {
+            return "'" + p.u8string() + "' is GAIA's own configuration or permissions";
+        }
+    }
+    const std::string settings = paths::trim(setting(Setting::GaiacppConfig));
+    if (!settings.empty() && pathKey(fs::u8path(settings)) == target) {
+        return "'" + p.u8string() + "' is gaiacpp's settings file";
+    }
+    return "";
+}
+}  // namespace
+
+std::string protectedWriteReason(const std::string& path) {
+    if (path.empty()) return "";
+    std::error_code ec;
+    const fs::path given = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
+    if (ec) return "";
+    std::string why = writeBlockOf(given);
+    if (why.empty()) {
+        const fs::path real = fs::weakly_canonical(given, ec);
+        if (!ec && real != given) why = writeBlockOf(real);
+    }
+    if (why.empty()) return "";
+    return "Not written: " + why + ". A write there would make what the agent writes run, or change what GAIA may "
+           "do, without anyone asking, so no approval allows it. Tell the user what to change, and they can edit it "
+           "themselves.";
+}
+
 bool landsWhereCodeRuns(const fs::path& resolved) {
     for (const auto& part : resolved) {
-        if (lowerAscii(part.u8string()) == ".git") return true;
+        if (gaia::detail::lowerAscii(part.u8string()) == ".git") return true;
     }
     const std::string pathList = getEnvVar("PATH");
     const std::string parent = pathKey(resolved.parent_path());
-    for (const auto& dir : splitNonEmpty(pathList, kPathListSep)) {
+    for (const auto& dir : gaia::detail::splitNonEmpty(pathList, kPathListSep)) {
         if (pathKey(fs::u8path(dir)) == parent) return true;
     }
 #ifdef _WIN32
@@ -1394,12 +1494,11 @@ bool landsWhereCodeRuns(const fs::path& resolved) {
 namespace {
 fs::path homeFolder() {
 #ifdef _WIN32
-    const wchar_t* home = _wgetenv(L"USERPROFILE");
-    return home && *home ? fs::path(home) : fs::path();
+    const std::string home = getEnvVar("USERPROFILE");
 #else
-    const char* home = std::getenv("HOME");
-    return home && *home ? fs::u8path(home) : fs::path();
+    const std::string home = getEnvVar("HOME");
 #endif
+    return home.empty() ? fs::path() : fs::u8path(home);
 }
 
 bool hiddenPart(const fs::path& p) {
@@ -1413,7 +1512,7 @@ bool hiddenPart(const fs::path& p) {
 #ifdef _WIN32
 // Stricter than the shared rule: a program file asks every time.
 bool programFile(const fs::path& target) {
-    const std::string ext = lowerAscii(target.extension().u8string());
+    const std::string ext = gaia::detail::lowerAscii(target.extension().u8string());
     return ext == ".com" || ext == ".exe" || ext == ".bat" || ext == ".cmd";
 }
 #endif
@@ -1455,6 +1554,52 @@ std::string FileIOTools::changeScope(const std::string& path) {
 // ---------------------------------------------------------------------------
 // fileWrite
 // ---------------------------------------------------------------------------
+
+// Small models copy the working folder's last names into a relative path
+// (todo-3/work/x.md inside …/todo-3/work), which would land a folder too deep.
+static std::string repeatedWorkingFolderReason(const std::string& path) {
+    const fs::path rel = fs::u8path(path);
+    if (rel.is_absolute() || rel.has_root_name() || rel.has_root_directory()) return "";
+    std::error_code ec;
+    const fs::path cwd = fs::current_path(ec);
+    if (ec) return "";
+    const fs::path landed = (cwd / rel).lexically_normal();
+    if (fs::exists(landed.parent_path(), ec) || ec) return "";
+
+    const auto segment = [](const fs::path& p) {
+#ifdef _WIN32
+        return gaia::detail::lowerAscii(p.u8string());
+#else
+        return p.u8string();
+#endif
+    };
+    std::vector<fs::path> relParts;
+    for (const auto& part : rel.lexically_normal()) {
+        if (part.empty() || part == "." || part == "..") return "";
+        relParts.push_back(part);
+    }
+    std::vector<fs::path> cwdParts;
+    for (const auto& part : cwd.relative_path()) {
+        if (!part.empty()) cwdParts.push_back(part);
+    }
+    if (relParts.size() < 2) return "";
+    const size_t most = std::min(relParts.size() - 1, cwdParts.size());
+    for (size_t k = most; k >= 1; --k) {
+        bool repeats = true;
+        for (size_t i = 0; i < k && repeats; ++i) {
+            repeats = segment(relParts[i]) == segment(cwdParts[cwdParts.size() - k + i]);
+        }
+        if (!repeats) continue;
+        fs::path meant = cwd;
+        for (size_t i = k; i < relParts.size(); ++i) meant /= relParts[i];
+        return "Nothing was written: " + path + " repeats the end of the working folder's path (" +
+               cwd.u8string() + "), so it would create " + landed.parent_path().u8string() +
+               ", a folder that doesn't exist. If the file belongs in the working folder, write " +
+               meant.lexically_normal().u8string() + ". If you do want that new subfolder, write again " +
+               "with its absolute path.";
+    }
+    return "";
+}
 
 ToolInfo FileIOTools::fileWrite() {
     ToolInfo info;
@@ -1498,6 +1643,10 @@ json FileIOTools::doFileWrite(const json& args) {
 
         const std::string credential = credentialFileReason(path);
         if (!credential.empty()) return json{{"error", credential}};
+        const std::string protectedWrite = protectedWriteReason(path);
+        if (!protectedWrite.empty()) return json{{"error", protectedWrite}};
+        const std::string repeated = repeatedWorkingFolderReason(path);
+        if (!repeated.empty()) return json{{"error", repeated}};
 
         FileStateTracker& tracker = FileStateTracker::instance();
         bool recreated = false;
@@ -1614,10 +1763,20 @@ json FileIOTools::doFileEdit(const json& args) {
 
         const std::string credential = credentialFileReason(path);
         if (!credential.empty()) return json{{"error", credential}};
+        const std::string protectedWrite = protectedWriteReason(path);
+        if (!protectedWrite.empty()) return json{{"error", protectedWrite}};
 
         std::string content;
         if (!readWholeFile(path, content)) {
             return json{{"error", "Cannot open file: " + path}};
+        }
+        // Non-ASCII text would land as UTF-8 inside a legacy-encoded file, leaving it in two encodings.
+        const bool nonAsciiEdit = std::any_of(newStr.begin(), newStr.end(), [](char c) { return c & 0x80; });
+        std::string probe = nonAsciiEdit ? content : std::string();
+        if (nonAsciiEdit && repairLegacyBytes(probe) > 0) {
+            return json{{"error", path + " is text in a legacy encoding (for example Windows-1252), not UTF-8, so "
+                                      "file_edit can't add non-ASCII text to it. Edit it with a program that names "
+                                      "the encoding, for example Python's open(path, encoding='cp1252')."}};
         }
 
         const LineBreaks breaks = lineBreaksOf(content);
@@ -1748,8 +1907,8 @@ ToolInfo FileIOTools::fileSearch() {
         "Search for files by name pattern and/or content. The pattern supports "
         "glob wildcards (*, ?, [abc], and ** for directories); a pattern "
         "containing '/' is matched against the path relative to the search "
-        "root, otherwise against the file name. Files excluded by .gitignore "
-        "and the .git directory are skipped. Optionally filter by "
+        "root, otherwise against the file name. Files excluded by .gitignore, "
+        ".git/info/exclude, and the .git directory are skipped. Optionally filter by "
         "content_pattern (substring match within file contents).";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {

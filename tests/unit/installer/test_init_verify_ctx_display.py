@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gaia.installer import init_command as init_mod
-from gaia.installer.init_command import InitCommand
+from gaia.installer.init_command import ChatModelChoice, InitCommand
 
 
 @pytest.fixture(autouse=True)
@@ -194,3 +194,41 @@ def test_ctx_check_reports_the_window_a_capped_model_loaded_at():
 def test_ctx_check_reports_verified_when_the_full_window_loaded():
     printed = _run_ctx_check(requested=65536, loaded=65536)
     assert any("Context size verified: 65536 tokens" in p for p in printed)
+
+
+def test_ctx_check_loads_the_chat_model_at_its_own_window():
+    """A GPU chat model is loaded at the window the apps size for it, not a
+    profile-wide one, or they keep init's smaller load for good."""
+    cmd = InitCommand(profile="minimal", yes=True)
+    cmd.console = MagicMock()
+    cmd._chat_choice = ChatModelChoice(
+        model_id="Gemma-4-E4B-it-GGUF", user_set=False, skipped=[]
+    )
+    client_instance = MagicMock()
+    client_instance.health_check.return_value = {"status": "ok"}
+    asked = []
+
+    def _resolve(model=None, device=None, **_kw):
+        asked.append((model, device))
+        return 131072 if model else 65536
+
+    with (
+        patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client_instance),
+        patch("gaia.llm.lemonade_client.resolve_ctx_size", side_effect=_resolve),
+        patch(
+            "gaia.llm.lemonade_client.fit_ctx_to_free_memory",
+            side_effect=lambda _m, ctx, *_a, **_k: ctx,
+        ),
+        patch(
+            "gaia.llm.lemonade_manager.LemonadeManager.ensure_ready", return_value=True
+        ) as ready,
+        patch(
+            "gaia.llm.lemonade_manager.LemonadeManager.get_context_size",
+            return_value=131072,
+        ),
+        patch.object(cmd, "_test_model_inference", return_value=(True, None)),
+    ):
+        cmd._verify_setup()
+
+    assert ready.call_args.kwargs["min_context_size"] == 131072
+    assert ("Gemma-4-E4B-it-GGUF", None) in asked

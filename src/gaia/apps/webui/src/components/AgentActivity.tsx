@@ -23,6 +23,8 @@ import {
     Check,
     File,
     ShieldAlert,
+    ShieldHalf,
+    FolderLock,
     Brain,
     MessageCircleQuestionMark,
     Circle,
@@ -48,24 +50,30 @@ import * as api from '../services/api';
 import { CodeBlock } from './PermissionPrompt';
 import { log } from '../utils/logger';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
+import { useFollowScroll } from '../hooks/useFollowScroll';
 import { StepResult } from './LongContent';
+import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
+import {
+    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, argsAreRows, autoApprovalMode, bareToolName,
+    formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
+    skillName, thoughtLabel, toTimeline,
+    type TimelineItem, type ToolLabels,
+} from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
 import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
+import { warningText } from '../utils/streamSteps';
 import { ensureModel } from '../stores/modelNeededStore';
 import { commandArg } from '../utils/commandArg';
 import './AgentActivity.css';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
 import { eyesPhase, type EyesGlyph, type EyesPhase } from '../utils/gaiaEyes';
+import { serverMessageText } from '../utils/failedTurn';
 import { visibleName, markStrayDirection } from './CalendarApproval';
 
 // ── Tool metadata: friendly names, icons, colors ──────────────────────────
 
-interface ToolMeta {
-    /** "Read file"; a message, so each language says it its own way. */
-    label: MessageRef;
-    /** "Reading file", also the stem of "Reading file failed". */
-    activeLabel: MessageRef;
+interface ToolMeta extends ToolLabels {
     icon: LucideIcon;
 }
 
@@ -162,50 +170,14 @@ for (const name of Object.keys(TOOL_ICON)) {
     }
 }
 
-/** Rows that mark the agent picking up a skill; use_skill is one GAIA adds itself. */
-const SKILL_USE_TOOLS = new Set(['load_skill', 'use_skill']);
-
-// Silent memory reads stay in the background unless they fail; memory writes always show.
-const BACKGROUND_TOOLS = new Set(['recall']);
-
-function isBackgroundStep(step: AgentStep): boolean {
-    return step.type === 'tool' && step.success !== false && BACKGROUND_TOOLS.has(step.tool ?? '');
+function getToolMeta(toolName?: string, mcp?: Pick<AgentStep, 'mcpServerLabel' | 'mcpTool'>): ToolMeta {
+    const bare = toolName ? bareToolName(toolName) : undefined;
+    const icon = toolName?.startsWith('mcp_') ? Globe
+        : bare && Object.prototype.hasOwnProperty.call(TOOL_ICON, bare) ? TOOL_ICON[bare] : Wrench;
+    return { ...getToolLabels(toolName, mcp), icon };
 }
-
-const DEFAULT_TOOL_META: ToolMeta = {
-    label: ref('tool.default.done'), activeLabel: ref('tool.default.active'), icon: Wrench,
-};
-
-const named = (what: string, icon: LucideIcon): ToolMeta => ({
-    label: ref('tool.named.done', { what }), activeLabel: ref('tool.named.active', { what }), icon,
-});
 
 const say = (t: Translate, m: MessageRef) => t(m.ref, m.params);
-
-/** Which connector an MCP call went to, as the server names it. */
-type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool'>;
-
-function getToolMeta(toolName?: string, mcp?: McpIdentity): ToolMeta {
-    if (!toolName) return DEFAULT_TOOL_META;
-    if (toolName.startsWith('mcp_')) {
-        const server = mcp?.mcpServerLabel;
-        if (server) return named(mcp?.mcpTool ? `${server}: ${mcp.mcpTool}` : server, Globe);
-        // Saved turns from before the server named the connector.
-        return { label: ref('tool.mcp.done'), activeLabel: ref('tool.mcp.active'), icon: Globe };
-    }
-    // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
-    const bare = toolName.slice(toolName.lastIndexOf('/') + 1);
-    if (isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
-        return {
-            label: ref(`tool.${bare}.done` as MessageKey),
-            activeLabel: ref(`tool.${bare}.active` as MessageKey),
-            icon: Object.prototype.hasOwnProperty.call(TOOL_ICON, bare) ? TOOL_ICON[bare] : Wrench,
-        };
-    }
-    // A tool with no entry still says what it was, not a bare "Used tool".
-    const words = bare.replace(/[_-]+/g, ' ').trim();
-    return words ? named(words, Wrench) : DEFAULT_TOOL_META;
-}
 
 /** Native gaiacpp tool names mapped to their flagship locale-key counterparts. */
 const NATIVE_TOOL_ALIASES: Record<string, string> = {
@@ -688,6 +660,11 @@ export function formatElapsed(seconds: number): string {
     return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
 }
 
+export {
+    argRows, autoApprovalMode, formatToolLatency, readableListValue, thoughtLabel, toTimeline,
+} from '../utils/agentActivity.core';
+export type { TimelineItem } from '../utils/agentActivity.core';
+
 /** Wall-clock milliseconds, re-rendering once a second while `ticking`. */
 function useNow(ticking: boolean): number {
     const [now, setNow] = useState(() => Date.now());
@@ -700,35 +677,23 @@ function useNow(ticking: boolean): number {
     return now;
 }
 
-/** One stretch of the turn: a note the agent wrote, or the steps between two notes. */
-export type TimelineItem =
-    | { kind: 'note'; row: ActivityRow }
-    | { kind: 'steps'; id: number; rows: ActivityRow[] };
-
-/**
- * Split display rows at the agent's notes, so the turn reads note, steps, note, steps.
- * A note the answer opens with is left out: text written beside a closing call leads the answer.
- */
-export function toTimeline(rows: ActivityRow[], answer = ''): TimelineItem[] {
-    const items: TimelineItem[] = [];
-    for (const row of rows) {
-        if (row.type === 'commentary') {
-            const text = row.detail?.trim();
-            if (text && !answer.trimStart().startsWith(text)) items.push({ kind: 'note', row });
-            continue;
-        }
-        const last = items[items.length - 1];
-        if (last?.kind === 'steps') last.rows.push(row);
-        else items.push({ kind: 'steps', id: row.id, rows: [row] });
-    }
-    return items;
+/** One chip for a group's calls Full access, Auto or Workspace ran without asking, instead of a line before each. */
+function AutoApprovedNote({ rows }: { rows: ActivityRow[] }) {
+    return (
+        <>
+            <AutoApprovedChip rows={rows} mode="full" />
+            <AutoApprovedChip rows={rows} mode="auto" />
+            <AutoApprovedChip rows={rows} mode="workspace" />
+        </>
+    );
 }
 
-/** The skill a skill pickup's narration names. */
-function skillName(row: ActivityRow): string | undefined {
-    if (!SKILL_USE_TOOLS.has(row.tool ?? '')) return undefined;
-    return /:\s*(.+)$/.exec(row.narration ?? '')?.[1]?.trim() || undefined;
-}
+/** Each chip's look and words, by the mode that ran the calls. */
+const APPROVED_CHIP = {
+    full: { Icon: ShieldAlert, label: 'activity.autoApproved', text: 'live.fullAccessAuto' },
+    auto: { Icon: ShieldHalf, label: 'activity.autoModeApproved', text: 'live.autoModeAuto' },
+    workspace: { Icon: FolderLock, label: 'activity.workspaceApproved', text: 'live.workspaceAuto' },
+} as const;
 
 /** Most kinds of step named in a folded run before "and N more". */
 const SUMMARY_KINDS = 3;
@@ -939,6 +904,25 @@ export function thoughtDurations(steps: AgentStep[]): Map<number, number> {
     }
     if (run.length > 0) close();
     return out;
+}
+
+function AutoApprovedChip({ rows, mode }: { rows: ActivityRow[]; mode: keyof typeof APPROVED_CHIP }) {
+    const t = useT();
+    const ran = rows.filter((r) => autoApprovalMode(r) === mode);
+    if (ran.length === 0) return null;
+    const { Icon, label, text } = APPROVED_CHIP[mode];
+    return (
+        <QuietNote
+            className="flow-auto-approved"
+            icon={<Icon size={12} aria-hidden="true" />}
+            label={t.plural(label, ran.length)}
+            text={t(text, { action: '' }).trim()}
+        >
+            <ul>
+                {ran.map((r) => <li key={r.id}>{localizeNarration(t, AUTO_APPROVAL.exec(r.label)?.[2] ?? '')}</li>)}
+            </ul>
+        </QuietNote>
+    );
 }
 
 // ── Component ─────────────────────────────────────────────────────────────
@@ -1208,7 +1192,6 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     const statusRowId = running && toolStatus
         ? [...displaySteps].reverse().find((s) => s.type === 'tool' && s.active)?.id
         : undefined;
-    const filtering = !!toolNameFilter || statusFilter !== 'all';
 
     const toggleTool = useCallback((id: number) => {
         setExpandedTools((prev) => {
@@ -1219,15 +1202,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
         });
     }, []);
 
-    const keep = (row: ActivityRow): boolean => {
-        if (row.type !== 'tool' || !filtering) return true;
-        const needle = toolNameFilter.toLowerCase();
-        if (needle && !row.tool?.toLowerCase().includes(needle)
-            && !toolRowText(row, t).toLowerCase().includes(needle)) return false;
-        if (statusFilter === 'success' && row.success !== true) return false;
-        if (statusFilter === 'error' && row.success !== false) return false;
-        return true;
-    };
+    const keep = (row: ActivityRow): boolean => matchesStepFilter(row, toolNameFilter, statusFilter, t);
 
     const renderRow = (step: ActivityRow, autoNote?: ActivityRow) => {
         if (step.type === 'thinking') {
@@ -1253,7 +1228,10 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
             // While the turn runs, the live checklist below stands in for it.
             return step === livePlan ? null : <PlanChecklist key={step.id} step={step} />;
         }
-        if (step.type === 'status') return step.kept ? <FlowDone key={step.id} step={step} /> : <FlowWarning key={step.id} step={step} />;
+        if (step.type === 'status') {
+            if (autoApprovalMode(step)) return null;
+            return step.kept ? <FlowDone key={step.id} step={step} /> : <FlowWarning key={step.id} step={step} />;
+        }
         if (step.type === 'error') return <FlowError key={step.id} step={step} />;
         if (step.type === 'policy_alert') return <FlowPolicyAlert key={step.id} step={step} />;
         return null;
@@ -1610,11 +1588,14 @@ function isPlanShownLive(row: ActivityRow, livePlan?: ActivityRow): boolean {
 
 function FlowWarning({ step }: { step: AgentStep }) {
     const t = useT();
+    // A saved structured warning (#7116) renders from its key and params, so a
+    // reopened chat reads in the reader's language like the live one did.
+    const text = warningText(step.key, step.params, localizeLiveStatus(t, step.label));
     return (
         <div className="flow-warning" role="status">
             <AlertCircle size={13} />
             {/* An English line the UI has no words for reads left to right, its full stop at the end. */}
-            <span dir="auto">{localizeLiveStatus(t, step.label)}</span>
+            <span dir="auto">{text}</span>
         </div>
     );
 }
@@ -1649,20 +1630,6 @@ function FlowNote({ text }: { text: string }) {
 }
 
 // ── Flow: Reasoning (collapsed unless it is streaming right now) ──────────
-
-/** Live reasoning shorter than this needs no clock. */
-const THINKING_ELAPSED_MIN_MS = 3000;
-
-/** "Thinking · 4s" while it runs, "Thought for 8s" once it is over and its length is known. */
-export function thoughtLabel(live: boolean, durationMs?: number, t: Translate = tEn): string {
-    if (live) {
-        return durationMs != null && durationMs >= THINKING_ELAPSED_MIN_MS
-            ? t('activity.thinkingFor', { time: formatElapsed(durationMs / 1000) })
-            : t('activity.thinking');
-    }
-    if (durationMs == null || durationMs < 1000) return t('activity.thought');
-    return t('activity.thoughtFor', { time: formatElapsed(durationMs / 1000) });
-}
 
 /** Reasoning stays one line, live or done, until the user opens it. */
 function FlowThought({ step, live, durationMs, now, host = false, settled = 'brain' }: { step: AgentStep; live: boolean; durationMs?: number; now: number; host?: boolean; settled?: EyesGlyph }) {
@@ -1899,7 +1866,7 @@ function stepInput(step: ActivityRow): string | undefined {
         if (command) return command;
     }
     // The model's short reason is the row's title, never part of what ran.
-    const all = splitArgs(step.detail);
+    const all = argRows(step.detail);
     const rows = all.filter((r) => r.key !== 'description');
     const command = rows.find((r) => r.key === 'command' || (!r.key && rows.length === 1));
     if (command && isCommand) return command.value;
@@ -2043,7 +2010,7 @@ function FlowError({ step }: { step: AgentStep }) {
     return (
         <div className="flow-error">
             <AlertCircle size={13} />
-            <span dir="auto">{step.detail || step.label || t('activity.errorOccurred')}</span>
+            <span dir="auto">{step.detail ? serverMessageText(t, step.detail) : step.label || t('activity.errorOccurred')}</span>
         </div>
     );
 }
@@ -2177,66 +2144,20 @@ function CommandOutputView({ output }: { output: CommandOutput }) {
 // ── Helpers ───────────────────────────────────────────────────────────────
 
 /** `47031` -> "47.0s", `312.4` -> "312ms", `0.3` -> "<1ms". */
-export function formatToolLatency(ms: number): string {
-    if (ms < 1) return '<1ms';
-    if (ms < 1000) return `${Math.round(ms)}ms`;
-    return `${(ms / 1000).toFixed(1)}s`;
-}
-
-/** `['owner', 'task']` -> "owner, task"; anything else is returned as is. */
-export function readableListValue(value: string): string {
-    const list = /^\[(.*)\]$/s.exec(value);
-    if (!list) return value;
-    const items = list[1].split(/,\s*/).map((v) => v.trim().replace(/^(['"])(.*)\1$/s, '$2'));
-    return items.filter(Boolean).join(', ');
-}
-
-/** `key: value`, where the colon is followed by a space — so `C:\x` is never read as key `C`. */
-const ARG_ROW_RE = /^([A-Za-z_][\w.-]{0,29}):(?:\s+([\s\S]*))?$/;
-
-/** Newline-joined `key: value` lines as rows; a line that starts no new key continues the value above, indentation kept. */
-function argRows(detail: string): { key?: string; value: string }[] {
-    const rows: { key?: string; lines: string[] }[] = [];
-    for (const line of detail.split('\n')) {
-        const row = ARG_ROW_RE.exec(line);
-        const last = rows[rows.length - 1];
-        if (row) rows.push({ key: row[1], lines: [row[2] ?? ''] });
-        else if (last?.key) last.lines.push(line.replace(/^ {2}/, '').trimEnd());
-        else if (line.trim()) rows.push({ lines: [line.trim()] });
-    }
-    return rows.map((r) => ({ key: r.key, value: r.lines.join('\n').trim() }));
-}
-
-function splitArgs(detail: string): { key?: string; value: string }[] {
-    // Split on ", " only where a new `key: ` starts, so a list value stays on one row.
-    return detail.includes('\n')
-        ? argRows(detail)
-        : detail.split(/, (?=[A-Za-z_][\w.-]{0,29}:(?:\s|$))/).filter(Boolean).map((part) => {
-            const row = ARG_ROW_RE.exec(part.trim());
-            return row ? { key: row[1], value: (row[2] ?? '').trim() } : { value: part };
-        });
-}
-
 export function formatArgsDisplay(detail: string): React.ReactNode {
-    const parts = splitArgs(detail);
-
-    if (parts.length <= 1 && !(detail.includes('\n') && parts[0]?.key)) {
+    const rows = argRows(detail);
+    if (!argsAreRows(detail, rows)) {
         return <span className="arg-value">{markStrayDirection(detail)}</span>;
     }
 
     return (
         <div className="args-grid">
-            {parts.map((part, i) => {
-                if (part.key) {
-                    return (
-                        <div key={i} className="arg-row">
-                            <span className="arg-key">{part.key}</span>
-                            <span className="arg-value">{markStrayDirection(readableListValue(part.value))}</span>
-                        </div>
-                    );
-                }
-                return <div key={i} className="arg-row"><span className="arg-value">{markStrayDirection(part.value)}</span></div>;
-            })}
+            {rows.map((row, i) => (
+                <div key={i} className="arg-row">
+                    {row.key !== undefined && <span className="arg-key">{row.key}</span>}
+                    <span className="arg-value">{markStrayDirection(row.value)}</span>
+                </div>
+            ))}
         </div>
     );
 }

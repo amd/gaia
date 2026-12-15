@@ -318,7 +318,7 @@ func (l localRunner) checkBinary(_ context.Context, cfg Config) Row {
 				"right program to run.", found.Unverified, catalog.SentinelName)
 		row.Remedy = Remedy{
 			Action:  "Install it again so the install can finish and verify itself.",
-			Command: catalog.InstallCommand(cfg.AgentID),
+			Command: catalog.InstallCommand,
 			Where:   catalog.AgentDocsURL,
 		}
 		row.Raw = found.Unverified
@@ -414,6 +414,11 @@ func (l localRunner) checkLemonade(ctx context.Context, _ Config) Row {
 	if !isLoopback(base) {
 		return remoteLemonadeDownRow(row, base)
 	}
+	// Starting Lemonade only brings up its standard port, so a chosen local
+	// address on any other port would wait out the whole window for nothing.
+	if env := lemonade.EnvBaseURL(); env != "" && !onLemonadePort(env) {
+		return chosenLemonadeDownRow(row, base)
+	}
 
 	// Installed but stopped is the commonest way to land here, and it is the one
 	// case this screen can resolve by itself. Starting is not installing: an
@@ -490,6 +495,38 @@ func remoteLemonadeDownRow(row Row, base string) Row {
 		Where: lemonadeDocs,
 	}
 	return row
+}
+
+// chosenLemonadeDownRow is the row for a down server LEMONADE_BASE_URL names on
+// this machine at an address a started Lemonade does not listen on.
+func chosenLemonadeDownRow(row Row, base string) Row {
+	row.State = StateFailed
+	row.Disposition = status.DispositionHalt
+	row.Line = "not answering at " + base
+	row.Detail = "LEMONADE_BASE_URL points at a model server you chose. GAIA doesn't " +
+		"start a server at an address you chose, so it cannot bring this one up."
+	row.Remedy = Remedy{
+		Action: "Start the model server at " + base + " the way you usually do, " +
+			"or fix LEMONADE_BASE_URL (unset it to use GAIA's local server). " +
+			"Then press r to re-check.",
+		Where: lemonadeDocs,
+	}
+	return row
+}
+
+// onLemonadePort reports whether a base URL names a port a started Lemonade
+// listens on.
+func onLemonadePort(baseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	for _, p := range lemonade.LocalPorts {
+		if u.Port() == p {
+			return true
+		}
+	}
+	return false
 }
 
 // installServerStep is the Lemonade row's first-run step.
@@ -650,7 +687,7 @@ func checkLocalModelDownloaded(ctx context.Context, base, picked string, row Row
 		return row
 	}
 	for _, m := range models {
-		if strings.EqualFold(strings.TrimPrefix(m.ID, "user."), strings.TrimPrefix(picked, "user.")) {
+		if lemonade.SameLocalID(m.ID, picked) {
 			row.State = StateOK
 			row.Line = "downloaded — chat uses " + picked
 			return row

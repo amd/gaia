@@ -61,16 +61,11 @@ var starters = []starter{
 var skillsDir = userSkillsDir
 
 func userSkillsDir() string {
-	for _, name := range []string{"GAIA_HOME", "GAIA_CONFIG_DIR"} {
-		if dir := strings.TrimSpace(os.Getenv(name)); dir != "" {
-			return filepath.Join(gaiahome.ExpandPath(dir), "skills")
-		}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	home := gaiahome.Dir()
+	if home == "" {
 		return ""
 	}
-	return filepath.Join(home, ".gaia", "skills")
+	return filepath.Join(home, "skills")
 }
 
 // startersWhere is the starters whose skill has() reports, at most four.

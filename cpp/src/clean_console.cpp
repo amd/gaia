@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/clean_console.h"
+#include "gaia/json_utils.h"
 #include "gaia/visible_text.h"
 
 #include <limits>
@@ -161,10 +162,10 @@ void CleanConsole::prettyPrintJson(const json& data,
         printOutputPreview(output);
     }
 
-    // Show tool output preview — MCP format: {"content": [{"type": "text", "text": "..."}]}
-    if (data.contains("content") && data["content"].is_array()) {
-        std::string output;
-        for (const auto& item : data["content"]) {
+    // Show tool output preview — MCP: {"content": "..."} from MCPClient, or a raw content[] array.
+    if (data.contains("content") && (data["content"].is_string() || data["content"].is_array())) {
+        std::string output = data["content"].is_string() ? data["content"].get<std::string>() : "";
+        for (const auto& item : data["content"].is_array() ? data["content"] : json::array()) {
             if (item.is_object() && item.value("type", "") == "text" &&
                 item.contains("text") && item["text"].is_string()) {
                 if (!output.empty()) output += "\n";
@@ -236,7 +237,7 @@ void CleanConsole::printFinalAnswer(const std::string& answer,
         if (jsonEnd != std::string::npos) {
             std::string candidate = answer.substr(jsonStart, jsonEnd - jsonStart + 1);
             try {
-                auto j = json::parse(candidate);
+                auto j = parseBoundedJson(candidate);
                 if (j.is_object()) {
                     // Best case: explicit "answer" field
                     if (j.contains("answer") && j["answer"].is_string()) {
@@ -249,7 +250,7 @@ void CleanConsole::printFinalAnswer(const std::string& answer,
                         fallbackThought = j["thought"].get<std::string>();
                     }
                 }
-            } catch (...) {
+            } catch (const json::exception&) {
                 // Not valid JSON — keep searching
             }
         }

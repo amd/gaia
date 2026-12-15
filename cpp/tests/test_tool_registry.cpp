@@ -622,3 +622,107 @@ TEST_F(ToolRegistryTest, ExecuteToolValidateAndConfirm) {
     registry.executeTool("guarded", json::object());
     EXPECT_TRUE(argsSeenByConfirm.value("sanitized", false));
 }
+
+// ---- Per-call gate ----
+
+class CallGateTest : public ToolRegistryTest {
+protected:
+    json toolArgs;
+    json confirmArgs;
+    int confirms = 0;
+    bool ran = false;
+
+    void registerWebTool() {
+        ToolInfo info;
+        info.name = "web_search";
+        info.description = "Search the web";
+        info.policy = ToolPolicy::ALLOW;
+        info.parameters = {makeParam("query", ToolParamType::STRING, true)};
+        info.callback = [this](const json& a) -> json {
+            ran = true;
+            toolArgs = a;
+            return json{{"status", "success"}};
+        };
+        registry.registerTool(std::move(info));
+    }
+
+    void answer(ToolConfirmResult decision) {
+        registry.setConfirmCallback([this, decision](const std::string&, const json& a) {
+            ++confirms;
+            confirmArgs = a;
+            return decision;
+        });
+    }
+};
+
+TEST_F(CallGateTest, NoteSendsAnAllowedToolToTheCallback) {
+    registerWebTool();
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("private text leaves"); });
+    answer(ToolConfirmResult::ALLOW_ONCE);
+
+    registry.executeTool("web_search", json{{"query", "q"}});
+
+    EXPECT_EQ(confirms, 1);
+    EXPECT_EQ(confirmArgs.value("_risk_note", ""), "private text leaves");
+    EXPECT_EQ(confirmArgs.value("query", ""), "q");
+    ASSERT_TRUE(ran);
+    EXPECT_FALSE(toolArgs.contains("_risk_note"));
+}
+
+TEST_F(CallGateTest, DenyStopsTheGatedCall) {
+    registerWebTool();
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("note"); });
+    answer(ToolConfirmResult::DENY);
+
+    const json result = registry.executeTool("web_search", json{{"query", "q"}});
+
+    EXPECT_EQ(result.value("status", ""), "denied");
+    EXPECT_FALSE(ran);
+}
+
+TEST_F(CallGateTest, AlwaysAllowSavesNoGrant) {
+    registerWebTool();
+    auto store = std::make_shared<AllowedToolsStore>("");
+    registry.setAllowedToolsStore(store);
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("note"); });
+    answer(ToolConfirmResult::ALWAYS_ALLOW);
+
+    registry.executeTool("web_search", json{{"query", "q"}});
+    EXPECT_TRUE(ran);
+    EXPECT_TRUE(store->allAllowed().empty());
+
+    registry.executeTool("web_search", json{{"query", "q2"}});
+    EXPECT_EQ(confirms, 2);
+}
+
+TEST_F(CallGateTest, EmptyNoteLeavesAnAllowedToolUnasked) {
+    registerWebTool();
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string(); });
+    answer(ToolConfirmResult::DENY);
+
+    registry.executeTool("web_search", json{{"query", "q"}});
+
+    EXPECT_EQ(confirms, 0);
+    EXPECT_TRUE(ran);
+}
+
+TEST_F(CallGateTest, NoteWithNoCallbackIsRefused) {
+    registerWebTool();
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("note"); });
+
+    const json result = registry.executeTool("web_search", json{{"query", "q"}});
+
+    EXPECT_EQ(result.value("status", ""), "error");
+    EXPECT_FALSE(ran);
+}
+
+TEST_F(CallGateTest, UnattendedAnswerDoesNotRun) {
+    registerWebTool();
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("note"); });
+    answer(ToolConfirmResult::UNATTENDED);
+
+    const json result = registry.executeTool("web_search", json{{"query", "q"}});
+
+    EXPECT_TRUE(result.value("not_executed", false));
+    EXPECT_FALSE(ran);
+}

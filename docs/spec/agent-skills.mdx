@@ -649,6 +649,11 @@ description nor a body, is still reported as invalid.
 A CLI granted through `shell:execute:<binary>` is not refused before its skill
 is loaded: each call goes to the user's approval prompt instead. The grant is
 pre-approval — loading the skill lets the policy's reads run without a prompt.
+When the model loads such a skill (not a `/<name>` the user typed), the chat
+says which programs it now runs without asking, and the `load_skill` result
+lists them in `command_grants`. While `python`, `python3` or `pytest` is
+granted, "accept edits" no longer covers writing a `.py` file or a pytest
+config file, since the grant would then run it.
 A call outside the policy (`git push`, `gh auth token`) is not covered by any
 grant: it is shown verbatim with a risk note for a one-time approval, with or
 without the skill loaded. One that deletes or discards work stays refused, and

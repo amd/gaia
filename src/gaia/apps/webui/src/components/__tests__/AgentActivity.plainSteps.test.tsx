@@ -672,6 +672,12 @@ describe('timeline review fixes', () => {
         expect(container.querySelector('.flow-tool-thought')).toHaveTextContent(/^Thought for 8s/);
     });
 
+    it('gives a saved stretch with no timestamps no duration, not a span from zero', () => {
+        const steps = [piece(1, 0), piece(2, 0), call(3, 'Reading file: a.txt', { timestamp: 9_000 })];
+
+        expect(thoughtDurations(steps).get(2)).toBeUndefined();
+    });
+
     it('times the reasoning before the answer from the time saved on its last piece', () => {
         const steps = [piece(1, 1_000), piece(2, 2_000, { latencyMs: 6_000 })];
 

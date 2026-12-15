@@ -294,6 +294,48 @@ class TestActivityLines:
         assert result["success"] is True
         assert result["summary"] == "grep exits 1 when nothing matches (exit 1)"
 
+    def test_a_command_step_keeps_the_whole_command_and_all_its_output(self):
+        """The step's one-line detail and five-line summary are not the record."""
+        command = "cd /work/repo && " + " && ".join(
+            f"python3 -m pytest tests/test_{i}.py -x" for i in range(12)
+        )
+        stdout = "\n".join(f"line {i}" for i in range(40)) + "\n"
+        handler = _relay(
+            {"type": "tool_call", "tool": "bash_execute", "args": {"command": command}},
+            {
+                "type": "tool_result",
+                "tool": "bash_execute",
+                "data": {
+                    "stdout": stdout,
+                    "stderr": "warning: slow\n",
+                    "exit_code": 3,
+                    "timed_out": False,
+                    "cwd": "/work/repo",
+                },
+            },
+        )
+
+        assert len(command) > 150
+        assert handler.events[-1]["command_output"] == {
+            "command": command,
+            "stdout": stdout,
+            "stderr": "warning: slow\n",
+            "return_code": 3,
+            "cwd": "/work/repo",
+        }
+
+    def test_another_tools_result_carries_no_command_output(self):
+        handler = _relay(
+            {"type": "tool_call", "tool": "file_read", "args": {"path": "a.py"}},
+            {
+                "type": "tool_result",
+                "tool": "file_read",
+                "data": {"path": "a.py", "lines": 3, "content": "x"},
+            },
+        )
+
+        assert "command_output" not in handler.events[-1]
+
     def test_a_search_result_is_named_as_its_call_was(self):
         handler = _relay(
             {
@@ -368,6 +410,31 @@ class TestActivityLines:
         assert result["data"]["status"] == "denied"
         assert result["summary"] == "Not run (declined earlier)"
         assert "file_write" not in result["summary"]
+
+    def test_a_call_gaiacpp_redirected_itself_is_not_reported_as_the_users_no(self):
+        handler = _relay(
+            {
+                "type": "tool_call",
+                "tool": "bash_execute",
+                "args": {
+                    "command": "python -c \"import pandas; pandas.read_csv('a.csv')\""
+                },
+            },
+            {
+                "type": "tool_result",
+                "tool": "bash_execute",
+                "data": {
+                    "status": "denied",
+                    "declined_by": "agent",
+                    "error": "a.csv has not been read yet: read it with file_read first.",
+                    "executed": False,
+                },
+            },
+        )
+        result = handler.events[-1]
+        assert result["data"]["status"] == "denied"
+        assert result["summary"] == "Not run: GAIA took another route"
+        assert "user" not in result["summary"].lower()
 
 
 @pytest.mark.parametrize(
@@ -596,6 +663,55 @@ def test_index_document_path_arg_is_mapped_to_file_path():
         "index_document",
         python_call,
     )
+
+
+def test_relayed_generate_image_produces_inline_media_card_and_output(
+    tmp_path, monkeypatch
+):
+    import gaia.config as gaia_config
+    from gaia.ui.generated_media import media_card
+    from gaia.ui.turn_summary import TurnLedger
+
+    monkeypatch.setattr(gaia_config, "GAIA_CONFIG_DIR", tmp_path)
+    out_dir = tmp_path / "cache" / "sd" / "images"
+    out_dir.mkdir(parents=True)
+    img = out_dir / "a_cat_SDXL-Turbo_20261128_120000_abcd1234.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+    payload = {
+        "status": "success",
+        "image_path": str(img),
+        "path": str(img),
+        "file_path": str(img),
+        "prompt": "a cat",
+        "model": "SDXL-Turbo",
+        "size": "512x512",
+        "steps": 4,
+        "display_message": f"Saved {img}",
+    }
+    handler = _relay(
+        {"type": "tool_call", "tool": "generate_image", "args": {"prompt": "a cat"}},
+        {"type": "tool_result", "tool": "generate_image", "data": payload},
+    )
+    result = handler.events[-1]
+    assert result["tool"] == "generate_image"
+    assert result["success"] is True
+
+    card = media_card(result, {"prompt": "a cat"})
+    assert card is not None
+    assert card["render"] == "image"
+    assert card["data"]["src"] == f"/api/media/image/{img.name}"
+    assert card["data"]["path"] == str(img.resolve())
+    assert card["data"]["caption"] == "a cat"
+
+    ledger = TurnLedger()
+    ledger.tool_started("generate_image")
+    ledger.tool_args({"prompt": "a cat"})
+    ledger.tool_result(payload, True)
+    summary = ledger.summary(location=None)
+    assert summary["outputs"] == [
+        {"kind": "image", "name": img.name, "path": str(img), "detail": "a cat"}
+    ]
 
 
 class TestDocumentDrafts:

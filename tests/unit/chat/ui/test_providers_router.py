@@ -988,6 +988,47 @@ def test_active_restore_fails_without_a_working_key(client, lemonade, keys, db):
     assert db.get_setting("custom_model") is None
 
 
+def test_a_config_load_failure_is_a_coded_restore_failure(
+    client, lemonade, keys, db, monkeypatch
+):
+    def boom():
+        raise config_mod.GaiaConfigError("config.json is not valid JSON")
+
+    monkeypatch.setattr(config_mod.GaiaConfig, "load", staticmethod(boom))
+    body = client.get("/api/providers/active").json()
+    restore = body["restore"]
+    assert restore["status"] == "failed"
+    assert restore["message"] == (
+        "Your last model was not restored: config.json is not valid JSON. Pick a model."
+    )
+    assert restore["reason_code"] == "config_error"
+    assert restore["reason"] == "config.json is not valid JSON"
+    assert restore["model_id"] is None
+    assert db.get_setting("custom_model") is None
+
+
+def test_a_config_error_checking_the_model_is_a_coded_restore_failure(
+    client, lemonade, keys, db, monkeypatch
+):
+    _write_config({"last_model": "Qwen3-4B-GGUF"})
+
+    def boom(_model):
+        raise config_mod.GaiaConfigError("api_key: expected a string")
+
+    monkeypatch.setattr(providers, "_check_model_available", boom)
+    body = client.get("/api/providers/active").json()
+    restore = body["restore"]
+    assert restore["status"] == "failed"
+    assert restore["message"] == (
+        "Your last model was not restored: api_key: expected a string. Pick a model."
+    )
+    assert restore["reason_code"] == "config_error"
+    assert restore["reason"] == "api_key: expected a string"
+    assert restore["model_id"] == "Qwen3-4B-GGUF"
+    assert restore["model"] == providers.model_label("Qwen3-4B-GGUF")
+    assert db.get_setting("custom_model") is None
+
+
 def test_restore_connects_fireworks_from_an_env_key_on_a_fresh_lemonade(
     client, lemonade, keys, replay, db, monkeypatch
 ):
@@ -1237,6 +1278,72 @@ def test_connect_ignores_gateway_fields_for_fireworks(client, lemonade, keys):
         lemonade.call("POST", "install")["json"]["base_url"]
         == "https://api.fireworks.ai/inference/v1"
     )
+
+
+_CUSTOM_GATEWAY = {
+    "name": "amd",
+    "base_url": "https://gw.example/v1",
+    "auth_header_name": "X-Key",
+    "auth_header_prefix": "Token ",
+    "runtime_key_set": True,
+    "models_discovered": True,
+}
+
+
+def test_provider_summaries_read_only_and_carry_no_secret(client, lemonade, keys):
+    lemonade.cloud["amd"] = dict(_CUSTOM_GATEWAY)
+    keys["stored"]["fireworks"] = KEY
+    resp = client.get("/api/providers/list")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {
+        "providers": [
+            {
+                "id": "local",
+                "name": "Local",
+                "remote": False,
+                "privacy_notice": providers._PRIVACY["local"],
+                "configured": True,
+                "blocked": False,
+                "network": None,
+            },
+            {
+                "id": "fireworks",
+                "name": "Fireworks AI",
+                "remote": True,
+                "privacy_notice": providers._PRIVACY["fireworks"],
+                "configured": False,
+                "blocked": False,
+                "network": None,
+            },
+            {
+                "id": "amd",
+                "name": "AMD LLM Gateway",
+                "remote": True,
+                "privacy_notice": providers._PRIVACY["amd"],
+                "configured": True,
+                "blocked": False,
+                "network": {"reachable": True},
+            },
+        ],
+        "lemonade_error": None,
+    }
+    assert lemonade.paths() == ["system-info", "system-info"]
+    assert keys["ensure"] == []
+    assert KEY not in resp.text and "gw.example" not in resp.text
+
+
+def test_provider_summaries_say_an_unreachable_gateway_without_its_address(
+    client, lemonade, keys, reach
+):
+    lemonade.cloud["amd"] = dict(_CUSTOM_GATEWAY)
+    reach["error"] = _offline()
+    resp = client.get("/api/providers/list")
+    assert resp.status_code == 200, resp.text
+    by_id = {p["id"]: p for p in resp.json()["providers"]}
+    assert by_id["amd"]["network"] == {"reachable": False}
+    assert by_id["local"]["network"] is None
+    assert by_id["fireworks"]["network"] is None
+    assert "llm-api.amd.com" not in resp.text and "gw.example" not in resp.text
 
 
 def test_connect_reports_a_key_the_store_did_not_keep(client, lemonade, keys):
@@ -2115,6 +2222,7 @@ def npu_blocked(lemonade, monkeypatch):
     """Fedora with a Ryzen AI NPU whose locked-memory limit is still 8 MB."""
     monkeypatch.setattr(npu_linux, "_on_linux", lambda: True)
     monkeypatch.setattr(npu_linux, "problems", lambda: list(MEMLOCK))
+    monkeypatch.setattr(npu_linux, "_reported_npu_is_this_pcs", lambda: True)
     lemonade.models = [
         *_CATALOG,
         {"id": _NPU, "downloaded": True, "recipe": "flm", "labels": ["tool-calling"]},

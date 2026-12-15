@@ -6,6 +6,54 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`GET /health` reports `active_runs`.** The number of turns running or
+  waiting on an answer, so GAIA's background service never restarts the agent
+  on another program in the middle of someone's answer.
+- **Workspace access: a chat's folders without asking** (contract 2.35).
+  `POST /v1/gaia/sessions/{session_id}/workspace` and `/query`'s
+  `workspace_folders` turn it on for the given folders: file edits there, and
+  shell commands that start there, run unasked, the commands inside an OS
+  sandbox (bubblewrap, Linux) with no network that can write only those
+  folders, and in them nothing that runs code on its own: hidden files and
+  folders, git's hooks and config and `PATH` folders are read-only, and what a
+  command creates there is set aside into GAIA's home when it exits (what
+  can't be checked or set aside makes the result an error naming it). It hides
+  GAIA's data, credential files and folders, the session sockets and the PC's
+  service sockets (`/run` is emptied). A command
+  that needs the internet asks, and so does everything else, as in ask mode. `commands_ask` says when the sandbox can't run
+  on this PC (no bubblewrap, Windows, macOS), and then those commands ask.
+  Over stdio the `workspace` control verb and `--workspace` do the same for
+  the folder the session was opened in, and the status ping lists the modes the
+  agent offers in `permission_modes`.
+Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
+
+### Changed
+
+- **A project's Claude Code skills load only in a folder you trust.** In an
+  untrusted folder the agent leaves out its `.claude/skills` and ignores the
+  plugins its `.claude/settings.json` or `settings.local.json` turns on, and
+  names the fix: `gaia trust add <folder>`. `GET /v1/gaia/skills` still lists
+  those skills.
+- **Clearing old tool results starts sooner on 16K windows.** gaiacpp now clears in
+  batches of 15% of the window at every size, as gaiapy does, so a long turn with a
+  small model's full tool list no longer overflows before the first batch forms.
+- **gaiacpp stops turning away commands that only glance at a small table.** It
+  still sends a script that works on a small CSV to `file_read` first, but no
+  longer refuses a command that prints the table beside other files, or one that
+  checks a table written earlier in the same turn.
+
+### Fixed
+
+- **gaiacpp gives a hosted model its provider's context window.** A cloud model
+  (`fireworks.…`, `amd.…`, or one Lemonade routes to a provider) now runs at the
+  window Lemonade's catalogue lists for it, so a 200K model gets 200K and a 32K
+  model gets 32K instead of a flat 131,072. 131,072 is used only when the catalogue
+  lists none, and `max_context_tokens` caps it. A window you set still wins.
+
+## [0.3.13]
+
 Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 ### Added
@@ -16,6 +64,79 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 ### Changed
 
+- **The context meter shows what Lemonade holds, during the turn.** `context_usage` now
+  follows every model call, not just the turn's start, and when Lemonade counts the
+  request (its `x_lemonade_context`) `used` is that count, prompt plus reply with any
+  thinking sent back, against the window one request gets on the server. The new
+  `measured` field says so; `thinking` and `other` (chat formatting and what else the
+  estimate cannot itemize) join the parts. Other servers keep the estimate. On a
+  Lemonade that runs requests in parallel, the window GAIA fits a chat to on your own
+  server is one request's share.
+
+### Fixed
+
+- **Work happens in the folder you allow.** Once a chat is granted one of your
+  folders, file search and the shell work there instead of `~/.gaia/documents`.
+- **No repeated keychain prompts on macOS.** The connections vault reads its key
+  from the keychain once per process instead of on every lookup.
+- **A context size picked in Settings sticks.** A reload you start from Settings
+  loads the model at the size Settings shows.
+- **Leftover model servers are cleaned up on Windows.** After Lemonade crashes,
+  every llama-server it left behind is stopped, even on a reused process ID.
+
+## [0.3.12]
+
+Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
+
+### Changed
+
+- **The context meter counts a chat's summary, not the turns it replaced.** Once older
+  turns are summarized, `context_usage` (and `final.context`) measures what the next turn
+  replays: the summary plus the turns after it. The summarized turns are reported in the
+  new `turns_summarized`, not in `turns_hidden`.
+- **Long tool-heavy turns no longer run out of context on local models.** Once a turn's
+  prompt passes half the loaded window, older tool results are archived out of it in one
+  batch, each leaving a stub that names the `read_tool_output` call that reads it back;
+  the latest steps stay whole. On by default for local models in both harnesses
+  (`context_eviction: auto`); `GAIA_EVICT_THRESHOLD`, `GAIA_EVICT_KEEP` and
+  `GAIA_EVICT_MIN_BATCH` set absolute limits instead.
+- **gaiacpp remembers what earlier turns read.** An archived tool result now leaves its
+  key lines in the conversation (the first line, then lines with numbers, headings and
+  declarations), so many follow-up questions need no second read. Earlier turns keep
+  those lines instead of being dropped when a chat outgrows the window. A stored result
+  of a file that has since changed is refused as out of date, so the agent reads the
+  file again. Windows of 16K or less archive in larger batches.
+- **Your own Lemonade keeps its window.** On a Lemonade Server you run yourself, the
+  agent now fits chats to the window the model is loaded with and never reloads your
+  model at its own size.
+
+- **Cloud chats get the provider's window.** A chat on a cloud model used to fit
+  its history to GAIA's 64K local window; it now uses the window the provider
+  lists for the model, up to 256K.
+
+- **A web call carrying private text asks first.** After a request reads mail, memory,
+  past chats, the clipboard, documents, a connected service or a file outside the chat's
+  folders, a search, fetch, typed text or MCP call that holds text from that read (also
+  encoded or split across calls) asks, with the source in `risk_note`. Calls the user's
+  message asked for, text the user typed and Full access never ask; other web calls are
+  unchanged.
+- **Chats can expire.** `chat_retention_days` (off by default) deletes chats, TUI sessions
+  and messaging transcripts older than that many days.
+
+- **More calls ask before they start something that runs later.** The first
+  `browser_open` in a chat that would use a saved sign-in for a site asks once
+  for that site. `download_file` asks before saving a file that runs on its
+  own later (`conftest.py`, `.envrc`, git hooks, `.vscode/tasks.json`, shell
+  profiles). While a loaded skill grants `python` or `pytest`, Accept edits
+  asks before writing `.py` and pytest config files. A message that names the
+  file or address is the approval, and Full access never asks. Loading a skill
+  with command grants now says which programs it runs unasked
+  (`command_grants` in the `load_skill` result).
+- **Browser address checks fail closed.** A navigation whose safety check
+  itself fails is refused with an error instead of loading.
+  `GAIA_BROWSER_ALLOW_PRIVATE` now opens only loopback and private LAN
+  addresses; link-local, multicast and reserved addresses and blocked ports
+  stay refused, and GAIA logs once when it is set.
 - **Six more tools ask before they run.** `take_screenshot`, `read_clipboard`,
   `write_clipboard`, `list_windows`, `open_url` and `search_documentation` now
   need approval when GAIA starts them on its own, and are refused where nobody
@@ -35,6 +156,10 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 ### Fixed
 
+- **Light mode summarizes long chats too.** It used to drop a long chat's
+  oldest turns, so the small PCs that pick it forgot early facts. Older turns
+  are now folded into a summary in every harness mode, at the cost of an
+  occasional summary call; `history_compaction` still turns it off.
 - **`GET /v1/gaia/init` no longer calls a running Lemonade "not reachable".**
   A server that answers its model list with an error, such as a 401 from a
   mismatched `LEMONADE_API_KEY`, is reported as running, with the HTTP status
@@ -53,6 +178,12 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
   default and never in Light mode; `history_compaction` in
   `~/.gaia/config.json` (Settings › Memory in the Agent UI) turns it off, and
   `GAIA_HISTORY_COMPACTION=on|off` overrides both.
+- **`gaiapy -p` runs one headless turn on the Python agent.** `gaia -p` now
+  runs the native `gaiacpp`, so the Python agent's binary takes `-p` (or
+  `--print`) itself, with every `gaia -p` flag that isn't `gaiacpp`'s own
+  (`--mcp-config`, `--config`, `--cwd` and the like). It is the same as
+  `gaia -p --harness gaiapy`. Any other argv selects the stdio or HTTP
+  transport as before.
 
 ## [0.3.10]
 

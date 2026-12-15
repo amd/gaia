@@ -22,8 +22,11 @@ namespace gaia {
 enum class TextKind { Utf8, Utf16, LegacyEncoding, Binary };
 GAIA_API TextKind textKind(const std::string& head);
 
-/// textKind(head) == TextKind::Binary.
-GAIA_API bool looksBinary(const std::string& head);
+/// UTF-16 text as UTF-8; the byte order comes from the mark, else from which bytes are NUL.
+GAIA_API std::string utf16ToUtf8(const std::string& raw);
+
+/// Text as file_read shows it: UTF-16 and Western Windows-1252 decoded to UTF-8, anything else as is.
+GAIA_API std::string decodeLegacyText(const std::string& raw);
 
 /// A path as a comparable key: the filesystem's own spelling, case-folded on Windows.
 GAIA_API std::string pathKey(const std::filesystem::path& p);
@@ -38,6 +41,13 @@ GAIA_API bool shadowsAProgram(const std::filesystem::path& target, const std::st
 /// or on Windows a file that shadows a program on PATH. The one rule for "always" folder
 /// grants and for accept-edits.
 GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);
+
+/// Why the agent may never write `path`, or "" when it may: a file that runs on its own later
+/// (a shell or PowerShell profile, .gitconfig, crontab, anything in a .git folder, an autostart,
+/// systemd user, LaunchAgents or Startup folder) or one that decides what GAIA may do (its
+/// config, policy, MCP servers, permissions, skills and connectors, and gaiacpp's settings
+/// file). Judged as written and once links are resolved. No approval or Full access lifts it.
+GAIA_API std::string protectedWriteReason(const std::string& path);
 
 /// Tracks the content hash of every file an agent has read, so a later write
 /// can tell "the model is editing what it saw" from "the file moved under it".
@@ -87,10 +97,6 @@ public:
     /// Record contents an agent has just written for `path`. Identical to
     /// recordRead() but named for the call site so intent stays readable.
     void recordWrite(const std::string& path, const std::string& contents);
-
-    /// Hash the file on disk (streamed, so a huge file costs bounded memory)
-    /// and record it. Returns the hash, or "" when the file is unreadable.
-    std::string recordFromDisk(const std::string& path);
 
     /// Record an already-computed hash. Use this when the caller hashed the
     /// same bytes it acted on — re-reading the file to hash it would open a

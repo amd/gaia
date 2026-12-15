@@ -39,6 +39,10 @@ export interface AgentStep {
     type: 'thinking' | 'commentary' | 'tool' | 'plan' | 'status' | 'error' | 'policy_alert';
     /** Short label shown in collapsed view. */
     label: string;
+    /** Localized warning message key (for type='warning'). */
+    key?: string;
+    /** Interpolation params for `key` (for type='warning'). */
+    params?: Record<string, string>;
     /** Detailed content shown when expanded. */
     detail?: string;
     /** Tool name (for type='tool'). */

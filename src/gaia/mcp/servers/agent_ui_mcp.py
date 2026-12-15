@@ -19,7 +19,7 @@ import os
 import sys
 import tempfile
 import webbrowser
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 
 import requests
@@ -28,10 +28,14 @@ from gaia.credential_shapes import redact_file_content
 from gaia.logger import route_console_logging_to_stderr
 from gaia.mcp.ports import AGENT_UI_MCP_PORT
 from gaia.mcp.servers.agent_ui_control import (
+    LOCAL_TOKEN_FILE,
     REMOTE_TOKEN_ENV,
     RemoteBindError,
     TurnRegistry,
-    loopback_app,
+    guarded_loopback_app,
+    is_loopback_host,
+    local_bearer_token,
+    print_token_hint,
     remote_app,
     remote_token,
 )
@@ -52,6 +56,21 @@ logger = logging.getLogger(__name__)
 
 # Default GAIA Agent UI backend URL
 DEFAULT_BACKEND = f"http://localhost:{AGENT_UI_PORT}"
+
+
+_screenshot_dir: Optional[str] = None
+
+
+def _private_screenshot_dir() -> str:
+    """This process's own owner-only folder for screenshots, made on first use.
+
+    A fixed folder in the shared temp directory could be made in advance by
+    another account on the PC, which could then read the captures.
+    """
+    global _screenshot_dir
+    if _screenshot_dir is None or not os.path.isdir(_screenshot_dir):
+        _screenshot_dir = tempfile.mkdtemp(prefix="gaia_screenshots_")
+    return _screenshot_dir
 
 
 def _screenshot_window_titles(backend_url: str) -> List[str]:
@@ -904,9 +923,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
             # Save as compressed JPEG
             if not output_path:
-                tmp_dir = os.path.join(tempfile.gettempdir(), "gaia_screenshots")
-                os.makedirs(tmp_dir, exist_ok=True)
-                output_path = os.path.join(tmp_dir, "screenshot.jpg")
+                output_path = os.path.join(_private_screenshot_dir(), "screenshot.jpg")
 
             img.save(output_path, format="JPEG", quality=quality, optimize=True)
             final_w, final_h = img.size
@@ -1210,32 +1227,43 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
     return mcp
 
 
-def http_bind_token(host: str, allow_remote: bool) -> Optional[str]:
-    """Check an HTTP bind up front; the bearer token a remote bind needs.
+def http_bind_token(host: str, allow_remote: bool) -> Tuple[str, str]:
+    """Check an HTTP bind up front; the bearer token it requires, and its source.
 
-    Raises :class:`RemoteBindError` for a non-loopback host without
-    ``--allow-remote`` and a token in ``GAIA_AGENT_UI_MCP_TOKEN``.
+    Every HTTP bind needs a token, since any local process can reach loopback.
+    A loopback bind uses ``GAIA_AGENT_UI_MCP_TOKEN`` when set, else a token
+    GAIA generates owner-only in its home folder. A non-loopback bind raises
+    :class:`RemoteBindError` unless ``--allow-remote`` is given and that
+    variable holds the token.
     """
-    return remote_token(host, allow_remote, os.environ.get(REMOTE_TOKEN_ENV))
+    if is_loopback_host(host):
+        return local_bearer_token(REMOTE_TOKEN_ENV, LOCAL_TOKEN_FILE)
+    return (
+        remote_token(host, allow_remote, os.environ.get(REMOTE_TOKEN_ENV)),
+        f"${REMOTE_TOKEN_ENV}",
+    )
 
 
-def run_http(
-    mcp: "MCPServer", host: str, port: int, token: Optional[str] = None
-) -> None:
-    """Serve over streamable HTTP, refusing any request a web page sends.
+def run_http(mcp: "MCPServer", host: str, port: int, token: str) -> None:
+    """Serve over streamable HTTP, token-guarded, refusing any web page.
 
     This server can answer permission prompts, so the SDK's default -- which
-    trusts any ``http://localhost:*`` origin -- is too loose, and a
-    non-loopback bind is served only with a bearer token.
+    trusts any ``http://localhost:*`` origin and any local caller -- is too
+    loose. A non-loopback bind additionally drops the Host pin, because LAN
+    clients address the machine by its own name.
     """
     import uvicorn
 
-    if token:
-        uvicorn.run(remote_app(mcp, host, token), host=host, port=port)
-        return
-    remote_token(host, False, None)  # loopback only without a token
+    if not token:
+        raise RemoteBindError(
+            "Refusing to serve HTTP without a bearer token: any local process "
+            "could drive the Agent UI. Get one from http_bind_token()."
+        )
     # Not mcp.run(): its own uvicorn can't arm the listener guard.
-    uvicorn.run(loopback_app(mcp, host), host=host, port=port)
+    if is_loopback_host(host):
+        uvicorn.run(guarded_loopback_app(mcp, host, token), host=host, port=port)
+    else:
+        uvicorn.run(remote_app(mcp, host, token), host=host, port=port)
 
 
 def main():
@@ -1271,10 +1299,10 @@ def main():
     )
     args = parser.parse_args()
 
-    token = None
+    token = source = None
     if not args.stdio:
         try:
-            token = http_bind_token(args.host, args.allow_remote)
+            token, source = http_bind_token(args.host, args.allow_remote)
         except RemoteBindError as e:
             print(f"Error: {e}", file=sys.stderr)
             raise SystemExit(2) from e
@@ -1290,6 +1318,7 @@ def main():
         print("\n🚀 GAIA Agent UI MCP Server")
         print(f"   Backend: {args.backend}")
         print(f"   MCP: http://{args.host}:{args.port}/mcp")
+        print_token_hint(source)
         try:
             tool_count = len(
                 mcp._tool_manager._tools

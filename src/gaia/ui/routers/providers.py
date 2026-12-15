@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 import requests
@@ -48,7 +48,15 @@ from gaia.logger import get_logger
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
-from ..security import require_ui_header, via_tunnel
+from ..local_models import DOWNLOADED, LOADED, NOT_DOWNLOADED
+from ..models import DownloadProgress, WireModel
+from ..security import (
+    on_device_listener,
+    refuse_on_device_listener,
+    require_ui_header,
+    via_tunnel,
+)
+from .spending import PriceCard
 
 logger = get_logger(__name__)
 
@@ -514,19 +522,22 @@ def _gateway_check_applies() -> bool:
     return local and not urllib.request.getproxies()
 
 
-def _with_network(view: Dict[str, Any]) -> Dict[str, Any]:
-    """Say whether the AMD gateway can be reached, before anyone picks it."""
+def _gateway_network(base_url: Optional[str]) -> Dict[str, Any]:
+    """Whether the AMD gateway can be reached, and why not; ``None`` when unchecked."""
     from gaia.llm.gateway import GatewayUnreachable
 
     if not _gateway_check_applies():
-        view["network"] = {"reachable": None, "detail": None}
-        return view
+        return {"reachable": None, "detail": None}
     try:
-        check_gateway_reachable(view.get("base_url"))
+        check_gateway_reachable(base_url)
     except (GatewayUnreachable, ValueError) as e:
-        view["network"] = {"reachable": False, "detail": str(e)}
-    else:
-        view["network"] = {"reachable": True, "detail": None}
+        return {"reachable": False, "detail": str(e)}
+    return {"reachable": True, "detail": None}
+
+
+def _with_network(view: Dict[str, Any]) -> Dict[str, Any]:
+    """Say whether the AMD gateway can be reached, before anyone picks it."""
+    view["network"] = _gateway_network(view.get("base_url"))
     return view
 
 
@@ -558,6 +569,7 @@ def _suggested_local_models() -> set:
 def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str, Any]]:
     """Chat models for *provider*; *offer_optional* adds the optional ones that fit."""
     from gaia.installer import model_choice
+    from gaia.llm.backend_support import recipe_untested
     from gaia.llm.lemonade_client import (
         NPU_MODEL_LADDER,
         _model_ids_match,
@@ -582,6 +594,9 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
     added = _added_models() if provider == LOCAL else []
     offered += [e["id"] for e in added]
     npu_kept = [*NPU_MODEL_LADDER, *offered, *_last_local_model()]
+    experimental, saved = (
+        _untested_engines_offered() if provider == LOCAL else (True, [])
+    )
     out: List[Dict[str, Any]] = []
     for m in listed:
         model_id = str(m.get("id") or "")
@@ -599,6 +614,13 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 _model_ids_match(model_id, k) for k in npu_kept
             ):
                 continue
+            # Setup's rule: an untested engine only when asked for, or already chosen.
+            if not model_choice.is_chat_catalog_entry(
+                m,
+                experimental=experimental
+                or any(_model_ids_match(model_id, k) for k in saved),
+            ):
+                continue
         elif not model_id.startswith(f"{provider}."):
             continue
         ranked = rank(model_id)
@@ -609,6 +631,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 "downloaded": bool(m.get("downloaded")) or is_cloud,
                 "labels": list(m.get("labels") or []),
                 "recipe": m.get("recipe"),
+                "backend_untested": provider == LOCAL and recipe_untested(m),
                 "size_gb": model_choice.download_size_gb(model_id, m.get("size")),
                 "rank": ranked[0] if ranked else None,
                 "note": ranked[1].note if ranked else None,
@@ -632,6 +655,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                     "labels": [],
                     "recipe": (req.recipe if req else None)
                     or ("flm" if runs_on_npu(model_id) else None),
+                    "backend_untested": False,
                     "size_gb": model_choice.download_size_gb(model_id, None),
                     "rank": None,
                     "note": None,
@@ -697,6 +721,22 @@ def _last_local_model() -> List[str]:
         logger.warning("Listing models without the one last used: %s", e)
         return []
     return [last] if last else []
+
+
+def _untested_engines_offered() -> Tuple[bool, List[str]]:
+    """The Experimental backends switch, and the models the user already chose.
+
+    An unreadable config.json offers neither: the active view reports it.
+    """
+    from gaia.config import GaiaConfigError
+    from gaia.installer import model_choice
+    from gaia.llm.backend_support import experimental_backends_on
+
+    try:
+        return experimental_backends_on(), model_choice.saved_chat_models()
+    except GaiaConfigError as e:
+        logger.warning("Listing only tested engines: %s", e)
+        return False, []
 
 
 def _added_models() -> List[Dict[str, Any]]:
@@ -1038,6 +1078,7 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
             return _restore_result
         from gaia.config import GaiaConfig, GaiaConfigError
 
+        last = ""
         try:
             from . import harness as features
 
@@ -1048,6 +1089,10 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
             _restore_result = {
                 "status": "failed",
                 "message": f"Your last model was not restored: {e}. Pick a model.",
+                "model": model_label(last) if last else None,
+                "reason": str(e),
+                "reason_code": "config_error",
+                "model_id": last or None,
             }
             return _restore_result
         if not last:
@@ -1064,6 +1109,10 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
             _restore_result = {
                 "status": "failed",
                 "message": f"Your last model was not restored: {e}. Pick a model.",
+                "model": model_label(last),
+                "reason": str(e),
+                "reason_code": "config_error",
+                "model_id": last,
             }
             return _restore_result
         if reason is None:
@@ -1114,6 +1163,307 @@ def reset_restore_state() -> None:
         _pending_context_reload.clear()
 
 
+# ── Response shapes ────────────────────────────────────────────────────────
+
+_Number = Union[int, float]
+# Built-ins plus any OpenAI-compatible provider the user added.
+_ProviderId = str
+
+
+class ProviderNetwork(WireModel):
+    """Whether the AMD gateway's host can be reached; None when not checked."""
+
+    reachable: Optional[bool]
+    detail: Optional[str]
+
+
+class ProviderView(WireModel):
+    """A provider and its connection state; Local carries only the first four fields."""
+
+    id: _ProviderId
+    name: str
+    remote: bool
+    privacy_notice: str
+    registered: Optional[bool] = None
+    blocked: Optional[bool] = None
+    blocked_reason: Optional[str] = None
+    key_source: Optional[Literal["stored", "environment", "lemonade"]] = None
+    key_hint: Optional[str] = None
+    key_state: Optional[Literal["read", KEY_WAITING, KEY_LOCKED]] = None
+    key_message: Optional[str] = None
+    models_discovered: Optional[bool] = None
+    known_models: Optional[bool] = None
+    env_var: Optional[str] = None
+    key_from_gaia_env: Optional[bool] = None
+    base_url: Optional[str] = None
+    error: Optional[str] = None
+    network: Optional[ProviderNetwork] = None
+
+
+class ProviderActiveView(WireModel):
+    """The model new turns run, and where a new chat would be answered."""
+
+    provider: _ProviderId
+    model: Optional[str]
+    display_name: Optional[str]
+    label: Optional[str]
+    remote: bool
+    provider_name: Optional[str]
+    is_default: bool
+    config_error: Optional[str]
+    inference_remote: Optional[bool] = None
+    inference_description: Optional[str] = None
+
+
+class ProviderListResponse(WireModel):
+    """Every provider with its connection state, and the active model."""
+
+    providers: List[ProviderView]
+    active: ProviderActiveView
+    lemonade_error: Optional[str]
+
+
+class ProviderRestoreNotice(WireModel):
+    """Whether last run's model was restored; ``retry`` is set only on a failure."""
+
+    status: Literal["failed", "none", "restored", "pending"]
+    message: Optional[str]
+    retry: Optional[bool] = None
+
+
+class ActiveModelResponse(ProviderActiveView):
+    """The active model, whether it is downloaded, and the restore notice."""
+
+    downloaded: Optional[bool]
+    restore: ProviderRestoreNotice
+
+
+class ProviderConnectResponse(ProviderView):
+    """The connected provider, and whether its key was kept."""
+
+    remembered: bool
+    remember_error: Optional[str]
+
+
+class ProviderKeyForgotten(WireModel):
+    """Whether a stored key was removed."""
+
+    removed: bool
+
+
+class ProviderKeyStoreRetry(WireModel):
+    """Acknowledges that the next key read may ask the OS again."""
+
+    retrying: bool
+
+
+class ProviderPlacement(WireModel):
+    """Device and backend a model runs on, reported or expected."""
+
+    device: Optional[str]
+    backend: Optional[str]
+    label: Optional[str]
+    source: Optional[Literal["reported", "expected"]]
+    warning: Optional[str]
+
+
+class ProviderNpuProblem(WireModel):
+    """Something that keeps the NPU from running a model, and its fix."""
+
+    code: str
+    title: str
+    fix: str
+    params: Dict[str, str]
+
+
+class ProviderModelEntry(WireModel):
+    """A chat model; the local-only fields are absent from cloud lists."""
+
+    id: str
+    context_length: Optional[int]
+    downloaded: bool
+    labels: List[str]
+    recipe: Optional[str]
+    size_gb: Optional[_Number]
+    rank: Optional[int]
+    note: Optional[str]
+    evidence: Optional[str]
+    price: Optional[PriceCard]
+    custom: bool
+    source_url: Optional[str]
+    display_name: Optional[str] = None
+    state: Optional[Literal[LOADED, DOWNLOADED, NOT_DOWNLOADED]] = None
+    placement: Optional[ProviderPlacement] = None
+    fits: Optional[bool] = None
+    available: Optional[bool] = None
+    unavailable_reason: Optional[str] = None
+    npu_problems: Optional[List[ProviderNpuProblem]] = None
+    tokens_per_second: Optional[float] = None
+    download_progress: Optional[DownloadProgress] = None
+
+
+class ProviderModelsResponse(WireModel):
+    """A provider's chat models; ``blocked`` marks cloud under Local only, and the
+    memory fields come with the local list."""
+
+    provider: _ProviderId
+    models: List[ProviderModelEntry]
+    blocked: Optional[bool] = None
+    blocked_reason: Optional[str] = None
+    memory_gb: Optional[float] = None
+    memory_source: Optional[str] = None
+    capacity_error: Optional[str] = None
+
+
+class LocalContextView(WireModel):
+    """The context sizes a model may use on this PC, and the one in force."""
+
+    model: str
+    display_name: str
+    chosen: Optional[int]
+    automatic: int
+    min: Optional[int]
+    max_fit: Optional[int]
+    options: List[int]
+    loaded_ctx: Optional[int]
+    memory_source: str
+    note: Optional[str]
+
+
+class LocalContextReload(WireModel):
+    """Whether saving a size reloaded the loaded model, and why not."""
+
+    started: bool
+    reason: Optional[
+        Literal["already_loaded", "not_gaias_server", "warm_up", "busy", "restarting"]
+    ]
+
+
+class LocalContextResponse(LocalContextView):
+    """The saved context view; ``reload`` is None when the model isn't loaded."""
+
+    reload: Optional[LocalContextReload]
+
+
+class CustomModelCheck(WireModel):
+    """One thing verified about a pasted link."""
+
+    id: str
+    label: str
+    ok: bool
+    detail: str
+
+
+class CustomModelVariant(WireModel):
+    """One quantization of a pasted model and whether it fits."""
+
+    quant: str
+    file: str
+    size_gb: float
+    fits: bool
+    reason: Optional[str]
+
+
+class CustomModelReport(WireModel):
+    """What checking a pasted link found; the model fields are set once it is read."""
+
+    ok: bool
+    url: str
+    checks: List[CustomModelCheck]
+    warnings: List[str]
+    variants: List[CustomModelVariant]
+    error: Optional[str]
+    repo: Optional[str] = None
+    llamacpp_version: Optional[str] = None
+    flm_version: Optional[str] = None
+    architecture: Optional[str] = None
+    model_id: Optional[str] = None
+    display_name: Optional[str] = None
+    quant: Optional[str] = None
+    file: Optional[str] = None
+    checkpoint: Optional[str] = None
+    recipe: Optional[str] = None
+    mmproj: Optional[str] = None
+    vision: Optional[bool] = None
+    reasoning: Optional[bool] = None
+    tool_calling: Optional[bool] = None
+    size_gb: Optional[_Number] = None
+    context_length: Optional[int] = None
+
+
+class CustomModelEntry(WireModel):
+    """A model the user added from a link, as saved in config.json."""
+
+    id: str
+    display_name: str
+    checkpoint: str
+    recipe: str
+    mmproj: Optional[str]
+    vision: bool
+    reasoning: bool
+    tool_calling: bool
+    size_gb: Optional[_Number]
+    architecture: Optional[str]
+    context_length: Optional[int]
+    source_url: str
+    added_at: int
+
+
+class CustomModelAdded(WireModel):
+    """The saved model and the check that passed it."""
+
+    model: CustomModelEntry
+    report: CustomModelReport
+
+
+class CustomModelRemoved(WireModel):
+    """The removed model, and the config keys that pointed at it and were cleared."""
+
+    removed: str
+    display_name: str
+    cleared: List[Literal["default_model", "last_model"]]
+
+
+class LocalMemoryView(WireModel):
+    """Total and free memory of the pool models load into, and this model's share."""
+
+    source: str
+    total_gb: float
+    free_gb: Optional[float]
+    model_gb: Optional[float]
+
+
+class LocalStatusResponse(WireModel):
+    """Live state of the local model server and its chat model."""
+
+    state: Literal["stopped", "idle", "warming", "loaded"]
+    active_model: Optional[str]
+    active_display_name: Optional[str]
+    active_remote: bool
+    model: Optional[str]
+    display_name: Optional[str]
+    placement: Optional[ProviderPlacement]
+    ctx_size: Optional[int]
+    memory: Optional[LocalMemoryView]
+    memory_error: Optional[str]
+    error: Optional[str]
+    error_detail: Optional[str]
+    base_url: Optional[str]
+    owner: Optional[Literal["gaia", "user", "remote"]]
+    busy: bool
+    busy_reason: Optional[Literal["warm_up", "request"]]
+    restarting: bool
+    restart_error: Optional[str]
+
+
+class LocalRestartResponse(WireModel):
+    """A restart was started, and whether it also starts the stopped server."""
+
+    status: Literal["restarting"]
+    model: str
+    starting_server: bool
+
+
 # ── Routes ─────────────────────────────────────────────────────────────────
 
 
@@ -1139,7 +1489,12 @@ def _known(provider: str) -> None:
 
 
 # Re-sends a stored key to Lemonade, so a cross-site GET must not reach it.
-@router.get("/api/providers", dependencies=[Depends(require_ui_header)])
+@router.get(
+    "/api/providers",
+    dependencies=[Depends(require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=ProviderListResponse,
+    response_model_exclude_unset=True,
+)
 def list_providers(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     """Every provider with its connection state, and the active model."""
     from gaia.connectors.credential_wait import (
@@ -1188,6 +1543,74 @@ def list_providers(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
         "active": _active_view(db),
         "lemonade_error": lemonade_error,
     }
+
+
+class ProviderSummaryNetwork(BaseModel):
+    """``reachable`` is None when the check doesn't apply to this PC."""
+
+    reachable: Optional[bool]
+
+
+class ProviderSummary(BaseModel):
+    """A provider as a paired device may see it: no key, key hint or address."""
+
+    id: str
+    name: str
+    remote: bool
+    privacy_notice: str
+    #: Lemonade has it registered and it lists models; always true for local.
+    configured: bool
+    #: Local only is on, so this cloud provider can't be used.
+    blocked: bool
+    #: AMD only: whether its gateway answers; no detail, which can name the address.
+    network: Optional[ProviderSummaryNetwork] = None
+
+
+class ProviderSummaryList(BaseModel):
+    providers: List[ProviderSummary]
+    #: Set when Lemonade could not be read; cloud providers then show unconfigured.
+    lemonade_error: Optional[str] = None
+
+
+@router.get(
+    "/api/providers/list",
+    response_model=ProviderSummaryList,
+    dependencies=[Depends(require_ui_header)],
+)
+def list_provider_summaries() -> Dict[str, Any]:
+    """Every provider and whether it is set up, with no key or address."""
+    entries: Dict[str, Optional[Dict[str, Any]]] = {}
+    lemonade_error = None
+    try:
+        for provider in (FIREWORKS, AMD):
+            entries[provider] = _cloud_entry(provider)
+    except ProviderError as e:
+        lemonade_error = str(e)
+    blocked = cloud_blocked()
+    summaries = []
+    for provider in PROVIDER_IDS:
+        entry = entries.get(provider)
+        summaries.append(
+            {
+                "id": provider,
+                "name": _NAMES[provider],
+                "remote": provider != LOCAL,
+                "privacy_notice": _PRIVACY[provider],
+                "configured": provider == LOCAL
+                or bool(entry and entry.get("models_discovered")),
+                "blocked": provider != LOCAL and blocked,
+                "network": (
+                    {
+                        "reachable": _gateway_network(
+                            entry.get("base_url") if entry else None
+                        )["reachable"]
+                    }
+                    if provider == AMD
+                    else None
+                ),
+            }
+        )
+    return {"providers": summaries, "lemonade_error": lemonade_error}
 
 
 def _needs_key(
@@ -1250,7 +1673,12 @@ def _install(provider: str, body: "ConnectRequest") -> None:
 
 
 # Can restore and persist the last model, so a cross-site GET must not reach it.
-@router.get("/api/providers/active", dependencies=[Depends(require_ui_header)])
+@router.get(
+    "/api/providers/active",
+    dependencies=[Depends(require_ui_header)],
+    response_model=ActiveModelResponse,
+    response_model_exclude_unset=True,
+)
 def active_model(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     """The model new turns run, plus the once-per-run restore notice."""
     restore = restore_last_model(db)
@@ -1288,11 +1716,21 @@ class ConnectRequest(BaseModel):
     auth_header_prefix: Optional[str] = None
 
 
-@router.post("/api/providers/{provider}/connect")
+@router.post(
+    "/api/providers/{provider}/connect",
+    response_model=ProviderConnectResponse,
+    response_model_exclude_unset=True,
+)
 def connect_provider(
     provider: str, body: ConnectRequest, request: Request
 ) -> Dict[str, Any]:
     """Register the provider and hand Lemonade the key; keep a key that works."""
+    if on_device_listener(request) and body.model_fields_set:
+        raise HTTPException(
+            status_code=403,
+            detail="A paired device reconnects with what the PC saved. Enter "
+            "keys and connection settings on the PC running GAIA.",
+        )
     # A new key gets its own settle window.
     _key_settle_started.pop(provider, None)
     from gaia.llm.cloud_keys import CloudKeyError, ensure_authenticated, remember_key
@@ -1530,7 +1968,12 @@ def _connect_on_users_server(provider: str) -> Dict[str, Any]:
     }
 
 
-@router.delete("/api/providers/{provider}/key")
+@router.delete(
+    "/api/providers/{provider}/key",
+    response_model=ProviderKeyForgotten,
+    response_model_exclude_unset=True,
+    dependencies=[Depends(refuse_on_device_listener)],
+)
 def forget_provider_key(provider: str) -> Dict[str, Any]:
     """Clear the key from Lemonade and from the OS credential store."""
     from gaia.connectors.credential_wait import discard
@@ -1751,7 +2194,10 @@ def remove_provider(
 
 
 @router.post(
-    "/api/providers/key-store/retry", dependencies=[Depends(require_ui_header)]
+    "/api/providers/key-store/retry",
+    dependencies=[Depends(require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=ProviderKeyStoreRetry,
+    response_model_exclude_unset=True,
 )
 def retry_key_store() -> Dict[str, Any]:
     """Let the next read ask the OS to unlock the key store again (Try again)."""
@@ -1761,7 +2207,11 @@ def retry_key_store() -> Dict[str, Any]:
     return {"retrying": True}
 
 
-@router.get("/api/providers/{provider}/models")
+@router.get(
+    "/api/providers/{provider}/models",
+    response_model=ProviderModelsResponse,
+    response_model_exclude_unset=True,
+)
 def provider_models(
     provider: str, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:
@@ -2022,7 +2472,11 @@ class SelectModelRequest(BaseModel):
     model: str
 
 
-@router.post("/api/providers/select")
+@router.post(
+    "/api/providers/select",
+    response_model=ProviderActiveView,
+    response_model_exclude_unset=True,
+)
 def select_model(
     body: SelectModelRequest, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:
@@ -2165,12 +2619,12 @@ def refuse_blocked_cloud_model(model_id: str) -> None:
 
 def _loaded_ctx(health: Dict[str, Any], model_id: str) -> Optional[int]:
     from gaia.llm.model_device import find_loaded, loaded_entries
+    from gaia.llm.model_server_info import entry_ctx_size
 
     entry = find_loaded(loaded_entries(health), model_id)
     if entry is None:
         return None
-    ctx = (entry.get("recipe_options") or {}).get("ctx_size")
-    return ctx if isinstance(ctx, int) and ctx > 0 else None
+    return entry_ctx_size(entry)
 
 
 _CLOUD_CONTEXT_DETAIL = (
@@ -2238,11 +2692,15 @@ def _context_view(model_id: str) -> Dict[str, Any]:
     # A model GAIA has no entry for loads at its device's flat window.
     flat = npu_default_ctx(model_id) if runs_on_npu(model_id) else GPU_CTX_SIZE
     name = display_name(model_id)
+    automatic = span["automatic"] if span else flat
+    # GAIA doesn't reload on the user's server, so the loaded window is the one in force.
+    if loaded_ctx and chosen is None and _uses_users_server():
+        automatic = loaded_ctx
     return {
         "model": model_id,
         "display_name": name,
         "chosen": chosen,
-        "automatic": span["automatic"] if span else flat,
+        "automatic": automatic,
         "min": span["min"] if span else None,
         "max_fit": span["max_fit"] if span else None,
         "options": span["options"] if span else [],
@@ -2252,7 +2710,11 @@ def _context_view(model_id: str) -> Dict[str, Any]:
     }
 
 
-@router.get("/api/providers/local/context")
+@router.get(
+    "/api/providers/local/context",
+    response_model=LocalContextView,
+    response_model_exclude_unset=True,
+)
 def get_context(model: str) -> Dict[str, Any]:
     """The context sizes *model* may use on this PC, and the one in force."""
     return _context_view(model.strip())
@@ -2265,7 +2727,11 @@ class ContextRequest(BaseModel):
     ctx_size: Optional[int] = None
 
 
-@router.put("/api/providers/local/context")
+@router.put(
+    "/api/providers/local/context",
+    response_model=LocalContextResponse,
+    response_model_exclude_unset=True,
+)
 def set_context(body: ContextRequest) -> Dict[str, Any]:
     """Remember a context size for a model; says whether the loaded model must reload."""
     from gaia.config import GaiaConfigError
@@ -2298,7 +2764,7 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
         if view["loaded_ctx"] == (view["chosen"] or view["automatic"]):
             # Already loaded at that size: a reload would only stall chat.
             reload = {"started": False, "reason": "already_loaded"}
-        elif _server_owner(_base_url()) != "gaia":
+        elif _uses_users_server():
             reload = {"started": False, "reason": "not_gaias_server"}
         elif busy_reason in ("warm_up", "request"):
             # Applied once the model is free: nothing else would shrink a window.
@@ -2311,7 +2777,89 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
             reload = {"started": True, "reason": None}
         else:
             reload = {"started": False, "reason": "restarting"}
+    else:
+        reload = _wait_for_first_load(model_id)
     return {**view, "reload": reload}
+
+
+def _wait_for_first_load(model_id: str) -> Optional[Dict[str, Any]]:
+    """Queue a size picked while the boot preload, a warm-up or a turn loads the model.
+
+    That load lists no model yet and finishes at the size it started with; the
+    warm-up that follows a boot preload, or the turn's end, applies the queue.
+    """
+    from .._chat_helpers import _active_sse_handlers, model_load_lock
+
+    if _warming_up() or model_load_lock.locked():
+        reason = "warm_up"
+    elif _active_sse_handlers:
+        reason = "busy"
+    else:
+        return None
+    _pending_context_reload.add(model_id)
+    return {"started": False, "reason": reason}
+
+
+class ContextCapRequest(BaseModel):
+    """``max_context_tokens`` None or 0 removes the cap."""
+
+    max_context_tokens: Optional[int] = None
+    #: The model the settings page shows, so the reply can say whether the cap
+    #: reaches it.
+    model: Optional[str] = None
+
+
+def _context_cap_view(model_id: Optional[str]) -> Dict[str, Any]:
+    from gaia.config import MAX_CONTEXT_TOKENS_MAX, MAX_CONTEXT_TOKENS_MIN
+    from gaia.llm.context_choice import (
+        CONTEXT_STEPS,
+        UNREGISTERED_MIN_CTX,
+        cap_below_floor,
+        context_cap,
+    )
+    from gaia.llm.lemonade_client import find_model_requirement
+
+    cap = context_cap()
+    note = None
+    # A local model has a floor the cap can't go below; a cloud model has none.
+    req = find_model_requirement(model_id) if model_id else None
+    if req is not None:
+        note = cap_below_floor(cap, req.min_ctx_size, display_name(model_id))
+    elif model_id and not _is_cloud(model_id):
+        note = cap_below_floor(cap, UNREGISTERED_MIN_CTX, display_name(model_id))
+    return {
+        "max_context_tokens": cap,
+        "min": MAX_CONTEXT_TOKENS_MIN,
+        "max": MAX_CONTEXT_TOKENS_MAX,
+        "options": list(CONTEXT_STEPS),
+        "note": note,
+    }
+
+
+@router.get("/api/providers/context-cap")
+def get_context_cap(model: Optional[str] = None) -> Dict[str, Any]:
+    """The largest window GAIA gives any model on its own; None is no cap."""
+    from gaia.config import GaiaConfigError
+
+    try:
+        return _context_cap_view((model or "").strip() or None)
+    except GaiaConfigError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
+
+
+@router.put("/api/providers/context-cap")
+def set_context_cap(body: ContextCapRequest) -> Dict[str, Any]:
+    """Save ``max_context_tokens``; it applies the next time a model loads."""
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    try:
+        GaiaConfig.save_key("max_context_tokens", body.max_context_tokens or 0)
+    except GaiaConfigError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    try:
+        return _context_cap_view((body.model or "").strip() or None)
+    except GaiaConfigError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
 
 
 _CLOUD_THINKING_DETAIL = (
@@ -2392,11 +2940,13 @@ def apply_pending_context_reload() -> List[str]:
 
     if _active_sse_handlers or _warming_up():
         return []
+    from gaia.llm.lemonade_choice import is_users_server
+
     health = _read_health()
-    if _server_owner(_base_url()) != "gaia":
+    if is_users_server(_base_url()):
         logger.info(
-            "Not reloading %s for a new context size: the model server isn't "
-            "GAIA's. The size applies the next time the model loads.",
+            "Not reloading %s for a new context size: GAIA is set to use your "
+            "own Lemonade. The size applies the next time the model loads.",
             ", ".join(sorted(_pending_context_reload)),
         )
         _pending_context_reload.clear()
@@ -2484,13 +3034,21 @@ def _catalog_recipes(model_id: str) -> List[Optional[str]]:
     return recipes_in_catalog(model_id, entries, lambda: {"data": catalog})
 
 
-@router.post("/api/providers/local/custom/check")
+@router.post(
+    "/api/providers/local/custom/check",
+    response_model=CustomModelReport,
+    response_model_exclude_unset=True,
+)
 def check_custom_model(body: CustomModelRequest) -> Dict[str, Any]:
     """Check a pasted link without saving or downloading anything."""
     return _inspect_custom(body)
 
 
-@router.post("/api/providers/local/custom")
+@router.post(
+    "/api/providers/local/custom",
+    response_model=CustomModelAdded,
+    response_model_exclude_unset=True,
+)
 def add_custom_model(body: CustomModelRequest) -> Dict[str, Any]:
     """Check a pasted link and, when it passes, add the model to the list."""
     from gaia.config import GaiaConfigError
@@ -2528,7 +3086,11 @@ def _delete_from_lemonade(entry: Dict[str, Any]) -> None:
         )
 
 
-@router.delete("/api/providers/local/custom/{model_id}")
+@router.delete(
+    "/api/providers/local/custom/{model_id}",
+    response_model=CustomModelRemoved,
+    response_model_exclude_unset=True,
+)
 def remove_custom_model(
     model_id: str, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:
@@ -2683,11 +3245,17 @@ def _busy_reason(entry: Optional[Dict[str, Any]], warming: bool) -> Optional[str
 _LOADING_STATUSES = frozenset({"loading", "starting", "initializing", "warming"})
 
 
-@router.get("/api/providers/local/status", dependencies=[Depends(require_ui_header)])
+@router.get(
+    "/api/providers/local/status",
+    dependencies=[Depends(require_ui_header)],
+    response_model=LocalStatusResponse,
+    response_model_exclude_unset=True,
+)
 def local_status(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     """Loaded / warming / idle / stopped, with device, memory and context window."""
     from gaia.llm.model_device import describe_placement
     from gaia.llm.model_fit import ModelFitError
+    from gaia.llm.model_server_info import entry_ctx_size
 
     from .. import warmup
 
@@ -2758,7 +3326,7 @@ def local_status(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
         view["placement"] = describe_placement(
             entry.get("recipe"), entry, system_info, backend
         )
-        view["ctx_size"] = (entry.get("recipe_options") or {}).get("ctx_size")
+        view["ctx_size"] = entry_ctx_size(entry)
     try:
         view["memory"] = _memory_view(system_info, view["model"], view["ctx_size"])
     except (ModelFitError, ProviderError) as e:
@@ -2773,19 +3341,29 @@ _restart_error: Optional[str] = None
 
 def _restart_job(model_id: str, server_up: bool) -> None:
     """Reload *model_id* through GAIA's checked load path, then free ``_restart_lock``."""
-    from gaia.llm.lemonade_client import LemonadeClient
+    from gaia.llm.lemonade_client import (
+        LemonadeClient,
+        _forget_fitted_ctx,
+        resolve_lemonade_base_url,
+    )
     from gaia.llm.lemonade_manager import LemonadeManager
 
     global _restart_error
     try:
         if server_up:
             # pylint: disable=protected-access
-            LemonadeClient(verbose=False)._ensure_model_loaded(model_id, force=True)
-        elif not LemonadeManager.ensure_ready(quiet=True, model=model_id):
-            raise RuntimeError(
-                "the model server did not start; see ~/.gaia/gaia.log for "
-                "why, then press Restart again"
+            # A reload the user asked for loads at the size Settings shows.
+            LemonadeClient(verbose=False)._ensure_model_loaded(
+                model_id, force=True, resize=True
             )
+        else:
+            # A start-up load re-measures too, rather than reuse this process's window.
+            _forget_fitted_ctx(resolve_lemonade_base_url(), model_id)
+            if not LemonadeManager.ensure_ready(quiet=True, model=model_id):
+                raise RuntimeError(
+                    "the model server did not start; see ~/.gaia/gaia.log for "
+                    "why, then press Restart again"
+                )
     except Exception as e:  # noqa: BLE001 - surfaced in /local/status and the log
         logger.error("Restarting the local model %s failed: %s", model_id, e)
         _restart_error = f"Restarting {display_name(model_id)} failed: {e}"
@@ -2814,7 +3392,12 @@ class RestartRequest(BaseModel):
     confirm: bool = False
 
 
-@router.post("/api/providers/local/restart", status_code=202)
+@router.post(
+    "/api/providers/local/restart",
+    status_code=202,
+    response_model=LocalRestartResponse,
+    response_model_exclude_unset=True,
+)
 def restart_local(
     body: Optional[RestartRequest] = None, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:

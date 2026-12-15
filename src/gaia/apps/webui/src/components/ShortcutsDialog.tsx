@@ -9,12 +9,23 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import type { MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { browserPaneApi } from '../stores/browserPaneStore';
-import { formatShortcut } from '../utils/platform';
+import { formatShortcut, isDesktopApp } from '../utils/platform';
 import './ShortcutsDialog.css';
 
+export interface ShortcutEntry {
+    label: MessageKey;
+    keys: string;
+    desktopKeys?: string;
+    desktopOnly?: boolean;
+}
+
+const NEW_CHAT_WEB_KEYS = 'Mod+Shift+O';
+const NEW_CHAT_DESKTOP_KEYS = 'Mod+N';
+
 /** Every shortcut the app answers; the one list the sheet and Settings both show. */
-export const SHORTCUTS: ReadonlyArray<{ label: MessageKey; keys: string; desktopOnly?: boolean }> = [
-    { label: 'shortcuts.newChat', keys: 'Mod+Shift+O' },
+export const SHORTCUTS: ReadonlyArray<ShortcutEntry> = [
+    // Browsers reserve Mod+N for a new window, so only the desktop app advertises it.
+    { label: 'shortcuts.newChat', keys: NEW_CHAT_WEB_KEYS, desktopKeys: NEW_CHAT_DESKTOP_KEYS },
     { label: 'shortcuts.search', keys: 'Mod+K' },
     { label: 'shortcuts.sidebar', keys: 'Mod+B' },
     { label: 'shortcuts.settings', keys: 'Mod+,' },
@@ -26,10 +37,16 @@ export const SHORTCUTS: ReadonlyArray<{ label: MessageKey; keys: string; desktop
     { label: 'shortcuts.stop', keys: 'Esc' },
 ];
 
-/** The shortcuts this window answers; the browser pane exists only in the desktop app. */
+export function newChatShortcut(desktop: boolean = isDesktopApp()): string {
+    return desktop ? NEW_CHAT_DESKTOP_KEYS : NEW_CHAT_WEB_KEYS;
+}
+
 export function visibleShortcuts() {
-    const desktop = !!browserPaneApi();
-    return SHORTCUTS.filter((s) => desktop || !s.desktopOnly);
+    const desktop = isDesktopApp();
+    const hasPane = !!browserPaneApi();
+    return SHORTCUTS
+        .filter((s) => hasPane || !s.desktopOnly)
+        .map((s) => ({ label: s.label, keys: desktop && s.desktopKeys ? s.desktopKeys : s.keys }));
 }
 
 /** The keyboard shortcuts sheet (Ctrl+/ or ⌘/). */
