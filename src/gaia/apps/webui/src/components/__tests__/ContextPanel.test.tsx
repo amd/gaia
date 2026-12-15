@@ -106,6 +106,50 @@ describe('ContextPanel', () => {
         expect(screen.getByText('2 more tools load only when needed')).toBeInTheDocument();
     });
 
+    it("shows Lemonade's own count of the latest request as the total, not an estimate", async () => {
+        const measured = usage({
+            window: 1048576, used: 430000, thinking: 120000, other: 15000, estimated_used: 410000,
+            tokenizer: { exact: false, reason: 'Loom has no tokenizer.' },
+            categories: [...CATEGORIES, { key: 'thinking', label: 'Thinking', tokens: 120000 }, { key: 'other', label: 'Chat formatting and other', tokens: 15000 }],
+            measured: { source: 'lemonade', model: 'Qwen4-35B-A3B-Loom', prompt_tokens: 429000, completion_tokens: 1000, window: 1048576 },
+        });
+        mockedApi.getContextUsage.mockResolvedValue({ available: true, ...measured });
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('41% used');
+        expect(within(panel()).getByText('Thinking')).toBeInTheDocument();
+        expect(within(panel()).getByText('Chat formatting and other')).toBeInTheDocument();
+        expect(screen.getByText(/Lemonade's own count of the latest request: 429,000 tokens read and 1,000 written/)).toBeInTheDocument();
+        expect(screen.queryByText('approx.')).toBeNull();
+        expect(screen.queryByText(/The last request carried/)).toBeNull();
+    });
+
+    it('follows the reports a running turn streams, not only the fetch at its end', async () => {
+        const fetched = usage({ window: 1048576, used: 100000, model: 'Qwen4-35B-A3B-Loom', categories: [{ key: 'messages', label: 'Messages', tokens: 100000 }] });
+        mockedApi.getContextUsage.mockResolvedValue({ available: true, ...fetched });
+        const { rerender } = render(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} live={fetched} />);
+        await screen.findByText('10% used');
+        const streamed = usage({
+            window: 1048576, used: 430000, thinking: 120000,
+            categories: [{ key: 'messages', label: 'Messages', tokens: 310000 }, { key: 'thinking', label: 'Thinking', tokens: 120000 }],
+            measured: { source: 'lemonade', prompt_tokens: 429000, completion_tokens: 1000, window: 1048576 },
+        });
+        delete (streamed as Partial<ContextUsage>).model;
+        rerender(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} live={streamed} />);
+        await screen.findByText('41% used');
+        expect(within(panel()).getByText('Thinking')).toBeInTheDocument();
+        // What only the fetched panel payload carries stays.
+        expect(screen.getByText('Qwen4-35B-A3B-Loom')).toBeInTheDocument();
+        expect(mockedApi.getContextUsage).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps its rows for a streamed report that carries none', async () => {
+        mockedApi.getContextUsage.mockResolvedValue({ available: true, ...usage({ window: 1000000, used: 100000 }) });
+        const { rerender } = render(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} />);
+        await screen.findByText('10% used');
+        rerender(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} live={usage({ window: 1000000, used: 400000, categories: undefined })} />);
+        expect(screen.getByText('10% used')).toBeInTheDocument();
+    });
+
     it('says approx. with the reason when the model tokenizer was not used', async () => {
         mockedApi.getContextUsage.mockResolvedValue({
             available: true,
@@ -226,6 +270,16 @@ describe('ContextPanel', () => {
         render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
         await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
         expect(screen.queryByText('Measuring…')).toBeNull();
+    });
+
+    it('shows a reworded known reason as sent in English', async () => {
+        mockedApi.getContextUsage.mockResolvedValue({
+            available: false,
+            reason: 'Measured once GAIA has answered, reworded.',
+            reason_code: 'not_answered_yet',
+        });
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await waitFor(() => expect(stripIsolates(document.body.textContent ?? '')).toContain('Measured once GAIA has answered, reworded.'));
     });
 
     it('clears a failure once the next read after a reply succeeds', async () => {
@@ -373,6 +427,31 @@ describe('ContextMeter entry point', () => {
         expect(note).not.toContain('out of view');
     });
 
+    it('fills with the load Lemonade counted, thinking and formatting listed', () => {
+        render(
+            <ContextMeter
+                usage={usage({
+                    window: 1048576, used: 700000, thinking: 120000, other: 15000,
+                    measured: { source: 'lemonade', prompt_tokens: 699000, completion_tokens: 1000, window: 1048576 },
+                })}
+                sessionId="s1"
+            />,
+        );
+        const meter = screen.getByRole('button', { name: /^Context 67% full/ });
+        fireEvent.click(meter);
+        expect(screen.getByText('Thinking')).toBeInTheDocument();
+        expect(screen.getByText('Formatting and other')).toBeInTheDocument();
+        const note = stripIsolates(document.querySelector('.context-meter-note:not(.is-setup)')?.textContent ?? '');
+        expect(note).toContain('Total counted by Lemonade on the latest request; parts estimated.');
+    });
+
+    it('lists no thinking or formatting row when there is none', () => {
+        render(<ContextMeter usage={full()} sessionId="s1" />);
+        fireEvent.click(screen.getByRole('button', { name: /^Context \d+% full/ }));
+        expect(screen.queryByText('Thinking')).toBeNull();
+        expect(screen.queryByText('Formatting and other')).toBeNull();
+    });
+
     it('shows nothing, not a dash, when the agent cannot report usage', () => {
         const { container } = render(<ContextMeter usage={null} sessionId="s1" />);
         expect(container).toBeEmptyDOMElement();
@@ -437,15 +516,52 @@ describe('ContextMeter entry point', () => {
             await waitFor(() => expect(text(document.body)).toContain('سيُقاس بعد أن يجيب GAIA في هذه المحادثة.'));
         });
 
-        it("shows a reason as sent when its code is unknown or its English changed", async () => {
+        it('translates a failed measurement and keeps its detail', async () => {
             mockedApi.getContextUsage.mockResolvedValue({
                 available: false,
-                reason: 'Measured once GAIA has answered — reworded.',
+                reason: "GAIA couldn't measure this chat's context: tokenizer exploded",
+                reason_code: 'measurement_failed',
+                reason_detail: 'tokenizer exploded',
+            });
+            render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+            await waitFor(() => expect(text(document.body)).toContain('تعذّر على GAIA قياس سياق هذه المحادثة: tokenizer exploded'));
+        });
+
+        it('says in Arabic why Fast and light has no measurement when the code is sent', async () => {
+            mockedApi.getContextUsage.mockResolvedValue({
+                available: false,
+                reason: "Not available yet: gaiacpp doesn't report what fills its context.",
+                reason_code: 'not_reported',
+            });
+            render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+            await waitFor(() => expect(text(document.body)).toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.'));
+        });
+
+        it('falls back to a neutral Arabic note for a code it does not know', async () => {
+            mockedApi.getContextUsage.mockResolvedValue({
+                available: false,
+                reason: 'Measured once GAIA has answered, a future wording.',
+                reason_code: 'some_future_code',
+            });
+            render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+            await waitFor(() => expect(text(document.body)).toContain('لم يُقاس سياق هذه المحادثة بعد.'));
+            expect(text(document.body)).not.toContain('a future wording');
+            expect(text(document.body)).not.toContain('تعذّر على GAIA قياس سياق هذه المحادثة');
+        });
+
+        it('falls back to the neutral Arabic note when a known code was reworded', async () => {
+            mockedApi.getContextUsage.mockResolvedValue({
+                available: false,
+                reason: 'Measured once GAIA has answered, reworded.',
                 reason_code: 'not_answered_yet',
             });
-            const { unmount } = render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
-            await screen.findByText('Measured once GAIA has answered — reworded.');
-            unmount();
+            render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+            await waitFor(() => expect(text(document.body)).toContain('لم يُقاس سياق هذه المحادثة بعد.'));
+            expect(text(document.body)).not.toContain('reworded');
+            expect(text(document.body)).not.toContain('تعذّر على GAIA قياس سياق هذه المحادثة');
+        });
+
+        it('shows a reason with no code as sent', async () => {
             mockedApi.getContextUsage.mockResolvedValue({ available: false, reason: 'tokenizer exploded' });
             render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
             await screen.findByText('tokenizer exploded');

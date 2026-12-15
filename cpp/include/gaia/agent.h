@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -49,7 +50,8 @@ namespace gaia {
 ///   - processQuery() main loop
 ///   - JSON parsing with multi-strategy fallback
 ///   - Error recovery with loop detection
-/// Drop <think>…</think> reasoning (and a stray leading </think>) from a reply.
+/// Drop <think>…</think> reasoning (and the text before a lone </think>) from a reply.
+/// An unclosed <think> is reasoning only when the reply opens with it.
 GAIA_API std::string stripReasoning(const std::string& text);
 
 /// `text` as the request and answer checks read it: at most `maxBytes` (the start
@@ -57,6 +59,24 @@ GAIA_API std::string stripReasoning(const std::string& text);
 /// `maxRun`. A backtracking pattern costs the square of such a run, so the checks
 /// never see one. Cuts fall on UTF-8 character boundaries.
 GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
+
+/// Runs a tool call on behalf of an Agent (used by multi-chat hosts to guard process-wide state
+/// such as the working folder). `tool` is the resolved ToolInfo, or nullptr when the name is
+/// unknown or switched off.
+using ToolRunner = std::function<json(const ToolInfo* tool, const std::function<json()>& run)>;
+
+/// Taken before each model request (and its load) by a host that runs several agents on one
+/// model server: returns a hold on `modelId` for that request, released when destroyed, or
+/// null when `cancelled` turned true while it waited.
+using ModelGate =
+    std::function<std::shared_ptr<void>(const std::string& modelId, const std::function<bool()>& cancelled)>;
+
+/// What kind of failure a model call's exception is, as `gaiacpp -p` reports it in
+/// `error_kind`: "model_unreachable" (no answer from the server), "model_missing"
+/// (the server lists no such model), "auth" (HTTP 401 or 403), "refused" (Local only
+/// blocked a cloud model), "limit" (the reply or time limit, or HTTP 429), or "" when
+/// it is none of those. Read from the exception's type and HTTP status, never its text.
+GAIA_API std::string errorKindOf(const std::exception& e);
 
 /// A result the final answer reports that the turn's record doesn't show.
 struct ClaimGap {
@@ -204,6 +224,7 @@ public:
     void clearHistory() {
         conversationHistory_.clear();
         toldHistoryDropped_ = false;
+        toldNoteNotPlaced_ = false;
         foldedPrefix_.reset();
         failedPrefix_.reset();
         summaryBackoff_ = false;
@@ -265,6 +286,10 @@ public:
         followupReturnedCallback_ = std::move(cb);
     }
 
+    /// Called after each model call the server counted (Lemonade's x_lemonade_context) with
+    /// what it held, in the Agent UI's ``context_usage`` shape (see gaia/context_load.h).
+    void setContextCallback(std::function<void(const json&)> cb) { contextCallback_ = std::move(cb); }
+
     /// Number of queued mid-turn follow-ups waiting to be drained.
     size_t pendingFollowupCount() const;
 
@@ -323,6 +348,13 @@ public:
     /// Seconds one model request may take, asked before each request; unset = the client's own limit.
     void setRequestTimeout(std::function<int()> seconds) { requestTimeout_ = std::move(seconds); }
 
+    /// Runs each tool call through `runner`, which calls the tool it is given: a host that
+    /// shares process-wide state, such as the working folder, between agents holds it here.
+    void setToolRunner(ToolRunner runner) { toolRunner_ = std::move(runner); }
+
+    /// Waits on `gate` before each model request, so agents sharing a server don't unload each other's model.
+    void setModelGate(ModelGate gate) { modelGate_ = std::move(gate); }
+
     /// Check whether a cancel has been requested, or the running turn's run budget is spent.
     bool isCancelled() const { return cancelRequested(); }
 
@@ -347,6 +379,11 @@ public:
 
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
     std::string cachedCloudProvider(const AgentConfig& cfg) const;
+
+    /// The window cfg's model gets on a hosted provider when nobody chose one: the window
+    /// the server's catalogue lists for it, else kHostedDefaultWindow, capped by the user's
+    /// max_context_tokens. The catalogue is asked once per model (gaia::hostedContextWindow).
+    int hostedContextWindow(const AgentConfig& cfg);
 
     // ---- Skill sets ----
 
@@ -430,6 +467,11 @@ public:
 
     /// Get a copy of the current config (thread-safe snapshot).
     AgentConfig config() const;
+
+    /// Whether a final answer may be sent back to the model before it is accepted, so a
+    /// transport that can't take back streamed text holds the answer until the turn ends.
+    /// True for an unattended run's final check; an agent that reviews answers says so too.
+    virtual bool reviewsAnswers() const;
 
     /// Replace the entire config. Validates before applying; propagates to LemonadeClient.
     /// Throws std::invalid_argument if the config is invalid.
@@ -594,6 +636,12 @@ protected:
         if (stepLogger_) stepLogger_(line);
     }
 
+    /// The tool runner installed on this agent, if any (for helpers spawned by a tool).
+    const ToolRunner& toolRunner() const { return toolRunner_; }
+
+    /// The model gate installed on this agent, if any (for helpers and tools that call a model).
+    const ModelGate& modelGate() const { return modelGate_; }
+
 private:
     /// Unified entry point for all processQuery overloads. Owns the full
     /// conversation turn: concurrency guard, empty-input validation,
@@ -700,9 +748,9 @@ private:
     /// Whether `cfg.modelId` runs on a hosted provider rather than a local server.
     bool runsOnHostedProvider(const AgentConfig& cfg) const;
 
-    /// The window, in tokens, a turn on `cfg` is sized against: the loaded one, or a
-    /// hosted provider's.
-    int turnWindow(const AgentConfig& cfg, bool hosted) const;
+    /// The window, in tokens, a turn on `cfg` is sized against: the loaded one, or for a
+    /// hosted model whose window nobody chose, its provider's (hostedContextWindow).
+    int turnWindow(const AgentConfig& cfg, bool hosted);
 
     // ---- Execution Helpers ----
 
@@ -779,6 +827,8 @@ private:
         std::make_shared<const std::vector<AddedCancelCheck>>();
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
+    ToolRunner toolRunner_;
+    ModelGate modelGate_;
     RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)
     RunBudget* paidBy_ = nullptr;  // countTokensToward()
     void nameBudgetStop(json& toolResult) const;
@@ -806,6 +856,10 @@ private:
     bool acceptingFollowups_ = false;
     std::function<void(const std::string&)> followupTakenCallback_;
     std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
+    std::function<void(const json&)> contextCallback_;
+    /// Hand the call's server count to contextCallback_, when both are there.
+    void reportContext(const UsageStats& call, const std::vector<Message>& messages,
+                       const std::string& systemPrompt, const AgentConfig& cfg);
     std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
     /// Append waiting events to `messages`, and to `taken`: what the running turn must answer.
     void drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken);
@@ -821,6 +875,7 @@ private:
         bool propsChecked = false;
         bool cloud = false;
         std::string cloudProvider;
+        int contextWindow = 0;  // catalogContextWindow of the entry, 0 = none listed
     };
     std::optional<ServerModelInfo> lookupServerModel(const AgentConfig& cfg);
 
@@ -830,6 +885,7 @@ private:
     mutable std::mutex serverModelInfoMutex_;
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
+    std::map<std::string, int> hostedWindows_;  // base URL + model id -> catalogue window (0 = none); same mutex
     int turnStep_ = 0;
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;
@@ -871,6 +927,8 @@ private:
     std::atomic<int> readPageChars_{1 << 30};  // a read_tool_output page's most JSON characters
     // Said once per conversation: the oldest turns no longer reach the model.
     bool toldHistoryDropped_ = false;
+    // Said once per conversation: turns were dropped with no user message left to carry the note.
+    bool toldNoteNotPlaced_ = false;
     // Said once: the window is too small for a summary, so old turns are dropped.
     bool toldSummaryFloor_ = false;
     // The history messages a summary stands for, so a host that sends the whole chat

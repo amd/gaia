@@ -19,9 +19,10 @@ import { useT, type Translate } from '../i18n/useT';
 import { isMessageKey, type MessageKey } from '../i18n/registry';
 import { ConfirmSheet } from './setup/ConfirmSheet';
 import { DownloadContents } from './setup/DownloadContents';
+import { FIREWORKS_KEYS_URL, GATEWAY_GUIDE_URL } from './setup/keyLinks';
 import { DownloadProgress, downloadsActive } from './setup/DownloadProgress';
 import { RunActivity } from './setup/RunActivity';
-import { formatFitGb, formatSize, totalMemory } from './setup/format';
+import { formatFitGb, formatMemorySize, formatSize, totalMemory } from './setup/format';
 import { GpuMemoryPanel } from './setup/GpuMemoryPanel';
 import { tooBigText } from './setup/ModelChecklist';
 import { StageLogs } from './setup/StageLogs';
@@ -47,9 +48,6 @@ import type {
 } from '../types';
 import './SetupScreen.css';
 import './setup/setup.css';
-
-const FIREWORKS_KEYS_URL = 'https://app.fireworks.ai/settings/users/api-keys';
-const GATEWAY_GUIDE_URL = 'https://amd-gaia.ai/docs/guides/llm-gateway';
 
 const CHOICES: Array<{ id: ProviderId; title: MessageKey | string; note: MessageKey }> = [
     { id: 'local', title: 'setup.where.local', note: 'setup.where.localNote' },
@@ -1348,7 +1346,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     if (hardware) {
         const memory = [
             plan?.system?.physical_memory ? `${totalMemory(plan.system.physical_memory, null)} installed` : null,
-            hardware.ram_gb != null ? `${hardware.ram_gb} GB the OS can use` : null,
+            hardware.ram_gb != null ? `${formatMemorySize(hardware.ram_gb)} the OS can use` : null,
         ].filter(Boolean).join(', ');
         const disk = hardware.disk_free_gb != null ? `${Math.round(hardware.disk_free_gb)} GB free on disk` : null;
         // The GPU and NPU come from the model server; without one they weren't read.
@@ -1715,7 +1713,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             )}
                             {showGpu && gpu?.total_gb != null && gpu.gpu_gb != null && (
                                 <p className="setup-hint setup-gpu-option">
-                                    {t('setup.models.gpu', { gpu: formatSize(gpu.gpu_gb), total: formatSize(gpu.total_gb) })}{' '}
+                                    {t('setup.models.gpu', { gpu: formatMemorySize(gpu.gpu_gb), total: formatMemorySize(gpu.total_gb) })}{' '}
                                     <button type="button" className="link-btn" onClick={() => openGpu('models')} disabled={busy || runGoing}>{t('setup.found.changeMemory')}</button>
                                 </p>
                             )}

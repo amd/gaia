@@ -22,6 +22,9 @@ from gaia.daemon.sidecars.errors import (
     CapacityError,
     DevSrcDirResolutionError,
     ModeConflictError,
+    ProgramBusyError,
+    ProgramConflictError,
+    SidecarError,
     SidecarInhibitedError,
     SidecarNotRunningError,
     StopFailedError,
@@ -72,6 +75,10 @@ def _raise_if_inhibited(agent_id: str) -> None:
         )
 
 
+# Long enough to wait out an agent's stop; an install or start is not waited out.
+OPEN_TURN_TIMEOUT = 10.0
+
+
 class SidecarRegistry:
     def __init__(
         self,
@@ -116,6 +123,9 @@ class SidecarRegistry:
         self._starting: "set[str]" = set()
         # Injection seam for tests: constructs the manager for a spec.
         self._manager_factory = AgentSidecarManager
+        # Turns the daemon is relaying to an agent right now; the daemon wires
+        # in its relay's count, so a terminal's answer is seen before a switch.
+        self.relayed_turns: Callable[[str], int] = lambda _agent_id: 0
 
     def _spec(self, agent_id: str) -> AgentSidecarSpec:
         return spec_for(self._specs, agent_id)
@@ -176,8 +186,18 @@ class SidecarRegistry:
         dev_src_dir: Optional[str] = None,
         binary_lock_sha256: Optional[str] = None,
         binary_lock_path: Optional[str] = None,
+        program: Optional[str] = None,
+        replace_program: bool = False,
     ) -> dict:
         """Spawn-or-attach *agent_id*'s sidecar; return its fields + token.
+
+        *program* (the GAIA agent only, ``gaiapy`` or ``gaiacpp``) is the
+        program the caller talks to. With *replace_program* the agent is
+        started on it, restarting one running on the other, and pinned to it
+        (``fetch.pin_flagship``), so a stop, a crash or a daemon restart
+        brings it back on that program. Without it, an agent running on, or
+        set to start on, another program is a ``ProgramConflictError`` and
+        nothing changes: a client never talks to a program it doesn't expect.
 
         *dev_src_dir* is the caller's own belief about which checkout it is
         asking for (issue #2588) — it is COMPARED against ``spec.dev_src_dir``,
@@ -193,6 +213,7 @@ class SidecarRegistry:
         daemon's digest as ``binary_lock_sha256``.
         """
         spec = self._spec(agent_id)
+        check_program(agent_id, program)
         with self._lock:
             holder = self._managers.get(agent_id)
             if holder is None:
@@ -213,6 +234,26 @@ class SidecarRegistry:
                     "daemon: restarting agent '%s' on GAIA's own Lemonade", agent_id
                 )
                 self._stop_locked(agent_id, manager)
+            running = getattr(manager, "program", None)
+            if not manager.is_running:
+                running = None
+            pinned = _pinned_program(agent_id)
+            if program and not replace_program:
+                _check_expected_program(program, running, pinned)
+            if program and running and running != program:
+                _check_idle(manager, running, program, self.relayed_turns(agent_id))
+                logger.info(
+                    "daemon: restarting agent '%s' on %s (was %s)",
+                    agent_id,
+                    program,
+                    running,
+                )
+                self._stop_locked(agent_id, manager)
+            if program and replace_program:
+                from gaia.daemon.sidecars import fetch
+
+                fetch.pin_flagship(program)
+                pinned = None
             if manager.is_running:
                 # Attaching without an explicit mode is not a mode request —
                 # only an explicit, differing mode conflicts (compared against
@@ -250,6 +291,7 @@ class SidecarRegistry:
                     manager = self._new_manager(agent_id, spec, mode)
                     with self._lock:
                         self._managers[agent_id] = (manager, agent_lock)
+                manager.requested_program = program if replace_program else pinned
                 manager.start()
                 self._fire_started(agent_id, manager)
                 return self._ensured(agent_id, manager, lock_digest)
@@ -493,6 +535,7 @@ class SidecarRegistry:
                         "api_version": None,
                         "agent_version": None,
                         "started_at": None,
+                        "program": None,
                         # No manager is running, so nothing IS being served in
                         # dev mode -- unconditionally None (see _entry() for
                         # the running case), never the spec's default (issue
@@ -502,22 +545,43 @@ class SidecarRegistry:
                 )
         return entries
 
-    def stop(self, agent_id: str) -> dict:
+    def stop(self, agent_id: str, switch_to: Optional[str] = None) -> dict:
         """Tree-kill *agent_id*'s sidecar and VERIFY the pid is gone (D-4b).
 
         The manager's ``shutdown()`` never raises — every kill error is
         swallowed there. This post-kill liveness check is what turns a silent
         survivor into a loud failure the caller can act on.
+
+        *switch_to* (the GAIA agent only) makes this a switch to that program:
+        the agent is pinned to it, left running when it already runs it, and
+        never stopped while a relayed turn or one its ``/health`` counts is
+        open (``ProgramBusyError``). An agent that doesn't count its turns is
+        stopped once nothing is relayed: the caller vouches for its own.
         """
         self._spec(agent_id)
+        check_program(agent_id, switch_to)
         with self._lock:
             holder = self._managers.get(agent_id)
         if holder is None:
+            _pin_switch(switch_to)
             return {"agent_id": agent_id, "state": "stopped"}
         manager, agent_lock = holder
-        if not manager.is_running and not manager.exited_unexpectedly:
+        if not switch_to and not manager.is_running and not manager.exited_unexpectedly:
             return {"agent_id": agent_id, "state": "stopped"}
         with agent_lock:
+            running = getattr(manager, "program", None) if manager.is_running else None
+            if switch_to and manager.is_running and running != switch_to:
+                _check_switchable(
+                    manager,
+                    running or "another program",
+                    switch_to,
+                    self.relayed_turns(agent_id),
+                )
+            _pin_switch(switch_to)
+            if switch_to and running == switch_to:
+                return {"agent_id": agent_id, "state": "running"}
+            if not manager.is_running and not manager.exited_unexpectedly:
+                return {"agent_id": agent_id, "state": "stopped"}
             if not manager.is_running and manager.exited_unexpectedly:
                 # Reaps the crashed one, so restart_if_crashed leaves it stopped.
                 manager.shutdown()
@@ -594,11 +658,44 @@ class SidecarRegistry:
             managers = [manager for manager, _ in self._managers.values()]
         return {m.pid for m in managers if m.is_running and m.pid is not None}
 
-    def stop_idle(self) -> "list[str]":
+    def open_turn(
+        self,
+        agent_id: str,
+        opened: Callable[[], None],
+        timeout: float = OPEN_TURN_TIMEOUT,
+    ) -> None:
+        """Call *opened* under *agent_id*'s lock.
+
+        Paired with :meth:`stop_idle`'s *busy*: a turn counted here is either
+        seen by a stop that follows, or arrives after that stop has finished.
+
+        Raises:
+            SidecarNotRunningError: The lock stayed held for *timeout* seconds:
+                the agent is being started, stopped or installed.
+        """
+        self._spec(agent_id)
+        with self._lock:
+            holder = self._managers.get(agent_id)
+        if holder is None:
+            opened()
+            return
+        if not holder[1].acquire(timeout=timeout):
+            raise SidecarNotRunningError(
+                f"agent '{agent_id}' is being started, stopped or installed "
+                "right now. Send the request again in a moment."
+            )
+        try:
+            opened()
+        finally:
+            holder[1].release()
+
+    def stop_idle(self, busy: Callable[[], bool] = lambda: False) -> "list[str]":
         """Stop every running sidecar that is not being started, stopped or
         installed right now; return the ids stopped.
 
         Never waits on an agent's lock: whoever holds it wants that agent.
+        Stops nothing once *busy* says a turn is open, checked under each
+        agent's lock (see :meth:`open_turn`).
 
         Raises:
             StopFailedError: A sidecar survived its tree-kill. The others are
@@ -611,6 +708,9 @@ class SidecarRegistry:
             if not agent_lock.acquire(blocking=False):
                 continue
             try:
+                if busy():
+                    logger.info("registry: a turn opened; not stopping %s", agent_id)
+                    continue
                 with self._lock:
                     manager = self._managers[agent_id][0]
                 if not manager.is_running:
@@ -650,6 +750,7 @@ class SidecarRegistry:
             "api_version": manager.api_version,
             "agent_version": manager.agent_version,
             "started_at": manager.started_at,
+            "program": getattr(manager, "program", None),
             # Only a dev-mode manager is actually serving from this path
             # (issue #2588 AC-3) -- a user-mode entry reporting it would
             # advertise a source it isn't running.
@@ -660,6 +761,93 @@ class SidecarRegistry:
         if include_token:
             entry["token"] = manager.auth_token
         return entry
+
+
+def check_program(agent_id: str, program: Optional[str]) -> None:
+    """Raise ``ValueError`` unless *program* is ``None`` or a flagship program for the flagship."""
+    from gaia.daemon.sidecars import fetch
+
+    if program is None:
+        return
+    if agent_id != fetch.FLAGSHIP_AGENT_ID:
+        raise ValueError(
+            f"program is only for the '{fetch.FLAGSHIP_AGENT_ID}' agent, not '{agent_id}'"
+        )
+    if program not in (fetch.PYTHON_FLAGSHIP, fetch.NATIVE_FLAGSHIP):
+        raise ValueError(
+            f"program must be {fetch.PYTHON_FLAGSHIP} or {fetch.NATIVE_FLAGSHIP}, "
+            f"not {program!r}"
+        )
+
+
+def _pinned_program(agent_id: str) -> Optional[str]:
+    from gaia.daemon.sidecars import fetch
+
+    return fetch.pinned_flagship() if agent_id == fetch.FLAGSHIP_AGENT_ID else None
+
+
+def _pin_switch(switch_to: Optional[str]) -> None:
+    if switch_to:
+        from gaia.daemon.sidecars import fetch
+
+        fetch.pin_flagship(switch_to)
+
+
+def _check_switchable(manager, running: str, program: str, relayed: int) -> None:
+    """Raise if the agent on *running* is answering; an agent that doesn't say counts as idle."""
+    if relayed:
+        raise ProgramBusyError(
+            f"GAIA is answering in a terminal window with {running}, and switching "
+            f"to {program} now would cut that answer off. Nothing was changed. "
+            "Let it finish or stop it, then switch."
+        )
+    try:
+        counted = manager.active_runs()
+    except SidecarError as e:
+        # A hung agent could never be switched otherwise; relayed turns were checked.
+        logger.warning("daemon: switching an agent that can't report its turns: %s", e)
+        counted = None
+    if counted:
+        raise ProgramBusyError(
+            f"GAIA is answering with {running} in another window, and switching "
+            f"to {program} now would cut that answer off. Nothing was changed. "
+            "Let it finish or stop it, then switch."
+        )
+
+
+def _check_idle(manager, running: str, program: str, relayed: int = 0) -> None:
+    """Raise unless the agent on *running* has no turn to cut off."""
+    busy = relayed or manager.active_runs()
+    if busy == 0:
+        return
+    if busy is None:
+        raise ProgramBusyError(
+            f"The GAIA agent is running on {running}, which doesn't say whether "
+            f"it is answering, so it was not restarted on {program}. Switch from "
+            "the window using it (Settings in the Agent UI), or stop it with "
+            "`gaia daemon stop-agent gaia` once nothing is answering."
+        )
+    raise ProgramBusyError(
+        f"The GAIA agent is running on {running} and another window is "
+        f"answering with it, so it was not restarted on {program}. Try again "
+        "when that answer finishes, or switch from that window."
+    )
+
+
+def _check_expected_program(
+    program: str, running: Optional[str], pinned: Optional[str]
+) -> None:
+    """Raise unless the GAIA agent runs, or would start, on *program*."""
+    from gaia.daemon.sidecars import fetch
+
+    actual = running or pinned or fetch.saved_flagship()
+    if actual == program:
+        return
+    state = f"running on {actual}" if running else f"set to start on {actual}"
+    raise ProgramConflictError(
+        f"The GAIA agent is {state}, not {program}: it was switched elsewhere "
+        "(Settings in the Agent UI, or another terminal). Nothing was changed."
+    )
 
 
 def _now() -> float:  # pragma: no cover - trivial seam

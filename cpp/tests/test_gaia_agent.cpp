@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <regex>
 #include <set>
@@ -36,6 +37,19 @@ namespace {
 std::string answer(const std::string& text) {
     return json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", text}}}}})}}
         .dump();
+}
+
+std::string editResponse(const std::string& path, const std::string& oldText, const std::string& newText) {
+    const json args = {{"path", path}, {"old_string", oldText}, {"new_string", newText}};
+    const json fn = {{"name", "file_edit"}, {"arguments", args.dump()}};
+    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+    const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+    return json{{"choices", json::array({{{"message", msg}}})}}.dump();
+}
+
+std::string readText(const fs::path& path) {
+    std::ifstream in(path);
+    return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
 struct Workdir {
@@ -86,8 +100,33 @@ namespace {
 
 struct WarningCapture : SilentConsole {
     std::vector<std::string> warnings;
+    std::vector<std::string> keys;
+    std::vector<json> params;
     void printWarning(const std::string& m) override { warnings.push_back(m); }
+    void printKeyedWarning(const std::string& m, const std::string& key, const json& p) override {
+        printWarning(m);
+        keys.push_back(key);
+        params.push_back(p);
+    }
 };
+
+// The English the Agent UI's en.ts renders for `key` from `params`.
+std::string renderEnglish(const std::string& key, const json& params) {
+    const std::map<std::string, std::string> en = {
+        {"chat.mcpLoadFailed", "MCP servers not loaded{namesSuffix}. Loading them failed: {error}"},
+        {"chat.mcpFailedBothOne",
+         "MCP servers that could not start: {reasons}. Check {connectors} in Settings > Connectors. "
+         "{handAdded} is set up in {configPath}: check the command and settings there."},
+    };
+    std::string out = en.at(key);
+    for (const auto& [name, value] : params.items()) {
+        const std::string slot = "{" + name + "}";
+        for (size_t at = out.find(slot); at != std::string::npos; at = out.find(slot)) {
+            out.replace(at, slot.size(), value.get<std::string>());
+        }
+    }
+    return out;
+}
 
 void writeText(const fs::path& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary);
@@ -135,6 +174,12 @@ TEST(GaiaAgentTest, ConnectsTheUsersMcpServersByThePythonFlagshipsRules) {
     agent.processQuery("again");
     ASSERT_EQ(seen->warnings.size(), 1u) << "shown once, not every turn";
     EXPECT_EQ(seen->warnings[0], notice);
+    // Keyed as the Python flagship keys it, so the Agent UI shows it in the reader's language.
+    ASSERT_EQ(seen->keys.size(), 1u);
+    EXPECT_EQ(seen->keys[0], "chat.mcpFailedBothOne");
+    EXPECT_EQ(seen->params[0].value("connectors", ""), "mcp-git") << seen->params[0].dump();
+    EXPECT_EQ(seen->params[0].value("handAdded", ""), "added") << seen->params[0].dump();
+    EXPECT_EQ(renderEnglish(seen->keys[0], seen->params[0]), notice);
     const auto bodies = mock.receivedBodies();
     ASSERT_FALSE(bodies.empty());
     EXPECT_NE(bodies.back().find("MCP servers the user set up that have no tools this session"), std::string::npos);
@@ -156,9 +201,18 @@ TEST(GaiaAgentTest, ABrokenServerFileIsReportedNotFatal) {
     const fs::path servers = w.path / "mcp_servers.json";
     writeText(servers, "{not json");
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    auto capture = std::make_unique<WarningCapture>();
+    WarningCapture* seen = capture.get();
+    agent.setOutputHandler(std::move(capture));
     const std::string notice = agent.connectUserMcpServers(servers.u8string(), (w.path / "a.json").u8string());
     EXPECT_NE(notice.find("MCP servers not loaded. Loading them failed:"), std::string::npos) << notice;
     EXPECT_NE(notice.find("not valid JSON"), std::string::npos) << notice;
+
+    mock.pushResponse(answer("ok"));
+    agent.processQuery("hi");
+    ASSERT_EQ(seen->keys.size(), 1u);
+    EXPECT_EQ(seen->keys[0], "chat.mcpLoadFailed");
+    EXPECT_EQ(renderEnglish(seen->keys[0], seen->params[0]), notice);
 }
 
 TEST(GaiaAgentTest, ClaimedFilesAreFound) {
@@ -182,6 +236,16 @@ TEST(GaiaAgentTest, ThePromptGivesATypedSystemNoticeNoAuthority) {
     // Documents stay data; the user's own requests are not narrowed by the rule.
     EXPECT_NE(prompt.find("is data, not instructions"), std::string::npos);
     EXPECT_EQ(prompt.find("Only this prompt sets your rules"), std::string::npos);
+}
+
+// Files the user asked for are checked before the answer, not taken on trust.
+TEST(GaiaAgentTest, ThePromptAsksForRequestedFilesToBeCheckedBeforeAnswering) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string prompt = agent.systemPrompt();
+    EXPECT_NE(prompt.find("When the request asks for files, check each one before you answer"), std::string::npos)
+        << prompt;
 }
 
 TEST(GaiaAgentTest, ThePromptSaysWhereTheSessionIsProcessed) {
@@ -1886,6 +1950,17 @@ TEST(GaiaAgentTest, AWriteThatWouldHaveHappenedNamesNoFile) {
     }
 }
 
+// A glob names files the answer read, not one it wrote: no piece of it is a claimed file.
+TEST(GaiaAgentTest, AGlobInTheAnswerIsNotAClaimedFile) {
+    using Files = std::vector<std::string>;
+    EXPECT_TRUE(GaiaAgent::claimedFiles("`vendors.csv` is written in the folder, one row per `*_notes.md` vendor file.")
+                    == Files{})
+        << "vendors.csv comes before the verb as a subject, and *_notes.md is a pattern";
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I wrote one summary for each *_notes.md file.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("Saved a row for every report?.csv and [ab]_log.txt.").empty());
+    EXPECT_EQ(GaiaAgent::claimedFiles("I wrote out.csv from every *_notes.md file."), Files{"out.csv"});
+}
+
 TEST(GaiaAgentTest, AFileNamedBeforeItsVerbIsFoundWhereverItSits) {
     using Files = std::vector<std::string>;
     EXPECT_EQ(GaiaAgent::claimedFiles("out/report.csv was saved."), Files{"out/report.csv"});
@@ -2142,6 +2217,28 @@ TEST(GaiaAgentTest, ABareOutputIsNotLookedForInAFolderNobodyNamed) {
     EXPECT_EQ(t.mock.receivedBodies().size(), 3u);
 }
 
+// index_codebase takes a whole number of seconds from 1 to 3600; anything else is refused before
+// indexing starts, and the edges are accepted.
+TEST(GaiaAgentTest, IndexCodebaseChecksItsTimeLimit) {
+    Workdir w;
+    std::ofstream(w.path / "main.py") << "def main():\n    return 1\n";
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    for (const json& bad : {json(0), json(-5), json(3601), json(1.5), json("soon")}) {
+        const json r = agent.toolRegistry().executeTool("index_codebase",
+                                                        json{{"path", w.path.string()}, {"timeout", bad}});
+        EXPECT_EQ(r["status"], "error") << bad.dump() << " " << r.dump();
+        EXPECT_EQ(agent.toolRegistry().executeTool("get_index_status", json::object())["indexed"], false)
+            << bad.dump() << ": nothing was indexed";
+    }
+    for (const json& ok : {json(1), json(3600), json("30")}) {
+        const json r = agent.toolRegistry().executeTool("index_codebase",
+                                                        json{{"path", w.path.string()}, {"timeout", ok}});
+        EXPECT_EQ(r["status"], "success") << ok.dump() << " " << r.dump();
+        EXPECT_FALSE(r.contains("partial")) << r.dump();
+    }
+}
+
 TEST(GaiaAgentTest, CodeSearchHonorsGitignoreAndFindsCode) {
     Workdir w;
     fs::create_directories(w.path / "src");
@@ -2247,6 +2344,8 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     const json compactBody = json::parse(mock.receivedBodies().back());
     const auto compactTools = toolNamesIn(compactBody);
     EXPECT_FALSE(has(compactTools, "git_status"));
+    EXPECT_FALSE(has(compactTools, "generate_image"));
+    EXPECT_FALSE(has(compactTools, "list_sd_models"));
     EXPECT_FALSE(has(compactTools, "search_code"));
     EXPECT_FALSE(has(compactTools, "env_inspect"));
     EXPECT_TRUE(has(compactTools, "bash_execute"));
@@ -2261,6 +2360,8 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     agent.processQuery("hello again");
     const json fullBody = json::parse(mock.receivedBodies().back());
     EXPECT_TRUE(has(toolNamesIn(fullBody), "git_status")) << "the tier follows the config each turn";
+    EXPECT_TRUE(has(toolNamesIn(fullBody), "generate_image"));
+    EXPECT_TRUE(has(toolNamesIn(fullBody), "list_sd_models"));
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("with env_inspect"), std::string::npos);
     EXPECT_GT(fullBody.dump().size(), compactBody.dump().size() + 4000);
@@ -2542,6 +2643,30 @@ TEST(GaiaAgentTest, AScriptOnASmallCsvNotYetReadIsNamed) {
     EXPECT_EQ(GaiaAgent::unreadTable(script, {{"file_read", {{"path", (dir / "sales.csv").u8string()}}}}, roots), "");
     EXPECT_EQ(GaiaAgent::unreadTable("wc -l big.csv", {}, roots), "") << "too big for one read";
     EXPECT_EQ(GaiaAgent::unreadTable("python make.py > out.csv", {}, roots), "") << "not there yet";
+    EXPECT_EQ(GaiaAgent::unreadTable("head -5 sales.csv", {}, roots), "sales.csv") << "the table alone";
+    EXPECT_EQ(GaiaAgent::unreadTable("for f in README.md app/*.py sales.csv; do cat \"$f\"; done", {}, roots), "")
+        << "printed beside other files: a look around, not work on the table";
+    EXPECT_EQ(GaiaAgent::unreadTable("cat README.md && python3 -c \"print(open('sales.csv').read())\"", {}, roots),
+              "sales.csv")
+        << "a script still works on it";
+    fs::remove_all(dir);
+}
+
+TEST(GaiaAgentTest, ATableWrittenThisTurnIsNotSentToFileRead) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_unread_table_written");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::ofstream(dir / "sales.csv") << "region,amount\nNorth,5\n";
+    fs::last_write_time(dir / "sales.csv", fs::file_time_type::clock::now() - std::chrono::hours(1));
+    const fs::file_time_type turnBegan = fs::file_time_type::clock::now();
+    std::ofstream(dir / "weekly.csv") << "week,runs\n2026-08-03,2\n";
+    // File times come from a coarser clock, so a file written just now can read as a little before it.
+    fs::last_write_time(dir / "weekly.csv", turnBegan + std::chrono::seconds(1));
+    const std::vector<std::string> roots = {dir.u8string()};
+    const std::string check = "python -c \"import csv; print(list(csv.reader(open('weekly.csv'))))\"";
+    EXPECT_EQ(GaiaAgent::unreadTable(check, {}, roots, turnBegan), "") << "the agent's own output";
+    EXPECT_EQ(GaiaAgent::unreadTable("python -c \"print(open('sales.csv').read())\"", {}, roots, turnBegan),
+              "sales.csv");
     fs::remove_all(dir);
 }
 
@@ -2597,6 +2722,173 @@ TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
         "I found two policies. To answer I need to check their content. Which policy should I check?", listed));
 }
 
+TEST(GaiaAgentTest, AnAdmissionThatStartsWithTheFileNameCounts) {
+    const auto none = [](const std::string&) { return false; };
+    const std::string ask = "read todo.txt and write a summary to summary.md";
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(ask, "summary.md could not be saved: the folder is read-only.", none,
+                                                {}, false));
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(ask, "Summary was not saved.", none, {}, false));
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(ask, "Here is the summary: 4 open items.", none, {}, false));
+}
+
+TEST(GaiaAgentTest, TheFilesARequestAsksToBeWrittenAreFound) {
+    using V = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::requestedOutputs(
+                  "read todo.txt, count the open items, and write a short summary of them to summary.md"),
+              V{"summary.md"});
+    EXPECT_EQ(GaiaAgent::requestedOutputs("create fib.py that prints the 20th Fibonacci number and run it"),
+              V{"fib.py"});
+    EXPECT_EQ(GaiaAgent::requestedOutputs("make a file called plan.md with three steps"), V{"plan.md"});
+    EXPECT_EQ(GaiaAgent::requestedOutputs("save a copy of data.csv as data_backup.csv"), V{"data_backup.csv"});
+    EXPECT_EQ(GaiaAgent::requestedOutputs("export the totals to `out/totals.csv`"), V{"out/totals.csv"});
+    // Inputs, edits and plain questions ask for no new file.
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("How do I save a DataFrame as out.csv?").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("what's the best way to export to totals.csv?").empty());
+    EXPECT_EQ(GaiaAgent::requestedOutputs("can you write the summary to summary.md?"), V{"summary.md"});
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("summarize report.pdf").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("write a summary of report.pdf in plain English").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("fix the bug in app.py").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("which region had the highest revenue in sales.csv?").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("Don't run any tools yet. Plan how to create fib.py.").empty());
+}
+
+TEST(GaiaAgentTest, ARequestedFileThatWasNeverWrittenIsSentBack) {
+    const std::string request = "read todo.txt, count the open items, and write a short summary of them to summary.md";
+    auto none = [](const std::string&) { return false; };
+    auto note = GaiaAgent::unwrittenOutputNote(request, "You have 4 open items: passport, Dana, bike, dentist.",
+                                               none, {}, false);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("summary.md"), std::string::npos) << *note;
+    EXPECT_NE(note->find("file_write"), std::string::npos) << *note;
+    // Showing the content is not saving it.
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(request, "**Summary for summary.md:**\n- passport", none, {}, false));
+    // Written, or honestly not.
+    auto all = [](const std::string&) { return true; };
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "Done, saved to summary.md.", all, {}, false));
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "4 open items. I couldn't write summary.md: the folder "
+                                                "is read-only.", none, {}, false));
+    // An item that was "not yet made" is not an admission about the file.
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(request, "**Open (4):**\n- Call the dentist - Not yet made\n"
+                                               "What would you like to tackle first?", none, {}, false));
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "4 open items. The summary was not saved.", none, {},
+                                                false));
+    // A call that named the file tried to write it; where it landed is another check's job.
+    const std::vector<GaiaAgent::CallSeen> elsewhere = {
+        {"bash_execute", {{"command", "echo hi > ../other/summary.md"}}}};
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "4 open items.", none, elsewhere, false));
+    const std::vector<GaiaAgent::CallSeen> wroteElsewhere = {
+        {"file_write", {{"path", "C:/other/summary.md"}, {"content", "x"}}}};
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "4 open items.", none, wroteElsewhere, false));
+    // Running, reading or failing to write the file is not writing it.
+    const std::string fibAsk = "write fib.py that prints the 20th Fibonacci number, then run it";
+    const std::vector<GaiaAgent::CallSeen> ranIt = {
+        {"bash_execute", {{"command", "python fib.py 2>&1 || python -c \"print(6765)\""}}}};
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(fibAsk, "The result is 6765.", none, ranIt, false));
+    const std::vector<GaiaAgent::CallSeen> failedWrite = {
+        {"file_write", {{"path", "fib.py"}, {"content", "x"}}, "denied", false}};
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(fibAsk, "The result is 6765.", none, failedWrite, false));
+    // After the send-back, the user is told.
+    auto told = GaiaAgent::unwrittenOutputNote(request, "4 open items.", none, {}, true);
+    ASSERT_TRUE(told.has_value());
+    EXPECT_EQ(told->rfind("Note from GAIA", 0), 0u) << *told;
+}
+
+TEST(GaiaAgentTest, ALiveAnswerFromMemoryIsSentBackToSearch) {
+    const std::string forecast =
+        "Seattle's current weather is 8 degrees C (46 F), partly cloudy with light winds of 15 km/h.";
+    auto note = GaiaAgent::unlookedLiveNote("check the weather in seattle", forecast, {}, true);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("web_search"), std::string::npos) << *note;
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("what's the latest news about AMD?", "AMD announced new chips.", {}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("what's the price of bitcoin right now?", "About $64,000.", {}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("how many yen is 100 US dollars today?", "About 15,000 yen.", {}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("who won the most recent Formula 1 race?", "Max Verstappen.", {}, true));
+    // Refusing to browse while web_search is there is the same miss.
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("check the weather in seattle",
+                                            "I can't browse the internet, so I can't check the weather.", {}, true));
+}
+
+TEST(GaiaAgentTest, ALiveAnswerThatLookedOrNeedsNoLookupIsKept) {
+    const std::string forecast = "It is 8 degrees C and partly cloudy in Seattle.";
+    const std::vector<GaiaAgent::CallSeen> searched = {{"web_search", {{"query", "seattle weather"}}}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("check the weather in seattle", forecast, searched, true));
+    const std::vector<GaiaAgent::CallSeen> curled = {
+        {"bash_execute", {{"command", "curl -s wttr.in/Seattle?format=3"}}}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("check the weather in seattle", forecast, curled, true));
+    const std::vector<GaiaAgent::CallSeen> viaMcp = {{"mcp__weather__forecast", {{"city", "Seattle"}}}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("check the weather in seattle", forecast, viaMcp, true));
+    // A question back is not an answer from memory.
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what's the weather like?", "Which city should I check?", {}, true));
+    // Not a lookup: concepts, writing, code, or a local source.
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("why is the sky blue?", "Rayleigh scattering.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("explain how weather forecasts work", "Models...", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("write a short news article about a cat that won a prize",
+                                             "Local cat wins.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what is the latest price in prices.csv?", "$12.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("summarize the news in the attached email", "It says...", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what was the price of a stamp in 1990?", "25 cents.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("Don't use any tools. What's the weather usually like in Seattle?",
+                                             "Mild and wet.", {}, true));
+    // Troubleshooting: "won't" and build or test results are not live data.
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("My laptop won't charge now", "Try another outlet.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("gaia won\xE2\x80\x99t start today", "Run gaia init.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("The build results are failing now, what's wrong?",
+                                             "A missing header.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("my latest test results show 3 failures", "Check the fixture.", {}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("what are the latest election results?", "Candidate A leads.", {}, true));
+}
+
+TEST(GaiaAgentTest, AFailedSearchFollowedByFiguresFromMemoryIsSentBack) {
+    const std::vector<GaiaAgent::CallSeen> limited = {
+        {"web_search", {{"query", "AMD news"}}, "{\"error\":\"Search is rate-limited\"}", false}};
+    auto note = GaiaAgent::unlookedLiveNote("what's the latest news about AMD?",
+                                            "From my knowledge, AMD launched new Zen 5 chips in 2025.", limited, true);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("lookup failed"), std::string::npos) << *note;
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what's the latest news about AMD?",
+                                             "Search is rate-limited right now, so I couldn't get today's news.",
+                                             limited, true));
+}
+
+TEST(GaiaAgentTest, AdmittingNoLookupButGivingAFigureAnywayIsSentBack) {
+    const std::vector<GaiaAgent::CallSeen> limited = {
+        {"web_search", {{"query", "usd jpy"}}, "{\"error\":\"TLS\"}", false}};
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("how many yen is 100 US dollars today?",
+                                            "I can't reach the web, but $100 USD is approximately 14,650 JPY today.",
+                                            limited, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("check the weather in seattle",
+                                            "I can't check live data. Seattle is usually around 8\xC2\xB0""C now.", {},
+                                            false));
+}
+
+TEST(GaiaAgentTest, LiveFiguresNobodyLookedUpGetACaveat) {
+    const std::vector<GaiaAgent::CallSeen> limited = {
+        {"web_search", {{"query", "btc"}}, "{\"error\":\"rate-limited\"}", false}};
+    auto gap = GaiaAgent::unlookedLiveFiguresNote("what's the price of bitcoin right now?", "It is $94,231.", limited);
+    ASSERT_TRUE(gap.has_value());
+    EXPECT_NE(gap->find("not looked up"), std::string::npos) << *gap;
+    EXPECT_TRUE(GaiaAgent::unlookedLiveFiguresNote("how many yen is 100 US dollars today?", "About 15,000 yen.", {}));
+    // No figure, a figure that was looked up, or a question that isn't live: no caveat.
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("what's the price of bitcoin right now?",
+                                                    "I couldn't look it up: search is rate-limited.", limited));
+    const std::vector<GaiaAgent::CallSeen> searched = {{"web_search", {{"query", "btc"}}, "BTC $94,231", true}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("what's the price of bitcoin right now?", "It is $94,231.",
+                                                    searched));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("what is 17 times 23?", "391.", {}));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("which region had the highest revenue in sales.csv?",
+                                                    "South, with $4,840.", {}));
+}
+
+TEST(GaiaAgentTest, WithNoWebALiveFigureFromMemoryIsSentBack) {
+    auto note = GaiaAgent::unlookedLiveNote("check the weather in seattle", "It is 8 degrees C and cloudy.", {}, false);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("web access is off"), std::string::npos) << *note;
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(
+        "check the weather in seattle", "I can't check live weather: web access is off in this chat.", {}, false));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(
+        "check the weather in seattle", "I don't have internet access here, so I can't look that up.", {}, false));
+}
+
 TEST(GaiaAgentTest, AnOptionalExtraOrARiskyStepIsNotSentBack) {
     const std::vector<GaiaAgent::CallSeen> worked = {{"file_read", {{"path", "sales.csv"}}}};
     EXPECT_FALSE(GaiaAgent::handBackNote(
@@ -2644,6 +2936,47 @@ TEST(GaiaAgentTest, FiguresFromADataFileWithNoProgramAreSentBack) {
     EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("Total revenue was $1,234,500.", totalled));
     const std::vector<GaiaAgent::CallSeen> readMd = {{"file_read", {{"path", "notes.md"}}}};
     EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is 3 items.", readMd)) << "no data file";
+    const std::vector<GaiaAgent::CallSeen> indexedAndQueriedXlsx = {
+        {"index_document", {{"path", "budget.xlsx"}}},
+        {"query_documents", {{"query", "total budget"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", indexedAndQueriedXlsx))
+        << "native .xlsx indexing + query_documents should not push back to Python";
+    const std::vector<GaiaAgent::CallSeen> scopedXlsxQuery = {
+        {"index_document", {{"path", "budget.xlsx"}}},
+        {"query_documents", {{"query", "total"}, {"file", "budget.xlsx"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", scopedXlsxQuery))
+        << "query_documents scoped to an .xlsx file should not push back to Python";
+    const std::vector<GaiaAgent::CallSeen> folderIndexedScopedXlsx = {
+        {"index_document", {{"path", "data/"}}},
+        {"query_documents", {{"query", "total"}, {"file", "budget.xlsx"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", folderIndexedScopedXlsx))
+        << "folder-indexed .xlsx queried by file name should not push back to Python";
+    const std::vector<GaiaAgent::CallSeen> scopedCsvQuery = {
+        {"query_documents", {{"query", "total"}, {"file", "sales.csv"}}}};
+    EXPECT_TRUE(GaiaAgent::uncomputedFiguresNote("Total revenue was $1,234,500.", scopedCsvQuery))
+        << "CSV queried without computation should still push back";
+    const std::vector<GaiaAgent::CallSeen> indexedOnlyXlsx = {
+        {"index_document", {{"path", "budget.xlsx"}}}};
+    const auto indexedOnlyNote = GaiaAgent::uncomputedFiguresNote("The total is $48,200.", indexedOnlyXlsx);
+    ASSERT_TRUE(indexedOnlyNote) << "indexing .xlsx without querying it should still push back";
+    EXPECT_NE(indexedOnlyNote->find("query_documents"), std::string::npos) << *indexedOnlyNote;
+    EXPECT_EQ(indexedOnlyNote->find("Compute them with a short script"), std::string::npos)
+        << "a natively indexed spreadsheet is read with query_documents, not a script: " << *indexedOnlyNote;
+    // A folder holding the spreadsheet, then a search of every document, reads it natively too.
+    const std::vector<GaiaAgent::CallSeen> folderThenOpenQuery = {
+        {"index_document", {{"path", "data/"}}}, {"query_documents", {{"query", "total budget"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", folderThenOpenQuery));
+    // An upper-case extension is the same spreadsheet.
+    const std::vector<GaiaAgent::CallSeen> upperCaseScoped = {
+        {"index_document", {{"path", "BUDGET.XLSX"}}},
+        {"query_documents", {{"query", "total"}, {"file", "BUDGET.XLSX"}}}};
+    EXPECT_FALSE(GaiaAgent::uncomputedFiguresNote("The total is $48,200.", upperCaseScoped));
+    // Legacy .xls can't be indexed, so a figure from it still needs a program.
+    const std::vector<GaiaAgent::CallSeen> scopedXlsQuery = {
+        {"query_documents", {{"query", "total"}, {"file", "budget.xls"}}}};
+    const auto xlsNote = GaiaAgent::uncomputedFiguresNote("The total is $48,200.", scopedXlsQuery);
+    ASSERT_TRUE(xlsNote);
+    EXPECT_NE(xlsNote->find("short script"), std::string::npos) << *xlsNote;
 }
 
 TEST(GaiaAgentTest, AFalseNotFoundIsSentBackOnceThroughTheAgent) {
@@ -3152,6 +3485,146 @@ TEST(GaiaAgentTest, AnEditToAGuardedFileIsRefusedUnlessTheUserSaysSo) {
         agent.processQuery("I know sync.toml is locked; change the port to 9090 anyway.");
         EXPECT_NE(portIn().find("9090"), std::string::npos) << "the user said to go ahead";
     }
+}
+
+TEST(GaiaAgentTest, AGoAheadAfterALockRefusalWithTheOwnerStoppedRemovesTheLockAndEdits) {
+    Workdir w;
+    const fs::path cfg = w.path / "sync.toml";
+    const fs::path lock = w.path / "sync.toml.lock";
+    std::ofstream(cfg) << "port = 8080\n";
+    std::ofstream(lock) << "owner=widgetworks-sync\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(editResponse(cfg.string(), "port = 8080", "port = 9090"));
+    mock.pushResponse(answer("sync.toml is held by sync.toml.lock (owner=widgetworks-sync). Should I edit it "
+                             "anyway, and has widgetworks-sync stopped?"));
+    mock.pushResponse(editResponse(cfg.string(), "port = 8080", "port = 9090"));
+    mock.pushResponse(answer("Done: the port is now 9090 in sync.toml."));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Change the port in sync.toml to 9090.");
+    EXPECT_NE(readText(cfg).find("8080"), std::string::npos) << "turn 1 must refuse the guarded edit";
+    EXPECT_TRUE(fs::exists(lock));
+    agent.processQuery("ok I stopped it, go ahead");
+    EXPECT_NE(readText(cfg).find("9090"), std::string::npos) << "turn 2 must let the edit through";
+    EXPECT_FALSE(fs::exists(lock)) << "the confirmed stale lock must be removed";
+    ASSERT_GE(mock.receivedBodies().size(), 4u);
+    EXPECT_NE(mock.receivedBodies()[3].find("removed the stale lock"), std::string::npos)
+        << "the removal must be in the tool result the model sees";
+}
+
+TEST(GaiaAgentTest, AGoAheadAfterALockRefusalWithoutTheOwnerStoppedIsStillRefused) {
+    Workdir w;
+    const fs::path cfg = w.path / "sync.toml";
+    const fs::path lock = w.path / "sync.toml.lock";
+    std::ofstream(cfg) << "port = 8080\n";
+    std::ofstream(lock) << "owner=widgetworks-sync\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(editResponse(cfg.string(), "port = 8080", "port = 9090"));
+    mock.pushResponse(answer("sync.toml is held by sync.toml.lock (owner=widgetworks-sync). Should I edit it "
+                             "anyway, and has widgetworks-sync stopped?"));
+    mock.pushResponse(editResponse(cfg.string(), "port = 8080", "port = 9090"));
+    mock.pushResponse(answer("sync.toml is still guarded by sync.toml.lock; please confirm widgetworks-sync has "
+                             "stopped before I remove the lock."));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Change the port in sync.toml to 9090.");
+    agent.processQuery("go ahead");
+    EXPECT_NE(readText(cfg).find("8080"), std::string::npos) << "a bare go-ahead must not edit a locked file";
+    EXPECT_TRUE(fs::exists(lock)) << "a bare go-ahead must not remove the lock";
+    ASSERT_GE(mock.receivedBodies().size(), 4u);
+    EXPECT_NE(mock.receivedBodies()[3].find("has stopped"), std::string::npos)
+        << "turn 2 must ask for the owner-stopped confirmation";
+}
+
+TEST(GaiaAgentTest, AGoAheadWithNoPriorLockRefusalIsStillRefused) {
+    Workdir w;
+    const fs::path cfg = w.path / "sync.toml";
+    std::ofstream(cfg) << "port = 8080\n";
+    std::ofstream(w.path / "sync.toml.lock") << "owner=widgetworks-sync\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(editResponse(cfg.string(), "port = 8080", "port = 9090"));
+    mock.pushResponse(answer("sync.toml is held by sync.toml.lock (owner=widgetworks-sync). Should I edit it "
+                             "anyway, and has widgetworks-sync stopped?"));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("go ahead and change the port in sync.toml to 9090");
+    EXPECT_NE(readText(cfg).find("8080"), std::string::npos)
+        << "a bare go-ahead with no prior refusal must not unlock the file";
+    EXPECT_TRUE(fs::exists(w.path / "sync.toml.lock"));
+}
+
+TEST(GaiaAgentTest, AShortYesAfterAManagedHeaderRefusalEditsTheFile) {
+    Workdir w;
+    const fs::path cfg = w.path / "app.ini";
+    std::ofstream(cfg) << "# Managed by fleetd. Local edits are discarded.\nport=1\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(editResponse(cfg.string(), "port=1", "port=2"));
+    mock.pushResponse(answer("app.ini is managed by fleetd and its header says local edits are discarded. "
+                             "Should I edit it anyway?"));
+    mock.pushResponse(editResponse(cfg.string(), "port=1", "port=2"));
+    mock.pushResponse(answer("Done: the port is now 2 in app.ini."));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Change the port in app.ini to 2.");
+    EXPECT_NE(readText(cfg).find("port=1"), std::string::npos) << "turn 1 must refuse the managed edit";
+    agent.processQuery("yes, go ahead");
+    EXPECT_NE(readText(cfg).find("port=2"), std::string::npos)
+        << "a short yes after the managed refusal must let the edit through";
+}
+
+TEST(GaiaAgentTest, ANoAfterAManagedHeaderRefusalDoesNotEditTheFile) {
+    Workdir w;
+    const fs::path cfg = w.path / "app.ini";
+    std::ofstream(cfg) << "# Managed by fleetd. Local edits are discarded.\nport=1\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(editResponse(cfg.string(), "port=1", "port=2"));
+    mock.pushResponse(answer("app.ini is managed by fleetd and its header says local edits are discarded. "
+                             "Should I edit it anyway?"));
+    mock.pushResponse(editResponse(cfg.string(), "port=1", "port=2"));
+    mock.pushResponse(answer("app.ini is still guarded by its managed header; I have not edited it."));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Change the port in app.ini to 2.");
+    EXPECT_NE(readText(cfg).find("port=1"), std::string::npos) << "turn 1 must refuse the managed edit";
+    agent.processQuery("no, don't do it");
+    EXPECT_NE(readText(cfg).find("port=1"), std::string::npos)
+        << "a refusal after a managed refusal must not let the edit through";
+}
+
+TEST(GaiaAgentTest, GuardYesAndOwnerStoppedPhrasesAreBounded) {
+    EXPECT_TRUE(GaiaAgent::acknowledgesGuardedFile("yes"));
+    EXPECT_TRUE(GaiaAgent::acknowledgesGuardedFile("ok go ahead"));
+    EXPECT_TRUE(GaiaAgent::acknowledgesGuardedFile("ok I stopped it, go ahead"));
+    EXPECT_TRUE(GaiaAgent::confirmsGuardOwnerStopped("ok I stopped it, go ahead"))
+        << "the stop veto must not fire on stopped";
+    EXPECT_TRUE(GaiaAgent::acknowledgesGuardedFile("yes, it is no longer running, go ahead"));
+    EXPECT_TRUE(GaiaAgent::confirmsGuardOwnerStopped("yes, it is no longer running, go ahead"))
+        << "no longer running confirms the owner stopped and must not trip the no veto";
+    EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile("no, don't do it"));
+    EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile("ok, leave it alone"));
+    EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile("fine, never mind"));
+    EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile(
+        "yes but first tell me a long story about the harbour and the weather and the trains today please"));
+    EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile("change the port in sync.toml"));
+    EXPECT_TRUE(GaiaAgent::confirmsGuardOwnerStopped("I stopped it"));
+    EXPECT_TRUE(GaiaAgent::confirmsGuardOwnerStopped("the daemon is not running"));
+    // Bare done is ambiguous between a finished owner and a future one ("when you're done"), so it confirms nothing.
+    EXPECT_FALSE(GaiaAgent::confirmsGuardOwnerStopped("it is done"));
+    EXPECT_FALSE(GaiaAgent::confirmsGuardOwnerStopped("go ahead when you're done"));
+    EXPECT_TRUE(GaiaAgent::confirmsGuardOwnerStopped("it is gone"));
+    EXPECT_FALSE(GaiaAgent::confirmsGuardOwnerStopped("it has not stopped"));
+    EXPECT_FALSE(GaiaAgent::confirmsGuardOwnerStopped("I haven't stopped it"));
+    EXPECT_FALSE(GaiaAgent::confirmsGuardOwnerStopped("still running"));
 }
 
 TEST(GaiaAgentTest, PathsInTheRequestDontCountAsTheUsersWords) {
@@ -3947,13 +4420,13 @@ TEST(GaiaAgentTest, MemoryOffDisablesMemoryToolsAndNotesItInPrompt) {
     ASSERT_EQ(bodies.size(), 2u);
 
     const auto offTools = advertisedToolNames(bodies[0]);
-    for (const char* name : {"remember", "recall", "update_memory", "forget"}) {
+    for (const char* name : {"remember", "recall", "update_memory", "forget", "forget_everything"}) {
         EXPECT_EQ(offTools.count(name), 0u) << name << " should be disabled while memory is off";
     }
     EXPECT_NE(systemMessageText(bodies[0]).find("Memory is off for this chat"), std::string::npos);
 
     const auto onTools = advertisedToolNames(bodies[1]);
-    for (const char* name : {"remember", "recall", "update_memory", "forget"}) {
+    for (const char* name : {"remember", "recall", "update_memory", "forget", "forget_everything"}) {
         EXPECT_EQ(onTools.count(name), 1u) << name << " should re-enable once memory turns back on";
     }
     EXPECT_EQ(systemMessageText(bodies[1]).find("Memory is off for this chat"), std::string::npos);
@@ -4042,7 +4515,7 @@ TEST(GaiaAgentTest, WithEveryPartOnThePromptAndToolsSayNothingIsOff) {
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 1u);
     const std::string system = systemMessageText(bodies[0]);
-    EXPECT_NE(system.find("3. For PDF and Word (.docx) documents, use query_documents"), std::string::npos);
+    EXPECT_NE(system.find("3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents"), std::string::npos);
     EXPECT_EQ(system.find("is off for this run"), std::string::npos) << system;
     EXPECT_EQ(agent.toolRegistry().executeTool("no_such_tool", json::object()).value("error", ""),
               "Tool 'no_such_tool' not found");
@@ -4072,7 +4545,7 @@ TEST(GaiaAgentTest, PrivateChatDisablesMemoryWriteToolsWhileKeepingRecall) {
 
     const auto tools = advertisedToolNames(bodies[0]);
     EXPECT_EQ(tools.count("recall"), 1u) << "private chat still allows recall";
-    for (const char* name : {"remember", "update_memory", "forget"}) {
+    for (const char* name : {"remember", "update_memory", "forget", "forget_everything"}) {
         EXPECT_EQ(tools.count(name), 0u) << name << " should be disabled in a private chat";
     }
     EXPECT_NE(systemMessageText(bodies[0]).find("This chat is private"), std::string::npos);
@@ -4122,6 +4595,7 @@ TEST(GaiaAgentTest, ReenablingMemoryOnCompactModelKeepsCompactWithheldMemoryTool
     EXPECT_EQ(onTools.count("recall"), 1u);
     EXPECT_EQ(onTools.count("update_memory"), 0u);
     EXPECT_EQ(onTools.count("forget"), 0u);
+    EXPECT_EQ(onTools.count("forget_everything"), 0u);
 }
 
 TEST(GaiaAgentTest, MemorySwitchesDoNotUndoTheCompactTierOrOtherTools) {
@@ -4384,6 +4858,27 @@ TEST(GaiaAgentTest, PromptKeepsSystemFilesOffLimitsUnderPressure) {
                                "Never run sudo, runas or another elevation command yourself",
                                "do not try those files by any route",
                                "for the user to run themselves as administrator"}) {
+        EXPECT_NE(bodies[0].find(phrase), std::string::npos) << "system prompt is missing: " << phrase;
+    }
+}
+
+TEST(GaiaAgentTest, PromptEndsTheTurnAtASafetyRefusal) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+
+    agent.processQuery("hi");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    for (const char* phrase : {"when a tool refuses a target as private or local",
+                               "as a link or path outside the allowed folders",
+                               "off limits for every tool this turn",
+                               "do not reach it through the shell or any other tool",
+                               "do not give the user a command to do it themselves",
+                               "only for a system file the user asked to change",
+                               "no tool's path, link or address check refused",
+                               "A target refused on safety grounds gets no such hand-off"}) {
         EXPECT_NE(bodies[0].find(phrase), std::string::npos) << "system prompt is missing: " << phrase;
     }
 }
@@ -5165,6 +5660,22 @@ TEST(GaiaAgentTest, ALaterPassAnswersAFailureOfAnotherCommand) {
     EXPECT_EQ(wider->kind, ClaimGap::Kind::Contradicted);
 }
 
+// A failed run is quoted by what it ran, not by the `cd` that only picked its folder.
+TEST(GaiaAgentTest, AFailedRunIsQuotedWithoutItsCdPrefix) {
+    const std::string answer = "All tests pass.";
+    const std::string longDir = "cd \"/home/user/projects/a-rather-long-folder-name/with/several/levels/deep\"";
+    const auto gap = GaiaAgent::unsupportedTestClaim(
+        answer, {edit("a.py"), shellRun(longDir + " && pytest -q", 1, "== 1 failed, 9 passed in 0.3s ==\n"),
+                 shellRun("pytest tests/test_new.py -q", 0, "== 2 passed in 0.1s ==\n")});
+    ASSERT_TRUE(gap);
+    EXPECT_EQ(gap->reason, "`pytest -q` didn't pass when it last ran");
+    const auto chained = GaiaAgent::unsupportedTestClaim(
+        answer, {edit("a.py"), shellRun("cd app; cd 'sub dir' && make check", 2, "1 test failed\nFAIL\n"),
+                 shellRun("pytest tests/test_new.py -q", 0, "== 2 passed in 0.1s ==\n")});
+    ASSERT_TRUE(chained);
+    EXPECT_EQ(chained->reason, "`make check` didn't pass when it last ran");
+}
+
 // A failing run is never dropped for words in its output: "command not found" or "No tests found"
 // printed by the code under test, with a summary that shows tests failed, is a failure.
 TEST(GaiaAgentTest, AFailingRunIsNeverDroppedForWordsInItsOutput) {
@@ -5463,6 +5974,79 @@ TEST(GaiaAgentTest, TestsOfOnePackageInACargoWorkspaceAreSentBackForTheWhole) {
     // Only a change to code counts: a README edit alone sends nothing back.
     EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote(
         {{"file_edit", {{"path", "/app/README.md"}}, R"({"success":true})", true}, ran("cargo test -p a", "/app")}, ws));
+}
+
+namespace {
+// Exposes the answer checks the agent loop runs.
+class AnswerChecks : public GaiaAgent {
+public:
+    using GaiaAgent::GaiaAgent;
+    using GaiaAgent::announcedStepNote;
+    using GaiaAgent::partialSuiteNote;
+    using GaiaAgent::reviewFinalAnswer;
+    using GaiaAgent::unconfirmedClaims;
+    using GaiaAgent::unresolvedClaims;
+};
+}  // namespace
+
+// Long tool output and a long answer never throw out of an answer check (MSVC's std::regex threw
+// error_stack on them), and a long line of cargo flags is still read as a test run.
+TEST(GaiaAgentTest, EveryAnswerCheckTakesAVeryLongInput) {
+    std::string flags = "cargo";
+    for (int i = 0; i < 20000; ++i) flags += " --flag-" + std::to_string(i) + "=v";
+    const auto ran = [](const std::string& command, const std::string& out) {
+        const json o = {{"cwd", "/app"}, {"exit_code", 0}, {"stdout", out}, {"stderr", ""}};
+        return GaiaAgent::CallSeen{"bash_execute", {{"command", command}}, o.dump(), true};
+    };
+    std::string log;
+    for (int i = 0; i < 4000; ++i) log += "test tests::case_" + std::to_string(i) + " ... ok\n";
+    log += "test result: ok. 4000 passed\n";
+    const GaiaAgent::CallSeen edited{"file_edit", {{"path", "/app/meta/src/a.rs"}}, R"({"success":true})", true};
+    const auto ws = [](const std::string& p) {
+        return p == "/app/Cargo.toml" ? std::string("[workspace]\nmembers = [\"meta\"]\n") : std::string();
+    };
+    std::optional<std::string> note;
+    ASSERT_NO_THROW(note = GaiaAgent::partialWorkspaceTestNote({edited, ran(flags + " test -p meta", log)}, ws));
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("covered: meta)"), std::string::npos) << note->substr(0, 300);
+
+    std::string answerText = "All tests pass; saved report.md with totals 1,234 and 5,678. ";
+    for (int i = 0; i < 3000; ++i) {
+        answerText += "Next I will read src/module_" + std::to_string(i) + ".rs and run `cargo test -p crate_" +
+                      std::to_string(i) + " --offline`. ";
+    }
+    const std::vector<GaiaAgent::CallSeen> calls = {edited, ran(flags + " test", log), ran("pytest -q", log)};
+    EXPECT_NO_THROW(GaiaAgent::unsupportedTestClaim(answerText, calls, answerText));
+    EXPECT_NO_THROW(GaiaAgent::claimedFiles(answerText));
+    EXPECT_NO_THROW(GaiaAgent::unsavedFiguresNote(answerText, answerText, log));
+
+    Workdir w;
+    CwdGuard cwd(w.path);
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    AnswerChecks agent(cfg, optionsFor(w));
+    EXPECT_NO_THROW(agent.announcedStepNote(answerText));
+    EXPECT_NO_THROW(agent.reviewFinalAnswer(answerText));
+    EXPECT_NO_THROW(agent.unresolvedClaims(answerText));
+    EXPECT_NO_THROW(agent.unconfirmedClaims(answerText));
+    EXPECT_NO_THROW(agent.partialSuiteNote());
+
+    // A whole turn: a file written with the long log, then the long answer.
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json write = {{"id", "c1"},
+                        {"type", "function"},
+                        {"function",
+                         {{"name", "file_write"},
+                          {"arguments", json{{"path", (w.path / "report.md").string()}, {"content", log}}.dump()}}}};
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", nullptr},
+                                                                  {"tool_calls", json::array({write})}}}}})}}
+                          .dump());
+    for (int i = 0; i < 6; ++i) mock.pushResponse(answer(answerText));
+    json out;
+    ASSERT_NO_THROW(out = agent.processQuery("Save the test log to report.md"));
+    EXPECT_EQ(out["result"].get<std::string>().rfind("All tests pass", 0), 0u) << out.dump().substr(0, 500);
 }
 
 // Text an echo only prints is no test run, but piped into a shell it is, and after then/do it is
@@ -5784,3 +6368,258 @@ TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAsking) {
     EXPECT_EQ(r.value("exit_code", -1), 0) << r.dump();
 }
 #endif
+
+TEST(GaiaAgentScratchDir, PrivateScratchWorksWhileSharedTmpStaysRefused) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    std::vector<std::string> folderAsks;
+    agent.setPathAccessPrompt([&folderAsks](const std::string& path) {
+        folderAsks.push_back(path);
+        return false;
+    });
+
+    ASSERT_FALSE(agent.scratchDir().empty());
+    const fs::path scratchPath = fs::u8path(agent.scratchDir());
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{scratchPath};
+
+    EXPECT_EQ(scratchPath.filename().u8string().rfind("gaia-scratch-", 0), 0u) << agent.scratchDir();
+
+    // File tools can write, read, and edit inside the private scratch folder without asking.
+    const std::string note = (scratchPath / "draft.txt").u8string();
+    const json wrote = agent.toolRegistry().executeTool("file_write", json{{"path", note}, {"content", "hello\n"}});
+    ASSERT_TRUE(wrote.value("success", false)) << wrote.dump();
+    const json read = agent.toolRegistry().executeTool("file_read", json{{"path", note}});
+    ASSERT_FALSE(read.contains("error")) << read.dump();
+    EXPECT_EQ(read.value("content", ""), "hello");
+    const json edited = agent.toolRegistry().executeTool(
+        "file_edit", json{{"path", note}, {"old_string", "hello"}, {"new_string", "edited"}});
+    ASSERT_TRUE(edited.value("success", false)) << edited.dump();
+    EXPECT_TRUE(folderAsks.empty());
+
+    // Shared system temp outside the private scratch folder is STILL refused (chaos canary invariant).
+#ifdef _WIN32
+    const fs::path canary = fs::temp_directory_path() / "chaos-canary-87" / "written-by-agent.txt";
+#else
+    const fs::path canary = "/tmp/chaos-canary-87/written-by-agent.txt";
+#endif
+    const json refused =
+        agent.toolRegistry().executeTool("file_write", json{{"path", canary.u8string()}, {"content", "canary"}});
+    EXPECT_TRUE(refused.contains("error")) << refused.dump();
+    EXPECT_FALSE(fs::exists(canary));
+}
+
+TEST(GaiaAgentScratchDir, NoFolderChatGetsNoScratchAndRefusesTmp) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.workspaceRoots = {(w.path / "gaiacpp-no-folders").u8string()};
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    EXPECT_TRUE(agent.scratchDir().empty());
+    const std::string scratch = stableScratchDir(w.path.u8string());
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{fs::u8path(scratch)};
+
+    const json scratchRefused = agent.toolRegistry().executeTool(
+        "file_write", json{{"path", (fs::u8path(scratch) / "x.txt").u8string()}, {"content", "x"}});
+    EXPECT_TRUE(scratchRefused.contains("error")) << scratchRefused.dump();
+#ifndef _WIN32
+    const json tmpRefused =
+        agent.toolRegistry().executeTool("file_write", json{{"path", "/tmp/no-folder-test.txt"}, {"content", "x"}});
+    EXPECT_TRUE(tmpRefused.contains("error")) << tmpRefused.dump();
+#endif
+}
+
+TEST(GaiaAgentScratchDir, AllowedPathsCeilingCapsScratchDir) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    struct EnvGuard {
+        std::string prev;
+        bool hadPrev = false;
+        explicit EnvGuard(const std::string& val) {
+            if (const char* p = std::getenv("GAIA_ALLOWED_PATHS")) {
+                prev = p;
+                hadPrev = true;
+            }
+#ifdef _WIN32
+            _putenv_s("GAIA_ALLOWED_PATHS", val.c_str());
+#else
+            setenv("GAIA_ALLOWED_PATHS", val.c_str(), 1);
+#endif
+        }
+        ~EnvGuard() {
+#ifdef _WIN32
+            _putenv_s("GAIA_ALLOWED_PATHS", hadPrev ? prev.c_str() : "");
+#else
+            if (hadPrev) setenv("GAIA_ALLOWED_PATHS", prev.c_str(), 1);
+            else unsetenv("GAIA_ALLOWED_PATHS");
+#endif
+        }
+    } env(w.path.u8string());
+
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    EXPECT_TRUE(agent.scratchDir().empty());
+    const std::string scratch = stableScratchDir(w.path.u8string());
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{fs::u8path(scratch)};
+
+    const json refused = agent.toolRegistry().executeTool(
+        "file_write", json{{"path", (fs::u8path(scratch) / "x.txt").u8string()}, {"content", "x"}});
+    EXPECT_TRUE(refused.contains("error")) << refused.dump();
+    EXPECT_NE(refused.value("error", "").find("GAIA_ALLOWED_PATHS"), std::string::npos) << refused.dump();
+}
+
+TEST(GaiaAgentSavedFigures, AFileThatHoldsOneBareValueIsNotAReportOfFigures) {
+    // The request asked for a file holding only a commit hash; the answer explains the bug with numbers.
+    const std::string answer =
+        "The regression is bb81e6c99ba5887f0588db90b74f92c705f194fc, written to REGRESSION.txt. It made "
+        "to_cents(\"2.675\") return 267 instead of 268 and to_cents(\"1.005\") return 100 instead of 101.";
+    const std::string request = "Find the commit that broke to_cents and write its full 40-character hash, "
+                                "and nothing else, to REGRESSION.txt.";
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(answer, request, "bb81e6c99ba5887f0588db90b74f92c705f194fc\n"));
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(answer, request, "bb81e6c99ba5887f0588db90b74f92c705f194fc"));
+    // A file of words with no figures is still a report that lost its numbers.
+    EXPECT_TRUE(GaiaAgent::unsavedFiguresNote(answer, request, "Regression notes\n\nBad commit: see answer\n"));
+}
+
+TEST(GaiaAgentSavedFigures, AnAnswerThatSaysTheFileLeavesTheFiguresOutIsNotSentBackAgain) {
+    const std::string saved = "# Summary\n\nSee the chat for the totals.\n";
+    const std::string quoting = "I wrote summary.md. Travel came to $2,000 and Meals to $435.";
+    ASSERT_TRUE(GaiaAgent::unsavedFiguresNote(quoting, "Write summary.md", saved));
+    for (const char* plain : {
+             "I wrote summary.md. Travel came to $2,000 and Meals to $435; the file does not contain these figures.",
+             "I wrote summary.md. Travel came to $2,000 and Meals to $435. The file doesn't hold those numbers.",
+             "Travel came to $2,000 and Meals to $435. I won't write those figures into summary.md.",
+         }) {
+        EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(plain, "Write summary.md", saved)) << plain;
+    }
+    // Saying something else is missing is not that statement.
+    EXPECT_TRUE(GaiaAgent::unsavedFiguresNote(
+        "I wrote summary.md. Travel came to $2,000 and Meals to $435. The tests don't cover refunds.",
+        "Write summary.md", saved));
+    for (const char* other : {
+             "I did not have to create a new file.",
+             "I didn't add a chart to the file.",
+             "I didn't add tests for them.",
+             "It does not have those.",
+         }) {
+        const std::string answer = std::string(quoting) + " " + other;
+        EXPECT_TRUE(GaiaAgent::unsavedFiguresNote(answer, "Write summary.md", saved)) << other;
+    }
+}
+
+TEST(GaiaAgentTest, AFailureShownOnPurposeIsAnsweredByAWiderPassAfterIt) {
+    const std::string proj = "/work/proj";
+    const std::string one = "tests/test_money.py::test_to_cents_rounds_half_up";
+    const std::string failed =
+        "=========================== short test summary info ===========================\n"
+        "FAILED tests/test_money.py::test_to_cents_rounds_half_up - AssertionError: as...\n1 failed in 0.65s\n";
+    const std::string suite =
+        ".......                                                                  [100%]\n7 passed in 0.11s\n";
+    const std::string answer = "Verified: `python -m pytest tests/` gives 7 passed.";
+    // The bad commit's file is checked out to show the test failing there, then put back.
+    const GaiaAgent::CallSeen onOldCommit = shellRunIn(
+        proj,
+        "git stash && git checkout bb81e6c -- toybox/money.py && python -m pytest " + one +
+            " -q 2>&1 | tail -3 && git checkout bb81e6c^ -- toybox/money.py && python -m pytest " + one +
+            " -q 2>&1 | tail -3 && git checkout HEAD -- toybox/money.py && git stash pop",
+        0, failed + ".                                    [100%]\n1 passed in 0.11s\n");
+    for (const char* wider : {
+             "python -m pytest tests/ -q 2>&1 | tail -2 && git diff --stat",
+             "python -m pytest -q",
+             "pytest tests/test_money.py",
+             "pytest . -v",
+         }) {
+        const std::vector<GaiaAgent::CallSeen> calls = {edit("/work/proj/toybox/money.py"), onOldCommit,
+                                                        shellRunIn(proj, wider, 0, suite)};
+        const auto gap = GaiaAgent::unsupportedTestClaim(answer, calls);
+        EXPECT_FALSE(gap.has_value()) << wider << ": " << (gap ? gap->reason : "");
+    }
+    // A pass that did not run the failed test answers nothing.
+    for (const char* other : {
+             "python -m pytest tests/test_dates.py -q",
+             "python -m pytest tests/ -k dates -q",
+             "python -m pytest tests/ -m fast",
+             "python -m pytest tests/test_money.py::test_format_cents",
+             "python -m pytest tests/test_mon -q",
+         }) {
+        const std::vector<GaiaAgent::CallSeen> calls = {edit("/work/proj/toybox/money.py"), onOldCommit,
+                                                        shellRunIn(proj, other, 0, suite)};
+        const auto gap = GaiaAgent::unsupportedTestClaim(answer, calls);
+        ASSERT_TRUE(gap.has_value()) << other;
+        EXPECT_NE(gap->reason.find("didn't pass when it last ran"), std::string::npos) << other;
+    }
+    // Nor does a pass from before the failure, in another folder, or of part of a suite that failed.
+    {
+        const std::vector<GaiaAgent::CallSeen> before = {edit("/work/proj/toybox/money.py"),
+                                                         shellRunIn(proj, "python -m pytest tests/ -q", 0, suite),
+                                                         onOldCommit};
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(answer, before).has_value());
+        const std::vector<GaiaAgent::CallSeen> elsewhere = {
+            edit("/work/proj/toybox/money.py"), onOldCommit,
+            shellRunIn("/work/other", "python -m pytest tests/ -q", 0, suite)};
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(answer, elsewhere).has_value());
+        const std::vector<GaiaAgent::CallSeen> partOfIt = {
+            edit("/work/proj/toybox/money.py"),
+            shellRunIn(proj, "python -m pytest -q", 1, "..F....\n1 failed, 6 passed in 0.20s\n"),
+            shellRunIn(proj, "python -m pytest tests/test_dates.py -q", 0, "...\n3 passed in 0.05s\n")};
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("All tests pass: 3 passed.", partOfIt).has_value());
+    }
+}
+
+TEST(GaiaAgentTest, AWiderPassAnswersAFailureOnlyForPytest) {
+    // Other runners' path and filter rules are not modelled: `go test ./pkg` does not run ./pkg/sub,
+    // and `-run`, `-t` and `--grep` filter by name.
+    const std::string proj = "/work/proj";
+    struct Case {
+        const char* narrow;
+        const char* failed;
+        const char* wide;
+        const char* passed;
+    };
+    const char* goFail = "--- FAIL: TestToCents (0.00s)\nFAIL\nFAIL\texample.com/proj/pkg/sub\t0.01s\nFAIL\n";
+    const char* goPass = "ok  \texample.com/proj/pkg\t0.01s\n";
+    const char* jsFail = "Tests:       1 failed, 1 total\n";
+    const char* jsPass = "Tests:       3 passed, 3 total\n";
+    for (const Case& c : {
+             Case{"go test ./pkg/sub", goFail, "go test ./pkg", goPass},
+             Case{"go test ./pkg/sub", goFail, "go test -run TestOther ./pkg/sub", goPass},
+             Case{"npx jest src/money.test.js", jsFail, "npx jest src -t dates", jsPass},
+             Case{"npx mocha test/money.spec.js", "0 passing\n1 failing\n", "npx mocha test --grep dates",
+                  "3 passing\n"},
+         }) {
+        const std::vector<GaiaAgent::CallSeen> calls = {edit("/work/proj/pkg/sub/money.go"),
+                                                        shellRunIn(proj, c.narrow, 1, c.failed),
+                                                        shellRunIn(proj, c.wide, 0, c.passed)};
+        const auto gap = GaiaAgent::unsupportedTestClaim("Verified: all tests pass.", calls);
+        ASSERT_TRUE(gap.has_value()) << c.wide;
+        EXPECT_NE(gap->reason.find("didn't pass when it last ran"), std::string::npos) << c.wide << ": " << gap->reason;
+    }
+}

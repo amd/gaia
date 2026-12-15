@@ -200,6 +200,11 @@ _STARTUP_EXECUTION_DIR_MARKERS: Tuple[Tuple[str, ...], ...] = (
     ("launchagents",),
     ("launchdaemons",),
     ("windowspowershell",),
+    ("documents", "powershell"),
+    ("start menu", "programs", "startup"),
+    # gaiacpp's settings file picks the model server and the key sent there.
+    (".config", "gaiacpp"),
+    ("appdata", "roaming", "gaiacpp"),
 )
 
 
@@ -211,6 +216,8 @@ def _secret_directories() -> Set[str]:
         and key files, ``~/.aws/credentials`` is the key itself, and neither has
         a name the extension/name denylists would catch.
     """
+    from gaia.home import default_gaia_home, devices_dir
+
     home = Path.home()
     candidates = [
         home / ".ssh",
@@ -221,6 +228,9 @@ def _secret_directories() -> Set[str]:
         home / ".docker",
         home / ".config" / "gcloud",
         home / "AppData" / "Roaming" / "gcloud",
+        # The paired-device listener's private key and the device table.
+        devices_dir(),
+        devices_dir(default_gaia_home()),
     ]
     return _with_resolved_forms(candidates)
 
@@ -285,9 +295,9 @@ def _startup_execution_reason(real_path: Path) -> Optional[str]:
         for start in range(0, max(0, len(segments) - span)):
             if tuple(segments[start : start + span]) == marker:
                 return (
-                    f"'{real_path}' is inside '{'/'.join(marker)}', whose contents "
-                    f"are executed automatically at login, on a git operation, or "
-                    f"by the session manager"
+                    f"'{real_path}' is inside '{'/'.join(marker)}', whose files "
+                    f"run or are read on their own (at login, on a git command, "
+                    f"or when GAIA starts)"
                 )
     return None
 
@@ -334,6 +344,14 @@ def _is_gaia_user_content(norm_path: str, state_dir: str) -> bool:
         return False
     first_segment = relative.replace("\\", "/").split("/", 1)[0].lower()
     return first_segment in GAIA_STATE_USER_CONTENT_SUBDIRS
+
+
+def _is_gaia_state_dir(normalized: str) -> bool:
+    """Whether *normalized* (macOS ``/private`` stripped) is one of GAIA's state dirs."""
+    return any(
+        os.path.normpath(_normalize_macos_symlinks(d)) == normalized
+        for d in GAIA_STATE_DIRECTORIES
+    )
 
 
 #: The suffixes the image tool saves; nothing else in its folder is readable.
@@ -530,15 +548,61 @@ def protected_directory_of(path: Any) -> Optional[str]:
         normalized = os.path.normpath(_normalize_macos_symlinks(blocked_dir))
         if not _path_is_within(Path(real), Path(normalized)):
             continue
-        if normalized in GAIA_STATE_DIRECTORIES and _is_gaia_user_content(
-            real, normalized
-        ):
+        if _is_gaia_state_dir(normalized) and _is_gaia_user_content(real, normalized):
             continue
         return blocked_dir
     for secret_dir in sorted(SECRET_DIRECTORIES):
         if _path_is_within(Path(real), Path(secret_dir)):
             return secret_dir
     return None
+
+
+def secret_read_refusal(path: Any) -> str:
+    """Why *path* holds secrets GAIA never reads back, or "" when it doesn't.
+
+    The one copy of the read policy: a credential's file name, a certificate
+    or key extension, or a place inside a credential folder.
+
+    Raises:
+        OSError, UncheckablePathError: When the path can't be resolved;
+            callers fail closed.
+    """
+    real_path = Path(_real_path(path))
+    file_name = real_path.name.lower()
+    file_ext = real_path.suffix.lower()
+
+    if file_name in {
+        s.lower() for s in SENSITIVE_FILE_NAMES
+    } and not is_public_system_file(str(real_path)):
+        return (
+            f"Read blocked: '{real_path.name}' holds credentials, keys or "
+            f"secrets. Open it yourself if you need its contents — the "
+            f"agent is not allowed to read it into the conversation."
+        )
+
+    if file_ext in SENSITIVE_EXTENSIONS:
+        return (
+            f"Read blocked: files with extension '{file_ext}' are "
+            f"certificates or private keys. The agent is not allowed to "
+            f"read them into the conversation."
+        )
+
+    for secret_dir in SECRET_DIRECTORIES:
+        if _path_is_within(real_path, Path(secret_dir)):
+            return (
+                f"Read blocked: '{real_path}' is inside '{secret_dir}', "
+                f"which holds credentials. The agent is not allowed to "
+                f"read from it."
+            )
+
+    shared = secret_folder_sharing(real_path)
+    if shared:
+        return (
+            f"Read blocked: '{real_path}' is the same file as one inside "
+            f"'{shared}', which holds credentials. The agent is not "
+            f"allowed to read it."
+        )
+    return ""
 
 
 #: Added to a refusal of an operating-system file (the hosts file, /etc).
@@ -1102,48 +1166,8 @@ def read_block(path: str) -> Tuple[bool, str]:
         Tuple of (is_blocked, reason). If blocked, reason explains why.
     """
     try:
-        real_path = Path(_real_path(path))
-        file_name = real_path.name.lower()
-        file_ext = real_path.suffix.lower()
-
-        if file_name in {
-            s.lower() for s in SENSITIVE_FILE_NAMES
-        } and not is_public_system_file(str(real_path)):
-            return (
-                True,
-                f"Read blocked: '{real_path.name}' holds credentials, keys or "
-                f"secrets. Open it yourself if you need its contents — the "
-                f"agent is not allowed to read it into the conversation.",
-            )
-
-        if file_ext in SENSITIVE_EXTENSIONS:
-            return (
-                True,
-                f"Read blocked: files with extension '{file_ext}' are "
-                f"certificates or private keys. The agent is not allowed to "
-                f"read them into the conversation.",
-            )
-
-        for secret_dir in SECRET_DIRECTORIES:
-            if _path_is_within(real_path, Path(secret_dir)):
-                return (
-                    True,
-                    f"Read blocked: '{real_path}' is inside '{secret_dir}', "
-                    f"which holds credentials. The agent is not allowed to "
-                    f"read from it.",
-                )
-
-        shared = secret_folder_sharing(real_path)
-        if shared:
-            return (
-                True,
-                f"Read blocked: '{real_path}' is the same file as one inside "
-                f"'{shared}', which holds credentials. The agent is not "
-                f"allowed to read it.",
-            )
-
-        return (False, "")
-
+        reason = secret_read_refusal(path)
+        return (bool(reason), reason)
     except UncheckablePathError as e:
         return (True, f"Read blocked: {e}")
     except Exception as e:
@@ -2213,7 +2237,7 @@ class PathValidator:
                 cmp_norm = norm_path.lower() if fold else norm_path
                 cmp_blocked = normalized_blocked.lower() if fold else normalized_blocked
                 if cmp_norm.startswith(cmp_blocked + os.sep) or cmp_norm == cmp_blocked:
-                    if normalized_blocked in GAIA_STATE_DIRECTORIES and (
+                    if _is_gaia_state_dir(normalized_blocked) and (
                         _is_gaia_user_content(norm_path, normalized_blocked)
                     ):
                         continue

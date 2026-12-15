@@ -111,6 +111,9 @@ from gaia.agents.base.denied_effects import (
     Denial,
     DeniedEffects,
     Effect,
+    absent_program,
+    is_bare_acknowledgement,
+    is_bare_yes,
     render_call,
 )
 from gaia.agents.base.errors import format_execution_trace
@@ -1001,13 +1004,44 @@ def _argument_shape(name: str, param: inspect.Parameter) -> str:
 
 #: Put on a call the user declined: that action is off, the task is not.
 DECLINED_HINT = (
-    "The user declined this one call, not the tool and not the task. Do not "
-    "repeat it or reword it: the same command, script, or change to the same "
-    "file through another tool is the same call. Carry on with the task by a "
-    "different, legitimate means (another tool, a loaded skill's tool, reading "
-    "the files directly), and say in your answer what you could not do. If "
-    "nothing else can do the job, tell the user what you need and why."
+    "The user declined this one call, not the tool and not the task. Say so "
+    "in plain words in your answer: you did not run it because the user said "
+    "no, not that it was denied, blocked, failed, or stopped by a GAIA rule. "
+    "Do not repeat it or reword it: the same command, script, or change to "
+    "the same file through another tool is the same call. Carry on with the "
+    "task by a different, legitimate means (another tool, a loaded skill's "
+    "tool, reading the files directly), and say in your answer what you "
+    "could not do. If nothing else can do the job, tell the user what you "
+    "need and why, and ask only about this exact call."
 )
+
+
+def _declined_reapproval_hint(tool_name: str, tool_args: Any) -> str:
+    """The way back the user is offered for a call they just declined.
+
+    One answerable question about the exact call, unless a cheap fact
+    settles it first: a program a PATH lookup cannot find will not run
+    however the user answers, so that is said instead of asking again.
+    """
+    rendered = render_call(
+        tool_name, tool_args if isinstance(tool_args, dict) else None
+    )
+    missing = absent_program(tool_name, tool_args)
+    if missing:
+        return (
+            f" Cheap check before offering it again: `{missing}` is not "
+            "installed on this machine (it is not on PATH), so "
+            f"`{rendered}` cannot run here. Do not offer to run it again; "
+            f"tell the user plainly that `{missing}` is not installed on "
+            "this machine."
+        )
+    return (
+        " If nothing else can do the job, end your answer by asking the "
+        "user one question about this exact call: Run it now? Reply yes "
+        f"and I will put exactly `{rendered}` to you again, and run it "
+        "only if you approve it there. Ask only about that call, and say "
+        "plainly that you did not run it because the user said no."
+    )
 
 
 class _Rerun(NamedTuple):
@@ -4568,6 +4602,9 @@ Do NOT wrap conversational replies in JSON.
         self._denied_effects = DeniedEffects()
         # Exact calls the user declined; kept for the chat, not reset per turn.
         self._declined_calls = DeclinedCalls()
+        # The most recent declined call a bare yes may still take back.
+        # Spent by the next user message, whatever it turns out to be.
+        self._pending_reapproval: Optional[Dict[str, Any]] = None
         # (turn, call) for each approval prompt nobody answered.
         self._expired_calls: set = set()
         # (turn, path) for each access prompt declined or left unanswered.
@@ -4793,6 +4830,12 @@ Do NOT wrap conversational replies in JSON.
         self.apply_context_eviction(model_id, cloud=use_claude or model_is_cloud)
         # Set by the step head when a batch fires; the step's stats record takes it.
         self._pending_eviction: Optional[Dict[str, int]] = None
+        # The messages of the model call in flight, and how many of them were sent.
+        self._sent_request: Optional[Tuple[List[Dict[str, Any]], int]] = None
+        # The latest request the server counted (context_usage shape), and the
+        # window GAIA had loaded then: the meter shows it until the next one.
+        self._request_context: Optional[Dict[str, Any]] = None
+        self._request_context_window: Optional[int] = None
         # What the last overflow shrink put away.
         self._last_overflow_items: List[Dict[str, Any]] = []
 
@@ -5130,6 +5173,40 @@ Do NOT wrap conversational replies in JSON.
         if self._context_evictor is not None:
             self._context_evictor.note_prompt_tokens(perf_stats)
         conversation.append({"role": "system", "content": stats_record})
+        self._report_request_context(perf_stats)
+
+    def _report_request_context(self, stats: Optional[Dict[str, Any]]) -> None:
+        """Show what the step's model call held, counted by Lemonade where it says.
+
+        Streamed as ``context_usage`` after every call, so a long turn's
+        growth, the thinking sent back included, is visible while it runs.
+        """
+        sent = self._sent_request
+        if sent is None:
+            return
+        self._sent_request = None
+        from gaia.agents.base.history import (
+            context_measurement,
+            context_window,
+            request_context_usage,
+            sent_model,
+        )
+
+        messages, count = sent
+        # The reply the call got is in the model's context too.
+        reply = [m for m in messages[count : count + 1] if m.get("role") == "assistant"]
+        try:
+            measured = context_measurement(stats, sent_model(self))
+            usage = request_context_usage(
+                self, list(messages[:count]) + reply, measured
+            )
+            if measured is not None:
+                self._request_context = usage
+                self._request_context_window = context_window(self)
+        except Exception as e:  # noqa: BLE001 - a meter must never fail the turn
+            logger.warning("Could not measure the context of step's request: %s", e)
+            return
+        self.console.report_context(usage)
 
     def _record_unrecorded_step(self, conversation: List[Dict[str, Any]]) -> None:
         """Record a step that called the model but left the loop early (a cut-off
@@ -6732,9 +6809,20 @@ Do NOT wrap conversational replies in JSON.
             from gaia.skills import SkillManager
 
             self._skill_manager = SkillManager(
-                agent_skill_dirs=[*self.SKILL_DIRS, *self._bundled_skill_dirs()]
+                agent_skill_dirs=[*self.SKILL_DIRS, *self._bundled_skill_dirs()],
+                project_trusted=self._project_skills_trusted,
             )
         return self._skill_manager
+
+    def _project_skills_trusted(self, folder: Path) -> bool:
+        """Whether *folder*'s ``.claude/skills`` may reach the model.
+
+        Only once the user has trusted the folder (``gaia trust add``), as in
+        gaiacpp. Read from the store every time, so trusting it mid-chat counts.
+        """
+        from gaia.project_trust import TRUSTED, folder_trust
+
+        return folder_trust(folder) == TRUSTED
 
     #: Folder name an agent package ships its own skills in.
     _BUNDLED_SKILLS_DIRNAME: ClassVar[str] = "skills"
@@ -8367,188 +8455,6 @@ Do NOT wrap conversational replies in JSON.
 
         return None
 
-    def validate_json_response(self, response_text: str) -> Dict[str, Any]:
-        """
-        Validates and attempts to fix JSON responses from the LLM.
-
-        Attempts the following fixes in order:
-        1. Parse as-is if valid JSON
-        2. Extract JSON from code blocks
-        3. Truncate after first complete JSON object
-        4. Fix common JSON syntax errors
-        5. Extract JSON-like content using regex
-
-        Args:
-            response_text: The response string from the LLM
-
-        Returns:
-            A dictionary containing the parsed JSON if valid
-
-        Raises:
-            ValueError: If the response cannot be parsed as JSON or is missing required fields
-        """
-        original_response = response_text
-        json_was_modified = False
-
-        # Step 0: Sanitize control characters to ensure proper JSON format
-        def sanitize_json_string(text: str) -> str:
-            """
-            Ensure JSON strings have properly escaped control characters.
-
-            Args:
-                text: JSON text that may contain unescaped control characters
-
-            Returns:
-                Sanitized JSON text with properly escaped control characters
-            """
-
-            def escape_string_content(match):
-                """Ensure control characters are properly escaped in JSON string values."""
-                quote = match.group(1)
-                content = match.group(2)
-                closing_quote = match.group(3)
-
-                # Ensure proper escaping of control characters
-                content = content.replace("\n", "\\n")
-                content = content.replace("\r", "\\r")
-                content = content.replace("\t", "\\t")
-                content = content.replace("\b", "\\b")
-                content = content.replace("\f", "\\f")
-
-                return f"{quote}{content}{closing_quote}"
-
-            # Match JSON strings: "..." handling escaped quotes
-            pattern = r'(")([^"\\]*(?:\\.[^"\\]*)*)(")'
-
-            try:
-                return re.sub(pattern, escape_string_content, text)
-            except Exception as e:
-                logger.debug(
-                    f"[JSON] String sanitization encountered issue: {e}, using original"
-                )
-                return text
-
-        response_text = sanitize_json_string(response_text)
-
-        # Step 1: Try to parse as-is
-        try:
-            json_response = json.loads(response_text)
-            logger.debug("[JSON] Successfully parsed response without modifications")
-        except json.JSONDecodeError as initial_error:
-            # Step 2: Try to extract from code blocks
-            json_match = re.search(
-                r"```(?:json)?\s*({.*?})\s*```", response_text, re.DOTALL
-            )
-            if json_match:
-                try:
-                    response_text = json_match.group(1)
-                    json_response = json.loads(response_text)
-                    json_was_modified = True
-                    logger.warning("[JSON] Extracted JSON from code block")
-                except json.JSONDecodeError as e:
-                    logger.debug(f"[JSON] Code block extraction failed: {e}")
-
-            # Step 3: Try to find and extract first complete JSON object
-            if not json_was_modified:
-                # Find the first '{' and try to match brackets
-                start_idx = response_text.find("{")
-                if start_idx >= 0:
-                    bracket_count = 0
-                    in_string = False
-                    escape_next = False
-
-                    for i, char in enumerate(response_text[start_idx:], start_idx):
-                        if escape_next:
-                            escape_next = False
-                            continue
-                        if char == "\\":
-                            escape_next = True
-                            continue
-                        if char == '"' and not escape_next:
-                            in_string = not in_string
-                        if not in_string:
-                            if char == "{":
-                                bracket_count += 1
-                            elif char == "}":
-                                bracket_count -= 1
-                                if bracket_count == 0:
-                                    # Found complete JSON object
-                                    try:
-                                        truncated = response_text[start_idx : i + 1]
-                                        json_response = json.loads(truncated)
-                                        json_was_modified = True
-                                        logger.warning(
-                                            f"[JSON] Truncated response after first complete JSON object (removed {len(response_text) - i - 1} chars)"
-                                        )
-                                        response_text = truncated
-                                        break
-                                    except json.JSONDecodeError:
-                                        logger.debug(
-                                            "[JSON] Truncated text is not valid JSON, trying next bracket pair"
-                                        )
-                                        continue
-
-            # Step 4: Try to fix common JSON errors
-            if not json_was_modified:
-                fixed_text = response_text
-
-                # Remove trailing commas
-                fixed_text = re.sub(r",\s*}", "}", fixed_text)
-                fixed_text = re.sub(r",\s*]", "]", fixed_text)
-
-                # Fix single quotes to double quotes (carefully)
-                if "'" in fixed_text and '"' not in fixed_text:
-                    fixed_text = fixed_text.replace("'", '"')
-
-                # Remove any text before first '{' or '['
-                json_start = min(
-                    fixed_text.find("{") if "{" in fixed_text else len(fixed_text),
-                    fixed_text.find("[") if "[" in fixed_text else len(fixed_text),
-                )
-                if json_start > 0 and json_start < len(fixed_text):
-                    fixed_text = fixed_text[json_start:]
-
-                # Try to parse the fixed text
-                if fixed_text != response_text:
-                    try:
-                        json_response = json.loads(fixed_text)
-                        json_was_modified = True
-                        logger.warning("[JSON] Applied automatic JSON fixes")
-                        response_text = fixed_text
-                    except json.JSONDecodeError as e:
-                        logger.debug(f"[JSON] Auto-fix failed: {e}")
-
-            # If still no valid JSON, raise the original error
-            if not json_was_modified:
-                raise ValueError(
-                    f"Failed to parse response as JSON: {str(initial_error)}"
-                )
-
-        # Log warning if JSON was modified
-        if json_was_modified:
-            logger.warning(
-                f"[JSON] Response was modified to extract valid JSON. Original length: {len(original_response)}, Fixed length: {len(response_text)}"
-            )
-
-        # Validate required fields
-        # Note: 'goal' is optional for simple answer responses
-        if "answer" in json_response:
-            required_fields = ["thought", "answer"]  # goal is optional
-        elif "tool" in json_response:
-            required_fields = ["thought", "tool", "tool_args"]  # goal is optional
-        else:
-            required_fields = ["thought", "plan"]  # goal is optional
-
-        missing_fields = [
-            field for field in required_fields if field not in json_response
-        ]
-        if missing_fields:
-            raise ValueError(
-                f"Response is missing required fields: {', '.join(missing_fields)}"
-            )
-
-        return json_response
-
     def _build_openai_tool_schemas(self, filter_to: Optional[List[str]] = None) -> list:
         """Build OpenAI-format function-calling schemas from the tool registry.
 
@@ -9517,7 +9423,7 @@ Do NOT wrap conversational replies in JSON.
             reason = reason_hook(tool_name)
             if reason:
                 return str(reason)
-        return f"Tool '{tool_name}' was denied by the user."
+        return user_denial_message(tool_name)
 
     def _skill_tool_scope(self, tool_name: str) -> Any:
         """Bind a loaded skill's tool to this agent, as its body is when it runs.
@@ -9647,6 +9553,9 @@ Do NOT wrap conversational replies in JSON.
         if conflict is None:
             return None
         denial, effect = conflict
+        # This call, not the declined one, is now what the user would be
+        # asked about, so a bare yes can no longer be spent on the old call.
+        self._pending_reapproval = None
         command = render_call(tool_name, tool_args)
         if denial.refused:
             # No person said no, so no person is asked to lift it.
@@ -9669,7 +9578,8 @@ Do NOT wrap conversational replies in JSON.
                     "was refused earlier in this request. No approval can lift "
                     "that refusal, so do not reach it with another tool, "
                     "command, or script. Tell the user it was not done and "
-                    "that they can do it themselves."
+                    "that they can do it themselves. This refusal is GAIA's "
+                    "own rule, so it must not be reported as anyone's no."
                 ),
             }
         question = self._rerun_question(denial, effect, tool_name, tool_args)
@@ -9713,6 +9623,17 @@ Do NOT wrap conversational replies in JSON.
             denial.who(),
             denial.rendered,
         )
+        if denial.by_user:
+            whose = (
+                "That stop is the user's own no, not a GAIA rule, so do not "
+                "describe it as blocked or refused by GAIA and do not blame "
+                "a policy for it. "
+            )
+        else:
+            whose = (
+                "That stop is GAIA's own limit, not a decision anyone "
+                "made here, so it must not be reported as anyone's no. "
+            )
         return {
             **NOT_EXECUTED,
             "status": "denied",
@@ -9722,31 +9643,117 @@ Do NOT wrap conversational replies in JSON.
             "declined_call": denial.rendered,
             "error": (
                 f"Not run: this {effect.describe()}, which {denial.who()} "
-                f"earlier in this request (`{denial.rendered}` — "
+                f"earlier in this request (`{denial.rendered}`, "
                 f"{denial.reason}). That no is to this one action, whichever "
                 "tool carries it, so do not reach it with another tool, "
                 "command, or script; steps that do something else are still "
-                f"open. {asked}"
+                f"open. {whose}{asked}"
             ),
         }
 
     def _note_declined_call(self, tool_name: str, tool_args: Any) -> None:
-        """Keep this exact call off the approval card for the rest of the chat."""
+        """Keep this exact call off the approval card for the rest of the chat.
+
+        It is also the call a bare yes may take back: only the most
+        recent decline is kept as that offer, and only until the user's
+        next message.
+        """
         if getattr(self, "_declined_calls", None) is None:
             self._declined_calls = DeclinedCalls()
         self._declined_calls.record(tool_name, tool_args)
+        recent = self._declined_calls.most_recent()
+        if recent is not None:
+            recent_tool, recent_args, rendered = recent
+            self._pending_reapproval = {
+                "tool_name": recent_tool,
+                "tool_args": recent_args,
+                "rendered": rendered,
+            }
 
     def forget_declined_calls(self) -> None:
         """A cleared chat starts with no declined calls, as a new one would."""
         self._declined_calls = DeclinedCalls()
+        self._pending_reapproval = None
 
-    def _lift_declined_calls(self, message: str) -> None:
-        """Let the calls *message* asks for again be put to the user again."""
+    def _consume_declined_reapproval(self, message: str) -> Optional[str]:
+        """Spend the reapproval offer on *message*; return guidance or None.
+
+        Any user message spends it, because this method is called for
+        every user message: a bare yes lifts the exact declined call so
+        it goes to the approval card again, anything else lets the offer
+        lapse. A bare acknowledgement (ok, sure) is a spent offer with
+        no lift, so it returns an empty note that blocks the older lift.
+        A program that is now demonstrably absent is surfaced instead
+        of running or re-asking. A yes never approves anything by
+        itself: the card in the same dispatch is the approval.
+        """
+        pending = getattr(self, "_pending_reapproval", None)
+        if not pending:
+            return None
+        self._pending_reapproval = None
+        if is_bare_acknowledgement(message):
+            return ""
+        if not is_bare_yes(message):
+            return None
+        tool_name = pending["tool_name"]
+        tool_args = pending["tool_args"]
+        rendered = pending["rendered"]
+        declined = getattr(self, "_declined_calls", None)
+        if declined is None or declined.declined(tool_name, tool_args) is None:
+            return None
+        missing = absent_program(tool_name, tool_args)
+        if missing:
+            logger.info(
+                "A bare yes for declined call %s: %s is not installed",
+                rendered,
+                missing,
+            )
+            return (
+                f"GAIA note: the user replied yes to running `{rendered}`, "
+                f"but `{missing}` is not installed on this machine (it is "
+                "not on PATH), so that call cannot run here. Tell the user "
+                f"plainly that `{missing}` is not installed on this "
+                "machine. Do not run the call, do not offer it again, and "
+                "do not ask for approval for it."
+            )
+        declined.pop_exact(tool_name, tool_args)
+        ledger = getattr(self, "_denied_effects", None)
+        if ledger is not None:
+            while True:
+                conflict = ledger.conflict(tool_name, tool_args, by_user_only=True)
+                if conflict is None:
+                    break
+                ledger.denials.remove(conflict[0])
+        logger.info("The user said yes; putting declined call %s back", rendered)
+        return (
+            f"GAIA note: the user replied yes to your question about "
+            f"running `{rendered}`. That yes asks for that exact call "
+            "again, with exactly the arguments shown earlier, and no "
+            f"other call. Call tool `{tool_name}` with exactly those "
+            "arguments now; it will be put to the user for approval "
+            "once more before it runs. "
+            "Do not change the tool, command, or arguments. If GAIA policy "
+            "refuses that exact call, say plainly that GAIA policy refused "
+            "it and do not try another route to it."
+        )
+
+    def _lift_declined_calls(self, message: str) -> Optional[str]:
+        """Let the calls *message* asks for again be put to the user again.
+
+        A bare yes lifts the most recent decline to its card again and
+        returns the guidance for the model; every other re-ask keeps the
+        older lift, which only puts the call to the user again and runs
+        nothing unasked.
+        """
+        note = self._consume_declined_reapproval(message)
+        if note is not None:
+            return note
         declined = getattr(self, "_declined_calls", None)
         if not declined:
-            return
+            return None
         for shown in declined.lift_for(message):
             logger.info("The user asked again for declined call %s", shown)
+        return None
 
     def _repeat_of_declined_call(
         self, tool_name: str, tool_args: Any
@@ -9762,12 +9769,14 @@ Do NOT wrap conversational replies in JSON.
             "status": "denied",
             "declined_call": shown,
             "already_declined": True,
-            "hint": DECLINED_HINT,
+            "hint": DECLINED_HINT + _declined_reapproval_hint(tool_name, tool_args),
             "error": (
                 f"Not run, and not put to the user again: they declined this "
                 f"exact call (`{shown}`) earlier in this chat. Do not repeat it "
-                "or reword it. Tell the user you did not run it because they "
-                "declined it, and that they can ask you to run it again."
+                "or reword it. Tell the user plainly that you did not run it "
+                "because they said no (declined it), not that it was denied, "
+                "blocked, or stopped by a GAIA rule, and that they can ask "
+                "you to run it again."
             ),
         }
 
@@ -9865,9 +9874,10 @@ Do NOT wrap conversational replies in JSON.
     def _note_grant_runs_edit(self, tool_name: str, prompt_args: Any) -> Any:
         """*prompt_args*, noting when a loaded skill's command grant would run the file.
 
-        Accept edits never covers such an edit (the note keeps it off), or
-        writing a ``.py`` file and running it under the grant would take no
-        prompt at all. Not added when the user's own message names the file.
+        Accept edits and workspace access never cover such an edit (the note
+        keeps them off), or writing a ``.py`` file and running it under the
+        grant would take no prompt at all. Not added when the user's own message
+        names the file.
         """
         if tool_name not in PATH_TOOLS or not isinstance(prompt_args, dict):
             return prompt_args
@@ -9885,9 +9895,14 @@ Do NOT wrap conversational replies in JSON.
         )
         if user_named_file(target, str(request or "")):
             return prompt_args
+        mode = (
+            "Accept edits"
+            if getattr(console, "accept_edits", False) is True
+            else "Workspace access"
+        )
         note = (
             f"A loaded skill lets GAIA run {', '.join(runners)} without asking, "
-            "which would run this file, so Accept edits doesn't cover it."
+            f"which would run this file, so {mode} doesn't cover it."
         )
         existing = prompt_args.get(RISK_NOTE_ARG)
         logger.info("Asking about %s: %s would run it", target, ", ".join(runners))
@@ -10585,6 +10600,9 @@ Do NOT wrap conversational replies in JSON.
             return {**refusal, **NOT_EXECUTED} if isinstance(refusal, dict) else refusal
 
         # The very call the user just said no to is not put to them again.
+        # A bare yes lifts it in DeclinedCalls first (see
+        # _consume_declined_reapproval), so a lifted call reaches the
+        # normal confirmation gate below like any other call.
         repeated = Agent._repeat_of_declined_call(self, tool_name, tool_args)
         if repeated is not None:
             return repeated
@@ -10800,8 +10818,10 @@ Do NOT wrap conversational replies in JSON.
                 else:
                     by_user = denied_error == user_denial_message(tool_name)
                     if by_user:
-                        denied["hint"] = DECLINED_HINT + _declined_outside_hint(
-                            self, prompt_args
+                        denied["hint"] = (
+                            DECLINED_HINT
+                            + _declined_outside_hint(self, prompt_args)
+                            + _declined_reapproval_hint(tool_name, tool_args)
                         )
                         if rerun_of:
                             # The model asked to run, another way, what the
@@ -10817,8 +10837,9 @@ Do NOT wrap conversational replies in JSON.
                                 f"way, which the user had already declined "
                                 f"(`{declined}`), and they said no to this "
                                 "too. Do not reach it with another tool, "
-                                "command, or script; tell the user what is "
-                                "blocked and what you can do without it."
+                                "command, or script; tell the user plainly "
+                                "what you did not run because they said no "
+                                "and what you can do without it."
                             )
                     # "Nothing could ask" is not a no; anything else counts as one.
                     unasked = getattr(self.console, "confirmation_unattended", None)
@@ -13251,6 +13272,10 @@ Do NOT wrap conversational replies in JSON.
         """
         return answer
 
+    #: Answer problems about style, not substance: they get the repair round
+    #: but are never named to the user when the repair misses them.
+    STYLE_ANSWER_PROBLEMS: FrozenSet[str] = frozenset()
+
     def answer_problems(  # pylint: disable=unused-argument
         self, answer: str
     ) -> List[str]:
@@ -14366,7 +14391,7 @@ Do NOT wrap conversational replies in JSON.
                             "Its answer is not in later turns' context."
                         ) from e
                     # The list itself shows the turn just recorded.
-                    history.prepare(self, "")
+                    history.prepare(self, "", defer=True)
                 return result
         finally:
             # The impl re-raises on purpose (the wrong-ctx reload its caller
@@ -14420,7 +14445,7 @@ Do NOT wrap conversational replies in JSON.
         self.conversation_history = history
         if previous is not None:
             previous.close()
-        history.prepare(self, "")
+        history.prepare(self, "", defer=True)
         return history
 
     def switch_model(
@@ -14907,8 +14932,10 @@ Do NOT wrap conversational replies in JSON.
                 text = pending.get_nowait()
             except queue.Empty:
                 break
-            Agent._lift_declined_calls(self, text)
+            note = Agent._lift_declined_calls(self, text)
             framed = self.FOLLOWUP_PREAMBLE + text
+            if note:
+                framed += f"\n\n{note}"
             # Two dicts, not one shared object: every other append in this loop
             # builds its own, and downstream code edits entries in place.
             messages.append(
@@ -14960,12 +14987,16 @@ Do NOT wrap conversational replies in JSON.
         except OSError as e:
             logger.warning("Could not save a long message to %s: %s", path, e)
             return user_input
+        from gaia.agents.base.history import (
+            LONG_MESSAGE_NOTE_HEAD,
+            LONG_MESSAGE_NOTE_TAIL,
+        )
+
         note = (
-            f"[GAIA: the user's message is {len(raw):,} characters long. Its full "
+            f"{LONG_MESSAGE_NOTE_HEAD}{len(raw):,} characters long. Its full "
             f"text is saved at {path}, exactly as typed: the file holds the "
             "request itself too, not only the text it is about. To count, search "
-            "or process it, read that file with a tool; never copy the message "
-            "into a tool call.]"
+            f"or process it, read that file with a tool; {LONG_MESSAGE_NOTE_TAIL}"
         )
         return f"{note}\n\n{user_input}"
 
@@ -15110,9 +15141,11 @@ Do NOT wrap conversational replies in JSON.
         self._keep_granted_folder()
         session_folder = self._session_folder()
         self._denied_effects = DeniedEffects(session_folder)
-        Agent._lift_declined_calls(
+        reapproval_note = Agent._lift_declined_calls(
             self, getattr(self, "_original_user_input", None) or user_input
         )
+        if reapproval_note:
+            user_input = f"{user_input}\n\n{reapproval_note}"
         self._begin_turn_provenance()
         self._turn_unasked_removals = []
         # Cleared per turn: a trace must never report the previous turn's
@@ -15897,6 +15930,7 @@ Do NOT wrap conversational replies in JSON.
                     try:
                         self._before_model_call(messages)
                         self._log_prefix_sent()
+                        self._sent_request = (messages, len(messages))
                         model_calls += 1
                         response_stream = self.chat.send_messages_stream(
                             messages=self._with_session_context(messages),
@@ -16165,6 +16199,7 @@ Do NOT wrap conversational replies in JSON.
                     try:
                         self._before_model_call(messages)
                         self._log_prefix_sent()
+                        self._sent_request = (messages, len(messages))
                         model_calls += 1
                         chat_response = self.chat.send_messages(
                             messages=self._with_session_context(messages),
@@ -16447,6 +16482,10 @@ Do NOT wrap conversational replies in JSON.
             # shape for native tool_calls, raw text otherwise — see
             # ``_build_assistant_message`` for the why).
             messages.append(self._build_assistant_message(response, parsed, reasoning))
+            # The call is over: show what it held now, before its tools run,
+            # not once the step is recorded after them.
+            if response_stats:
+                self._report_request_context(response_stats)
             if "answer" not in parsed:
                 answer_beside_tool_calls = _answer_beside_tool_calls(
                     parsed.get("content") if parsed.get("tool_calls") else None,
@@ -18217,7 +18256,10 @@ Do NOT wrap conversational replies in JSON.
                             conversation.append({"role": "user", "content": ran})
                         continue
                     completion_gaps.extend(
-                        p for p in answer_issues if p not in completion_gaps
+                        p
+                        for p in answer_issues
+                        if p not in completion_gaps
+                        and p not in self.STYLE_ANSWER_PROBLEMS
                     )
                 # Validate after subclass rewriting, before console/SSE emission.
                 final_test_claim = (
@@ -18296,6 +18338,7 @@ Do NOT wrap conversational replies in JSON.
                     cached_tokens=_sum_cached_tokens(conversation),
                     ttft_seconds=_query_ttft_seconds(conversation),
                     tok_per_s=_query_tok_per_s(conversation),
+                    steps_taken=steps_taken,
                 )
                 break
 
@@ -18498,6 +18541,7 @@ Do NOT wrap conversational replies in JSON.
                         cached_tokens=_sum_cached_tokens(conversation),
                         ttft_seconds=_query_ttft_seconds(conversation),
                         tok_per_s=_query_tok_per_s(conversation),
+                        steps_taken=steps_taken,
                     )
 
         # Closes the last step, filling its stats record before anyone reads
@@ -18591,6 +18635,7 @@ Do NOT wrap conversational replies in JSON.
                 cached_tokens=_sum_cached_tokens(conversation),
                 ttft_seconds=_query_ttft_seconds(conversation),
                 tok_per_s=_query_tok_per_s(conversation),
+                steps_taken=steps_taken,
             )
 
         # Print completion message

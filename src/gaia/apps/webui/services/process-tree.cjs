@@ -167,6 +167,7 @@ async function listDescendants(rootPid, opts = {}) {
   return descendantsFromTable(table, rootPid);
 }
 
+/** True while `pid` is a running process, this account's or another's. */
 function pidAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -399,6 +400,7 @@ function taskkillExe(env = process.env, exists = fs.existsSync) {
 
 module.exports = {
   taskkillExe,
+  pidAlive,
   listTimeoutMs,
   worstCaseKillMs,
   killProcessTree,
