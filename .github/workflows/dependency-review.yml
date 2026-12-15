@@ -60,12 +60,7 @@ jobs:
             LGPL-3.0, LGPL-3.0-only, LGPL-3.0-or-later, SSPL-1.0
           # Intel Macs only: cryptography <49 is the last with an x86_64 wheel (#5529).
           # GHSA-g6cj-pr64-35w5 is PKCS#7 decryption, which GAIA never calls.
-          # Reachability audit 2026-12-15 (#5549): GAIA and the installed deps scanned
-          # call no X.509 verification (PolicyBuilder or x509.verification) and no
-          # PKCS#7 EnvelopedData decryption. GAIA uses AESGCM, Ed25519 and x509
-          # parsing/creation for its own certificate pin only. Cap and waiver stay
-          # because upstream still ships no Intel macOS wheel for 49+ (checked
-          # 51.0.1 on PyPI, 2026-12-15). See docs/reference/dependency-management.mdx.
+          # Reachability audited 2026-12-15: cap and waiver kept; see docs/reference/dependency-management.mdx.
           allow-ghsas: GHSA-jwv3-5hgf-82ww, GHSA-g6cj-pr64-35w5
           # patchelf is a Linux build tool in the gaiapy freeze lock, never bundled;
           # check_bundle_licenses.py fails a binary that carries GPL code.
