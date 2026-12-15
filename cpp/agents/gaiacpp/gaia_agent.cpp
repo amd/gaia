@@ -569,8 +569,7 @@ void GaiaAgent::registerTools() {
         };
         readStaysInside = [ws, shell](const std::string& command) {
             const bool posix = !BashTools::detectShell().empty();
-            std::string cmd = " " + command + " ";
-            if (!isReadOnlyShellCommand(cmd, posix)) return false;
+            if (!isReadOnlyShellCommand(command, posix)) return false;
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
             const std::shared_ptr<const Workspace> view = ws->forReading();  // a read may also open a loaded skill
             if (posix && !judgeShellCommand(command, session.cwd(), session.environment(), view.get()).inside()) {
@@ -586,11 +585,8 @@ void GaiaAgent::registerTools() {
                                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
                 if (steering.count(upper)) return false;
             }
-            for (const char* q : {" 2>/dev/null ", " >/dev/null ", " 2>nul ", " >nul ", " 2>&1 "}) {
-                for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");
-            }
             std::vector<std::vector<std::string>> segments;
-            if (!splitShellCommand(cmd, posix, segments)) return false;
+            if (!splitShellCommand(dropQuietRedirects(command, posix), posix, segments)) return false;
             return view->readsStayInside(segments, session.cwd(), posix);
         };
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.

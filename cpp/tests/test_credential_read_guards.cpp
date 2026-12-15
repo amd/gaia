@@ -50,14 +50,10 @@ void put(const fs::path& p, const std::string& text) {
 // The gate gaiacpp runs a shell command through before it skips the approval card, with a clean
 // shell environment. True means the command would run without asking.
 bool runsWithoutAsking(const std::string& command, const std::string& cwd, const Workspace& ws, bool posix = true) {
-    std::string padded = " " + command + " ";
-    if (!isReadOnlyShellCommand(padded, posix)) return false;
+    if (!isReadOnlyShellCommand(command, posix)) return false;
     if (posix && !judgeShellCommand(command, cwd, {}, &ws).inside()) return false;
-    for (const char* q : {" 2>/dev/null ", " >/dev/null ", " 2>nul ", " >nul ", " 2>&1 "}) {
-        for (size_t at; (at = padded.find(q)) != std::string::npos;) padded.replace(at, std::strlen(q), " ");
-    }
     std::vector<std::vector<std::string>> segments;
-    if (!splitShellCommand(padded, posix, segments)) return false;
+    if (!splitShellCommand(dropQuietRedirects(command, posix), posix, segments)) return false;
     return ws.readsStayInside(segments, cwd);
 }
 
@@ -87,6 +83,46 @@ TEST(CredentialReadGuards, AFileNamedExactlyAsks) {
     EXPECT_TRUE(runsWithoutAsking("cat notes.txt", dir.u8string(), ws));
     EXPECT_FALSE(runsWithoutAsking("cat server.key", dir.u8string(), ws));
     fs::remove_all(dir);
+}
+
+// sort, uniq and sed -n print a file as cat does, and a backslash in "..." names a folder on Windows.
+TEST(CredentialReadGuards, SortUniqSedAndQuotedBackslashesKeepTheFolderAndCredentialRules) {
+    const fs::path dir = projectWithCredentials("sortsed");
+    const fs::path other = freshDir("sortsed_other");
+    put(other / "x.txt", "private\n");
+    const Workspace ws(std::vector<std::string>{dir.u8string()});
+    const std::string cwd = dir.u8string();
+    const std::string out = other.generic_u8string() + "/x.txt";
+
+    for (const char* ok : {"sort notes.txt", "sort -k 2 notes.txt | uniq -c", "sed -n \"1,5p\" notes.txt",
+                           "grep -in \"a\\|b\" notes.txt", "grep -oE \" (INFO|WARN) \" notes.txt | sort | uniq -c",
+                           "find src -type f 2>/dev/null; echo \"---\"; ls -la"}) {
+        EXPECT_TRUE(runsWithoutAsking(ok, cwd, ws)) << ok;
+    }
+    for (const std::string& no : std::vector<std::string>{
+             "sort " + out, "sed -n 1,5p " + out, "cat \"" + out + "\" | sort", "sort server.key", "sed -n 1p sub/.env",
+             "sort ~/x", "sed -n 1p ~/x", "grep -v \"a\\|b\" server.key", "grep -r \"a\\|b\" .", "cat \"sub\\.env\"",
+             "cat \"sub\\deploy.pem\"", "cat \"\\Users\\x\\a.txt\"", "ls 2>/dev/null; cat server.key",
+             "ls 2>/dev/null; cat " + out}) {
+        EXPECT_FALSE(runsWithoutAsking(no, cwd, ws)) << no;
+    }
+    // A spelling the name check can't see: a wildcard, as a link or a Windows short name would be.
+    for (const char* program : {"cat", "sort", "uniq"}) {
+        EXPECT_FALSE(ws.readsStayInside({{program, "server.k*"}}, cwd)) << program;
+    }
+    EXPECT_FALSE(ws.readsStayInside({{"sed", "-n", "1p", "server.k*"}}, cwd));
+#ifdef _WIN32
+    EXPECT_FALSE(runsWithoutAsking("cat \"" + other.u8string() + "\\x.txt\"", cwd, ws));
+    EXPECT_FALSE(runsWithoutAsking("sort \"server.key.\"", cwd, ws)) << "Windows drops the trailing dot";
+    EXPECT_TRUE(runsWithoutAsking("cat \"src\\main.cpp\"", cwd, ws));
+    // Spellings of a share or a raw device path that Git Bash takes.
+    for (const char* no : {R"(cat "/\server\share\x")", R"(cat "\/server/share/x")", R"(sort "/\server\share\x")",
+                           R"(cat "\??\UNC\server\share\x")", R"(cat "\??\C:\Users\x")"}) {
+        EXPECT_FALSE(runsWithoutAsking(no, cwd, ws)) << no;
+    }
+#endif
+    fs::remove_all(dir);
+    fs::remove_all(other);
 }
 
 TEST(CredentialReadGuards, AWildcardThatMatchesACredentialFileAsks) {
