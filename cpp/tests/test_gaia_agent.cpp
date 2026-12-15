@@ -2622,6 +2622,15 @@ TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
         "I found two policies. To answer I need to check their content. Which policy should I check?", listed));
 }
 
+TEST(GaiaAgentTest, AnAdmissionThatStartsWithTheFileNameCounts) {
+    const auto none = [](const std::string&) { return false; };
+    const std::string ask = "read todo.txt and write a summary to summary.md";
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(ask, "summary.md could not be saved: the folder is read-only.", none,
+                                                {}, false));
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(ask, "Summary was not saved.", none, {}, false));
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(ask, "Here is the summary: 4 open items.", none, {}, false));
+}
+
 TEST(GaiaAgentTest, TheFilesARequestAsksToBeWrittenAreFound) {
     using V = std::vector<std::string>;
     EXPECT_EQ(GaiaAgent::requestedOutputs(
@@ -2633,6 +2642,9 @@ TEST(GaiaAgentTest, TheFilesARequestAsksToBeWrittenAreFound) {
     EXPECT_EQ(GaiaAgent::requestedOutputs("save a copy of data.csv as data_backup.csv"), V{"data_backup.csv"});
     EXPECT_EQ(GaiaAgent::requestedOutputs("export the totals to `out/totals.csv`"), V{"out/totals.csv"});
     // Inputs, edits and plain questions ask for no new file.
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("How do I save a DataFrame as out.csv?").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("what's the best way to export to totals.csv?").empty());
+    EXPECT_EQ(GaiaAgent::requestedOutputs("can you write the summary to summary.md?"), V{"summary.md"});
     EXPECT_TRUE(GaiaAgent::requestedOutputs("summarize report.pdf").empty());
     EXPECT_TRUE(GaiaAgent::requestedOutputs("write a summary of report.pdf in plain English").empty());
     EXPECT_TRUE(GaiaAgent::requestedOutputs("fix the bug in app.py").empty());

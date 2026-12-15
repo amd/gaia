@@ -2912,6 +2912,11 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
 std::vector<std::string> GaiaAgent::requestedOutputs(const std::string& request) {
     std::vector<std::string> out;
     if (request.size() > 2000 || asksForNoAction(request)) return out;
+    // "How do I save a DataFrame as out.csv?" asks for advice, not a file.
+    static const std::regex advice(
+        R"(^\s*(?:please\s+)?(?:how|what|why|which|where|when|should|is|are|does|(?:can|could|do)\s+i)\b[^\n]*\?\s*$)",
+        std::regex::icase);
+    if (std::regex_search(request, advice)) return out;
     static const std::string name =
         R"([`'"]?((?:[\w.~-]+[\\/])*[\w~-][\w.~-]*\.(?:md|txt|csv|tsv|json|ya?ml|toml|ini|html?|xml|xlsx|docx|pptx|pdf)"
         R"(|py|js|ts|sh|ps1|bat|c|cpp|h|go|rs|java|rb|sql|log))\b)";
@@ -2976,15 +2981,17 @@ std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& req
     }
     if (missing.empty()) return std::nullopt;
     // "Not yet made" about a dentist call is not about the file: the admission must name it.
-    static const std::regex sentence(R"([^.!?\n]+)");
-    const std::string plain = plainPunctuation(answer, "-");
+    // A dot inside a filename does not end a sentence.
+    static const std::regex sentence(R"([^!?\n]+?(?:[.!?](?=\s|$)|$))");
+    const std::string plain = detail::lowerAscii(plainPunctuation(answer, "-"));
     for (std::sregex_iterator it(plain.begin(), plain.end(), sentence), end; it != end; ++it) {
         const std::string part = it->str();
         if (!std::regex_search(part, notWritten)) continue;
         static const std::regex aFile(R"(\bfiles?\b)", std::regex::icase);
         if (std::regex_search(part, aFile)) return std::nullopt;
         for (const auto& m : missing) {
-            if (part.find(fs::u8path(m).stem().u8string()) != std::string::npos) return std::nullopt;
+            const std::string stem = detail::lowerAscii(fs::u8path(m).stem().u8string());
+            if (part.find(stem) != std::string::npos) return std::nullopt;
         }
     }
     std::string list;
