@@ -1086,14 +1086,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     int timeoutSec =
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
     // Under a time limit a model call ends with it, by the wall clock: a reply that keeps streaming
-    // never trips the read timeout. A step's call leaves the closing answer its reserve.
+    // never trips the read timeout. A step's or a summary's call leaves the closing answer its reserve.
     struct ClearCutoff {
         std::atomic<std::chrono::steady_clock::rep>& at;
         ~ClearCutoff() { at = 0; }
     } clearCutoff{callCutoff_};
     if (turnDeadline_) {
         const auto reserve = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-            std::chrono::duration<double>(allowTools ? closingReserveSec(cfg.timeLimitSec) : 0.0));
+            std::chrono::duration<double>(allowTools || sideCallTimeoutSec_ > 0 ? closingReserveSec(cfg.timeLimitSec)
+                                                                         : 0.0));
         const auto cutoff = *turnDeadline_ - reserve;
         const double left = std::chrono::duration<double>(cutoff - turnClock()).count();
         if (left <= 0) throw TimeLimitReached("no time was left for another model call");
@@ -2000,6 +2001,10 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
         ~SideCall() { timeout = 0; }
     } sideCall{sideCallTimeoutSec_};
     sideCallTimeoutSec_ = kSummaryTimeoutSeconds;
+    if (turnDeadline_) {  // at most half the time left, so the turn keeps room to answer
+        const double left = std::chrono::duration<double>(*turnDeadline_ - turnClock()).count();
+        sideCallTimeoutSec_ = std::clamp(static_cast<int>(left / 2), 1, kSummaryTimeoutSeconds);
+    }
     Message ask;
     ask.role = MessageRole::USER;
     ask.content = prompt;
@@ -3637,6 +3642,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     // Each turn gets the whole run budget; none of it outlives the turn.
     RunBudget::Turn budgetTurn(budget_, cfg.maxTurnTokens, cfg.maxTurnSeconds);
+    const auto turnStarted = turnClock();
 
     // The server may serve a larger window than the configured one, so only what none can hold.
     size_t requestBytes = 0;
@@ -3748,6 +3754,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Agent* self;
         ~TurnEndGuard() { self->onTurnEnd(); }
     } turnEndGuard{this};
+    // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
+    // stops for a closing answer shortly before it.
+    turnDeadline_.reset();
+    if (cfg.timeLimitSec > 0) turnDeadline_ = turnStarted + std::chrono::seconds(cfg.timeLimitSec);
+    struct ClearDeadline {
+        std::optional<std::chrono::steady_clock::time_point>& d;
+        ~ClearDeadline() { d.reset(); }
+    } clearDeadline{turnDeadline_};
     prepareTurnMessages(turnMessages);
 
     size_t turnStart = messages.size();
@@ -4296,15 +4310,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         finalAnswer = "[" + why + " after " + std::to_string(stepsTaken) + " step(s)]";
     };
 
-    // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
-    // stops for a closing answer shortly before it.
-    const auto turnStarted = turnClock();
-    turnDeadline_.reset();
-    if (cfg.timeLimitSec > 0) turnDeadline_ = turnStarted + std::chrono::seconds(cfg.timeLimitSec);
-    struct ClearDeadline {
-        std::optional<std::chrono::steady_clock::time_point>& d;
-        ~ClearDeadline() { d.reset(); }
-    } clearDeadline{turnDeadline_};
     int timeLevelSent = 0;  // 1: half the time gone, 2: 80% gone
     const auto minutes = [](double sec) {
         if (sec < 120) return "about " + std::to_string(static_cast<long>(sec + 0.5)) + " seconds";
@@ -4985,7 +4990,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (parsed.toolName.has_value()) {
             if (cancelRequested()) {
                 messages.erase(messages.begin() + static_cast<std::ptrdiff_t>(assistantMessageIndex));
-                finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+                halt(true);
                 break;
             }
             std::string toolName = parsed.toolName.value();
