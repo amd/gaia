@@ -1912,6 +1912,12 @@ bool GaiaAgent::looksLikeWsl(const std::string& procVersion, bool inContainer, b
     return wslDistroNamed || (!inContainer && windowsDriveMounted);
 }
 
+namespace {
+// A tool call blocks the turn, so a huge tree gets a partial index, not a stalled task.
+constexpr size_t kCodeIndexMaxFiles = 20000;
+constexpr std::chrono::seconds kCodeIndexTimeLimit{60};
+}  // namespace
+
 void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
     ToolInfo index;
     index.name = "index_codebase";
@@ -1929,10 +1935,24 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         }
         if (!fs::is_directory(root, ec)) return {{"status", "error"}, {"error", "Not a folder: " + root}};
         std::vector<std::string> failed;
-        const size_t chunks = code_->indexDirectory(root, &failed);
+        size_t left = 0;
+        IndexBudget budget;
+        budget.maxFiles = kCodeIndexMaxFiles;
+        budget.timeLimit = kCodeIndexTimeLimit;
+        const size_t chunks = code_->indexDirectory(root, &failed, budget, &left);
         json out = {{"status", chunks ? "success" : "error"}, {"files", code_->files().size()},
                     {"chunks", chunks}};
         if (!chunks) out["error"] = "No source files found under " + root;
+        if (left != 0) {
+            out["partial"] = true;
+            out["files_not_indexed"] = left;
+            out["note"] = "Stopped at the indexing budget (" + std::to_string(kCodeIndexMaxFiles) +
+                          " files or " + std::to_string(kCodeIndexTimeLimit.count()) +
+                          " s); " + std::to_string(left) +
+                          " files were not indexed, so search_code covers only part of this "
+                          "folder. Index a subfolder to cover the part you need, or search "
+                          "the files directly.";
+        }
         if (!failed.empty()) out["failed"] = failed;
         return out;
     };

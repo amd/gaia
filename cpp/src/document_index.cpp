@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -1704,10 +1705,13 @@ void DocumentIndex::clear() {
     termFreq_.clear();
     lengths_.clear();
     docFreq_.clear();
+    fileChunks_.clear();
     if (vectors_) vectors_->clear();
 }
 
 void DocumentIndex::removeFileLocked(const std::string& file) {
+    // A file not in the index must not cost a rebuild, or indexing a tree is quadratic.
+    if (fileChunks_.erase(file) == 0) return;
     std::vector<DocumentChunk> chunks;
     std::vector<std::map<std::string, int>> tf;
     std::vector<size_t> lens;
@@ -1790,12 +1794,25 @@ size_t DocumentIndex::indexFile(const std::string& path) {
         lengths_.push_back(toks.size());
         chunks_.push_back(std::move(fresh[j]));
     }
+    if (!fresh.empty()) fileChunks_[file] = fresh.size();
     return fresh.size();
 }
 
-size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures) {
+size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures,
+                                     const IndexBudget& budget, size_t* filesLeft) {
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    const auto files = indexableFiles(root, false);
+    if (filesLeft) *filesLeft = 0;
     size_t total = 0;
-    for (const auto& file : indexableFiles(root, false)) {
+    for (size_t i = 0; i < files.size(); ++i) {
+        const bool overFiles = budget.maxFiles != 0 && i >= budget.maxFiles;
+        const bool overTime = budget.timeLimit.count() > 0 && Clock::now() - start >= budget.timeLimit;
+        if (overFiles || overTime) {
+            if (filesLeft) *filesLeft = files.size() - i;
+            break;
+        }
+        const auto& file = files[i];
         try {
             total += indexFile(file);
         } catch (const std::exception& e) {

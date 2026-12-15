@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -55,6 +56,12 @@ struct GAIA_API MissingDocumentReader : std::runtime_error {
     std::string program;
 };
 
+/// Caps on one DocumentIndex::indexDirectory call; zero means no cap.
+struct GAIA_API IndexBudget {
+    size_t maxFiles = 0;
+    std::chrono::milliseconds timeLimit{0};
+};
+
 class GAIA_API DocumentIndex {
 public:
     /// @param embed  Vector embedder, or empty for keyword-only retrieval.
@@ -81,7 +88,9 @@ public:
     /// Index every supported file under `root`, skipping what .gitignore
     /// ignores, VCS / dependency / build folders and files over 1 MB.
     /// `failures` collects "path: reason" for files that couldn't be read.
-    size_t indexDirectory(const std::string& root, std::vector<std::string>* failures = nullptr);
+    /// Stops at `budget` and sets `filesLeft` to the files it didn't reach.
+    size_t indexDirectory(const std::string& root, std::vector<std::string>* failures = nullptr,
+                          const IndexBudget& budget = {}, size_t* filesLeft = nullptr);
 
     /// Top `k` chunks for `query`, optionally only from files whose path contains `fileFilter`.
     std::vector<DocumentHit> query(const std::string& query, size_t k = 5,
@@ -112,6 +121,7 @@ private:
     std::vector<std::map<std::string, int>> termFreq_;
     std::vector<size_t> lengths_;
     std::map<std::string, int> docFreq_;
+    std::map<std::string, size_t> fileChunks_;
     std::unique_ptr<VectorIndex> vectors_;
 };
 

@@ -113,6 +113,36 @@ TEST(DocumentIndexTest, APdfsUnreadableGlyphRunsBecomeOneSpace) {
               "2023 5.08 5.08\nnext\f");
 }
 
+TEST(DocumentIndexTest, DirectoryIndexStopsAtItsFileBudget) {
+    TempDir d;
+    for (int i = 0; i < 5; ++i) d.write("f" + std::to_string(i) + ".txt", "word" + std::to_string(i));
+    DocumentIndex idx;
+    IndexBudget budget;
+    budget.maxFiles = 2;
+    size_t left = 99;
+    EXPECT_EQ(idx.indexDirectory(d.path.string(), nullptr, budget, &left), 2u);
+    EXPECT_EQ(left, 3u);
+    EXPECT_EQ(idx.files().size(), 2u);
+
+    DocumentIndex all;
+    EXPECT_EQ(all.indexDirectory(d.path.string(), nullptr, {}, &left), 5u);
+    EXPECT_EQ(left, 0u);
+}
+
+TEST(DocumentIndexTest, ManyFilesIndexInLinearTime) {
+    TempDir d;
+    for (int i = 0; i < 3000; ++i) d.write("f" + std::to_string(i) + ".txt", "token" + std::to_string(i));
+    DocumentIndex idx;
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(idx.indexDirectory(d.path.string()), 3000u);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(20));
+    ASSERT_FALSE(idx.query("token1234", 1).empty());
+    EXPECT_NE(idx.query("token1234", 1)[0].chunk.file.find("f1234.txt"), std::string::npos);
+    idx.removeFile((d.path / "f1234.txt").string());
+    EXPECT_TRUE(idx.query("token1234", 1).empty());
+    EXPECT_EQ(idx.files().size(), 2999u);
+}
+
 TEST(DocumentIndexTest, ReindexReplacesAFilesChunks) {
     TempDir d;
     const std::string f = d.write("notes.txt", "alpha beta gamma");
