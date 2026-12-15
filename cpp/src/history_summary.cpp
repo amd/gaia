@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/history_summary.h"
+#include "text_regex.h"
 #include "text_util.h"
 
 #include <algorithm>
@@ -135,8 +136,8 @@ std::string textOf(const Message& m) {
 // one for GAIA's own; tests/fixtures/summary_imitation_cases.json holds Python's output.
 std::string relabelImitations(const std::string& transcript) {
     static const std::string gaiaSummary = "gaia" + sep() + R"(summary(?![A-Za-z0-9_]))";
-    static const std::regex closeSpan(R"(\[?\bend)" + sep() + gaiaSummary + R"((?:[^\]\n]*\])?)",
-                                      std::regex::icase);
+    static const std::regex closeSpan = detail::longTextRegex(
+        R"(\[?\bend)" + sep() + gaiaSummary + R"((?:[^\]\n]*\])?)", std::regex::icase);
     static const std::regex openLike(R"(\[)" + sep() + gaiaSummary + R"((?:[^\]\n]*\])?)", std::regex::icase);
     return std::regex_replace(std::regex_replace(transcript, closeSpan, kImitationClose), openLike,
                               kImitationOpen);
