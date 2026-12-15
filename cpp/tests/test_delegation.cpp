@@ -526,6 +526,14 @@ TEST(HelperEvidence, AQuoteFromAUtf16FileIsMatchedAgainstTheDecodedText) {
     EXPECT_EQ(e["matched"], 1) << e.dump();
 }
 
+TEST(HelperEvidence, AQuoteFromAWindows1252FileIsMatchedAgainstTheDecodedText) {
+    Workdir w;
+    const std::string out = writeFile(w.path, "menu.txt", "Caf\xE9 cr\xE8me br\xFBl\xE9" "e, \xE0 la carte\n");
+    const json e = checkHelperEvidence("menu.txt: \"Caf\xC3\xA9 cr\xC3\xA8me\"", {out},
+                                       {{"file_read", {{"path", out}}, true}}, "");
+    EXPECT_EQ(e["matched"], 1) << e.dump();
+}
+
 TEST(HelperEvidence, AFailedReadDoesNotCountAsReading) {
     Workdir w;
     const std::string a = writeFile(w.path, "a.md", "alpha\n");
