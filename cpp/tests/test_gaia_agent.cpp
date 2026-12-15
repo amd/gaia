@@ -2295,7 +2295,7 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
 TEST(GaiaAgentTest, ATinyModelRunsInLightModeWithoutTheAdvancedTools) {
     Workdir w;
     bench::MockLlmServer mock;
-    mock.pushResponses(answer("Hi."), 3);
+    mock.pushResponses(answer("Hi."), 4);
     GaiaAgent::Options opts = optionsFor(w);
     opts.automationsPath = (w.path / "automations.json").u8string();
     AgentConfig tiny = cfgFor(mock);
@@ -2313,6 +2313,11 @@ TEST(GaiaAgentTest, ATinyModelRunsInLightModeWithoutTheAdvancedTools) {
     EXPECT_TRUE(has(light, "file_write"));
     EXPECT_EQ(lightBody["messages"][0]["content"].get<std::string>().find("create_automation"), std::string::npos)
         << "the prompt never names a tool it doesn't offer";
+    EXPECT_FALSE(has(light, "query_documents")) << "no documents attached or named";
+    EXPECT_EQ(lightBody["messages"][0]["content"].get<std::string>().find("query_documents"), std::string::npos);
+    agent.processQuery("summarize report.pdf");
+    EXPECT_TRUE(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "query_documents"))
+        << "a named document brings document search back";
 
     // Gemma is compact but not light: it keeps automations.
     AgentConfig gemma = tiny;

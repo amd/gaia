@@ -1157,7 +1157,9 @@ std::string GaiaAgent::getSystemPrompt() const {
 )"
         : R"(Check what is installed first with env_inspect, which lists the Python libraries for documents, rather than trying imports in the shell; if a library is missing, say so and use another route rather than guessing.
 )";
-    const std::string documentStep = options_.documentsOff
+    const bool searchesDocuments = !options_.documentsOff && tools().hasTool("query_documents") &&
+                                   tools().isEnabled("query_documents");
+    const std::string documentStep = !searchesDocuments
         ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. )" + checkLibs
         : R"(3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (legacy .xls/.ppt, images, archives), or when you need to compute across a spreadsheet or edit a file, run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
     const AgentConfig cfg = config();
@@ -1699,6 +1701,18 @@ void GaiaAgent::onTurnStart() {
             const bool on = !tiny || (name == "set_loop_state" && goalRun);
             if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) {
                 toolRegistry().setEnabled(name, on);
+                changed = true;
+            }
+        }
+        // Searching documents that aren't there is a light model's favorite wrong turn on a live
+        // question: offer it only with documents attached or one named in this message.
+        static const std::regex namesDocument(R"(\.(?:pdf|docx?|pptx?|xlsx?|md|txt|csv|html?|rtf|odt|epub)\b)",
+                                              std::regex::icase);
+        const bool docs = !tiny || (docs_ && !docs_->files().empty()) ||
+                          std::regex_search(turnRequest(), namesDocument);
+        for (const char* name : {"query_documents", "list_indexed_documents"}) {
+            if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != docs) {
+                toolRegistry().setEnabled(name, docs);
                 changed = true;
             }
         }
