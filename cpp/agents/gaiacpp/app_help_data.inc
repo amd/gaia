@@ -189,6 +189,9 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "- **On this PC**, marked **Recommended for this PC** and already picked. Private, and works offline.\n"
          "- **Use a cloud model**. No big download, but you need an API key (a password from the provider, who charges for use), and each message goes to the provider.\n"
+         "- **Use the AMD LLM Gateway**, shown only on AMD's network or VPN. Models AMD hosts for its employees; you need your gateway key, and messages go to AMD's gateway, not a third party.\n"
+         "\n"
+         "Each card shows the essentials; **More about this** opens the rest.\n"
          "\n"
          "Not sure\? Keep the model on this PC; you can change it later. Then press **Download and start**. **Customize** lets you pick the models yourself.",
      "",
@@ -306,12 +309,12 @@ constexpr SectionEntry kSections[] = {
          "GAIA's own**, recommended because it is the version GAIA is tested with\n"
          "and keeps its own copy of each model, or **Use the one I have**, which\n"
          "keeps one copy of each model. **Your setup** then offers two cards of equal\n"
-         "weight: a model on this PC, recommended and picked, with its\n"
+         "weight, three on AMD's network, where **Use the AMD LLM Gateway** sits between them: a model on this PC, recommended and picked, with its\n"
          "download size and the reasons (where gaiacpp is on the PC or can be\n"
          "downloaded, it also names the agent, and **Change** opens Customize at the\n"
          "agent choice), and **Use a cloud model**, which downloads no chat model, needs an API key and sends each message to the provider.\n"
-         "**Download and start** takes the local setup; with the cloud card picked,\n"
-         "**Continue** opens the provider's key. Each step's main action is at the\n"
+         "**Download and start** takes the local setup; with the cloud or gateway card picked,\n"
+         "**Continue** opens the provider's key, with the gateway already chosen for the gateway card. Each step's main action is at the\n"
          "bottom right, and the language can be changed from the first screen.",
      "",
      ""},

@@ -451,10 +451,12 @@ describe('SetupScreen: the recommendation', () => {
         expect(cloud).not.toBeChecked();
         expect(screen.getByRole('region', { name: 'Recommended setup' })).toHaveTextContent('Recommended for this PC');
         const cloudCard = screen.getByRole('region', { name: 'Cloud model' });
-        expect(cloudCard).toHaveTextContent('By default GAIA also sets up graphics support and a small model on this PC');
-        expect(cloudCard).toHaveTextContent('you can turn that off on the next screen');
+        expect(cloudCard).toHaveTextContent("Runs on a provider's computers. Needs their API key; they charge per use.");
+        expect(cloudCard).toHaveTextContent('GAIA still sets up a small model on this PC for file search and memory. You can turn that off next.');
         expect(cloudCard).not.toHaveTextContent('Nothing to download');
-        expect(cloudCard).toHaveTextContent('Each message and the chat history are sent to the provider.');
+        expect(cloudCard).toHaveTextContent('Your messages and chat history go to the provider.');
+        // The details sit folded under one short line.
+        expect(within(cloudCard).getByText('More about this').closest('details')).not.toHaveAttribute('open');
         expect(cloudCard).not.toHaveTextContent('Recommended');
         // Customize is its own button in the bottom bar, not a link beside the cloud choice.
         const bar = within(document.querySelector('.setup-footer') as HTMLElement);
@@ -490,9 +492,9 @@ describe('SetupScreen: the recommendation', () => {
     it('gives its reasons, with real numbers when the model fits', async () => {
         await open();
         const hero = await planScreen();
-        expect(hero).toHaveTextContent("GAIA's tested pick for a PC like this one.");
-        expect(hero).toHaveTextContent('Fits this PC: needs 25.2 GB of memory, and this PC has 89.4 GB for models.');
-        expect(hero).toHaveTextContent('Works offline, and your chats stay on this PC.');
+        expect(hero).toHaveTextContent("GAIA's tested pick for this PC.");
+        expect(hero).toHaveTextContent('Needs 25.2 GB of memory; this PC has 89.4 GB for models.');
+        expect(hero).toHaveTextContent('Works offline. Your chats stay on this PC.');
     });
 
     it('says an NPU pick runs on the NPU, not the graphics chip', async () => {
@@ -525,7 +527,7 @@ describe('SetupScreen: the recommendation', () => {
         const small = { ...GEMMA_CHAT, chat_choice: true };
         mockedApi.getSetupPlan.mockResolvedValue(plan([small, EMBED], { left_for_apps_gb: 13.1, chat_model: { id: GEMMA.id, user_set: false, size_gb: 5.97, downloaded: false } }));
         await open();
-        expect(await planScreen()).toHaveTextContent('Leaves 12.2 GB of memory for your other apps, so your PC stays quick while GAIA runs.');
+        expect(await planScreen()).toHaveTextContent('Leaves 12.2 GB of memory for your other apps.');
     });
 
     it('gives no headroom reason on a discrete GPU or for a pick the user made', async () => {
@@ -2337,6 +2339,34 @@ describe('SetupScreen: an unreachable AMD gateway (#5604)', () => {
         mockedApi.listProviders.mockResolvedValue(gateway(true));
         fireEvent.click(screen.getByRole('button', { name: 'Check the AMD gateway again' }));
         await waitFor(() => expect(connect).toBeEnabled());
+    });
+
+    it("offers the gateway as its own choice on AMD's network, and Continue picks it", async () => {
+        mockedApi.listProviders.mockResolvedValue(gateway(true));
+        await open();
+        const card = await screen.findByRole('radio', { name: 'Use the AMD LLM Gateway' });
+        fireEvent.click(card);
+        clickContinue();
+        await screen.findByRole('heading', { name: 'Connect a cloud provider' });
+        expect(amd()).toBeChecked();
+    });
+
+    it("leaves the gateway out of the plan step off AMD's network, and Cloud means a third party", async () => {
+        localStorage.setItem('gaia-setup-choice', 'amd');
+        mockedApi.listProviders.mockResolvedValue(gateway(false));
+        await open();
+        await act(async () => {});
+        expect(screen.queryByRole('radio', { name: 'Use the AMD LLM Gateway' })).toBeNull();
+        expect(screen.getByRole('radio', { name: 'Use a cloud model' })).toBeInTheDocument();
+    });
+
+    it('keeps the cloud choice for third-party providers when the gateway has its own card', async () => {
+        localStorage.setItem('gaia-setup-choice', 'amd');
+        mockedApi.listProviders.mockResolvedValue(gateway(true));
+        await open();
+        await screen.findByRole('radio', { name: 'Use the AMD LLM Gateway' });
+        await toKey();
+        expect(amd()).not.toBeChecked();
     });
 
     it('keeps the gateway unavailable when Check again still finds no network', async () => {

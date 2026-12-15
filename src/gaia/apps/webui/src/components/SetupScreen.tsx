@@ -581,6 +581,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const savedKey = chosenProvider?.key_source === 'stored' || chosenProvider?.key_source === 'lemonade';
     // Local only is on: no cloud provider can be picked, so the cloud card says why instead.
     const cloudBlocked = cloudProviderBlocked('fireworks') && cloudProviderBlocked('amd');
+    // Its own card on the plan step once the gateway is known to answer.
+    const gatewayCard = gateway?.reachable === true && !cloudProviderBlocked('amd');
     const unavailable = (id: ProviderId) => cloudProviderBlocked(id) || (id === 'amd' && gateway?.reachable === false);
     const unavailableNote = (id: ProviderId) => cloudProviderBlocked(id)
         ? t('settings.privacy.localOnlyBlocked')
@@ -979,15 +981,15 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         stepTo('models');
     }, [stepTo, running, viewing]);
 
-    // The plan screen's two ways to run GAIA; this PC is the one recommended.
-    const [where, setWhere] = useState<'local' | 'cloud'>('local');
+    // The plan screen's ways to run GAIA; this PC is the one recommended. The gateway shows only on AMD's network.
+    const [where, setWhere] = useState<'local' | 'gateway' | 'cloud'>('local');
 
     // Customize, opened at its agent picker rather than its title, or agent-only when Cloud is active.
     const toAgent = useRef(false);
     const customizeAgent = useCallback((e: MouseEvent<HTMLButtonElement>) => {
         e.stopPropagation();
         if (running && viewing != null) return;
-        if (where === 'cloud') {
+        if (where !== 'local') {
             stepTo('agent');
             return;
         }
@@ -1006,12 +1008,13 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const toCloud = useCallback((provider: 'fireworks' | 'amd') => {
         if (running && viewing != null) return;
         setChoice(provider);
-        // Back returns to the cloud choice, and the model in use stays picked.
-        setWhere('cloud');
+        // Back returns to the card it came from, and the model in use stays picked.
+        setWhere(provider === 'amd' && gatewayCard ? 'gateway' : 'cloud');
         setCloudPick(provider === inUseCloud ? inUseModel : null);
         stepTo('key');
-    }, [stepTo, running, viewing, inUseCloud, inUseModel]);
-    const useCloud = useCallback(() => toCloud(readChoice() === 'amd' ? 'amd' : 'fireworks'), [toCloud]);
+    }, [stepTo, running, viewing, inUseCloud, inUseModel, gatewayCard]);
+    // With its own card, the gateway is not what "a cloud model" means.
+    const useCloud = useCallback(() => toCloud(!gatewayCard && readChoice() === 'amd' ? 'amd' : 'fireworks'), [toCloud, gatewayCard]);
 
     const continueFromChecks = useCallback(() => {
         if (inUseCloud) toCloud(inUseCloud);
@@ -1625,24 +1628,49 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         <div><dt>{t('setup.plan.diskAfter')}</dt><dd><bdi dir="ltr">{totals(plan, selection).afterGb != null ? formatSize(Math.max(0, totals(plan, selection).afterGb as number)) : '—'}</bdi></dd></div>
                                     </dl>
                                     <ul className="setup-reasons">
-                                        {!selection.chatChosen && <li>{t('setup.plan.why.evaluated')}</li>}
-                                        {!selection.chatChosen && !remoteServer && plan.left_for_apps_gb != null && <li>{t('setup.plan.why.headroom', { left: formatFitGb(plan.left_for_apps_gb) })}</li>}
                                         {chatEntry && (chatEntry.fits === false || (chatEntry.fits === true && chatEntry.tight)) && (
                                             <li role="note">{tooBigText(chatEntry, t)}</li>
                                         )}
-                                        {chatEntry?.need_gb != null && chatEntry.capacity_gb != null && chatEntry.fits && !chatEntry.tight && (
-                                            <li>{t(remoteServer ? 'setup.plan.why.fitsRemote' : 'setup.plan.why.fits', { need: formatFitGb(chatEntry.need_gb), have: formatFitGb(chatEntry.capacity_gb) })}</li>
-                                        )}
                                         <li>{t(remoteServer ? 'setup.plan.why.privateRemote' : 'setup.plan.why.private')}</li>
                                         {visionOffOnNpu(chatEntry) && <li>{t('setup.plan.why.noImagesNpu')}</li>}
-                                        {/* A model already short of room is no place to pitch a bigger one. */}
-                                        {biggerOption && biggerOption.id !== chatEntry?.id && biggerOption.need_gb != null && biggerOption.capacity_gb != null && chatEntry?.fits !== false && !chatEntry?.tight && (
-                                            <li>{t(remoteServer ? 'setup.plan.why.biggerRemote' : 'setup.plan.why.bigger', { name: biggerOption.name, need: formatFitGb(biggerOption.need_gb), have: formatFitGb(biggerOption.capacity_gb) })}</li>
-                                        )}
                                     </ul>
+                                    <details className="setup-disclosure">
+                                        <summary>{t('setup.plan.more')}</summary>
+                                        <ul className="setup-reasons">
+                                            {!selection.chatChosen && <li>{t('setup.plan.why.evaluated')}</li>}
+                                            {!selection.chatChosen && !remoteServer && plan.left_for_apps_gb != null && <li>{t('setup.plan.why.headroom', { left: formatFitGb(plan.left_for_apps_gb) })}</li>}
+                                            {chatEntry?.need_gb != null && chatEntry.capacity_gb != null && chatEntry.fits && !chatEntry.tight && (
+                                                <li>{t(remoteServer ? 'setup.plan.why.fitsRemote' : 'setup.plan.why.fits', { need: formatFitGb(chatEntry.need_gb), have: formatFitGb(chatEntry.capacity_gb) })}</li>
+                                            )}
+                                            {/* A model already short of room is no place to pitch a bigger one. */}
+                                            {biggerOption && biggerOption.id !== chatEntry?.id && biggerOption.need_gb != null && biggerOption.capacity_gb != null && chatEntry?.fits !== false && !chatEntry?.tight && (
+                                                <li>{t(remoteServer ? 'setup.plan.why.biggerRemote' : 'setup.plan.why.bigger', { name: biggerOption.name, need: formatFitGb(biggerOption.need_gb), have: formatFitGb(biggerOption.capacity_gb) })}</li>
+                                            )}
+                                        </ul>
+                                    </details>
                                     {where === 'local' && agentLine}
                                     {pending.length > 0 && <p className="setup-hint">{t('setup.plan.cancelAnytime')}</p>}
                                 </section>
+                                {gatewayCard && (
+                                    <section className={`setup-hero setup-where-card${where === 'gateway' ? ' is-active' : ''}`} aria-label={t('setup.plan.gatewayLabel')} onClick={() => !runGoing && setWhere('gateway')}>
+                                        <p className="setup-eyebrow">{t('setup.plan.gatewayEyebrow')}</p>
+                                        <p className="setup-hero-title">
+                                            <input type="radio" name="setup-where" checked={where === 'gateway'} onChange={() => setWhere('gateway')} disabled={runGoing} aria-labelledby="setup-where-gateway" />
+                                            <span id="setup-where-gateway">{t('setup.plan.gateway')}</span>
+                                        </p>
+                                        <ul className="setup-reasons">
+                                            <li>{t('setup.plan.gatewayWhy.short')}</li>
+                                        </ul>
+                                        <details className="setup-disclosure">
+                                            <summary>{t('setup.plan.more')}</summary>
+                                            <ul className="setup-reasons">
+                                                <li>{t('setup.plan.gatewayWhy.sent')}</li>
+                                                <li>{t('setup.plan.cloudWhy.stillLocal')}</li>
+                                            </ul>
+                                        </details>
+                                        {where === 'gateway' && agentLine}
+                                    </section>
+                                )}
                                 <section className={`setup-hero setup-where-card${where === 'cloud' ? ' is-active' : ''}${cloudBlocked ? ' is-disabled' : ''}`} aria-label={t('setup.plan.cloudLabel')} onClick={() => !runGoing && !cloudBlocked && setWhere('cloud')}>
                                     <p className="setup-hero-title">
                                         <input type="radio" name="setup-where" checked={where === 'cloud'} onChange={() => setWhere('cloud')} disabled={runGoing || cloudBlocked} aria-labelledby="setup-where-cloud" />
@@ -1651,20 +1679,27 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     {cloudBlocked
                                         ? <p className="setup-hint">{t('settings.privacy.localOnlyBlocked')}</p>
                                         : (
-                                            <ul className="setup-reasons">
-                                                <li>{t('setup.plan.cloudWhy.stillLocal')}</li>
-                                                <li>{t('setup.plan.cloudWhy.key')}</li>
-                                                <li>{t('setup.plan.cloudWhy.sent')}</li>
-                                            </ul>
+                                            <>
+                                                <ul className="setup-reasons">
+                                                    <li>{t('setup.plan.cloudWhy.key')}</li>
+                                                </ul>
+                                                <details className="setup-disclosure">
+                                                    <summary>{t('setup.plan.more')}</summary>
+                                                    <ul className="setup-reasons">
+                                                        <li>{t('setup.plan.cloudWhy.sent')}</li>
+                                                        <li>{t('setup.plan.cloudWhy.stillLocal')}</li>
+                                                    </ul>
+                                                </details>
+                                            </>
                                         )}
                                     {where === 'cloud' && !cloudBlocked && agentLine}
                                 </section>
                             </div>
                             <SetupFooter>
                                 {/* Both pick local models, which a cloud setup doesn't download. */}
-                                {where !== 'cloud' && <button type="button" className="btn-secondary" onClick={customize} disabled={busy || runGoing}>{t('setup.plan.customize')}</button>}
-                                {where === 'cloud' ? (
-                                    <button type="button" className="btn-primary" onClick={useCloud} disabled={runGoing}>{t('setup.continue')}</button>
+                                {where === 'local' && <button type="button" className="btn-secondary" onClick={customize} disabled={busy || runGoing}>{t('setup.plan.customize')}</button>}
+                                {where !== 'local' ? (
+                                    <button type="button" className="btn-primary" onClick={where === 'gateway' ? () => toCloud('amd') : useCloud} disabled={runGoing}>{t('setup.continue')}</button>
                                 ) : (
                                     <button type="button" className="btn-primary" onClick={() => (short ? setConfirm({ kind: 'low_disk' }) : void commit(false))} disabled={busy || blocked || runGoing}>
                                         {busy && <Loader2 size={13} className="spin" aria-hidden="true" />} {pending.length ? t('setup.plan.start') : t('setup.plan.startNoDownload')}
@@ -1687,7 +1722,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             )}
                             {short && <p className="setup-error" role="alert">{t('setup.summary.short', { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive: t('setup.summary.theDrive'), freeUp: formatSize(short.freeUpGb) })}</p>}
                             {(actionError ?? startError) && <SetupAlert text={(actionError ?? startError)!} />}
-                            {where !== 'cloud' && (
+                            {where === 'local' && (
                                 <details className="setup-disclosure">
                                     <summary>{t('setup.plan.whatDownloads')}</summary>
                                     <DownloadContents plan={plan} models={pending} />
