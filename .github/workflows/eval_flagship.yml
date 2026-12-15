@@ -226,11 +226,11 @@ on:
         options: [Qwen4-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF]
         default: Qwen4-35B-A3B-GGUF
       harness:
-        description: 'Agent harness to score (gaiapy or gaiacpp). Compares only against baselines for the same harness.'
+        description: 'Agent harness to score (gaiacpp, the flagship, or gaiapy). Compares only against baselines for the same harness.'
         required: false
         type: choice
-        options: [gaiapy, gaiacpp]
-        default: gaiapy
+        options: [gaiacpp, gaiapy]
+        default: gaiacpp
       # Targeted runs. Blank both to run the `tier`. Validated by
       # util/eval_lane_matrix.py before any lane takes a lab machine.
       categories:
@@ -422,7 +422,7 @@ jobs:
         # inline in the script.
         env:
           EVAL_TIER: ${{ needs.eval-gate.outputs.tier }}
-          EVAL_HARNESS: ${{ github.event_name == 'workflow_dispatch' && inputs.harness || 'gaiapy' }}
+          EVAL_HARNESS: ${{ github.event_name == 'workflow_dispatch' && inputs.harness || 'gaiacpp' }}
           EVAL_AGENT_MODEL: ${{ github.event_name == 'workflow_dispatch' && inputs.model || '' }}
           EVAL_SELECT_CATEGORIES: ${{ github.event_name == 'workflow_dispatch' && inputs.categories || '' }}
           EVAL_SELECT_SCENARIOS: ${{ github.event_name == 'workflow_dispatch' && inputs.scenarios || '' }}
@@ -1082,7 +1082,7 @@ jobs:
           & $env:VENV_PY -m pytest tests/integration/test_large_default_model_live.py -v -rA -p no:cacheprovider
           if ($LASTEXITCODE -ne 0) { throw "Live checks for $env:AGENT_MODEL failed on this machine; the test output above names the check." }
 
-      - name: Build gaiacpp for dispatched ref
+      - name: Build gaiacpp from the checked-out ref
         if: needs.lanes.outputs.harness == 'gaiacpp'
         run: |
           $vcpkg = $env:VCPKG_INSTALLATION_ROOT
@@ -1734,9 +1734,8 @@ jobs:
               Write-Host "::error::Could not start tests/fixtures/gaia/serve_fixtures.py - the gaia_* web and skill-hub scenarios depend on it."
               exit 1
             }
-            # live: hits a real external service. local_blocked_win_shim: kept off
-            # until a CI run confirms the staged gh.exe answers (#4427).
-            $extraArgs = @('--exclude-tag', 'live', '--exclude-tag', 'local_blocked_win_shim')
+            # live: hits a real external service.
+            $extraArgs = @('--exclude-tag', 'live')
           }
 
           try {
@@ -2633,13 +2632,14 @@ jobs:
         env:
           TIER: ${{ needs.lanes.outputs.tier }}
           AGENT_MODEL: ${{ needs.lanes.outputs.agent_model }}
+          HARNESS: ${{ needs.lanes.outputs.harness }}
           LANES_RESULT: ${{ needs.agent-eval.result }}
           OUTCOMES_RESULT: ${{ needs.flagship-tasks.result }}
         run: |
           mkdir -p tier
-          jq -n --arg tier "$TIER" --arg model "$AGENT_MODEL" --arg sha "$GITHUB_SHA" \
+          jq -n --arg tier "$TIER" --arg model "$AGENT_MODEL" --arg harness "$HARNESS" --arg sha "$GITHUB_SHA" \
             --arg ref "$GITHUB_REF" --arg lanes "$LANES_RESULT" --arg outcomes "$OUTCOMES_RESULT" \
-            '{tier: $tier, agent_model: $model, sha: $sha, ref: $ref, lanes: $lanes, outcomes: $outcomes}' \
+            '{tier: $tier, agent_model: $model, harness: $harness, sha: $sha, ref: $ref, lanes: $lanes, outcomes: $outcomes}' \
             > tier/tier.json
           cat tier/tier.json
       - name: Upload the tier marker
@@ -2711,6 +2711,7 @@ jobs:
         env:
           PREVIOUS: ${{ steps.previous.outputs.path }}
           AGENT_MODEL: ${{ needs.lanes.outputs.agent_model }}
+          HARNESS: ${{ needs.lanes.outputs.harness }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -2719,7 +2720,7 @@ jobs:
           python util/eval_backlog_trend.py --artifacts-dir lane-artifacts \
             "${previous[@]}" --out trend/trend.json --run-url "${RUN_URL}" \
             --sha "${GITHUB_SHA}" --date "$(date -u +%F)" --model "${AGENT_MODEL}" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            --harness "${HARNESS}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the trend
         if: always() && hashFiles('trend/trend.json') != ''
