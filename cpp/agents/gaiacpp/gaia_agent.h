@@ -125,6 +125,11 @@ public:
     /// The folder setWorkingFolder() named, else the process's current one.
     std::string workingFolder() const;
 
+    /// The app this agent answers in, set between turns: "agent_ui", "tui", or "" for neither.
+    /// app_help searches that app's guide, and only the Agent UI gets controls in the chat.
+    void setAppSurface(std::string surface) { appSurface_ = std::move(surface); }
+    const std::string& appSurface() const { return appSurface_; }
+
     /// What the approval card for a shell command must say besides the command: that GAIA can't
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
@@ -566,6 +571,7 @@ private:
     std::unique_ptr<LemonadeClient> visionClient_;
     mutable std::mutex workingFolderMu_;
     std::string workingFolder_;          // see setWorkingFolder
+    std::string appSurface_;             // see setAppSurface
     std::string turnVisionModel_;        // see setVisionReader
     std::string turnVisionUnavailable_;
     // Why MCP servers the user set up have no tools, and the copy the user was last shown.

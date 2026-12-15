@@ -54,7 +54,10 @@ text.
 `src/gaia/agents/tools/app_help_sections.py`, a plain module, so it ships in the
 wheel and the agent binary with no packaging rule. `src/gaia/agents/tools/app_help.py` holds the two short lists a
 guide can't state: the **places** a button can open and the **controls** the
-chat may show.
+chat may show. The same script writes that catalog and both lists as C++ data
+for gaiacpp (`cpp/agents/gaiacpp/app_help_data.inc`), with the Python tool's
+answers to a set of topics (`tests/fixtures/app_help_cases.json`) that gaiacpp's
+`app_help` is tested to match.
 
 Three tests keep it honest:
 
@@ -67,7 +70,8 @@ Three tests keep it honest:
 
 No new event type. The card rides `tool_result.render`, as the Connect card
 does: the stream handler lifts a well-formed `app_card` out of the tool's
-result, so it works the same in-process and behind the daemon relay.
+result, so it works the same in-process and behind the daemon relay. gaiacpp's
+sidecar sends the tool's raw result, so the relay lifts the card out of it there.
 
 ```json
 { "kind": "app_help", "items": [ { "setting": "memory" }, { "open": "settings.memory" } ] }
@@ -125,7 +129,7 @@ inside the app, since a desktop install has no `gaia` command to type.
 | Terminal app (stdio, and the daemon transport) | Yes, from the terminal guide, with the place named in words | No |
 | Slack, Discord, Telegram (the messaging bridge sets `GAIA_AGENT_SURFACE=messaging`) | Yes, both guides | No |
 | `gaia chat`, `gaia -p`, the API server | Yes, both guides | No |
-| gaiacpp (Fast and light) | No. It has no `app_help` tool yet | No |
+| gaiacpp (Fast and light) | Yes, the same catalog compiled in | In the Agent UI, yes |
 
 ## Evals to watch
 
@@ -138,7 +142,6 @@ the answer never claims a setting was changed.
 
 ## Not built
 
-- `app_help` for gaiacpp.
 - Controls in the terminal app.
 - A Read aloud control, and controls for Notifications.
 - Help for the multi-chat groups and the Developer screen, until their guides

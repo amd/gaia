@@ -818,7 +818,8 @@ TEST_F(GaiacppCli, AGatedToolWithNobodyToAskEndsTheRunFailedAndNamesTheFlag) {
 
 TEST_F(GaiacppCli, ALoopTheModelThenAnswersFromIsASuccessAndExitsZero) {
     bench::MockLlmServer mock;
-    for (int i = 0; i < 8; ++i) {
+    // The read runs once, its repeat is refused, and a third ends the loop.
+    for (int i = 0; i < 3; ++i) {
         mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
     }
     mock.pushResponse(withUsage(finalAnswer("The note says hello."), 100, 0, 5));
@@ -828,7 +829,7 @@ TEST_F(GaiacppCli, ALoopTheModelThenAnswersFromIsASuccessAndExitsZero) {
     EXPECT_EQ(out["status"], "success") << out.dump();
     EXPECT_EQ(out["is_error"], false);
     EXPECT_EQ(out["result"], "The note says hello.");
-    EXPECT_EQ(out["num_llm_calls"], 9);
+    EXPECT_EQ(out["num_llm_calls"], 4);
 }
 
 TEST_F(GaiacppCli, EitherStepLimitVariableIsHonouredAndTheFlagWins) {
