@@ -135,6 +135,7 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"update_gaia_md":      RiskWrite,
 	"install_skill":       RiskWrite,
 	"remove_skill":        RiskWrite,
+	"capture_skill":       RiskWrite,
 	// Erases every memory and past conversation; nothing brings them back.
 	"forget_everything": RiskDestructive,
 	// Private data on screen or clipboard, or a page in the user's own browser.
@@ -194,6 +195,7 @@ var actionTitles = map[string]string{
 	"install_cli":          "Install this command line tool?",
 	"sign_in_cli":          "Sign in to this command line tool?",
 	"remove_skill":         "Remove this skill?",
+	"capture_skill":        "Add this skill?",
 	"forget_everything":    "Erase all of GAIA's memory?",
 	"read_clipboard":       "Read your clipboard?",
 	"write_clipboard":      "Replace your clipboard?",

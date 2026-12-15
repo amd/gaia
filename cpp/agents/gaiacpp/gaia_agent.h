@@ -276,6 +276,7 @@ public:
     /// run_python as gaiacpp offers it: GAIA's Python tool host runs it, with the checks
     /// the Python agent runs it with.
     static ToolInfo runPythonTool();
+    static ToolInfo captureSkillTool();
 
     /// Whether `manifest` / `set` configure a skill set, after checking it can be chosen: the
     /// manifest parses and declares the set. Skills are found only when the set loads.
@@ -627,7 +628,7 @@ private:
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
     std::unique_ptr<SkillToolHost> skillToolHost_;  // after skills_, so it stops first
-    std::unique_ptr<SkillToolHost> pythonToolHost_;  // serves run_python
+    std::unique_ptr<SkillToolHost> pythonToolHost_;  // serves run_python and capture_skill
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;
     std::vector<std::string> toolMaterial_;  // this session's latest tool results, whitespace folded

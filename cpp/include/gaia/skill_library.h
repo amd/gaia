@@ -210,6 +210,12 @@ public:
     /// True once a hub install of `name` failed its checksum or signature check in this
     /// session: nothing may bring that skill in by another route.
     bool failedVerification(const std::string& name) const;
+    /// Every skill failedVerification() holds, sorted.
+    std::vector<std::string> failedVerifications() const;
+
+    /// Name the tool that adds a skill from pasted text, a link or a folder, so list_skills
+    /// says how to add one; "" (the default) says nothing.
+    void setAddSkillTool(std::string name);
     /// What the model is told about such a skill.
     static std::string failedVerificationMessage(const std::string& name);
 
@@ -256,6 +262,7 @@ private:
     std::map<std::string, std::string> toolNotes_;  // what startOwnTools said, per loaded skill
     std::set<std::string> failedVerification_;  // hub installs that failed their checksum or signature
     std::set<std::string> opened_;         // folders of skills the model opened with load_skill
+    std::string addSkillTool_;             // named by list_skills, guarded by loadedMutex_
 };
 
 } // namespace gaia

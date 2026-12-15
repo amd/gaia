@@ -57,10 +57,11 @@ public:
 
     /// Register `info` to run in `python -m gaia.toolhost --builtin <builtin>`, which serves a
     /// tool of that name; the host starts on the first call. `meta` adds fields to each call's
-    /// _meta, read at the call.
+    /// _meta, read at the call; `after` sees each result before the model does.
     /// @throws std::runtime_error when this install has no tool-host Python, the builtin is
     ///         already added, or `info` can't be registered.
-    void addBuiltin(const std::string& builtin, ToolInfo info, std::function<nlohmann::json()> meta = {});
+    void addBuiltin(const std::string& builtin, ToolInfo info, std::function<nlohmann::json()> meta = {},
+                    std::function<void(const nlohmann::json&)> after = {});
 
 private:
     struct Host;

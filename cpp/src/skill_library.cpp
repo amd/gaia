@@ -733,8 +733,17 @@ void SkillLibrary::registerTools(ToolRegistry& registry, std::function<void()> o
                              {"own_tools", s.toolNames()},
                              {"loaded", isLoaded(name)}});
         }
-        return json{{"status", "success"}, {"skills", items}, {"failed", failures_},
-                    {"shadowed", shadowed_}};
+        json out{{"status", "success"}, {"skills", items}, {"failed", failures_}, {"shadowed", shadowed_}};
+        std::string adder;
+        {
+            std::lock_guard<std::mutex> lock(loadedMutex_);
+            adder = addSkillTool_;
+        }
+        if (!adder.empty()) {
+            out["to_add"] = "To add a new skill from pasted SKILL.md text, a link or a skill folder, call " + adder +
+                            " (it asks the user first).";
+        }
+        return out;
     };
     registry.registerTool(std::move(list));
 
@@ -1404,6 +1413,16 @@ void SkillLibrary::registerHubTools(ToolRegistry& registry, std::function<void()
                     {"unloaded_from_session", unloaded}};
     };
     registry.registerTool(std::move(remove));
+}
+
+void SkillLibrary::setAddSkillTool(std::string name) {
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    addSkillTool_ = std::move(name);
+}
+
+std::vector<std::string> SkillLibrary::failedVerifications() const {
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    return {failedVerification_.begin(), failedVerification_.end()};
 }
 
 bool SkillLibrary::failedVerification(const std::string& name) const {

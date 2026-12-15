@@ -223,6 +223,25 @@ ToolInfo GaiaAgent::runPythonTool() {
     return info;
 }
 
+ToolInfo GaiaAgent::captureSkillTool() {
+    ToolInfo info;
+    info.name = "capture_skill";
+    info.description =
+        "Add or create a new skill in the skills folder (~/.gaia/skills): save pasted SKILL.md text, a "
+        "link, or a skill folder or .zip file on this PC as a skill (for a lone .md file, send its text). The user approves first, and a BLOCK from the "
+        "security audit refuses it. Bundled code stays INERT until the user promotes it: never claim those "
+        "tools work before that.";
+    info.parameters = {
+        {"source", ToolParamType::STRING, true, "Pasted SKILL.md text, an http(s) URL, or a local path."},
+        {"name", ToolParamType::STRING, false, "Optional name to install under instead of the skill's own."},
+    };
+    // As on the Python agent: every capture asks, and no "always" covers the next source.
+    info.policy = ToolPolicy::CONFIRM;
+    info.allowAlways = false;
+    info.onDemand = true;
+    return info;
+}
+
 void GaiaAgent::wirePythonTool() {
     SkillToolHostOptions host;
     host.python = SkillToolHost::pythonFromEnv();
@@ -238,6 +257,22 @@ void GaiaAgent::wirePythonTool() {
         ShellSession& session = shell ? *shell : BashTools::defaultSession();
         return json{{"gaia/working_directory", session.cwd()}, {"gaia/tool_names", toolRegistry().enabledTools()}};
     });
+    if (options_.skills && skills_) {
+        // The skill audit that judges a captured skill is Python's; a second copy here would drift.
+        pythonToolHost_->addBuiltin(
+            "skills", captureSkillTool(),
+            [this] {
+                // The host refuses a link too, by the capture's own reading of what a link is.
+                const bool webOff = options_.webOff || (options_.internetOff && options_.internetOff->load());
+                return json{{"gaia/failed_verification", skills_->failedVerifications()}, {"gaia/web_off", webOff}};
+            },
+            [this](const json& result) {
+                if (!result.is_object() || result.value("status", "") != "success") return;
+                skills_->refresh();  // load_skill and the list find it, as after install_skill
+                skillsChanged();
+            });
+        skills_->setAddSkillTool("capture_skill");
+    }
 }
 
 void GaiaAgent::wireSkillToolHost() {

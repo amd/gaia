@@ -3,6 +3,8 @@
 
 #include "gaia/approval_text.h"
 
+#include "text_util.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -185,6 +187,16 @@ std::string promptSummary(const std::string& tool, const json& args) {
                (version.empty() || version == "*" ? std::string() : "\n\nVersion: " + one("version"));
     }
     if (tool == "remove_skill") return "Delete the " + one("name") + " skill from your skills folder";
+    if (tool == "capture_skill") {
+        const std::string source = detail::trimAllSpace(argOf(args, "source"));
+        const bool link = source.rfind("http://", 0) == 0 || source.rfind("https://", 0) == 0;
+        const std::string what = link ? "Add the skill at " + one("source")
+                                 : source.find('\n') != std::string::npos
+                                     ? "Add this skill:\n\n" + visible(source, Shown::Prose)
+                                     : "Add the skill in " + one("source");
+        const std::string name = argOf(args, "name");
+        return what + " to your skills folder" + (name.empty() ? std::string() : "\n\nSave as: " + one("name"));
+    }
     if (tool == "dump_document") {
         const std::string target = argOf(args, "output_path");
         return "Save the text of " + one("file_name") + "\n\nSave as: " +
@@ -307,6 +319,7 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
     if (tool == "install_skill") return "Installing the " + argOf(args, "name") + " skill";
     if (tool == "remove_skill") return "Removing the " + argOf(args, "name") + " skill";
+    if (tool == "capture_skill") return "Saving a skill";
     if (tool == "search_skill_hub") {
         const std::string query = argOf(args, "query");
         return query.empty() ? std::string("Browsing the skill hub") : "Searching the skill hub for " + query;

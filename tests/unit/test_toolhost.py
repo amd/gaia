@@ -531,3 +531,120 @@ def test_app_help_puts_controls_on_the_desktop_apps_card_only():
     assert all(s["app"] == "GAIA terminal app" for s in terminal["sections"])
     unknown = _result(by_id[4])
     assert unknown["status"] == "error" and "gaia/surface" in unknown["error"]
+
+
+_CAPTURED = textwrap.dedent("""\
+    ---
+    name: meeting-notes
+    description: Turn rough meeting notes into a short summary with owners.
+    ---
+
+    # Meeting notes
+
+    Read the notes, then list decisions and who owns each follow-up.
+    """)
+
+
+def test_capture_skill_asks_first_and_lands_the_skill(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    meta = {"gaia/allowed_paths": [str(tmp_path)]}
+    replies = _exchange(
+        ToolHost(builtin="skills"),
+        _init(),
+        _list(),
+        _call(3, "capture_skill", {"source": _CAPTURED}, meta),
+    )
+    by_id = {r["id"]: r for r in replies}
+    (listed,) = by_id[2]["result"]["tools"]
+    assert listed["name"] == "capture_skill"
+    assert listed["annotations"]["gaia/asksFirst"] is True
+    captured = _result(by_id[3])
+    assert captured["status"] == "success", captured
+    assert captured["name"] == "meeting-notes"
+    landed = tmp_path / "home" / "skills" / "meeting-notes" / "SKILL.md"
+    assert landed.is_file()
+
+
+def test_capture_skill_refuses_a_skill_whose_hub_install_failed(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    meta = {
+        "gaia/allowed_paths": [str(tmp_path)],
+        "gaia/failed_verification": ["meeting-notes"],
+    }
+    replies = _exchange(
+        ToolHost(builtin="skills"),
+        _init(),
+        _call(2, "capture_skill", {"source": _CAPTURED}, meta),
+        _call(
+            3,
+            "capture_skill",
+            {"source": _CAPTURED},
+            {**meta, "gaia/failed_verification": "x"},
+        ),
+    )
+    by_id = {r["id"]: r for r in replies}
+    refused = _result(by_id[2])
+    assert refused["status"] == "error", refused
+    assert not (tmp_path / "home" / "skills" / "meeting-notes").exists()
+    assert "gaia/failed_verification" in _result(by_id[3])["error"]
+
+
+def test_capture_skill_keeps_a_local_source_inside_gaia_allowed_paths(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    scope = tmp_path / "scope"
+    scope.mkdir()
+    monkeypatch.setenv("GAIA_ALLOWED_PATHS", str(scope))
+    source = tmp_path / "elsewhere" / "meeting-notes"
+    source.mkdir(parents=True)
+    (source / "SKILL.md").write_text(_CAPTURED, encoding="utf-8")
+    replies = _exchange(
+        ToolHost(builtin="skills"),
+        _init(),
+        _call(2, "capture_skill", {"source": str(source)}, {"gaia/full_access": True}),
+    )
+    refused = _result(replies[1])
+    assert (
+        refused["status"] == "error" and "GAIA_ALLOWED_PATHS" in refused["error"]
+    ), refused
+    assert not (tmp_path / "home" / "skills" / "meeting-notes").exists()
+
+
+def test_capture_skill_fetches_no_link_while_the_web_is_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    import gaia.skills.capture as capture
+
+    def no_fetch(*_a, **_k):
+        raise AssertionError("a link was fetched while the web was off")
+
+    monkeypatch.setattr(capture, "_fetch_url", no_fetch)
+    meta = {"gaia/allowed_paths": [str(tmp_path)], "gaia/web_off": True}
+    # Spellings gaiacpp's own check can't see: Python's strip() still reads them as links.
+    links = [
+        "https://example.com/SKILL.md",
+        "\u00a0https://example.com/SKILL.md",
+        "\x1chttps://example.com/SKILL.md",
+        "\u3000http://example.com/SKILL.md",
+    ]
+    calls = [
+        _call(2 + i, "capture_skill", {"source": link}, meta)
+        for i, link in enumerate(links)
+    ]
+    calls.append(_call(10, "capture_skill", {"source": _CAPTURED}, meta))
+    calls.append(
+        _call(11, "capture_skill", {"source": _CAPTURED}, {"gaia/web_off": "yes"})
+    )
+    replies = _exchange(ToolHost(builtin="skills"), _init(), *calls)
+    by_id = {r["id"]: r for r in replies}
+    for i, link in enumerate(links):
+        refused = _result(by_id[2 + i])
+        assert refused["status"] == "error", (link, refused)
+        assert "Web access is off" in refused["error"], (link, refused)
+    pasted = _result(by_id[10])
+    assert pasted["status"] == "success", pasted
+    assert "gaia/web_off" in _result(by_id[11])["error"]

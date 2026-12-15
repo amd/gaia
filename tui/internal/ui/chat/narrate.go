@@ -79,6 +79,7 @@ var toolPhrases = map[string]toolPhrase{
 	"search_skill_hub": {With: "Searching the skill hub for %s", Without: "Browsing the skill hub", Arg: "query"},
 	"install_skill":    {With: "Installing the %s skill", Without: "Installing a skill", Arg: "name"},
 	"remove_skill":     {With: "Removing the %s skill", Without: "Removing a skill", Arg: "name"},
+	"capture_skill":    {Without: "Saving a skill"},
 	"load_skill":       {With: "Loading the %s skill", Without: "Loading a skill", Arg: "name"},
 	"check_cli_setup":  {With: "Checking whether %s is set up", Without: "Checking a tool's setup", Arg: "binary"},
 	"install_cli":      {With: "Installing %s", Without: "Installing a tool", Arg: "binary"},

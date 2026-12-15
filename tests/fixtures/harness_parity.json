@@ -88,10 +88,9 @@
       "note": "Bound to a Python browser-automation library."
     },
     "capture_skill": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
-      "note": "Stays with the Python skill audit (gaia.skills.audit), which decides whether a captured skill is blocked: a second copy of that audit in C++ would drift."
+      "note": "Served by GAIA's Python tool host (--builtin skills), so the skill audit that decides whether a captured skill is blocked stays one copy. Every capture asks, with no \"always\"; a link is refused while the web or the internet is off; a skill whose hub install failed verification this session can't be captured."
     },
     "check_cli_setup": {
       "outcome": "ported"
@@ -806,7 +805,7 @@
       "outcome": "port",
       "batch": "J",
       "via": "toolhost",
-      "note": "Runs capture_skill, so it arrives with it."
+      "note": "Its own preview-then-confirm flow (gaia.skills.link: preview_link, add_from_link), not capture_skill: the Python link reader and audit, served by the tool host to the command."
     },
     "stdio session index (/sessions, /context)": {
       "outcome": "ported",

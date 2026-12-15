@@ -180,10 +180,11 @@ class ToolHost:
     """Serve the tools of the skill in *skill_dir* (found under root *root*).
 
     With *builtin* instead, serve one of GAIA's own Python tools: ``python``
-    serves ``run_python`` and ``app_help`` serves ``app_help``.
+    serves ``run_python``, ``app_help`` serves ``app_help`` and ``skills``
+    serves ``capture_skill``.
     """
 
-    BUILTINS = ("python", "app_help")
+    BUILTINS = ("python", "app_help", "skills")
 
     def __init__(
         self,
@@ -216,6 +217,10 @@ class ToolHost:
                 from gaia.toolhost.python_host import PythonHost
 
                 host: Any = PythonHost(self._validator)
+            elif self._builtin == "skills":
+                from gaia.toolhost.skill_capture_host import SkillCaptureHost
+
+                host = SkillCaptureHost(self._validator)
             else:
                 from gaia.toolhost.app_help_host import AppHelpHost
 
@@ -512,7 +517,7 @@ def main(argv: Optional[list] = None) -> int:
         "--builtin",
         choices=ToolHost.BUILTINS,
         help="One of GAIA's own Python tools instead: python serves run_python, "
-        "app_help serves app_help.",
+        "app_help serves app_help, skills serves capture_skill.",
     )
     parser.add_argument(
         "--root",

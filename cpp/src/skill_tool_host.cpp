@@ -122,7 +122,8 @@ void SkillToolHost::connect(Host& host) {
     host.client = std::move(client);
 }
 
-void SkillToolHost::addBuiltin(const std::string& builtin, ToolInfo info, std::function<json()> meta) {
+void SkillToolHost::addBuiltin(const std::string& builtin, ToolInfo info, std::function<json()> meta,
+                               std::function<void(const json&)> after) {
     if (options_.python.empty()) {
         throw std::runtime_error("'" + info.name + "' needs GAIA's Python tools, which this install does not have.");
     }
@@ -133,10 +134,12 @@ void SkillToolHost::addBuiltin(const std::string& builtin, ToolInfo info, std::f
     host->meta = std::move(meta);
     host->tools.push_back(info.name);
     std::weak_ptr<Host> weak = host;
-    info.callback = [this, weak, tool = info.name](const json& args) -> json {
+    info.callback = [this, weak, tool = info.name, after = std::move(after)](const json& args) -> json {
         const auto h = weak.lock();
         if (!h) return json{{"status", "error"}, {"error", "GAIA's Python tools were stopped."}};
-        return call(h, tool, args);
+        json result = call(h, tool, args);
+        if (after) after(result);
+        return result;
     };
     registry_.registerTool(std::move(info));
     builtins_[builtin] = host;

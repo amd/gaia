@@ -8,6 +8,7 @@
     "app_help",
     "bash_execute",
     "browse_directory",
+    "capture_skill",
     "check_cli_setup",
     "clear_code_index",
     "create_automation",
@@ -99,6 +100,7 @@
   ],
   "gated": [
     "bash_execute",
+    "capture_skill",
     "create_automation",
     "download_file",
     "dump_document",

@@ -1387,6 +1387,15 @@ bool offlineLineGoesOnline(const std::string& asked) {
 }
 }  // namespace
 
+// capture_skill's source is fetched when it is a link off this PC; pasted text and a local folder are not.
+static bool capturesFromTheWeb(const json& args) {
+    const auto given = args.find("source");
+    if (given == args.end() || !given->is_string()) return false;
+    const std::string source = detail::trimAllSpace(given->get<std::string>());
+    const bool link = source.rfind("http://", 0) == 0 || source.rfind("https://", 0) == 0;
+    return link && !urlIsLocal(source);
+}
+
 std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::map<std::string, std::string>& shellEnv,
                             const std::string& shellCwd) {
     if (tool.name == "web_search") {
@@ -1396,6 +1405,10 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
     if ((tool.name == "search_skill_hub" || tool.name == "install_skill") && !urlIsLocal(SkillLibrary::hubUrl())) {
         return "Web access is off for this run, so GAIA didn't reach the skill hub. The skills already installed "
                "still work: list_skills shows them.";
+    }
+    if (tool.name == "capture_skill" && capturesFromTheWeb(args)) {
+        return "Web access is off for this run, so GAIA didn't fetch that skill. A skill pasted as text, or in a "
+               "folder on this PC, can still be added.";
     }
     if (tool.name == "transcribe_media") {
         const auto given = args.is_object() ? args.find("file_path") : args.end();
@@ -1449,6 +1462,10 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
     if ((name == "search_skill_hub" || name == "install_skill") && !urlIsLocal(SkillLibrary::hubUrl())) {
         return "The internet is off for this chat, so GAIA didn't reach the skill hub. Turn the internet on to find "
                "or install skills.";
+    }
+    if (name == "capture_skill" && capturesFromTheWeb(args)) {
+        return "The internet is off for this chat, so GAIA didn't fetch that skill. Turn the internet on to add a "
+               "skill from a link, or paste the skill's text instead.";
     }
     if (name == "web_fetch") {
         const std::string url = args.value("url", "");

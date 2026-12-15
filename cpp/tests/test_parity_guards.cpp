@@ -18,6 +18,7 @@
 
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include <gaia/approval_text.h>
 #include <gaia/file_tools.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/local_only.h>
@@ -1042,6 +1043,94 @@ TEST(RunPythonParity, RunPythonRunsInTheWorkingFolderAndRefusesACredentialFolder
             "run_python", {{"code", "open(" + json(secret.u8string()).dump() + ", 'w').write('x')"}});
         EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
         EXPECT_FALSE(fs::exists(secret));
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// A link is fetched, so it waits for the web; pasted text and a folder on this PC never leave it.
+TEST(CaptureSkillParity, OnlyALinkOffThisPcIsRefusedWithTheWebOrInternetOff) {
+    const ToolInfo capture = GaiaAgent::captureSkillTool();
+    EXPECT_FALSE(capture.allowAlways) << "every capture asks: no \"always\" may approve the next source";
+    EXPECT_EQ(capture.policy, ToolPolicy::CONFIRM);
+    const json link = {{"source", "https://example.com/skills/notes/SKILL.md"}};
+    EXPECT_FALSE(internetRefusal(capture, link, {}, "").empty());
+    EXPECT_FALSE(webFetchRefusal(capture, link, {}, "").empty());
+    for (const char* spaced : {"\vhttps://example.com/SKILL.md", "\f https://example.com/SKILL.md"}) {
+        EXPECT_FALSE(webFetchRefusal(capture, json{{"source", spaced}}, {}, "").empty()) << spaced;
+        EXPECT_EQ(approvalSummary("capture_skill", json{{"source", spaced}}).rfind("Add the skill at", 0), 0u) << spaced;
+    }
+    for (const json& local : {json{{"source", "---\nname: notes\n---\nBody"}}, json{{"source", "C:/skills/notes"}},
+                              json{{"source", "http://127.0.0.1:8000/SKILL.md"}}, json{{"source", 7}}}) {
+        EXPECT_TRUE(internetRefusal(capture, local, {}, "").empty()) << local.dump();
+        EXPECT_TRUE(webFetchRefusal(capture, local, {}, "").empty()) << local.dump();
+    }
+}
+
+TEST(CaptureSkillParity, GaiacppOffersCaptureSkillWithTheArgumentsTheToolHostTakes) {
+    const std::string python = toolHostPython();
+    if (python.empty()) GTEST_SKIP() << "GAIA_TOOLHOST_PYTHON names no Python with GAIA installed";
+    MCPClient client("builtin:skills",
+                     std::make_unique<StdioTransport>(
+                         python, std::vector<std::string>{"-I", "-X", "utf8", "-m", "gaia.toolhost", "--builtin", "skills"},
+                         std::map<std::string, std::string>{}, 120));
+    ASSERT_TRUE(client.connect()) << client.lastError();
+    const auto listed = client.listTools(true);
+    ASSERT_EQ(listed.size(), 1u);
+    const auto asks = listed[0].annotations.find("gaia/asksFirst");
+    ASSERT_NE(asks, listed[0].annotations.end());
+    EXPECT_EQ(*asks, true);
+    const ToolInfo served = listed[0].toToolInfo("toolhost");
+    const ToolInfo offered = GaiaAgent::captureSkillTool();
+    EXPECT_EQ(listed[0].name, offered.name);
+    std::map<std::string, ToolParameter> byName;
+    for (const auto& p : served.parameters) byName.emplace(p.name, p);
+    ASSERT_EQ(byName.size(), offered.parameters.size());
+    for (const auto& p : offered.parameters) {
+        const auto it = byName.find(p.name);
+        ASSERT_NE(it, byName.end()) << p.name;
+        EXPECT_EQ(it->second.type, p.type) << p.name;
+        EXPECT_EQ(it->second.required, p.required) << p.name;
+        EXPECT_EQ(it->second.description, p.description) << p.name;
+    }
+    client.disconnect();
+}
+
+// The capture lands where gaiacpp's own skill list reads, and a skill whose hub install failed
+// its signature check can't be brought in by pasting it instead.
+TEST(CaptureSkillParity, ACaptureLandsWhereGaiacppReadsSkillsAndAFailedHubInstallIsRefused) {
+    const std::string python = toolHostPython();
+    if (python.empty()) GTEST_SKIP() << "GAIA_TOOLHOST_PYTHON names no Python with GAIA installed";
+    const fs::path dir = fs::temp_directory_path() / ("gaia-capture-" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set((dir / "home").u8string());
+    testsupport::EnvGuard configDir("GAIA_CONFIG_DIR");
+    testsupport::unsetEnv("GAIA_CONFIG_DIR");
+    const std::string skill =
+        "---\nname: meeting-notes\ndescription: Turn rough meeting notes into a short summary with owners.\n---\n\n"
+        "# Meeting notes\n\nList decisions and who owns each follow-up.\n";
+    ToolRegistry reg;
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    SkillToolHostOptions o;
+    o.python = python;
+    o.folders = [dir] { return std::vector<std::string>{dir.u8string()}; };
+    o.timeoutSec = 120;
+    auto failed = std::make_shared<std::vector<std::string>>(std::vector<std::string>{"meeting-notes"});
+    {
+        SkillToolHost host(reg, o);
+        host.addBuiltin("skills", GaiaAgent::captureSkillTool(),
+                        [failed] { return json{{"gaia/failed_verification", *failed}}; });
+        const json refused = reg.executeTool("capture_skill", {{"source", skill}});
+        EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+        EXPECT_FALSE(fs::exists(dir / "home" / "skills" / "meeting-notes"));
+
+        failed->clear();
+        const json captured = reg.executeTool("capture_skill", {{"source", skill}});
+        ASSERT_EQ(captured.value("status", ""), "success") << captured.dump();
+        EXPECT_EQ(captured.value("name", ""), "meeting-notes");
+        SkillLibrary library({SkillRoot{"user", SkillLibrary::userRoot()}});
+        EXPECT_EQ(library.skills().count("meeting-notes"), 1u) << SkillLibrary::userRoot();
     }
     std::error_code ec;
     fs::remove_all(dir, ec);

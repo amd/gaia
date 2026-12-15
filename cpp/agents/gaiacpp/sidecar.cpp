@@ -417,6 +417,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"dictate_document", "dictation"}, {"transcribe_audio", "audio"},
         {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"},
         {"search_skill_hub", "skills"}, {"install_skill", "skills"}, {"remove_skill", "skills"},
+        {"capture_skill", "skills"},
         {"list_automations", "automations"}, {"create_automation", "automations"}, {"edit_automation", "automations"},
         {"pause_automation", "automations"}, {"resume_automation", "automations"},
         {"remove_automation", "automations"}};
@@ -2203,7 +2204,8 @@ private:
                             withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                         }
                         if (s->noSkills || opts_.noSkills) {
-                            withheld.insert(withheld.end(), {"search_skill_hub", "install_skill", "remove_skill"});
+                            withheld.insert(withheld.end(), {"search_skill_hub", "install_skill", "remove_skill",
+                                                             "capture_skill"});
                         }
                         if (opts_.noMemory)
                             withheld.insert(withheld.end(),
