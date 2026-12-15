@@ -96,6 +96,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			// Replaced too: what a respawned build offers is what it says now.
 			m.permissionModes = e.PermissionModes
 			m.commandsAsk = e.CommandsAsk
+			m.syncGoal(e)
 			if e.LemonadeReachable != nil {
 				m.lemonadeKnown = true
 				m.lemonadeUp = *e.LemonadeReachable
@@ -111,6 +112,11 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			// Keep the legacy flag in sync — renderClaudeChip is still the
 			// pre-first-event fallback (see renderModelChip).
 			m.claudeMode = e.ModelBackend == "claude"
+			break
+		}
+
+		if e.Goal != nil {
+			m.takeGoalEvent(e)
 			break
 		}
 

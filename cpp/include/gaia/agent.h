@@ -122,6 +122,19 @@ public:
     /// image parts on store). Throws std::invalid_argument on empty input.
     json processQuery(const std::vector<Message>& messages, int maxSteps = 0);
 
+    /// For a host that writes the next turn's message itself (a goal's next round): `words` is what
+    /// the user asked for, read in place of that message by every check of the user's own request.
+    /// The message then can't put a call the user declined to them again. Used by one turn.
+    void setNextTurnRequest(std::string words) { nextTurnRequest_ = std::move(words); }
+
+    /// One reply from the agent's model outside the conversation: no history, no tools, temperature 0,
+    /// thinking off where the model allows it. Call it between turns. Nothing is kept.
+    /// @param responseFormat An OpenAI `response_format`, or null for plain text.
+    /// @param usage Set to what the call used, also when the reply is refused as cut off.
+    /// @throws std::runtime_error when the model can't answer, is cancelled, or fills `maxTokens`.
+    std::string askAside(const std::string& system, const std::string& user, const json& responseFormat,
+                         int maxTokens, UsageStats* usage = nullptr);
+
     /// Connect to an MCP server and register its tools.
     /// Mirrors Python MCPClientMixin.connect_mcp_server().
     ///
@@ -882,6 +895,8 @@ private:
     std::vector<std::string> errorHistory_;
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
+    std::optional<std::string> nextTurnRequest_;
+    json sideResponseFormat_;  // set while askAside() runs
     mutable std::mutex serverModelInfoMutex_;
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex

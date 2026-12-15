@@ -1052,6 +1052,12 @@ json GaiaAgent::delegateTasks(const json& args) {
     return out;
 }
 
+std::vector<GoalCall> GaiaAgent::lastTurnCalls() const {
+    std::vector<GoalCall> out;
+    for (const auto& call : turnToolCalls()) out.push_back({call.name, call.args, call.output, call.executed});
+    return out;
+}
+
 UsageStats GaiaAgent::sideUsage() const {
     std::lock_guard<std::mutex> lock(helperMu_);
     return helperTotals_.usage;

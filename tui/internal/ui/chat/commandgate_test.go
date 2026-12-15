@@ -52,11 +52,14 @@ var worksOnGaiacpp = map[string]bool{
 	"/automations": true, "/model": true, "/mode": true, "/provider": true, "/gateway": true, "/cost": true,
 	"/copy": true, "/copy all": true, "/read-aloud": true, "/voice": true, "/agent": true,
 	"/agents": true, "/developer": true, "/update": true, "/quit": true, "/research": true, "/features": true, "/retention": true, "/image": true,
-	"/context": true, "/skills": false,
+	"/context": true, "/goal": true, "/skills": false,
 	"/sessions": false, "/sessions all": false,
 	// gaiacpp has no sandbox: workspace mode is the Python agent's (nativeLacks).
 	"/workspace": false,
 }
+
+// onlyOnGaiacpp are the commands the Python agent refuses.
+var onlyOnGaiacpp = map[string]bool{goalCommand: true}
 
 func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -72,7 +75,12 @@ func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {
 		if why := py.nativeUnavailable(c.Name); why != "" {
 			t.Errorf("%s is refused on the Python agent: %s", c.Name, why)
 		}
-		if !py.availableCommandSet()[c.Name] {
+		if offered := py.availableCommandSet()[c.Name]; onlyOnGaiacpp[c.Name] {
+			updated, _ := py.submit(c.Name)
+			if offered || !strings.Contains(gateError(updated.(ChatModel)), "needs gaiacpp") {
+				t.Errorf("%s runs only on gaiacpp, so the Python agent must refuse it", c.Name)
+			}
+		} else if !offered {
 			t.Errorf("%s is missing from the Python agent's palette and /help", c.Name)
 		}
 

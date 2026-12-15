@@ -6,7 +6,11 @@ icon: "flag-checkered"
 
 # Goal mode: work until it's actually done
 
-> **Status:** Proposed. Nothing below is built unless marked *exists today*.
+> **Status:** Partly built. `/goal` works in the terminal app on gaiacpp, the native agent:
+> policy and checker in `cpp/agents/gaiacpp/goal_run.{h,cpp}`, the round loop in its stdio host.
+> [How to use it](/guides/tui#working-until-its-done). The Agent UI, goals that survive a restart,
+> goal evals and background goals (§3.6) are not built. Sections 3.1, 3.2 and 6 were written for the
+> Python agent; [§8](#8-what-was-built) lists what differs.
 >
 > **Priority:** P1. Long jobs that stop early or claim false completion are the largest
 > correction cluster measured in [Agent-loop gaps](https://github.com/amd/gaia/blob/main/docs/plans/agent-loop-gaps-from-session-mining.md).
@@ -38,11 +42,10 @@ types "continue", or asks "did you actually check?".
   goal that can't be done is retried every 60 s indefinitely and never shows as failed
   (#7995).
 
-Claude Code's `/goal` handles this by storing a completion condition. Every time the
-agent tries to stop, a separate evaluator reads the transcript. If the condition
-doesn't hold, the stop is refused with a reason and the agent keeps going. The goal
-clears itself once the condition is met. GAIA should offer the same contract, built
-for a 4B local model that grades its own work too generously.
+The fix is a stored completion condition. Every time the agent tries to stop, a separate
+check reads what the tools returned. If the condition doesn't hold, the stop is refused
+with a reason and the agent keeps going. The goal clears itself once the condition is
+met. It has to hold up on a 4B local model that grades its own work too generously.
 
 ## 2. What the user gets
 
@@ -241,7 +244,7 @@ Memory › Goals stays the place for approved background work.
   user's back.
 - **No permission escalation.** Gated tools prompt as usual inside a round. The one
   standing grant is the confirmed check command (§3.3).
-- **No second judge model.** A separate evaluator model (as Claude Code uses) is only
+- **No second judge model.** A separate evaluator model is only
   offered once evals prove it beats self-checking on GAIA hardware.
 - **No goals the agent sets for itself.** That is the autonomy engine's observation
   cycle, a separate plan.
@@ -267,9 +270,8 @@ evals pass.
 - **The headline metric is the false-`met` rate.** A goal that claims success when the
   work isn't done is worse than no goal mode. Completion rate, rounds used, and time
   come second.
-- **Head-to-head with Claude Code's `/goal`** on the same tasks: `gaia eval tasks` gains
-  a goal option for both `--harness gaia` and `--harness claude-code`, so the comparison
-  isolates the harness.
+- **With and without a goal** on the same tasks: `gaia eval tasks` gains a goal option, so
+  the comparison isolates what the rounds add.
 - **Tier gate:** if the compact tier's evaluator can't hold the false-`met` bar, an entry
   in `model_features.py` limits `/goal` to the `full` tier until it can, or allows it on
   compact only with an executable `--check`.
@@ -296,7 +298,7 @@ Each phase updates the docs it touches: `docs/reference/cli.mdx` for `--goal`, a
 1. **Inferring checks from prose.** Should the agent propose an executable check when
    the condition implies one ("tests pass"), with the user confirming it once? This is
    recommended; the cost is one confirmation when the goal is set.
-2. **Concurrent goals.** One goal per session (Claude Code's model) is proposed. Several
+2. **Concurrent goals.** One goal per session is proposed. Several
    goals belong in Memory › Goals as background work.
 3. **Where rounds run in the Agent UI.** In the user's own chat (visible, holds the
    session lock) or in a background chat like ticks? The user's chat is proposed: a
@@ -305,3 +307,21 @@ Each phase updates the docs it touches: `docs/reference/cli.mdx` for `--goal`, a
    (one query = one goal, non-terminal round events). The alternative is the Go side
    re-issuing each round as its own query. That's simpler on the wire but splits the
    policy across two languages.
+
+## 8. What was built
+
+The terminal app's `/goal` runs on gaiacpp, so the loop and the checker are C++, not the
+Python modules §3.1 names. It also settles some of the plan's choices differently:
+
+- **One event, not two.** Progress rides on the existing `status` event as a `goal` object,
+  so a host that doesn't know it shows a plain status line.
+- **Round prompts carry the ledger.** There is no system-prompt fragment, so the cached
+  prefix doesn't change between rounds.
+- **A typed `--check` runs without a separate confirmation.** The user wrote the command.
+  Checks are never inferred from the condition (question 1 stays open).
+- **The agent's own words can't prove a goal.** A quote that also appears in the arguments of
+  the call that produced it doesn't count, and neither does a helper agent's report. Text it
+  wrote to a file and read back counts only when the goal names that file.
+- **A declined approval ends the goal** as `needs_user`, so no round looks for a way around it.
+- **Goals live in memory.** gaiacpp keeps no sessions yet, so a restart drops the goal and the
+  terminal app says so.

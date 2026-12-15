@@ -47,6 +47,7 @@ var paletteCommands = []paletteCommand{
 	{"/mode", "Run chat on this PC or in the cloud: /mode local, /mode cloud; alone, shows both"},
 	{"/model", "Switch the model this session runs on (gaia flagship agent only)"},
 	{"/skills", "List skills, or add one or a library: /skills add <GitHub or skills.sh link>"},
+	{goalCommand, "Keep working until something is true, checked each round: /goal <what must be true>; alone, shows it"},
 	{"/research", "Research a topic on the web for a cited report: /research <topic>; alone, switches research mode"},
 	{"/provider", "Choose Local, Fireworks AI, or AMD LLM Gateway; configure a key"},
 	{"/gateway", "Connect GAIA to the AMD LLM gateway and pick its models"},
@@ -375,6 +376,9 @@ func (m ChatModel) runPaletteRow(name string) (tea.Model, tea.Cmd) {
 	// queues behind it rather than running immediately, and submit() is the
 	// same dispatcher a typed command goes through — this must never post as
 	// a chat message (see TestPaletteEnterRunsTheSelectedCommandNotTheTypedText).
+	if next, cmd, done := m.runGoalCommandMidTurn(name); done {
+		return next, cmd
+	}
 	if m.streaming || m.setupChecking || m.setupRunning {
 		m.queued = append(m.queued, name)
 		m.updateViewport()

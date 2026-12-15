@@ -60,6 +60,7 @@ func (m ChatModel) handleConversationCleared(msg conversationClearedMsg) (tea.Mo
 		m.messages = nil
 		m.clearSelection()
 		m.ctxMeter = contextMeter{}
+		m.goalRun = nil
 	}
 	m.updateViewport()
 	return m, nil

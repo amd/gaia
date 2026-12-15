@@ -32,8 +32,8 @@ func TestSlashOnAnEmptyComposerOpensThePalette(t *testing.T) {
 	if !m.palette.open {
 		t.Fatal("\"/\" as the first character of an empty composer must open the palette")
 	}
-	if got := len(m.paletteFiltered()); got != len(paletteCommands) {
-		t.Errorf("an empty filter should offer every command, got %d of %d", got, len(paletteCommands))
+	if got, want := len(m.paletteFiltered()), len(paletteCommands)-len(onlyOnGaiacpp); got != want {
+		t.Errorf("an empty filter should offer every command this agent runs, got %d of %d", got, want)
 	}
 }
 
@@ -375,6 +375,7 @@ func TestPaletteListsEverySubmitCommand(t *testing.T) {
 	seen["/skills"] = true   // dispatched by isSkillsCommand, like /model
 	seen[quitCommand] = true // dispatched by isQuitCommand (commandgate.go)
 	seen["/research"] = true // dispatched by isResearchCommand (research.go)
+	seen[goalCommand] = true // dispatched by isGoalCommand (goalcmd.go)
 	seen["/model"] = true
 	seen["/mode"] = true // dispatched by isModeCommand (runmode.go)
 	if !known["/model"] {

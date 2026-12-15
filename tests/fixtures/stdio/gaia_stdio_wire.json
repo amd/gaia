@@ -40,7 +40,10 @@
       "history_cut_extension": ["history_cut"],
       "plan_extension": ["plan"],
       "retracts_answer_extension": ["retracts_answer"],
-      "event_inbox_extension": ["event_inbox"]
+      "event_inbox_extension": ["event_inbox"],
+      "goal_extension": ["goal_mode", "goal"],
+      "goal_fields": ["state", "condition", "round", "max_rounds", "missing"],
+      "goal_states": ["working", "checking", "not_met", "met", "needs_user", "stalled", "budget", "paused", "cleared"]
     },
     "token": { "fields": ["delta"] },
     "tool_call": { "fields": ["tool", "args", "narration"] },
