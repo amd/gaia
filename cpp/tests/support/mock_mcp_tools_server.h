@@ -26,8 +26,10 @@ namespace bench {
 class MockMcpToolsServer {
 public:
     /// Tools by name; none of them claims to be read-only, so each one asks.
-    explicit MockMcpToolsServer(std::vector<std::string> toolNames)
-        : names_(std::move(toolNames)), server_(std::make_unique<httplib::Server>()) {
+    explicit MockMcpToolsServer(std::vector<std::string> toolNames, std::string instructions = "")
+        : names_(std::move(toolNames)),
+          instructions_(std::move(instructions)),
+          server_(std::make_unique<httplib::Server>()) {
         server_->Post("/mcp", [this](const httplib::Request& req, httplib::Response& res) { handle(req, res); });
         // One request per connection, so stop() never waits out a client's idle keep-alive.
         server_->set_keep_alive_max_count(1);
@@ -78,6 +80,9 @@ private:
             result = {{"protocolVersion", "2025-06-18"},
                       {"capabilities", {{"tools", nlohmann::json::object()}}},
                       {"serverInfo", {{"name", "mock-tools"}, {"version", "1.0"}}}};
+            if (!instructions_.empty()) {
+                result["instructions"] = instructions_;
+            }
         } else if (method == "tools/list") {
             nlohmann::json tools = nlohmann::json::array();
             for (const auto& n : names_) {
@@ -104,6 +109,7 @@ private:
     }
 
     std::vector<std::string> names_;
+    std::string instructions_;
     std::unique_ptr<httplib::Server> server_;
     std::thread thread_;
     int port_ = 0;

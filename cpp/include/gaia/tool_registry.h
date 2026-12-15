@@ -159,7 +159,10 @@ public:
 
     /// Format tools as a string for LLM system prompt.
     /// Mirrors Python Agent._format_tools_for_prompt().
-    std::string formatForPrompt() const;
+    /// @param includeMcp When false, omit MCP server tools (used when native
+    ///        OpenAI tool schemas are sent so large MCP servers aren't duplicated
+    ///        in prompt prose).
+    std::string formatForPrompt(bool includeMcp = true) const;
 
     /// Build OpenAI function-calling schemas for every *enabled* tool.
     /// Mirrors Python Agent._build_openai_tool_schemas(). Returns a JSON array

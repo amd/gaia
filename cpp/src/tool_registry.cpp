@@ -280,10 +280,11 @@ std::vector<std::string> ToolRegistry::enabledTools() const {
     return result;
 }
 
-std::string ToolRegistry::formatForPrompt() const {
+std::string ToolRegistry::formatForPrompt(bool includeMcp) const {
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled) continue;
+        if (!includeMcp && tool.mcpServer.has_value()) continue;
         oss << "- " << name << "(";
 
         bool first = true;

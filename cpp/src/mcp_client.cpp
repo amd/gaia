@@ -1481,14 +1481,22 @@ int mcpServerTimeout(const std::string& name, const json& config, int fallback) 
     return static_cast<int>(std::ceil(it->get<double>()));
 }
 
-std::vector<std::string> mcpAlwaysAllow(const std::string& name, const json& config) {
+namespace {
+std::vector<std::string> parseMcpToolGlobs(const std::string& name, const json& config,
+                                           const char* key, bool allowEmpty) {
     std::vector<std::string> out;
-    if (!config.is_object() || !config.contains("alwaysAllow")) return out;
-    const std::string where = "MCP server '" + name + "': \"alwaysAllow\"";
-    const json& list = config["alwaysAllow"];
+    if (!config.is_object() || !config.contains(key)) return out;
+    const std::string where = "MCP server '" + name + "': \"" + key + "\"";
+    const json& list = config[key];
     if (!list.is_array()) {
         throw std::invalid_argument(where + " must be an array of tool names or globs, e.g. [\"get_*\"], got " +
                                     std::string(list.type_name()) + ". Fix the entry in your MCP config.");
+    }
+    if (!allowEmpty && list.empty()) {
+        throw std::invalid_argument(where + " must name at least one tool or glob, e.g. [\"get_*\"]. "
+                                            "Omit \"" + std::string(key) +
+                                    "\" to register all tools, or set \"disabled\": true to skip the server. "
+                                    "Fix the entry in your MCP config.");
     }
     for (size_t i = 0; i < list.size(); ++i) {
         const std::string at = where + "[" + std::to_string(i) + "]";
@@ -1504,6 +1512,15 @@ std::vector<std::string> mcpAlwaysAllow(const std::string& name, const json& con
         out.push_back(pattern);
     }
     return out;
+}
+}  // namespace
+
+std::vector<std::string> mcpAlwaysAllow(const std::string& name, const json& config) {
+    return parseMcpToolGlobs(name, config, "alwaysAllow", /*allowEmpty=*/true);
+}
+
+std::vector<std::string> mcpToolAllowlist(const std::string& name, const json& config) {
+    return parseMcpToolGlobs(name, config, "tools", /*allowEmpty=*/false);
 }
 
 MCPClient MCPClient::fromConfig(const std::string& name, const json& config,
@@ -1671,6 +1688,11 @@ bool MCPClient::connect() {
         auto result = response.value("result", json::object());
         serverInfo_ = result.value("serverInfo", json::object());
         capabilities_ = result.value("capabilities", json::object());
+        if (result.contains("instructions") && result["instructions"].is_string()) {
+            instructions_ = result["instructions"].get<std::string>();
+        } else {
+            instructions_.clear();
+        }
 
         transport_->sendNotification("notifications/initialized");
 
@@ -1692,6 +1714,7 @@ void MCPClient::disconnect() {
         transport_->disconnect();
     }
     cachedTools_.reset();
+    instructions_.clear();
 }
 
 bool MCPClient::isConnected() const {

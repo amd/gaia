@@ -15,6 +15,8 @@
 #include <vector>
 
 #include "support/mock_llm_server.h"
+#include "support/mock_mcp_tools_server.h"
+#include "support/recording_console.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -1020,4 +1022,207 @@ TEST(MCPToolResultTest, StructuredContentIsKept) {
                                           {"structuredContent", {{"celsius", 22}}}});
     EXPECT_EQ(r.value("content", ""), "22 C");
     EXPECT_EQ(r["structuredContent"]["celsius"], 22);
+}
+
+// ---- MCP Server Instructions & Tool Allowlist Tests ----
+
+namespace {
+
+class McpPromptTestAgent : public Agent {
+public:
+    explicit McpPromptTestAgent(const AgentConfig& config) : Agent(config) {}
+    void initForTest() { init(); }
+    using Agent::toolRegistry;
+
+protected:
+    std::string getSystemPrompt() const override { return "You are a test agent."; }
+    void registerTools() override {
+        ToolInfo ping;
+        ping.name = "local_ping";
+        ping.description = "Local ping tool";
+        ping.parameters = {
+            {"target", ToolParamType::STRING, true, "Target host"},
+            {"verbose", ToolParamType::BOOLEAN, false, "Verbose output"},
+        };
+        ping.callback = [](const json&) -> json { return {{"ok", true}}; };
+        toolRegistry().registerTool(std::move(ping));
+    }
+};
+
+std::string firstSystemMessage(const json& requestBody) {
+    for (const auto& msg : requestBody.value("messages", json::array())) {
+        if (msg.value("role", "") == "system" && msg.contains("content") && msg["content"].is_string()) {
+            return msg["content"].get<std::string>();
+        }
+    }
+    return "";
+}
+
+}  // namespace
+
+TEST(MCPClientInstructionsTest, CapturesInitializeInstructionsAndClearsOnDisconnect) {
+    bench::MockMcpToolsServer withInstr({"get_issue"}, "Use get_issue before editing.");
+    MCPClient client = MCPClient::fromConfig("gh", withInstr.config());
+    EXPECT_TRUE(client.instructions().empty());
+    ASSERT_TRUE(client.connect());
+    EXPECT_EQ(client.instructions(), "Use get_issue before editing.");
+    client.disconnect();
+    EXPECT_TRUE(client.instructions().empty());
+
+    bench::MockMcpToolsServer withoutInstr({"get_issue"});
+    MCPClient plain = MCPClient::fromConfig("plain", withoutInstr.config());
+    ASSERT_TRUE(plain.connect());
+    EXPECT_TRUE(plain.instructions().empty());
+    plain.disconnect();
+}
+
+TEST(AgentMcpPromptTest, NativeToolsSkipMcpProseAndForwardInstructions) {
+    bench::MockMcpToolsServer server({"get_issue", "delete_repo"}, "Always cite issue numbers.");
+    bench::MockLlmServer llm;
+    const std::string answer = json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", "done"}}},
+                                                               {"finish_reason", "stop"}}})}}
+                                   .dump();
+    llm.pushResponse(answer);
+
+    AgentConfig cfg;
+    cfg.baseUrl = llm.baseUrl();
+    cfg.modelId = "Qwen3-Coder-30B-A3B-Instruct-GGUF";
+    cfg.featureTier = "full";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.silentMode = true;
+
+    McpPromptTestAgent agent(cfg);
+    agent.initForTest();
+    ASSERT_TRUE(agent.connectMcpServer("gh", server.config()));
+
+    agent.processQuery("hello", 1);
+    ASSERT_FALSE(llm.receivedBodies().empty());
+    const json body = json::parse(llm.receivedBodies().back());
+    const std::string prompt = firstSystemMessage(body);
+
+    EXPECT_NE(prompt.find("==== AVAILABLE TOOLS ===="), std::string::npos);
+    EXPECT_NE(prompt.find("- local_ping(target: string, verbose?: boolean): Local ping tool"), std::string::npos);
+    EXPECT_EQ(prompt.find("mcp_gh_get_issue"), std::string::npos);
+    EXPECT_EQ(prompt.find("mcp_gh_delete_repo"), std::string::npos);
+    EXPECT_NE(prompt.find("==== MCP SERVER INSTRUCTIONS ====\n[gh]\nAlways cite issue numbers."), std::string::npos);
+
+    // Native tools JSON array still includes the MCP tools.
+    ASSERT_TRUE(body.contains("tools"));
+    bool sawGetIssue = false;
+    bool sawDeleteRepo = false;
+    for (const auto& t : body["tools"]) {
+        const std::string fn = t["function"].value("name", "");
+        if (fn == "mcp_gh_get_issue") sawGetIssue = true;
+        if (fn == "mcp_gh_delete_repo") sawDeleteRepo = true;
+    }
+    EXPECT_TRUE(sawGetIssue);
+    EXPECT_TRUE(sawDeleteRepo);
+
+    // On the prompt-JSON path (no native tools), MCP tool prose stays in AVAILABLE TOOLS.
+    llm.pushResponse(answer);
+    cfg.nativeToolCalls = NativeToolCalls::Never;
+    McpPromptTestAgent promptJsonAgent(cfg);
+    promptJsonAgent.initForTest();
+    ASSERT_TRUE(promptJsonAgent.connectMcpServer("gh", server.config()));
+    promptJsonAgent.processQuery("hello", 1);
+    const std::string legacyPrompt = firstSystemMessage(json::parse(llm.receivedBodies().back()));
+    EXPECT_NE(legacyPrompt.find("mcp_gh_get_issue"), std::string::npos);
+    EXPECT_NE(legacyPrompt.find("==== MCP SERVER INSTRUCTIONS ====\n[gh]\nAlways cite issue numbers."),
+              std::string::npos);
+
+    // Disconnecting removes the server's instructions from the system prompt.
+    agent.disconnectMcpServer("gh");
+    EXPECT_EQ(agent.systemPrompt().find("==== MCP SERVER INSTRUCTIONS ===="), std::string::npos);
+}
+
+TEST(AgentMcpPromptTest, LongServerInstructionsAreCappedAt4000Bytes) {
+    // 3999 ASCII bytes + a 3-byte UTF-8 character ("€") + trailing ASCII so naive substr(0, 4000) would split UTF-8.
+    const std::string longInstr = std::string(3999, 'a') + "\xE2\x82\xAC" + std::string(500, 'b');
+    bench::MockMcpToolsServer server({"ping"}, longInstr);
+
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    McpPromptTestAgent agent(cfg);
+    agent.initForTest();
+    ASSERT_TRUE(agent.connectMcpServer("docs", server.config()));
+
+    const std::string prompt = agent.systemPrompt();
+    const std::string marker = "==== MCP SERVER INSTRUCTIONS ====\n[docs]\n";
+    const size_t pos = prompt.find(marker);
+    ASSERT_NE(pos, std::string::npos);
+    const size_t bodyStart = pos + marker.size();
+    const size_t bodyEnd = prompt.find("\n\n", bodyStart);
+    ASSERT_NE(bodyEnd, std::string::npos);
+    const std::string forwarded = prompt.substr(bodyStart, bodyEnd - bodyStart);
+    EXPECT_EQ(forwarded.size(), 3999u);
+    EXPECT_EQ(forwarded, std::string(3999, 'a'));
+}
+
+TEST(AgentMcpToolsAllowlistTest, FiltersToolsByGlobAndRegistersAllWhenOmitted) {
+    bench::MockMcpToolsServer filtered({"get_issue", "get_repo", "create_comment", "delete_repo"});
+    bench::MockMcpToolsServer unfiltered({"alpha", "beta"});
+
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    McpPromptTestAgent agent(cfg);
+    agent.initForTest();
+
+    ASSERT_TRUE(agent.connectMcpServer(
+        "gh", filtered.config({{"tools", json::array({"get_*", "create_comment"})}})));
+    EXPECT_TRUE(agent.toolRegistry().hasTool("mcp_gh_get_issue"));
+    EXPECT_TRUE(agent.toolRegistry().hasTool("mcp_gh_get_repo"));
+    EXPECT_TRUE(agent.toolRegistry().hasTool("mcp_gh_create_comment"));
+    EXPECT_FALSE(agent.toolRegistry().hasTool("mcp_gh_delete_repo"));
+
+    ASSERT_TRUE(agent.connectMcpServer("all", unfiltered.config()));
+    EXPECT_TRUE(agent.toolRegistry().hasTool("mcp_all_alpha"));
+    EXPECT_TRUE(agent.toolRegistry().hasTool("mcp_all_beta"));
+}
+
+TEST(AgentMcpToolsAllowlistTest, RejectsNonArrayEmptyArrayAndBadEntriesBeforeConnect) {
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    McpPromptTestAgent agent(cfg);
+    agent.initForTest();
+
+    const std::vector<std::pair<json, std::string>> bad = {
+        {"foo", "must be an array"},
+        {json::object(), "must be an array"},
+        {json::array(), "must name at least one tool"},
+        {json::array({123}), "tools\"[0] must be a tool name"},
+        {json::array({"get_*", 123}), "tools\"[1] must be a tool name"},
+        {json::array({""}), "tools\"[0] is empty"},
+        {json::array({std::string(300, 'x')}), "characters long"},
+    };
+    for (const auto& [value, want] : bad) {
+        // Port 9 is unreachable: had validation waited for connect(), this would return false.
+        const json serverCfg = {{"type", "http"}, {"url", "http://127.0.0.1:9/mcp"}, {"tools", value}};
+        try {
+            agent.connectMcpServer("my-server", serverCfg);
+            ADD_FAILURE() << "accepted " << value.dump().substr(0, 80);
+        } catch (const std::invalid_argument& e) {
+            const std::string msg = e.what();
+            EXPECT_NE(msg.find("MCP server 'my-server'"), std::string::npos) << msg;
+            EXPECT_NE(msg.find("\"tools\""), std::string::npos) << msg;
+            EXPECT_NE(msg.find(want), std::string::npos) << msg;
+        }
+    }
+}
+
+TEST(AgentMcpToolsAllowlistTest, WarnsWhenAllowlistPatternMatchesNoTool) {
+    bench::MockMcpToolsServer server({"get_issue", "delete_repo"});
+
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    McpPromptTestAgent agent(cfg);
+    agent.initForTest();
+    bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
+
+    ASSERT_TRUE(agent.connectMcpServer(
+        "gh", server.config({{"tools", json::array({"get_*", "nonexistent_*"})}})));
+    EXPECT_TRUE(agent.toolRegistry().hasTool("mcp_gh_get_issue"));
+    EXPECT_FALSE(agent.toolRegistry().hasTool("mcp_gh_delete_repo"));
+    ASSERT_EQ(console->warnings().size(), 1u);
+    EXPECT_NE(console->warnings()[0].find("\"tools\""), std::string::npos) << console->warnings()[0];
+    EXPECT_NE(console->warnings()[0].find("nonexistent_*"), std::string::npos) << console->warnings()[0];
 }

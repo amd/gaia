@@ -69,6 +69,12 @@ GAIA_API int mcpServerTimeout(const std::string& name, const json& config, int f
 ///         array of non-empty strings no longer than a tool-name glob may be.
 GAIA_API std::vector<std::string> mcpAlwaysAllow(const std::string& name, const json& config);
 
+/// The server's own `"tools"` allowlist from its mcp_servers.json entry: globs over
+/// that server's tool names to register. Empty when the entry omits `"tools"`.
+/// @throws std::invalid_argument naming the server and the entry when `"tools"` is
+///         present but is not a non-empty array of valid tool-name globs.
+GAIA_API std::vector<std::string> mcpToolAllowlist(const std::string& name, const json& config);
+
 /// A `tools/call` result as the model reads it: the `content[]` blocks joined into one
 /// `content` string (text as written, a text resource's text, a line naming an image,
 /// audio, binary resource or link), with `structuredContent` kept. `isError: true` comes
@@ -323,6 +329,9 @@ public:
     /// What the server declared in `initialize` (tools, resources, prompts…).
     const json& capabilities() const { return capabilities_; }
 
+    /// Optional usage instructions returned by the server in `initialize`.
+    const std::string& instructions() const { return instructions_; }
+
     /// resources/list — every entry ({uri, name, description, mimeType}),
     /// following pagination. Throws on a JSON-RPC error or when not connected.
     json listResources();
@@ -360,6 +369,7 @@ private:
     bool debug_;
     json serverInfo_;
     json capabilities_ = json::object();
+    std::string instructions_;
 
     /// Send a request and return its `result`; throws naming the server and
     /// method when not connected or the server answers with an error.

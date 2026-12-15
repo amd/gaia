@@ -733,9 +733,33 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
 
     // The prose list helps a full model weigh tools before calling one (Python
     // keeps it too); a compact model re-reads it every step for little gain.
-    std::string toolsDesc = willSendTools && cfg.compactFeatures() ? std::string() : tools_.formatForPrompt();
+    // When native `tools` JSON is sent, never duplicate MCP tool prose — large
+    // MCP servers (50+ tools) otherwise double-bill tens of thousands of tokens
+    // on every LLM call.
+    std::string toolsDesc;
+    if (!willSendTools) {
+        toolsDesc = tools_.formatForPrompt();
+    } else if (!cfg.compactFeatures()) {
+        toolsDesc = tools_.formatForPrompt(/*includeMcp=*/false);
+    }
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
+    }
+    if (!mcpClients_.empty()) {
+        std::ostringstream mcpInstr;
+        for (const auto& [name, client] : mcpClients_) {
+            if (!client) continue;
+            const std::string& instr = client->instructions();
+            if (instr.empty()) continue;
+            constexpr size_t kMaxMcpInstructions = 4000;
+            mcpInstr << "[" << name << "]\n"
+                     << utf8Clip(instr, kMaxMcpInstructions)
+                     << "\n\n";
+        }
+        const std::string instrBlock = mcpInstr.str();
+        if (!instrBlock.empty()) {
+            oss << "==== MCP SERVER INSTRUCTIONS ====\n" << instrBlock;
+        }
     }
     if (!willSendTools) {
         oss << (cfg.responseMode == ResponseMode::Conversational
@@ -2687,6 +2711,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
                                     name + "\") first, or connect this one under another name.");
     }
     const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
+    const std::vector<std::string> allowedTools = mcpToolAllowlist(name, config);
     // A connection lost under this name leaves its tools and their pre-approval behind.
     dropMcpServerTools(name);
     bool debugMode;
@@ -2720,9 +2745,20 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         // List tools and register them
         auto mcpTools = client->listTools();
         std::set<std::string> allowUsed;
+        std::set<std::string> toolAllowUsed;
         size_t registered = 0;
         std::string withheld;
         for (const auto& mcpTool : mcpTools) {
+            if (!allowedTools.empty()) {
+                bool matched = false;
+                for (const auto& pattern : allowedTools) {
+                    if (globMatch(pattern, mcpTool.name)) {
+                        matched = true;
+                        toolAllowUsed.insert(pattern);
+                    }
+                }
+                if (!matched) continue;
+            }
             ToolInfo toolInfo = mcpTool.toToolInfo(name);
             if (tools_.isWithheld(toolInfo.name)) {
                 withheld += (withheld.empty() ? "" : ", ") + toolInfo.name;
@@ -2763,6 +2799,11 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
             if (allowUsed.count(pattern)) continue;
             console_->printWarning("MCP server '" + name + "': \"alwaysAllow\" entry '" + pattern +
                                    "' matches none of its tools, so it approves nothing.");
+        }
+        for (const auto& pattern : allowedTools) {
+            if (toolAllowUsed.count(pattern)) continue;
+            console_->printWarning("MCP server '" + name + "': \"tools\" entry '" + pattern +
+                                   "' matches none of its tools, so it registers nothing.");
         }
 
         if (!withheld.empty()) {
@@ -2864,6 +2905,11 @@ bool Agent::reconnectMcpServer(const std::string& name) {
         debugMode = config_.debug;
     }
 
+    std::string oldInstructions;
+    if (auto it = mcpClients_.find(name); it != mcpClients_.end() && it->second) {
+        oldInstructions = it->second->instructions();
+    }
+
     // Drop the old (dead) client
     mcpClients_.erase(name);
 
@@ -2872,16 +2918,20 @@ bool Agent::reconnectMcpServer(const std::string& name) {
             MCPClient::fromConfig(name, cfgIt->second, 30, debugMode));
         if (!client->connect()) {
             console_->printError("MCP reconnect failed for '" + name + "': " + client->lastError());
+            if (!oldInstructions.empty()) rebuildSystemPrompt();
             return false;
         }
         client->setCancelCheck([this] { return cancelRequested(); });
         client->setProgressLineCallback(
             [this](const std::string& line) { console_->printToolProgress("mcp", line); });
+        const std::string newInstructions = client->instructions();
         mcpClients_.emplace(name, std::move(client));
+        if (newInstructions != oldInstructions) rebuildSystemPrompt();
         console_->printInfo("Reconnected to MCP server '" + name + "'");
         return true;
     } catch (const std::exception& e) {
         console_->printError("MCP reconnect exception for '" + name + "': " + e.what());
+        if (!oldInstructions.empty()) rebuildSystemPrompt();
         return false;
     }
 }
@@ -2898,12 +2948,15 @@ void Agent::dropMcpServerTools(const std::string& name) {
 }
 
 void Agent::disconnectMcpServer(const std::string& name) {
+    bool hadInstructions = false;
     auto it = mcpClients_.find(name);
     if (it != mcpClients_.end()) {
+        hadInstructions = it->second && !it->second->instructions().empty();
         it->second->disconnect();
         mcpClients_.erase(it);
     }
     dropMcpServerTools(name);
+    if (hadInstructions) rebuildSystemPrompt();
 }
 
 void Agent::disconnectAllMcp() {
