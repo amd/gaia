@@ -286,6 +286,7 @@ add_library(gaia_core
     src/local_only.cpp
     src/planted_instructions.cpp
     src/agent.cpp
+    src/final_check.cpp
     src/context_eviction.cpp
     src/context_load.cpp
     src/history_summary.cpp
@@ -535,6 +536,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/main.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
+        agents/gaiacpp/fresh_check.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/sidecar.cpp
         agents/gaiacpp/stdio_server.cpp
@@ -685,6 +687,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_mcp_http.cpp
         tests/test_mcp_liveness.cpp
         tests/test_agent_resilience.cpp
+        tests/test_final_check.cpp
         tests/test_context_eviction.cpp
         tests/test_context_eviction_adversarial.cpp
         tests/test_context_load.cpp
@@ -707,6 +710,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_gaia_voice.cpp
         tests/test_launch_role.cpp
         tests/test_delegation.cpp
+        tests/test_fresh_check.cpp
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp
         tests/test_skill_signing.cpp
@@ -717,6 +721,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_narrowed_catches.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
+        agents/gaiacpp/fresh_check.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/embedded_skills.cpp
         agents/gaiacpp/bash_tools.cpp

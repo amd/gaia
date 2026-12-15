@@ -2780,27 +2780,37 @@ TEST_F(GaiacppCli, ATimeLimitIsToldToTheModel) {
     EXPECT_EQ(mock.requestCount(), 0);
 }
 
-// A -p run that changed something checks its answer once before it stands; --no-final-check and
-// GAIA_FINAL_CHECK=0 take the first answer as given. A run that only read is never sent back.
+// A -p run that changed files checks its answer once before it stands; --no-final-check and
+// GAIA_FINAL_CHECK=0 take the first answer as given. A run that only read answers at once.
 TEST_F(GaiacppCli, AHeadlessAnswerAfterWorkIsCheckedOnceUnlessTurnedOff) {
-    int written = 0;
-    const auto calls = [this, &written](const std::string& args, const std::map<std::string, std::string>& env,
-                                        const std::string& tool = "file_write") {
+    const auto calls = [this](const std::string& args, const std::map<std::string, std::string>& env,
+                              const char* tool = "bash_execute",
+                              const char* toolArgs = R"({"command":"echo hi > note.txt"})") {
         bench::MockLlmServer mock;
-        const json toolArgs = tool == "file_write"
-                                  ? json{{"path", "out" + std::to_string(++written) + ".txt"}, {"content", "x"}}
-                                  : json{{"path", "note.txt"}};
-        mock.pushResponse(withUsage(toolCall(tool, toolArgs.dump()), 100, 0, 5));
+        mock.pushResponse(withUsage(toolCall(tool, toolArgs), 100, 0, 5));
         mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
         mock.pushResponse(withUsage(finalAnswer("checked: all done"), 100, 0, 5));
-        const gaia::ProcessResult r = run(mock, "", args + " --dangerously-skip-permissions", env);
+        const gaia::ProcessResult r = run(mock, "", " --dangerously-skip-permissions" + args, env);
         EXPECT_EQ(r.exitCode, 0) << args << r.stderr_output;
         return std::make_pair(mock.requestCount(), json::parse(r.stdout_output)["result"].get<std::string>());
     };
     EXPECT_EQ(calls("", {}), std::make_pair(3, std::string("checked: all done")));
     EXPECT_EQ(calls(" --no-final-check", {}), std::make_pair(2, std::string("all done")));
     EXPECT_EQ(calls("", {{"GAIA_FINAL_CHECK", "0"}}), std::make_pair(2, std::string("all done")));
-    EXPECT_EQ(calls("", {}, "file_read"), std::make_pair(2, std::string("all done")));
+    // One setting for it: --check off|basic|full, env GAIA_CHECK; the flag wins over the env.
+    EXPECT_EQ(calls(" --check off", {}), std::make_pair(2, std::string("all done")));
+    EXPECT_EQ(calls("", {{"GAIA_CHECK", "off"}}), std::make_pair(2, std::string("all done")));
+    EXPECT_EQ(calls(" --check basic", {}), std::make_pair(3, std::string("checked: all done")));
+    EXPECT_EQ(calls(" --check basic", {{"GAIA_CHECK", "off"}}), std::make_pair(3, std::string("checked: all done")));
+    EXPECT_EQ(calls("", {}, "file_read", R"({"path":"note.txt"})"), std::make_pair(2, std::string("all done")))
+        << "a question answered by reading gets no check";
+    bench::MockLlmServer mock;
+    for (const char* bad : {" --check sometimes", " --check"}) {
+        const gaia::ProcessResult r = run(mock, "", bad);
+        EXPECT_EQ(r.exitCode, 2) << bad << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("--check"), std::string::npos) << r.stderr_output;
+    }
+    EXPECT_EQ(mock.requestCount(), 0);
 }
 
 // ---- The settings file's role: a skill set loaded at start-up, and withheld tools ----

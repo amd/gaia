@@ -522,6 +522,10 @@ struct AgentConfig {
     /// Unattended (headless) only: the first answer of a turn that did work is sent back once, to
     /// be checked against every requirement the task states before it stands.
     bool finalCheck = true;
+    /// With finalCheck, its last stage: the final change is copied to a
+    /// clean folder; the tests that passed are run there again, and a reviewer that sees only the
+    /// task and the diff writes and runs tests from the task's words. What fails is sent back.
+    bool freshReview = false;
     /// Send an assistant message's reasoning back with it for the rest of the turn, when the server
     /// returned one (never otherwise). Dropped at the end of the turn, and oldest first when the
     /// context is full. Off by default: it costs prompt tokens on every later step and some servers

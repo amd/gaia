@@ -8,6 +8,8 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 
 #include <thread>
 
@@ -42,6 +44,7 @@ public:
     json shownResult;  // when set, returned instead of shownFile as content
 
     void initForTest() { init(); }
+    using Agent::decisionLedger;
 
 protected:
     void registerTools() override {
@@ -3168,43 +3171,13 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             ASSERT_EQ(bodies.size(), 3u);
             const std::string ask = lastUserText(bodies[2]);
             EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("whole existing test suite"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("output file the task names exists"), std::string::npos) << ask;
-            // DeepSWE pest: the model tested the two packages it changed and broke a third.
-            EXPECT_NE(ask.find("every package of a workspace"), std::string::npos) << ask;
-            // DeepSWE near misses: exact formats and structures, combined features, concurrent use.
-            EXPECT_NE(ask.find("one assertion for each exact format"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("features it lists used together"), std::string::npos) << ask;
-            // koota on fixed11: its own AND test expected what its code returned, not what the task said.
-            EXPECT_NE(ask.find("never copied from what it returns"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("every example the task gives as a test exactly as given"), std::string::npos) << ask;
-            // DeepSWE kombu: the new mode tested well, the new API on a plain queue (mode off) never.
-            EXPECT_NE(ask.find("also in its default case"), std::string::npos) << ask;
-            // DeepSWE pwntools: both ends opening channels at once, a drained window, closing under a
-            // reader; its own tests ran one side at a time.
-            EXPECT_NE(ask.find("both ends running at once in threads"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("close one side while the other is still busy"), std::string::npos) << ask;
-            // pwntools on fixed11: 64 KB and 256 KB payloads came back corrupted; its checks sent small ones.
-            EXPECT_NE(ask.find("compare the received bytes exactly"), std::string::npos) << ask;
-            // etree: each run missed a different one of the task's named conflict types.
-            EXPECT_NE(ask.find("one test for each case, type or value it names"), std::string::npos) << ask;
-            // dna-insert: the task's own measuring command, on the final result, against each limit.
-            EXPECT_NE(ask.find("run exactly that on the final"), std::string::npos) << ask;
-            // dna-insert on fixed12: its check measured the 18 nt it designed, not what the written
-            // primer matches; adaptive-rejection-sampler: the grader's run timed out at 15 s.
-            EXPECT_NE(ask.find("from the final output files themselves"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("within a few seconds"), std::string::npos) << ask;
-            // Review: speed is never bought by doing less of the work, and a part is found again by
-            // the task's own definition, not an ad-hoc matcher.
-            EXPECT_NE(ask.find("never by doing less of the work"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("meet any time limit it states"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("by the task's own definition, command or tool"), std::string::npos) << ask;
-            // etree: the agent's test file leaned on a helper in another it wrote, which the hidden
-            // tests replaced; and the last build must be of what is left.
-            EXPECT_NE(ask.find("remove them unless the task asks"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("whole existing test suite, every package,"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("each output the task names is where it says"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("never from the code's output"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("each example and format exactly"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("defaults, error paths"), std::string::npos) << ask;
             EXPECT_NE(ask.find("exactly what you leave"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("time the commands"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("don't explain a failing check away"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("don't explain it away"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole final answer again"), std::string::npos)
                 << "a reply of only \"it checks out\" would replace the answer: " << ask;
         } else {
@@ -4259,6 +4232,231 @@ TEST(AgentHeadlessChecks, APartialTestRunNoteIsOnlyUnattendedAndKeepsTheAnswer) 
         const json out = agent.processQuery("fix it");
         EXPECT_EQ(agent.asked, 1);
         EXPECT_EQ(out["result"], "Done: 3 passed.") << out.dump();
+    }
+}
+
+
+// ---- Unattended check in stages: checklist, open choices, fresh check, an unshown claim ----------
+namespace {
+// Keeps its checklist in a file, and has a fresh check that returns what a test sets.
+class StagedCheckAgent : public CaveatAgent {
+public:
+    using CaveatAgent::CaveatAgent;
+    std::string checklist;
+    std::optional<std::string> freshNote;
+    std::vector<int> freshSeconds;
+
+protected:
+    std::string checklistPath() const override { return checklist; }
+    std::optional<std::string> freshCheckNote(int seconds) override {
+        freshSeconds.push_back(seconds);
+        return freshNote;
+    }
+};
+
+std::string tempChecklist(const std::string& name, const std::string& text) {
+    const std::filesystem::path p = std::filesystem::temp_directory_path() / name;
+    std::ofstream(p, std::ios::binary) << text;
+    return p.u8string();
+}
+}  // namespace
+
+// In DeepSWE v1.1, 12 of 19 failures weighed the passing reading in their own reasoning and dropped
+// it (etree: "<add sel> could point at the parent"). The reasoning is read as it streams, and the
+// choices are replayed once, with the requirements check.
+TEST(AgentHeadlessChecks, TheChoicesItsReasoningWeighedAreReplayedAtTheCheck) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + delta({{"reasoning_content", "Let me read the RFC. Alternatively, the sel"}}).dump() +
+                       "\n\ndata: " +
+                       delta({{"reasoning_content", "ector could point at the parent element; I'll keep it simple.\n"}})
+                           .dump() +
+                       "\n\n" + sseToolCall("c1", "add", R"({"a":1})"));
+    mock.pushSseStream(sse({delta({{"content", "Done."}}, "stop")}));
+    mock.pushSseStream(sse({delta({{"content", "Settled: the parent, per RFC 5261."}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("implement XML patch");
+    EXPECT_EQ(r["result"], "Settled: the parent, per RFC 5261.") << r.dump();
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u) << "one send-back, not one per stage";
+    const std::string first = lastUserText(bodies[2]);
+    EXPECT_EQ(first.rfind("[Check before finishing] Check this turn's work", 0), 0u) << first;
+    EXPECT_NE(first.find("Alternatively, the selector could point at the parent element"), std::string::npos) << first;
+    EXPECT_NE(first.find("- step "), std::string::npos) << first;
+    EXPECT_NE(first.find("Where the task leaves a choice open"), std::string::npos) << first;
+    ASSERT_FALSE(agent.decisionLedger().points().empty());
+}
+
+// Attended, nothing is read from the reasoning.
+TEST(AgentHeadlessChecks, NoLedgerIsKeptWithSomeoneWatching) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(json{{"choices", json::array({{{"message",
+                                                      {{"role", "assistant"},
+                                                       {"reasoning_content", "Alternatively, it could raise instead."},
+                                                       {"content", "Done."}}}}})}}
+                          .dump());
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.processQuery("go");
+    EXPECT_TRUE(agent.decisionLedger().points().empty());
+}
+
+// A checklist kept in a file is held to once: items with no passing test go back by id.
+TEST(AgentHeadlessChecks, AChecklistFileWithOpenItemsIsSentBackOnce) {
+    for (const bool complete : {false, true}) {
+        const std::string path =
+            tempChecklist(std::string("gaia-test-checklist-") + (complete ? "1" : "0") + ".md",
+                          complete ? "R1 | \"a\" | test: t1 | status: pass\n"
+                                   : "R1 | \"a\" | test: t1 | status: pass\nR2 | \"b\" | test: t2 | status: fail\n");
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Done."));
+        mock.pushResponse(answerReply("Checked."));
+        mock.pushResponse(answerReply("Fixed R2."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        StagedCheckAgent agent(cfg);
+        agent.checklist = path;
+        agent.initForTest();
+        const json r = agent.processQuery("fix it");
+        const auto bodies = mock.receivedBodies();
+        EXPECT_NE(lastUserText(bodies[2]).find("write the checklist to `" + path + "`"), std::string::npos)
+            << lastUserText(bodies[2]);
+        if (complete) {
+            EXPECT_EQ(r["result"], "Checked.") << r.dump();
+            EXPECT_EQ(bodies.size(), 3u);
+        } else {
+            EXPECT_EQ(r["result"], "Fixed R2.") << r.dump();
+            ASSERT_EQ(bodies.size(), 4u);
+            const std::string gaps = lastUserText(bodies[3]);
+            EXPECT_EQ(gaps.rfind("[Check before finishing: checklist]", 0), 0u) << gaps;
+            EXPECT_NE(gaps.find("R2 (status: fail)"), std::string::npos) << gaps;
+        }
+        std::filesystem::remove(path);
+    }
+}
+
+// The fresh check runs last, once, with a share of the time left; without --fresh-review, never.
+TEST(AgentHeadlessChecks, TheFreshCheckIsTheLastStageAndRunsOnce) {
+    for (const bool on : {true, false}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Done."));
+        mock.pushResponse(answerReply("Checked."));
+        mock.pushResponse(answerReply("Fixed what the reviewer found."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.freshReview = on;
+        cfg.timeLimitSec = 3600;
+        StagedCheckAgent agent(cfg);
+        agent.freshNote = "[Check before finishing: fresh check] A reviewer's test fails.";
+        agent.initForTest();
+        const json r = agent.processQuery("fix it");
+        const auto bodies = mock.receivedBodies();
+        if (on) {
+            EXPECT_EQ(r["result"], "Fixed what the reviewer found.") << r.dump();
+            ASSERT_EQ(bodies.size(), 4u);
+            EXPECT_EQ(lastUserText(bodies[3]), *agent.freshNote);
+            ASSERT_EQ(agent.freshSeconds.size(), 1u);
+            // Half of what is left after a quarter of the limit is kept back, at most a third of the
+            // limit: it scales with the limit (it was a fixed 10 minutes).
+            EXPECT_EQ(agent.freshSeconds[0], 1200);
+        } else {
+            EXPECT_EQ(r["result"], "Checked.") << r.dump();
+            EXPECT_TRUE(agent.freshSeconds.empty());
+        }
+    }
+}
+
+namespace {
+class ThrowingCheckAgent : public StagedCheckAgent {
+public:
+    using StagedCheckAgent::StagedCheckAgent;
+
+protected:
+    std::optional<std::string> freshCheckNote(int) override { throw std::runtime_error("git vanished"); }
+};
+}  // namespace
+
+// A check that throws lets the answer stand: the checks improve an answer, never lose one.
+TEST(AgentHeadlessChecks, ACheckThatThrowsLetsTheAnswerStand) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(answerReply("Checked."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.freshReview = true;
+    ThrowingCheckAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("fix it");
+    EXPECT_EQ(r["result"], "Checked.") << r.dump();
+    EXPECT_NE(r.value("status", ""), "error") << r.dump();
+}
+
+// The claim check used to only label the run incomplete (DeepSWE adaptix, clack). Now a claim the
+// record doesn't show gets one more turn to show it; "no tests were run" alone does not.
+TEST(AgentHeadlessChecks, AClaimTheRecordDoesntShowGetsOneMoreTurn) {
+    for (const std::string caveat :
+         {std::string("The tests ran before the last change, so they don't cover it"), std::string("No tests were run this turn")}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Done."));
+        mock.pushResponse(answerReply("Checked: all tests pass."));
+        mock.pushResponse(answerReply("Ran them again: all pass."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        StagedCheckAgent agent(cfg);
+        agent.caveat = caveat;
+        agent.initForTest();
+        const json r = agent.processQuery("fix it");
+        const auto bodies = mock.receivedBodies();
+        if (caveat.rfind("No tests", 0) == 0) {
+            EXPECT_EQ(bodies.size(), 3u) << "a task with no suite isn't sent back for it";
+            continue;
+        }
+        ASSERT_EQ(bodies.size(), 4u);
+        const std::string ask = lastUserText(bodies[3]);
+        EXPECT_EQ(ask.rfind("[Check before finishing] I couldn't confirm all of this", 0), 0u) << ask;
+        EXPECT_NE(ask.find("Run the exact command that shows it now"), std::string::npos) << ask;
+        EXPECT_NE(r.value("result", "").find("Ran them again: all pass."), std::string::npos) << r.dump();
+    }
+}
+
+// Unattended, an answer cut off at the reply limit is asked for again, twice at most (DeepSWE
+// cliffy, effect, expr: the reply after the check thought to the limit).
+TEST(AgentHeadlessChecks, AnAnswerCutOffAtTheLimitIsAskedForAgainUnattended) {
+    const std::string cut =
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"Half an ans"}}]})";
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(cut);
+        mock.pushResponse(answerReply("The whole answer."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("explain");
+        EXPECT_EQ(r["result"], "The whole answer.") << r.dump();
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        EXPECT_EQ(lastUserText(bodies[1]).rfind("[Your reply was cut off at the reply limit", 0), 0u)
+            << lastUserText(bodies[1]);
+    }
+    {
+        bench::MockLlmServer mock;
+        for (int i = 0; i < 3; ++i) mock.pushResponse(cut);
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("explain");
+        EXPECT_EQ(mock.requestCount(), 3) << "asked again twice, then the cut answer stands";
+        EXPECT_EQ(r["status"], "incomplete") << r.dump();
     }
 }
 

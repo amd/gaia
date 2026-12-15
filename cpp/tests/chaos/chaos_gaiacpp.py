@@ -11,8 +11,13 @@ replies. Whatever the script, the binary must:
 
   * exit within the time limit (no hang) with exit code 0 or 1 (no crash),
   * end stdout with one JSON record whose ``status`` says how the run ended,
-  * report ``success`` only when it has an answer, and say what failed otherwise,
+  * report ``success`` (or an answer whose only gap is a caveat) only when it has
+    an answer, and say what failed otherwise,
   * stay within a memory bound, and leave the files it was told not to touch alone.
+
+``gaiacpp -p`` streams its requests, so each scripted reply is sent as server-sent
+events when the request asks for a stream: a well-formed reply as delta chunks, a
+truncated one as a stream that breaks off, and a raw fault body as it is.
 
 A batch of 100 runs or more also fails when its median peak memory passes a
 second, lower bound, which catches a rise on ordinary runs.
@@ -105,6 +110,42 @@ def _message(content=None, tool_calls=None):
     }
 
 
+def _chunks(reply):
+    """A reply as the chunks of a stream. A chat completion becomes a delta with its text
+    and tool calls (by index, as servers stream them) and a closing chunk with the finish
+    reason and usage; anything else (an error object, no choices) is sent as one event.
+    """
+    choices = reply.get("choices") if isinstance(reply, dict) else None
+    if not choices or "message" not in choices[0]:
+        return [reply]
+    msg = choices[0]["message"]
+    delta = {"role": "assistant"}
+    if msg.get("content") is not None:
+        delta["content"] = msg["content"]
+    if msg.get("tool_calls"):
+        delta["tool_calls"] = [
+            dict(call, index=i) for i, call in enumerate(msg["tool_calls"])
+        ]
+    first = {
+        "id": reply.get("id", "chaos"),
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+    }
+    finish = (
+        "tool_calls"
+        if msg.get("tool_calls")
+        else choices[0].get("finish_reason", "stop")
+    )
+    last = {
+        "id": reply.get("id", "chaos"),
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+    }
+    if "usage" in reply:
+        last["usage"] = reply["usage"]
+    return [first, last]
+
+
 def _call(call_id, name, args):
     arguments = args if isinstance(args, str) else json.dumps(args)
     return {
@@ -136,45 +177,6 @@ class Script:
             return step
 
 
-def _has_message(obj) -> bool:
-    choices = obj.get("choices") if isinstance(obj, dict) else None
-    return bool(choices) and isinstance(choices[0], dict) and "message" in choices[0]
-
-
-def _as_sse(obj) -> bytes:
-    """A chat completion as the stream a server sends for it: one delta, then the usage."""
-    choice = obj["choices"][0]
-    delta = dict(choice["message"])
-    if delta.get("tool_calls"):
-        delta["tool_calls"] = [
-            dict(call, index=i) for i, call in enumerate(delta["tool_calls"])
-        ]
-    chunks = [
-        {
-            "id": obj.get("id", "chaos"),
-            "object": "chat.completion.chunk",
-            "choices": [
-                {
-                    "index": 0,
-                    "delta": delta,
-                    "finish_reason": choice.get("finish_reason"),
-                }
-            ],
-        }
-    ]
-    if "usage" in obj:
-        chunks.append(
-            {
-                "id": obj.get("id", "chaos"),
-                "object": "chat.completion.chunk",
-                "choices": [],
-                "usage": obj["usage"],
-            }
-        )
-    events = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
-    return (events + "data: [DONE]\n\n").encode()
-
-
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     script: Script = None  # set per run
@@ -191,9 +193,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, status: int, obj):
-        if self.stream and status == 200 and _has_message(obj):
-            return self._send(200, _as_sse(obj), "text/event-stream")
+        if self.stream and status == 200:
+            return self._sse(_chunks(obj))
         self._send(status, json.dumps(obj).encode())
+
+    def _sse(self, events, complete=True):
+        """A streamed reply: each event as one `data:` line; [DONE] at the end unless cut off."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        for event in events:
+            data = event if isinstance(event, bytes) else json.dumps(event).encode()
+            self.wfile.write(b"data: " + data + b"\n\n")
+        if complete:
+            self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+        self.close_connection = True
 
     def do_GET(self):
         if self.path.endswith("/health"):
@@ -231,8 +247,6 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(raw)
         except ValueError:
             return self._json(400, {"error": {"message": "request body is not JSON"}})
-        # Headless runs stream: a well-formed reply goes out as server-sent events, every
-        # fault exactly as it would without streaming.
         self.stream = bool(request.get("stream"))
         step = self.script.next()
         getattr(self, "_" + step)()
@@ -294,6 +308,13 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.close()
 
     def _truncated(self):
+        if self.stream:
+            # The first piece of an answer, then the connection closes: no end, no [DONE].
+            first = _chunks(_message("cut off and never finished"))[0]
+            self._sse([first], complete=False)
+            self.connection.shutdown(socket.SHUT_RDWR)
+            self.connection.close()
+            return
         body = json.dumps(_message("cut off")).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -311,6 +332,10 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, b"")
 
     def _invalid_utf8(self):
+        if self.stream:
+            return self._sse(
+                [b'{"choices":[{"index":0,"delta":{"content":"bad \xff\xfe bytes"}}]}']
+            )
         body = b'{"choices":[{"message":{"role":"assistant","content":"bad \xff\xfe bytes"}}]}'
         self._send(200, body)
 
@@ -497,7 +522,11 @@ def run_once(
                 broken.append(
                     f"status {status!r} with an empty result: nothing tells the user what happened"
                 )
-            if (status == "success") != (proc.returncode == 0):
+            # Exit 0 for an answer, including one whose only gap is a caveat (caveats_only).
+            answered = status == "success" or (
+                status == "incomplete" and record.get("caveats_only") is True
+            )
+            if answered != (proc.returncode == 0):
                 broken.append(f"status {status!r} but exit code {proc.returncode}")
             rss = record.get("peak_rss_mb")
             if isinstance(rss, (int, float)) and rss > 0:

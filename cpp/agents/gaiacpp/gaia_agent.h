@@ -27,6 +27,8 @@
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
+#include "fresh_check.h"
+
 #include <atomic>
 #include <ctime>
 #include <filesystem>
@@ -53,6 +55,8 @@ public:
         // Approvals are answered by a switch, not a person (a headless run, MCP, serve). A shell
         // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
         bool unattended = false;
+        // The fresh reviewer: a short system prompt of its own, not the steps for doing a task.
+        bool reviewer = false;
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         std::string embeddingModel;  // empty = keyword-only retrieval
@@ -248,13 +252,17 @@ public:
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
-    std::string getSystemPromptTail() const override { return systemContext(); }
+    // The reviewer's short prompt carries its own environment lines.
+    std::string getSystemPromptTail() const override { return options_.reviewer ? std::string() : systemContext(); }
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
+    std::string checklistPath() const override;
+    bool turnMadeChanges() const override;
+    std::optional<std::string> freshCheckNote(int seconds) override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 
@@ -326,6 +334,74 @@ public:
     /// text, "" when there is none.
     static std::optional<std::string> partialWorkspaceTestNote(
         const std::vector<CallSeen>& calls, const std::function<std::string(const std::string&)>& read);
+
+    /// The folder a test runner in `command` ran in: the shell's folder before it (`before`),
+    /// moved by any `cd` ahead of the runner in the command; `after` (the shell's folder once the
+    /// command ended) when no runner is named or a `cd` can't be followed.
+    static std::string runnerFolder(const std::string& command, const std::string& before, const std::string& after);
+
+    /// What the fresh reviewer is asked: the task, the diff, the copy it works in, and the tests to write.
+    static std::string freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff,
+                                        const std::string& missing = "");
+    /// What the clean copy lacks, for the reviewer's brief: "" when whole. Its submodules or LFS files,
+    /// and the ignored entries left out of it (build output).
+    static std::string copyLacks(const fresh::CleanCopy& copy);
+    /// Whether the passing tests may be run again in the copy: not without its submodules or LFS files,
+    /// since a run would fail for that, not for the change.
+    static bool rerunsInCopy(const fresh::CleanCopy& copy);
+    /// What a command run in the clean copy (a rerun, the reviewer's) gets in its environment: no `uv
+    /// run` syncing the virtualenv, so a rerun runs with the dependencies the project had; and no
+    /// bytecode written, so a Python reached outside the copy writes nothing into the project.
+    static std::vector<std::pair<std::string, std::string>> cleanCopyEnvironment();
+    /// PYTHONPATH for `shell` (pointed at the copy): the folders of the project that its python3 (or
+    /// python) imports from outside the copy (an editable install into the system's Python: a .pth, or
+    /// setuptools' finder), as the same folders in the copy, ahead of its PYTHONPATH; "" when none. So a
+    /// run in the copy imports the copy's files.
+    static std::string copyImportPath(ShellSession& shell, const std::string& root, const std::string& copyDir);
+
+    /// The latest run of each test command that passed after the last code change, as
+    /// {command, folder it ran in}: what a clean copy of the change should pass too.
+    static std::vector<std::pair<std::string, std::string>> passingTestRuns(const std::vector<CallSeen>& calls);
+    /// Whether a shell command could have written a file: anything but one that only shows, finds or
+    /// asks (text, a listing, a test run, a version, a download to the screen, a read-only git), or one
+    /// of those that sends output into a file, or runs inline code that writes, or `sort -o`. What
+    /// decides whether a turn changed anything in a folder outside git too large to stamp.
+    static bool commandMayWrite(const std::string& command);
+    /// The fresh reviewer has nothing new: after its last edit its tests ran and all passed, and
+    /// `quietCalls` more calls changed nothing. It is stopped then, its tests counted as passing.
+    static bool reviewSettled(const std::vector<CallSeen>& calls, size_t quietCalls);
+    /// The reviewer's own tests as it left them, when it stopped before its answer: the last run of
+    /// them after its last edit that failed, as the command and the end of its output; nullopt when
+    /// none failed (or it wrote or ran none).
+    static std::optional<std::string> reviewerOpenFailure(const std::vector<CallSeen>& calls);
+    /// Why the fresh reviewer may not run `command`, "" when it may: a package install, which would
+    /// change the user's environment, and which the project's own install would not have.
+    static std::string reviewerRefusal(const std::string& command);
+    /// The part of a passing test command to run again in a clean copy: the part that starts the
+    /// runner, with the setup steps (`cd`, `export`, `source`) and known builds before it; what follows
+    /// (`| tail`, `&& git commit`) and the steps before it known not to matter (a look around, an
+    /// install, an edit, a linter) left out. nullopt when no runner starts it, a step before it is
+    /// none of these, what would run uses git or edits files, names a place outside `root` (an
+    /// absolute, `~`, `$` or `..` path), or, with `generatedBuilds` (the copy's generated build folders,
+    /// see fresh::CleanCopy), builds, runs from one of them or by a preset: a rerun must change nothing
+    /// outside the copy.
+    static std::optional<std::string> rerunPart(const std::string& command, const std::string& root,
+                                                const std::vector<std::string>& generatedBuilds = {});
+    /// The calls a claim is judged on: not those run in `copyDir` (the fresh check's clean copy, gone
+    /// once the check ends), whatever they printed.
+    static std::vector<CallSeen> callsOutside(const std::vector<CallSeen>& calls, const std::string& copyDir);
+    /// Whether every path is documentation only: a README, CHANGELOG, LICENSE (and the like) with no
+    /// extension or a doc one, or a .md, .mdx, .rst, .adoc or .txt file in a docs folder. Never a build
+    /// or dependency file (CMakeLists.txt, requirements.txt) or a file under a tests folder. Which edits
+    /// leave an earlier test run current uses the same rule, with .md, .mdx, .rst or .adoc anywhere too.
+    static bool onlyDocs(const std::vector<std::string>& paths);
+    static constexpr size_t kReviewQuietCalls = 6;
+    /// The fresh reviewer's limits: steps, the least time worth starting it with, and the diff it is
+    /// shown (the stat comes first, so a long change is still named in full).
+    static constexpr int kReviewMaxSteps = 40;
+    static constexpr int kReviewMinSeconds = 120;
+    static constexpr size_t kReviewDiffChars = 8000;
+    static constexpr size_t kReviewTaskChars = 12000;
 
     /// Why the turn's record doesn't back the answer's report that tests passed: no test
     /// ran, the latest run of each failed, the latest run of some test command after the
@@ -519,6 +595,8 @@ private:
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
+    // The OS, its shell and the Python command: the environment lines a reviewer needs too.
+    std::string platformLines() const;
     std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
 
     /// The chat's switches, checked before a tool can ask for approval.
@@ -562,6 +640,16 @@ private:
     void notePendingGuardRemoval(const std::string& target, const std::filesystem::path& lock);
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
+    // The unattended check: a private folder for the turn (the checklist, the clean copy, the
+    // reviewer's tests), removed when the turn ends; and the project as the turn began.
+    std::string turnCheckDir_;
+    void removeTurnCheckDir();
+    std::string turnChecklist_;
+    std::string turnGitRoot_;                    // "" when the working folder is in no git work tree
+    std::string turnBaseCommit_;                 // the project as the turn began (fresh::turnBase)
+    std::string turnFolder_;                     // the working folder as the turn began
+    fresh::TreeState turnTree_;                  // its files as the turn began, for turnMadeChanges
+    std::filesystem::file_time_type turnFileClock_{};  // file time as the turn began
     std::unique_ptr<SkillLibrary> skills_;
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;

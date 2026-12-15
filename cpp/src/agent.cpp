@@ -28,6 +28,7 @@
 #include <ctime>
 #include <thread>
 #include <deque>
+#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -1138,6 +1139,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         lemonade_.setReasoningCallback([&](const std::string& piece) {
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             reasonedBytes += piece.size();
+            if (ledgerOn_) ledger_.feed(piece);
             // Kept to send back with the reply; past 256 KB (a runaway), the latest part.
             if (cfg.resendReasoning) {
                 lastReasoning_ += piece;
@@ -1380,6 +1382,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 if (text != message.end() && text->is_string() &&
                     text->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
                     reasoned = true;
+                    if (ledgerOn_) ledger_.feed(text->get_ref<const std::string&>() + "\n");
                 }
             }
             if (message.contains("content") && message["content"].is_string()) {
@@ -3799,6 +3802,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     const std::string userInput = summarizeUserInput(turnMessages);
     turnRequest_ = textForChecks(userInput);
+    // Unattended with a final check: the reasoning is read for the choices it weighs, to be
+    // replayed at the check (only those sentences are kept).
+    ledger_.clear();
+    ledgerOn_ = cfg.headless && cfg.finalCheck;
     onTurnStart();
     frameTurnContext(messages, turnStart, turnContext());
 
@@ -3875,6 +3882,25 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool unresolvedNoted = false;  // the answer claims what isn't there, or tests that didn't pass
     bool lastToolFailed = false;
     bool loopWarned = false;
+    // Unattended, a loop warned about once is not yet the end: the model gets up to two firmer turns
+    // to act before the turn stops: one warning has ended a turn a few minutes into hours, with no
+    // change made and no check run.
+    int stuckNudges = 0;
+    auto stuckButRoom = [&] {
+        if (!cfg.headless || stuckNudges >= 2 || cancelRequested()) return false;
+        if (stepsLimit > 0 && stepsTaken + 10 >= stepsLimit) return false;
+        return !turnDeadline_ || turnClock() < *turnDeadline_ - std::chrono::minutes(5);
+    };
+    const auto stuckNote = [](const std::string& toolName) {
+        return json{{"status", "error"},
+                    {"error", "Not run: you repeated this " + toolName +
+                                  " call again after being told its result won't change. You are stuck "
+                                  "exploring. Stop reading and probing: with your next call, make the first "
+                                  "change the task asks for (write or edit the file that implements it), then "
+                                  "build and test it. Decide what is still unknown from what you have already "
+                                  "read, and say what you assumed."}}
+            .dump();
+    };
     bool emptyNudged = false;
     ToolCallWindow warnedLoop;  // the calls of the loop last warned about
     bool anyToolSucceeded = false;
@@ -4194,13 +4220,78 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         m.content = "[Check before finishing] " + *note;
         return m;
     };
-    // Unattended, the first answer of a turn that did work goes back once to be checked against
-    // the task: unattended answers often ended "success" with tests still failing, or with limits
-    // the task stated broken.
-    bool checkAsked = false;
-    bool wholeSuiteAsked = false;
-    std::string answerBeforeCheck;  // the answer sent back to be checked, kept in case the check runs out
-    auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
+    // Unattended, the first answer of a turn that changed something goes back to be checked against
+    // the task, in short stages (FinishChecks): answers often ended "success" with tests still failing,
+    // or with limits the task stated broken.
+    FinishChecks finishChecks({
+        // The record, not the answer's word: tests that ran on part of a multi-package project are sent
+        // back once with the command for the whole of it (`cargo test -p` a dozen times, never the
+        // workspace, can leave the one existing test a change broke unrun).
+        {"whole suite",
+         [&](const std::string&) -> std::optional<FinishChecks::SendBack> {
+             if (const std::optional<std::string> note =
+                     checked("partialSuiteNote", [&] { return partialSuiteNote(); })) {
+                 return FinishChecks::SendBack{"[Check before finishing] " + *note, *note};
+             }
+             return std::nullopt;
+         }},
+        // 1. Requirements into a checklist file, each tested from the task's words; and the either/or
+        // choices the reasoning weighed, each settled by evidence.
+        {"requirements",
+         [&](const std::string&) -> std::optional<FinishChecks::SendBack> {
+             ledger_.flush();
+             const std::vector<DecisionPoint> points = ledger_.forReplay(kReplayedChoices);
+             return FinishChecks::SendBack{requirementsCheckNote(checklistPath(), points),
+                                           "check before finishing; open choices replayed: " +
+                                               std::to_string(points.size())};
+         }},
+        // 2. Every requirement on the checklist has a test and a pass. Only a checklist kept in a file
+        // is held to: one in a reply would stay in the answer.
+        {"checklist",
+         [&](const std::string&) -> std::optional<FinishChecks::SendBack> {
+             const std::string path = checklistPath();
+             if (path.empty()) return std::nullopt;
+             std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+             const std::string text =
+                 in ? std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()) : "";
+             const std::string gaps = checklistGaps(parseChecklist(text), path);
+             if (gaps.empty()) return std::nullopt;
+             return FinishChecks::SendBack{"[Check before finishing: checklist] " + gaps, "checklist: " + gaps};
+         }},
+        // 3. The final change checked apart from this conversation: a clean copy of it, a fresh reviewer.
+        {"fresh",
+         [&](const std::string&) -> std::optional<FinishChecks::SendBack> {
+             if (!cfg.freshReview) return std::nullopt;
+             // With no time limit, 10 minutes; with one, half of what is left past the closing reserve,
+             // and at most a third of the whole limit.
+             int seconds = 600;
+             if (turnDeadline_) {
+                 const auto left =
+                     std::chrono::duration_cast<std::chrono::seconds>(*turnDeadline_ - turnClock()).count();
+                 const long long reserve = (std::max)(120, cfg.timeLimitSec / 4);
+                 seconds = static_cast<int>((std::min)(static_cast<long long>(cfg.timeLimitSec) / 3, (left - reserve) / 2));
+             }
+             if (seconds < 60) return std::nullopt;
+             if (const std::optional<std::string> note = freshCheckNote(seconds)) {
+                 return FinishChecks::SendBack{*note, "fresh check found problems"};
+             }
+             return std::nullopt;
+         }},
+        // 4. A claim the record doesn't show: one more turn to show it, rather than ending incomplete.
+        // "No tests were run" alone is a caveat to report, not a claim to retry.
+        {"claim",
+         [&](const std::string& answer) -> std::optional<FinishChecks::SendBack> {
+             const std::optional<ClaimGap> gap =
+                 checked("unconfirmedClaims", [&] { return unconfirmedClaims(answer); });
+             if (!gap || gap->text.empty() || gap->kind == ClaimGap::Kind::NoTestRun) return std::nullopt;
+             return FinishChecks::SendBack{"[Check before finishing] " + gap->text +
+                                               " Run the exact command that shows it now, from the project's own "
+                                               "folder, on exactly what you leave, and fix what fails; or say plainly "
+                                               "in your answer what isn't confirmed. Then give your whole answer again.",
+                                           "claim not shown: " + gap->text};
+         }},
+    });
+    auto reviewStages = [&](const std::string& answer) -> std::optional<Message> {
         // An answer sent back for review has acted on any handed-back think: it is retired, and the
         // reply to the review gets the whole budget.
         if (std::optional<Message> m = reviewCore(answer)) {
@@ -4209,7 +4300,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         // Room to check and still answer: a few steps, and a quarter of the time (at least a minute).
         // With less, the answer stands rather than risk a check that runs into the step or time limit.
-        if (!cfg.headless || !cfg.finalCheck || checkAsked || toolsWorked == 0 || cancelRequested() ||
+        if (!cfg.headless || !cfg.finalCheck || toolsWorked == 0 || !turnMadeChanges() || cancelRequested() ||
             stepsTaken + 5 > stepsLimit) {
             return std::nullopt;
         }
@@ -4217,71 +4308,51 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                  *turnDeadline_ - std::chrono::seconds((std::max)(60, cfg.timeLimitSec / 4))) {
             return std::nullopt;
         }
-        // The record, not the answer's word: tests that ran on part of a multi-package project are
-        // sent back once with the command for the whole of it (`cargo test -p` a dozen times, never
-        // the workspace, can leave the one existing test a change broke unrun).
-        if (!wholeSuiteAsked) {
-            wholeSuiteAsked = true;
-            if (const std::optional<std::string> note =
-                    checked("partialSuiteNote", [&] { return partialSuiteNote(); })) {
-                answerBeforeCheck = answer;  // kept in case the run it asks for uses up the room
-                if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *note}});
-                console_->printAnswerRetracted("Answer sent back: " + *note);
-                Message m;
-                m.role = MessageRole::USER;
-                m.content = "[Check before finishing] " + *note;
-                return m;
-            }
-        }
-        checkAsked = true;
-        answerBeforeCheck = answer;
+        const std::optional<FinishChecks::SendBack> back = finishChecks.next(answer);
+        if (!back) return std::nullopt;
         retireNote();
-        if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "check before finishing"}});
-        console_->printAnswerRetracted("Answer sent back once to be checked against the task");
+        if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", back->logged}});
+        console_->printAnswerRetracted("Answer sent back: " + back->logged);
         Message m;
         m.role = MessageRole::USER;
-        m.content =
-            "[Check before finishing] Check this turn's work once now, before you finish. "
-            "1) Re-read the task and list every requirement, limit and expected output it states: names, "
-            "formats, numbers and ranges, files and where they go. 2) Check each one with a tool: run the "
-            "program, any checker or test the task names, and the project's whole existing test suite: every "
-            "package of a workspace or monorepo (cargo test --workspace, not -p one package), not only the "
-            "parts you changed or tests you wrote; confirm every output file the task names exists where it "
-            "says; time the commands "
-            "the task says will be run: meet any time limit it states with room to spare, and otherwise make "
-            "each finish within a few seconds, never by doing less of the "
-            "work, fewer iterations or samples, or a less exact result than the task asks for; compare every "
-            "stated limit "
-            "against the actual output. Test what the task states, from the task's "
-            "words, not from your code: each expected value written from the task's wording before you run the "
-            "code, never copied from what it returns, and every example the task gives as a test exactly as "
-            "given where its wording fixes the values (an illustrative or shortened one isn't exact); "
-            "one assertion for each exact format, field name, structure and order "
-            "it gives; one test for each case, type or value it names (each kind of conflict, error, state "
-            "or mode, in each situation it describes), and say in the answer which have none; the features it "
-            "lists used together, not only one at a time; each new function, field or option also in its default case (the option "
-            "off or unset, a plain setup, empty input, a single item), not only switched on; and, where it mentions "
-            "threads, concurrency, simultaneous use or two ends (a client and a server, two peers), both ends "
-            "running at once in threads: act from both sides at the same time, fill every buffer, window or "
-            "limit and drain it again, send a payload far larger than any buffer or window (hundreds of "
-            "KB) while the other side reads and compare the received bytes exactly, and close one side while the other is still busy, repeated. Where the "
-            "task "
-            "gives an exact command, tool, flags or formula for a measurement, run exactly that on the final "
-            "result and compare each number it prints with the stated limit: a requirement is checked only by "
-            "such output. Read what you measure from the final output files themselves, finding each part "
-            "the task defines (such as the part of a sequence that matches another) in them again, by the "
-            "task's own definition, command or tool for it where it gives one, not from your own design's "
-            "variables. A failure a check reports is real until the task's own wording shows "
-            "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is "
-            "missing. Test files you added only to check your work: remove them unless the task asks for "
-            "tests, and any you keep must build on their "
-            "own. Last, after any commit, rename or deletion, build and run the whole suite once more on "
-            "exactly what you leave. Then give your whole final answer again, with the result itself in it, "
-            "not only that it checks out.";
+        m.content = back->message;
+        return m;
+    };
+    // The checks are there to improve an answer, never to lose one: one that throws lets the answer stand.
+    auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
+        try {
+            return reviewStages(answer);
+        } catch (const std::exception& e) {
+            if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"error", e.what()}});
+            return std::nullopt;
+        }
+    };
+    // Unattended, an answer cut off at the reply limit is asked for again, twice at most, rather than
+    // taken as it stands: the reply right after the check often thinks to the limit, and the
+    // checklist it was to write never is.
+    int cutAnswerAsks = 0;
+    auto askAfterCutAnswer = [&](const std::string& finishReason) -> std::optional<Message> {
+        if (!cfg.headless || finishReason != "length" || cutAnswerAsks >= 2 || stepsTaken >= stepsLimit ||
+            cancelRequested()) {
+            return std::nullopt;
+        }
+        if (turnDeadline_ && turnClock() > *turnDeadline_ - std::chrono::seconds(60)) return std::nullopt;
+        ++cutAnswerAsks;
+        console_->printWarning("The model's reply was cut off at its reply limit of " +
+                               std::to_string(cfg.replyTokenLimit()) + " tokens; asking it to go on in a shorter step.");
+        if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "reply cut off at the limit"}});
+        Message m;
+        m.role = MessageRole::USER;
+        m.content = "[Your reply was cut off at the reply limit of " + std::to_string(cfg.replyTokenLimit()) +
+                    " tokens, so its end is missing.] Don't work everything out again in one reply: take the next "
+                    "step with one tool call" +
+                    std::string(finishChecks.ran("requirements") ? " (the next item of your checklist)" : "") +
+                    ", keeping any reasoning short; once nothing is left to do, give your whole final answer "
+                    "again, shorter.";
         return m;
     };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
-    auto withUnresolved = [&](std::string answer) {
+    auto withUnresolvedChecked = [&](std::string answer) {
         std::string notes;
         if (answerSentBack) {
             const std::optional<std::string> still =
@@ -4335,6 +4406,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             budget ? RunBudget::describe(budgetStop, cfg.maxTurnTokens, cfg.maxTurnSeconds) : "Cancelled";
         if (warn) console_->printWarning(budget ? why : "Cancelled by user");
         finalAnswer = "[" + why + " after " + std::to_string(stepsTaken) + " step(s)]";
+    };
+
+    auto withUnresolved = [&](const std::string& answer) {
+        try {
+            return withUnresolvedChecked(answer);
+        } catch (const std::exception& e) {
+            if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"error", e.what()}});
+            return answer;
+        }
     };
 
     // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
@@ -4511,6 +4591,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             lastBudget = stepCfg.reasoningBudget;
             lastLimit = stepCfg.replyTokenLimit();
             shortNext = false;
+            if (ledgerOn_) ledger_.setStep(stepsTaken);
             llmResult = callLlmResilient(
                 messages, evictedOriginals, turnSystemPrompt, stepCfg, true,
                 thinkFirst ? std::optional<bool>(true) : std::nullopt);
@@ -4558,6 +4639,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!cfg.streaming) console_->stopProgress();
 
         const std::string& response = llmResult.content;
+        if (ledgerOn_) {
+            ledger_.feed("\n" + response);
+            ledger_.flush();
+        }
         totalUsage += llmResult.usage;
         reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);
         logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
@@ -4725,6 +4810,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
                 if (const int period = loopPeriod(toolCallHistory, tc.name, toolArgs,
                                                   cfg.maxConsecutiveRepeats, loopCycleCap)) {
+                    if (loopWarned && stuckButRoom()) {
+                        ++stuckNudges;
+                        console_->printWarning("Repeated tool call after a warning; asking the model to act.");
+                        if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "stuck in a loop: asked to act"}});
+                        Message reply;
+                        reply.role = MessageRole::TOOL;
+                        reply.name = tc.name;
+                        reply.toolCallId = tc.id;
+                        reply.content = stuckNote(tc.name);
+                        messages.push_back(reply);
+                        toolCallHistory.clear();
+                        continue;
+                    }
                     if (loopWarned) {
                         console_->printWarning("Detected repeated tool call loop. Breaking out.");
                         loopDetected = true;
@@ -5003,6 +5101,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // ---- Handle final answer ----
         if (parsed.answer.has_value()) {
+            if (auto again = askAfterCutAnswer(llmResult.finishReason)) {
+                messages.push_back(*again);
+                continue;
+            }
             if (auto pushback = reviewOnce(parsed.answer.value())) {
                 messages.push_back(*pushback);
                 continue;
@@ -5069,6 +5171,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // Loop detection — a call, or a short cycle of calls, repeated maxConsecutiveRepeats times
             if (const int period = loopPeriod(toolCallHistory, toolName, toolArgs,
                                               cfg.maxConsecutiveRepeats)) {
+                if (loopWarned && stuckButRoom()) {
+                    ++stuckNudges;
+                    console_->printWarning("Repeated tool call after a warning; asking the model to act.");
+                    if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "stuck in a loop: asked to act"}});
+                    Message nudge;
+                    nudge.role = MessageRole::TOOL;
+                    nudge.name = toolName;
+                    nudge.content = stuckNote(toolName);
+                    messages.push_back(nudge);
+                    toolCallHistory.clear();
+                    continue;
+                }
                 if (loopWarned) {
                     console_->printWarning("Detected repeated tool call loop. Breaking out.");
                     stopReason = "loop";
@@ -5133,6 +5247,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // No tool call and no answer — treat response as conversational
         if (!parsed.toolName.has_value() && !parsed.answer.has_value()) {
+            if (auto again = askAfterCutAnswer(llmResult.finishReason)) {
+                messages.push_back(*again);
+                continue;
+            }
             if (auto pushback = reviewOnce(response)) {
                 messages.push_back(*pushback);
                 continue;
@@ -5225,8 +5343,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
         }
         // The check ran out of room: the answer it checked stands, and the turn finished with it.
-        const bool checkedAnswerStands = finalAnswer.empty() && !answerBeforeCheck.empty();
-        if (checkedAnswerStands) finalAnswer = withUnresolved(answerBeforeCheck);
+        const bool checkedAnswerStands = finalAnswer.empty() && !finishChecks.answerSentBack().empty();
+        if (checkedAnswerStands) finalAnswer = withUnresolved(finishChecks.answerSentBack());
         if (finalAnswer.empty()) {
             finalAnswer = stopReason == "loop"
                               ? "Task stopped before it was finished: the model kept repeating the same tool call."

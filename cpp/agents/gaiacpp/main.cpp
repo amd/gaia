@@ -163,7 +163,7 @@ struct Cli {
     int maxTokens = 0;
     int reasoningBudget = -1;  // -1 = not given
     int timeLimit = -1;        // -1 = not given
-    bool noFinalCheck = false;
+    std::string check;  // --check: off, basic or full ("" = as configured)
     bool noResendReasoning = false;
     int maxHelpers = -1;  // -1 = not given
     std::optional<double> temperature;
@@ -238,9 +238,13 @@ void printUsage() {
         "                            stops for a closing answer just before (0 = none, the\n"
         "                            default; env GAIA_TIME_LIMIT)\n"
         "  --max-minutes N           The same limit in whole minutes, as gaiacode takes it\n"
-        "  --no-final-check          With -p, take the first answer as given: don't send it\n"
-        "                            back once to be checked against the task (env\n"
-        "                            GAIA_FINAL_CHECK=0)\n"
+        "  --check off|basic|full    With -p, how an answer after changes is checked before\n"
+        "                            it stands. basic (the default): against the task. full:\n"
+        "                            also the passing tests run again in a clean copy of the\n"
+        "                            change, and a reviewer writes tests from the task alone\n"
+        "                            (more model calls and time). off: the first answer\n"
+        "                            stands (env GAIA_CHECK; --no-final-check is off,\n"
+        "                            --no-fresh-review is basic)\n"
         "  --no-resend-reasoning     Don't send a reply's reasoning back with it for the rest\n"
         "                            of the turn (sent only when the server returned it; env\n"
         "                            GAIA_RESEND_REASONING=0)\n"
@@ -574,7 +578,9 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--ctx-size") cli.ctxSize = toPositiveInt(a, need(i, a));
         else if (a == "--max-tokens") cli.maxTokens = toPositiveInt(a, need(i, a));
         else if (a == "--temperature") cli.temperature = toTemperature(a, need(i, a));
-        else if (a == "--no-final-check") cli.noFinalCheck = true;
+        else if (a == "--check") cli.check = need(i, a);
+        else if (a == "--no-final-check") cli.check = "off";     // the older spellings
+        else if (a == "--no-fresh-review") cli.check = "basic";
         else if (a == "--no-resend-reasoning") cli.noResendReasoning = true;
         else if (a == "--time-limit") {
             const std::string v = need(i, a);
@@ -830,6 +836,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
         fail("reasoningBudget", "a whole number, 0 for no budget");
     }
     if (j.contains("finalCheck") && !j["finalCheck"].is_boolean()) fail("finalCheck", "true or false");
+    if (j.contains("freshReview") && !j["freshReview"].is_boolean()) fail("freshReview", "true or false");
     if (j.contains("resendReasoning") && !j["resendReasoning"].is_boolean()) fail("resendReasoning", "true or false");
     if (j.contains("timeLimitSec") &&
         !(j["timeLimitSec"].is_number_integer() && j["timeLimitSec"] >= 0 &&
@@ -1036,14 +1043,27 @@ Settings buildSettings(const Cli& cli) {
         merged["reasoningEffort"] = toEffort("GAIA_REASONING_EFFORT", v);
     }
 
+    // How an answer is checked: one setting, off, basic or full.
+    const auto applyCheck = [&merged](const std::string& from, const std::string& level) {
+        if (level != "off" && level != "basic" && level != "full") {
+            usageError(from + " needs off, basic or full, got '" + level + "'");
+        }
+        merged["finalCheck"] = level != "off";
+        merged["freshReview"] = level == "full";
+    };
     if (const std::string v = gaia::getEnvVar("GAIA_RESEND_REASONING"); !v.empty()) {
         if (v != "0" && v != "1") usageError("GAIA_RESEND_REASONING needs 0 or 1, got '" + v + "'");
         merged["resendReasoning"] = v == "1";
     }
-    if (const std::string v = gaia::getEnvVar("GAIA_FINAL_CHECK"); !v.empty()) {
+    if (const std::string v = gaia::getEnvVar("GAIA_FINAL_CHECK"); !v.empty()) {  // the older spellings
         if (v != "0" && v != "1") usageError("GAIA_FINAL_CHECK needs 0 or 1, got '" + v + "'");
         merged["finalCheck"] = v == "1";
     }
+    if (const std::string v = gaia::getEnvVar("GAIA_FRESH_REVIEW"); !v.empty()) {
+        if (v != "0" && v != "1") usageError("GAIA_FRESH_REVIEW needs 0 or 1, got '" + v + "'");
+        merged["freshReview"] = v == "1";
+    }
+    if (const std::string v = gaia::getEnvVar("GAIA_CHECK"); !v.empty()) applyCheck("GAIA_CHECK", v);
     if (const std::string v = gaia::getEnvVar("GAIA_TIME_LIMIT"); !v.empty()) {
         const int n = toInt("GAIA_TIME_LIMIT", v);
         if (n < 0) usageError("GAIA_TIME_LIMIT needs a whole number of seconds, 0 for none, got '" + v + "'");
@@ -1076,7 +1096,7 @@ Settings buildSettings(const Cli& cli) {
     if (cli.maxTokens > 0) merged["maxTokens"] = cli.maxTokens;
     if (cli.reasoningBudget >= 0) merged["reasoningBudget"] = cli.reasoningBudget;
     if (cli.timeLimit >= 0) merged["timeLimitSec"] = cli.timeLimit;
-    if (cli.noFinalCheck) merged["finalCheck"] = false;
+    if (!cli.check.empty()) applyCheck("--check", cli.check);
     if (cli.noResendReasoning) merged["resendReasoning"] = false;
     if (cli.maxSteps > 0) merged["maxSteps"] = cli.maxSteps;
     if (cli.maxTurnSeconds) merged["maxTurnSeconds"] = *cli.maxTurnSeconds;
@@ -1970,8 +1990,12 @@ int runPrint(const Cli& cli) {
                   << std::endl;
     }  // with --json-schema, stdout carries only checked JSON; the answer is already on stderr
     // A finished turn whose answer only carries a caveat (a claim it didn't show) exits 0; the
-    // caveat stays in the answer and the JSON (status incomplete, caveats_only true).
-    return status == "success" || (status == "incomplete" && result.value("caveats_only", false)) ? 0 : 1;
+    // caveat stays in the answer and the JSON (status incomplete, caveats_only true). Not with
+    // --json-schema: only a checked answer succeeds there.
+    return status == "success" ||
+                   (status == "incomplete" && result.value("caveats_only", false) && !resultSchema)
+               ? 0
+               : 1;
 }
 
 int runServe(const Cli& cli) {

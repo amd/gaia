@@ -505,6 +505,7 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.reasoningBudget       = j.value("reasoningBudget",       c.reasoningBudget);
     c.timeLimitSec          = j.value("timeLimitSec",          c.timeLimitSec);
     c.finalCheck            = j.value("finalCheck",            c.finalCheck);
+    c.freshReview           = j.value("freshReview",           c.freshReview);
     c.resendReasoning       = j.value("resendReasoning",       c.resendReasoning);
     c.headless              = j.value("headless",              c.headless);
     c.reasoningEffort       = j.value("reasoningEffort",       c.reasoningEffort);
@@ -606,6 +607,7 @@ json AgentConfig::toJson() const {
         {"reasoningBudget",       reasoningBudget},
         {"timeLimitSec",          timeLimitSec},
         {"finalCheck",            finalCheck},
+        {"freshReview",           freshReview},
         {"resendReasoning",       resendReasoning},
         {"headless",              headless},
         {"reasoningEffort",       reasoningEffort},

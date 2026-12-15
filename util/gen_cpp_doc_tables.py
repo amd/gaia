@@ -114,6 +114,12 @@ ENV_VARS: dict[str, EnvVar] = {
         "Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a "
         "search away",
     ),
+    "GAIA_CHECK": EnvVar(
+        "`basic`",
+        "With `-p`, how an answer after changes is checked before it stands, as `--check`: "
+        "`off` (the first answer stands), `basic` (against the task) or `full` (also the "
+        "passing tests rerun in a clean copy of the change, and a reviewer's tests)",
+    ),
     "GAIA_CONFIG_DIR": EnvVar(
         "-",
         "GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for "
@@ -158,12 +164,14 @@ ENV_VARS: dict[str, EnvVar] = {
         "Half the window",
         "Prompt tokens past which old tool results are evicted",
     ),
+    "GAIA_FINAL_CHECK": EnvVar(
+        "-", "", replaced_by="GAIA_CHECK", note="`0` is `off`, `1` turns the check on"
+    ),
     "GAIA_FEATURE_TIER": EnvVar(
         "`auto`", "Tool tier (`auto`, `full`, `compact`), as `--feature-tier`"
     ),
-    "GAIA_FINAL_CHECK": EnvVar(
-        "`1`",
-        "`0` takes a `-p` run's first answer as given, as `--no-final-check`",
+    "GAIA_FRESH_REVIEW": EnvVar(
+        "-", "", replaced_by="GAIA_CHECK", note="`1` is `full`, `0` is `basic`"
     ),
     "GAIA_GAIA_SIDECAR_TOKEN": EnvVar(
         "-", "Set by the GAIA daemon: the token that starts the sidecar"
@@ -222,8 +230,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "`$GAIA_HOME/policy.json`", "The network policy file that holds Local only"
     ),
     "GAIA_REASONING_BUDGET": EnvVar(
-        "gaiacpp `-p` `16384`, otherwise `0` (none)",
-        "Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget`",
+        "gaiacpp `-p` `32768`, otherwise none",
+        "Stops a streamed reply whose reasoning passes about this many tokens before it "
+        "answers or calls a tool, and asks the model to act; `0` for none. As "
+        "`--reasoning-budget`",
     ),
     "GAIA_REASONING_EFFORT": EnvVar(
         "-", "Sent as `reasoning_effort` with every request, as `--effort`"
@@ -250,7 +260,8 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_TIME_LIMIT": EnvVar(
         "`0` (none)",
-        "The whole task's time limit in seconds, as `--time-limit`",
+        "The whole task's time limit in seconds, as `--time-limit`: the model is told it, "
+        "tools are cut to it, and the run stops for a closing answer just before",
     ),
     "GAIA_TURN_LOG": EnvVar("-", "File that `-p` appends one JSON line per run to"),
     "GAIA_VAULT_FILE": EnvVar(
