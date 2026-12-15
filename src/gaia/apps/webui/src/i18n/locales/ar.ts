@@ -947,6 +947,8 @@ const messages: Messages = {
     'mobileApp.render.keyValue': '{key}، {value}',
     'mobileApp.render.table': 'جدول، الصفوف: {rows}، الأعمدة: {columns}',
     'mobileApp.render.tableTitled': '{title}. جدول، الصفوف: {rows}، الأعمدة: {columns}',
+    'mobileApp.render.imageOnPc': 'لا يستطيع الهاتف عرض هذه الصورة. افتح هذه المحادثة في GAIA على جهاز الكمبيوتر لرؤيتها.',
+    'mobileApp.render.audioOnPc': 'لا يستطيع الهاتف تشغيل هذا الصوت. افتح هذه المحادثة في GAIA على جهاز الكمبيوتر للاستماع إليه.',
     'activity.files.more': '+{n} أخرى',
     'activity.files.showing': 'عرض {shown} من أصل {total} ملف',
     'activity.files.file': 'ملف {n}',

@@ -912,6 +912,8 @@ const messages: Messages = {
     'mobileApp.render.keyValue': '{key}, {value}',
     'mobileApp.render.table': 'Tabla, filas: {rows}, columnas: {columns}',
     'mobileApp.render.tableTitled': '{title}. Tabla, filas: {rows}, columnas: {columns}',
+    'mobileApp.render.imageOnPc': 'El teléfono no puede mostrar esta imagen. Abre este chat en GAIA en tu PC para verla.',
+    'mobileApp.render.audioOnPc': 'El teléfono no puede reproducir este audio. Abre este chat en GAIA en tu PC para escucharlo.',
     'activity.files.more': '+{n} más',
     'activity.files.showing': 'Se muestran {shown} de {total} archivos',
     'activity.files.file': 'Archivo {n}',

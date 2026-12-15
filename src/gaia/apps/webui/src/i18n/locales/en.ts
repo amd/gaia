@@ -948,6 +948,8 @@ export const enMessages = {
     'mobileApp.render.keyValue': '{key}, {value}',
     'mobileApp.render.table': 'Table, rows: {rows}, columns: {columns}',
     'mobileApp.render.tableTitled': '{title}. Table, rows: {rows}, columns: {columns}',
+    'mobileApp.render.imageOnPc': "The phone can't show this image. Open this chat in GAIA on your PC to see it.",
+    'mobileApp.render.audioOnPc': "The phone can't play this audio. Open this chat in GAIA on your PC to listen.",
     'activity.files.more': '+{n} more',
     'activity.files.showing': 'Showing {shown} of {total} files',
     'activity.files.file': 'File {n}',
