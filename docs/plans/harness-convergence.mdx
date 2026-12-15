@@ -85,7 +85,9 @@ Two answers, by who is asking:
 - **Inside a GAIA install**, one gaiacpp is supervised by the daemon, and the apps,
   the messaging bridges, schedules and goal ticks all reach it through the daemon's
   relay. This is [One Daemon, One Agent](/plans/daemon-convergence) unchanged, with
-  gaiacpp as the agent it supervises. Nothing in an install starts a second copy.
+  gaiacpp as the agent it supervises. When this is finished, nothing in an install
+  starts a second copy; today the terminal app and the messaging bridges still start
+  one of their own over stdio.
 - **Outside one**, the Python client starts gaiacpp as a child: the `gaia -p` and
   `gaia chat` commands, the eval runners, and anyone's own script.
 
@@ -343,7 +345,7 @@ harnesses keep working throughout.
 | Caller | Moves to |
 |---|---|
 | Agent UI chat, warm-up, scheduled prompts, goal ticks, memory upkeep callbacks, the skills router | The daemon's gaiacpp |
-| The messaging bridges (Slack, Discord) | The daemon's gaiacpp |
+| The messaging bridges (Slack, Discord) | Done in part: they run the chosen agent, so `gaiacpp --stdio` by default, with the flags and environment the daemon gives its own (`native_launch.py`). Still a child of the bridge, not the daemon's gaiacpp |
 | TUI seed agent, daemon sidecar spawn, `gaia init` | gaiacpp only |
 | `gaia chat`, `gaia --cli`, `gaia -p --harness gaiapy`, `--attempts`, the developer-mode coder | The client |
 | `gaia api` | gaiacpp's own OpenAI-compatible server |

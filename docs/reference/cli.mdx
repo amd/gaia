@@ -1491,7 +1491,7 @@ gaia slack stop
 | `setup` | `--no-browser` | false | Print the pre-filled create-app URL instead of opening a browser. |
 | `setup` | `--print-url` | false | Print only the create-app URL and exit, for a caller running its own prompts (the TUI's setup panel). |
 | `start` | `--allowed-users` (required) | – | The one Slack member ID allowed to use the agent. Starting with none, or with more than one, is refused. |
-| `start` | `--agent-command` | `gaia-agent` | Command that starts the agent child. |
+| `start` | `--agent-command` | the agent chosen in GAIA (`flagship_agent`) | Command that starts the agent child. |
 | `start` | `--deny-gated-tools` | false | Refuse every tool that would ask for approval, instead of offering buttons. |
 | `start` | `--upload-root` | your home directory | Directory a written file may be uploaded from. Repeatable. |
 | `start` | `--background` | false | Record a PID file so `gaia slack stop` can find the process. |
@@ -1526,7 +1526,7 @@ gaia discord always-allowed
 | `gaia discord start` | `--detach` | false | Run as its own process that outlives the caller, and print JSON status once it reports in. Without it, runs in the foreground. |
 | `gaia discord start` / `gaia discord restart` | `--model` | the agent's default | Chat model the agent answers with. Remembered. |
 | `gaia discord start` / `gaia discord restart` | `--take-over` | false | Answer from this PC even when another PC holds this bot's lease. |
-| `gaia discord start` | `--agent-command` | the installed `gaia-agent` | Command that starts the agent child. Remembered. |
+| `gaia discord start` | `--agent-command` | the agent chosen in GAIA (`flagship_agent`) | Command that starts the agent child. Remembered. |
 | `gaia discord start` | `--deny-gated-tools`, `--upload-root` | –, home | Foreground only: refuse every gated tool; directories a file may be sent back from. |
 | `gaia discord stop` | – | – | Ask the bridge to stop, then end it and its agent if it doesn't. |
 | `gaia discord pair` | – | – | Forget the paired account and show a new code. Refused if the bridge won't stop. |

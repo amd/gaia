@@ -32,6 +32,9 @@ on:
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_client.py'
+      - 'tests/integration/test_messaging_bridge_gaiacpp.py'
+      - 'src/gaia/messaging/**'
+      - 'src/gaia/daemon/sidecars/native_launch.py'
       - 'src/gaia/gaiacpp_client/**'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/harness_contract/**'
@@ -51,6 +54,9 @@ on:
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_client.py'
+      - 'tests/integration/test_messaging_bridge_gaiacpp.py'
+      - 'src/gaia/messaging/**'
+      - 'src/gaia/daemon/sidecars/native_launch.py'
       - 'src/gaia/gaiacpp_client/**'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/harness_contract/**'
@@ -285,6 +291,7 @@ jobs:
           uv pip install --system --quiet -e ".[ui]" pytest pytest-timeout
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \
             tests/integration/test_harness_surface_contract.py \
+            tests/integration/test_messaging_bridge_gaiacpp.py \
             tests/integration/test_gaiacpp_client.py \
             tests/integration/test_gaia_p_other_model_server.py -q --timeout=300
 

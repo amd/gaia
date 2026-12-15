@@ -88,6 +88,11 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_AGENT_MAX_STEPS": EnvVar(
         "-", "Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set"
     ),
+    "GAIA_AGENT_SURFACE": EnvVar(
+        "`tui`",
+        "The front-end `--stdio` serves, so answers about the GAIA app fit it: `agent_ui`, "
+        "`cli`, `messaging` or `tui`. The Slack and Discord bridges set `messaging`",
+    ),
     "GAIA_ALLOWED_PATHS": EnvVar(
         "-",
         "Narrows every folder the tools may use to these absolute paths (`;`-separated "

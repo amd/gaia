@@ -38,6 +38,9 @@ on:
       # The harness contract suite: both agents behind the real daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_client.py'
+      - 'tests/integration/test_messaging_bridge_gaiacpp.py'
+      - 'src/gaia/messaging/**'
+      - 'src/gaia/daemon/sidecars/native_launch.py'
       - 'src/gaia/gaiacpp_client/**'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
@@ -78,6 +81,9 @@ on:
       # The harness contract suite: both agents behind the real daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_client.py'
+      - 'tests/integration/test_messaging_bridge_gaiacpp.py'
+      - 'src/gaia/messaging/**'
+      - 'src/gaia/daemon/sidecars/native_launch.py'
       - 'src/gaia/gaiacpp_client/**'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
@@ -190,4 +196,5 @@ jobs:
         run: |
           uv pip install --system --quiet -e ".[ui]"
           python -m pytest tests/integration/test_harness_surface_contract.py \
+            tests/integration/test_messaging_bridge_gaiacpp.py \
             tests/integration/test_gaiacpp_client.py -q --timeout=300

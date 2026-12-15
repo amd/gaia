@@ -2014,8 +2014,8 @@ def build_parser():
     s_start.add_argument(
         "--agent-command",
         help=(
-            "Command that starts the agent child (default: gaia-agent). Use "
-            "this to point at a specific build."
+            "Command that starts the agent child (default: the agent chosen in "
+            "GAIA). Use this to point at a specific build."
         ),
     )
     s_start.add_argument(
@@ -2113,7 +2113,7 @@ def build_parser():
     )
     d_start.add_argument(
         "--agent-command",
-        help="Command that starts the agent child (default: the installed gaia-agent)",
+        help="Command that starts the agent child (default: the agent chosen in GAIA)",
     )
     d_start.add_argument(
         "--deny-gated-tools",

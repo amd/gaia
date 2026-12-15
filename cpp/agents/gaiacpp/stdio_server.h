@@ -118,6 +118,9 @@ public:
     static const std::vector<std::string>& controlVerbs();
     /// The verbs only gaiacpp has, for a host that posts events (experimental).
     static const std::vector<std::string>& hostVerbs();
+    /// The front-end GAIA_AGENT_SURFACE names, "tui" when unset: a messaging bridge sets "messaging".
+    /// Throws std::invalid_argument on a name this agent does not serve.
+    static std::string surfaceFromEnv();
     /// Every `tool_decision` answer it accepts.
     static const std::vector<std::string>& decisions();
 

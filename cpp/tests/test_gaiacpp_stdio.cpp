@@ -4691,6 +4691,28 @@ TEST_F(GaiacppStdio, FuzzedPostEventLinesAreEachAnsweredOnceAndDeliveredOnce) {
     EXPECT_EQ(delivered, accepted);
 }
 
+TEST_F(GaiacppStdio, TheEnvironmentNamesTheFrontEndItServes) {
+    const json wire = wireFixture()["stdin"];
+    const std::string name = wire["surface_env"];
+    testsupport::unsetEnv(name);
+    EXPECT_EQ(StdioServer::surfaceFromEnv(), "tui");
+    for (const std::string surface : wire["surfaces"]) {
+        testsupport::setEnv(name, " " + surface + " ");
+        EXPECT_EQ(StdioServer::surfaceFromEnv(), surface);
+    }
+    testsupport::setEnv(name, "phone");
+    EXPECT_THROW(StdioServer::surfaceFromEnv(), std::invalid_argument);
+    testsupport::unsetEnv(name);
+}
+
+TEST_F(GaiacppStdioBinary, AFrontEndItDoesNotServeStopsTheStartAndSaysWhy) {
+    bench::MockLlmServer mock;
+    auto child = spawn(mock.baseUrl(), {}, {}, {{"GAIA_AGENT_SURFACE", "phone"}});
+    const json failed = waitEvent(child->out, isTerminal);
+    EXPECT_EQ(failed.value("type", ""), "error");
+    EXPECT_NE(failed.value("detail", "").find("GAIA_AGENT_SURFACE='phone'"), std::string::npos) << failed;
+}
+
 TEST_F(GaiacppStdio, TheHostVerbsAreNotPartOfTheTerminalUisContract) {
     const json wire = wireFixture();
     for (const auto& verb : StdioServer::hostVerbs()) {

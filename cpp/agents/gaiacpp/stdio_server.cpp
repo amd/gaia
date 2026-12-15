@@ -35,6 +35,7 @@
 #include "delegation.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "text_util.h"
 #include "wire_util.h"
 
 namespace fs = std::filesystem;
@@ -190,6 +191,17 @@ const std::vector<std::string>& StdioServer::controlVerbs() {
 const std::vector<std::string>& StdioServer::hostVerbs() {
     static const std::vector<std::string> verbs = {"post_event", "process_events"};
     return verbs;
+}
+
+std::string StdioServer::surfaceFromEnv() {
+    const std::string given = detail::trimAllSpace(getEnvVar("GAIA_AGENT_SURFACE"));
+    if (given.empty()) return "tui";
+    for (const char* known : {"agent_ui", "cli", "messaging", "tui"}) {
+        if (given == known) return given;
+    }
+    throw std::invalid_argument("GAIA_AGENT_SURFACE='" + given +
+                                "' is not a front-end this agent serves; set it to agent_ui, cli, messaging or tui, "
+                                "or unset it for the terminal app.");
 }
 
 const std::vector<std::string>& StdioServer::decisions() {

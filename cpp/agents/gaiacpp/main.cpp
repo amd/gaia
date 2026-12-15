@@ -1532,6 +1532,7 @@ int runStdio(const Cli& cli) {
     std::ostream wire(std::cout.rdbuf());
     std::cout.rdbuf(std::cerr.rdbuf());
     try {
+        const std::string surface = gaia::StdioServer::surfaceFromEnv();
         const Settings settings = buildSettings(cli);
         gaia::AgentConfig cfg = settings.cfg;
         cfg.silentMode = true;
@@ -1542,7 +1543,7 @@ int runStdio(const Cli& cli) {
         // Here --full-access turns approval prompts off; it does not widen the folders.
         options.fullAccess = false;
         gaia::GaiaAgent agent(cfg, options);
-        agent.setAppSurface("tui");  // --stdio is the terminal app's child
+        agent.setAppSurface(surface);
         pinConfig(agent, cfg);
         connectMcpServers(agent, settings);
         applyLaunchConfig(agent, cli, settings);
