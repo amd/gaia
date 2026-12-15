@@ -381,6 +381,7 @@ public:
 
     /// Get a mutable reference to the tool registry (for subclass tool registration).
     ToolRegistry& toolRegistry() { return tools_; }
+    const ToolRegistry& toolRegistry() const { return tools_; }
 
     /// Get the Lemonade client (for explicit model loading at startup).
     LemonadeClient& lemonade() { return lemonade_; }

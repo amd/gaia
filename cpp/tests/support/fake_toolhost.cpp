@@ -12,7 +12,10 @@
 //                $GAIA_HOME/skills/linked-notes/SKILL.md; answers with its pid
 //   browser_*    echoes the tool and the call's _meta
 // gaia/confirmation answers by the call's `ref`: e1 runs unasked, e2 asks, e9 asks with a
-// note, and "bad" gets an error.
+// note, and "bad" gets an error; browser_eval asks, and only a person may answer it, and
+// browser_screenshot runs unasked.
+// gaia/pane_tools lists browser_screenshot and browser_eval, the browser-pane skill's, and
+// only a host that was sent it serves them, as the real one; $FAKE_REFUSE_PANE refuses it.
 // gaia/fence/* plays the workspace sandbox: status says $FAKE_FENCE_ASK (unset = sandboxed),
 // folder is the first root the cwd starts with, begin's argv runs the command under
 // `sh -c` after printing "fenced:", and settle sets aside <root>/.envrc for a command
@@ -70,6 +73,7 @@ int main(int argc, char** argv) {
     const bool refuse = skill.size() >= 9 && skill.compare(skill.size() - 9, 9, "refuse-me") == 0;
 
     bool previewed = false;
+    bool paneListed = false;
     std::map<std::string, json> fenced;  // begun runs by token: their command and roots
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -92,6 +96,17 @@ int main(int argc, char** argv) {
                                 json::array({tool("show_recipe", {{"title", {{"type", "string"}}}}, {"title"}),
                                              tool("where"), tool("hang"), tool("crash"), tool("run_python"),
                                              tool("number"), tool("skills_add")})}};
+        } else if (method == "gaia/pane_tools" && std::getenv("FAKE_REFUSE_PANE")) {
+            reply["error"] = {{"code", -32603}, {"message", "the browser-pane skill changed on disk"}};
+        } else if (method == "gaia/pane_tools") {
+            paneListed = true;
+            reply["result"] = {
+                {"tools", json::array({tool("browser_screenshot", {{"ref", {{"type", "string"}}}}),
+                                       tool("browser_eval", {{"expression", {{"type", "string"}}}}, {"expression"})})}};
+        } else if (method == "gaia/confirmation" && params.value("name", "") == "browser_eval") {
+            reply["result"] = {{"needed", true}, {"note", ""}, {"person", true}};
+        } else if (method == "gaia/confirmation" && params.value("name", "") == "browser_screenshot") {
+            reply["result"] = {{"needed", false}, {"note", ""}, {"person", false}};
         } else if (method == "gaia/confirmation") {
             const std::string ref = params.value("arguments", json::object()).value("ref", "");
             if (ref == "bad") {
@@ -162,6 +177,9 @@ int main(int argc, char** argv) {
                 reply["result"] = textResult(out);
             } else if (name == "number") {
                 reply["result"] = {{"content", json::array({{{"type", "text"}, {"text", "123"}}})}};
+            } else if ((name == "browser_screenshot" || name == "browser_eval") && !paneListed) {
+                reply["result"] = {{"content", json::array({{{"type", "text"}, {"text", "Unknown tool " + name}}})},
+                                   {"isError", true}};
             } else if (name.rfind("browser_", 0) == 0) {
                 reply["result"] = textResult({{"tool", name}, {"meta", params.value("_meta", json())}});
             } else if (name == "where") {

@@ -324,6 +324,10 @@ struct ToolInfo {
     /// note asks even when needsConfirm says no, and never saves an "always" grant.
     std::function<std::string(const json& args)> riskNote;
 
+    /// True when only a person may approve this call: full access, workspace mode and
+    /// pre-approval don't answer for it (a script run in a web page). Unset = no such call.
+    std::function<bool(const json& args)> personOnly;
+
     /// True when one result may take a quarter of the context window instead of the usual cap:
     /// for a tool whose result is already the short form of a lot of reading.
     bool wideResult = false;

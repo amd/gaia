@@ -323,6 +323,42 @@ TEST(SkillToolHost, TheRealHostServesTheGuidesSkill) {
     EXPECT_EQ(card->kind, "guide");
 }
 
+// State a builtin's host must keep (the browser-pane tools) is sent again when the host restarts.
+TEST(SkillToolHost, ARestartedBuiltinIsToldAgainWhatItMustKeepUntilItIsForgotten) {
+    Rig rig;
+    SkillToolHost host(rig.reg, rig.options());
+    SkillToolHost::BuiltinRequest how;
+    how.resendOnRestart = true;
+    host.requestBuiltin("browser", "gaia/pane_tools", {{"skill", "/s"}, {"root", "agent-bundled"}}, how);
+    const auto shot = [&] { return host.callBuiltin("browser", "browser_screenshot", json::object()); };
+    EXPECT_EQ(shot().value("tool", ""), "browser_screenshot");
+    host.callBuiltin("browser", "crash", json::object());  // the host exits mid-call
+    EXPECT_EQ(shot().value("tool", ""), "browser_screenshot") << "the restarted host was told again";
+
+    host.forgetRequest("browser", "gaia/pane_tools");
+    host.callBuiltin("browser", "crash", json::object());  // the host exits mid-call
+    EXPECT_NE(shot().dump().find("Unknown tool"), std::string::npos) << "a forgotten request is not sent again";
+}
+
+// A restarted host that refuses what it was told before drops that alone: its other tools still work.
+TEST(SkillToolHost, ARefusedReplayTurnsOffOnlyWhatItSetUp) {
+    Rig rig;
+    SkillToolHost host(rig.reg, rig.options());
+    SkillToolHost::BuiltinRequest how;
+    how.resendOnRestart = true;
+    host.requestBuiltin("browser", "gaia/pane_tools", {{"skill", "/s"}, {"root", "agent-bundled"}}, how);
+    testsupport::EnvGuard refuse("FAKE_REFUSE_PANE");
+    refuse.set("1");
+    host.callBuiltin("browser", "crash", json::object());  // the host exits mid-call
+    EXPECT_EQ(host.callBuiltin("browser", "browser_click", {{"ref", "e1"}}).value("tool", ""), "browser_click")
+        << "the browser's own tools still run";
+    EXPECT_NE(host.callBuiltin("browser", "browser_screenshot", json::object()).dump().find("Unknown tool"),
+              std::string::npos);
+    host.callBuiltin("browser", "crash", json::object());
+    EXPECT_EQ(host.callBuiltin("browser", "browser_click", {{"ref", "e1"}}).value("tool", ""), "browser_click")
+        << "a dropped request is not tried on every later restart";
+}
+
 TEST(SkillToolHost, ABuiltinRunsInItsOwnHostUnderItsOwnNameAndStartsOnItsFirstCall) {
     Rig rig;
     std::atomic<int> metaReads{0};

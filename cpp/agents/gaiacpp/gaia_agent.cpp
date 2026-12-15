@@ -61,6 +61,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// Its tools drive GAIA desktop's browser pane through the browser host, as on the Python agent.
+const char* const kBrowserPaneSkill = "browser-pane";
+
 // The loaded skills' share of the window, between a floor and a ceiling, as gaiapy's skill_budget.py.
 constexpr double kSkillBudgetShare = 0.05;
 constexpr size_t kSkillBudgetFloor = 1000;
@@ -311,46 +314,12 @@ void GaiaAgent::wirePythonTool() {
     });
     if (options_.webTools && !options_.webOff) {
         std::vector<ToolInfo> browser = browserTools();
-        for (auto& info : browser) {
-            auto fetch = [this, tool = info.name](const json& args) -> json {
-                try {
-                    return pythonToolHost_->confirmation("browser", tool, args);
-                } catch (const std::exception& e) {
-                    // No answer is not a yes: the user is asked.
-                    return json{{"needed", true},
-                                {"note", std::string("GAIA couldn't check whether this needs your OK (") + e.what() +
-                                             "), so it asks."}};
-                }
-            };
-            // The registry reads the note first, then (when there is none) whether to ask:
-            // one answer from the host serves both.
-            struct Asked {
-                std::mutex mu;
-                std::string key;
-                bool needed = true;
-            };
-            auto asked = std::make_shared<Asked>();
-            info.riskNote = [asked, fetch](const json& args) {
-                const json answer = fetch(args);
-                std::string note = answer.value("note", std::string());
-                std::lock_guard<std::mutex> lock(asked->mu);
-                asked->key = note.empty() ? args.dump() : std::string();
-                asked->needed = answer.value("needed", true);
-                return note;
-            };
-            info.needsConfirm = [asked, fetch](const json& args) {
-                {
-                    std::lock_guard<std::mutex> lock(asked->mu);
-                    if (!asked->key.empty() && asked->key == args.dump()) {
-                        asked->key.clear();
-                        return asked->needed;
-                    }
-                }
-                return fetch(args).value("needed", true);
-            };
-        }
+        for (auto& info : browser) gateBrowserTool(info, info.name);
         pythonToolHost_->addBuiltinTools("browser", std::move(browser), [this] {
-            return json{{"gaia/chat", browserChat()}, {"gaia/request", turnRequest()}};
+            json meta{{"gaia/chat", browserChat()}, {"gaia/request", turnRequest()}};
+            // A chat open in GAIA desktop: its tools drive the browser pane beside it.
+            if (!options_.uiSession.empty()) meta["gaia/ui_session"] = options_.uiSession;
+            return meta;
         });
     }
     if (options_.skills && skills_) {
@@ -371,6 +340,122 @@ void GaiaAgent::wirePythonTool() {
     }
 }
 
+void GaiaAgent::gateBrowserTool(ToolInfo& info, const std::string& tool) {
+    auto fetch = [this, tool](const json& args) -> json {
+        try {
+            return pythonToolHost_->confirmation("browser", tool, args);
+        } catch (const std::exception& e) {
+            // No answer is not a yes: the user is asked, and a switch never answers for them.
+            return json{{"needed", true},
+                        {"person", true},
+                        {"note", std::string("GAIA couldn't check whether this needs your OK (") + e.what() +
+                                     "), so it asks."}};
+        }
+    };
+    // The registry reads the note first, then (when there is none) whether to ask:
+    // one answer from the host serves both.
+    struct Asked {
+        std::mutex mu;
+        std::string key;
+        bool needed = true;
+    };
+    auto asked = std::make_shared<Asked>();
+    info.riskNote = [asked, fetch](const json& args) {
+        const json answer = fetch(args);
+        std::string note = answer.value("note", std::string());
+        std::lock_guard<std::mutex> lock(asked->mu);
+        asked->key = note.empty() ? args.dump() : std::string();
+        asked->needed = answer.value("needed", true);
+        return note;
+    };
+    info.needsConfirm = [asked, fetch](const json& args) {
+        {
+            std::lock_guard<std::mutex> lock(asked->mu);
+            if (!asked->key.empty() && asked->key == args.dump()) {
+                asked->key.clear();
+                return asked->needed;
+            }
+        }
+        return fetch(args).value("needed", true);
+    };
+}
+
+std::vector<std::string> GaiaAgent::startPaneTools(const Skill& skill) {
+    if (!pythonToolHost_ || !options_.webTools || options_.webOff) {
+        throw std::runtime_error("The browser-pane tools need the live browser tools, which are off in this chat.");
+    }
+    if (options_.uiSession.empty()) {
+        throw std::runtime_error(
+            "The browser-pane tools work only in a chat open in GAIA desktop, with the browser pane beside it. "
+            "Use browser_open and browser_snapshot here.");
+    }
+    if (skill.root.rfind("claude-", 0) == 0) {
+        throw std::runtime_error("Skill '" + skill.name +
+                                 "' comes from a .claude folder, whose code GAIA never checked, so its tools stay off.");
+    }
+    stopPaneTools();
+    SkillToolHost::BuiltinRequest how;
+    how.resendOnRestart = true;  // a restarted browser host must serve them too
+    const json listed = pythonToolHost_->requestBuiltin("browser", "gaia/pane_tools",
+                                                        {{"skill", skill.directory()}, {"root", skill.root}}, how);
+    try {
+        return registerPaneTools(skill, listed);
+    } catch (...) {
+        pythonToolHost_->forgetRequest("browser", "gaia/pane_tools");  // nothing registered: nothing to restore
+        throw;
+    }
+}
+
+std::vector<std::string> GaiaAgent::registerPaneTools(const Skill& skill, const json& listed) {
+    const auto tools = listed.find("tools");
+    if (tools == listed.end() || !tools->is_array()) {
+        throw std::runtime_error("The browser host listed no browser-pane tools: " + listed.dump());
+    }
+    std::vector<ToolInfo> infos;
+    for (const auto& entry : *tools) {
+        MCPToolSchema schema;
+        schema.name = entry.value("name", std::string());
+        schema.description = entry.value("description", std::string());
+        schema.inputSchema = entry.value("inputSchema", json::object());
+        schema.annotations = entry.value("annotations", json::object());
+        ToolInfo info = schema.toToolInfo("toolhost");
+        info.name = skill.name + "/" + schema.name;
+        info.mcpServer.reset();
+        info.mcpToolName.reset();
+        info.policy = ToolPolicy::CONFIRM;  // the host answers, per call, whether it asks
+        info.allowAlways = false;           // never saved: a script in the page asks a person each time
+        for (const auto& declared : skill.gaia.tools) {
+            if (declared.name == schema.name) info.atomic = declared.atomic;
+        }
+        gateBrowserTool(info, schema.name);
+        info.personOnly = [this, tool = schema.name](const json& args) {
+            try {
+                return pythonToolHost_->confirmation("browser", tool, args).value("person", true);
+            } catch (const std::exception&) {
+                return true;  // no answer: a person decides
+            }
+        };
+        info.callback = [this, tool = schema.name](const json& args) -> json {
+            return pythonToolHost_->callBuiltin("browser", tool, args);
+        };
+        if (toolRegistry().hasTool(info.name)) {
+            throw std::runtime_error("A tool named '" + info.name + "' is already registered.");
+        }
+        infos.push_back(std::move(info));
+    }
+    for (auto& info : infos) {
+        paneTools_.push_back(info.name);
+        toolRegistry().registerTool(std::move(info));
+    }
+    return paneTools_;
+}
+
+void GaiaAgent::stopPaneTools() {
+    for (const auto& name : paneTools_) toolRegistry().removeTool(name);
+    if (pythonToolHost_) pythonToolHost_->forgetRequest("browser", "gaia/pane_tools");
+    paneTools_.clear();
+}
+
 void GaiaAgent::wireSkillToolHost() {
     // A loaded skill's own tools.py runs in GAIA's Python tool host, inside this run's folders.
     SkillToolHostOptions host;
@@ -381,8 +466,16 @@ void GaiaAgent::wireSkillToolHost() {
         return skillsReadingTheChat().count(skill) ? conversationMeta() : json::object();
     };
     skillToolHost_ = std::make_unique<SkillToolHost>(toolRegistry(), std::move(host));
-    skills_->setToolHost([this](const Skill& s) { return skillToolHost_->start(s); },
-                         [this](const std::string& name) { skillToolHost_->stop(name); });
+    // The browser-pane skill's tools drive the Python browser host's pane, not a host of their own.
+    skills_->setToolHost(
+        [this](const Skill& s) { return s.name == kBrowserPaneSkill ? startPaneTools(s) : skillToolHost_->start(s); },
+        [this](const std::string& name) {
+            if (name == kBrowserPaneSkill) {
+                stopPaneTools();
+            } else {
+                skillToolHost_->stop(name);
+            }
+        });
 }
 
 std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::string>& flagDisallowed,
@@ -2071,7 +2164,7 @@ void GaiaAgent::setPreApproval(std::function<bool()> active) {
         return;
     }
     toolRegistry().setPreApproval([this](const ToolInfo& tool, const json& args) {
-        if (!preApprovalActive() || needsPerson(tool.name)) return false;
+        if (!preApprovalActive() || needsPerson(tool.name, args)) return false;
         if (isShellTool(tool.name)) {
             const bool hasCommand = args.is_object() && args.contains("command") && args["command"].is_string();
             if (!hasCommand) return false;
@@ -2620,6 +2713,16 @@ std::string GaiaAgent::skillsPromptPart() const { return skills_ ? skills_->rend
 
 std::string GaiaAgent::memoryPromptPart() const {
     return memory_ && !memoryOff() ? memory_->promptBlock() : std::string();
+}
+
+bool GaiaAgent::needsPerson(const std::string& tool, const json& args) const {
+    if (needsPerson(tool)) return true;
+    const ToolInfo* info = toolRegistry().findTool(tool);
+    if (!info || !info->personOnly) return false;
+    // Asked about the call as it runs, not with the card's own fields.
+    json own = args;
+    if (own.is_object()) own.erase("_risk_note");
+    return info->personOnly(own);
 }
 
 bool GaiaAgent::needsPerson(const std::string& tool) const {

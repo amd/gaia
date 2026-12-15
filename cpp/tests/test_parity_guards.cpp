@@ -1271,6 +1271,62 @@ TEST(BrowserParity, EachCallAsksOnlyWhenTheBrowserHostSaysSoAndNoAnswerAsks) {
     EXPECT_TRUE(meta.contains("gaia/allowed_paths")) << meta.dump();
 }
 
+// The browser-pane skill's tools drive GAIA desktop's pane through the browser host, as on
+// gaiapy: only in a chat open in GAIA desktop, and a script in the page needs a person.
+TEST(BrowserPaneParity, TheSkillsToolsDriveThePaneOfADesktopChatOnly) {
+    const fs::path dir = freshDir("browser-pane");
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set((dir / "home").u8string());
+    const fs::path repoSkill =
+        fs::u8path(GAIA_REPO_FIXTURES_DIR).parent_path().parent_path() / "hub" / "skills" / "browser-pane";
+    fs::create_directories(dir / "home" / "skills" / "browser-pane");
+    fs::copy_file(repoSkill / "SKILL.md", dir / "home" / "skills" / "browser-pane" / "SKILL.md");
+    fs::copy_file(repoSkill / "tools.py", dir / "home" / "skills" / "browser-pane" / "tools.py");
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    hostPython.set(FAKE_TOOLHOST_BIN);
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(dir, false);
+    o.webTools = true;
+    o.skills = true;
+    const std::string screenshot = "browser-pane/browser_screenshot";
+    const std::string eval = "browser-pane/browser_eval";
+    {
+        GaiaAgent outside(cfgFor(mock), o);
+        const json loaded = outside.toolRegistry().executeTool("load_skill", {{"name", "browser-pane"}});
+        EXPECT_EQ(outside.toolRegistry().findTool(screenshot), nullptr) << loaded.dump();
+        EXPECT_NE(loaded.dump().find("open in GAIA desktop"), std::string::npos) << loaded.dump();
+    }
+    o.uiSession = "ui-7";
+    GaiaAgent agent(cfgFor(mock), o);
+    const json loaded = agent.toolRegistry().executeTool("load_skill", {{"name", "browser-pane"}});
+    ASSERT_NE(agent.toolRegistry().findTool(screenshot), nullptr) << loaded.dump();
+    ASSERT_NE(agent.toolRegistry().findTool(eval), nullptr);
+
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const json shot = agent.toolRegistry().executeTool(screenshot, json::object());
+    EXPECT_EQ(shot.value("tool", ""), "browser_screenshot") << shot.dump();
+    EXPECT_EQ(shot["meta"].value("gaia/ui_session", ""), "ui-7") << shot.dump();
+    EXPECT_TRUE(asked.empty()) << "the host said a screenshot needs no OK";
+    const json click = agent.toolRegistry().executeTool("browser_click", {{"ref", "e1"}});
+    EXPECT_EQ(click["meta"].value("gaia/ui_session", ""), "ui-7") << "the headless tools drive the pane too";
+
+    EXPECT_TRUE(agent.needsPerson(eval, {{"expression", "document.title"}}));
+    EXPECT_FALSE(agent.needsPerson(screenshot, json::object()));
+    agent.setPreApproval([] { return true; });
+    agent.toolRegistry().executeTool(eval, {{"expression", "document.title"}});
+    ASSERT_EQ(asked.size(), 1u) << "pre-approval never answers for a script in the page";
+    EXPECT_EQ(asked.back(), eval);
+
+    EXPECT_FALSE(agent.toolRegistry().findTool(eval)->allowAlways) << "a script in the page is never saved as always";
+
+    agent.toolRegistry().executeTool("unload_skill", {{"name", "browser-pane"}});
+    EXPECT_EQ(agent.toolRegistry().findTool(screenshot), nullptr) << "unloading takes its tools away";
+}
+
 TEST(BrowserParity, ANewChatOrAnotherChatsHistoryGetsAFreshBrowserAndTheSameChatKeepsIt) {
     const fs::path dir = freshDir("browser-chat");
     bench::MockLlmServer mock;

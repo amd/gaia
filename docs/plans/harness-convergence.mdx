@@ -165,9 +165,9 @@ Two rules keep it small:
   the grants that cover third-party MCP servers don't apply to it.
 - **Cards** come from the result, through the same map gaiacpp uses for its own tools.
 - **Not yet:** skills whose tools need more of the agent than a folder scope:
-  `browser-pane` (the live browser pane), `calendar` and `send-email` (an account, batch
-  H), and `slide-decks` (the conversation so far, to check a deck's figures against). The
-  host names them at `initialize`.
+  `calendar` and `send-email` (an account, batch H). The host names them at `initialize`.
+  `slide-decks` gets the chat from gaiacpp, and `browser-pane`'s tools are served by the
+  browser builtin (`gaia/pane_tools`) for a chat open in GAIA desktop.
 - **Undo.** While gaiacpp records a turn, each call names a staging folder. A skill tool's
   `before_change` copies the file there, the record comes back with the result, and
   gaiacpp adds it to the turn, so the Agent UI undoes it like any other change.
@@ -245,7 +245,7 @@ Ordered by how many people hit them and how small they are.
 | **F. Media** | Speech, dictation, transcript tools, video transcription, music and sound effects (music, sound effects, text to speech, dictation, speaker labels, transcript analysis, subtitle export and transcription of files and links done; voice separation next) | Calls to Lemonade endpoints |
 | **H. Mail and calendar** | The read-only mail tools; calendar and sending through the tool host | **Blocked on a private security review** of how a token reaches the tool. No design is written here on purpose |
 | **I. Running Python** | Done: `run_python`, its job runner and the write scan on code the agent runs, all served by the tool host (section 4.3). A run that Stop or the time limit kills marks the turn's undo incomplete rather than listing what it wrote | Uses the tool host's interpreter |
-| **J. Tool host** | Done: the host itself, and the own tools of the guides, calculators, log-triage, office-docs, report-from-sources and rss-digest skills. Done too: `capture_skill`, judged by the Python skill audit; and the terminal app's `/skills add <link>`, gaiapy's preview-then-confirm flow, now one copy that both harnesses call; and the slide-decks skill, whose figure check gets the chat's user messages and tool results from gaiacpp; and the live browser's headless tools, where gaiacpp asks the host before each call whether it needs the user's OK. Still owed: the browser-pane skill, which drives GAIA desktop's pane. Done too: installed apps, where the daemon and the terminal app name the installed `gaia-agent`, whose binary runs the host as Python does | Section 4.3 |
+| **J. Tool host** | Done: the host itself, and the own tools of the guides, calculators, log-triage, office-docs, report-from-sources and rss-digest skills. Done too: `capture_skill`, judged by the Python skill audit; and the terminal app's `/skills add <link>`, gaiapy's preview-then-confirm flow, now one copy that both harnesses call; and the slide-decks skill, whose figure check gets the chat's user messages and tool results from gaiacpp; and the live browser's headless tools, where gaiacpp asks the host before each call whether it needs the user's OK. Done too: the browser-pane skill, whose tools the browser builtin serves for a chat open in GAIA desktop, with the person-only approvals gaiapy keeps for a script in the page and a new dev server. Done too: installed apps, where the daemon and the terminal app name the installed `gaia-agent`, whose binary runs the host as Python does | Section 4.3 |
 | **K. Developer mode** | The eight engineering tools and `--developer-mode` | |
 | **L. Sandbox** | Done: workspace mode on `--stdio` (`--workspace`, the `workspace` control) and on the sidecar (`/sessions/{id}/workspace`, `/query`'s `workspace_folders`). Edits in the folders run unasked; a shell command that starts there runs unasked in the Python agent's bubblewrap sandbox, which the tool host builds and settles (section 4.3), so its rules stay one copy | Linux only, as on gaiapy. Without a tool host (the terminal app today) commands ask and the status says so (`no_toolhost`) |
 | **M. Run options** | Hybrid local and cloud routing | `--attempts` is a loop in the `gaia` command around whole runs, not a harness feature |

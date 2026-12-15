@@ -4,6 +4,7 @@
 #include "gaia/skill_tool_host.h"
 
 #include <algorithm>
+#include <iostream>
 #include <set>
 #include <stdexcept>
 
@@ -74,6 +75,7 @@ struct SkillToolHost::Host {
     bool cancellable = true;         // Stop ends a request in flight
     std::mutex callMu;               // one call at a time: the host runs them one by one
     std::unique_ptr<MCPClient> client;
+    std::map<std::string, nlohmann::json> resend;  // a builtin's state, sent again to a restarted host
 
     std::string who() const {
         return builtin.empty() ? "The tools of skill '" + skill.name + "'" : std::string("GAIA's Python tools");
@@ -121,6 +123,19 @@ void SkillToolHost::connect(Host& host) {
         std::string why = client->lastError();
         if (why.rfind(kInitFailed, 0) == 0) why = why.substr(std::char_traits<char>::length(kInitFailed));
         throw std::runtime_error(host.who() + " did not start: " + why);
+    }
+    // A restarted builtin host starts empty: give it back what the last one was told. One it
+    // refuses now is dropped, loudly, so the builtin's other tools still work; what it set up
+    // then answers "unknown tool", which asks a person rather than letting a call through.
+    for (auto it = host.resend.begin(); it != host.resend.end();) {
+        try {
+            client->request(it->first, it->second);
+            ++it;
+        } catch (const std::exception& e) {
+            std::cerr << "gaiacpp: " << host.who() << " restarted but refused '" << it->first
+                      << "' again, so what it set up is off: " << e.what() << std::endl;
+            it = host.resend.erase(it);
+        }
     }
     host.client = std::move(client);
 }
@@ -227,12 +242,28 @@ json SkillToolHost::requestBuiltin(const std::string& builtin, const std::string
     }
     std::lock_guard<std::mutex> lock(host->callMu);
     if (!host->client || !host->client->isConnected()) connect(*host);
+    const json sent = params.is_object() ? params : json::object();
+    json answer;
     try {
-        return host->client->request(method, params.is_object() ? params : json::object());
+        answer = host->client->request(method, sent);
     } catch (const MCPTimeoutError&) {
         host->client->disconnect();  // hung: the next request starts it again
         throw;
     }
+    if (how.resendOnRestart) host->resend[method] = sent;
+    return answer;
+}
+
+void SkillToolHost::forgetRequest(const std::string& builtin, const std::string& method) {
+    std::shared_ptr<Host> host;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        const auto it = builtins_.find(builtin);
+        if (it == builtins_.end() || !it->second) return;
+        host = it->second;
+    }
+    std::lock_guard<std::mutex> lock(host->callMu);
+    host->resend.erase(method);
 }
 
 std::vector<std::string> SkillToolHost::start(const Skill& skill) {

@@ -303,13 +303,14 @@ def test_every_shipped_skill_with_tools_is_either_served_or_named(
     tmp_path, monkeypatch
 ):
     """A skill added to hub/skills with a tools.py is served unless it is listed."""
+    from gaia.agents.base.tool_grants import BROWSER_PANE_SKILL
     from gaia.toolhost.server import NEEDS_FULL_AGENT
 
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
     for tools in sorted((REPO / "hub" / "skills").glob("*/tools.py")):
         name = tools.parent.name
         (reply,) = _exchange(ToolHost(tools.parent, "agent-bundled"), _init())
-        if name in NEEDS_FULL_AGENT:
+        if name in NEEDS_FULL_AGENT or name == BROWSER_PANE_SKILL:
             assert "error" in reply, name
         else:
             assert "result" in reply, textwrap.shorten(json.dumps(reply), 300)

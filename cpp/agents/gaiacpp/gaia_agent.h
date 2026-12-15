@@ -72,6 +72,8 @@ public:
     /// True when no switch may answer this tool's approval card: an install, a sign-in, a change to
     /// what was learned, or any change made after a question this turn went unanswered.
     bool needsPerson(const std::string& tool) const;
+    /// needsPerson, and also when the tool says only a person may approve this call (personOnly).
+    bool needsPerson(const std::string& tool, const json& args) const;
 
     struct Options {
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
@@ -93,6 +95,8 @@ public:
         std::vector<std::string> workspaceRoots;
         // Private user-owned scratch folder in temp (gaia-scratch-<hash>); false for no-folder chats.
         bool scratchDir = true;
+        // The Agent UI session of a chat open in GAIA desktop: the browser tools drive its pane.
+        std::string uiSession;
         bool fullAccess = false;
         // Approvals are answered by a switch, not a person (a headless run, MCP, serve). A shell
         // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
@@ -331,6 +335,12 @@ protected:
     void wireSkillToolHost();
     /// Register run_python, run by GAIA's Python tool host, when this install has one.
     void wirePythonTool();
+    /// The browser-pane skill's tools, served by the browser host for a chat open in GAIA desktop.
+    std::vector<std::string> startPaneTools(const Skill& skill);
+    std::vector<std::string> registerPaneTools(const Skill& skill, const json& listed);
+    void stopPaneTools();
+    /// Whether a browser call needs the user's OK, by the browser host's answer; asks when it can't tell.
+    void gateBrowserTool(ToolInfo& info, const std::string& tool);
     std::string getSystemPrompt() const override;
     std::string getSystemPromptTail() const override { return systemContext(); }
 
@@ -661,6 +671,7 @@ private:
     std::unique_ptr<SkillLibrary> skills_;
     std::unique_ptr<SkillToolHost> skillToolHost_;  // after skills_, so it stops first
     std::unique_ptr<SkillToolHost> pythonToolHost_;  // GAIA's own Python tools, and /skills add
+    std::vector<std::string> paneTools_;              // the browser-pane skill's tools, while it is loaded
     std::mutex fenceMu_;  // guards fencedCalls_
     // Shell calls workspace mode let through unasked, by their arguments: each runs sandboxed.
     std::map<std::string, std::deque<std::vector<std::string>>> fencedCalls_;

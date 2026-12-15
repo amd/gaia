@@ -922,6 +922,7 @@ private:
             o.workspaceRoots.assign(roots.begin(), roots.end());
         }
         o.workspaceRoots.insert(o.workspaceRoots.end(), s.approved.begin(), s.approved.end());
+        o.uiSession = s.id;  // the relay names the Agent UI's own chat, which the browser pane attaches to
         // As gaiacpp -p applies the same flags.
         o.webTools = !(s.noWeb || opts_.noWeb);
         o.webOff = s.noWeb || opts_.noWeb;
@@ -1085,7 +1086,7 @@ private:
         }
         // An MCP server chooses its tools' names: hidden characters are coded before a person reads one.
         const std::string shownTool = visible(tool, Shown::Name);
-        const bool personOnly = s.agent ? s.agent->needsPerson(tool) : needsPersonToApprove(tool);
+        const bool personOnly = s.agent ? s.agent->needsPerson(tool, args) : needsPersonToApprove(tool);
         if (s.bypass.load() && !personOnly) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {

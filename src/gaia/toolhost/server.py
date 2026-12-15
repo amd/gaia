@@ -23,10 +23,11 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional, TextIO
 
+from gaia.agents.base.tool_grants import BROWSER_PANE_SKILL
+
 #: Skills whose tools drive the Python agent itself, with what they would need.
 #: gaiacpp names them as not yet available instead of loading half a skill.
 NEEDS_FULL_AGENT: Dict[str, str] = {
-    "browser-pane": "the live browser pane",
     "calendar": "a connected calendar account",
     "send-email": "a connected mailbox",
 }
@@ -296,6 +297,11 @@ class ToolHost:
             raise _Refused(
                 f"Skill '{skill.name}' was captured, not installed, and its code "
                 "stays off until it is promoted. Its instructions still apply."
+            )
+        if skill.name == BROWSER_PANE_SKILL:
+            raise _Refused(
+                f"Skill '{skill.name}' drives GAIA desktop's browser pane, so the "
+                "browser host (--builtin browser) serves its tools."
             )
         if skill.name in NEEDS_FULL_AGENT:
             raise _Refused(

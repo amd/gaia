@@ -581,7 +581,7 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
             : "";
     const std::string unchecked = shell ? agent_.shellApprovalNote(command) : "";
     // Only a person may approve it (a question went unanswered this turn): no mode answers for them.
-    const bool personOnly = agent_.needsPerson(tool);
+    const bool personOnly = agent_.needsPerson(tool, args);
     auto note = [this](const std::string& line) {
         std::lock_guard<std::mutex> logLock(logMutex_);
         log() << "[gaiacpp] " << line << std::endl;

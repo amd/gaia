@@ -85,6 +85,8 @@ public:
     struct BuiltinRequest {
         int timeoutSec = 0;      // 0 = the options' timeoutSec
         bool cancellable = true;  // false: Stop doesn't end a request (one that must finish, like a cleanup)
+        // Sent again, with its last params, whenever the host restarts: state the host must keep.
+        bool resendOnRestart = false;
     };
 
     /// Send `method` to `python -m gaia.toolhost --builtin <builtin>` for GAIA itself and return
@@ -96,6 +98,8 @@ public:
     nlohmann::json requestBuiltin(const std::string& builtin, const std::string& method, const nlohmann::json& params) {
         return requestBuiltin(builtin, method, params, BuiltinRequest{});
     }
+    /// Stop sending `method` again when the builtin's host restarts (see resendOnRestart).
+    void forgetRequest(const std::string& builtin, const std::string& method);
 
 private:
     struct Host;

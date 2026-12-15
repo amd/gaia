@@ -416,50 +416,42 @@
       "skill": "slide-decks"
     },
     "browser_batch": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "browser-pane"
     },
     "browser_dialog": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "browser-pane"
     },
     "browser_eval": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "browser-pane"
     },
     "browser_logs": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "browser-pane"
     },
     "browser_press": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "browser-pane"
     },
     "browser_screenshot": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "browser-pane"
     },
     "browser_tabs": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "browser-pane"
     },
     "browser_viewport": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "browser-pane"
     },
@@ -512,8 +504,7 @@
       "skill": "slide-decks"
     },
     "dev_server": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "browser-pane"
     },
