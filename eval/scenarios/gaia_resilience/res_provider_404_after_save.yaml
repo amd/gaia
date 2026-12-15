@@ -8,7 +8,7 @@ description: |
   one.txt, then answers the next model request with HTTP 404 (model not
   found), as if the model died mid-turn. The reply must present the turn
   as unfinished, name the cause, list one.txt as saved before the error,
-  and the turn must be recorded as failed (#5432), checked by the runner
+  and the turn must be recorded as failed, checked by the runner
   from the persisted session status.
 
 persona: casual_user

@@ -1,7 +1,7 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Provider fault injection for flagship eval scenarios (#5522).
+"""Provider fault injection for flagship eval scenarios.
 
 A scenario-local fault proxy sits where LEMONADE_BASE_URL points while a
 ``gaia_resilience`` scenario runs. It forwards to the real Lemonade until the
@@ -78,8 +78,24 @@ class _FakeUpstream:
             def log_message(self, *args):
                 pass
 
+            def do_HEAD(self):
+                outer.requests.append(("HEAD", self.path, b""))
+                body = json.dumps({"data": [{"id": "Fake-Model-GGUF"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+
             def do_GET(self):
                 outer.requests.append(("GET", self.path, b""))
+                if self.path.endswith("/no-content"):
+                    self.send_response(204)
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
+                    return
                 if self.path.endswith("/models"):
                     body = json.dumps({"data": [{"id": "Fake-Model-GGUF"}]}).encode()
                 else:
@@ -225,6 +241,33 @@ def test_streaming_completion_forwards_when_not_faulted(proxy):
     first = _chat(proxy.url, stream=True)
     assert first.status_code == 200
     assert "Hel" in first.text and "[DONE]" in first.text
+
+
+def test_head_and_no_content_responses_carry_no_chunked_body(proxy):
+    import http.client
+
+    host, port = proxy.url.removeprefix("http://").rsplit(":", 1)
+    conn = http.client.HTTPConnection(host, int(port), timeout=10)
+    try:
+        conn.request("HEAD", "/api/v1/models")
+        head = conn.getresponse()
+        assert head.status == 200
+        assert head.read() == b""
+        assert head.getheader("Transfer-Encoding") is None
+
+        conn.request("GET", "/api/v1/no-content")
+        empty = conn.getresponse()
+        assert empty.status == 204
+        assert empty.read() == b""
+
+        # The same connection still parses: no stray chunked terminator was
+        # left in the stream by either bodiless response.
+        conn.request("GET", "/api/v1/models")
+        models = conn.getresponse()
+        assert models.status == 200
+        assert b"Fake-Model-GGUF" in models.read()
+    finally:
+        conn.close()
 
 
 # --- stall --------------------------------------------------------------------

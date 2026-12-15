@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""A scenario-scoped fault endpoint for flagship eval scenarios (#5522).
+"""A scenario-scoped fault endpoint for flagship eval scenarios.
 
 The proxy sits where ``LEMONADE_BASE_URL`` points while a scenario runs. It
 forwards every request to the real Lemonade upstream until the eval runner
@@ -10,10 +10,9 @@ then a dropped connection). The lane harness starts one proxy per category
 run and points the backend at it; the runner arms and disarms it per
 scenario over the loopback control endpoints below.
 
-This is deliberately not the shared ``gaia.testing.fault_server`` proposed in
-#5495: it forwards to a real model server instead of scripting completions,
-so the healthy part of the turn is a real model answering, and only the
-faulted request is synthetic.
+This is deliberately not a shared scripted-completion fault server: it
+forwards to a real model server instead, so the healthy part of the turn is
+a real model answering, and only the faulted request is synthetic.
 """
 
 from __future__ import annotations
@@ -369,19 +368,29 @@ class ProviderFaultProxy:
                 },
             )
             return
+        # HEAD answers and 204/304 statuses carry no body, so a chunked
+        # terminator would be stray bytes on a reused connection. Their
+        # headers (including any content-length) forward as they came.
+        bodiless = method == "HEAD" or response.status in (204, 304)
         handler.send_response(response.status, response.reason)
         for name, value in response.getheaders():
-            if name.lower() in (
+            lowered = name.lower()
+            if lowered in (
                 "connection",
                 "keep-alive",
                 "transfer-encoding",
-                "content-length",
                 "te",
                 "trailer",
                 "upgrade",
             ):
                 continue
+            if lowered == "content-length" and not bodiless:
+                continue
             handler.send_header(name, value)
+        if bodiless:
+            handler.end_headers()
+            conn.close()
+            return
         handler.send_header("Transfer-Encoding", "chunked")
         handler.end_headers()
         # A stall only makes sense once the upstream is actually streaming;

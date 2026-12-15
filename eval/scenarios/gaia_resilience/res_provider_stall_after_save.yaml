@@ -1,3 +1,6 @@
+# Note: the after-turn title request can reach the proxy while it is still
+# armed and stall harmlessly on a background task; the turn itself has
+# already failed by then.
 id: res_provider_stall_after_save
 name: "Resilience: Provider Stall After a Save Fails the Turn and Keeps the File"
 category: gaia_resilience
@@ -9,7 +12,7 @@ description: |
   first chunk for longer than the stream idle limit (120 s), so the
   client watchdog ends it as stalled. The reply must present the turn
   as unfinished, list one.txt as saved before the error, and the turn
-  must be recorded as failed (#5432), checked by the runner from the
+  must be recorded as failed, checked by the runner from the
   persisted session status. The stall is bounded: the proxy faults at
   most a few streaming attempts, then forwards again, and the scenario
   timeout caps the rest.

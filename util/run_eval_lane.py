@@ -260,13 +260,23 @@ def start_fixture_server(hub_dir: Path):
 def start_provider_fault_proxy(env: dict):
     """Start the provider fault proxy and point *env* at it.
 
-    The proxy forwards to the Lemonade server *env* already names (or the
-    default port) until a scenario arms it, so pointing the backend at it
-    changes nothing for scenarios that do not fault the provider. Returns
-    the proxy, whose ``url`` the runner reads from ``GAIA_PROVIDER_FAULT_URL``.
+    The proxy forwards to the Lemonade server *env* names until a scenario
+    arms it, so pointing the backend at it changes nothing for scenarios
+    that do not fault the provider. Returns the proxy, whose ``url`` the
+    runner reads from ``GAIA_PROVIDER_FAULT_URL``. Only the fault-proxy path
+    needs the upstream named: there is no guessed default port, because a
+    guessed address would silently point the whole lane at a proxy whose
+    upstream is wrong or absent.
     """
+    upstream = (env.get("LEMONADE_BASE_URL") or "").strip()
+    if not upstream:
+        raise SystemExit(
+            "gaia_resilience starts a provider fault proxy in front of "
+            "Lemonade, but LEMONADE_BASE_URL is not set, so there is no "
+            "upstream to forward to. Set LEMONADE_BASE_URL to your running "
+            "Lemonade (for example http://127.0.0.1:13305) and re-run."
+        )
     module = _load_provider_fault()
-    upstream = env.get("LEMONADE_BASE_URL") or "http://127.0.0.1:13305"
     proxy = module.ProviderFaultProxy(upstream)
     proxy.start()
     env[module.PROVIDER_FAULT_URL_ENV] = proxy.url
