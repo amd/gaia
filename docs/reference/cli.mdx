@@ -413,8 +413,11 @@ actionable error rather than run silently. For an unattended run you trust, set
 ```bash
 # CI / batch use only — the model can then run shell commands and other gated
 # tools without asking. Every approval is logged with the tool name.
-GAIA_AUTO_APPROVE_TOOLS=1 gaia -p "Summarize README.md"
+GAIA_AUTO_APPROVE_TOOLS=1 gaiapy -p "Summarize README.md"
 ```
+
+Only the Python agent reads this variable. With `gaia -p`, which runs `gaiacpp`, pass
+`--dangerously-skip-permissions` instead.
 
 A `.env` file cannot set this variable; it must come from the real process
 environment, so a project directory can never switch off your prompts.
