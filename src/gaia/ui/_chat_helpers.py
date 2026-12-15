@@ -89,6 +89,7 @@ from gaia.ui.sidecar.profiles import (
 from gaia.ui.turn_changes import TurnRecording
 from gaia.utils import awake_clock as _awake_clock
 from gaia.utils.awake_clock import AwakeClockError
+from gaia.utils.file_lock import replace_retrying
 from gaia.utils.markdown_text import strip_markdown_links
 
 from . import followups
@@ -514,7 +515,7 @@ def _save_owned_models() -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(sorted(_owned_models())), encoding="utf-8")
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
     except OSError as exc:
         logger.warning("Could not record the Agent UI's loaded models: %s", exc)
 
