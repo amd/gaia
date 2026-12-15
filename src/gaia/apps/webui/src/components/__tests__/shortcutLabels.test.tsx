@@ -34,13 +34,13 @@ describe('shortcut labels', () => {
     it('show ⌘ on macOS', () => {
         onPlatform('MacIntel');
         render(<GeneralSettings />);
-        expect(shortcutList()).toEqual(['⇧⌘O', '⌘K', '⌘B', '⌘,', '⌘/', 'Enter', '⇧Enter', '↑', 'Esc']);
+        expect(shortcutList()).toEqual(['⇧⌘O', '⌘K', '⌘B', '⌘,', '⌘/', 'F1', 'Enter', '⇧Enter', '↑', 'Esc']);
     });
 
     it('show Ctrl on Windows and Linux', () => {
         onPlatform('Win32');
         render(<GeneralSettings />);
-        expect(shortcutList()).toEqual(['Ctrl+Shift+O', 'Ctrl+K', 'Ctrl+B', 'Ctrl+,', 'Ctrl+/', 'Enter', 'Shift+Enter', '↑', 'Esc']);
+        expect(shortcutList()).toEqual(['Ctrl+Shift+O', 'Ctrl+K', 'Ctrl+B', 'Ctrl+,', 'Ctrl+/', 'F1', 'Enter', 'Shift+Enter', '↑', 'Esc']);
     });
 
     it('show ⌘N / Ctrl+N for New chat in the desktop app', () => {

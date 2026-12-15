@@ -34,6 +34,7 @@ ROTATION: tuple[tuple[str, str], ...] = (
     ("claude-nightly-audit.yml", "code audit (correctness, docs, tests, features)"),
     ("claude-security-audit.yml", "security audit"),
     ("claude-weekly-doc-walkthrough.yml", "doc walkthrough"),
+    ("claude-guide-drift.yml", "app guide drift"),
 )
 
 EPOCH = date(1970, 1, 1)

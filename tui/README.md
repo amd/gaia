@@ -45,7 +45,7 @@ and a dark GAIA colour scheme). Its Start menu and desktop shortcuts open that
 profile when Windows Terminal is installed. Without Windows Terminal they run
 `gaia-cli` in the default console. Uninstalling removes the profile and the fonts
 it added. See the
-[Terminal UI guide](https://amd-gaia.ai/docs/guides/tui#installing) for
+[Terminal UI guide](https://amd-gaia.ai/docs/guides/tui/getting-started#install-in-detail) for
 exactly what it writes.
 
 ### Or download the binary directly
@@ -113,7 +113,7 @@ The first start after an update to a final release opens the chat with a short
 the update skipped) and a link to the full notes. It shows once, shared with the
 desktop app's What's new list, and never after a release candidate, a dev build or a
 fresh install. See the
-[Terminal UI guide](https://amd-gaia.ai/docs/guides/tui#3-chat).
+[Terminal UI guide](https://amd-gaia.ai/docs/guides/tui/chat#after-an-update).
 
 Colours adapt to your terminal automatically. Some terminals never answer that
 query (SSH, tmux, a CI log) — if the screen comes out hard to read, force it:

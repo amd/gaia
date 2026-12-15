@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Write a compact, bounded summary of what merged to main since this audit last ran.
 
-Each audit now runs every third night, so a lens starting cold re-derives "what
+Each audit now runs every fourth night, so a lens starting cold re-derives "what
 changed" from scratch, spends turns on it, and still misses the PR that fixed the
 thing it is about to file. This does it once, deterministically, before any
 Claude call: first-parent commits on main since the commit the audit's last

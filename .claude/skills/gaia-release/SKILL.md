@@ -99,7 +99,7 @@ These map to [CLAUDE.md](../../../CLAUDE.md). Re-read them whenever this skill r
 
    If the requested version doesn't match the rubric, **stop and surface the mismatch**: *"You asked for `v<requested>` (patch). I see N feat commits since `<prev>` including `<one or two examples>` — this looks minor-shaped. Continue as patch, or bump to `v<suggested>`?"* Do not silently proceed.
 
-   **Check the desktop app guide covers what's shipping:** every `feat` commit that adds something a desktop app user can see needs a section in `docs/guides/agent-ui/` and a line on its features page (`maintaining-agent-ui-guide` skill). Add what's missing in the release PR.
+   **Check the app guides cover what's shipping:** every `feat` commit that adds something a user can see needs a section and a features-page line in that app's guide: `docs/guides/agent-ui/` for the desktop app, `docs/guides/tui/` for the terminal app (`maintaining-app-guides` skill). Add what's missing in the release PR.
 
 2. **Read recent release notes for structure only** — frontmatter shape, section headings, PR-link format. Take **length and tone from *Notes format* below, not from the files**: [v0.21.1](../../../docs/releases/v0.21.1.mdx) is the model at 267 narrative words, while v0.22.0 (1705) and v0.23.0 (1119) were flagged in review as too much text in too-blocky a form — they are the regression this section exists to prevent.
 

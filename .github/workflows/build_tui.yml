@@ -44,6 +44,7 @@ on:
       - 'src/gaia/agents/base/model_switch.py'
       - 'cpp/agents/gaiacpp/main.cpp'
       - 'docs/guides/tui.mdx'
+      - 'docs/guides/tui/**'
       - 'docs/reference/cli.mdx'
       # Nothing else runs pre-release on these — the PE check this job invokes,
       # and the installers that package the binaries it builds.
@@ -110,6 +111,7 @@ on:
       - 'src/gaia/agents/base/model_switch.py'
       - 'cpp/agents/gaiacpp/main.cpp'
       - 'docs/guides/tui.mdx'
+      - 'docs/guides/tui/**'
       - 'docs/reference/cli.mdx'
       # Nothing else runs pre-release on these — the PE check this job invokes,
       # and the installers that package the binaries it builds.

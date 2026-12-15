@@ -14,7 +14,7 @@ Testing a whole release or RC rather than one change? Use the
 `testing-agent-ui-release` skill; it runs this review on every screen it touches.
 
 A change users can see also needs its user guide section: see the
-`maintaining-agent-ui-guide` skill.
+`maintaining-app-guides` skill.
 
 ## 1. Run the checks
 

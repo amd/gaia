@@ -55,13 +55,25 @@
             ]
           },
           {
+            "group": "Terminal app",
+            "pages": [
+              "guides/tui",
+              "guides/tui/getting-started",
+              "guides/tui/features",
+              "guides/tui/chat",
+              "guides/tui/commands",
+              "guides/tui/models",
+              "guides/tui/permissions",
+              "guides/tui/settings"
+            ]
+          },
+          {
             "group": "Python Framework",
             "pages": [
               "guides/install",
               "setup",
               "quickstart",
               "guides/mobile",
-              "guides/tui",
               "guides/memory",
               {
                 "group": "User Guides",

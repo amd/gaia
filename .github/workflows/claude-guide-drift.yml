@@ -1,0 +1,445 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# Catches app changes that shipped without their user guide. CLAUDE.md asks every
+# change a user can see to update its app's guide in the same PR (the
+# maintaining-app-guides skill), and REVIEW.md flags a miss, but a merged miss stays
+# missed: GAIA then answers "how do I … in GAIA?" (app_help) and the desktop app's
+# offline guide from pages that don't describe the feature.
+#
+# Each turn reads the PRs merged since this workflow's last successful rotation run
+# that touched the desktop app (src/gaia/apps/webui/src, src/gaia/ui, main.cjs,
+# preload.cjs) or the terminal app (tui/), checks each user-visible change against
+# the matching guide and its features page, and opens ONE pull request that fills
+# the gaps. Nothing missing: only the job summary. Never one issue per gap.
+#
+# WHY A PR, NOT AN ISSUE: the fix is a docs edit the skill fully specifies, and a
+# reviewer reads a diff faster than a list. It follows the auto-fix split in
+# claude.yml: the Claude job holds a read-only token and only edits files; the
+# workflow commits them and bundles the branch; `publish` (no Claude, write token)
+# re-checks the bundle from scratch with scripts/audit/guide_drift.py, refuses any
+# file that isn't an existing guide page, adds the help catalogs and in-app guide that
+# `rebuild` (no Claude, read-only token) regenerated, pushes `guide-drift/<run id>` and
+# opens the PR. A human reviews and merges it; nothing here merges.
+#
+# ONE PR AT A TIME: while a guide-drift PR is open, a turn checks nothing and its
+# `publish` job is skipped, so the window does not move and the next turn after the
+# PR closes covers everything since. The window is the run history (audit_history.py
+# window --success-job publish), the same carry-over the other audits use. The window
+# moves when the PR opens, so gaps in a PR closed without merging are not proposed
+# again: reopen that PR, or fix those pages by hand.
+#
+# CADENCE: every fourth night, dispatched by claude-audit-rotation.yml. No cron of its
+# own (a contract test enforces it). Run by hand with `gh workflow run
+# claude-guide-drift.yml -f dry_run=true` to see what it would open.
+#
+# MODEL / AUTH: AUDIT_MODEL and the same quota gate and OAuth-preferred wiring as the
+# other audits (weekly-audit-patterns skill). One Claude job, --max-turns 80.
+#
+# CI ON THE PR: a PR opened with GITHUB_TOKEN starts no workflows, the same as
+# auto-fix's. The PR body says so; a maintainer starts CI by closing and reopening it.
+
+name: Claude Guide Drift
+run-name: ${{ inputs.rotation_night && format('Claude Guide Drift — rotation night {0}', inputs.rotation_night) || 'Claude Guide Drift' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      rotation_night:
+        # Set only by claude-audit-rotation.yml. Marks this run (via run-name) as a
+        # rotation night, the only runs scripts/audit/audit_history.py counts as history.
+        description: "Internal: set by claude-audit-rotation.yml. Leave empty."
+        default: ""
+      dry_run:
+        # Opens nothing: the summary says which gaps it found and links the edits.
+        description: "Check and edit, but push and open nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: claude-guide-drift
+  cancel-in-progress: false
+
+env:
+  AUDIT_MODEL: claude-opus-5-5
+  BRANCH: guide-drift/${{ github.run_id }}
+  HANDOVER: /tmp/guide-drift
+  # Everything util/build_app_help.py and util/build_app_guide.py write.
+  GENERATED: >-
+    src/gaia/agents/tools/app_help_sections.py
+    cpp/agents/gaiacpp/app_help_data.inc
+    tests/fixtures/app_help_cases.json
+    src/gaia/apps/webui/src/guide/guide.generated.json
+
+jobs:
+  # Window, worklist, one-open-PR check, and the quota gate, before any Claude call.
+  preflight:
+    if: github.repository == 'amd/gaia'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read        # this workflow's own run history
+      pull-requests: read  # merged PR titles/bodies, and any open guide-drift PR
+    outputs:
+      skip: ${{ steps.scope.outputs.skip }}
+      claude_account: ${{ steps.claude_account.outputs.account }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the window and the worklist
+        id: scope
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          open=$(gh pr list --repo "$REPO" --state open --limit 1000 \
+            --json number,headRefName,isCrossRepository,author \
+            --jq '[.[] | select((.headRefName | startswith("guide-drift/")) and (.isCrossRepository | not) and .author.login == "app/github-actions") | .number] | first // empty')
+          if [ -n "$open" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### App guide drift"
+              echo ""
+              echo "Guide-drift PR #$open is still open, so nothing was checked. The next turn after it closes covers everything merged since the last turn that published."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The window opens at the last rotation run whose publish job succeeded, so a
+          # failed turn, or one held back by an open PR, is covered by the next.
+          python3 scripts/audit/audit_history.py window --repo "$REPO" \
+            --workflow claude-guide-drift.yml --mode normal --success-job publish \
+            > "$RUNNER_TEMP/window.txt"
+          base_sha=$(sed -n 's/^base_sha=//p' "$RUNNER_TEMP/window.txt")
+          echo "### App guide drift" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/audit/guide_drift.py scope --repo "$REPO" --base-sha "$base_sha" \
+            --fallback-days 7 --out guide-worklist.md --summary "$GITHUB_STEP_SUMMARY" \
+            | tee "$RUNNER_TEMP/scope.txt"
+          count=$(sed -n 's/^count=//p' "$RUNNER_TEMP/scope.txt")
+          if [ "$count" = "0" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "No app changes merged in the window, so there is nothing to check." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload the worklist
+        if: steps.scope.outputs.skip == 'false'
+        uses: actions/upload-artifact@v7
+        with:
+          name: guide-worklist
+          path: guide-worklist.md
+          if-no-files-found: error
+
+      - name: Pick the Claude account
+        id: claude_account
+        if: steps.scope.outputs.skip == 'false'
+        uses: ./.github/actions/claude-credential
+        with:
+          primary-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          secondary-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY }}
+          model: ${{ env.AUDIT_MODEL }}
+          what: "Tonight's guide-drift check"
+          quota-note: "Nothing was started; the next turn covers everything since the last one that published."
+
+  # Claude reads the worklist and edits guide pages. Read-only token: it commits
+  # nothing and pushes nothing. The steps after it commit and bundle the edits.
+  drift:
+    name: drift
+    needs: preflight
+    if: >-
+      github.repository == 'amd/gaia' && !cancelled() &&
+      needs.preflight.result == 'success' && needs.preflight.outputs.skip == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the worklist
+        uses: actions/download-artifact@v8
+        with:
+          name: guide-worklist
+          path: ${{ env.HANDOVER }}
+
+      - name: Record the base commit
+        id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Check the guides against the merged changes
+        id: claude
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
+        with:
+          # Prefer subscription OAuth, fall back to API key — see claude.yml "Authentication".
+          anthropic_api_key: ${{ needs.preflight.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ needs.preflight.outputs.claude_account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          # A rotation dispatch is actored by github-actions; a hand dispatch by a person.
+          allowed_bots: "github-merge-queue,github-actions"
+          prompt: |
+            You check that GAIA's two app user guides describe what recently shipped, and
+            fill the gaps by editing the guide pages.
+
+            REPO: ${{ github.repository }}
+            RUN LOG: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            ## First actions
+            1. Read `CLAUDE.md` ("How You Communicate", and "A UI change isn't done until
+               someone has looked at it").
+            2. Read `.claude/skills/maintaining-app-guides/SKILL.md`. It says which guide
+               and page each kind of change belongs on, how a section is written, the
+               features-page entry a new feature gets, and the MDX rules. Follow it exactly.
+            3. Read `${{ env.HANDOVER }}/guide-worklist.md`: the merged changes to check,
+               with the app each touched and the guide pages each already changed.
+
+            ## For each entry
+            - Read what changed (`git show <sha> -- <path>`, `gh pr view <n>`) until you
+              can say what a user now sees or does differently, if anything.
+            - Not user-visible (refactor, tests, internal plumbing, a log line): skip it.
+            - User-visible: find where the matching guide should describe it. Desktop app
+              → `docs/guides/agent-ui.mdx`, `docs/guides/agent-ui/*.mdx`. Terminal app →
+              `docs/guides/tui.mdx`, `docs/guides/tui/*.mdx`. A new feature also needs its
+              entry on that app's features page. If the guide already says it correctly,
+              it is covered.
+            - A gap: edit the page. Check the label against the app's own strings
+              (`src/gaia/apps/webui/src/i18n/locales/en.ts`, or the string in `tui/`).
+              Describe what the code does on main now, not what the PR body promised.
+            - A guide sentence the change made false is a gap too: correct it.
+
+            ## Limits
+            - Edit only existing pages under `docs/guides/agent-ui*` and `docs/guides/tui*`.
+              Never create, rename or delete a page or a `##`/`###` heading, and never
+              touch any other file; the publish step refuses the whole PR if you do.
+              A change that needs a new page goes in the report as "needs a new page".
+            - No images: screenshots need the app running. Say in the PR body which
+              sections would benefit from one.
+            - Do not run the generators, git commit, push or open a PR: the workflow does.
+            - Never name the model, assistant or tool that wrote this, anywhere.
+
+            ## Output — write these files, then stop
+            1. `${{ env.HANDOVER }}/report.md` — ALWAYS, even when nothing is missing. It
+               goes to the job summary, NOT to an issue. One tally line (checked /
+               covered / filled / not user-visible / needs a new page), then one line per
+               entry: `#<n> <title> — <verdict>`, with the page you edited for a fill.
+            2. Only if you edited a page: `${{ env.HANDOVER }}/pr-body.md`, the body of
+               the PR that carries your edits. Plain words first (CLAUDE.md "How You
+               Communicate" and "PR Descriptions"): one short paragraph on which app
+               features users could not read about and now can. Then
+               `## Test plan` with checkboxes a reviewer can run (the pages to open in
+               `cd docs && npx mint dev`, labels to compare with the app). Then a
+               `<details><summary>🔍 Technical details</summary>` block (blank line after
+               `</summary>`) listing each PR covered and the section that now
+               describes it. Mention each PR as `#<n>` so it links.
+
+            DRY RUN: ${{ inputs.dry_run && 'yes — nothing will be pushed, but edit and report exactly as on a real run' || 'no' }}
+          claude_args: |
+            --max-turns 80
+            --model ${{ env.AUDIT_MODEL }}
+            --allowedTools Read,Grep,Glob,Bash,Edit,Write
+            --disallowedTools Agent,Task
+
+      - name: Publish the report to the job summary
+        if: always()
+        run: |
+          if [ -s "$HANDOVER/report.md" ]; then
+            cat "$HANDOVER/report.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No report was written, so the check did not finish." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Model output goes only to files; this step trusts nothing it wrote. The
+      # publish job re-checks the bundle from scratch.
+      - name: Commit and bundle the edits
+        id: commit
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ ! -s "$HANDOVER/report.md" ]; then
+            echo "::error title=Guide drift did not finish::Claude wrote no report, so nothing says which changes were checked."
+            exit 1
+          fi
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ ! -s "$HANDOVER/pr-body.md" ]; then
+            echo "::error title=Guide drift wrote no PR body::Claude edited pages but wrote no $HANDOVER/pr-body.md."
+            exit 1
+          fi
+          echo "docs(guides): describe app changes the guides missed" > "$HANDOVER/pr-title.txt"
+          git checkout -b "$BRANCH"
+          git add -A
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "docs(guides): describe app changes the guides missed" \
+                     -m "Filled by the scheduled guide-drift check: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          python3 scripts/audit/guide_drift.py package --branch "$BRANCH" --base "$BASE_SHA" \
+            --meta-dir "$HANDOVER" --out "$RUNNER_TEMP/guide-drift"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the edits
+        if: steps.commit.outputs.changed == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: guide-drift
+          path: ${{ runner.temp }}/guide-drift
+          if-no-files-found: error
+          retention-days: 7
+
+  # No Claude and no write token: rebuilding the catalogs imports GAIA, so its
+  # packages are installed here and never in the job that can push.
+  rebuild:
+    name: rebuild
+    needs: drift
+    if: >-
+      github.repository == 'amd/gaia' && !cancelled() &&
+      needs.drift.result == 'success' && needs.drift.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Download the edits
+        uses: actions/download-artifact@v8
+        with:
+          name: guide-drift
+          path: ${{ runner.temp }}/guide-drift
+
+      # Only existing guide pages may change, so checking the branch out changes no
+      # code: the generators below are the drift job's checkout of main, which may be
+      # a few commits behind main by now.
+      - name: Check the edits and rebuild the catalogs
+        run: |
+          set -euo pipefail
+          python3 scripts/audit/guide_drift.py verify --branch "$BRANCH" \
+            --dir "$RUNNER_TEMP/guide-drift" --main-ref origin/main
+          git checkout "$BRANCH"
+          python3 -m pip install -e .
+          python3 util/build_app_help.py
+          python3 util/build_app_guide.py
+          python3 util/check_doc_links.py --internal-only
+          mkdir "$RUNNER_TEMP/generated"
+          cp --parents $GENERATED "$RUNNER_TEMP/generated"
+
+      - name: Upload the rebuilt catalogs
+        uses: actions/upload-artifact@v7
+        with:
+          name: guide-drift-generated
+          path: ${{ runner.temp }}/generated
+          if-no-files-found: error
+          retention-days: 7
+
+  # No Claude here. The only job with a write token: it checks the bundle again, takes
+  # only the GENERATED files from `rebuild`, pushes the branch and opens the PR.
+  # Its success is what moves the window (audit_history.py --success-job publish).
+  publish:
+    name: publish
+    needs: [preflight, drift, rebuild]
+    if: >-
+      github.repository == 'amd/gaia' && !cancelled() && needs.drift.result == 'success' &&
+      (needs.drift.outputs.changed != 'true' || needs.rebuild.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # push guide-drift/<run id>
+      pull-requests: write   # open the PR
+    steps:
+      - name: Nothing to open
+        if: needs.drift.outputs.changed != 'true'
+        run: echo "Every user-visible change in the window is in its guide; no PR opened." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout main
+        if: needs.drift.outputs.changed == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Download the edits
+        if: needs.drift.outputs.changed == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: guide-drift
+          path: ${{ runner.temp }}/guide-drift
+
+      - name: Download the rebuilt catalogs
+        if: needs.drift.outputs.changed == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: guide-drift-generated
+          path: ${{ runner.temp }}/generated
+
+      - name: Check the edits and add the rebuilt catalogs
+        if: needs.drift.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          python3 scripts/audit/guide_drift.py verify --branch "$BRANCH" \
+            --dir "$RUNNER_TEMP/guide-drift" --main-ref origin/main
+          git checkout "$BRANCH"
+          for f in $GENERATED; do
+            cp "$RUNNER_TEMP/generated/$f" "$f"
+          done
+          if [ -n "$(git status --porcelain)" ]; then
+            git add -- $GENERATED
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -m "docs(guides): regenerate the app-help catalogs and in-app guide"
+          fi
+
+      - name: Push the branch and open the PR
+        if: needs.drift.outputs.changed == 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          open=$(gh pr list --repo "$REPO" --state open --limit 1000 \
+            --json number,headRefName,isCrossRepository,author \
+            --jq '[.[] | select((.headRefName | startswith("guide-drift/")) and (.isCrossRepository | not) and .author.login == "app/github-actions") | .number] | first // empty')
+          if [ -n "$open" ]; then
+            echo "::error title=Guide-drift PR already open::#$open opened while this run worked; these edits were not pushed. The next turn re-checks the same window."
+            exit 1
+          fi
+          {
+            cat "$RUNNER_TEMP/guide-drift/pr-body.md"
+            echo ""
+            echo "Opened by the scheduled guide-drift check ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). CI does not start on its own for this PR: close and reopen it to run the checks."
+          } > "$RUNNER_TEMP/pr-body.md"
+          git push origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
+          url=$(gh pr create --repo "$REPO" --base main --head "$BRANCH" \
+            --title "docs(guides): describe app changes the guides missed" --body-file "$RUNNER_TEMP/pr-body.md")
+          echo "Opened $url to fill the guide gaps." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dry run
+        if: needs.drift.outputs.changed == 'true' && inputs.dry_run == true
+        run: |
+          {
+            echo "DRY RUN: would open a PR from \`$BRANCH\` changing:"
+            echo ""
+            git diff --stat origin/main..HEAD | sed 's/^/    /'
+          } >> "$GITHUB_STEP_SUMMARY"

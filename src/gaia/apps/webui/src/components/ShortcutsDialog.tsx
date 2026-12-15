@@ -30,6 +30,7 @@ export const SHORTCUTS: ReadonlyArray<ShortcutEntry> = [
     { label: 'shortcuts.sidebar', keys: 'Mod+B' },
     { label: 'shortcuts.settings', keys: 'Mod+,' },
     { label: 'shortcuts.sheet', keys: 'Mod+/' },
+    { label: 'shortcuts.guide', keys: 'F1' },
     { label: 'shortcuts.browserPane', keys: 'Mod+Shift+B', desktopOnly: true },
     { label: 'shortcuts.send', keys: 'Enter' },
     { label: 'shortcuts.newLine', keys: 'Shift+Enter' },

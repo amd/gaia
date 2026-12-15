@@ -1089,6 +1089,27 @@ for (const locale of ['en', 'ar']) {
     });
 }
 
+for (const locale of ['en', 'ar']) {
+    test(`the user guide opens from the sidebar and reads in English (${locale})`, async ({ page }) => {
+        await open(page, '', locale);
+        await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /دليل المستخدم/ : 'User guide' }).click();
+        const guide = page.locator('.guide-modal');
+        await expect(guide).toBeVisible();
+        await guide.locator('.guide-nav button').nth(4).click();
+        await guide.locator('.guide-accordion summary').first().click();
+        await shot(page, `guide-${locale}`);
+        // A chat answer's <details> styles once leaked in: accordion titles in orange monospace.
+        const fonts = await guide.evaluate((el) => {
+            const summary = el.querySelector('.guide-accordion summary') as HTMLElement;
+            const body = el.querySelector('.guide-article .md-p') as HTMLElement;
+            return [getComputedStyle(summary).fontFamily, getComputedStyle(body).fontFamily];
+        });
+        expect(fonts[0]).toBe(fonts[1]);
+        await expect(guide.locator('article')).toHaveAttribute('dir', 'ltr');
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 const LONG_TITLES = {
     latin: 'My own typed question Give me a banana bread recipe with walnuts and brown butter',
     arabic: 'سؤالي الذي كتبته بنفسي أعطني وصفة خبز الموز مع الجوز والزبدة البنية',

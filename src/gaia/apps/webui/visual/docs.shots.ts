@@ -108,6 +108,15 @@ test('settings', async ({ page }) => {
     await shot(page, 'settings');
 });
 
+test('user guide', async ({ page }) => {
+    await open(page);
+    await page.getByRole('button', { name: 'User guide' }).click();
+    const guide = page.getByRole('dialog', { name: 'User guide' });
+    await guide.getByRole('navigation').getByRole('button', { name: 'Getting started' }).click();
+    await expect(guide.getByRole('heading', { level: 1 })).toHaveText('Getting started');
+    await shot(page, 'user-guide');
+});
+
 // Setup's screens, in the order a new user meets them.
 const SETUP_SHOTS: Record<string, string> = {
     'check-found': 'setup-check',

@@ -8,9 +8,10 @@ description: The GAIA terminal UI (gaia-cli) — how to build it, launch it with
 Two manuals carry the detail. **Read the matching one before touching the
 TUI** — both are written from verified runs, not from reading the source.
 
-- **[User manual](../../../docs/guides/tui.mdx)** (`docs/guides/tui.mdx`) —
-  install, the setup gate and what each row means, choosing where inference
-  runs, day-to-day use, the permission prompt, troubleshooting.
+- **[User guide](../../../docs/guides/tui.mdx)** (`docs/guides/tui.mdx`, the
+  overview, and the pages under `docs/guides/tui/`) — install and the setup gate
+  (`getting-started.mdx`), every feature (`features.mdx`), chat, commands and keys,
+  models, permissions and cost, settings and troubleshooting. `/guide` opens it.
 - **[Developer manual](../../../docs/reference/tui-dev.mdx)**
   (`docs/reference/tui-dev.mdx`) — the three-process architecture, building,
   the full control-API reference, pty allocation, logs and traces, and running
@@ -49,6 +50,9 @@ is the short list worth carrying in your head.
    a working chat model still blocks on the ~300 MB
    `user.embeddinggemma-300m-GGUF`, while the row says "Several GB".
    `gaia init --check` names the exact missing id.
+
+A `tui/` change a user can see or do also updates the terminal app guide
+(`docs/guides/tui.mdx`, `docs/guides/tui/`): follow the `maintaining-app-guides` skill.
 
 ## Before reporting a TUI bug
 

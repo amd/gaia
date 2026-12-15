@@ -37,7 +37,7 @@ name: Claude Security Audit
 run-name: ${{ inputs.rotation_night && format('Claude Security Audit — rotation night {0}', inputs.rotation_night) || 'Claude Security Audit' }}
 
 on:
-  # No cron of its own: claude-audit-rotation.yml dispatches this every third night
+  # No cron of its own: claude-audit-rotation.yml dispatches this every fourth night
   # (one proactive audit a night, 10:13 UTC = 03:13 PDT / 02:13 PST). Running every
   # audit every night spent the Claude weekly cap mid-week.
   workflow_dispatch:

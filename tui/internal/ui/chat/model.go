@@ -2014,6 +2014,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	case "/help":
 		return m, func() tea.Msg { return ToggleHelpMsg{} }
 
+	case "/guide":
+		return m.openGuide()
+
 	case "/copy":
 		return m.startMessagePick()
 

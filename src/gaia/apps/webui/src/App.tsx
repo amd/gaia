@@ -69,6 +69,7 @@ import type { SetupCheck, StartCard } from './types';
 const MemoryDashboard = lazy(() => import('./components/MemoryDashboard').then((m) => ({ default: m.MemoryDashboard })));
 const UsageDashboard = lazy(() => import('./components/UsageDashboard').then((m) => ({ default: m.UsageDashboard })));
 const ScheduleManager = lazy(() => import('./components/ScheduleManager').then((m) => ({ default: m.ScheduleManager })));
+const GuideView = lazy(() => import('./components/GuideView').then((m) => ({ default: m.GuideView })));
 const DocumentLibrary = lazy(() => import('./components/DocumentLibrary').then((m) => ({ default: m.DocumentLibrary })));
 const FileBrowser = lazy(() => import('./components/FileBrowser').then((m) => ({ default: m.FileBrowser })));
 const MobileAccessModal = lazy(() => import('./components/MobileAccessModal').then((m) => ({ default: m.MobileAccessModal })));
@@ -164,6 +165,7 @@ function App() {
     const showMemoryDashboard = useChatStore((s) => s.showMemoryDashboard);
     const showUsageDashboard = useChatStore((s) => s.showUsageDashboard);
     const showSchedules = useChatStore((s) => s.showSchedules);
+    const guideOpen = useChatStore((s) => s.guide !== null);
     const sidebarOpen = useChatStore((s) => s.sidebarOpen);
     const sidebarCollapsed = useChatStore((s) => s.sidebarCollapsed);
     const setSidebarOpen = useChatStore((s) => s.setSidebarOpen);
@@ -826,6 +828,11 @@ function App() {
     const [showShortcuts, setShowShortcuts] = useState(false);
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
+            if (e.key === 'F1' && !e.ctrlKey && !e.metaKey && !e.altKey && !isModalOpen()) {
+                e.preventDefault();
+                useChatStore.getState().openGuide();
+                return;
+            }
             const mod = e.ctrlKey || e.metaKey;
             if (!mod) return;
             // Behind a dialog these would act on a screen the user can't see; only the sheet's own key still closes it.
@@ -1083,6 +1090,7 @@ function App() {
             {!showMemoryDashboard && !showSchedules && <ArtifactPane />}
 
             {showSchedules && <Suspense fallback={null}><ScheduleManager /></Suspense>}
+            {guideOpen && <Suspense fallback={null}><GuideView /></Suspense>}
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}
             {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={startChatOrHold} /></Suspense>}
             {showNotificationPanel && (

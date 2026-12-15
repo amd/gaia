@@ -10,7 +10,7 @@
 # per dimension, then files ONE issue per DEFECT.
 #
 # NAMING: the FILENAME still says nightly (it is referenced from docs, skills and tests);
-# the display name is "Claude Code Audit" since it now runs every third night. The
+# the display name is "Claude Code Audit" since it now runs every fourth night. The
 # `weekly-audit` LABEL keeps its name deliberately — it is a PROVENANCE label ("a
 # proactive Claude audit filed this"), shared with claude-weekly-doc-walkthrough.yml, so
 # it names no cadence. Nothing depends on the label's spelling any more: dedup reads the
@@ -33,7 +33,7 @@
 # Filing a bookkeeping issue per run accumulated 19 of them in the tracker with nothing
 # actionable in any of them.
 #
-# CADENCE: every third night, dispatched by claude-audit-rotation.yml (one proactive
+# CADENCE: every fourth night, dispatched by claude-audit-rotation.yml (one proactive
 # audit a night). Run by hand any time with `gh workflow run claude-nightly-audit.yml`.
 #
 # MODES (resolved by scripts/audit/audit_history.py from this workflow's own history):
@@ -41,10 +41,10 @@
 #            turn lost to the Claude usage limit is covered by the next one instead of
 #            silently skipped. Skips a turn with no commits.
 #   deep   — whole-codebase latent-debt sweep whenever the last successful deep sweep is
-#            over 8 days old: every third turn (~9 days), and the very next turn after a
+#            over 8 days old: every third turn (~12 days), and the very next turn after a
 #            deep sweep fails. Also used when there is no usable history or the gap
 #            exceeds 7 days. Interval-based on purpose: a weekday rule ("Sunday") would
-#            land on this audit's night only once in 21 days.
+#            land on this audit's night only once in 28 days.
 #
 # QUOTA GATE: preflight probes Claude once before any lens starts. On the usage limit the
 # run stops there with the account and reset time in the job summary (5 of 10 nights in
@@ -91,7 +91,7 @@
 # Claude Max subscription pool, so there is no per-run dollar cost — only shared quota.
 #
 # COST CEILING: 4 dimension jobs (--max-turns 150) + 1 synthesis job (--max-turns 100) =
-# a known per-run ceiling, paid every third night. Measured October 2026: ~$10 of
+# a known per-run ceiling, paid every fourth night. Measured October 2026: ~$10 of
 # API-equivalent subscription usage on a normal turn, ~$30 on a deep sweep. The
 # since-last-success window and skip-if-empty are what keep that affordable. This shares one
 # Max subscription pool with the security audit and doc walkthrough (the other rotation
@@ -111,7 +111,7 @@ name: Claude Code Audit
 run-name: ${{ inputs.rotation_night && format('Claude Code Audit — rotation night {0}', inputs.rotation_night) || 'Claude Code Audit' }}
 
 on:
-  # No cron of its own: claude-audit-rotation.yml dispatches this every third night
+  # No cron of its own: claude-audit-rotation.yml dispatches this every fourth night
   # (one proactive audit a night, 10:13 UTC = 03:13 PDT / 02:13 PST). Running every
   # audit every night spent the Claude weekly cap mid-week.
   workflow_dispatch:
@@ -205,7 +205,7 @@ jobs:
           set -euo pipefail
           # From this workflow's own history, not the clock: the window opens at the last
           # rotation run that SUCCEEDED, and a whole-codebase sweep runs whenever the last
-          # successful one is over 8 days old (every third turn at a 3-night cadence; a
+          # successful one is over 8 days old (every third turn at a 4-night cadence; a
           # failed deep turn is retried on the next). See scripts/audit/audit_history.py.
           python3 scripts/audit/audit_history.py window \
             --repo "${{ github.repository }}" --workflow claude-nightly-audit.yml \

@@ -34,6 +34,7 @@ type paletteCommand struct {
 var paletteCommands = []paletteCommand{
 	{"/help", "Show the keyboard shortcuts and commands panel"},
 	{"/clear", "Clear this conversation"},
+	{guideCommand, "Open the user guide in your browser"},
 	{"/memory", "View this agent's memory"},
 	{"/full-access", "Run every tool without asking first — shows a warning before it turns on"},
 	{"/workspace", "Edit and run commands in this folder without asking, sandboxed — /workspace always trusts it"},

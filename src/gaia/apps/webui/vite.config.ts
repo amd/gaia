@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, searchForWorkspaceRoot } from 'vite';
 import react from '@vitejs/plugin-react';
 import { readFileSync } from 'fs';
 import { createRequire } from 'module';
@@ -40,6 +40,8 @@ export default defineConfig({
     },
     server: {
         port: 5174,
+        // The in-app user guide imports its pictures from docs/images/agent-ui.
+        fs: { allow: [searchForWorkspaceRoot(process.cwd()), resolve(__dirname, '../../../../docs/images/agent-ui')] },
         proxy: {
             '/api': {
                 target: 'http://localhost:4200',

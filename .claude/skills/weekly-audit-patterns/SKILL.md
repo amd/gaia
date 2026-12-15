@@ -1,6 +1,6 @@
 ---
 name: "weekly-audit-patterns"
-description: "The non-obvious invariants of GAIA's proactive Claude audits: the one-audit-a-night rotation (claude-audit-rotation.yml) over the code audit (claude-nightly-audit.yml), security audit and doc walkthrough; the quota gate and since-last-success carry-over; the two-key dedup scheme (cluster_key per defect, dedup_key per location) and closed-duplicate redirect that keep one defect from becoming N issues; the four code-audit dimensions and which owns the Fail-Loudly check; the missed-bug-classes doc the prompts read; and the `bug`-label → auto-fix promotion path. Read before editing any of those workflows, changing cadence, changing how findings are filed/deduped, or adding an audit or a dimension."
+description: "The non-obvious invariants of GAIA's proactive Claude audits: the one-audit-a-night rotation (claude-audit-rotation.yml) over the code audit (claude-nightly-audit.yml), security audit, doc walkthrough and app-guide drift check; the quota gate and since-last-success carry-over; the two-key dedup scheme (cluster_key per defect, dedup_key per location) and closed-duplicate redirect that keep one defect from becoming N issues; the four code-audit dimensions and which owns the Fail-Loudly check; the missed-bug-classes doc the prompts read; and the `bug`-label → auto-fix promotion path. Read before editing any of those workflows, changing cadence, changing how findings are filed/deduped, or adding an audit or a dimension."
 ---
 
 # Proactive Audit Patterns
@@ -11,6 +11,14 @@ audit `.github/workflows/claude-nightly-audit.yml` (display name "Claude Code Au
 Walkthrough"). The code audit fans out one read-only Claude job per dimension and files
 **one issue per defect**. Everything in `claude.yml` is reactive. These are the
 invariants a future editor will otherwise break.
+
+A fourth rotation slot, `claude-guide-drift.yml`, is not an audit that files findings:
+it checks merged app changes against the user guides (the `maintaining-app-guides`
+skill) and opens **one PR** with the missing sections. It shares the rotation, quota
+gate, model and carry-over below, but not the dedup, synthesis or read-only rules. It
+writes the way auto-fix does: Claude holds a read-only token, and a job with no Claude
+re-checks the bundle (`scripts/audit/guide_drift.py verify`, existing guide pages only)
+before pushing. While its PR is open, later turns check nothing and the window waits.
 
 > **Naming:** filenames keep their history (`nightly`, `weekly`) because docs, skills,
 > tests and the dispatcher reference them; the display names are cadence-neutral. Two
@@ -32,7 +40,7 @@ invariants a future editor will otherwise break.
 `claude-audit-rotation.yml` fires once at 10:13 UTC (03:13 PDT / 02:13 PST; only
 10:00–11:00 UTC is inside 2–4am Pacific in both seasons) and dispatches **one** audit:
 `days since 1970-01-01 mod len(ROTATION)` in `scripts/audit/audit_rotation.py`. Each audit
-therefore runs every third night. Keyed on the epoch day so it never resets at a month or
+therefore runs every fourth night. Keyed on the epoch day so it never resets at a month or
 year end. **Adding an audit = append it to `ROTATION`** and give it a `rotation_night`
 input plus the `run-name` the others use: `scripts/audit/audit_dispatch.py` confirms
 the dispatch by finding that run-name, so an audit without it fails every night and files a
@@ -265,8 +273,8 @@ promotion was a manual step, 0 of 367 audit issues reached auto-fix.
 Three limits are deliberate. **At most 5 issues a run**, 🔴 first, because a fix can take 100
 Opus turns from the pool whose weekly limit forced the rotation; the rest are named in the
 job summary, and adding `bug` by hand still starts auto-fix. **Only new issues**, never the
-backlog, so one run cannot start dozens of fixes. **No PR-creation code in the audits, and
-no merging:** a human still reviews every PR. A `documentation`/`tests` label alone does
+backlog, so one run cannot start dozens of fixes. **No PR-creation code in the issue-filing audits
+(only the guide-drift check opens one), and no merging:** a human still reviews every PR. A `documentation`/`tests` label alone does
 NOT trigger auto-fix; route promotions through `bug`.
 
 ## Cost & safety invariants
@@ -285,7 +293,7 @@ NOT trigger auto-fix; route promotions through `bug`.
   rate limit. If you re-parallelize, expect a token spike that can trip that limit.
 - **Skip-if-empty**: a normal-mode turn exits in `preflight` before any Claude call when
   nothing merged since the last successful run. Deep mode never skips.
-- **Cadence**: every third night via `claude-audit-rotation.yml` (above). Measured October
+- **Cadence**: every fourth night via `claude-audit-rotation.yml` (above). Measured October
   2026, API-equivalent: code audit ~$10 a normal turn / ~$30 deep, security ~$10, walkthrough
   ~$7 per guide (10 guides a turn).
 - **Modes**: `normal` = everything merged since the last successful rotation run; `deep` =
@@ -293,8 +301,8 @@ NOT trigger auto-fix; route promotions through `bug`.
   third turn, and the very next turn after a deep sweep fails), or when there is no usable
   history or the gap exceeds 7 days. The lens job is named `audit (<dim>, <mode>)` so the
   history can tell a past deep sweep from a normal one.
-  ⚠️ Never key deep mode off a weekday or day-of-month: at a 3-night cadence "Sunday" lands
-  on this audit's night once in 21 days, and a day-of-month test once ran seven consecutive
+  ⚠️ Never key deep mode off a weekday or day-of-month: at a 4-night cadence "Sunday" lands
+  on this audit's night once in 28 days, and a day-of-month test once ran seven consecutive
   deep sweeps.
 - **Read-only**: dimension + synthesis jobs run `--allowedTools Read,Grep,Glob,Bash` —
   no Edit/Write, never install or run repo code (same rule as `claude.yml` review jobs).
