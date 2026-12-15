@@ -1553,11 +1553,16 @@ std::optional<std::set<int>> pagesWithImages(const std::string& path) {
     return pages;
 }
 
+// No program on this PC draws PDF pages.
+struct PageDrawerMissing : std::runtime_error {
+    PageDrawerMissing() : std::runtime_error("pdftoppm is not installed (it comes with poppler)") {}
+};
+
 // One page drawn as a PNG, its longer side 1600 px, the size the Python agent's vision path uses.
 Image renderPdfPage(const std::string& path, int page) {
     const std::string pdftoppm = popplerCommand("pdftoppm");
 #ifdef _WIN32
-    if (pdftoppm.empty()) throw std::runtime_error("pdftoppm is not installed (it comes with poppler)");
+    if (pdftoppm.empty()) throw PageDrawerMissing();
 #endif
     const ShellSafePath safe(path);
     std::error_code ec;
@@ -1581,9 +1586,7 @@ Image renderPdfPage(const std::string& path, int page) {
         shellLine(pdftoppm + " -png -scale-to 1600 -f " + n + " -l " + n + " -singlefile " +
                   detail::shellQuote(safe.str()) + " " + detail::shellQuote(prefix.string())),
         120000);
-    if (r.exitCode == 127 || r.exitCode == 9009) {
-        throw std::runtime_error("pdftoppm is not installed (it comes with poppler)");
-    }
+    if (r.exitCode == 127 || r.exitCode == 9009) throw PageDrawerMissing();
     if (r.exitCode != 0 || !fs::is_regular_file(png, ec)) {
         throw std::runtime_error("pdftoppm could not draw the page: " + r.stderr_output.substr(0, 200));
     }
@@ -1833,12 +1836,17 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPdfWithImages(con
     // Unknown (no pdfimages, or it failed) reads every page short of text, as the Python agent does.
     const std::optional<std::set<int>> withImages = pagesWithImages(path);
     std::vector<std::pair<int, std::string>> pages;
+    bool canDraw = true;
+    std::vector<int> undrawn;  // blank pages that may be scans, on a PC that can't draw them
     for (size_t i = 0; i < texts.size(); ++i) {
         const int page = static_cast<int>(i) + 1;
         std::string text = texts[i];
         const size_t first = text.find_first_not_of(" \t\r\n");
         const size_t textLength = first == std::string::npos ? 0 : text.find_last_not_of(" \t\r\n") - first + 1;
-        if (textLength < kImagePageTextLimit && (!withImages || withImages->count(page))) {
+        const bool maybeScan = textLength < kImagePageTextLimit && (!withImages || withImages->count(page));
+        if (maybeScan && !canDraw) {
+            if (blank(text)) undrawn.push_back(page);
+        } else if (maybeScan) {
             try {
                 const std::string seen = readPage_(renderPdfPage(path, page), page);
                 if (!blank(seen)) {
@@ -1848,6 +1856,10 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPdfWithImages(con
                 }
             } catch (const PageReadStopped&) {
                 throw;
+            } catch (const PageDrawerMissing&) {
+                // Asked once per file; a page with text of its own is not reported.
+                canDraw = false;
+                if (blank(text)) undrawn.push_back(page);
             } catch (const std::exception& e) {
                 // A page with some text keeps it; only a blank one is lost.
                 report.warnings.push_back("Page " + std::to_string(page) + " was not read from its image: " +
@@ -1855,6 +1867,15 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPdfWithImages(con
             }
         }
         if (!blank(text)) pages.emplace_back(page, std::move(text));
+    }
+    if (!undrawn.empty()) {
+        const std::string which = undrawn.size() == 1
+                                      ? "Page " + std::to_string(undrawn.front()) + " has"
+                                      : std::to_string(undrawn.size()) + " pages (the first is page " +
+                                            std::to_string(undrawn.front()) + ") have";
+        report.warnings.insert(report.warnings.begin(),
+                               which + " no text and may be scanned; reading a scanned page needs poppler: " +
+                                   PageDrawerMissing().what());
     }
     if (pages.empty()) {
         if (report.warnings.empty()) throw std::runtime_error(noTextLayer(path));

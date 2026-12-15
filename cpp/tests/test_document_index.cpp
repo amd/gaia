@@ -64,6 +64,8 @@ struct NoPdftotextOnPath {
 
 const fs::path kNorthwind =
     fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "northwind_annual_report.pdf";
+// Three pages of text, the first and last under 200 characters.
+const fs::path kSupplierAudit = fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "supplier_audit.pdf";
 // One page that is only a picture of an invoice: no text layer.
 const fs::path kScannedInvoice =
     fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "scanned_invoice.pdf";
@@ -455,6 +457,10 @@ TEST(DocumentIndexTest, WithoutPopplerAPageReaderKeepsTextPagesAndSaysWhatAScanN
     IndexReport report;
     EXPECT_GT(idx.indexFile(kNorthwind.string(), &report), 50u);
     EXPECT_TRUE(report.imagePages.empty());
+    EXPECT_TRUE(report.warnings.empty()) << report.warnings.front();
+    // Its first and last pages hold a few lines each: text enough, and nothing to report.
+    EXPECT_GE(idx.indexFile(kSupplierAudit.string(), &report), 1u);
+    EXPECT_TRUE(report.warnings.empty()) << "a short page of text is not a scan: " << report.warnings.front();
     const auto hits = idx.query("Reservoir B usable storage capacity", 3);
     ASSERT_FALSE(hits.empty());
     EXPECT_EQ(hits[0].chunk.page, 7);
@@ -466,7 +472,8 @@ TEST(DocumentIndexTest, WithoutPopplerAPageReaderKeepsTextPagesAndSaysWhatAScanN
         FAIL() << "reading the text layer needs no extra program";
     } catch (const std::runtime_error& e) {
         const std::string why = e.what();
-        for (const char* part : {"reading its scanned pages as images failed", "pdftoppm is not installed"}) {
+        for (const char* part : {"reading its scanned pages as images failed", "Page 1 has no text",
+                                 "pdftoppm is not installed"}) {
             EXPECT_NE(why.find(part), std::string::npos) << part << " in: " << why;
         }
     }
