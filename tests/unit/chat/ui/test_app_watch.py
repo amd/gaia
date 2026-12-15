@@ -46,11 +46,17 @@ def test_fires_once_the_app_exits(sleeper):
         stop.set()
 
 
-def test_an_app_already_gone_ends_the_backend_at_once():
+def test_an_app_already_gone_ends_the_backend_at_once(monkeypatch):
     proc = subprocess.Popen(_SLEEP)
     pid = proc.pid
     proc.kill()
     proc.wait()
+
+    # A busy runner can hand the freed pid to a new process at once.
+    def no_such_process(p):
+        raise psutil.NoSuchProcess(p)
+
+    monkeypatch.setattr(psutil, "Process", no_such_process)
     gone = threading.Event()
     assert app_watch.watch_app(pid, gone.set, poll_seconds=0.05) is None
     assert gone.is_set()
