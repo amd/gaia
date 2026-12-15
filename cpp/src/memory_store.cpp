@@ -1214,6 +1214,16 @@ bool messageAsks(std::string text, const std::regex& verb) {
     return false;
 }
 
+// A whole-memory wipe, not one fact: "forget my address" or "delete the temp files" must still ask.
+bool asksToForgetEverything(const std::string& userText) {
+    static const std::regex verb(
+        R"(\bforget\s+(?:about\s+)?(?:everything|all)\b)"
+        R"(|\b(?:erase|delete|wipe|clear|remove)\s+(?:all\s+(?:of\s+)?)?(?:(?:my|your|the)\s+)?(?:whole\s+|entire\s+)?(?:memor(?:y|ies)|data)\b)"
+        R"(|\b(?:erase|delete|wipe|clear|remove)\s+everything\s+(?:you\s+)?(?:know|remember|have\s+(?:saved|stored))\b)",
+        std::regex::icase);
+    return messageAsks(userText, verb);
+}
+
 }  // namespace
 
 bool MemoryStore::asksToForget(const std::string& userText) {
@@ -2023,7 +2033,8 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         "for one topic use forget. Cannot be undone.";
     forgetEverything.parameters = {};
     forgetEverything.policy = ToolPolicy::CONFIRM;
-    if (userText) forgetEverything.needsConfirm = [userText](const json&) { return !asksToForget(userText()); };
+    if (userText)
+        forgetEverything.needsConfirm = [userText](const json&) { return !asksToForgetEverything(userText()); };
     forgetEverything.callback = [this, writesAllowed](const json&) -> json {
         if (writesAllowed && !writesAllowed()) {
             return {{"status", "skipped"},
