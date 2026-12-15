@@ -1228,7 +1228,7 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.resolveConfirmationDecision(msg)
 
 	case confirmActionResultMsg:
-		word := "denied"
+		word := "declined by you"
 		if msg.Approved {
 			word = "approved"
 		}
@@ -1239,7 +1239,7 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
-			Content: sanitizeErrorText(fmt.Sprintf("could not deliver the %s decision for '%s': %v", word, msg.Action, msg.err)),
+			Content: sanitizeErrorText(fmt.Sprintf("could not deliver the decision (%s) for '%s': %v", word, msg.Action, msg.err)),
 		})
 		m.updateViewport()
 		return m, nil
