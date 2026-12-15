@@ -2365,10 +2365,13 @@ TEST(GaiaAgentTest, AMisspelledWorkingFolderIsCorrectedNotAskedAbout) {
     EXPECT_TRUE(asked.empty()) << "the user was asked about " << asked.front();
     EXPECT_FALSE(fs::exists(fs::u8path(typo)));
 
-    // A real folder elsewhere is still a question for the user.
-    agent.toolRegistry().executeTool("file_write",
-                                     json{{"path", (elsewhere.path / "a.txt").generic_u8string()}, {"content", "x"}});
+    // A real folder elsewhere is still a question for the user, and a no says where work can go on.
+    json no = agent.toolRegistry().executeTool(
+        "file_write", json{{"path", (elsewhere.path / "a.txt").generic_u8string()}, {"content", "x"}});
     EXPECT_EQ(asked.size(), 1u);
+    EXPECT_NE(no.dump().find("You can still use"), std::string::npos) << no.dump();
+    EXPECT_NE(json(no).dump().find(json(w.path.u8string()).dump().substr(1, 20)), std::string::npos)
+        << "names the working folder: " << no.dump();
 }
 
 TEST(GaiaAgentTest, ANamedFileNeverOpenedOrAScriptNeverRunIsSentBack) {

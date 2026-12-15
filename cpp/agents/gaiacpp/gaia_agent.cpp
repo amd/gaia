@@ -764,10 +764,16 @@ void GaiaAgent::registerTools() {
                 }
                 asked = out.askPath;
                 if (!askPathAccess_(asked)) {
+                    // Name where the model may work, or a small one takes the no as being locked out.
+                    std::string where;
+                    for (const auto& root : ws->roots()) where += (where.empty() ? "" : ", ") + root;
                     return "Refused: the user did not allow GAIA to use " + asked +
-                           ". Don't ask again or reach it another way this turn. Tell the user what you "
-                           "could not do without it. That no is for this turn only: if the user asks for it "
-                           "again in a later message, try again so they can be asked.";
+                           ". Don't ask again or reach it another way this turn." +
+                           (where.empty() ? "" : " You can still use " + where + ": if the files you need are "
+                                                 "there, carry on with them.") +
+                           " Otherwise tell the user what you could not do without it. That no is for this turn "
+                           "only: if the user asks for it again in a later message, try again so they can be "
+                           "asked.";
                 }
                 ws->addRoot(asked);
                 std::lock_guard<std::mutex> lock(turnListingMu_);
