@@ -467,11 +467,144 @@ TEST(HistoryFolding, AWindowTooSmallToSummarizeInDropsAsBefore) {
         cfg.contextSize = 4096;
         cfg.maxTokens = 1024;
     });
+    rig.mock.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"Gemma-4-E4B-it-GGUF",)"
+                       R"("recipe_options":{"ctx_size":4096}}]})");
     rig.turn("My locker code is 4719.");
     for (int i = 1; i <= 6; ++i) rig.turn(filler(i, 3000));
     EXPECT_EQ(summaryCalls(rig.mock), 0u);
     ASSERT_EQ(rig.warnings.size(), 1u);
     EXPECT_NE(rig.warnings[0].find("no longer sent to the model"), std::string::npos);
+}
+
+namespace {
+// Instructions of the flagship's size: about 60 KB, which is 15K tokens and not the 20K a third would make it.
+class LongPromptAgent : public FoldingAgent {
+public:
+    LongPromptAgent(const AgentConfig& cfg, size_t bytes) : FoldingAgent(cfg), bytes_(bytes) {}
+
+protected:
+    std::string getSystemPrompt() const override { return std::string(bytes_, 'p'); }
+
+private:
+    size_t bytes_;
+};
+
+void useLongPrompt(Rig& rig, size_t bytes = 60000) {
+    AgentConfig cfg = rig.agent->config();
+    cfg.contextSize = 32768;
+    cfg.maxTokens = 8192;
+    rig.agent = std::make_unique<LongPromptAgent>(cfg, bytes);
+    rig.agent->initForTest();
+    rig.agent->setOutputHandler(std::make_unique<NoticeConsole>(&rig.warnings, &rig.infos));
+}
+
+// The window the server says the model is loaded with; the mock's own answer is 16384.
+void loadedAt(Rig& rig, int window) {
+    rig.mock.setHealth(json{{"status", "ok"},
+                            {"all_models_loaded", json::array({{{"model_name", rig.agent->config().modelId},
+                                                                {"recipe_options", {{"ctx_size", window}}}}})}}
+                           .dump());
+}
+
+size_t lastTurnBytes(const bench::MockLlmServer& mock) {
+    const auto bodies = mock.receivedBodies();
+    for (auto it = bodies.rbegin(); it != bodies.rend(); ++it) {
+        if (isSummaryCall(*it)) continue;
+        size_t bytes = 0;
+        for (const auto& m : json::parse(*it)["messages"]) bytes += m.value("content", "").size() + 16;
+        return bytes;
+    }
+    return 0;
+}
+}  // namespace
+
+TEST(HistoryFolding, AFlagshipSizedPromptInA32KWindowStillLeavesRoomToSummarize) {
+    Rig rig;
+    useLongPrompt(rig);
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    for (int i = 1; i <= 12; ++i) {
+        host.turn(filler(i, 6000));
+        EXPECT_LE(lastTurnBytes(rig.mock) / 4, (32768u - 8192u) * 9 / 10) << "turn " << i << " outgrew its room";
+    }
+    EXPECT_GE(summaryCalls(rig.mock), 1u);
+    EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("\"My locker code is 4719.\""), std::string::npos);
+}
+
+TEST(HistoryFolding, AHostThatResendsTheWholeChatStillFitsAWindowTooSmallToSummarizeIn) {
+    Rig rig([](AgentConfig& cfg) {
+        cfg.contextSize = 4096;
+        cfg.maxTokens = 1024;
+    });
+    loadedAt(rig, 4096);
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    std::string cutAt;
+    size_t moved = 0;
+    for (int i = 1; i <= 16; ++i) {
+        host.turn(filler(i, 900));
+        EXPECT_LE(lastTurnBytes(rig.mock) / 3, 4096u - 1024u) << "turn " << i << " no longer fits the window";
+        const std::string first = firstUserOfLastTurn(rig.mock);
+        moved += first != cutAt ? 1 : 0;
+        cutAt = first;
+    }
+    EXPECT_EQ(summaryCalls(rig.mock), 0u);
+    ASSERT_EQ(rig.warnings.size(), 1u);
+    EXPECT_NE(rig.warnings[0].find("no longer sent to the model"), std::string::npos);
+    EXPECT_EQ(cutAt.rfind(hs::kHiddenTurnsNote, 0), 0u) << "the model is told turns are missing";
+    EXPECT_LT(moved, 7u) << "the cut holds for a few turns, so the prompt cache does too";
+    EXPECT_EQ(host.chat.size(), 34u) << "the host keeps every turn";
+}
+
+TEST(HistoryFolding, ASummaryOutlivesTurnsDroppedAfterTheWindowShrinks) {
+    Rig rig;
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    host.turn(rig.sized(0.6));
+    rig.mock.pushResponse(answer("- locker code 4719"));
+    host.turn(rig.sized(0.95, host.chat));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+
+    AgentConfig cfg = rig.agent->config();
+    cfg.contextSize = 5120;
+    cfg.maxTokens = 1024;
+    rig.agent->setConfig(cfg);
+    loadedAt(rig, 5120);
+    for (int i = 1; i <= 8; ++i) {
+        host.turn(filler(i, 1500));
+        EXPECT_NE(firstUserOfLastTurn(rig.mock).find("4719"), std::string::npos) << "the summary was lost at turn " << i;
+        EXPECT_LE(lastTurnBytes(rig.mock) / 3, 5120u - 1024u) << "turn " << i << " no longer fits the window";
+    }
+    EXPECT_EQ(summaryCalls(rig.mock), 1u);
+    EXPECT_FALSE(rig.warnings.empty()) << "turns had to go, or this proves nothing";
+}
+
+TEST(HistoryFolding, NothingIsDroppedWhileItFitsTheWindowTheModelIsLoadedWith) {
+    Rig rig([](AgentConfig& cfg) {
+        cfg.contextSize = 4096;
+        cfg.maxTokens = 1024;
+    });
+    loadedAt(rig, 65536);
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    for (int i = 1; i <= 6; ++i) host.turn(filler(i, 3000));
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock), "My locker code is 4719.");
+    EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+}
+
+TEST(HistoryFolding, TheServersCountIsLearnedEvenWhileTheGuessLeavesNoRoomToSummarize) {
+    Rig rig;
+    useLongPrompt(rig, 80000);  // guessed at 20K tokens, which leaves about 2K for history
+    HostChat host{rig};
+    json body = json::parse(answer("noted"));
+    body["usage"] = {{"prompt_tokens", 14000}, {"completion_tokens", 4}};
+    rig.mock.pushResponse(body.dump());
+    host.turn("My locker code is 4719.");
+    for (int i = 1; i <= 10; ++i) host.turn(filler(i, 6000));
+    EXPECT_GE(summaryCalls(rig.mock), 1u);
+    EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("\"My locker code is 4719.\""), std::string::npos);
 }
 
 TEST(HistoryFolding, AResumedSessionKeepsItsSummary) {
