@@ -1010,10 +1010,14 @@ NPU_BACKEND_INSTALL_TIMEOUT = 600  # seconds; the FastFlowLM release download
 # makes the first reply no faster.
 # An 8-bit KV cache takes half the GPU memory of the 16-bit default (0.5 GB at
 # 64K for Gemma-4-E4B, 2.5 GB at 262K for Qwen3.6-35B).
+# Per-layer tables (Gemma-4, Qwen4) are read from the model file as tokens need
+# them, not held in memory: Qwen4 11.9 GB of RAM to 0.6 GB, Gemma-4-E4B 1.9 GB
+# less GPU memory, same output and speed.
 # Args the user saved for the model in Lemonade win (users_llamacpp_args).
 CHAT_LLAMACPP_ARGS = (
     "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
-    "--ctx-checkpoints 16 --no-warmup --cache-type-k q8_0 --cache-type-v q8_0"
+    "--ctx-checkpoints 16 --no-warmup --cache-type-k q8_0 --cache-type-v q8_0 "
+    "--lazy-mode on"
 )
 #: Slots requests are pinned to (llama.cpp ``id_slot``). Left to LRU, a memory
 #: extraction landed on the conversation's slot and overwrote it, and the next
@@ -1032,12 +1036,14 @@ def full_model_server_on() -> bool:
     return harness_modes.current().on("full_model_server")
 
 
-#: llama.cpp also holds token-embedding tables in host RAM (2.2 GB for Gemma-4-E4B);
-#: on Vulkan they live on the GPU alone, which the fit check already charges.
-GPU_TOKEN_EMBD_ARGS = "--override-tensor token_embd=Vulkan0"
-#: Models whose per-layer token table is a single tensor larger than one Vulkan
-#: buffer may be (Qwen4's is 11.5 GB); llama-server can't start with it on the GPU.
-CPU_TOKEN_EMBD_MODELS = frozenset({"qwen4-35b-a3b-gguf"})
+#: llama.cpp holds the token table in host RAM; on Vulkan it lives on the GPU alone,
+#: which the fit check already charges. Anchored: per-layer tables stay off the GPU.
+GPU_TOKEN_EMBD_ARGS = "--override-tensor ^token_embd=Vulkan0"
+#: The unanchored form GAIA sent before, which also moved per-layer tables.
+_OLD_GPU_TOKEN_EMBD_ARGS = "--override-tensor token_embd=Vulkan0"
+#: GAIA's chat flags before per-layer tables were read on demand.
+_PREVIOUS_CHAT_ARGS = CHAT_LLAMACPP_ARGS.replace(" --lazy-mode on", "")
+_PREVIOUS_COMPACT_ARGS = COMPACT_LLAMACPP_ARGS.replace(" --lazy-mode on", "")
 
 
 def with_gpu_token_embd(args: str) -> str:
@@ -1067,12 +1073,14 @@ _GAIA_SAVED_CHAT_ARGS = frozenset(
         COMPACT_LLAMACPP_ARGS,
         with_gpu_token_embd(CHAT_LLAMACPP_ARGS),
         with_gpu_token_embd(COMPACT_LLAMACPP_ARGS),
+        _PREVIOUS_CHAT_ARGS,
+        _PREVIOUS_COMPACT_ARGS,
+        f"{_PREVIOUS_CHAT_ARGS} {_OLD_GPU_TOKEN_EMBD_ARGS}",
+        f"{_PREVIOUS_COMPACT_ARGS} {_OLD_GPU_TOKEN_EMBD_ARGS}",
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
         "--ctx-checkpoints 16",
-        with_gpu_token_embd(
-            "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
-            "--ctx-checkpoints 16"
-        ),
+        "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+        f"--ctx-checkpoints 16 {_OLD_GPU_TOKEN_EMBD_ARGS}",
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 1",
@@ -11170,11 +11178,8 @@ class LemonadeClient:
         ):
             backend = request_data.get("llamacpp_backend")
             if (
-                (backend is None or backend == "vulkan")
-                and model_name.lower().removeprefix("user.")
-                not in CPU_TOKEN_EMBD_MODELS
-                and self._token_tables_go_on_gpu(backend)
-            ):
+                backend is None or backend == "vulkan"
+            ) and self._token_tables_go_on_gpu(backend):
                 llamacpp_args = with_gpu_token_embd(llamacpp_args)
         if llamacpp_args:
             request_data["llamacpp_args"] = llamacpp_args

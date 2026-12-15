@@ -140,3 +140,28 @@ def test_cpp_lemonade_timeout_matches_python(name, python, owner):
         f"{CPP_LEMONADE} {name} {cpp} differs from "
         f"gaia.llm.lemonade_client.{owner} {python}; change both together."
     )
+
+
+def _cpp_string(name: str) -> str:
+    """A C++ ``const char*`` constant, its adjacent string literals joined."""
+    body = _only_match(CPP_LEMONADE, rf"{name}\s*=\s*((?:\s*\"[^\"]*\")+)\s*;")
+    return "".join(re.findall(r'"([^"]*)"', body))
+
+
+@pytest.mark.parametrize(
+    "name,python",
+    [
+        ("LEMONADE_CHAT_LLAMACPP_ARGS", "CHAT_LLAMACPP_ARGS"),
+        ("LEMONADE_COMPACT_LLAMACPP_ARGS", "COMPACT_LLAMACPP_ARGS"),
+        ("LEMONADE_GPU_TOKEN_EMBD_ARGS", "GPU_TOKEN_EMBD_ARGS"),
+    ],
+)
+def test_cpp_chat_flags_match_python(name, python):
+    # gaiacpp loads the chat model itself; a flag set that drifts loads it differently.
+    from gaia import harness_modes
+    from gaia.llm import lemonade_client
+
+    expected = getattr(lemonade_client, python, None) or getattr(harness_modes, python)
+    assert (
+        _cpp_string(name) == expected
+    ), f"{CPP_LEMONADE} {name} differs from gaia's {python}; change both together."
