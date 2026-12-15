@@ -66,7 +66,7 @@ image and read it. Cover the states, not just the happy one:
 ## 3. Other languages, when the change calls for it
 
 The UI ships English, German, Spanish (Latin America), Brazilian Portuguese and Arabic
-(`src/i18n/locales/`). English comes first; the other four share a lower priority, and
+(`src/gaia/apps/webui/src/i18n/locales/`). English comes first; the other four share a lower priority, and
 Arabic is not ahead of the rest. An ordinary fix needs no screenshots in any of them.
 Switch language in Settings → General and look by hand only when the change adds or
 reworks translations, touches layout direction (`dir`, logical CSS, `<bdi>`), or adds
