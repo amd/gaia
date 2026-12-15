@@ -454,7 +454,7 @@ export function DocumentLibrary() {
         setUploadStatus(t('docs.indexingFolder', { name: folderName }));
         try {
             // Top level only: a typed path like a home folder would otherwise index everything below it.
-            const result = await api.indexFolder(folder, false, currentSessionId);
+            const result = await api.indexFolder(folder, false);
             await attachIndexed(result.documents.map((d) => d.id).filter(Boolean), folderName);
             setFolderNotice(describeFolderResult(t, folderName, result));
             const data = await api.listDocuments();
@@ -475,7 +475,7 @@ export function DocumentLibrary() {
     const uploadFile = useCallback(async (filepath: string, filename: string) => {
         return runUpload(
             filename,
-            () => api.uploadDocumentByPath(filepath, currentSessionId),
+            () => api.uploadDocumentByPath(filepath),
             () => indexFolderPath(filepath, filename),
         );
     }, [runUpload, indexFolderPath, currentSessionId]);

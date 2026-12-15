@@ -234,7 +234,8 @@
         "enum": [
           "model",
           "auto",
-          "always"
+          "always",
+          "user"
         ],
         "title": "How",
         "type": "string"
@@ -6886,6 +6887,7 @@
       },
       "phase": {
         "enum": [
+          "starting",
           "reading",
           "embedding"
         ],

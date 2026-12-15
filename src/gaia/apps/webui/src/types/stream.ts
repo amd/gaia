@@ -28,7 +28,6 @@ export type StreamEventType =
     | 'needs_input' // Mid-run question (#2595) — answerable; the run blocks until POST /chat/user-input
     | 'policy_alert' // Governance policy blocked a tool
     | 'mcp_status'   // MCP server connection status update
-    | 'agent_created' // New agent created — triggers agent list refresh
     | 'followup_taken'    // The running turn took a message sent mid-turn
     | 'followup_returned' // The turn ended without taking these mid-turn messages
     | 'followup_unavailable' // The running turn can't take a message mid-turn
@@ -144,8 +143,6 @@ export interface StreamEvent {
         duration_seconds?: number;
         truncated?: boolean;
     };
-    /** Agent ID of the newly created agent (for agent_created events). */
-    agent_id?: string;
     /** Confirmation ID (for permission_request events). */
     confirm_id?: string;
     /** What "always allow" would grant for this call; absent means it is not offered. */

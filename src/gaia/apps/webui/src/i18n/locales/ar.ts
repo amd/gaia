@@ -3949,7 +3949,6 @@ const messages: Messages = {
     'model.restore.reason.not_downloaded': 'النموذج غير مُنزَّل',
     'banner.boot.check_server': 'جارٍ فحص خادم النماذج',
     'banner.boot.load_libraries': 'جارٍ تجهيز البحث في المستندات',
-    'banner.boot.load_model': 'جارٍ تحميل النموذج',
     'banner.boot.generic': 'جارٍ تجهيز GAIA',
     'banner.retry': 'إعادة المحاولة',
     'banner.backendError': 'ردّت الواجهة الخلفية لـ GAIA بخطأ ({error}).',

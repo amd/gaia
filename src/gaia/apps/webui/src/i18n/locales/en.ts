@@ -3957,7 +3957,6 @@ export const enMessages = {
     // Start-up steps, keyed by the backend's init_tasks[].step; the banner adds animated dots.
     'banner.boot.check_server': 'Checking the model server',
     'banner.boot.load_libraries': 'Getting document search ready',
-    'banner.boot.load_model': 'Loading the model',
     'banner.boot.generic': 'Getting GAIA ready',
     'banner.retry': 'Retry',
     'banner.backendSlow': 'GAIA is slow to answer.',
