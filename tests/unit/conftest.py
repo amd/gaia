@@ -175,6 +175,16 @@ def _no_failure_records(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_sidecar_preload(request, monkeypatch):
+    """A relayed turn's model load needs Lemonade; only its own tests run it."""
+    if request.node.get_closest_marker("sidecar_preload"):
+        return
+    from gaia.ui import _chat_helpers
+
+    monkeypatch.setattr(_chat_helpers, "_load_for_sidecar_turn", lambda *_a: None)
+
+
+@pytest.fixture(autouse=True)
 def _forget_crashed_loads(monkeypatch):
     """A load one test crashed must not be refused, unsent, in the next."""
     from gaia.llm import lemonade_client
@@ -534,6 +544,10 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers",
         "failure_records: save real problem reports (see _no_failure_records)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "sidecar_preload: run the relayed turn's model load (see _no_sidecar_preload)",
     )
 
 

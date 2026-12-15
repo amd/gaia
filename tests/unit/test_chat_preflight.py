@@ -747,6 +747,7 @@ def _sidecar_status(loaded):
     return client
 
 
+@pytest.mark.sidecar_preload
 @pytest.mark.parametrize("model", ["fireworks.deepseek-v4p1-flash", "hybrid", None, ""])
 def test_sidecar_turn_loads_nothing_for_a_cloud_or_hybrid_model(model):
     from gaia.ui._chat_helpers import _load_for_sidecar_turn
@@ -765,6 +766,7 @@ def test_sidecar_turn_loads_nothing_for_a_cloud_or_hybrid_model(model):
     load.assert_not_called()
 
 
+@pytest.mark.sidecar_preload
 def test_sidecar_turn_leaves_a_loaded_model_alone():
     from gaia.ui._chat_helpers import _load_for_sidecar_turn
 
@@ -776,6 +778,7 @@ def test_sidecar_turn_leaves_a_loaded_model_alone():
     load.assert_not_called()
 
 
+@pytest.mark.sidecar_preload
 def test_sidecar_turn_loads_an_unloaded_model_with_the_turn_watching():
     from gaia.ui._chat_helpers import _load_for_sidecar_turn
 

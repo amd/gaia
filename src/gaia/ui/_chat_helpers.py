@@ -5220,7 +5220,6 @@ def _load_for_sidecar_turn(model_id: Optional[str], sse_handler, cancel_event) -
     The sidecar would load it silently; loading here first says what the wait
     is. A model already loaded is left at its window: that is the sidecar's.
     """
-    from gaia.llm.hybrid import is_hybrid_model
     from gaia.llm.lemonade_client import LemonadeClient
 
     # Hybrid picks its model per turn inside the sidecar.
@@ -5926,8 +5925,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     # returns HERE, before the shared trunk below (which
                     # assumes a constructed in-process `agent` and calls
                     # `agent.process_query`/`_maybe_load_expected_model`).
-                    # The sidecar owns its own model lifecycle; nothing below
-                    # this branch may run for a sidecar turn.
+                    # The UI loads a missing local model first so the wait
+                    # shows; the sidecar owns everything after that, and
+                    # nothing below this branch may run for a sidecar turn.
                     logger.info(
                         "chat: relaying %s query (sidecar) for session %s",
                         agent_type,
