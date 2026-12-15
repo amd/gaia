@@ -73,8 +73,8 @@ def is_frozen() -> bool:
 # sys.path only for that import; the script's own path is set as CPython would.
 _SOURCE_LAUNCHER = (
     "import sys; "
-    f"sys.path[0] = {os.path.dirname(os.path.dirname(os.path.abspath(__file__)))!r}; "
-    "from gaiapy.python_runner import run_python_file; "
+    f"sys.path[0] = {os.path.dirname(os.path.abspath(__file__))!r}; "
+    "from gaia_python_runner import run_python_file; "
     "sys.path.pop(0); "
     "sys.exit(run_python_file(sys.argv[1:]))"
 )

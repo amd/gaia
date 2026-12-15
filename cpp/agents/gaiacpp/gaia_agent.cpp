@@ -201,6 +201,45 @@ std::string GaiaAgent::noToolsLeftWarning(const std::string& where) {
            " withhold every tool, so the agent can only answer in text. Check the names in each list.";
 }
 
+ToolInfo GaiaAgent::runPythonTool() {
+    ToolInfo info;
+    info.name = "run_python";
+    info.description =
+        "Run a Python snippet (`code`) or saved script (`path`). Every call starts a new interpreter: "
+        "nothing carries over. Long script: file_write it, run it by `path`, fix it with file_edit; never "
+        "send it twice. Runs from the working folder or a scratch folder: use absolute paths. Report numbers "
+        "from its output. `from gaia import <tool>` fails: call it directly as a tool. GAIA's own Python, no "
+        "pip: the standard library, and where installed pypdf, pypdfium2, docx, pptx, openpyxl, xlsxwriter, "
+        "reportlab, pandas, numpy and matplotlib; a run that lacks one says so.";
+    info.parameters = {
+        {"code", ToolParamType::STRING, false, "Python source to run; print() whatever you need back. Not with `path`."},
+        {"path", ToolParamType::STRING, false, "A saved .py file to run instead of `code`."},
+        {"args", ToolParamType::STRING, false, "Space-separated CLI arguments for the script at `path`."},
+        {"timeout", ToolParamType::INTEGER, false,
+         "Max seconds to run (default 120, max 1800). Raise it for big data jobs."},
+    };
+    info.policy = ToolPolicy::CONFIRM;  // as on the Python agent: code runs only once the user says so
+    info.onDemand = true;
+    return info;
+}
+
+void GaiaAgent::wirePythonTool() {
+    SkillToolHostOptions host;
+    host.python = SkillToolHost::pythonFromEnv();
+    if (host.python.empty()) return;  // no Python tool host in this install: run_python isn't offered
+    const auto ws = workspace_;
+    if (ws) host.folders = [ws] { return ws->roots(); };
+    host.cancelled = [this] { return isCancelled(); };
+    host.timeoutSec = 1800 + 60;  // run_python's own limit ends the run first; this catches a hung host
+    pythonToolHost_ = std::make_unique<SkillToolHost>(toolRegistry(), std::move(host));
+    const std::shared_ptr<ShellSession> shell = options_.shell;
+    pythonToolHost_->addBuiltin("python", runPythonTool(), [this, shell] {
+        // Where bash_execute would run, so a relative path means the same to both.
+        ShellSession& session = shell ? *shell : BashTools::defaultSession();
+        return json{{"gaia/working_directory", session.cwd()}, {"gaia/tool_names", toolRegistry().enabledTools()}};
+    });
+}
+
 void GaiaAgent::wireSkillToolHost() {
     // A loaded skill's own tools.py runs in GAIA's Python tool host, inside this run's folders.
     SkillToolHostOptions host;
@@ -1018,6 +1057,7 @@ void GaiaAgent::registerTools() {
         skillToolsRegistered_ = true;
     }
     if (skills_ && options_.skills) wireSkillToolHost();
+    wirePythonTool();
     // Finding and installing a skill is how the first one arrives, so these need none installed.
     if (skills_ && options_.skills) skills_->registerHubTools(toolRegistry(), [this] { skillsChanged(); });
     if (memory_) {

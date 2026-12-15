@@ -22,17 +22,14 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.chat_agent import (  # noqa: E402
-    ChatAgent,
-    ChatAgentConfig,
-    _python_script_run_context,
-)
+from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
 from gaia.agents.base.project_map import (  # noqa: E402
     AUTO_INDEX_ENV,
     PROJECT_ROOT_ENV,
 )
 from gaia.agents.base.tools import _TOOL_REGISTRY  # noqa: E402
+from gaia.agents.tools.python_tools import _python_script_run_context  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

@@ -10,6 +10,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <sstream>
 #include <string>
@@ -20,6 +21,7 @@
 #include <gaia/file_tools.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/local_only.h>
+#include <gaia/mcp_client.h>
 #include <gaia/media_tools.h>
 #include <gaia/memory_store.h>
 #include <gaia/planted_instructions.h>
@@ -27,6 +29,7 @@
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
+#include <gaia/skill_tool_host.h>
 #include <gaia/tool_registry.h>
 #include "path_utils.h"
 #include "support/env.h"
@@ -952,6 +955,9 @@ TEST(HarnessParityLedger, MatchesTheToolsARealAgentRegisters) {
     o.screenshots = true;
     o.transcribeModel = "Whisper-Tiny";
     o.imageModel = "SDXL-Turbo";
+    // run_python is offered where an install has a tool-host Python; it starts nothing until called.
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    hostPython.set("python3");
     GaiaAgent agent(cfgFor(mock), o);
     const ToolRegistry& tools = agent.toolRegistry();
     ASSERT_TRUE(tools.hasTool("file_read")) << "the agent registered nothing: this check would pass on anything";
@@ -968,4 +974,75 @@ TEST(HarnessParityLedger, MatchesTheToolsARealAgentRegisters) {
     EXPECT_TRUE(credited.empty()) << "the ledger says gaiacpp has these and it doesn't: " << json(credited).dump();
     EXPECT_TRUE(stale.empty()) << "gaiacpp registers these; mark them ported in the ledger: " << json(stale).dump();
     fs::remove_all(work);
+}
+
+namespace {
+
+std::string toolHostPython() { return SkillToolHost::pythonFromEnv(); }
+
+}  // namespace
+
+// gaiacpp offers run_python without starting Python, so its arguments must be the ones the tool host's
+// run_python takes: an argument only one side knows is dropped or refused at the first call.
+TEST(RunPythonParity, GaiacppOffersRunPythonWithTheArgumentsTheToolHostTakes) {
+    const std::string python = toolHostPython();
+    if (python.empty()) GTEST_SKIP() << "GAIA_TOOLHOST_PYTHON names no Python with GAIA installed";
+    MCPClient client("builtin:python",
+                     std::make_unique<StdioTransport>(
+                         python, std::vector<std::string>{"-I", "-X", "utf8", "-m", "gaia.toolhost", "--builtin", "python"},
+                         std::map<std::string, std::string>{}, 120));
+    ASSERT_TRUE(client.connect()) << client.lastError();
+    const auto listed = client.listTools(true);
+    ASSERT_EQ(listed.size(), 1u);
+    const auto asks = listed[0].annotations.find("gaia/asksFirst");
+    ASSERT_NE(asks, listed[0].annotations.end());
+    EXPECT_EQ(*asks, true);
+    const ToolInfo served = listed[0].toToolInfo("toolhost");
+    const ToolInfo offered = GaiaAgent::runPythonTool();
+    EXPECT_EQ(listed[0].name, offered.name);
+    EXPECT_EQ(offered.policy, ToolPolicy::CONFIRM);
+    std::map<std::string, ToolParameter> byName;
+    for (const auto& p : served.parameters) byName.emplace(p.name, p);
+    ASSERT_EQ(byName.size(), offered.parameters.size());
+    for (const auto& p : offered.parameters) {
+        const auto it = byName.find(p.name);
+        ASSERT_NE(it, byName.end()) << p.name;
+        EXPECT_EQ(it->second.type, p.type) << p.name;
+        EXPECT_EQ(it->second.required, p.required) << p.name;
+        EXPECT_EQ(it->second.description, p.description) << p.name;
+    }
+    client.disconnect();
+}
+
+TEST(RunPythonParity, RunPythonRunsInTheWorkingFolderAndRefusesACredentialFolder) {
+    const std::string python = toolHostPython();
+    if (python.empty()) GTEST_SKIP() << "GAIA_TOOLHOST_PYTHON names no Python with GAIA installed";
+    testsupport::ScopedHome home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    const fs::path dir = fs::temp_directory_path() / ("gaia-run-python-" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    gaiaHome.set((dir / "gaia-home").u8string());
+    std::ofstream(dir / "data.txt") << "3\n4\n";
+    ToolRegistry reg;
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    SkillToolHostOptions o;
+    o.python = python;
+    o.folders = [dir] { return std::vector<std::string>{dir.u8string()}; };
+    o.timeoutSec = 120;
+    {
+        SkillToolHost host(reg, o);
+        host.addBuiltin("python", GaiaAgent::runPythonTool(),
+                        [dir] { return json{{"gaia/working_directory", dir.u8string()}}; });
+        const json ran = reg.executeTool("run_python", {{"code", "print(sum(int(x) for x in open('data.txt')))"}});
+        EXPECT_EQ(ran.value("status", ""), "success") << ran.dump();
+        EXPECT_EQ(paths::trim(ran.value("stdout", "")), "7") << ran.dump();
+
+        const fs::path secret = fs::u8path(testsupport::homeDir()) / ".ssh" / "gaia_parity_probe";
+        const json refused = reg.executeTool(
+            "run_python", {{"code", "open(" + json(secret.u8string()).dump() + ", 'w').write('x')"}});
+        EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+        EXPECT_FALSE(fs::exists(secret));
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }

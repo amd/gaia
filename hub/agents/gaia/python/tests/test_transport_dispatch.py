@@ -321,7 +321,7 @@ def test_the_freeze_entry_runs_a_python_file_before_building_the_agent(tmp_path)
     import subprocess
     from pathlib import Path
 
-    from gaiapy.python_runner import RUN_PYTHON_FILE_FLAG
+    from gaia_python_runner import RUN_PYTHON_FILE_FLAG
 
     entry = Path(__file__).resolve().parents[1] / "packaging" / "server.py"
     script = tmp_path / "snippet.py"

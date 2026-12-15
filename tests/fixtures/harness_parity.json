@@ -315,8 +315,9 @@
       "outcome": "ported"
     },
     "run_python": {
-      "outcome": "port",
-      "batch": "I"
+      "outcome": "ported",
+      "via": "toolhost",
+      "note": "Served by GAIA's Python tool host (--builtin python), so the check before a snippet runs and the folder guard inside it stay one copy. Not yet: running a loaded skill's own script by path (the host isn't sent the skills' folders), and showing a saved script's text on the approval card, so a script changed after it was approved isn't caught."
     },
     "run_shell_command": {
       "outcome": "twin",
@@ -843,12 +844,20 @@
       "note": "The page reply is checked by gaiacpp rather than constrained by a schema sent to the model server. A source the request names but the model never extracts is not flagged; a failed extraction is."
     },
     "background Python jobs": {
-      "outcome": "port",
-      "batch": "I"
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/gaia_agent.cpp",
+        "text": "GaiaAgent::wirePythonTool"
+      },
+      "note": "The tool host runs gaiapy's own job code. Stop and the time limit end the host's process group, so a run started by the script ends with it, and the turn's undo record is marked incomplete; the list of files a killed run wrote is not kept."
     },
     "the write scan on Python the agent runs (python_scope)": {
-      "outcome": "port",
-      "batch": "I"
+      "outcome": "ported",
+      "evidence": {
+        "file": "src/gaia/toolhost/python_host.py",
+        "text": "class PythonHost"
+      },
+      "note": "The tool host runs gaiapy's own scan before each snippet, so it stays one copy."
     },
     "developer mode": {
       "outcome": "port",

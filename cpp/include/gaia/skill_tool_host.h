@@ -3,7 +3,8 @@
 //
 // A skill's own Python tools (its tools.py), run by GAIA's tool host: one
 // `python -m gaia.toolhost` per loaded skill, spoken to over MCP on stdio
-// (docs/plans/harness-convergence.mdx, section 4.3).
+// (docs/plans/harness-convergence.mdx, section 4.3). The same host serves
+// GAIA's own Python tools, such as run_python, as builtins.
 
 #pragma once
 
@@ -54,6 +55,13 @@ public:
     /// Names of the skills whose hosts are running or ready to restart.
     std::vector<std::string> started() const;
 
+    /// Register `info` to run in `python -m gaia.toolhost --builtin <builtin>`, which serves a
+    /// tool of that name; the host starts on the first call. `meta` adds fields to each call's
+    /// _meta, read at the call.
+    /// @throws std::runtime_error when this install has no tool-host Python, the builtin is
+    ///         already added, or `info` can't be registered.
+    void addBuiltin(const std::string& builtin, ToolInfo info, std::function<nlohmann::json()> meta = {});
+
 private:
     struct Host;
     nlohmann::json call(const std::shared_ptr<Host>& host, const std::string& tool, const nlohmann::json& args);
@@ -63,6 +71,7 @@ private:
     SkillToolHostOptions options_;
     mutable std::mutex mu_;
     std::map<std::string, std::shared_ptr<Host>> hosts_;
+    std::map<std::string, std::shared_ptr<Host>> builtins_;
 };
 
 }  // namespace gaia

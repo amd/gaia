@@ -3135,7 +3135,7 @@ protected:
                 return json{{"status", "ok"}};
             },
             {{"s", ToolParamType::INTEGER, true, "Seconds"}});
-        for (const char* name : {"bash_execute", "wait_for_condition", "index_codebase", "other_tool"}) {
+        for (const char* name : {"bash_execute", "wait_for_condition", "index_codebase", "run_python", "other_tool"}) {
             toolRegistry().registerTool(
                 name, "Records its arguments",
                 [this, name](const json& args) -> json {
@@ -3526,13 +3526,14 @@ TEST(AgentHeadlessChecks, AToolDeadlineIsCutToTheTimeLeft) {
         mock.pushResponse(call("c2", "wait_for_condition", R"({"command":"x"})"));
         mock.pushResponse(call("c3", "other_tool", R"({"timeout":600})"));
         mock.pushResponse(call("c4", "index_codebase", R"({"path":"."})"));
+        mock.pushResponse(call("c5", "run_python", R"j({"code":"print(1)","timeout":"1800"})j"));
         mock.pushResponse(answerReply("Waited."));
         AgentConfig cfg = cfgFor(mock);
         cfg.timeLimitSec = limit;
         TimedAgent agent(cfg);
         agent.initForTest();
         agent.processQuery("wait for it");
-        ASSERT_EQ(agent.argsOf.size(), 4u) << limit;
+        ASSERT_EQ(agent.argsOf.size(), 5u) << limit;
         if (limit) {
             const long long ms = agent.argsOf["bash_execute"]["timeout_ms"].get<long long>();
             EXPECT_LE(ms, 70000) << "100 s less 30 s, less the time used";
@@ -3542,7 +3543,10 @@ TEST(AgentHeadlessChecks, AToolDeadlineIsCutToTheTimeLeft) {
             ASSERT_TRUE(agent.argsOf["index_codebase"].contains("timeout")) << "its 120 s default, cut";
             EXPECT_LE(agent.argsOf["index_codebase"]["timeout"].get<long long>(), 70);
             EXPECT_GE(agent.argsOf["index_codebase"]["timeout"].get<long long>(), 1);
+            EXPECT_LE(agent.argsOf["run_python"]["timeout"].get<long long>(), 70)
+                << "a script can't outrun the limit, even with its timeout sent as text";
         } else {
+            EXPECT_EQ(agent.argsOf["run_python"]["timeout"], 1800) << "no limit: not cut, only read as a number";
             EXPECT_EQ(agent.argsOf["bash_execute"]["timeout_ms"], 600000);
             EXPECT_FALSE(agent.argsOf["wait_for_condition"].contains("timeout"));
             EXPECT_FALSE(agent.argsOf["index_codebase"].contains("timeout")) << "the tool's own 120 s applies";

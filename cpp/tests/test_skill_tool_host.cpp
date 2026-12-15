@@ -321,3 +321,66 @@ TEST(SkillToolHost, TheRealHostServesTheGuidesSkill) {
     ASSERT_TRUE(card) << shown.dump();
     EXPECT_EQ(card->kind, "guide");
 }
+
+TEST(SkillToolHost, ABuiltinRunsInItsOwnHostUnderItsOwnNameAndStartsOnItsFirstCall) {
+    Rig rig;
+    std::atomic<int> metaReads{0};
+    {
+        SkillToolHost host(rig.reg, rig.options());
+        gaia::ToolInfo info;
+        info.name = "where";
+        info.description = "Where the builtin runs.";
+        info.policy = ToolPolicy::CONFIRM;
+        info.onDemand = true;
+        host.addBuiltin("python", info, [&] {
+            ++metaReads;
+            return json{{"gaia/working_directory", "/work/a"},
+                        {"gaia/allowed_paths", {"/"}},
+                        {"gaia/full_access", true}};
+        });
+        EXPECT_EQ(metaReads.load(), 0) << "nothing starts until the first call";
+        const gaia::ToolInfo* added = rig.reg.findTool("where");
+        ASSERT_NE(added, nullptr);
+        EXPECT_EQ(added->policy, ToolPolicy::CONFIRM);
+        EXPECT_TRUE(added->onDemand);
+        EXPECT_TRUE(host.started().empty()) << "a builtin is not a skill";
+        EXPECT_THROW(host.addBuiltin("python", info), std::runtime_error);
+
+        const json where = rig.reg.executeTool("where", json::object());
+        EXPECT_EQ(where["argv"], (json{"-I", "-X", "utf8", "-m", "gaia.toolhost", "--builtin", "python"}))
+            << where.dump();
+        EXPECT_EQ(where["meta"]["gaia/allowed_paths"], (json{"/work/a", "/work/b"})) << "a builtin can't widen them";
+        EXPECT_FALSE(where["meta"].contains("gaia/full_access"));
+        EXPECT_EQ(where["meta"]["gaia/working_directory"], "/work/a");
+        EXPECT_EQ(metaReads.load(), 1);
+    }
+    EXPECT_EQ(rig.reg.findTool("where"), nullptr) << "the host takes its tool with it";
+
+    SkillToolHostOptions none = rig.options();
+    none.python.clear();
+    SkillToolHost bare(rig.reg, none);
+    gaia::ToolInfo info;
+    info.name = "where";
+    EXPECT_THROW(bare.addBuiltin("python", info), std::runtime_error);
+    EXPECT_EQ(rig.reg.findTool("where"), nullptr);
+}
+
+TEST(SkillToolHost, ABuiltinCutShortWhileATurnIsRecordedMarksItsUndoIncompleteUnderItsOwnName) {
+    Rig rig;
+    SkillToolHost host(rig.reg, rig.options());
+    gaia::ToolInfo info;
+    info.name = "crash";
+    host.addBuiltin("python", info);
+    gaia::TurnRecorder rec("chat-1", "turn-1", (rig.root / "snapshots").u8string());
+    {
+        gaia::RecordingScope scope(rec);
+        const json r = rig.reg.executeTool("crash", json::object());
+        EXPECT_NE(r.value("error", "").find("GAIA's Python tools stopped during crash"), std::string::npos) << r.dump();
+    }
+    rec.finish();
+    std::ifstream in(fs::u8path(rec.directory()) / "manifest.json");
+    ASSERT_TRUE(in) << "a crashed run left no undo record";
+    const json m = json::parse(in);
+    ASSERT_EQ(m["untracked"].size(), 1u) << m.dump();
+    EXPECT_EQ(m["untracked"][0]["kind"], "crash") << "named for the tool, not for a skill";
+}

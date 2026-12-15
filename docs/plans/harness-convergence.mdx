@@ -168,6 +168,27 @@ Two rules keep it small:
   `before_change` copies the file there, the record comes back with the result, and
   gaiacpp adds it to the turn, so the Agent UI undoes it like any other change.
 
+**Running Python (batch I, done)** needs an interpreter, and its checks are Python: the scan
+that decides whether a snippet may write reads the code with Python's own parser, and the
+folder guard runs inside the child. Rewriting either in C++ would be a second copy to keep
+in step, so `run_python` is served by the host too, as a built-in rather than a skill:
+
+- **The code moves to the framework.** The runner leaves the gaiapy package as the
+  top-level `gaia_python_runner`, which imports only the standard library, so the child
+  loads nothing else before the user's script. The job code is `gaia.agents.tools.python_jobs`,
+  and `run_python` is `PythonToolsMixin` in `gaia.agents.tools.python_tools` (`python` in
+  `KNOWN_TOOLS`), so the host has no gaiapy import. gaiapy composes the same mixin until it
+  is deleted.
+- **gaiacpp owns the tool.** It registers `run_python` on demand, asking first as on
+  gaiapy, wherever `GAIA_TOOLHOST_PYTHON` names a Python, and starts
+  `python -m gaia.toolhost --builtin python` on the first call. Each call sends the run's
+  folders (or full access), the shell's working folder and gaiacpp's tool names. gaiacpp
+  cuts the call's `timeout` to the turn's time left, as it does for `bash_execute`. A test
+  holds gaiacpp's arguments to the ones the host's `run_python` takes.
+- **Stop and time limits** stop the host's whole process group, so the snippet goes with
+  it. **Undo** comes back through the same staging relay: a snippet that may write marks
+  the turn incomplete, and a file it moves or renames is copied first, as on gaiapy.
+
 ### 4.4 New tools must not grow the prompt
 
 gaiacpp lists every enabled tool in every prompt, and small models pay for each one.
@@ -219,7 +240,7 @@ Ordered by how many people hit them and how small they are.
 | **E. Skills** | Done: `search_skill_hub`, `install_skill`, `remove_skill` (signed skills only; the model can never approve an unsigned skill or a dangerous permission). Done too: the built-in `document-extract` skill with its two tools (list every item in a document, save the list). Done too: naming the skill that fits each request, and loading it before the turn when asked for (`GAIA_SKILL_AUTOLOAD`). `capture_skill` and `/skills add <link>` moved to batch J: a captured skill is judged by the Python skill audit, and a second copy of that audit in C++ would drift, so the tool host serves them | The commands exist; this gives them to the model |
 | **F. Media** | Speech, dictation, transcript tools, video transcription, music and sound effects (music, sound effects, text to speech, dictation, speaker labels, transcript analysis, subtitle export and transcription of files and links done; voice separation next) | Calls to Lemonade endpoints |
 | **H. Mail and calendar** | The read-only mail tools; calendar and sending through the tool host | **Blocked on a private security review** of how a token reaches the tool. No design is written here on purpose |
-| **I. Running Python** | `run_python`, background jobs, the write scan on code the agent runs | Uses the tool host's interpreter |
+| **I. Running Python** | Done: `run_python`, its job runner and the write scan on code the agent runs, all served by the tool host (section 4.3). A run that Stop or the time limit kills marks the turn's undo incomplete rather than listing what it wrote | Uses the tool host's interpreter |
 | **J. Tool host** | Done: the host itself, and the own tools of the guides, calculators, log-triage, office-docs, report-from-sources and rss-digest skills. Still owed: slide-decks, the live browser tools, `app_help`, and `capture_skill` with `/skills add <link>` (the skill audit is Python). The installers don't ship the host yet, so it runs where gaiacpp is started by the Python client or `GAIA_TOOLHOST_PYTHON` names a Python with GAIA | Section 4.3 |
 | **K. Developer mode** | The eight engineering tools and `--developer-mode` | |
 | **L. Sandbox** | Workspace mode | |

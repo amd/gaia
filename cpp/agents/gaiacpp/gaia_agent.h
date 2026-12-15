@@ -273,6 +273,10 @@ public:
     /// The warning for tool lists that leave the agent no tool; `where` names the settings file.
     static std::string noToolsLeftWarning(const std::string& where);
 
+    /// run_python as gaiacpp offers it: GAIA's Python tool host runs it, with the checks
+    /// the Python agent runs it with.
+    static ToolInfo runPythonTool();
+
     /// Whether `manifest` / `set` configure a skill set, after checking it can be chosen: the
     /// manifest parses and declares the set. Skills are found only when the set loads.
     /// @throws SkillError as Agent::loadSkillSet() would.
@@ -301,6 +305,8 @@ protected:
     void registerTools() override;
     /// Run a loaded skill's own tools.py in GAIA's Python tool host.
     void wireSkillToolHost();
+    /// Register run_python, run by GAIA's Python tool host, when this install has one.
+    void wirePythonTool();
     std::string getSystemPrompt() const override;
     std::string getSystemPromptTail() const override { return systemContext(); }
 
@@ -621,6 +627,7 @@ private:
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
     std::unique_ptr<SkillToolHost> skillToolHost_;  // after skills_, so it stops first
+    std::unique_ptr<SkillToolHost> pythonToolHost_;  // serves run_python
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;
     std::vector<std::string> toolMaterial_;  // this session's latest tool results, whitespace folded

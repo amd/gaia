@@ -51,6 +51,7 @@ KNOWN_TOOLS: Dict[str, tuple] = {
         "FileToolsMixin",
     ),
     "shell": ("gaia.agents.tools.shell_tools", "ShellToolsMixin"),
+    "python": ("gaia.agents.tools.python_tools", "PythonToolsMixin"),
     "cli_setup": ("gaia.agents.tools.cli_setup_tools", "CliSetupToolsMixin"),
     "screenshot": ("gaia.agents.tools.screenshot_tools", "ScreenshotToolsMixin"),
     "filesystem": ("gaia.agents.tools.filesystem_tools", "FileSystemToolsMixin"),

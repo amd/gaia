@@ -364,3 +364,142 @@ def test_a_tools_undo_copy_goes_back_to_gaiacpp_only_while_it_records(
     assert record["untracked"][0]["kind"] == "program"
     assert "_meta" not in by_id[3], "no turn recorded: nothing is copied"
     assert note.read_text(encoding="utf-8") == "new"
+
+
+def _result(reply):
+    return json.loads(reply["result"]["content"][0]["text"])
+
+
+def _list(rid=2):
+    return {"jsonrpc": "2.0", "id": rid, "method": "tools/list", "params": {}}
+
+
+def test_the_python_builtin_serves_run_python_and_always_asks_first(tmp_path):
+    replies = _exchange(ToolHost(builtin="python"), _init(), _list())
+    (listed,) = replies[1]["result"]["tools"]
+    assert listed["name"] == "run_python"
+    assert listed["annotations"]["gaia/asksFirst"] is True
+    assert "code" in listed["inputSchema"]["properties"]
+
+
+def test_run_python_runs_in_the_working_folder_inside_the_runs_folders(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "data.txt").write_text("3\n4\n", encoding="utf-8")
+    meta = {"gaia/allowed_paths": [str(work)], "gaia/working_directory": str(work)}
+    code = "print(sum(int(x) for x in open('data.txt')))"
+    replies = _exchange(
+        ToolHost(builtin="python"),
+        _init(),
+        _call(2, "run_python", {"code": code}, meta),
+        _call(3, "run_python", {"code": "print(1)"}, {}),
+    )
+    by_id = {r["id"]: r for r in replies}
+    ran = _result(by_id[2])
+    assert ran["status"] == "success", ran
+    assert ran["stdout"].strip() == "7"
+    assert not by_id[2]["result"].get("isError")
+    refused = _result(by_id[3])
+    assert refused["status"] == "error" and "gaia/allowed_paths" in refused["error"]
+
+
+def test_run_python_refuses_a_credential_folder_before_it_runs(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    work = tmp_path / "work"
+    work.mkdir()
+    target = os.path.join(os.path.expanduser("~"), ".ssh", "gaia_toolhost_probe")
+    meta = {"gaia/allowed_paths": [str(work)], "gaia/working_directory": str(work)}
+    code = f"open({target!r}, 'w').write('x')"
+    replies = _exchange(
+        ToolHost(builtin="python"),
+        _init(),
+        _call(2, "run_python", {"code": code}, meta),
+    )
+    out = _result(replies[1])
+    assert out["status"] == "error" and ".ssh" in out["error"], out
+    assert replies[1]["result"]["isError"] is True
+    assert not os.path.exists(target)
+
+
+def test_a_snippet_that_may_write_marks_gaiacpps_turn_and_a_bad_field_is_answered(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    work = tmp_path / "work"
+    work.mkdir()
+    meta = {
+        "gaia/allowed_paths": [str(work)],
+        "gaia/working_directory": str(work),
+        "gaia/undo_staging": str(tmp_path / "turn" / "staging"),
+    }
+    replies = _exchange(
+        ToolHost(builtin="python"),
+        _init(),
+        _call(2, "run_python", {"code": "open('made.txt', 'w').write('x')"}, meta),
+        _call(3, "run_python", {"code": "print(1)"}, {**meta, "gaia/tool_names": "x"}),
+    )
+    by_id = {r["id"]: r for r in replies}
+    assert (work / "made.txt").exists()
+    record = by_id[2]["result"]["_meta"]["gaia/undo"]
+    assert [u["kind"] for u in record["untracked"]] == ["run_python"]
+    bad = _result(by_id[3])
+    assert bad["status"] == "error" and "gaia/tool_names" in bad["error"], bad
+
+
+def test_run_python_runs_with_full_access(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    work = tmp_path / "work"
+    work.mkdir()
+    meta = {"gaia/full_access": True, "gaia/working_directory": str(work)}
+    replies = _exchange(
+        ToolHost(builtin="python"),
+        _init(),
+        _call(2, "run_python", {"code": "import os; print(os.getcwd())"}, meta),
+    )
+    out = _result(replies[1])
+    assert out["status"] == "success", out
+    assert os.path.samefile(out["stdout"].strip(), work)
+
+
+def test_a_scratch_folder_removed_between_calls_is_made_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    work = tmp_path / "work"
+    work.mkdir()
+    meta = {"gaia/allowed_paths": [str(work)], "gaia/working_directory": str(work)}
+    host = ToolHost(builtin="python")
+    first = _exchange(host, _init(), _call(2, "run_python", {"code": "print(1)"}, meta))
+    assert _result(first[1])["status"] == "success"
+    import shutil
+
+    scratch = host._python._agent._scratch_held
+    shutil.rmtree(scratch)
+    again = _exchange(host, _call(3, "run_python", {"code": "print(2)"}, meta))
+    assert _result(again[0])["status"] == "success", again
+    assert scratch.is_dir()
+
+
+def test_a_working_folder_outside_the_runs_folders_runs_in_scratch(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    work = tmp_path / "work"
+    elsewhere = tmp_path / "elsewhere"
+    work.mkdir()
+    elsewhere.mkdir()
+    meta = {
+        "gaia/allowed_paths": [str(work)],
+        "gaia/working_directory": str(elsewhere),
+    }
+    replies = _exchange(
+        ToolHost(builtin="python"),
+        _init(),
+        _call(2, "run_python", {"code": "import os; print(os.getcwd())"}, meta),
+    )
+    out = _result(replies[1])
+    assert out["status"] == "success", out
+    ran_in = os.path.realpath(out["stdout"].strip())
+    assert ran_in != os.path.realpath(elsewhere)
+    assert "gaia-scratch" in os.path.basename(ran_in), ran_in

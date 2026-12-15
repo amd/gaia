@@ -19,7 +19,14 @@ import pytest
 pytest.importorskip("gaiapy")
 
 from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
-from gaiapy.python_jobs import (  # noqa: E402
+
+from gaia.agents.base.agent import (  # noqa: E402
+    DEFAULT_TOOL_TIMEOUT,
+    ToolExecutionTimeout,
+)
+from gaia.agents.base.project_map import PROJECT_ROOT_ENV  # noqa: E402
+from gaia.agents.base.tools import _TOOL_REGISTRY  # noqa: E402
+from gaia.agents.tools.python_jobs import (  # noqa: E402
     DEFAULT_PYTHON_TIMEOUT,
     MAX_PYTHON_TIMEOUT,
     files_written_since,
@@ -28,13 +35,6 @@ from gaiapy.python_jobs import (  # noqa: E402
     run_python_job,
     watch_folders,
 )
-
-from gaia.agents.base.agent import (  # noqa: E402
-    DEFAULT_TOOL_TIMEOUT,
-    ToolExecutionTimeout,
-)
-from gaia.agents.base.project_map import PROJECT_ROOT_ENV  # noqa: E402
-from gaia.agents.base.tools import _TOOL_REGISTRY  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -325,7 +325,7 @@ def test_files_written_since_ignores_older_and_excluded_files(tmp_path):
 
 
 def test_a_bounded_search_says_it_is_incomplete(tmp_path, monkeypatch):
-    monkeypatch.setattr("gaiapy.python_jobs._REPORT_MAX_FILES", 1)
+    monkeypatch.setattr("gaia.agents.tools.python_jobs._REPORT_MAX_FILES", 1)
     since = time.time()
     (tmp_path / "a.txt").write_text("a")
     (tmp_path / "b.txt").write_text("b")
@@ -343,16 +343,16 @@ def test_the_home_folder_is_never_searched():
 
 def test_a_frozen_launch_is_killed_the_same_way(tmp_path):
     """The frozen agent runs scripts through its own runner mode (#5093)."""
-    from gaiapy import python_runner
+    import gaia_python_runner as python_runner
 
     script, pid_file = _spawner(tmp_path, "time.sleep(60)")
     launcher = (
         "import sys\nsys.frozen = True\n"
-        "from gaiapy.python_runner import run_python_file\n"
+        "from gaia_python_runner import run_python_file\n"
         "sys.exit(run_python_file(sys.argv[2:]))\n"
     )
     env = dict(os.environ)
-    env["PYTHONPATH"] = os.path.dirname(os.path.dirname(python_runner.__file__))
+    env["PYTHONPATH"] = os.path.dirname(python_runner.__file__)
 
     job = run_python_job(
         [
@@ -374,7 +374,9 @@ def test_a_frozen_launch_is_killed_the_same_way(tmp_path):
 
 @pytest.mark.skipif(os.name != "nt", reason="Job Objects are Windows-only")
 def test_without_a_job_object_the_live_tree_is_still_killed(tmp_path, monkeypatch):
-    monkeypatch.setattr("gaiapy.python_jobs._assign_job_object", lambda _pid: None)
+    monkeypatch.setattr(
+        "gaia.agents.tools.python_jobs._assign_job_object", lambda _pid: None
+    )
     script, pid_file = _spawner(tmp_path, "time.sleep(60)")
 
     job = run_python_job(
@@ -454,9 +456,8 @@ class _Turn:
 
 def test_a_timeout_the_turn_could_not_extend_does_not_offer_a_longer_one():
     """A 45 s run in a 60 s turn: there is no 1800 s to ask for."""
-    from gaiapy.chat_agent import _stopped_run_result
-
     from gaia.agents.base.verification import TIME_LIMIT_NO_LONGER_RUN
+    from gaia.agents.tools.python_tools import _stopped_run_result
 
     result = _stopped_run_result(_Turn(left=8), _TimedOutJob(), 45)
 
@@ -468,7 +469,7 @@ def test_a_timeout_the_turn_could_not_extend_does_not_offer_a_longer_one():
 
 
 def test_a_timeout_with_no_turn_limit_offers_the_full_maximum():
-    from gaiapy.chat_agent import _stopped_run_result
+    from gaia.agents.tools.python_tools import _stopped_run_result
 
     result = _stopped_run_result(object(), _TimedOutJob(), 45)
 
@@ -476,7 +477,7 @@ def test_a_timeout_with_no_turn_limit_offers_the_full_maximum():
 
 
 def test_a_timeout_with_turn_time_to_spare_offers_only_that_time():
-    from gaiapy.chat_agent import _stopped_run_result
+    from gaia.agents.tools.python_tools import _stopped_run_result
 
     result = _stopped_run_result(_Turn(left=600), _TimedOutJob(), 45)
 
@@ -485,9 +486,8 @@ def test_a_timeout_with_turn_time_to_spare_offers_only_that_time():
 
 
 def test_a_run_the_turn_limit_stopped_says_the_limit_cut_it():
-    from gaiapy.chat_agent import _stopped_run_result
-
     from gaia.agents.base.verification import TIME_LIMIT_CUT_RUN
+    from gaia.agents.tools.python_tools import _stopped_run_result
 
     result = _stopped_run_result(_Turn(left=0), _TimedOutJob(), 45)
 

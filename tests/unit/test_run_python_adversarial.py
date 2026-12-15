@@ -25,14 +25,6 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.python_jobs import (  # noqa: E402
-    DEFAULT_PYTHON_TIMEOUT,
-    MAX_PYTHON_TIMEOUT,
-    resolve_python_timeout,
-    run_python_job,
-    stopped_job_result,
-)
-
 from gaia.agents.base.agent import (  # noqa: E402
     DEFAULT_TOOL_TIMEOUT,
     MAX_REQUESTED_TOOL_TIMEOUT,
@@ -40,6 +32,13 @@ from gaia.agents.base.agent import (  # noqa: E402
     Agent,
 )
 from gaia.agents.base.tools import _TOOL_REGISTRY, tool  # noqa: E402
+from gaia.agents.tools.python_jobs import (  # noqa: E402
+    DEFAULT_PYTHON_TIMEOUT,
+    MAX_PYTHON_TIMEOUT,
+    resolve_python_timeout,
+    run_python_job,
+    stopped_job_result,
+)
 
 
 def _alive(pid: int) -> bool:

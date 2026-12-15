@@ -66,22 +66,32 @@ json toolValue(const json& r) {
 }  // namespace
 
 struct SkillToolHost::Host {
-    Skill skill;
-    std::vector<std::string> tools;  // registered names, <skill>/<tool>
+    Skill skill;                     // the skill served; unnamed for a builtin
+    std::string builtin;             // the builtin served, e.g. "python"; "" for a skill
+    std::vector<std::string> tools;  // registered names: <skill>/<tool>, or a builtin's own
+    std::function<json()> meta;      // a builtin's extra _meta fields
     std::mutex callMu;               // one call at a time: the host runs them one by one
     std::unique_ptr<MCPClient> client;
+
+    std::string who() const {
+        return builtin.empty() ? "The tools of skill '" + skill.name + "'" : std::string("GAIA's Python tools");
+    }
+    std::string shown(const std::string& tool) const { return builtin.empty() ? skill.name + "/" + tool : tool; }
 };
 
 SkillToolHost::SkillToolHost(ToolRegistry& registry, SkillToolHostOptions options)
     : registry_(registry), options_(std::move(options)) {}
 
 SkillToolHost::~SkillToolHost() {
-    std::map<std::string, std::shared_ptr<Host>> hosts;
+    std::vector<std::shared_ptr<Host>> hosts;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        hosts.swap(hosts_);
+        for (auto* map : {&hosts_, &builtins_}) {
+            for (auto& [_, host] : *map) hosts.push_back(host);
+            map->clear();
+        }
     }
-    for (auto& [_, host] : hosts) {
+    for (auto& host : hosts) {
         for (const auto& name : host->tools) registry_.removeTool(name);
         std::lock_guard<std::mutex> lock(host->callMu);
         if (host->client) host->client->disconnect();
@@ -91,21 +101,45 @@ SkillToolHost::~SkillToolHost() {
 std::string SkillToolHost::pythonFromEnv() { return paths::trim(paths::envValue("GAIA_TOOLHOST_PYTHON")); }
 
 void SkillToolHost::connect(Host& host) {
-    auto transport = std::make_unique<StdioTransport>(
-        options_.python,
-        // -I keeps the working folder and PYTHONPATH off sys.path, so a project's own
-        // json.py or gaia/ can't stand in for the real ones; -I also drops PYTHONUTF8.
-        std::vector<std::string>{"-I", "-X", "utf8", "-m", "gaia.toolhost", "--skill", host.skill.directory(),
-                                 "--root", host.skill.root},
-        std::map<std::string, std::string>{}, options_.timeoutSec);
-    auto client = std::make_unique<MCPClient>("skill:" + host.skill.name, std::move(transport));
+    // -I keeps the working folder and PYTHONPATH off sys.path, so a project's own
+    // json.py or gaia/ can't stand in for the real ones; -I also drops PYTHONUTF8.
+    std::vector<std::string> args{"-I", "-X", "utf8", "-m", "gaia.toolhost"};
+    if (host.builtin.empty()) {
+        args.insert(args.end(), {"--skill", host.skill.directory(), "--root", host.skill.root});
+    } else {
+        args.insert(args.end(), {"--builtin", host.builtin});
+    }
+    auto transport = std::make_unique<StdioTransport>(options_.python, std::move(args),
+                                                      std::map<std::string, std::string>{}, options_.timeoutSec);
+    const std::string label = host.builtin.empty() ? "skill:" + host.skill.name : "builtin:" + host.builtin;
+    auto client = std::make_unique<MCPClient>(label, std::move(transport));
     if (options_.cancelled) client->setCancelCheck(options_.cancelled);
     if (!client->connect()) {
         std::string why = client->lastError();
         if (why.rfind(kInitFailed, 0) == 0) why = why.substr(std::char_traits<char>::length(kInitFailed));
-        throw std::runtime_error("The tools of skill '" + host.skill.name + "' did not start: " + why);
+        throw std::runtime_error(host.who() + " did not start: " + why);
     }
     host.client = std::move(client);
+}
+
+void SkillToolHost::addBuiltin(const std::string& builtin, ToolInfo info, std::function<json()> meta) {
+    if (options_.python.empty()) {
+        throw std::runtime_error("'" + info.name + "' needs GAIA's Python tools, which this install does not have.");
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    if (builtins_.count(builtin)) throw std::runtime_error("The builtin '" + builtin + "' is already added.");
+    auto host = std::make_shared<Host>();
+    host->builtin = builtin;
+    host->meta = std::move(meta);
+    host->tools.push_back(info.name);
+    std::weak_ptr<Host> weak = host;
+    info.callback = [this, weak, tool = info.name](const json& args) -> json {
+        const auto h = weak.lock();
+        if (!h) return json{{"status", "error"}, {"error", "GAIA's Python tools were stopped."}};
+        return call(h, tool, args);
+    };
+    registry_.registerTool(std::move(info));
+    builtins_[builtin] = host;
 }
 
 std::vector<std::string> SkillToolHost::start(const Skill& skill) {
@@ -223,7 +257,8 @@ void requireInsideFolders(const json& record, const std::vector<std::string>& fo
 
 json SkillToolHost::call(const std::shared_ptr<Host>& host, const std::string& tool, const json& args) {
     std::lock_guard<std::mutex> lock(host->callMu);
-    const std::string shown = host->skill.name + "/" + tool;
+    const std::string shown = host->shown(tool);
+    const std::string kind = host->builtin.empty() ? std::string("skill_tool") : tool;
     try {
         // A host stopped by Stop, a time limit or a crash starts again for the next call.
         if (!host->client || !host->client->isConnected()) connect(*host);
@@ -236,11 +271,21 @@ json SkillToolHost::call(const std::shared_ptr<Host>& host, const std::string& t
     } else {
         meta["gaia/full_access"] = true;
     }
+    if (host->meta) {
+        const json extra = host->meta();
+        if (extra.is_object()) {
+            static const std::set<std::string> reserved = {"gaia/allowed_paths", "gaia/full_access",
+                                                           "gaia/undo_staging"};
+            for (const auto& [key, value] : extra.items()) {
+                if (!reserved.count(key)) meta[key] = value;  // never widens the folders set here
+            }
+        }
+    }
     const bool recording = !undoStagingDirectory().empty();
     if (recording) meta["gaia/undo_staging"] = undoStagingDirectory();
     // A call cut short may have changed files without sending back what it copied.
     auto cutShort = [&](const std::string& how) {
-        if (recording) noteUntracked("skill_tool", shown + " " + how + " before it said what it changed");
+        if (recording) noteUntracked(kind, shown + " " + how + " before it said what it changed");
     };
     try {
         const json r = host->client->callTool(tool, args.is_object() ? args : json::object(), meta);
@@ -250,7 +295,7 @@ json SkillToolHost::call(const std::shared_ptr<Host>& host, const std::string& t
                 if (options_.folders) requireInsideFolders(record, options_.folders());
                 adoptUndoRecord(record);
             } catch (const std::exception& e) {
-                noteUntracked("skill_tool", shown + ": its undo copies were not kept: " + e.what());
+                noteUntracked(kind, shown + ": its undo copies were not kept: " + e.what());
             }
         }
         return toolValue(r);
@@ -262,13 +307,14 @@ json SkillToolHost::call(const std::shared_ptr<Host>& host, const std::string& t
         host->client->disconnect();
         return json{{"status", "error"},
                     {"error", shown + " ran past its " + std::to_string(options_.timeoutSec) +
-                                  "s time limit and was stopped. The next call starts the skill's tools again."}};
+                                  "s time limit and was stopped. The next call starts " +
+                                  (host->builtin.empty() ? "the skill's tools" : "them") + " again."}};
     } catch (const std::exception& e) {
         cutShort("stopped");
         host->client->disconnect();
         return json{{"status", "error"},
-                    {"error", "The tools of skill '" + host->skill.name + "' stopped during " + shown + ": " +
-                                  e.what() + " The next call starts them again."}};
+                    {"error", host->who() + " stopped during " + shown + ": " + e.what() +
+                                  " The next call starts them again."}};
     }
 }
 

@@ -4222,7 +4222,10 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     o.screenshots = true;
     o.transcribeModel = "whisper";
     o.imageModel = "sd";
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");  // so run_python is registered too
+    hostPython.set("python3");
     GaiaAgent agent(cfgFor(mock), o);
+    ASSERT_TRUE(agent.tools().hasTool("run_python"));
     std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaiacpp_tools.json");
     ASSERT_TRUE(in) << "tests/fixtures/gaiacpp_tools.json";
     const json listed = json::parse(in);

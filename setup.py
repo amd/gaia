@@ -51,6 +51,8 @@ setup(
     license="MIT",
     license_files=["LICENSE.md", "THIRD_PARTY_NOTICES.md", "licenses/*"],
     package_dir={"": "src"},
+    # Imported by the child that runs an agent's Python: stdlib only, outside the gaia package.
+    py_modules=["gaia_python_runner"],
     packages=[
         "gaia",
         "gaia.llm",

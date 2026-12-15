@@ -177,19 +177,48 @@ def _failed(result: Any) -> bool:
 
 
 class ToolHost:
-    """Serve the tools of the skill in *skill_dir* (found under root *root*)."""
+    """Serve the tools of the skill in *skill_dir* (found under root *root*).
 
-    def __init__(self, skill_dir: Path, root: str) -> None:
-        self._skill_dir = Path(skill_dir)
+    With *builtin* instead, serve one of GAIA's own Python tools: ``python``
+    serves ``run_python``.
+    """
+
+    BUILTINS = ("python",)
+
+    def __init__(
+        self,
+        skill_dir: Optional[Path] = None,
+        root: str = "",
+        builtin: Optional[str] = None,
+    ) -> None:
+        if (skill_dir is None) == (builtin is None):
+            raise ValueError("ToolHost serves either a skill or a builtin")
+        if builtin is not None and builtin not in self.BUILTINS:
+            raise ValueError(f"Unknown builtin '{builtin}'")
+        self._skill_dir = Path(skill_dir) if skill_dir is not None else None
         self._root = root
+        self._builtin = builtin
+        self._python: Any = None
         self._skill: Any = None
         self._agent: Optional[_HostAgent] = None
         self._tools: Dict[str, Dict[str, Any]] = {}
         self._validators: Dict[tuple, Any] = {}
 
+    @property
+    def _loaded(self) -> bool:
+        return self._skill is not None or self._python is not None
+
     # -- loading ---------------------------------------------------------
 
     def _load(self) -> None:
+        if self._builtin == "python":
+            from gaia.toolhost.python_host import PythonHost
+
+            host = PythonHost(self._validator)
+            host.load()
+            self._python = host
+            self._tools = host.tools
+            return
         from gaia.skills.capture import code_is_deferred
         from gaia.skills.format import parse_skill_file
         from gaia.skills.loader import register_skill_tools
@@ -238,7 +267,7 @@ class ToolHost:
             }
         if method == "ping":
             return {}
-        if self._skill is None:
+        if not self._loaded:
             raise _Refused("The tool host was not initialized.")
         if method == "tools/list":
             return {"tools": [self._describe(n, e) for n, e in self._tools.items()]}
@@ -256,7 +285,8 @@ class ToolHost:
             "inputSchema": _input_schema(entry),
             "annotations": {
                 "readOnlyHint": False,
-                _ASKS_FIRST_KEY: name in TOOLS_REQUIRING_CONFIRMATION,
+                _ASKS_FIRST_KEY: self._python is not None
+                or name in TOOLS_REQUIRING_CONFIRMATION,
             },
         }
 
@@ -280,7 +310,8 @@ class ToolHost:
                 validator = PathValidator(
                     allowed_paths=list(folders), interactive_check=lambda: False
                 )
-                validator.add_read_only_path(str(self._skill.directory))
+                if self._skill is not None:
+                    validator.add_read_only_path(str(self._skill.directory))
             except Exception as exc:
                 raise _Refused(
                     f"The folders this call may touch can't be checked: "
@@ -290,17 +321,18 @@ class ToolHost:
         return validator
 
     def _call(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        from gaia.skills.context import bind, path_argument_refusal
+        from gaia.skills.context import path_argument_refusal
         from gaia.skills.errors import SkillPermissionError
 
         name = params.get("name")
         entry = self._tools.get(name) if isinstance(name, str) else None
         if entry is None:
             known = ", ".join(sorted(self._tools)) or "(none)"
+            owner = "This skill" if self._skill is not None else "This host"
             return _call_result(
                 {
                     "status": "error",
-                    "error": f"Unknown tool '{name}'. This skill has: {known}.",
+                    "error": f"Unknown tool '{name}'. {owner} has: {known}.",
                 },
                 is_error=True,
             )
@@ -312,20 +344,31 @@ class ToolHost:
                 {"status": "error", "error": "Tool arguments must be an object."},
                 is_error=True,
             )
-        agent = self._agent
-        try:
-            agent.path_validator = self._validator(params.get("_meta"))
-            refusal = path_argument_refusal(agent, args)
-        except Exception as exc:  # answered, never a dead host
-            return _call_result({"status": "error", "error": str(exc)}, is_error=True)
-        if refusal is not None:
-            return _call_result(refusal, is_error=True)
         meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+        if self._python is not None:
+            try:
+                self._python.prepare(meta)
+            except Exception as exc:  # answered, never a dead host
+                return _call_result(
+                    {"status": "error", "error": str(exc)}, is_error=True
+                )
+        else:
+            agent = self._agent
+            try:
+                agent.path_validator = self._validator(params.get("_meta"))
+                refusal = path_argument_refusal(agent, args)
+            except Exception as exc:  # answered, never a dead host
+                return _call_result(
+                    {"status": "error", "error": str(exc)}, is_error=True
+                )
+            if refusal is not None:
+                return _call_result(refusal, is_error=True)
         staging = meta.get(_UNDO_STAGING_KEY)
         relay = _RelayRecorder(Path(staging)) if isinstance(staging, str) else None
+        owner = f"skill '{self._skill.name}'" if self._skill is not None else "GAIA"
         try:
-            with _relaying(relay), bind(agent, self._skill) as call:
-                result = call.wrap(entry["function"])(**args)
+            with _relaying(relay), self._bound() as wrap:
+                result = wrap(entry["function"])(**args)
         except SkillPermissionError as exc:
             out = _call_result({"status": "error", "error": str(exc)}, is_error=True)
         except Exception as exc:
@@ -333,7 +376,7 @@ class ToolHost:
             out = _call_result(
                 {
                     "status": "error",
-                    "error": f"Tool '{name}' of skill '{self._skill.name}' failed: "
+                    "error": f"Tool '{name}' of {owner} failed: "
                     f"{type(exc).__name__}: {exc}",
                 },
                 is_error=True,
@@ -346,6 +389,17 @@ class ToolHost:
                 _UNDO_RECORD_KEY: {"files": relay.files, "untracked": relay.untracked}
             }
         return out
+
+    @contextlib.contextmanager
+    def _bound(self) -> Iterator[Any]:
+        """How a tool function is called: a skill's inside its declared permissions."""
+        if self._skill is None:
+            yield lambda function: function
+            return
+        from gaia.skills.context import bind
+
+        with bind(self._agent, self._skill) as call:
+            yield call.wrap
 
 
 @contextlib.contextmanager
@@ -442,18 +496,28 @@ def _protocol_stdout() -> TextIO:
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m gaia.toolhost",
-        description="Serve one skill's Python tools to gaiacpp over MCP on stdio.",
+        description="Serve one skill's Python tools, or run_python, to gaiacpp over MCP on stdio.",
     )
-    parser.add_argument(
-        "--skill", required=True, help="The skill's folder (holding SKILL.md)."
+    served = parser.add_mutually_exclusive_group(required=True)
+    served.add_argument("--skill", help="The skill's folder (holding SKILL.md).")
+    served.add_argument(
+        "--builtin",
+        choices=ToolHost.BUILTINS,
+        help="One of GAIA's own Python tools instead: python serves run_python.",
     )
     parser.add_argument(
         "--root",
-        required=True,
         help="Label of the skill root it was found under, e.g. agent-bundled or user.",
     )
     args = parser.parse_args(argv)
+    if args.skill and not args.root:
+        parser.error("--skill needs --root")
+    host = (
+        ToolHost(Path(args.skill), args.root)
+        if args.skill
+        else ToolHost(builtin=args.builtin)
+    )
     writer = _protocol_stdout()
     reader = _protocol_stdin()
-    serve(ToolHost(Path(args.skill), args.root), reader, writer)
+    serve(host, reader, writer)
     return 0

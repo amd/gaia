@@ -204,7 +204,7 @@ _GAIA_ENTRY = (
     "import sys; from gaia.frozen import dispatch; sys.exit(dispatch(sys.argv[1:]))"
 )
 _AGENT_ENTRY = (
-    "import sys; from gaiapy.python_runner import dispatch; "
+    "import sys; from gaia_python_runner import dispatch; "
     "sys.exit(dispatch(sys.argv[1:]))"
 )
 

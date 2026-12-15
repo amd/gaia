@@ -16,14 +16,13 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.python_runner import (  # noqa: E402
+from gaia import security  # noqa: E402
+from gaia.security import PathValidator  # noqa: E402
+from gaia_python_runner import (  # noqa: E402
     GUARDED_FOLDERS_ENV,
     guarded_open_refusal,
     python_command,
 )
-
-from gaia import security  # noqa: E402
-from gaia.security import PathValidator  # noqa: E402
 
 
 @pytest.fixture
@@ -247,7 +246,7 @@ class TestFileToolsJudgeTheFile:
 
 
 def test_the_open_guard_reads_the_folders_once(home, monkeypatch):
-    from gaiapy import python_runner
+    import gaia_python_runner as python_runner
 
     calls = []
     real = python_runner._file_ids
