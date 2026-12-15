@@ -2597,6 +2597,8 @@ TEST(GaiaAgentTest, ATableWrittenThisTurnIsNotSentToFileRead) {
     fs::last_write_time(dir / "sales.csv", fs::file_time_type::clock::now() - std::chrono::hours(1));
     const fs::file_time_type turnBegan = fs::file_time_type::clock::now();
     std::ofstream(dir / "weekly.csv") << "week,runs\n2026-08-03,2\n";
+    // File times come from a coarser clock, so a file written just now can read as a little before it.
+    fs::last_write_time(dir / "weekly.csv", turnBegan + std::chrono::seconds(1));
     const std::vector<std::string> roots = {dir.u8string()};
     const std::string check = "python -c \"import csv; print(list(csv.reader(open('weekly.csv'))))\"";
     EXPECT_EQ(GaiaAgent::unreadTable(check, {}, roots, turnBegan), "") << "the agent's own output";
