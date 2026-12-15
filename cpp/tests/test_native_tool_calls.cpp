@@ -2128,6 +2128,37 @@ TEST(LoopDetectionTest, ACycleAfterTheNudgeStopsWithClosingAnswer) {
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["tool_choice"], "none");
 }
 
+// A model that sends the same batch of calls step after step is in a loop, however long the batch.
+TEST(LoopDetectionTest, TheSameBatchOfCallsSentAgainAndAgainIsALoop) {
+    bench::MockLlmServer mock;
+    int id = 0;
+    for (int step = 0; step < 6; ++step) {
+        std::string calls = "[";
+        for (int k = 0; k < 5; ++k) {
+            calls += std::string(k ? "," : "") + R"({"id":"call_)" + std::to_string(++id) +
+                     R"(","type":"function","function":{"name":"echo","arguments":"{\"message\":\"q)" +
+                     std::to_string(k) + R"(\"}"}})";
+        }
+        mock.pushResponse(toolCallsResponse(calls + "]"));
+    }
+    mock.pushResponse(kPlainAnswer);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
+    cfg.maxSteps = 30;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    json result = agent.processQuery("go", 30);
+
+    EXPECT_EQ(result["result"], "All done.");
+    // Three whole batches and four calls of the fourth run; its last call closes the fourth cycle.
+    EXPECT_EQ(agent.executed.size(), 29u);
+    bool nudged = false;
+    for (const auto& body : mock.receivedBodies()) {
+        nudged = nudged || body.find("repeating cycle of 5 calls") != std::string::npos;
+    }
+    EXPECT_TRUE(nudged);
+}
+
 // Steady work that revisits a call is not a loop: no cycle of up to three calls repeats.
 TEST(LoopDetectionTest, VariedCallsThatRevisitOneAreNotALoop) {
     bench::MockLlmServer mock;

@@ -372,3 +372,15 @@ def test_main_forwards_parsed_log_paths_and_show_to_run_perf_visualization(mocke
 
     assert rc == 0
     mock_run.assert_called_once_with([Path("x.log"), Path("y.log")], show=True)
+
+
+def test_the_cli_loads_without_matplotlib():
+    # The Agent UI backend runs through gaia.cli; matplotlib cost it ~31 MB for perf-vis alone.
+    import subprocess
+    import sys
+
+    code = "import sys, gaia.cli; print('matplotlib' in sys.modules)"
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip().splitlines()[-1] == "False"

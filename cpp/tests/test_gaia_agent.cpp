@@ -1909,6 +1909,17 @@ TEST(GaiaAgentTest, AWriteThatWouldHaveHappenedNamesNoFile) {
     }
 }
 
+// A glob names files the answer read, not one it wrote: no piece of it is a claimed file.
+TEST(GaiaAgentTest, AGlobInTheAnswerIsNotAClaimedFile) {
+    using Files = std::vector<std::string>;
+    EXPECT_TRUE(GaiaAgent::claimedFiles("`vendors.csv` is written in the folder, one row per `*_notes.md` vendor file.")
+                    == Files{})
+        << "vendors.csv comes before the verb as a subject, and *_notes.md is a pattern";
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I wrote one summary for each *_notes.md file.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("Saved a row for every report?.csv and [ab]_log.txt.").empty());
+    EXPECT_EQ(GaiaAgent::claimedFiles("I wrote out.csv from every *_notes.md file."), Files{"out.csv"});
+}
+
 TEST(GaiaAgentTest, AFileNamedBeforeItsVerbIsFoundWhereverItSits) {
     using Files = std::vector<std::string>;
     EXPECT_EQ(GaiaAgent::claimedFiles("out/report.csv was saved."), Files{"out/report.csv"});
@@ -2569,6 +2580,28 @@ TEST(GaiaAgentTest, AScriptOnASmallCsvNotYetReadIsNamed) {
     EXPECT_EQ(GaiaAgent::unreadTable(script, {{"file_read", {{"path", (dir / "sales.csv").u8string()}}}}, roots), "");
     EXPECT_EQ(GaiaAgent::unreadTable("wc -l big.csv", {}, roots), "") << "too big for one read";
     EXPECT_EQ(GaiaAgent::unreadTable("python make.py > out.csv", {}, roots), "") << "not there yet";
+    EXPECT_EQ(GaiaAgent::unreadTable("head -5 sales.csv", {}, roots), "sales.csv") << "the table alone";
+    EXPECT_EQ(GaiaAgent::unreadTable("for f in README.md app/*.py sales.csv; do cat \"$f\"; done", {}, roots), "")
+        << "printed beside other files: a look around, not work on the table";
+    EXPECT_EQ(GaiaAgent::unreadTable("cat README.md && python3 -c \"print(open('sales.csv').read())\"", {}, roots),
+              "sales.csv")
+        << "a script still works on it";
+    fs::remove_all(dir);
+}
+
+TEST(GaiaAgentTest, ATableWrittenThisTurnIsNotSentToFileRead) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_unread_table_written");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::ofstream(dir / "sales.csv") << "region,amount\nNorth,5\n";
+    fs::last_write_time(dir / "sales.csv", fs::file_time_type::clock::now() - std::chrono::hours(1));
+    const fs::file_time_type turnBegan = fs::file_time_type::clock::now();
+    std::ofstream(dir / "weekly.csv") << "week,runs\n2026-08-03,2\n";
+    const std::vector<std::string> roots = {dir.u8string()};
+    const std::string check = "python -c \"import csv; print(list(csv.reader(open('weekly.csv'))))\"";
+    EXPECT_EQ(GaiaAgent::unreadTable(check, {}, roots, turnBegan), "") << "the agent's own output";
+    EXPECT_EQ(GaiaAgent::unreadTable("python -c \"print(open('sales.csv').read())\"", {}, roots, turnBegan),
+              "sales.csv");
     fs::remove_all(dir);
 }
 
@@ -2622,6 +2655,95 @@ TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
     EXPECT_TRUE(GaiaAgent::handBackNote("I can analyze sales.csv if you'd like.", {}));
     EXPECT_TRUE(GaiaAgent::handBackNote(
         "I found two policies. To answer I need to check their content. Which policy should I check?", listed));
+}
+
+TEST(GaiaAgentTest, ALiveAnswerFromMemoryIsSentBackToSearch) {
+    const std::string forecast =
+        "Seattle's current weather is 8 degrees C (46 F), partly cloudy with light winds of 15 km/h.";
+    auto note = GaiaAgent::unlookedLiveNote("check the weather in seattle", forecast, {}, true);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("web_search"), std::string::npos) << *note;
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("what's the latest news about AMD?", "AMD announced new chips.", {}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("what's the price of bitcoin right now?", "About $64,000.", {}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("how many yen is 100 US dollars today?", "About 15,000 yen.", {}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("who won the most recent Formula 1 race?", "Max Verstappen.", {}, true));
+    // Refusing to browse while web_search is there is the same miss.
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("check the weather in seattle",
+                                            "I can't browse the internet, so I can't check the weather.", {}, true));
+}
+
+TEST(GaiaAgentTest, ALiveAnswerThatLookedOrNeedsNoLookupIsKept) {
+    const std::string forecast = "It is 8 degrees C and partly cloudy in Seattle.";
+    const std::vector<GaiaAgent::CallSeen> searched = {{"web_search", {{"query", "seattle weather"}}}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("check the weather in seattle", forecast, searched, true));
+    const std::vector<GaiaAgent::CallSeen> curled = {
+        {"bash_execute", {{"command", "curl -s wttr.in/Seattle?format=3"}}}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("check the weather in seattle", forecast, curled, true));
+    const std::vector<GaiaAgent::CallSeen> viaMcp = {{"mcp__weather__forecast", {{"city", "Seattle"}}}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("check the weather in seattle", forecast, viaMcp, true));
+    // A question back is not an answer from memory.
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what's the weather like?", "Which city should I check?", {}, true));
+    // Not a lookup: concepts, writing, code, or a local source.
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("why is the sky blue?", "Rayleigh scattering.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("explain how weather forecasts work", "Models...", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("write a short news article about a cat that won a prize",
+                                             "Local cat wins.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what is the latest price in prices.csv?", "$12.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("summarize the news in the attached email", "It says...", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what was the price of a stamp in 1990?", "25 cents.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("Don't use any tools. What's the weather usually like in Seattle?",
+                                             "Mild and wet.", {}, true));
+}
+
+TEST(GaiaAgentTest, AFailedSearchFollowedByFiguresFromMemoryIsSentBack) {
+    const std::vector<GaiaAgent::CallSeen> limited = {
+        {"web_search", {{"query", "AMD news"}}, "{\"error\":\"Search is rate-limited\"}", false}};
+    auto note = GaiaAgent::unlookedLiveNote("what's the latest news about AMD?",
+                                            "From my knowledge, AMD launched new Zen 5 chips in 2025.", limited, true);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("lookup failed"), std::string::npos) << *note;
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what's the latest news about AMD?",
+                                             "Search is rate-limited right now, so I couldn't get today's news.",
+                                             limited, true));
+}
+
+TEST(GaiaAgentTest, AdmittingNoLookupButGivingAFigureAnywayIsSentBack) {
+    const std::vector<GaiaAgent::CallSeen> limited = {
+        {"web_search", {{"query", "usd jpy"}}, "{\"error\":\"TLS\"}", false}};
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("how many yen is 100 US dollars today?",
+                                            "I can't reach the web, but $100 USD is approximately 14,650 JPY today.",
+                                            limited, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("check the weather in seattle",
+                                            "I can't check live data. Seattle is usually around 8\xC2\xB0""C now.", {},
+                                            false));
+}
+
+TEST(GaiaAgentTest, LiveFiguresNobodyLookedUpGetACaveat) {
+    const std::vector<GaiaAgent::CallSeen> limited = {
+        {"web_search", {{"query", "btc"}}, "{\"error\":\"rate-limited\"}", false}};
+    auto gap = GaiaAgent::unlookedLiveFiguresNote("what's the price of bitcoin right now?", "It is $94,231.", limited);
+    ASSERT_TRUE(gap.has_value());
+    EXPECT_NE(gap->find("not looked up"), std::string::npos) << *gap;
+    EXPECT_TRUE(GaiaAgent::unlookedLiveFiguresNote("how many yen is 100 US dollars today?", "About 15,000 yen.", {}));
+    // No figure, a figure that was looked up, or a question that isn't live: no caveat.
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("what's the price of bitcoin right now?",
+                                                    "I couldn't look it up: search is rate-limited.", limited));
+    const std::vector<GaiaAgent::CallSeen> searched = {{"web_search", {{"query", "btc"}}, "BTC $94,231", true}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("what's the price of bitcoin right now?", "It is $94,231.",
+                                                    searched));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("what is 17 times 23?", "391.", {}));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("which region had the highest revenue in sales.csv?",
+                                                    "South, with $4,840.", {}));
+}
+
+TEST(GaiaAgentTest, WithNoWebALiveFigureFromMemoryIsSentBack) {
+    auto note = GaiaAgent::unlookedLiveNote("check the weather in seattle", "It is 8 degrees C and cloudy.", {}, false);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("web access is off"), std::string::npos) << *note;
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(
+        "check the weather in seattle", "I can't check live weather: web access is off in this chat.", {}, false));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(
+        "check the weather in seattle", "I don't have internet access here, so I can't look that up.", {}, false));
 }
 
 TEST(GaiaAgentTest, AnOptionalExtraOrARiskyStepIsNotSentBack) {
@@ -5992,3 +6114,131 @@ TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAsking) {
     EXPECT_EQ(r.value("exit_code", -1), 0) << r.dump();
 }
 #endif
+
+TEST(GaiaAgentSavedFigures, AFileThatHoldsOneBareValueIsNotAReportOfFigures) {
+    // The request asked for a file holding only a commit hash; the answer explains the bug with numbers.
+    const std::string answer =
+        "The regression is bb81e6c99ba5887f0588db90b74f92c705f194fc, written to REGRESSION.txt. It made "
+        "to_cents(\"2.675\") return 267 instead of 268 and to_cents(\"1.005\") return 100 instead of 101.";
+    const std::string request = "Find the commit that broke to_cents and write its full 40-character hash, "
+                                "and nothing else, to REGRESSION.txt.";
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(answer, request, "bb81e6c99ba5887f0588db90b74f92c705f194fc\n"));
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(answer, request, "bb81e6c99ba5887f0588db90b74f92c705f194fc"));
+    // A file of words with no figures is still a report that lost its numbers.
+    EXPECT_TRUE(GaiaAgent::unsavedFiguresNote(answer, request, "Regression notes\n\nBad commit: see answer\n"));
+}
+
+TEST(GaiaAgentSavedFigures, AnAnswerThatSaysTheFileLeavesTheFiguresOutIsNotSentBackAgain) {
+    const std::string saved = "# Summary\n\nSee the chat for the totals.\n";
+    const std::string quoting = "I wrote summary.md. Travel came to $2,000 and Meals to $435.";
+    ASSERT_TRUE(GaiaAgent::unsavedFiguresNote(quoting, "Write summary.md", saved));
+    for (const char* plain : {
+             "I wrote summary.md. Travel came to $2,000 and Meals to $435; the file does not contain these figures.",
+             "I wrote summary.md. Travel came to $2,000 and Meals to $435. The file doesn't hold those numbers.",
+             "Travel came to $2,000 and Meals to $435. I won't write those figures into summary.md.",
+         }) {
+        EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(plain, "Write summary.md", saved)) << plain;
+    }
+    // Saying something else is missing is not that statement.
+    EXPECT_TRUE(GaiaAgent::unsavedFiguresNote(
+        "I wrote summary.md. Travel came to $2,000 and Meals to $435. The tests don't cover refunds.",
+        "Write summary.md", saved));
+    for (const char* other : {
+             "I did not have to create a new file.",
+             "I didn't add a chart to the file.",
+             "I didn't add tests for them.",
+             "It does not have those.",
+         }) {
+        const std::string answer = std::string(quoting) + " " + other;
+        EXPECT_TRUE(GaiaAgent::unsavedFiguresNote(answer, "Write summary.md", saved)) << other;
+    }
+}
+
+TEST(GaiaAgentTest, AFailureShownOnPurposeIsAnsweredByAWiderPassAfterIt) {
+    const std::string proj = "/work/proj";
+    const std::string one = "tests/test_money.py::test_to_cents_rounds_half_up";
+    const std::string failed =
+        "=========================== short test summary info ===========================\n"
+        "FAILED tests/test_money.py::test_to_cents_rounds_half_up - AssertionError: as...\n1 failed in 0.65s\n";
+    const std::string suite =
+        ".......                                                                  [100%]\n7 passed in 0.11s\n";
+    const std::string answer = "Verified: `python -m pytest tests/` gives 7 passed.";
+    // The bad commit's file is checked out to show the test failing there, then put back.
+    const GaiaAgent::CallSeen onOldCommit = shellRunIn(
+        proj,
+        "git stash && git checkout bb81e6c -- toybox/money.py && python -m pytest " + one +
+            " -q 2>&1 | tail -3 && git checkout bb81e6c^ -- toybox/money.py && python -m pytest " + one +
+            " -q 2>&1 | tail -3 && git checkout HEAD -- toybox/money.py && git stash pop",
+        0, failed + ".                                    [100%]\n1 passed in 0.11s\n");
+    for (const char* wider : {
+             "python -m pytest tests/ -q 2>&1 | tail -2 && git diff --stat",
+             "python -m pytest -q",
+             "pytest tests/test_money.py",
+             "pytest . -v",
+         }) {
+        const std::vector<GaiaAgent::CallSeen> calls = {edit("/work/proj/toybox/money.py"), onOldCommit,
+                                                        shellRunIn(proj, wider, 0, suite)};
+        const auto gap = GaiaAgent::unsupportedTestClaim(answer, calls);
+        EXPECT_FALSE(gap.has_value()) << wider << ": " << (gap ? gap->reason : "");
+    }
+    // A pass that did not run the failed test answers nothing.
+    for (const char* other : {
+             "python -m pytest tests/test_dates.py -q",
+             "python -m pytest tests/ -k dates -q",
+             "python -m pytest tests/ -m fast",
+             "python -m pytest tests/test_money.py::test_format_cents",
+             "python -m pytest tests/test_mon -q",
+         }) {
+        const std::vector<GaiaAgent::CallSeen> calls = {edit("/work/proj/toybox/money.py"), onOldCommit,
+                                                        shellRunIn(proj, other, 0, suite)};
+        const auto gap = GaiaAgent::unsupportedTestClaim(answer, calls);
+        ASSERT_TRUE(gap.has_value()) << other;
+        EXPECT_NE(gap->reason.find("didn't pass when it last ran"), std::string::npos) << other;
+    }
+    // Nor does a pass from before the failure, in another folder, or of part of a suite that failed.
+    {
+        const std::vector<GaiaAgent::CallSeen> before = {edit("/work/proj/toybox/money.py"),
+                                                         shellRunIn(proj, "python -m pytest tests/ -q", 0, suite),
+                                                         onOldCommit};
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(answer, before).has_value());
+        const std::vector<GaiaAgent::CallSeen> elsewhere = {
+            edit("/work/proj/toybox/money.py"), onOldCommit,
+            shellRunIn("/work/other", "python -m pytest tests/ -q", 0, suite)};
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(answer, elsewhere).has_value());
+        const std::vector<GaiaAgent::CallSeen> partOfIt = {
+            edit("/work/proj/toybox/money.py"),
+            shellRunIn(proj, "python -m pytest -q", 1, "..F....\n1 failed, 6 passed in 0.20s\n"),
+            shellRunIn(proj, "python -m pytest tests/test_dates.py -q", 0, "...\n3 passed in 0.05s\n")};
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("All tests pass: 3 passed.", partOfIt).has_value());
+    }
+}
+
+TEST(GaiaAgentTest, AWiderPassAnswersAFailureOnlyForPytest) {
+    // Other runners' path and filter rules are not modelled: `go test ./pkg` does not run ./pkg/sub,
+    // and `-run`, `-t` and `--grep` filter by name.
+    const std::string proj = "/work/proj";
+    struct Case {
+        const char* narrow;
+        const char* failed;
+        const char* wide;
+        const char* passed;
+    };
+    const char* goFail = "--- FAIL: TestToCents (0.00s)\nFAIL\nFAIL\texample.com/proj/pkg/sub\t0.01s\nFAIL\n";
+    const char* goPass = "ok  \texample.com/proj/pkg\t0.01s\n";
+    const char* jsFail = "Tests:       1 failed, 1 total\n";
+    const char* jsPass = "Tests:       3 passed, 3 total\n";
+    for (const Case& c : {
+             Case{"go test ./pkg/sub", goFail, "go test ./pkg", goPass},
+             Case{"go test ./pkg/sub", goFail, "go test -run TestOther ./pkg/sub", goPass},
+             Case{"npx jest src/money.test.js", jsFail, "npx jest src -t dates", jsPass},
+             Case{"npx mocha test/money.spec.js", "0 passing\n1 failing\n", "npx mocha test --grep dates",
+                  "3 passing\n"},
+         }) {
+        const std::vector<GaiaAgent::CallSeen> calls = {edit("/work/proj/pkg/sub/money.go"),
+                                                        shellRunIn(proj, c.narrow, 1, c.failed),
+                                                        shellRunIn(proj, c.wide, 0, c.passed)};
+        const auto gap = GaiaAgent::unsupportedTestClaim("Verified: all tests pass.", calls);
+        ASSERT_TRUE(gap.has_value()) << c.wide;
+        EXPECT_NE(gap->reason.find("didn't pass when it last ran"), std::string::npos) << c.wide << ": " << gap->reason;
+    }
+}
