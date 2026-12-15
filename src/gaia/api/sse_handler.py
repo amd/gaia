@@ -225,6 +225,7 @@ class SSEOutputHandler(OutputHandler):
         tok_per_s: Optional[float] = None,
         input_tokens: Optional[int] = None,
         cached_tokens: Optional[int] = None,
+        steps_taken: Optional[int] = None,
     ):  # pylint: disable=unused-argument
         """Print final answer/result.
 

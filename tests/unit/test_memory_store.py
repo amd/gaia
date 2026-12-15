@@ -5867,3 +5867,31 @@ class TestPrivilegedWriteOutcomes:
             "system",
             "profile",
         ]
+
+
+def test_a_leftover_search_entry_does_not_block_the_next_save(tmp_path):
+    """A memory deleted without its search entry leaves its rowid for the next save."""
+    path = tmp_path / "memory.db"
+    first = MemoryStore(db_path=path)
+    first.store("fact", "The staging gateway runs on port 8080")
+    first.store("fact", "The old build server was called kestrel")
+    first.close()
+    raw = sqlite3.connect(path)
+    raw.execute(
+        "DELETE FROM knowledge WHERE rowid = (SELECT MAX(rowid) FROM knowledge)"
+    )
+    raw.commit()
+    raw.close()
+
+    store = MemoryStore(db_path=path)
+    try:
+        kid = store.store("fact", "Deploys go out on Thursdays")
+        assert [r["id"] for r in store.search("deploys thursdays")] == [kid]
+        assert store.search("kestrel") == []
+        counts = [
+            store._conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            for t in ("knowledge", "knowledge_fts")
+        ]
+        assert counts[0] == counts[1]
+    finally:
+        store.close()

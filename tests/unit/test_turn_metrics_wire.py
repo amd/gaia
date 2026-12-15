@@ -152,6 +152,31 @@ class TestTranslatorPassthrough:
         assert usage["metrics"] == _record()
         assert usage["steps"] == 2 and usage["tokens"] == 210
 
+    def test_an_envelope_answer_streams_instead_of_ending_the_turn(self):
+        """A streamed JSON envelope surfaces its answer mid-turn; ending the
+        canonical turn there would drop the printed answer's usage."""
+        handler = SSEOutputHandler()
+        handler.print_processing_start("hi", 50, "M")
+        handler.print_step_header(1, 50)
+        handler.print_streaming_text(
+            '{"thought": "x", "answer": "Done."}', end_of_stream=True
+        )
+        handler.print_final_answer(
+            "Done.", total_tokens=300, input_tokens=3000, steps_taken=1
+        )
+
+        translator = CanonicalTranslator(RUN_ID, agent_id="gaia")
+        canonical = []
+        for event in _drain(handler):
+            if event:
+                canonical.extend(translator.translate(event))
+
+        finals = [e for e in canonical if e.get("type") == "final"]
+        assert len(finals) == 1
+        assert finals[0]["usage"]["tokens"] == 300
+        assert finals[0]["usage"]["input_tokens"] == 3000
+        assert finals[0]["usage"]["steps"] == 1
+
     def test_usage_is_unchanged_without_metrics(self):
         translator = CanonicalTranslator(RUN_ID, agent_id="gaia")
         out = translator.translate(
