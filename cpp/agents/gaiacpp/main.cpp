@@ -702,7 +702,6 @@ void applyProvider(gaia::json& merged, const std::string& provider, const std::s
         merged["baseUrl"] = kFireworksUrl;
         merged["apiKeyEnv"] = "FIREWORKS_API_KEY";
         merged["nativeToolCalls"] = "always";
-        merged["contextSize"] = 131072;
         merged["embeddingModel"] = "nomic-ai/nomic-embed-text-v1.5";
     } else if (provider != "lemonade") {
         throw std::runtime_error(where + ": provider must be lemonade or fireworks, got '" +
@@ -958,7 +957,7 @@ struct Settings {
     // Effort chosen explicitly by --effort, GAIA_REASONING_EFFORT, or gaiacpp's settings file.
     std::string launchEffort;
     std::string appendSystemPrompt;  // the settings file's "appendSystemPrompt" (-p only)
-    bool windowSet = false;  // --ctx-size, --provider, GAIA_CONTEXT_SIZE or the settings file chose the window
+    bool windowSet = false;  // --ctx-size, GAIA_CONTEXT_SIZE or the settings file chose the window
 };
 
 // The window a model starts from when nobody set one, before its own floor.
@@ -1006,7 +1005,7 @@ Settings buildSettings(const Cli& cli) {
             mcpConfig = m.string();
             j.erase("mcpConfig");
         }
-        fileSetsWindow = j.contains("contextSize") || j.contains("provider");
+        fileSetsWindow = j.contains("contextSize");
         if (j.contains("provider")) {
             provider = j["provider"].get<std::string>();
             applyProvider(merged, provider, "Settings file " + file.string());
@@ -1097,8 +1096,7 @@ Settings buildSettings(const Cli& cli) {
     // --mcp contacts no model, so it reads nothing of GAIA's.
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
     const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
-    const bool windowGiven = fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0 ||
-                             !cli.provider.empty();
+    const bool windowGiven = fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0;
     // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
     const bool appChild = cli.mode == Cli::Mode::Stdio;
     const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;
@@ -1154,11 +1152,15 @@ Settings buildSettings(const Cli& cli) {
         const std::string saved = gaia::savedThinkingLevel(model);
         if (!saved.empty()) merged["reasoningEffort"] = saved;
     }
-    if (!windowGiven) {
-        // A hosted model gets its provider's window; a model GAIA lists is never loaded below
-        // the window GAIA guarantees it. The sidecar and a --stdio /model switch size the same way.
+    // A hosted model gets its provider's window, read off its server's catalogue once the key is
+    // known; a model GAIA lists is never loaded below the window GAIA guarantees it. The sidecar
+    // and a --stdio /model switch size the same way.
+    const bool hostedUnset = !windowGiven && reachesModel &&
+                             (provider == "fireworks" || gaia::isHostedModel(model, merged.value("baseUrl", "")));
+    if (!windowGiven && !hostedUnset) {
+        const int base = merged["contextSize"].get<int>();
         merged["contextSize"] =
-            gaia::unsetWindowFor(model, merged.value("baseUrl", ""), merged["contextSize"].get<int>());
+            gaia::unsetWindowFor(model, merged.value("baseUrl", ""), base, false, [base] { return base; });
     }
 
     Settings s;
@@ -1263,6 +1265,14 @@ Settings buildSettings(const Cli& cli) {
     }
     // Without a model, --mcp reports a missing key only from a tool that needs one.
     if (reachesModel) (void)gaia::resolveApiKey(s.cfg);
+    s.cfg.contextSizeChosen = windowGiven;
+    if (hostedUnset) {
+        gaia::LemonadeClient catalogue(
+            gaia::LemonadeClientConfig{s.cfg.baseUrl, s.cfg.modelId, s.cfg.contextSize, s.cfg.debug});
+        catalogue.setApiKey(gaia::resolveApiKey(s.cfg), s.cfg.apiKeyHeader);
+        s.cfg.contextSize = gaia::hostedContextWindow(catalogue, s.cfg.modelId);
+        if (s.cfg.maxTokensFromWindow) s.cfg.maxTokens = gaia::localMaxOutputTokens(s.cfg.contextSize);
+    }
     gaia::noteKeySource(s.server, s.cfg, gaiaKey);
     return s;
 }
@@ -1499,6 +1509,7 @@ int runStdio(const Cli& cli) {
         // Here --full-access turns approval prompts off; it does not widen the folders.
         options.fullAccess = false;
         gaia::GaiaAgent agent(cfg, options);
+        agent.setAppSurface("tui");  // --stdio is the terminal app's child
         pinConfig(agent, cfg);
         connectMcpServers(agent, settings);
         applyLaunchConfig(agent, cli, settings);

@@ -175,7 +175,7 @@ bool acceptsEdit(const std::string& tool, const json& args, const std::vector<st
 
 const std::vector<std::string>& StdioServer::eventTypes() {
     static const std::vector<std::string> types = {"status", "token", "tool_call", "tool_result",
-                                                   "needs_confirmation", "final", "error"};
+                                                   "needs_confirmation", "final", "error", "context_usage"};
     return types;
 }
 
@@ -687,7 +687,8 @@ json StdioServer::runModelCommand(const std::string& arg) {
 
 void StdioServer::resizeUnsetWindow(AgentConfig& cfg, bool cloud) const {
     if (options_.unsetWindow <= 0) return;
-    cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, options_.unsetWindow, cloud);
+    cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, options_.unsetWindow, cloud,
+                                     [&] { return agent_.hostedContextWindow(cfg); });
     if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
 }
 
@@ -831,6 +832,12 @@ int StdioServer::run() {
         events_ = events.get();
         events_->attach(agent_);
         agent_.setOutputHandler(std::move(events));
+        // After every model call Lemonade counted: the terminal UI's context meter.
+        agent_.setContextCallback([this](const json& context) {
+            json event = context;
+            event["type"] = "context_usage";
+            write(event);
+        });
         agent_.setAllowedToolsStore(grants_);
         agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
         // With nobody asked, the audit log is the only record of what the shell ran.

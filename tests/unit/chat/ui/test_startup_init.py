@@ -89,21 +89,18 @@ _EN_LOCALE = (
 
 
 def test_startup_dispatches_visible_tasks(app):
-    """The lifespan dispatches the three visible startup steps."""
+    """The lifespan dispatches the visible startup steps, and none loads a model."""
     with TestClient(app):
         queue = app.state.dispatch_queue
         steps = {j.step for j in queue.get_visible_jobs()}
-        assert {"check_server", "load_libraries", "load_model"} <= steps
+        assert {"check_server", "load_libraries"} <= steps
+        assert "load_model" not in steps
 
 
 def test_status_names_each_startup_step(client):
     """The status payload carries each task's step, which the UI translates."""
     tasks = client.get("/api/system/status").json()["init_tasks"]
-    assert {t["step"] for t in tasks} >= {
-        "check_server",
-        "load_libraries",
-        "load_model",
-    }
+    assert {t["step"] for t in tasks} >= {"check_server", "load_libraries"}
 
 
 def test_every_visible_startup_step_has_a_ui_string(app):
@@ -171,9 +168,8 @@ def test_boot_check_never_loads_a_model(app, selected):
     client.pull_model.assert_not_called()
 
 
-def _run_boot_model_load(app, downloaded, model="Gemma-4-E4B-it-GGUF", lease=None):
-    """Run the "Loading AI model" boot job against an idle, mocked Lemonade."""
-    import contextlib
+def _run_startup(app, model="Gemma-4-E4B-it-GGUF"):
+    """Run every startup job against an idle, mocked Lemonade."""
     import time
     from unittest.mock import MagicMock, patch
 
@@ -181,93 +177,50 @@ def _run_boot_model_load(app, downloaded, model="Gemma-4-E4B-it-GGUF", lease=Non
 
     app.state.db.set_setting("custom_model", model)
     lemonade = MagicMock()
-    lemonade.get_model_info.return_value = {
-        "id": "Gemma-4-E4B-it-GGUF",
-        "downloaded": downloaded,
-        "size_gb": 5.0,
-    }
+    lemonade.get_model_info.return_value = {"id": model, "downloaded": True}
     idle = MagicMock(status_code=200)
     idle.json.return_value = {"all_models_loaded": []}
+    warm_ups = []
 
     with (
         patch("gaia.llm.lemonade_manager.LemonadeManager.ensure_ready"),
         patch("httpx.get", return_value=idle),
-        patch(
-            "gaia.daemon.broker_client.model_lease",
-            lease or (lambda *a, **k: contextlib.nullcontext()),
-        ),
         patch("gaia.llm.lemonade_client.LemonadeClient", return_value=lemonade),
+        patch(
+            "gaia.ui.warmup.request_warm_up",
+            side_effect=lambda *a, **k: warm_ups.append((a, k)),
+        ),
     ):
         with TestClient(app):
             queue = app.state.dispatch_queue
-            job = next(
-                j for j in queue.get_visible_jobs() if j.name == "Loading AI model"
-            )
             deadline = time.monotonic() + 10
-            while job.status not in (JobStatus.DONE, JobStatus.FAILED):
-                assert time.monotonic() < deadline, "boot model load never finished"
+            while any(
+                queue.get_job(j.id).status not in (JobStatus.DONE, JobStatus.FAILED)
+                for j in queue.get_visible_jobs()
+            ):
+                assert time.monotonic() < deadline, "startup never finished"
                 time.sleep(0.05)
-    return job, lemonade
+            restore = next(
+                j
+                for j in queue._jobs.values()  # pylint: disable=protected-access
+                if j.name == "Restoring the last model"
+            )
+            while restore.status not in (JobStatus.DONE, JobStatus.FAILED):
+                assert time.monotonic() < deadline, "model restore never finished"
+                time.sleep(0.05)
+    return lemonade, warm_ups
 
 
-def test_boot_preload_skips_an_undownloaded_model(app, caplog):
-    """`gaia init --skip-models` then opening the UI must not start a download."""
-    from gaia.ui.dispatch import JobStatus
+@pytest.mark.parametrize(
+    "model", ["Gemma-4-E4B-it-GGUF", "gemma4-it-e4b-FLM", "amd.DeepSeek-V4.1-Flash"]
+)
+def test_startup_loads_no_model(app, model):
+    """Opening the app holds no model memory: it loads when picked or asked."""
+    lemonade, warm_ups = _run_startup(app, model)
 
-    with caplog.at_level(logging.INFO, logger="gaia.ui.server"):
-        job, lemonade = _run_boot_model_load(app, downloaded=False)
-
-    assert job.status == JobStatus.DONE
     lemonade.load_model.assert_not_called()
     lemonade.pull_model.assert_not_called()
-    assert any("not downloaded" in r.getMessage() for r in caplog.records)
-
-
-def test_boot_preload_loads_a_downloaded_model(app):
-    from gaia.ui.dispatch import JobStatus
-
-    job, lemonade = _run_boot_model_load(app, downloaded=True)
-
-    assert job.status == JobStatus.DONE
-    lemonade.load_model.assert_called_once()
-    assert lemonade.load_model.call_args.args[0] == "Gemma-4-E4B-it-GGUF"
-
-
-def test_boot_preload_waits_for_the_first_message_on_a_small_machine(
-    app, monkeypatch, caplog
-):
-    """On a 16 GB PC a startup preload races first-run setup for memory."""
-    from gaia.llm import model_fit
-    from gaia.ui.dispatch import JobStatus
-
-    monkeypatch.setattr(model_fit, "ram_total_gb", lambda: 15.6)
-    with caplog.at_level(logging.INFO, logger="gaia.ui.server"):
-        job, lemonade = _run_boot_model_load(app, downloaded=True)
-
-    assert job.status == JobStatus.DONE
-    lemonade.load_model.assert_not_called()
-    assert any("loads with the first message" in r.getMessage() for r in caplog.records)
-
-
-def test_boot_preload_never_waits_on_the_broker_for_a_cloud_model(app):
-    """A sidecar loading a local model holds the broker lease. A cloud
-    selection has nothing to load, so waiting behind it held the UI at
-    "starting" for the length of someone else's download."""
-    from gaia.ui.dispatch import JobStatus
-
-    leases = []
-
-    def lease(*args, **kwargs):
-        leases.append(args)
-        raise AssertionError("a cloud selection must not take the model lease")
-
-    job, lemonade = _run_boot_model_load(
-        app, downloaded=False, model="amd.DeepSeek-V4.1-Flash", lease=lease
-    )
-
-    assert job.status == JobStatus.DONE
-    assert leases == []
-    lemonade.load_model.assert_not_called()
+    assert warm_ups == []
 
 
 def test_startup_does_not_wait_on_saved_sign_in_check(monkeypatch):

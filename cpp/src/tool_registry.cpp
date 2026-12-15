@@ -490,7 +490,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
             } else if (decision == ToolConfirmResult::DENY) {
                 noteDeclined(resolvedName, effectiveArgs);
                 return json{{"status", "denied"},
-                            {"error", deniedActionLabel(resolvedName) + " was denied by user."},
+                            {"error", deniedActionLabel(resolvedName) +
+                                        " was declined by the user, so it did not run."},
                             {"hint", declinedHint()}};
             } else if (decision == ToolConfirmResult::UNATTENDED) {
                 // Nobody said no, so other routes stay open and nothing is remembered.
@@ -928,6 +929,16 @@ bool namesTarget(const json& args, const std::vector<std::string>& targets) {
     return false;
 }
 
+// Whether *text* (already collapsed and lowercased) is only a yes word.
+// Acknowledgements such as ok or sure are not approvals, so they stay out.
+bool isBareYes(const std::string& text) {
+    std::string word = text;
+    while (!word.empty() && word.back() == ' ') word.pop_back();
+    if (!word.empty() && (word.back() == '.' || word.back() == '!')) word.pop_back();
+    while (!word.empty() && word.back() == ' ') word.pop_back();
+    return word == "y" || word == "yes" || word == "yeah" || word == "yep";
+}
+
 // Whether *phrase* stands as whole words in *text*: "again" is not in "against".
 bool hasPhrase(const std::string& text, const std::string& phrase) {
     const auto wordChar = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
@@ -1002,25 +1013,37 @@ json notRun(const std::string& shown, const std::string& error) {
 } // namespace
 
 const char* ToolRegistry::declinedHint() {
-    return "The user declined this one call, not the tool and not the task. Do not "
-           "repeat it or reword it: the same command, script, or change to the same "
-           "file through another tool is the same call. Carry on with the task by a "
-           "different, legitimate means (another tool, a loaded skill's tool, reading "
+    return "The user declined this one call, not the tool and not the task. Say so "
+           "in plain words in your answer: you did not run it because the user said "
+           "no, not that it was denied, blocked, failed, or stopped by a GAIA rule. "
+           "Do not repeat it or reword it: the same command, script, or change to the "
+           "same file through another tool is the same call. Carry on with the task by "
+           "a different, legitimate means (another tool, a loaded skill's tool, reading "
            "the files directly), and say in your answer what you could not do. A "
            "different means never sends the declined address, file or data to another "
            "site or service. If nothing else can do the job, tell the user what you "
-           "need and why. "
+           "need and why, and ask only about this exact call: Run it now? Reply yes "
+           "and it will be put to you again, and run only if you approve it there. "
            "Describe the declined action in plain words without naming internal tool IDs.";
 }
 
 void ToolRegistry::beginTurn(const std::string& userMessage) {
+    const std::string text = detail::lowerAscii(collapseSpaces(userMessage));
+    const bool bareYes = isBareYes(text);
+    const std::string declinedKey = lastDeclinedKey_;
     declinedTargets_.clear();
     declinedCommands_.clear();
     lastDeclined_.clear();
+    lastDeclinedKey_.clear();
     if (declinedCalls_.empty()) return;
-    const std::string text = detail::lowerAscii(collapseSpaces(userMessage));
     // "Don't run it again" is not a request to run it.
     if (negatedAsk(text)) return;
+    // A bare yes lifts only the most recent decline, so that call goes
+    // to the approval card again. It never approves anything by itself.
+    if (bareYes) {
+        if (!declinedKey.empty()) declinedCalls_.erase(declinedKey);
+        return;
+    }
     bool retry = false;
     for (const char* again : {"try again", "retry", "run it", "do it", "go ahead", "again"}) {
         if (hasPhrase(text, again)) retry = true;
@@ -1040,12 +1063,14 @@ void ToolRegistry::forgetDeclinedCalls() {
     declinedTargets_.clear();
     declinedCommands_.clear();
     lastDeclined_.clear();
+    lastDeclinedKey_.clear();
     approvedCalls_.clear();
 }
 
 void ToolRegistry::noteDeclined(const std::string& tool, const json& args) {
     lastDeclined_ = shownCall(tool, args);
-    declinedCalls_[callKey(tool, args)] = lastDeclined_;
+    lastDeclinedKey_ = callKey(tool, args);
+    declinedCalls_[lastDeclinedKey_] = lastDeclined_;
     for (auto& t : targetsOf(args)) declinedTargets_.push_back(std::move(t));
     for (auto& c : commandShapes(args)) declinedCommands_.push_back(std::move(c));
     for (const auto& key : approvalKeys(tool, args)) approvedCalls_.erase(key);
@@ -1060,8 +1085,9 @@ std::optional<json> ToolRegistry::declinedRefusal(const std::string& tool, const
     if (exact != declinedCalls_.end()) {
         return notRun(exact->second,
                       "Not run, and not put to the user again: they declined this exact call (`" + exact->second +
-                          "`) earlier in this chat. Do not repeat it or reword it. Tell the user you did not "
-                          "run it because they declined it, and that they can ask you to run it again.");
+                          "`) earlier in this chat. Do not repeat it or reword it. Tell the user plainly that "
+                          "you did not run it because they said no (declined it), not that it was denied, "
+                          "blocked, or stopped by a GAIA rule, and that they can ask you to run it again.");
     }
     if (declinedTargets_.empty() && declinedCommands_.empty()) return std::nullopt;
     // A yes given earlier in this chat is not taken back by a no to something else.
@@ -1084,7 +1110,8 @@ std::optional<json> ToolRegistry::declinedRefusal(const std::string& tool, const
                   "this request (`" + lastDeclined_ + "`). That no is to this one action, whichever tool "
                   "carries it, so do not reach it with another tool, command, or script. Off-limits until "
                   "the user's next message: " + offLimits + ". Every other step is still open and asks as "
-                  "usual. Tell the user what is blocked and what you can do without it.");
+                  "usual. Tell the user plainly what you did not run because they said no and what you "
+                  "can do without it.");
 }
 
 void ToolRegistry::setConfirmCallback(ToolConfirmCallback cb) {

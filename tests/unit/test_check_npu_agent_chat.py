@@ -327,6 +327,46 @@ def test_the_known_harmless_unload_404_is_allowed(tmp_path):
     assert npu.check_logs(tmp_path) == []
 
 
+CANCELLED = (
+    "[Warn] (WrappedServer) Non-streaming request aborted due to client "
+    "disconnect\n"
+    '[Error] (Server) Backend returned error response: {"message":"Request '
+    'cancelled by client","type":"invalid_request"}\n'
+)
+
+
+def test_a_chat_the_client_cancelled_is_allowed(tmp_path):
+    # Lemonade logs a hung-up client as a 400; the server did nothing wrong.
+    write_log(
+        tmp_path,
+        "lemonade/lemond.log",
+        CANCELLED + "[Error] (Server) Error 400: POST /api/v1/chat/completions\n"
+        "[Error] (Server) 400 Bad Request details - Body length: 1203\n",
+    )
+    assert npu.check_logs(tmp_path) == []
+
+
+def test_a_chat_400_without_a_cancellation_is_reported(tmp_path):
+    write_log(
+        tmp_path,
+        "lemonade/lemond.log",
+        CANCELLED + "[Info] (Server) something in between\n"
+        "[Error] (Server) Error 400: POST /api/v1/chat/completions\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "HTTP 400 to POST /api/v1/chat/completions" in problem
+
+
+def test_a_cancellation_does_not_excuse_another_error(tmp_path):
+    write_log(
+        tmp_path,
+        "lemonade/lemond.log",
+        CANCELLED + "[Error] (Server) Error 500: POST /api/v1/chat/completions\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "HTTP 500" in problem
+
+
 def test_an_httpx_unload_404_is_reported_not_allowed(tmp_path):
     # The httpx line carries no HTTP method, so a GET 404 would look the same;
     # only the requests-based Lemonade line is known harmless.

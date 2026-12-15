@@ -170,6 +170,8 @@ public:
     int unloadRequestCount() const { return unloadCount_.load(); }
     /// Number of GETs to /test/slow that have reached the server so far.
     int slowRequestCount() const { return slowCount_.load(); }
+    /// Number of GETs to /api/v1/models (the whole catalog) seen so far.
+    int modelsRequestCount() const { return modelsCount_.load(); }
 
     /// Body GET /api/v1/health answers with from now on.
     void setHealth(const std::string& body) {
@@ -303,6 +305,7 @@ private:
         });
 
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
+            ++modelsCount_;
             std::lock_guard<std::mutex> lk(mu_);
             res.set_content(modelsList_, "application/json");
         });
@@ -538,6 +541,7 @@ private:
     std::atomic<int> loadCount_{0};
     std::atomic<int> unloadCount_{0};
     std::atomic<int> slowCount_{0};
+    std::atomic<int> modelsCount_{0};
     std::atomic<bool> sseStreaming_{false};
 };
 

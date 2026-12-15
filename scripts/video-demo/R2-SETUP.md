@@ -169,20 +169,28 @@ scripts/testing/upload-evidence.sh pr-1234 chat.png run.log
   `src/gaia/llm/failure_record.py`: bearer tokens, `sk-`/`ghp_`/`github_pat_`/
   `hf_`/`AIza` keys, AWS/R2-style access keys and secret assignments, JWTs,
   `NAME_API_KEY=` assignments, auth headers and cookies in JSON or HAR files,
-  PEM private keys (JSON-escaped too), passwords in URLs). A file that isn't
-  UTF-8 text — a `.zip`, a `.gz`, a `.pdf`, a UTF-16 log such as Windows
-  PowerShell 5.1's `>` writes — can't be scanned, so it is refused: upload it
-  unpacked or re-saved as UTF-8. Symlinks are refused too. One hit or refusal
+  PEM private keys (JSON-escaped too), passwords in URLs). Text is normalised
+  first, so a key still matches when it is wrapped in ANSI colour codes,
+  URL-encoded, base64-encoded, or broken across lines (CI log timestamps
+  included). A text file is also refused when it holds a long, random-looking
+  string no pattern names, since that is usually an unlabelled key; hex hashes,
+  UUIDs, `sha512-`/`h1:` integrity hashes, API message ids and base64 of
+  ordinary text don't count. A file that isn't UTF-8 text — a `.zip`, a `.gz`,
+  a `.pdf`, a UTF-16 log such as Windows PowerShell 5.1's `>` writes — can't be
+  scanned, so it is refused: upload it unpacked or re-saved as UTF-8. Symlinks are refused too. One hit or refusal
   uploads nothing and names the file and pattern, never the secret. There is no
   skip flag: fix the file and rerun. Add a pattern there and both the scan and
   redaction get it.
 - **Images and video** are recognised by their content, not just the extension,
   so a log renamed `.png` is scanned as text. Their bytes are scanned too, so a
-  key in EXIF, a PNG text chunk (compressed ones are unpacked) or data tacked on
-  after the image is caught; a PNG that is truncated or has data after its end is
-  refused. Pixels can't be scanned, so the helper names each image for you to
-  check by eye for keys, tokens, emails, and personal data. Each URL prints as
-  soon as its file is uploaded.
+  key in EXIF, a PNG text chunk or a GIF comment is caught. Their structure is
+  checked so nothing can hide after the image: a PNG, JPEG, GIF, WebP or WebM
+  with data after its end, a BMP or MP4/MOV whose declared sizes don't cover
+  the file exactly, a truncated or malformed file, a PNG with a compressed text
+  chunk or a private chunk (re-save it without metadata), and a WebM with
+  attached files are refused. Pixels can't be scanned, so the helper
+  names each image for you to check by eye for keys, tokens, emails, and
+  personal data. Each URL prints as soon as its file is uploaded.
 - **Needs** rclone with the `gaia` remote above (or set `R2_REMOTE`), and this
   repo's Python environment for the scan. Credentials stay in your rclone config;
   CI does not use this helper.
