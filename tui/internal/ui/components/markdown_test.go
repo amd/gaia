@@ -171,3 +171,30 @@ func TestHyphenatedProseFillsTheLine(t *testing.T) {
 		}
 	}
 }
+
+// Model text is untrusted: its escape sequences never reach the terminal,
+// whether the renderer built or not, while the renderer's own styling does.
+func TestRenderMarkdownStripsEscapeSequencesFromContent(t *testing.T) {
+	hostile := "**bold** \x1b]52;c;eA==\x07\x1b]8;;https://evil.example\x1b\\docs\x1b]8;;\x1b\\\x1b[2J\u009b31m end"
+	for _, style := range []string{"dark", ""} {
+		resetRenderer(t)
+		if style == "" {
+			t.Setenv(EnvStyle, t.TempDir())
+			_ = PrimeRenderer()
+		} else {
+			t.Setenv(EnvStyle, style)
+			if err := PrimeRenderer(); err != nil {
+				t.Fatalf("PrimeRenderer: %v", err)
+			}
+		}
+		out := RenderMarkdown(hostile)
+		for _, marker := range []string{"]52;", "evil.example", "\x1b]", "\x1b[2J", "\u009b"} {
+			if strings.Contains(out, marker) {
+				t.Errorf("style %q: %q survived: %q", style, marker, out)
+			}
+		}
+		if !strings.Contains(out, "docs") || !strings.Contains(out, "end") {
+			t.Errorf("style %q: visible text lost: %q", style, out)
+		}
+	}
+}

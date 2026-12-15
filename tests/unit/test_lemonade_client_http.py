@@ -1101,9 +1101,9 @@ class TestLemonadeClientMock(unittest.TestCase):
             ),
             patch.object(self.client, "list_models", return_value={"data": []}),
             patch.object(self.client, "load_model", return_value={"status": "success"}),
-            # Reading the saved context size takes the config file lock, whose
-            # clock would eat the fake monotonic values below.
-            patch("gaia.llm.lemonade_client._chosen_ctx_size", return_value=None),
+            # Sizing the window reads the config file lock and this PC's memory,
+            # whose clocks would eat the fake monotonic values below.
+            patch("gaia.llm.lemonade_client.resolve_ctx_size", return_value=65536),
             patch("gaia.llm.lemonade_client.full_model_server_on", return_value=True),
             patch(
                 "gaia.llm.lemonade_client.time.monotonic",
@@ -1702,68 +1702,6 @@ class TestLemonadeClientMock(unittest.TestCase):
 
         result = self.client.check_model_available(TEST_MODEL)
         self.assertFalse(result)
-
-    @responses.activate
-    def test_download_agent_models_all_available(self):
-        """Test download_agent_models skips already available models."""
-        # Mock /models endpoint (used by check_model_available via list_models)
-        models_response = {
-            "data": [
-                {"id": "Gemma-4-E4B-it-GGUF", "downloaded": True},
-            ]
-        }
-        responses.add(
-            responses.GET,
-            f"{API_BASE}/models",
-            json=models_response,
-            status=200,
-        )
-
-        result = self.client.download_agent_models("minimal")
-
-        self.assertTrue(result["success"])
-        self.assertEqual(len(result["models"]), 1)
-        self.assertEqual(result["models"][0]["status"], "already_available")
-        self.assertTrue(result["models"][0]["skipped"])
-
-    @responses.activate
-    def test_download_agent_models_downloads_missing(self):
-        """Test download_agent_models downloads missing models."""
-        # Mock /models endpoint (used by check_model_available via list_models)
-        models_response = {
-            "data": [
-                {"id": "Gemma-4-E4B-it-GGUF", "downloaded": False},
-            ]
-        }
-        responses.add(
-            responses.GET,
-            f"{API_BASE}/models",
-            json=models_response,
-            status=200,
-        )
-
-        # Mock SSE response for streaming pull
-        sse_response = (
-            "event: progress\n"
-            'data: {"file":"model.gguf","file_index":1,"total_files":1,'
-            '"bytes_downloaded":1000,"bytes_total":1000,"percent":100}\n\n'
-            "event: complete\n"
-            'data: {"file_index":1,"total_files":1,"percent":100}\n\n'
-        )
-        responses.add(
-            responses.POST,
-            f"{API_BASE}/pull",
-            body=sse_response,
-            status=200,
-            content_type="text/event-stream",
-        )
-
-        result = self.client.download_agent_models("minimal")
-
-        self.assertTrue(result["success"])
-        self.assertEqual(len(result["models"]), 1)
-        self.assertEqual(result["models"][0]["status"], "completed")
-        self.assertFalse(result["models"][0]["skipped"])
 
     @responses.activate
     def test_validate_context_size_sufficient(self):

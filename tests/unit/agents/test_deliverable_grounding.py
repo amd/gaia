@@ -1431,3 +1431,56 @@ def test_an_oversized_whole_number_in_a_script_does_not_crash_the_check():
     )
 
     assert [f.gate for f in findings] == [FILE]
+
+
+# ---------------------------------------------------------------------------
+# The note lists whole figures and keeps its count (#5179)
+# ---------------------------------------------------------------------------
+
+LONG_LABEL_TABLE = (
+    "| Route | Total Flights Operated In The Reporting Period |\n|---|---|\n"
+    + "".join(f"| R{i} | {47_910 + 1_013 * i:,} |\n" for i in range(12))
+)
+
+
+def test_many_unsourced_figures_are_listed_whole_with_a_count():
+    from gaia.agents.base.verification import (
+        VERIFICATION_SCOPE_MAX_CHARS,
+        build_verification_scope,
+    )
+
+    findings = _check(
+        _md(LONG_LABEL_TABLE),
+        [],
+        query="Write the flight summary.",
+        name="executive_summary.md",
+    )
+    assert findings and findings[0].gate == FILE
+    note = findings[0].note
+    assert note.rstrip(".").endswith("more")
+    note_line = build_verification_scope([], ungrounded=[note])
+    assert len(note_line) <= VERIFICATION_SCOPE_MAX_CHARS
+    assert not note_line.endswith("…"), note_line
+    for value in note.split(": ", 1)[1].split(" and ")[0].split(", "):
+        assert value in note_line
+
+
+def test_a_figure_read_in_an_earlier_turn_sources_the_file():
+    """Turn 1 read inventory.csv; turn 2 wrote its table (#5179)."""
+    table = "| Item | Price |\n|---|---|\n| Pen | $2.50 |\n| Clip | $1.25 |\n| Lamp | $9.99 |\n"
+    earlier = (
+        "[Recorded tool result: read_file] item,price\npen,2.50\nclip,1.25\nlamp,9.99\n"
+    )
+    assert (
+        _check(
+            _md(table),
+            [],
+            query="Write report.md with that table.",
+            name="report.md",
+            context=earlier,
+        )
+        == []
+    )
+    assert _check(
+        _md(table), [], query="Write report.md with that table.", name="report.md"
+    )

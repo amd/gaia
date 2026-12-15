@@ -126,7 +126,10 @@ Without an override, each model gets its own window. GPU/CPU models default to
 keep their own default, and a registered model that declares its native maximum
 and its KV-cache cost per token is sized to this machine's memory: the largest
 8,192-token step whose KV cache fits beside the weights, the embedder (on shared
-memory) and 10% headroom, up to that maximum and never below its default. NPU
+memory) and 10% headroom, up to that maximum and never below its default.
+`max_context_tokens` in `~/.gaia/config.json` (0, the default, is no cap) lowers
+that maximum for every model, and the window a cloud turn's history and document context are fitted to,
+but never below a model's default. NPU
 (FLM) models are capped at 32,768 tokens with a warning; `default_device = npu`
 does not cap a GPU model. Invalid nonempty values fail with an actionable error;
 unset or blank values use the default.

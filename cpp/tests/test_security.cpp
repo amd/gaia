@@ -7,6 +7,7 @@
 #include <gaia/security.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -464,6 +465,27 @@ TEST(InternetRefusalTest, RefusesWhatGoesOnline) {
     ToolInfo write;
     write.name = "file_write";
     EXPECT_EQ(internetRefusal(write, {{"path", "README.md"}, {"content", "see https://example.com"}}), "");
+}
+
+// Every install reaches a package index, as the Python agent refuses it (#9838).
+TEST(InternetRefusalTest, InstallCliIsRefusedWhateverItsCommand) {
+    ToolInfo install;
+    install.name = "install_cli";
+    const std::string why =
+        internetRefusal(install, {{"binary", "gh"}, {"command", "winget install --id GitHub.cli -e --source winget"}});
+    EXPECT_NE(why.find("internet is off"), std::string::npos) << why;
+    EXPECT_NE(why.find("gh"), std::string::npos) << why;
+    // The command only shows the user what will run, so a local-looking one changes nothing.
+    EXPECT_NE(internetRefusal(install, {{"binary", "gh"}, {"command", "ls"}}), "");
+    EXPECT_NE(internetRefusal(install, json::object()), "");
+    EXPECT_NE(internetRefusal(install, json::array()), "");
+    EXPECT_NE(internetRefusal(install, {{"binary", 7}}), "");
+    const std::string longName(500, 'x');
+    EXPECT_LT(internetRefusal(install, {{"binary", longName}}).size(), 300u);
+
+    ToolInfo check;
+    check.name = "check_cli_setup";
+    EXPECT_EQ(internetRefusal(check, {{"binary", "gh"}}), "");
 }
 
 TEST(InternetRefusalTest, PackageManagersAndBuildToolsGoOnlineHoweverTheyAreNamed) {
@@ -1216,8 +1238,8 @@ TEST(GaiaHomeTest, GaiaConfigDirIsTheSecondChoice) {
 TEST(GaiaHomeTest, BlankOverridesFallBackToHomeDotGaia) {
     testsupport::EnvGuard home("GAIA_HOME");
     testsupport::EnvGuard config("GAIA_CONFIG_DIR");
-    const std::string userHome = testsupport::homeDir();
-    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    testsupport::ScopedHome scopedHome;
+    const std::string userHome = scopedHome.str();
     home.set(" \t ");
     config.set("\n");
 
@@ -1495,3 +1517,122 @@ TEST(WebFetchRefusalTest, APathBesideARemoteAddressIsStillOnline) {
         EXPECT_EQ(noWebWhy(local), "") << local;
     }
 }
+
+// ---------------------------------------------------------------------------
+// Owner-only data on Linux and macOS
+// ---------------------------------------------------------------------------
+
+#ifndef _WIN32
+#include <sys/stat.h>
+
+namespace {
+
+unsigned modeOf(const fs::path& p) {
+    struct stat st {};
+    if (::lstat(p.c_str(), &st) != 0) return 01000;  // no such path: never a valid mode
+    return st.st_mode & 0777;
+}
+
+void writeWithMode(const fs::path& p, unsigned mode) {
+    std::ofstream(p) << "private words";
+    fs::permissions(p, static_cast<fs::perms>(mode), fs::perm_options::replace);
+}
+
+class PrivateDataTest : public ::testing::Test {
+protected:
+    fs::path root;
+    testsupport::EnvGuard gaiaHomeVar{"GAIA_HOME"};
+    testsupport::EnvGuard homeVar{"HOME"};
+
+    void SetUp() override {
+        root = fs::temp_directory_path() / testsupport::perProcess("gaia_private_data");
+        fs::remove_all(root);
+        fs::create_directories(root / "user");
+        homeVar.set((root / "user").string());
+        gaiaHomeVar.set((root / "home").string());
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+};
+
+}  // namespace
+
+TEST_F(PrivateDataTest, MakePrivateFileCreatesOwnerOnly) {
+    const fs::path file = root / "new.db";
+    makePrivateFile(file.string());
+    EXPECT_TRUE(fs::exists(file));
+    EXPECT_EQ(modeOf(file), 0600u);
+}
+
+TEST_F(PrivateDataTest, MakePrivateFileTightensAnExisting0644File) {
+    const fs::path file = root / "old.db";
+    writeWithMode(file, 0644);
+    makePrivateFile(file.string());
+    EXPECT_EQ(modeOf(file), 0600u);
+    std::ifstream in(file);
+    std::string text;
+    std::getline(in, text);
+    EXPECT_EQ(text, "private words") << "tightening must not truncate the file";
+}
+
+TEST_F(PrivateDataTest, MakePrivateFileNeverChangesWhereALinkPoints) {
+    const fs::path outside = root / "outside.txt";
+    writeWithMode(outside, 0644);
+    const fs::path link = root / "link.db";
+    fs::create_symlink(outside, link);
+    makePrivateFile(link.string());
+    EXPECT_EQ(modeOf(outside), 0644u);
+}
+
+TEST_F(PrivateDataTest, MakePrivateDirIsOwnerOnly) {
+    const fs::path dir = root / "a" / "b";
+    makePrivateDir(dir.string());
+    EXPECT_EQ(modeOf(dir), 0700u);
+}
+
+TEST_F(PrivateDataTest, HardenGaiaHomeTightensAnOlderInstall) {
+    const fs::path home = root / "home";
+    fs::create_directories(home / "sessions");
+    fs::permissions(home, static_cast<fs::perms>(0755), fs::perm_options::replace);
+    fs::permissions(home / "sessions", static_cast<fs::perms>(0755), fs::perm_options::replace);
+    writeWithMode(home / "memory.db", 0644);
+    writeWithMode(home / "sessions" / "chat.json", 0644);
+    const fs::path outside = root / "outside.txt";
+    writeWithMode(outside, 0644);
+    fs::create_symlink(outside, home / "sessions" / "escape.json");
+
+    const auto homes = hardenGaiaHome();
+
+    EXPECT_NE(std::find(homes.begin(), homes.end(), home.string()), homes.end());
+    EXPECT_EQ(modeOf(home), 0700u);
+    EXPECT_EQ(modeOf(home / "memory.db"), 0600u);
+    EXPECT_EQ(modeOf(home / "sessions"), 0700u);
+    EXPECT_EQ(modeOf(home / "sessions" / "chat.json"), 0600u);
+    EXPECT_EQ(modeOf(outside), 0644u) << "a link inside the home must not be followed";
+}
+
+TEST_F(PrivateDataTest, SavedSessionsAndMemoryAreOwnerOnly) {
+    const fs::path dir = root / "home" / "sessions";
+    SessionStore chats(dir.string());
+    chats.save("first", {});
+    EXPECT_EQ(modeOf(dir), 0700u);
+    EXPECT_EQ(modeOf(dir / "first.json"), 0600u);
+
+    const fs::path db = root / "home" / "memory.db";
+    {
+        MemoryStore memory(db.string());
+        memory.remember("Team standup is at 9:30");
+    }
+    EXPECT_EQ(modeOf(db), 0600u);
+}
+
+TEST_F(PrivateDataTest, AnExisting0644MemoryFileIsTightenedOnOpen) {
+    const fs::path db = root / "memory.db";
+    { MemoryStore memory(db.string()); }
+    fs::permissions(db, static_cast<fs::perms>(0644), fs::perm_options::replace);
+    { MemoryStore memory(db.string()); }
+    EXPECT_EQ(modeOf(db), 0600u);
+}
+#endif

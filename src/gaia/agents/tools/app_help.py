@@ -56,6 +56,7 @@ SETTINGS_TABS: Dict[str, str] = {
     "skills": "Skills",
     "connectors": "Connectors",
     "messaging": "Messaging",
+    "devices": "Phones and tablets",
     "automations": "Automations",
     "memory": "Memory",
     "privacy": "Privacy",
@@ -193,6 +194,7 @@ PLACES: Dict[str, Place] = {
         "github",
     ),
     "settings.messaging": _tab("messaging", "discord", "messaging"),
+    "settings.devices": _tab("devices", "pair a phone", "paired device", "tablet"),
     "settings.automations": _tab("automations", "automation", "reminder", "alert"),
     "settings.memory": _tab("memory"),
     "settings.privacy": _tab("privacy", "privacy", "delete all chats", "undo history"),
@@ -214,7 +216,7 @@ PLACES: Dict[str, Place] = {
         "docs.title",
     ),
     "page.schedules": Place(
-        "Scheduled tasks",
+        "Scheduled",
         ("schedule", "scheduled task", "every morning"),
         "sidebar.schedules",
     ),
@@ -240,12 +242,22 @@ CONTROLS: Dict[str, Control] = {
         "Language",
         "settings.language",
         "settings.general",
-        ("language", "arabic", "portuguese", "right to left", "spanish", "español"),
+        (
+            "language",
+            "arabic",
+            "portuguese",
+            "right to left",
+            "spanish",
+            "español",
+            "german",
+            "deutsch",
+        ),
         (
             "English",
             "العربية (Arabic)",
             "Português do Brasil",
             "Español Latino Americano",
+            "Deutsch",
         ),
     ),
     "resource_usage": Control(
@@ -355,7 +367,8 @@ def search(
     *prefer* names places the topic is about: their tab's name joins the search
     words, and the guide's own section on that tab ranks first.
     """
-    tabs = {tab_of(pid) for pid in prefer}
+    # In order, so the query is the same on every run (and in gaiacpp's port).
+    tabs = list(dict.fromkeys(tab_of(pid) for pid in prefer))
     # A topic that names a tab by another word ("Gmail") is also about the tab.
     labels = " ".join(SETTINGS_TABS.get(tab.partition(".")[2], "") for tab in tabs)
     query = list(dict.fromkeys(_tokens(f"{topic} {labels}")))
@@ -377,7 +390,7 @@ def search(
             score += weight * seen * 2.2 / (seen + long)
             if word in section.title_words:
                 score += weight * 1.5
-        if tabs.intersection(section.title_places):
+        if any(tab in section.title_places for tab in tabs):
             score = score * 1.5 + 2 * max(idf.values(), default=1.0)
         if score > 0:
             scored.append((score, section))

@@ -30,6 +30,8 @@ PAGE = """<!doctype html><title>Fixture</title><body>
 <label for="nm">Full name</label><input id="nm" type="text">
 <select id="sz" aria-label="Size"><option>Small</option><option>Large</option></select>
 <input type="password" id="pw" aria-label="Password" value="hunter2">
+<input type="password" name="pw2" value="unlabelled-secret">
+<input type="password" role="textbox" name="pw3" value="roled-secret">
 <input type="checkbox" id="ck" checked aria-label="Subscribe">
 <button id="bt" disabled>Nope</button>
 <div style="display:none"><a href="#h1">DISPLAYNONE</a></div>
@@ -128,6 +130,14 @@ def test_a_password_value_never_reaches_the_model(driver, page_url):
     snap = driver.goto(page_url)
     assert "hunter2" not in render(snap)
     assert all("hunter2" not in str(e.get("value", "")) for e in snap["elements"])
+
+
+@pytest.mark.parametrize("secret", ["unlabelled-secret", "roled-secret"])
+def test_an_unlabelled_password_value_never_reaches_the_model(driver, page_url, secret):
+    """With no label, the name falls back to attributes; `value` must not be one."""
+    snap = driver.goto(page_url)
+    assert secret not in render(snap)
+    assert secret not in str(snap["elements"])
 
 
 def test_disabled_and_checked_state_are_reported(driver, page_url):

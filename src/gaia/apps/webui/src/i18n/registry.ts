@@ -18,6 +18,7 @@
  */
 
 import { ar } from './locales/ar';
+import { de } from './locales/de';
 import { en } from './locales/en';
 import { es419 } from './locales/es-419';
 import { ptBR } from './locales/pt-BR';
@@ -26,7 +27,7 @@ import type { Locale, LocaleMeta, MessageKey, PluralKey } from './types';
 export type { Locale, LocaleMeta, MessageKey, PluralKey } from './types';
 
 /** Registered locales, in the order Settings lists them. English is the source and comes first. */
-export const LOCALES: readonly Locale[] = [en, ar, ptBR, es419];
+export const LOCALES: readonly Locale[] = [en, ar, ptBR, es419, de];
 
 export const DEFAULT_LOCALE = en.meta.code;
 
@@ -38,7 +39,7 @@ export function isLocaleCode(code: unknown): code is string {
 
 /**
  * The registered code for a system language tag: an exact match ("pt-BR"), else
- * a locale of the same language ("pt-PT" and "pt" read as "pt-BR", "es-MX" as "es-419"); undefined if none.
+ * a locale of the same language ("pt-PT" and "pt" read as "pt-BR", "es-MX" as "es-419", "de-AT" as "de"); undefined if none.
  */
 export function matchLocale(tag: string): string | undefined {
     const wanted = tag.trim().replace(/_/g, '-').toLowerCase();
@@ -104,7 +105,18 @@ export type Params = { readonly [name: string]: Param };
 /** A message in one language with no English brackets, for assembling a longer line. */
 export type Say = (key: MessageKey, params?: Params) => string;
 
-/** `isolateText`: wrap string params (names, folders, paths) so their own direction can't spill into the label. */
+let variantPrefix: string | null = null;
+
+/** Opt in to a variant of every message that has a `<prefix><key>` entry, e.g. the phone's "your PC" wording; the web never sets one. */
+export function setVariantPrefix(prefix: string | null): void {
+    variantPrefix = prefix;
+}
+
+function messageText(locale: Locale, key: MessageKey): string {
+    const variant = variantPrefix === null ? undefined : (locale.messages as Readonly<Record<string, string>>)[variantPrefix + key];
+    return variant ?? locale.messages[key];
+}
+
 /** The `.one` form when the language's own rule says so for `n` (Portuguese counts 0 as singular), else `key`. */
 function pluralForLocale(locale: Locale, key: MessageKey, params: Params | undefined): MessageKey {
     const n = params?.n;
@@ -113,8 +125,9 @@ function pluralForLocale(locale: Locale, key: MessageKey, params: Params | undef
     return one in locale.messages && new Intl.PluralRules(locale.meta.code).select(n) === 'one' ? one : key;
 }
 
+/** `isolateText`: wrap string params (names, folders, paths) so their own direction can't spill into the label. */
 function fill(locale: Locale, key: MessageKey, params: Params | undefined, isolateText = false): string {
-    return locale.messages[pluralForLocale(locale, key, params)].replace(/\{(\w+)\}/g, (_, name: string) => {
+    return messageText(locale, pluralForLocale(locale, key, params)).replace(/\{(\w+)\}/g, (_, name: string) => {
         const value = params?.[name];
         if (value === undefined) {
             throw new Error(`Message "${key}" needs a {${name}} param, and the caller passed none.`);

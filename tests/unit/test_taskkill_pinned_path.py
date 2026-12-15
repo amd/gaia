@@ -1,8 +1,11 @@
 """The tree kills launch System32's taskkill, never one found in the cwd."""
 
+import ast
 import os
+import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -134,3 +137,151 @@ def test_kill_tree_without_taskkill_still_kills_the_child(monkeypatch, caplog):
     assert proc.poll() is not None
     if os.name == "nt":
         assert "taskkill unavailable" in caplog.text
+
+
+_REPO = Path(__file__).resolve().parents[2]
+_JS_BARE_LAUNCH = re.compile(
+    r"\b(?:spawn|spawnSync|execFile|execFileSync|exec|execSync)\s*\(\s*['\"`]taskkill(?:\.exe)?['\"`\s]",
+    re.IGNORECASE,
+)
+
+
+_LAUNCHERS = {
+    "run",
+    "Popen",
+    "call",
+    "check_call",
+    "check_output",
+    "system",
+    "popen",
+    "create_subprocess_exec",
+    "create_subprocess_shell",
+}
+
+
+def _bare_python_launches(path: Path):
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        func = node.func
+        name = getattr(func, "attr", None) or getattr(func, "id", None) or ""
+        if name not in _LAUNCHERS and not name.startswith("spawn"):
+            continue
+        first = node.args[0]
+        if isinstance(first, (ast.List, ast.Tuple)) and first.elts:
+            first = first.elts[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            program = first.value.strip().split(" ")[0].lower()
+            if program in ("taskkill", "taskkill.exe"):
+                yield node.lineno
+
+
+def test_no_shipped_python_launches_taskkill_by_bare_name():
+    offenders = [
+        f"{path.relative_to(_REPO)}:{line}"
+        for path in sorted((_REPO / "src" / "gaia").rglob("*.py"))
+        for line in _bare_python_launches(path)
+    ]
+    assert (
+        not offenders
+    ), "Launch taskkill through gaia.utils.process_tree.taskkill_exe(): " + ", ".join(
+        offenders
+    )
+
+
+def test_no_shipped_node_code_launches_taskkill_by_bare_name():
+    roots = [
+        _REPO / "src" / "gaia" / "apps" / "webui" / "services",
+        _REPO / "src" / "gaia" / "apps" / "webui" / "e2e",
+        _REPO / "hub" / "agents" / "gaia" / "npm" / "src",
+    ]
+    offenders = [
+        f"{path.relative_to(_REPO)}:{text.count(chr(10), 0, m.start()) + 1}"
+        for root in roots
+        for path in sorted(root.rglob("*"))
+        if path.suffix in {".cjs", ".js", ".ts"} and "node_modules" not in path.parts
+        for text in [path.read_text(encoding="utf-8")]
+        for m in _JS_BARE_LAUNCH.finditer(text)
+    ]
+    assert not offenders, "Launch taskkill through taskkillExe(): " + ", ".join(
+        offenders
+    )
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("subprocess.run(['taskkill', '/PID', p])", 1),
+        ("subprocess.run(('TASKKILL.EXE', '/PID', p))", 1),
+        ("subprocess.Popen('taskkill /F /PID 1', shell=True)", 1),
+        ("subprocess.run([taskkill_exe(), '/PID', p])", 0),
+        ("os.system('taskkill /F /PID 1')", 1),
+        ("asyncio.create_subprocess_exec('taskkill', '/PID', p)", 1),
+        ("print('taskkill /PID 1')", 0),
+        ("log.info('taskkill failed')", 0),
+    ],
+)
+def test_bare_launch_scan_catches_variants(tmp_path, source, expected):
+    probe = tmp_path / "probe.py"
+    probe.write_text(source, encoding="utf-8")
+    assert len(list(_bare_python_launches(probe))) == expected
+
+
+@pytest.mark.parametrize(
+    "source, hit",
+    [
+        ('spawnSync("taskkill", ["/PID", p])', True),
+        ("execFile('taskkill.exe', args)", True),
+        ("spawn(`taskkill`, args)", True),
+        ('exec("taskkill /F /PID 1")', True),
+        ("spawnSync(taskkillExe(), args)", False),
+        ("log(`taskkill /PID ${pid} failed`)", False),
+    ],
+)
+def test_js_scan_catches_variants(source, hit):
+    assert bool(_JS_BARE_LAUNCH.search(source)) is hit
+
+
+def _system32_root(tmp_path, monkeypatch):
+    root = _fake_root(tmp_path)
+    monkeypatch.setenv("SystemRoot", str(root))
+    return os.path.join(str(root), "System32", "taskkill.exe")
+
+
+def test_ports_terminate_pid_uses_system32(tmp_path, monkeypatch):
+    from gaia import ports
+
+    expected = _system32_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(ports.sys, "platform", "win32")
+    calls = []
+    monkeypatch.setattr(ports.subprocess, "run", lambda argv, **kw: calls.append(argv))
+    ports.terminate_pid(4242)
+    assert calls == [[expected, "/PID", "4242", "/F"]]
+
+
+def test_stale_sidecar_kill_uses_system32_and_reports_failure(
+    tmp_path, monkeypatch, caplog
+):
+    from gaia.daemon.sidecars import ledger
+
+    expected = _system32_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(ledger.os, "name", "nt")
+    calls = []
+    monkeypatch.setattr(ledger.subprocess, "run", lambda argv, **kw: calls.append(argv))
+    ledger._tree_kill(4242)
+    assert calls[0][0] == expected
+
+    monkeypatch.delenv("SystemRoot")
+    with caplog.at_level("WARNING"):
+        ledger._tree_kill(4242)
+    assert len(calls) == 1, "taskkill must not run by bare name"
+    assert "Could not kill the stale sidecar pid 4242" in caplog.text
+
+
+def test_kill_hint_names_system32_taskkill(tmp_path, monkeypatch):
+    from gaia.daemon.sidecars import install
+
+    expected = _system32_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(install.os, "name", "nt")
+    assert install.kill_command([1, 2]) == f"{expected} /F /PID 1 /PID 2"

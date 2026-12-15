@@ -26,9 +26,17 @@ from test_halo_harness_surfaces import (  # noqa: E402,F401,F811
     _try,
     evidence,
     installed,
+    run_setup,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.real_model]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def set_up(installed):  # noqa: F811
+    """Setup through the app first: it installs the GAIA agent every chat needs."""
+    _section("Setup through the Agent UI backend with gaiacpp chosen")
+    run_setup(installed)
 
 
 #: Each case is a fault a person hit, or would, that no scripted model can show.
@@ -57,28 +65,8 @@ STRESS_CASES = {
 }
 
 
-#: Cases that fail until the fix they guard is merged. Strict, so the lane
-#: says so the day one starts passing: drop its entry here in that change.
-KNOWN_OPEN = {
-    "follow-ups reuse what was read": "#9945",
-    "the window survives an unload": "#9948",
-    "the model program dies mid-reply": "#9947 and #9948",
-}
-
-
-def _stress_params():
-    for case in STRESS_CASES:
-        if case in KNOWN_OPEN:
-            reason = f"fails until {KNOWN_OPEN[case]} is merged"
-            yield pytest.param(
-                case, marks=pytest.mark.xfail(reason=reason, strict=True)
-            )
-        else:
-            yield case
-
-
 @pytest.mark.timeout(900)
-@pytest.mark.parametrize("case", list(_stress_params()))
+@pytest.mark.parametrize("case", list(STRESS_CASES))
 def test_gaiacpp_behind_the_app_under_stress(installed, case):  # noqa: F811
     """gaiacpp through the Agent UI backend, pushed the way a busy person pushes it."""
     _section(f"gaiacpp under stress: {case}")

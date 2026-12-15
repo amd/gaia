@@ -152,7 +152,7 @@ export function GeneralSettings() {
             </SettingsDisclosure>
             <DesktopAppSettings />
             <UpdatesSection />
-            <SettingsDisclosure title={t('settings.shortcuts')}>
+            <SettingsDisclosure title={t('settings.shortcuts')} targetId="shortcuts">
                 <dl className="shortcut-list">
                     {visibleShortcuts().map(({ label, keys }) => (
                         <div key={label} className="shortcut-row">

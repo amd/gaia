@@ -7,6 +7,9 @@
  * the nightly run reports it; nothing is filled in with a guessed value.
  */
 
+import { collectCoverage } from "./coverage";
+import { collectEvalBaselines } from "./evalbaselines";
+import { collectEvalIssues } from "./evalissues";
 import { collectEvals, EVAL_ARTIFACT_DAYS } from "./evals";
 import { collectTests } from "./tests";
 import { collectCodeStats, collectComments, collectCommits, collectForks, collectItems, collectPackageHistory, collectStars } from "./history";
@@ -280,7 +283,7 @@ export async function collectRuns(
   return `${total} runs over ${days} day(s)`;
 }
 
-export const SOURCES = ["releases", "repo", "stars", "forks", "issues", "comments", "commits", "code stats", "package history", "runs", "tests", "evals"] as const;
+export const SOURCES = ["releases", "repo", "stars", "forks", "issues", "comments", "commits", "code stats", "package history", "runs", "tests", "evals", "eval baselines", "eval issues", "coverage"] as const;
 
 /** Names in `only` that are not a known source; the caller should reject them before collecting. */
 export function unknownSources(only: string[] | undefined): string[] {
@@ -309,6 +312,10 @@ export async function collectAll(
     ["tests", () => collectTests(env, f, opts.runDays, now, opts.skipDays ?? 0, opts.fullHistory ?? false)],
     // Eval artifacts expire after 14 days; reading the last 14 every night keeps a missed night recoverable.
     ["evals", () => collectEvals(env, f, EVAL_ARTIFACT_DAYS, now, opts.fullHistory ?? false)],
+    ["eval baselines", () => collectEvalBaselines(env, f)],
+    // After evals: an issue counts when it cites a stored eval run.
+    ["eval issues", () => collectEvalIssues(env, f, now)],
+    ["coverage", () => collectCoverage(env, f)],
   ];
   // Independent sources: one failing must not stop the others from recording.
   const unknown = unknownSources(opts.only);

@@ -261,6 +261,82 @@ describe("installSafetyNet", () => {
     exitSpy.mockRestore();
   });
 
+  // ── The count belongs to the version that wrote it ───────────────────────
+  // A count left by an older build must not put every later version in safe
+  // mode: a user stuck at {"count":288} from an old crash loop saw "GAIA
+  // keeps crashing" on every launch of every newer version.
+
+  describe("crash count per app version", () => {
+    const seed = (record) => {
+      const gaiaDir = path.join(tmpDir, ".gaia");
+      fs.mkdirSync(gaiaDir, { recursive: true });
+      fs.writeFileSync(path.join(gaiaDir, "electron-startup-failures.json"), JSON.stringify(record));
+    };
+    const saved = () =>
+      JSON.parse(fs.readFileSync(path.join(tmpDir, ".gaia", "electron-startup-failures.json"), "utf8"));
+    const appAt = (version) => Object.assign(mockApp(false), { getVersion: () => version });
+
+    test("a count with no version, from before versions were recorded, reads as 0", () => {
+      const { readCount } = require(SAFETY_NET_PATH);
+      seed({ count: 288 });
+      expect(readCount(() => tmpDir, "0.28.0")).toBe(0);
+      expect(readCount(() => tmpDir)).toBe(288);
+    });
+
+    test("a count from another version reads as 0, this version's is kept", () => {
+      const { readCount } = require(SAFETY_NET_PATH);
+      seed({ count: 5, version: "0.27.2" });
+      expect(readCount(() => tmpDir, "0.28.0")).toBe(0);
+      seed({ count: 5, version: "0.28.0" });
+      expect(readCount(() => tmpDir, "0.28.0")).toBe(5);
+    });
+
+    test.each([
+      [{ count: -1, version: "0.28.0" }],
+      [{ count: 2.5, version: "0.28.0" }],
+      [{ count: "3", version: "0.28.0" }],
+      [{ version: "0.28.0" }],
+      [{ count: 3, version: 28 }],
+      [null],
+    ])("a malformed record %j reads as 0", (record) => {
+      const { readCount } = require(SAFETY_NET_PATH);
+      seed(record);
+      expect(readCount(() => tmpDir, "0.28.0")).toBe(0);
+    });
+
+    test("a crash after an update starts this version's count at 1 and stamps it", () => {
+      const { installSafetyNet } = require(SAFETY_NET_PATH);
+      jest.spyOn(process, "exit").mockImplementation(() => {});
+      seed({ count: 2, version: "0.27.2" });
+      installSafetyNet({ logPath, dialogModule: mockDialog(), appModule: appAt("0.28.0"), homedirFn: () => tmpDir });
+      process.emit("uncaughtException", new Error("crash after update"));
+      expect(saved()).toEqual({ count: 1, version: "0.28.0" });
+    });
+
+    test("a crash loop in this version still reaches safe mode", () => {
+      const { readCount, SAFE_MODE_THRESHOLD } = require(SAFETY_NET_PATH);
+      jest.spyOn(process, "exit").mockImplementation(() => {});
+      for (let i = 0; i < SAFE_MODE_THRESHOLD; i++) {
+        addedListeners.forEach(({ event, handler }) => process.removeListener(event, handler));
+        addedListeners.length = 0;
+        jest.resetModules();
+        const { installSafetyNet } = require(SAFETY_NET_PATH);
+        installSafetyNet({ logPath, dialogModule: mockDialog(), appModule: appAt("0.28.0"), homedirFn: () => tmpDir });
+        process.emit("uncaughtException", new Error(`crash ${i + 1}`));
+      }
+      expect(readCount(() => tmpDir, "0.28.0")).toBe(SAFE_MODE_THRESHOLD);
+    });
+
+    test("focus resets the count and keeps the version", () => {
+      const { installSafetyNet } = require(SAFETY_NET_PATH);
+      seed({ count: 2, version: "0.28.0" });
+      const app = appAt("0.28.0");
+      installSafetyNet({ logPath, dialogModule: mockDialog(), appModule: app, homedirFn: () => tmpDir });
+      app.emit("browser-window-focus");
+      expect(saved()).toEqual({ count: 0, version: "0.28.0" });
+    });
+  });
+
   test("a focused install screen does not reset the crash-loop counter", () => {
     const { installSafetyNet } = require(SAFETY_NET_PATH);
     const exitSpy = jest.spyOn(process, "exit").mockImplementation(() => {});

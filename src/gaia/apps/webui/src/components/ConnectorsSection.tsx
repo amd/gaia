@@ -10,7 +10,7 @@
  */
 
 import ReactMarkdown from 'react-markdown';
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react';
 import {
     CheckCircle2,
     AlertCircle,
@@ -24,12 +24,13 @@ import * as api from '../services/api';
 import { SAFE_DISALLOWED_ELEMENTS, safeUrlTransform } from '../utils/markdown';
 import { useChatStore } from '../stores/chatStore';
 import { useConnectorsSSE } from '../hooks/useConnectorsSSE';
-import { ref, type MessageKey } from '../i18n/registry';
+import { ref } from '../i18n/registry';
 import { translator, useT, type Translate } from '../i18n/useT';
 import type { AgentMcpServer, ConnectorListEntry, ConnectorRow, UnavailableConnectorRow } from '../types';
 import { ConnectorGuide, hasConnectorGuide, showsFieldHint } from './ConnectorGuide';
 import { connectorDescription, connectorDescriptionBare, fieldHelp, fieldLabel, missingFieldsMessage } from '../utils/connectorText';
 import { personalizeSourceKind, requestPersonalize } from '../utils/connectorPersonalize';
+import { connectScopes, scopeLabel } from '../utils/connectorScopes';
 import { ConnectorTileMenu } from './ConnectorTileMenu';
 import { AccountAddress, ConnectorAccountList } from './ConnectorAccounts';
 import { accountChoices, needsSignIn, showsAccountList } from '../utils/connectorAccounts';
@@ -39,47 +40,7 @@ import { SettingsDisclosure } from './settings/SettingsDisclosure';
 import { ltrIn } from './setup/format';
 import './ConnectorsSection.css';
 
-// Human-readable labels for well-known OAuth scope URIs.
-// Unrecognised scopes fall back to the last path segment of the URI.
-const SCOPE_LABELS: Record<string, MessageKey> = {
-    'https://www.googleapis.com/auth/gmail.readonly': 'settings.connectors.scope.gmailRead',
-    'https://www.googleapis.com/auth/gmail.modify': 'settings.connectors.scope.gmailModify',
-    'https://www.googleapis.com/auth/gmail.send': 'settings.connectors.scope.gmailSend',
-    'https://www.googleapis.com/auth/gmail.compose': 'settings.connectors.scope.gmailCompose',
-    'https://www.googleapis.com/auth/calendar.readonly': 'settings.connectors.scope.calendarRead',
-    'https://www.googleapis.com/auth/calendar.events': 'settings.connectors.scope.calendarEvents',
-    'https://www.googleapis.com/auth/drive.readonly': 'settings.connectors.scope.driveRead',
-    'https://www.googleapis.com/auth/drive.file': 'settings.connectors.scope.driveFile',
-    'https://www.googleapis.com/auth/spreadsheets.readonly': 'settings.connectors.scope.sheetsRead',
-    'https://www.googleapis.com/auth/spreadsheets': 'settings.connectors.scope.sheets',
-    'openid': 'settings.connectors.scope.openid',
-    'https://www.googleapis.com/auth/userinfo.email': 'settings.connectors.scope.email',
-    'email': 'settings.connectors.scope.email',
-    'profile': 'settings.connectors.scope.profile',
-    'https://graph.microsoft.com/Mail.Read': 'settings.connectors.scope.gmailRead',
-    'https://graph.microsoft.com/Mail.ReadWrite': 'settings.connectors.scope.outlookMail',
-    'https://graph.microsoft.com/Mail.Send': 'settings.connectors.scope.outlookSend',
-    'https://graph.microsoft.com/Calendars.ReadWrite': 'settings.connectors.scope.outlookCalendar',
-    'https://graph.microsoft.com/Calendars.Read': 'settings.connectors.scope.outlookCalendarRead',
-    'https://graph.microsoft.com/User.Read': 'settings.connectors.scope.microsoftProfile',
-};
-
-/**
- * What Connect asks for. With agents to grant, nothing: the backend asks for
- * what they declare, not the connector's whole list (Drive, mail.modify).
- */
-export function connectScopes(
-    connector: Pick<ConnectorRow, 'available_scopes' | 'default_scopes'>,
-    grantAgents: string[],
-): string[] {
-    if (grantAgents.length > 0) return [];
-    return connector.available_scopes?.length ? connector.available_scopes : connector.default_scopes;
-}
-
-function scopeLabel(scope: string, t: Translate): string {
-    const key = SCOPE_LABELS[scope];
-    return key ? t(key) : scope.split(/[/.:]/).pop() ?? scope;
-}
+export { connectScopes };
 
 const SEARCH_ABOVE = 6;
 
@@ -271,7 +232,8 @@ export function ConnectorsSection() {
     useEffect(() => { void load(); }, [load]);
 
     // The tile left the group it was in; keep it in view, and keep focus on it if it went with the tile.
-    useEffect(() => {
+    // A layout effect, so focus and scroll land in the commit that moves the tile, before paint.
+    useLayoutEffect(() => {
         if (!movedBack) return;
         const tile = [...document.querySelectorAll<HTMLElement>('.connector-tile')].find((el) => el.dataset.connectorId === movedBack);
         const header = tile?.querySelector<HTMLElement>('.connector-tile-header');
@@ -1194,6 +1156,11 @@ function MCPServerConfigureBody({
     const [busy, setBusy] = useState(false);
     const [saved, setSaved] = useState(false);
     const [err, setErr] = useState<string | null>(null);
+    // The minted key, shown once and dropped when the panel closes.
+    const [revealedKey, setRevealedKey] = useState<string | null>(null);
+    const [copied, setCopied] = useState(false);
+    // A key GAIA generated has no other copy, so removing it asks first.
+    const [disconnectAsk, setDisconnectAsk] = useState(false);
 
     // Reset inputs when the key set changes (e.g. after a server-side update).
     useEffect(() => {
@@ -1204,6 +1171,27 @@ function MCPServerConfigureBody({
     const keyless = connector.mcp_env_keys.length === 0;
     const mcpGuided = !connector.configured && !keyless && hasConnectorGuide(connector.id);
     const nothingTyped = Object.values(values).every((v) => v.trim() === '');
+    // GAIA can create the key itself; only offered before one is stored, since
+    // minting again would switch to a new owner.
+    const canGenerate = Boolean(connector.can_generate) && !connector.configured;
+
+    const persist = async (filled: Record<string, string>) => {
+        setBusy(true);
+        setErr(null);
+        setSaved(false);
+        try {
+            await api.configureConnector(connector.id, filled);
+            setSaved(true);
+            onChanged();
+            setTimeout(() => setSaved(false), 2200);
+        } catch (e) {
+            setErr(e instanceof Error ? e.message : String(e));
+            return;
+        } finally {
+            setBusy(false);
+        }
+        onRunCheck();
+    };
 
     const handleSave = async () => {
         const filled = Object.fromEntries(
@@ -1226,21 +1214,33 @@ function MCPServerConfigureBody({
             );
             return;
         }
+        await persist(filled);
+    };
+
+    const handleGenerate = async () => {
         setBusy(true);
         setErr(null);
-        setSaved(false);
         try {
-            await api.configureConnector(connector.id, filled);
-            setSaved(true);
+            const { key } = await api.generateConnectorCredential(connector.id);
+            setRevealedKey(key);
             onChanged();
-            setTimeout(() => setSaved(false), 2200);
+            onRunCheck();
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
-            return;
         } finally {
             setBusy(false);
         }
-        onRunCheck();
+    };
+
+    const handleCopyKey = async () => {
+        if (!revealedKey) return;
+        try {
+            await navigator.clipboard.writeText(revealedKey);
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 2000);
+        } catch (e) {
+            setErr(e instanceof Error ? e.message : String(e));
+        }
     };
 
     const handleDisconnect = async () => {
@@ -1250,6 +1250,8 @@ function MCPServerConfigureBody({
             await api.disconnectConnector(connector.id);
             onClearCheck();
             setValues(Object.fromEntries(connector.mcp_env_keys.map((k) => [k, ''])));
+            setRevealedKey(null);
+            setCopied(false);
             onChanged();
         } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
@@ -1377,7 +1379,46 @@ function MCPServerConfigureBody({
                     </div>
                 );
             })}
+            {revealedKey && (
+                <div className="connector-revealed">
+                    <p className="connector-revealed-title">
+                        {t('settings.connectors.revealTitle', { name: connector.display_name })}
+                    </p>
+                    <code className="connector-revealed-key" dir="ltr">{revealedKey}</code>
+                    <p className="connector-revealed-body">{t('settings.connectors.revealBody')}</p>
+                    <button className="btn-secondary" onClick={() => void handleCopyKey()}>
+                        {copied
+                            ? t('settings.connectors.revealCopied')
+                            : t('settings.connectors.revealCopy')}
+                    </button>
+                </div>
+            )}
+            {disconnectAsk && (
+                <ConfirmSheet
+                    title={t('settings.connectors.disconnectGeneratedTitle')}
+                    confirmLabel={t('settings.connectors.disconnect')}
+                    cancelLabel={t('settings.connectors.cancel')}
+                    onConfirm={() => {
+                        setDisconnectAsk(false);
+                        void handleDisconnect();
+                    }}
+                    onCancel={() => setDisconnectAsk(false)}
+                    danger
+                    busy={busy}
+                >
+                    <p>{t('settings.connectors.disconnectGeneratedBody')}</p>
+                </ConfirmSheet>
+            )}
             <div className="configure-actions">
+                {canGenerate && (
+                    <button
+                        className="btn-secondary"
+                        disabled={busy}
+                        onClick={() => void handleGenerate()}
+                    >
+                        {t('settings.connectors.generateKey')}
+                    </button>
+                )}
                 {!(keyless && connector.configured) && !connector.custom && (
                     <button
                         className="btn-primary"
@@ -1408,7 +1449,11 @@ function MCPServerConfigureBody({
                     <button
                         className="btn-secondary"
                         disabled={busy}
-                        onClick={() => void handleDisconnect()}
+                        onClick={() => {
+                            // A generated key has no other copy: ask before deleting it.
+                            if (connector.can_generate) setDisconnectAsk(true);
+                            else void handleDisconnect();
+                        }}
                     >
                         {t('settings.connectors.disconnect')}
                     </button>

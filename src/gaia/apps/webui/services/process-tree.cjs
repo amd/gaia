@@ -20,6 +20,8 @@
 "use strict";
 
 const childProcess = require("child_process");
+const fs = require("fs");
+const path = require("path");
 
 const DEFAULT_GRACE_MS = 3000;
 const DEFAULT_FORCE_WAIT_MS = 1000;
@@ -165,6 +167,7 @@ async function listDescendants(rootPid, opts = {}) {
   return descendantsFromTable(table, rootPid);
 }
 
+/** True while `pid` is a running process, this account's or another's. */
 function pidAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -386,7 +389,18 @@ async function killProcessTree(target, opts = {}) {
   return finish(survivors, !unknownTree && !tableError && survivors.length === 0);
 }
 
+/** System32's taskkill by absolute path; a bare name would search the working folder first. */
+function taskkillExe(env = process.env, exists = fs.existsSync) {
+  const root = env.SystemRoot || env.SYSTEMROOT;
+  if (!root) throw new Error("SystemRoot is not set, so taskkill.exe cannot be located.");
+  const exe = path.win32.join(root, "System32", "taskkill.exe");
+  if (!exists(exe)) throw new Error(`taskkill.exe not found at ${exe}`);
+  return exe;
+}
+
 module.exports = {
+  taskkillExe,
+  pidAlive,
   listTimeoutMs,
   worstCaseKillMs,
   killProcessTree,

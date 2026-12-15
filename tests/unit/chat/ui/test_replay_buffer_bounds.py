@@ -248,3 +248,19 @@ async def test_two_documents_written_in_one_step_each_keep_their_draft():
     drafts = [e for e in _events(await _replay(run)) if e["type"] == "draft"]
 
     assert [d["text"] for d in drafts] == ["a.md 4", "b.md 4"]
+
+
+async def test_re_attaching_gets_only_the_newest_context_meter():
+    """A long turn reports its context after every model call; each report is the whole meter."""
+    run = Run("s1")
+    run.emit(_frame({"type": "chunk", "content": "Reading "}))
+    for used in (1000, 2000, 3000):
+        run.emit(_frame({"type": "context_usage", "used": used, "window": 8192}))
+        run.emit(_frame({"type": "status", "status": "working", "message": "step"}))
+    run.emit(_frame({"type": "chunk", "content": "done."}))
+
+    events = _events(await _replay(run))
+
+    meters = [e for e in events if e["type"] == "context_usage"]
+    assert [m["used"] for m in meters] == [3000]
+    assert _answer(events) == "Reading done."

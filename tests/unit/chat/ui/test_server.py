@@ -1629,7 +1629,7 @@ class TestDynamicToolsSetting:
 
 
 class TestChatSummarySetting:
-    """/api/settings round-trip, env lock and Light-mode notice for chat summaries."""
+    """/api/settings round-trip and env lock for chat summaries."""
 
     @pytest.fixture(autouse=True)
     def _private_config(self, monkeypatch, tmp_path):
@@ -1640,7 +1640,6 @@ class TestChatSummarySetting:
         data = client.get("/api/settings").json()
         assert data["history_compaction"] is True
         assert data["history_compaction_locked"] is False
-        assert data["history_compaction_light"] is False
         put = client.put("/api/settings", json={"history_compaction": False}).json()
         assert put["history_compaction"] is False
         from gaia.agents.base.history_compaction import compaction_enabled
@@ -1648,14 +1647,6 @@ class TestChatSummarySetting:
         assert compaction_enabled() is False, "the agent reads the same file"
         client.put("/api/settings", json={"custom_model": ""})
         assert client.get("/api/settings").json()["history_compaction"] is False
-
-    def test_light_mode_is_named_so_the_switch_can_say_it_does_not_apply(self, client):
-        from gaia.config import GaiaConfig
-
-        GaiaConfig.save_key("harness_mode", "light")
-        data = client.get("/api/settings").json()
-        assert data["history_compaction"] is True
-        assert data["history_compaction_light"] is True
 
     def test_env_var_wins_and_locks_but_the_choice_is_still_saved(
         self, client, monkeypatch
@@ -2671,40 +2662,27 @@ class TestDocumentEndpoints:
         assert resp.status_code in (403, 404)
 
     @patch("gaia.ui.server._index_document")
-    def test_upload_by_path_success(self, mock_index, client):
+    def test_upload_by_path_success(self, mock_index, client, mock_home):
         mock_index.return_value = 15
 
-        from pathlib import Path
+        # Under the (fake) home so the path passes the home-confinement check.
+        doc = mock_home / "upload.txt"
+        doc.write_bytes(b"test content for hashing")
 
-        # Use home directory so the path passes the home-confinement check
-        # on all platforms (CI Linux uses /tmp which is outside home).
-        with tempfile.NamedTemporaryFile(
-            suffix=".txt", delete=False, dir=Path.home()
-        ) as f:
-            f.write(b"test content for hashing")
-            tmp_path = f.name
-
-        try:
-            resp = client.post(
-                "/api/documents/upload-path", json={"filepath": tmp_path}
-            )
-            assert resp.status_code == 200
-            data = resp.json()
-            assert data["filename"] == os.path.basename(tmp_path)
-            assert data["chunk_count"] == 15
-            assert data["file_size"] > 0
-        finally:
-            os.unlink(tmp_path)
+        resp = client.post("/api/documents/upload-path", json={"filepath": str(doc)})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["filename"] == doc.name
+        assert data["chunk_count"] == 15
+        assert data["file_size"] > 0
 
     @patch("gaia.ui.server._index_document")
-    def test_upload_by_path_directory_returns_400(self, mock_index, client):
-        from pathlib import Path
-
-        # Use home directory so the path passes the home-confinement check
-        # on all platforms (CI Linux uses /tmp which is outside home).
-        with tempfile.TemporaryDirectory(dir=Path.home()) as tmp_dir:
-            resp = client.post("/api/documents/upload-path", json={"filepath": tmp_dir})
-            assert resp.status_code == 400
+    def test_upload_by_path_directory_returns_400(self, mock_index, client, mock_home):
+        # Under the (fake) home so the path passes the home-confinement check.
+        folder = mock_home / "a-folder"
+        folder.mkdir()
+        resp = client.post("/api/documents/upload-path", json={"filepath": str(folder)})
+        assert resp.status_code == 400
 
     def test_delete_document(self, client, db):
         doc = db.add_document("delete.pdf", "/del.pdf", "del_hash")
@@ -2913,34 +2891,23 @@ class TestDocumentAllowlist:
             assert ext not in ALLOWED_EXTENSIONS
 
     @patch("gaia.ui.server._index_document")
-    def test_upload_rejects_unsafe_extension(self, mock_index, client):
+    def test_upload_rejects_unsafe_extension(self, mock_index, client, mock_home):
         """Integration test: upload endpoint rejects unsafe file types."""
-        from pathlib import Path
+        # Under the (fake) home so the path passes the home-confinement check.
+        exe = mock_home / "tool.exe"
+        exe.write_bytes(b"fake executable")
 
-        # Use home directory so the path passes the home-confinement check
-        # on all platforms (CI Linux uses /tmp which is outside home).
-        with tempfile.NamedTemporaryFile(
-            suffix=".exe", delete=False, dir=Path.home()
-        ) as f:
-            f.write(b"fake executable")
-            tmp_path = f.name
-
-        try:
-            resp = client.post(
-                "/api/documents/upload-path", json={"filepath": tmp_path}
+        resp = client.post("/api/documents/upload-path", json={"filepath": str(exe)})
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert any(
+            phrase in detail
+            for phrase in (
+                "Unsupported file type",
+                "cannot be indexed",
+                "File type not allowed",
             )
-            assert resp.status_code == 400
-            detail = resp.json()["detail"]
-            assert any(
-                phrase in detail
-                for phrase in (
-                    "Unsupported file type",
-                    "cannot be indexed",
-                    "File type not allowed",
-                )
-            )
-        finally:
-            os.unlink(tmp_path)
+        )
 
 
 class TestSanitizeStaticPath:
