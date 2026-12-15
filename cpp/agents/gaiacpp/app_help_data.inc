@@ -1844,7 +1844,7 @@ constexpr SectionEntry kSections[] = {
      "| Mode | Chat | Everything else |\n"
          "|---|---|---|\n"
          "| **Local** | A model on this PC | On this PC |\n"
-         "| **Cloud** | Fireworks AI, or another provider you connected | On this PC |\n"
+         "| **Cloud** | Fireworks AI, or another provider you connected | On this PC (except images on a `vision` cloud model) |\n"
          "\n"
          "Cloud moves chat\342\200\224and reading images when the selected cloud model carries the `vision` label in the model catalog (unless a local `vision_model` is pinned). Non-vision cloud models still read images locally, and transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in both modes.",
      "",
