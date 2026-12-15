@@ -20,7 +20,7 @@ Pick **Local** to keep chat on this PC, or **Cloud** to send chat to a provider 
 | **Local** | A model on this PC | On this PC |
 | **Cloud** | Fireworks AI, or another provider you connected | On this PC |
 
-Cloud moves chat only. Reading images, transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in both modes: Fireworks AI doesn't offer speech or image creation, and GAIA hasn't tested the rest there yet.
+Cloud moves chat—and reading images when the selected cloud model carries the `vision` label in the model catalog (unless a local `vision_model` is pinned). Non-vision cloud models still read images locally, and transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in both modes.
 
 </Accordion>
 

@@ -468,7 +468,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
             "where": [],
-            "text_bytes": 1417
+            "text_bytes": 1571
           },
           {
             "app": "GAIA terminal app",
@@ -1048,7 +1048,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
             "where": [],
-            "text_bytes": 1417
+            "text_bytes": 1571
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

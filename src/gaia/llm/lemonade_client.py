@@ -639,9 +639,10 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     (:func:`vision_off_reason` says why). A cloud chat leaves the NPU idle, so
     images are read there.
     Otherwise ``vision_model`` from setup when the user chose one; else the
-    model chat reopens on, then the default chat model, whichever reads
-    images first, because those are already downloaded; else
-    :data:`DEFAULT_MODEL_NAME`. When that isn't downloaded, the VLM client
+    active cloud chat model when Lemonade's cached catalog marks it with the
+    ``vision`` label; else the model chat reopens on, then the default chat
+    model, whichever reads images first, because those are already downloaded;
+    else :data:`DEFAULT_MODEL_NAME`. When that isn't downloaded, the VLM client
     reads with :func:`downloaded_vision_model` instead.
     """
     from gaia.config import GaiaConfig
@@ -660,6 +661,10 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     chosen = config.vision_model
     if chosen:
         return chosen
+    if cloud:
+        info = cloud_model_info(current)
+        if info and "vision" in (info.get("labels") or []):
+            return current
     if not cloud and current in VISION_CHAT_MODELS:
         return current
     return model if model in VISION_CHAT_MODELS else DEFAULT_MODEL_NAME
@@ -755,32 +760,17 @@ def vision_reader(
     from gaia.config import GaiaConfig
     from gaia.llm.surface_hints import VISION_DOWNLOAD_HINT
 
-    # If the user is chatting on a vision-capable cloud model and didn't pin a
-    # separate vision_model in config, let the cloud model read images directly
-    # instead of cold-loading a local VLM.
-    if chat_model and not GaiaConfig.load().vision_model:
-        is_cloud = chat_model.startswith("claude-") or bool(
-            cloud_model_provider(chat_model) or is_cloud_model(chat_model)
+    # If the user is chatting on a cloud model whose Lemonade catalog entry
+    # carries the "vision" label and didn't pin a separate vision_model in
+    # config, let the cloud model read images directly instead of cold-loading
+    # a local VLM.
+    config = GaiaConfig.load()
+    effective_chat = chat_model or config.last_model
+    if effective_chat and not config.vision_model:
+        is_cloud = bool(
+            cloud_model_provider(effective_chat) or is_cloud_model(effective_chat)
         )
         if is_cloud:
-            lower = chat_model.lower()
-            known_cloud_vision = any(
-                k in lower
-                for k in (
-                    "deepseek-v4",
-                    "claude",
-                    "gpt-4",
-                    "gpt-5",
-                    "gemini",
-                    "qwen",
-                    "kimi",
-                    "glm",
-                    "llama-4",
-                    "pixtral",
-                )
-            )
-            if known_cloud_vision:
-                return chat_model, None
             try:
                 catalog = client.list_models(show_all=True)
                 entries = catalog.get("data", []) if isinstance(catalog, dict) else []
@@ -789,14 +779,16 @@ def vision_reader(
                         m
                         for m in entries
                         if isinstance(m, dict)
-                        and _model_ids_match(m.get("id"), chat_model)
+                        and _model_ids_match(m.get("id"), effective_chat)
                     ),
                     None,
                 )
                 if entry and "vision" in (entry.get("labels") or []):
-                    return chat_model, None
+                    return effective_chat, None
             except LemonadeClientError as e:
-                log.warning("Could not check vision labels for %s: %s", chat_model, e)
+                log.warning(
+                    "Could not check vision labels for %s: %s", effective_chat, e
+                )
 
     picked = resolve_default_vision_model(chat_model)
     if picked is None:
