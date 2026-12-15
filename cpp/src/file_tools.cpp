@@ -1500,7 +1500,11 @@ std::vector<std::string> lowerParts(const fs::path& p) {
     for (const auto& part : p) {
         const std::string s = part.u8string();
         if (s.empty() || s == "/" || s == "\\") continue;
+#ifdef _WIN32
+        parts.push_back(gaia::detail::lowerAscii(detail::windowsOpenedName(s)));
+#else
         parts.push_back(gaia::detail::lowerAscii(s));
+#endif
     }
     return parts;
 }
@@ -1533,7 +1537,18 @@ std::string guardedFolder(const fs::path& p) {
 }
 
 std::string writeBlockOf(const fs::path& p) {
+#ifdef _WIN32
+    // Judged by the file Windows would open, which a name can spell in more than one way.
+    for (const auto& part : p.relative_path()) {
+        const std::string s = part.u8string();
+        if (s.find(':') != std::string::npos && !(s.size() == 2 && s[1] == ':')) {
+            return "'" + s + "' names a stream inside a file, not a file";
+        }
+    }
+    const std::string name = gaia::detail::lowerAscii(detail::windowsOpenedName(p.filename().u8string()));
+#else
     const std::string name = gaia::detail::lowerAscii(p.filename().u8string());
+#endif
     if (startupFileNames().count(name)) {
         return "'" + p.filename().u8string() + "' runs on its own when a shell, a login or a git command starts";
     }
