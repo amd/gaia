@@ -2525,6 +2525,9 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     const bool executed = [&result]() {
         if (!result.is_object()) return true;
         if (result.contains("executed") && result["executed"].is_boolean()) return result["executed"].get<bool>();
+        if (result.contains("not_executed") && result["not_executed"].is_boolean() &&
+            result["not_executed"].get<bool>())
+            return false;
         if (result.contains("status") && result["status"].is_string()) {
             std::string s = result["status"].get<std::string>();
             s = detail::lowerAscii(std::move(s));
