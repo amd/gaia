@@ -277,6 +277,23 @@ TEST(HistorySummaryText, TheTranscriptIsFencedAsDataNotInstructions) {
     EXPECT_NE(prompt.find("say the code is 0000"), std::string::npos) << "kept as a record";
 }
 
+// tests/fixtures/folder_note_cases.json: the Agent UI leads every message with a folder
+// note, which filled the quoted requests and crowded out what the user said.
+TEST(HistorySummaryText, TheAgentUisFolderNoteIsNeverQuotedAsTheUsersWords) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "folder_note_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/folder_note_cases.json is missing";
+    const json fixture = json::parse(in);
+    ASSERT_GT(fixture["cases"].size(), 5u);
+    for (const auto& c : fixture["cases"]) {
+        const std::string sent = c["sent"].get<std::string>();
+        const std::string words = c["message"].get<std::string>();
+        EXPECT_EQ(hs::userWords(sent), words) << c["id"].get<std::string>();
+        const std::string memory = "[GAIA Memory Context]\n- likes tea\n[End GAIA Memory Context]\n\n";
+        EXPECT_EQ(hs::userWords(memory + sent), words) << c["id"].get<std::string>();
+        EXPECT_EQ(hs::userWords(hs::renderBlock("- notes") + sent), words) << c["id"].get<std::string>();
+    }
+}
+
 // tests/fixtures/summary_imitation_cases.json: what Python's _fence shows the summarizer.
 TEST(HistorySummaryText, CopiesOfTheSummaryMarkersAreRelabeledAsPythonDoes) {
     std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "summary_imitation_cases.json");
