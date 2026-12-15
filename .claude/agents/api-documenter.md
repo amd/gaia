@@ -99,3 +99,5 @@ icon: "brain"  # Lucide icon name
 - Registry + `KNOWN_TOOLS`: `src/gaia/agents/registry.py`
 - Agent UI backend: `src/gaia/ui/server.py`
 - Main CLI: `src/gaia/cli.py`
+
+A change desktop app users can see also updates the user guide in `docs/guides/agent-ui/`; follow the `maintaining-agent-ui-guide` skill.

@@ -485,10 +485,12 @@ What GAIA does on a small PC:
 - **`gaia init` picks the chat model by free memory too.** A PC that could hold
   Qwen4-35B-A3B but is short on free memory at setup gets Gemma-4-E4B, and setup
   says why. Close other apps and re-run `gaia init` to get Qwen4.
-- **Under 24 GB of RAM, the Agent UI loads the model with your first message**,
-  not at startup. That first answer takes longer.
-- **A new chat's first answer takes minutes on a small GPU.** At startup GAIA
-  reads its instructions into the model once, and each new chat reuses that
+- **The Agent UI loads the model when you pick it or send your first message**,
+  never at startup, so an open app holds no model memory until you use it. The
+  chat says "Loading … into memory" while it waits, and that first answer takes
+  longer.
+- **A new chat's first answer takes minutes on a small GPU.** The first message
+  reads GAIA's instructions into the model once, and later chats reuse that
   read. Search `~/.gaia/gaia.log` for `PROMPT_PREFIX`: each chat's first request
   logs how many prompt tokens the model reused. A `WARNING` line there means a
   chat could not reuse them and names the prompt section or tools that changed

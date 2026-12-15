@@ -225,6 +225,34 @@ TEST(SkillLibraryTest, RealHubSkillsParse) {
     }
 }
 
+TEST(SkillLibraryTest, RealHubSkillsKeepTheirWholeDescriptionInTheCatalog) {
+    // A description cut short loses its "Use for ..." trigger, so the skill is never loaded.
+    const fs::path hub = fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "hub" / "skills";
+    if (!fs::is_directory(hub)) GTEST_SKIP() << "hub/skills not present in this checkout";
+    SkillLibrary lib({SkillRoot{"agent-bundled", hub.string(), true, false}});
+    const std::string prompt = lib.renderPrompt();
+    for (const auto& [name, skill] : lib.skills()) {
+        std::string oneLine = skill.description;
+        for (char& c : oneLine) {
+            if (c == '\n' || c == '\r') c = ' ';
+        }
+        EXPECT_NE(prompt.find("- " + name + ": " + oneLine + "\n"), std::string::npos) << name;
+    }
+}
+
+TEST(SkillLibraryTest, CatalogDescriptionIsCappedLikePython) {
+    TempTree t;
+    std::string longDescription;
+    for (int i = 0; i < 100; ++i) longDescription += "word ";
+    t.skill("user", "verbose", longDescription, "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    const std::string prompt = lib.renderPrompt();
+    const size_t start = prompt.find("- verbose: ");
+    ASSERT_NE(start, std::string::npos);
+    const std::string line = prompt.substr(start, prompt.find('\n', start) - start);
+    EXPECT_EQ(line, "- verbose: " + longDescription.substr(0, 480) + "…");
+}
+
 TEST(SkillLibraryTest, InstallValidatesCopiesAndReplaces) {
     TempTree t;
     t.skill("src", "data-explore", "Explore a CSV.", "Version one.");

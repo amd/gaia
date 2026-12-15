@@ -4,6 +4,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionModeChip } from '../PermissionModeChip';
+import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { readsAs } from '../../test/readsAs';
@@ -17,6 +18,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     useChatStore.setState({ draftPermissionMode: 'ask' });
     useNotificationStore.setState({ notifications: [] });
+    useActiveAgentStore.setState({ current: null });
     mockedApi.getPermissions.mockResolvedValue({ session_id: 'chat-1', mode: 'ask', grants: [] });
     mockedApi.setPermissionMode.mockResolvedValue({ session_id: 'chat-1', mode: 'full_access', grants: [] });
 });
@@ -137,6 +139,27 @@ describe('PermissionModeChip in workspace mode', () => {
 
         expect(await within(menu).findByText(/Add a folder to this chat first/)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Permission mode: ask before acting' })).toBeInTheDocument();
+    });
+
+    it('is not offered on Fast and light, which would refuse it', async () => {
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        render(<PermissionModeChip sessionId="chat-1" />);
+        await waitFor(() => expect(mockedApi.getPermissions).toHaveBeenCalled());
+        const menu = openMenu();
+        expect(within(menu).queryByRole('button', { name: /Workspace/ })).not.toBeInTheDocument();
+        expect(within(menu).getByRole('button', { name: /Ask before acting/ })).toBeInTheDocument();
+        expect(within(menu).getByRole('button', { name: /Full access/ })).toBeInTheDocument();
+    });
+
+    it('stays listed on Fast and light for a chat already on it, so it can be seen and left', async () => {
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        mockedApi.getPermissions.mockResolvedValue({
+            session_id: 'chat-1', mode: 'workspace', grants: [], workspace_folders: ['/home/me/proj'], commands_ask: null,
+        });
+        render(<PermissionModeChip sessionId="chat-1" />);
+        expect(await screen.findByRole('button', { name: 'Permission mode: workspace' })).toBeInTheDocument();
+        const menu = openMenu();
+        expect(within(menu).getByRole('button', { name: /Workspace/ })).toHaveAttribute('aria-pressed', 'true');
     });
 });
 

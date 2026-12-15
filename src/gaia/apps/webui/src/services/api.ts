@@ -301,8 +301,8 @@ export async function updateSession(id: string, data: { title?: string; title_is
     return apiFetch('PUT', `/sessions/${id}`, data);
 }
 
-export async function deleteSession(id: string): Promise<void> {
-    await apiFetch('DELETE', `/sessions/${id}`);
+export async function deleteSession(id: string, options?: { keepalive?: boolean }): Promise<void> {
+    await apiFetch('DELETE', `/sessions/${id}`, undefined, undefined, undefined, options?.keepalive);
     // Unsent text must not outlive the chat it was typed into.
     clearSavedDraft(chatDraftKey(id));
 }

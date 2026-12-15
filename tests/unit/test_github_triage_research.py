@@ -187,3 +187,24 @@ def test_no_read_is_promised_to_run_unasked_on_every_agent(skill):
     assert "Never promise the user that a read runs without asking" in skill
     assert "The native agent (gaiacpp) does not read this grant" in skill
     assert "runs only with Full access or the user's approval" in skill
+
+
+def test_a_code_question_matches_the_catalogue_description(skill):
+    """gaiacpp never loaded the skill for "trace this code path in amd/gaia"."""
+    description = skill.split("description: ", 1)[1].split(" license:", 1)[0]
+    assert "how or where its code does something" in description
+
+
+def test_the_reading_rules_hold_on_every_agent(skill):
+    """Under Full access gaiacpp listed the tree and piped it into /tmp/tree.txt."""
+    assert "*Reading code* below is not part of the grant" in skill
+    assert "pure `gh` on every agent, with or without Full access" in skill
+    assert "into another program or a file, even with Full access" in skill
+
+
+def test_an_agent_without_a_scratch_folder_still_clones_outside_the_users_folder(
+    skill,
+):
+    """gaiacpp names no scratch folder, so `<scratch>` had nothing to point at."""
+    assert "When you were given no scratch folder" in skill
+    assert "system temp directory and use its full path" in skill

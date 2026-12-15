@@ -153,7 +153,9 @@ InstallDir "${DEFAULT_DIR}"
 InstallDirRegKey HKCU "${SETTINGS_KEY}" "InstallDir"
 ShowInstDetails show
 ShowUnInstDetails show
-SetCompressor /SOLID lzma
+; Not solid: a solid block is unpacked whole on every run, refusals included,
+; and a section that is not chosen would still pay to unpack its files.
+SetCompressor lzma
 
 ; Explorer sorts on this binary field, so a literal 0.0.0.0 would make every
 ; build report as older than the last. build-setup.sh derives it from VERSION.
@@ -421,7 +423,10 @@ Section "GAIA Agent UI (desktop app)" SecUI
   ; Extracted only now, inside the section, so a terminal-only install never
   ; unpacks it.
   SetOutPath "$PLUGINSDIR"
+  ; Already compressed: lzma would spend minutes on it for no smaller setup.
+  SetCompress off
   File "/oname=${UI_SETUP_NAME}" "${AGENT_UI_SETUP}"
+  SetCompress auto
   DetailPrint "Installing the GAIA desktop app ${AGENT_UI_VERSION}..."
   StrCpy $0 ""
   ClearErrors
@@ -461,7 +466,10 @@ Section "GAIA Terminal UI (terminal)" SecMain
   SetOutPath "$INSTDIR"
 
   File "${PAYLOAD_DIR}\${TUI_EXE}"
+  ; A one-file freeze, already compressed.
+  SetCompress off
   File "${PAYLOAD_DIR}\${AGENT_EXE}"
+  SetCompress auto
   File "${PAYLOAD_DIR}\${NATIVE_AGENT_EXE}"
   ; build-setup.sh defines SHIP_AGENT_RECORD when the payload holds one.
 !ifdef SHIP_AGENT_RECORD

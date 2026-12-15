@@ -440,6 +440,8 @@ jobs:
           path: flagship
 
       # One bounded retry: a stalled download once cancelled a whole release.
+      # Merged, so the tarballs land in core-download/ however many match: a
+      # pattern matching one artifact otherwise skips its per-artifact folder.
       - uses: actions/download-artifact@v8
         id: download_try_3
         continue-on-error: true
@@ -447,6 +449,7 @@ jobs:
         with:
           pattern: ${{ inputs.artifact_prefix }}${{ !inputs.core_from_run && 'tui-' || '' }}gaia-core-*
           path: core-download
+          merge-multiple: true
 
       - name: Download (second try)
         uses: actions/download-artifact@v8
@@ -455,6 +458,7 @@ jobs:
         with:
           pattern: ${{ inputs.artifact_prefix }}${{ !inputs.core_from_run && 'tui-' || '' }}gaia-core-*
           path: core-download
+          merge-multiple: true
 
       # One bounded retry: a stalled download once cancelled a whole release.
       - uses: actions/download-artifact@v8
@@ -486,13 +490,12 @@ jobs:
         env:
           PLATFORMS: ${{ matrix.platforms }}
           SIDECAR: ${{ inputs.sidecar }}
-          CORE_PREFIX: ${{ inputs.artifact_prefix }}${{ !inputs.core_from_run && 'tui-' || '' }}
           GAIACPP: ${{ inputs.gaiacpp }}
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           for p in ${PLATFORMS}; do
-            core="core-download/${CORE_PREFIX}gaia-core-${p}/gaia-core-${p}.tar.gz"
+            core="core-download/gaia-core-${p}.tar.gz"
             if [ ! -f "${core}" ]; then
               # Only the best-effort Intel Mac freeze may be missing.
               if python -c "import sys; sys.path.insert(0, 'util'); import gaiapy_rc_assets as f; sys.exit(0 if sys.argv[1] in f.OPTIONAL_PLATFORMS else 1)" "${p}"; then

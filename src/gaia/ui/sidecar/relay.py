@@ -47,6 +47,7 @@ from gaia.agents.base.tool_grants import (
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
 )
+from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
 from gaia.ui import saved_grants
@@ -681,6 +682,16 @@ def _dispatch_one(
         # itself (``media_card``) from the path the payload carries.
         if render and render != "media":
             out["render"] = render
+        # gaiacpp sends app_help's card inside its raw result, as the tool returned it.
+        elif tool == APP_HELP_TOOL and (app_card := app_card_in(data)):
+            app_card = {
+                **app_card,
+                "success": success,
+                "status": "ok" if success else "error",
+                "display_message": out["summary"] or "",
+            }
+            out["render"] = APP_HELP_CARD_KIND
+            out["data"] = app_card
         handler._emit(out)
 
     elif etype == "needs_confirmation":

@@ -647,6 +647,7 @@ def remove_tree(path: Path) -> None:
 
 
 def _force_remove(func, target, _exc) -> None:
+    # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- owner-only 0o700 by design
     os.chmod(target, 0o700)  # git marks objects read-only on Windows
     func(target)
 
