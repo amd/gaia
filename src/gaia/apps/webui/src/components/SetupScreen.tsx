@@ -19,6 +19,8 @@ import { useT, type Translate } from '../i18n/useT';
 import { isMessageKey, type MessageKey } from '../i18n/registry';
 import { ConfirmSheet } from './setup/ConfirmSheet';
 import { DownloadContents } from './setup/DownloadContents';
+import { OtherServerForm, SetupAlert } from './setup/OtherServerForm';
+import { AddCloudProvider } from './settings/AddCloudProvider';
 import { FIREWORKS_KEYS_URL, GATEWAY_GUIDE_URL } from './setup/keyLinks';
 import { DownloadProgress, downloadsActive } from './setup/DownloadProgress';
 import { RunActivity } from './setup/RunActivity';
@@ -270,74 +272,6 @@ async function saveServerKey(key: string, noUrl: string): Promise<void> {
     await api.setLemonadeTarget({ mode: 'external', base_url: url, api_key: key });
 }
 
-/** A Lemonade on another PC, or on a port setup doesn't look at: its address and key, typed in. */
-function OtherServerForm({ onChosen }: { onChosen: () => void }) {
-    const t = useT();
-    const [open, setOpen] = useState(false);
-    const [url, setUrl] = useState('');
-    const [key, setKey] = useState('');
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    const [keyAsked, setKeyAsked] = useState(false);
-    const connect = async () => {
-        setBusy(true);
-        setError(null);
-        try {
-            await api.setLemonadeTarget({ mode: 'external', base_url: url.trim(), api_key: key.trim() || undefined });
-            onChosen();
-        } catch (err) {
-            setKeyAsked(lemonadeKeyRejected(err));
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setBusy(false);
-        }
-    };
-    return (
-        <div className="setup-other-server">
-            <button type="button" className="setup-log-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls="setup-other-server">
-                <ChevronRight size={13} className={open ? 'is-open' : ''} aria-hidden="true" /> {t('setup.offer.otherServer')}
-            </button>
-            {open && (
-                <form id="setup-other-server" className="setup-lemonade" aria-label={t.bare('setup.offer.otherServer')} onSubmit={(e) => { e.preventDefault(); if (url.trim()) void connect(); }}>
-                    <p className="setup-choice-note">{t('setup.offer.otherServerNote')}</p>
-                    <div className="model-input-row">
-                        <input
-                            type="text"
-                            className="model-input"
-                            dir="ltr"
-                            placeholder={t.bare('setup.offer.addressExample')}
-                            value={url}
-                            onChange={(e) => { setUrl(e.target.value); setError(null); }}
-                            disabled={busy}
-                            spellCheck={false}
-                            autoCapitalize="off"
-                            autoCorrect="off"
-                            aria-label={t.bare('settings.server.address')}
-                        />
-                        <input
-                            type="password"
-                            className="model-input"
-                            dir="ltr"
-                            autoComplete="off"
-                            placeholder={t.bare('settings.server.keyOptional')}
-                            value={key}
-                            onChange={(e) => { setKey(e.target.value); setError(null); }}
-                            disabled={busy}
-                            aria-label={t.bare('settings.server.key')}
-                        />
-                        <button type="submit" className="btn-primary" disabled={busy || !url.trim()}>
-                            {busy && <Loader2 size={13} className="spin" />} {t('setup.offer.connect')}
-                        </button>
-                    </div>
-                    {error && (keyAsked
-                        ? <p className="setup-error" role="alert">{t('setup.offer.keyRejected')}</p>
-                        : <SetupAlert text={error} />)}
-                </form>
-            )}
-        </div>
-    );
-}
-
 /** The user's Lemonade isn't answering: start it, or set up GAIA's own instead. */
 function ServerProblem({ problem, onRetry, onUseGaia }: { problem: SetupProblem; onRetry: () => void; onUseGaia: () => void }) {
     const t = useT();
@@ -365,20 +299,6 @@ function ServerProblem({ problem, onRetry, onUseGaia }: { problem: SetupProblem;
                 <p className="setup-hint">{t('setup.server.envIgnoredNote', { url: problem.env_url })}</p>
             )}
         </>
-    );
-}
-
-/** A failure only the backend's words name: a plain sentence, those words behind Details. */
-function SetupAlert({ text }: { text: string }) {
-    const t = useT();
-    return (
-        <div className="setup-error" role="alert">
-            <p>{t('setup.failedLead')}</p>
-            <details className="dl-details">
-                <summary>{t('setup.progress.details')}</summary>
-                <pre dir="ltr">{text}</pre>
-            </details>
-        </div>
     );
 }
 
@@ -529,6 +449,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const [actionError, setActionError] = useState<string | null>(null);
     const [resumeOffer, setResumeOffer] = useState(false);
     const [cloudModel, setCloudModel] = useState<string | null>(null);
+    const [addingProvider, setAddingProvider] = useState(false);
     /** The cloud model the user picked from the price list; null keeps the provider's top pick. */
     const [cloudPick, setCloudPick] = useState<string | null>(null);
     /** The price list's top row, shown as chosen until another is picked; null without a priced list. */
@@ -1179,6 +1100,26 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         }
     }, [choice, key, cloudPick, cloudDefault, selectModel, usersServer, download, proceedWithAgent, t, running, plan, localSearchModels, localSearch]);
 
+    /** A provider added from setup's own form: use its top model and carry on, as a connected key does. */
+    const providerAdded = useCallback(async (id: string) => {
+        if (running) return;
+        setKeyState({ busy: true, error: null, done: false });
+        try {
+            const { models } = await api.listProviderModels(id);
+            const pick = models.find((m) => m.rank === 1) ?? models[0];
+            if (!pick) throw new Error(t('setup.key.noModels'));
+            await selectModel(pick.id);
+            setChoice(id);
+            setCloudModel(pick.id);
+            setKeyState({ busy: false, error: null, done: true });
+            saveChoice(id);
+            if (pickRef.current) void proceedWithAgent({ acknowledgeLowDisk: false });
+            else void download(false);
+        } catch (err) {
+            setKeyState({ busy: false, error: errorText(err), done: false });
+        }
+    }, [selectModel, download, proceedWithAgent, t, running]);
+
     const switchCloud = useCallback((id: ProviderId) => {
         saveChoice(id);
         setChoice(id);
@@ -1749,6 +1690,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                     )}
 
                     {stage === 'key' && (
+                        <>
                         <form id="setup-key-form" onSubmit={(e) => { e.preventDefault(); void connect(); }} className="setup-form">
                             <h1 id="setup-title" className="setup-title" tabIndex={-1}>{t('setup.key.title')}</h1>
                             <RadioGroup className="setup-choices" aria-label={t('setup.key.provider')}>
@@ -1844,6 +1786,14 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 </button>
                             </SetupFooter>
                         </form>
+                        {/* Outside setup-key-form: the add form is a form of its own, so its submit must not also connect Fireworks. */}
+                        {!cloudProviderBlocked(choice) && !keyState.busy && (
+                            <details className="setup-disclosure" onToggle={(e) => setAddingProvider((e.target as HTMLDetailsElement).open)}>
+                                <summary>{t('setup.key.another')}</summary>
+                                {addingProvider && <AddCloudProvider taken={['fireworks', 'amd']} onAdded={(id) => void providerAdded(id)} />}
+                            </details>
+                        )}
+                        </>
                     )}
 
                     {/* Started, before the run's first report: the step is already here, not a blank page. */}

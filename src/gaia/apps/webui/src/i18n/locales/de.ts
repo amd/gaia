@@ -2365,6 +2365,7 @@ const messages: Messages = {
     'setup.get.on': 'An',
     'setup.get.voice': 'Stimme',
     'setup.get.notAvailable': 'Mit diesem Chatmodell nicht verfügbar',
+    'setup.key.another': 'Einen anderen Anbieter nutzen (Venice oder jede OpenAI-kompatible API)',
     'setup.key.title': 'Einen Cloud-Anbieter verbinden',
     'setup.key.provider': 'Cloud-Anbieter',
     'setup.key.gatewayOff': 'Nicht verfügbar: braucht das AMD-Netzwerk oder VPN.',
