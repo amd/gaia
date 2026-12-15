@@ -739,8 +739,7 @@ std::string decodeLegacyText(const std::string& raw) {
     return raw;
 }
 
-/// Rewrites bytes that are not UTF-8 as the Windows-1252 characters they most likely are.
-static size_t repairLegacyBytes(std::string& text) {
+size_t repairLegacyBytes(std::string& text) {
     std::string out;
     size_t repaired = 0;
     for (size_t i = 0; i < text.size();) {
