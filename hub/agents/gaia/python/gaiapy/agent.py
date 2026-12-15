@@ -140,6 +140,7 @@ _URL = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
 #: Tools that read a web address; any of them this turn is enough.
 _FETCHES = frozenset(
     {"fetch_page", "fetch_webpage", "download_file", "open_url", "browse_page"}
+    | {"browser_open", "browser_login"}
 )
 #: Simple arithmetic in a request, worked out exactly: a 2B model answered
 #: 17 × 23 = 411 and 15% of 240 = 120.

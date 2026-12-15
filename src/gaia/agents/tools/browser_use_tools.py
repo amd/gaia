@@ -776,6 +776,23 @@ class BrowserUseToolsMixin:
         except SessionStoreError:
             self._browser_current_origin = None
 
+    def open_page_hint(self, url: str) -> str:
+        """What to do instead when ``fetch_page`` refuses the site the browser has open, or ""."""
+        from gaia.browser import session as session_store
+        from gaia.browser.errors import SessionStoreError
+
+        if self._browser_driver is None or not self._browser_current_origin:
+            return ""
+        try:
+            if session_store.origin_of(url) != self._browser_current_origin:
+                return ""
+        except SessionStoreError:
+            return ""
+        return (
+            " That site is already open in the browser: read the page with "
+            "browser_snapshot, and act on it with browser_click or browser_type."
+        )
+
     def _element_label(self, ref: str) -> str:
         """Accessible name of ``ref`` from the last snapshot, or ""."""
         return (getattr(self, "_browser_last_elements", None) or {}).get(ref, "")

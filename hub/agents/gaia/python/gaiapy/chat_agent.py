@@ -1782,6 +1782,7 @@ class ChatAgent(
             embed_batch_fn=self._embed_texts_batch,
             mode=tool_list_mode(),
             triggers=profile_config.triggers,
+            companions=profile_config.companions,
         )
 
     def _workspace_core_tools(self) -> FrozenSet[str]:
