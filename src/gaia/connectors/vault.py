@@ -52,6 +52,7 @@ from gaia import config as gaia_config
 from gaia.connectors import _refresh_lock
 from gaia.connectors.errors import ConnectorsError
 from gaia.daemon.lock import try_lock, unlock
+from gaia.daemon.paths import _replace_file
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +253,7 @@ def _write_private(path: Path, data: bytes) -> None:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        _replace_file(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)

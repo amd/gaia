@@ -60,6 +60,7 @@ from gaia.connectors.store import (
     save_connection,
 )
 from gaia.daemon.lock import try_lock, unlock
+from gaia.daemon.paths import _replace_file
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +178,7 @@ def _save_index(data: Dict[str, Any]) -> None:
             json.dump(data, f, sort_keys=True, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        _replace_file(tmp, path)
         if sys.platform != "win32":
             os.chmod(path, 0o600)
     except BaseException:

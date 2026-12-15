@@ -49,6 +49,7 @@ from gaia.connectors.errors import (
     ScopeNotAllowedError,
     UnknownConnectorError,
 )
+from gaia.daemon.paths import _replace_file
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +138,7 @@ def _save_grants_locked(data: Dict[str, Dict[str, List[str]]]) -> None:
             os.chmod(tmp_path, 0o600)
         # os.replace is atomic on POSIX and best-effort atomic on Windows
         # (MoveFileEx with MOVEFILE_REPLACE_EXISTING).
-        os.replace(tmp_path, path)
+        _replace_file(tmp_path, path)
         # os.replace inherits the destination's prior mode (or umask for new
         # files); enforce 0600 on the destination explicitly so prior runs
         # with a permissive umask don't leave the grants file world-readable.

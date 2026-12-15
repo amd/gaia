@@ -69,6 +69,7 @@ from typing import Dict, List
 
 from gaia.config import gaia_home
 from gaia.connectors.errors import ConnectorsError
+from gaia.daemon.paths import _replace_file
 
 logger = logging.getLogger(__name__)
 
@@ -217,7 +218,7 @@ def _save_activations_locked(data: Dict[str, Dict[str, bool]]) -> None:
             json.dump(payload, f, sort_keys=True, indent=2)
         if sys.platform != "win32":
             os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, path)
+        _replace_file(tmp_path, path)
         if sys.platform != "win32":
             try:
                 os.chmod(path, 0o600)

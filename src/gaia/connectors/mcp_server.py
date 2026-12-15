@@ -43,6 +43,7 @@ from gaia.connectors.errors import (
 from gaia.connectors.handler import register_handler
 from gaia.connectors.spec import ConnectorSpec, MintSpec
 from gaia.connectors.store import SERVICE_NAME
+from gaia.daemon.paths import _replace_file
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +132,7 @@ def _write_mcp_servers_json(servers: Dict[str, Any]) -> None:
             os.chmod(tmp, 0o600)
         except OSError:  # Windows
             pass
-        os.replace(tmp, path)
+        _replace_file(tmp, path)
         try:
             os.chmod(path, 0o600)
         except OSError:
