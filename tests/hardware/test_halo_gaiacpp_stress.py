@@ -26,9 +26,17 @@ from test_halo_harness_surfaces import (  # noqa: E402,F401,F811
     _try,
     evidence,
     installed,
+    run_setup,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.real_model]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def set_up(installed):  # noqa: F811
+    """Setup through the app first: it installs the GAIA agent every chat needs."""
+    _section("Setup through the Agent UI backend with gaiacpp chosen")
+    run_setup(installed)
 
 
 #: Each case is a fault a person hit, or would, that no scripted model can show.
