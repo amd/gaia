@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import random
 from datetime import datetime, timezone
 from pathlib import Path
@@ -611,6 +612,23 @@ def test_glob_filters_a_folder(tmp_path):
         [str(tmp_path)], engine.analysis.TriageOptions(glob="*.log")
     )
     assert [f.name for f in res.an.files] == ["a.log"]
+
+
+def test_glob_filters_a_folder_given_as_a_relative_path(tmp_path, monkeypatch):
+    (tmp_path / "logs" / "sub").mkdir(parents=True)
+    _steady(tmp_path / "logs" / "a.log", hours=1)
+    _steady(tmp_path / "logs" / "sub" / "c.log", hours=1)
+    _steady(tmp_path / "logs" / "b.txt", hours=1)
+    monkeypatch.chdir(tmp_path)
+    for folder in ("logs", "./logs", "logs/", "LOGS" if os.name == "nt" else "logs"):
+        res = engine.report.triage(
+            [folder], engine.analysis.TriageOptions(glob="*.log")
+        )
+        assert sorted(f.name for f in res.an.files) == ["a.log", "c.log"], folder
+    res = engine.report.triage(
+        ["logs"], engine.analysis.TriageOptions(glob="sub/*.log")
+    )
+    assert [f.name for f in res.an.files] == ["c.log"]
 
 
 def _per_host_folders(root: Path, sub: str = "") -> None:
