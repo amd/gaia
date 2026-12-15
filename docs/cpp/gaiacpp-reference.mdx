@@ -189,7 +189,7 @@ Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is typ
 | `llmRetries` | integer ≥ 0 | 3; 6 for `-p` | Extra tries after a failed model call. A server that can't be reached gets 3 whatever this says |
 | `maxToolResultChars` | integer ≥ 1000 | 16000 | Longer tool output is clipped; the model reads the rest with `read_tool_output` |
 | `maxHistoryMessages` | integer ≥ 0 | 0 (40) | Message cap between turns; 0 = none. History is fitted to the window either way |
-| `maxConsecutiveRepeats` | integer ≥ 2 | 4 | Repeats of one call, or a cycle of two or three, before the loop guard trips |
+| `maxConsecutiveRepeats` | integer ≥ 2 | 4 | Repeats of one call, or a cycle of two or three (or of a whole batch of up to 16), before the loop guard trips |
 | `maxPlanIterations` | integer above 0 | 3 | Plan and replan cycles on the planning reply shape |
 | `stepBudgetNotices` | boolean | `true` | Tells the model when steps run low |
 | `streaming` | boolean | `false`, or `GAIA_STREAMING=1` | Streams replies from the server |
@@ -277,7 +277,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
 | `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
 | `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |
-| `GAIA_WEB_FETCH_ALLOW_PRIVATE` | library | - | `1` lets the web tools reach the local network |
+| `GAIA_WEB_FETCH_ALLOW_PRIVATE` | library | - | `1` lets the web tools reach this PC and private network ranges; link-local addresses stay refused |
 | `GAIA_WEB_SEARCH_URL` | library | DuckDuckGo | Comma-separated search endpoints `web_search` uses instead |
 | `LEMONADE_API_KEY` | library, gaiacpp | - | Endpoint key after `GAIA_API_KEY`; sent only to a loopback address or the server `LEMONADE_BASE_URL` names |
 | `LEMONADE_BASE_URL` | library, gaiacpp | `http://localhost:13305/api/v1` | Endpoint when nothing else names one, unless `GAIA_LEMONADE_EMBEDDED` is `1` |
@@ -328,7 +328,7 @@ An entry that is itself wrong (a key of the wrong type, a `timeout` out of range
 
 ## Built-in tools
 
-A default run on a full-tier model offers 42 tools (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 2, a compact model leaves out 12, and `--bare` leaves out 16. MCP servers add their own.
+A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 2, a compact model leaves out 13, and `--bare` leaves out 17. MCP servers add their own.
 
 **Policy** says whether a call asks first: **Ask** tools raise an approval (or are denied in `-p` and `--mcp` without `--dangerously-skip-permissions`); **Free** tools just run.
 
@@ -344,7 +344,7 @@ A default run on a full-tier model offers 42 tools (`GET /health` from `gaiacpp 
 | Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |
 | Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | Not with `--no-documents`, `--bare`, or on the compact tier |
 | Memory | `remember`, `recall`, `search_past_conversations` | Free | Not with `--no-memory`, `--bare` |
-| Memory | `update_memory`, `forget` | Free | Not with `--no-memory`, `--bare`, or on the compact tier |
+| Memory | `update_memory`, `forget`, `forget_everything` | Ask, unless your own message asked for the change | Not with `--no-memory`, `--bare`, or on the compact tier |
 | Automations | `list_automations` | Free | Always |
 | Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
 | Skills | `list_skills`, `load_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
@@ -356,6 +356,7 @@ A default run on a full-tier model offers 42 tools (`GET /health` from `gaiacpp 
 | Command-line tools | `check_cli_setup` | Free | Always |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
 | Other | `search_tools`, `read_tool_output` | Free | Always |
+| Other | `app_help` (answers questions about the GAIA app from its guides, compiled in) | Free | Always |
 | Other | `set_loop_state` | Free; refused outside a background goal run | Always |
 | MCP | `mcp_<server>_<tool>` | Ask, unless the server marks the tool read-only or `alwaysAllow` lists it | Only with `--mcp-config` |
 | MCP | `list_mcp_resources`, `read_mcp_resource` | Free | When a connected server offers resources |

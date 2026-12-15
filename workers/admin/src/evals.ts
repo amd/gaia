@@ -9,15 +9,39 @@
  * what preserves the history.
  *
  * Two scorecard formats exist:
- *  - `gaia eval agent`: {summary, scenarios[]} per category directory.
+ *  - `gaia eval agent`: {config, summary, scenarios[]} per category directory.
+ *    `config.harness` (gaiacpp or gaiapy) and `config.agent_model` name the
+ *    agent measured; one run measures exactly one of each.
  *  - `gaia eval tasks` (SWE-bench and other task suites): {suite, tasks[]}.
  */
 
 import { githubDownload, githubPages, insertMany, writeAtomic, type CollectEnv, type Fetcher } from "./collector";
 import { listZip, readText } from "./zip";
 
-/** Workflows whose artifacts carry eval scorecards, by workflow file. */
-export const EVAL_WORKFLOWS = ["eval_flagship.yml", "test_gaia_agent_eval.yml", "eval_swebench.yml"];
+/**
+ * Workflows whose artifacts carry eval scorecards, by workflow file. A reusable
+ * workflow's runs belong to its caller: release_agent_gaia.yml runs
+ * test_gaia_agent_eval.yml for each agent release, eval_flagship_gemma_stx.yml
+ * runs eval_scenario_lane.yml. The retrieval benchmarks report retrieval
+ * metrics, not scorecards, and are not read.
+ */
+export const EVAL_WORKFLOWS = [
+  "eval_flagship.yml",
+  "eval_flagship_gemma_stx.yml",
+  "test_gaia_agent_eval.yml",
+  "release_agent_gaia.yml",
+  "eval_swebench.yml",
+];
+
+/** Artifacts that hold scorecards and lane files; a run's other artifacts (release binaries) are never downloaded. */
+export const EVAL_ARTIFACT = /^(eval-|flagship-|swebench-|gaia-agent-eval$)/;
+
+/**
+ * Run conclusions that can carry results, listed one query each: a single
+ * "completed" query hits GitHub's 1,000-run cap, since SWE-bench alone has
+ * hundreds of skipped pull-request runs every two weeks.
+ */
+const CONCLUSIONS = ["success", "failure", "cancelled", "timed_out"];
 
 const WANTED = /(^|\/)(scorecard\.json|lane-status\.json|lane-timing\.json|tier\.json)$/;
 // Well under the Worker's 128 MB memory limit: the zip and its inflated files are both held in memory.
@@ -48,6 +72,9 @@ export interface ParsedArtifact {
   scenarios: ScenarioRow[];
   tier: string | null;
   agentModel: string | null;
+  harness: string | null;
+  /** The model a task suite ran. The flagship's outcomes job pins its own, so it can differ from the agent model. */
+  taskModel: string | null;
   judgeModel: string | null;
   ref: string | null;
   laneMinutes: number | null;
@@ -63,7 +90,7 @@ const short = (v: unknown, n = 300): string | null => {
 };
 
 interface AgentScorecard {
-  config?: { model?: string; agent_model?: string };
+  config?: { model?: string; agent_model?: string; harness?: string };
   scenarios?: Record<string, unknown>[];
 }
 interface TasksScorecard {
@@ -72,12 +99,22 @@ interface TasksScorecard {
   tasks?: Record<string, unknown>[];
 }
 
+/**
+ * What the Claude CLI billed for a scenario, over every role (driver, judge).
+ * `cost_estimate.estimated_usd` is not used: the driving model writes that
+ * figure into its own answer, so it is a guess, not what was billed.
+ */
+export function claudeCost(s: Record<string, unknown>): number | null {
+  const roles = ((s.claude_usage ?? {}) as { roles?: Record<string, { cost_usd?: unknown }> }).roles;
+  const costs = Object.values(roles ?? {}).map((r) => num(r?.cost_usd)).filter((c): c is number => c != null);
+  return costs.length ? costs.reduce((a, b) => a + b, 0) : null;
+}
+
 /** Rows from one `gaia eval agent` scorecard. */
 export function parseAgentScorecard(sc: AgentScorecard, dirCategory: string, lane: string | null): ScenarioRow[] {
   return (sc.scenarios ?? []).map((s) => {
     const perf = (s.performance_summary ?? {}) as Record<string, unknown>;
     const tools = (s.tool_usage ?? {}) as Record<string, unknown>;
-    const cost = (s.cost_estimate ?? {}) as Record<string, unknown>;
     return {
       category: str(s.category) ?? dirCategory,
       scenario_id: String(s.scenario_id),
@@ -85,7 +122,7 @@ export function parseAgentScorecard(sc: AgentScorecard, dirCategory: string, lan
       status: str(s.status) ?? "UNKNOWN",
       score: num(s.overall_score),
       elapsed_s: num(s.elapsed_s),
-      cost_usd: num(cost.estimated_usd),
+      cost_usd: claudeCost(s),
       tps: num(perf.avg_tokens_per_second),
       ttft_s: num(perf.avg_time_to_first_token),
       input_tokens: num(perf.total_input_tokens),
@@ -129,9 +166,15 @@ export function parseTasksScorecard(sc: TasksScorecard): ScenarioRow[] {
   });
 }
 
+/** The one value every scorecard of a run agrees on; two different values mean the run mixed agents. */
+function agree(what: string, a: string | null, b: string | null): string | null {
+  if (a && b && a !== b) throw new Error(`Scorecards disagree on the ${what} (${a} and ${b}); one run must measure one ${what}.`);
+  return a ?? b;
+}
+
 /** Parse every scorecard and lane file inside one artifact zip. */
 export async function parseArtifact(zip: Uint8Array): Promise<ParsedArtifact> {
-  const out: ParsedArtifact = { scenarios: [], tier: null, agentModel: null, judgeModel: null, ref: null, laneMinutes: null };
+  const out: ParsedArtifact = { scenarios: [], tier: null, agentModel: null, harness: null, taskModel: null, judgeModel: null, ref: null, laneMinutes: null };
   const entries = listZip(zip).filter((e) => WANTED.test(e.name));
   let lane: string | null = null;
   const json = async (name: string) => JSON.parse(await readText(zip, entries.find((e) => e.name === name)!)) as Record<string, unknown>;
@@ -156,10 +199,11 @@ export async function parseArtifact(zip: Uint8Array): Promise<ParsedArtifact> {
       const dir = e.name.split("/").slice(-2, -1)[0] ?? "uncategorised";
       out.scenarios.push(...parseAgentScorecard(sc, dir, lane));
       out.judgeModel ??= str(sc.config?.model);
-      out.agentModel ??= str(sc.config?.agent_model);
+      out.agentModel = agree("agent model", out.agentModel, str(sc.config?.agent_model));
+      out.harness = agree("harness", out.harness, str(sc.config?.harness));
     } else if (Array.isArray(sc.tasks)) {
       out.scenarios.push(...parseTasksScorecard(sc));
-      out.agentModel ??= str(sc.model);
+      out.taskModel ??= str(sc.model);
     }
   }
   return out;
@@ -201,11 +245,13 @@ export async function collectEvals(env: CollectEnv, f: Fetcher, days: number, to
   const failures: string[] = [];
   const todo: GhRun[] = [];
   for (const wf of EVAL_WORKFLOWS) {
-    const runs: GhRun[] = [];
-    const url = `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${wf}/runs?status=completed&per_page=100&created=%3E%3D${since}`;
-    // The Actions API lists at most 1,000 runs per query; the page guard fails past that rather than cut the list off.
-    for await (const res of githubPages<{ workflow_runs: GhRun[] }>(f, env, url, 10)) runs.push(...res.workflow_runs);
-    todo.push(...runs.filter((r) => r.conclusion !== "skipped" && (refresh || known.get(r.id) !== r.run_attempt)));
+    for (const conclusion of CONCLUSIONS) {
+      const runs: GhRun[] = [];
+      const url = `https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/${wf}/runs?status=${conclusion}&per_page=100&created=%3E%3D${since}`;
+      // The Actions API lists at most 1,000 runs per query; the page guard fails past that rather than cut the list off.
+      for await (const res of githubPages<{ workflow_runs: GhRun[] }>(f, env, url, 10)) runs.push(...res.workflow_runs);
+      todo.push(...runs.filter((r) => refresh || known.get(r.id) !== r.run_attempt));
+    }
   }
   // Newest first across all workflows, so the cap never holds recent results back for old ones.
   // A refresh starts with the runs read longest ago, so repeated refreshes work through every run.
@@ -219,7 +265,7 @@ export async function collectEvals(env: CollectEnv, f: Fetcher, days: number, to
     try {
       const arts: { artifacts: { id: number; name: string; size_in_bytes: number; expired: boolean }[] } = { artifacts: [] };
       const artsUrl = `https://api.github.com/repos/${env.GITHUB_REPO}/actions/runs/${run.id}/artifacts?per_page=100`;
-      for await (const p of githubPages<typeof arts>(f, env, artsUrl, 10)) arts.artifacts.push(...p.artifacts);
+      for await (const p of githubPages<typeof arts>(f, env, artsUrl, 10)) arts.artifacts.push(...p.artifacts.filter((a) => EVAL_ARTIFACT.test(a.name)));
       const unusable = arts.artifacts.filter((a) => a.expired || a.size_in_bytes > MAX_ARTIFACT_BYTES);
       if (unusable.length && known.get(run.id) === run.run_attempt) {
         // Already stored from when its artifacts were readable; a refresh keeps that data.
@@ -247,12 +293,24 @@ export async function collectEvals(env: CollectEnv, f: Fetcher, days: number, to
       if (rows.length === 0) {
         // Remembered as having no scorecards, so it is not downloaded again every night.
         await env.DB.prepare(
-          "INSERT OR REPLACE INTO eval_runs (run_id, workflow, event, ref, is_tag, sha, created_at, conclusion, tier, agent_model, judge_model, minutes, lanes, html_url, collected_at, run_attempt) VALUES (?, ?, ?, ?, 0, ?, ?, ?, NULL, NULL, NULL, NULL, 0, ?, ?, ?)",
+          "INSERT OR REPLACE INTO eval_runs (run_id, workflow, event, ref, is_tag, sha, created_at, conclusion, tier, agent_model, harness, judge_model, minutes, lanes, html_url, collected_at, run_attempt) VALUES (?, ?, ?, ?, 0, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, 0, ?, ?, ?)",
         ).bind(run.id, run.name, run.event, run.head_branch, run.head_sha, run.created_at, run.conclusion, run.html_url, new Date().toISOString(), run.run_attempt).run();
         noArtifacts++;
         continue;
       }
       const pick = <K extends keyof ParsedArtifact>(k: K) => parsed.map((p) => p[k]).find((v) => v != null) ?? null;
+      let harness: string | null = null;
+      let agentModel: string | null = null;
+      try {
+        for (const p of parsed) {
+          harness = agree("harness", harness, p.harness);
+          agentModel = agree("agent model", agentModel, p.agentModel);
+        }
+        // A task-only run (SWE-bench) is described by the model its tasks ran.
+        agentModel ??= pick("taskModel") as string | null;
+      } catch (e) {
+        throw new Error(`Run ${run.id}: ${(e as Error).message}`, { cause: e });
+      }
       const tagRef = pick("ref") as string | null;
       const ref = tagRef ? tagRef.replace(/^refs\/(tags|heads)\//, "") : run.head_branch;
       // A dispatch on a tag (how RCs are often re-measured) is still a release eval.
@@ -266,10 +324,10 @@ export async function collectEvals(env: CollectEnv, f: Fetcher, days: number, to
           ["run_id", "category", "scenario_id", "lane", "status", "score", "elapsed_s", "cost_usd", "tps", "ttft_s", "input_tokens", "output_tokens", "tool_calls", "turns", "root_cause", "kind"],
           rows.map((r) => [run.id, r.category, r.scenario_id, r.lane, r.status, r.score, r.elapsed_s, r.cost_usd, r.tps, r.ttft_s, r.input_tokens, r.output_tokens, r.tool_calls, r.turns, r.root_cause, r.kind])),
         env.DB.prepare(
-          "INSERT OR REPLACE INTO eval_runs (run_id, workflow, event, ref, is_tag, sha, created_at, conclusion, tier, agent_model, judge_model, minutes, lanes, html_url, collected_at, run_attempt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT OR REPLACE INTO eval_runs (run_id, workflow, event, ref, is_tag, sha, created_at, conclusion, tier, agent_model, harness, judge_model, minutes, lanes, html_url, collected_at, run_attempt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ).bind(
           run.id, run.name, run.event, ref, isTag ? 1 : 0, run.head_sha, run.created_at, run.conclusion, tier,
-          pick("agentModel"), pick("judgeModel"), minutes, parsed.length, run.html_url, new Date().toISOString(), run.run_attempt,
+          agentModel, harness, pick("judgeModel"), minutes, parsed.length, run.html_url, new Date().toISOString(), run.run_attempt,
         ),
       ]);
       runsRead++;

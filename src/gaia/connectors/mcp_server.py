@@ -118,6 +118,7 @@ def _write_mcp_servers_json(servers: Dict[str, Any]) -> None:
     path = _mcp_servers_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- private dir mode 0o700 by design
         os.chmod(path.parent, 0o700)
     except OSError:  # Windows or read-only mount
         pass

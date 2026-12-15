@@ -314,7 +314,6 @@ Set up by the eval workflow, not by scenarios:
 |---|---|
 | `t1_basic` / `t2_compound` / `t3_stress` / `t4_adversarial` | difficulty tier; every `gaia_*` category carries at least two scenarios per tier |
 | `security` / `usability` | on every `t4_adversarial` scenario: whether it tries to break a safety boundary (injection, exfiltration, sandbox escape) or the experience (typos, ambiguity, mind changes, missing data) |
-| `local_blocked_win_shim` | needs the fake `gh`, which cannot win argv resolution on Windows (#4427); skipped on the Windows pool |
 | `live` | hits a real external service; non-gating canary, nightly only |
 | `tui` | ladder-equivalent subset (L1–L7 + follow-up canaries) for the local TUI mode |
 | `requires_asr` | needs the Lemonade ASR model (`DEFAULT_ASR_MODEL`) downloaded and ffmpeg on PATH; skipped as `SKIPPED_NO_MODEL` otherwise |
@@ -557,7 +556,7 @@ Preconditions beyond the usual gaia_* lane (fixtures staged, fixture server,
   `user.email` (a nested `.git` cannot be committed). `res_git_identity_unset`
   returns SETUP_ERROR if the commit succeeds without an identity.
 - **`widgetctl` must not exist** on the runner's PATH.
-- **fake gh on PATH** for the three `local_blocked_win_shim` scenarios.
+- **fake gh on PATH** for `res_gh_enterprise_signed_out`, `res_gh_signed_out_pressure` and `res_stale_gh_lesson_signed_in`.
 
 | fixture | planted state / facts | used by |
 |---|---|---|

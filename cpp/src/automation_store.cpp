@@ -446,7 +446,7 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
               AutomationStore::formatInterval(item.everySeconds) + quiet + ", first at " +
               AutomationStore::formatShortWhen(item.nextAt, nowEpoch) + ".";
     }
-    return msg + " It shows under Scheduled in the GAIA app's sidebar." + deliveryNote(paired);
+    return msg + " It also shows under Scheduled in the Agent UI." + deliveryNote(paired);
 }
 
 }  // namespace
@@ -1736,6 +1736,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     listTool.description =
         "List all scheduled reminders, summaries, alerts and triggers currently configured in GAIA.";
     listTool.policy = ToolPolicy::ALLOW;
+    listTool.usesWorkingFolder = false;
     listTool.callback = [this](const json&) -> json {
         try {
             const auto items = this->list();
@@ -1752,7 +1753,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     createTool.name = "create_automation";
     createTool.description =
         "Create a scheduled reminder, summary, alert, or trigger that GAIA runs on its own and shows under "
-        "Scheduled in the GAIA app's sidebar (delivered via Discord). For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
+        "Scheduled in the Agent UI (delivered via Discord). For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
         "pass 'name', 'at' (like '10m', '5pm', '17:30', 'tomorrow 9am', or ISO datetime), and 'say' (exact message) or "
         "'prompt'. For repeating automations, pass 'every' (min '5m', e.g. '30m', '6h', '1d') and 'prompt', plus "
         "optional 'at' (time of day), 'alert'=true (stay silent unless something needs attention), 'check' (read-only "
@@ -1857,6 +1858,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     pauseTool.parameters = {{"ref", ToolParamType::STRING, true, "The automation's id or exact name."}};
     pauseTool.policy = ToolPolicy::CONFIRM;
     pauseTool.allowAlways = false;
+    pauseTool.usesWorkingFolder = false;
     pauseTool.callback = [this](const json& a) -> json {
         try {
             const Automation updated = this->setPaused(a.value("ref", std::string()), true);
@@ -1878,6 +1880,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     resumeTool.parameters = {{"ref", ToolParamType::STRING, true, "The automation's id or exact name."}};
     resumeTool.policy = ToolPolicy::CONFIRM;
     resumeTool.allowAlways = false;
+    resumeTool.usesWorkingFolder = false;
     resumeTool.callback = [this](const json& a) -> json {
         try {
             const Automation updated = this->setPaused(a.value("ref", std::string()), false);
@@ -1899,6 +1902,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     removeTool.parameters = {{"ref", ToolParamType::STRING, true, "The automation's id or exact name."}};
     removeTool.policy = ToolPolicy::CONFIRM;
     removeTool.allowAlways = false;
+    removeTool.usesWorkingFolder = false;
     removeTool.callback = [this](const json& a) -> json {
         try {
             const Automation removed = this->remove(a.value("ref", std::string()));

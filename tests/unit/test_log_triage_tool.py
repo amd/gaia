@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import random
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,6 +95,7 @@ def _steady(path: Path, hours: float = 6, per_min: int = 2, extra=()) -> Path:
         ("2025-03-04 05:00:00 -0500 x", "iso", "2025-03-04 10:00:00", True),
         ("2025/03/04 10:00:00 [error]", "iso", "2025-03-04 10:00:00", False),
         ("20250304T100000Z x", "compact", "2025-03-04 10:00:00", True),
+        ("081109 203518 143 INFO x", "yymmdd", "2008-11-09 20:35:18", False),
         ("04/Mar/2025:12:00:00 +0200", "clf", "2025-03-04 10:00:00", True),
         ("04-Mar-2025 10:00:00.250 x", "dmy", "2025-03-04 10:00:00.250", False),
         (
@@ -124,6 +126,7 @@ def test_syslog_takes_the_year_it_is_given():
 def test_impossible_dates_and_out_of_range_epochs_do_not_parse():
     assert engine.parsing.parse_timestamp("2025-13-40 10:00:00 x") is None
     assert engine.parsing.parse_timestamp("1234567 x") is None
+    assert engine.parsing.parse_timestamp("123456 789012 x") is None
     assert engine.parsing.parse_timestamp_value(5) is None
     assert engine.parsing.parse_timestamp_value(1741082400000).epoch == pytest.approx(
         1741082400
@@ -252,6 +255,22 @@ def test_json_lines_with_nested_fields(tmp_path):
     tpl = next(iter(res.an.tpls.values()))
     assert tpl.sev == 3 and "web-1" in tpl.hosts
     assert {"t0", "t4"} <= set(tpl.ents)
+
+
+def test_hdfs_lines_are_timestamped_and_the_pid_is_not_a_level(tmp_path):
+    lines = [
+        f"081109 2035{10 + i} {pid} {level} dfs.DataNode$DataXceiver: "
+        f"Receiving block blk_-16089996879198629{i}"
+        for i, (pid, level) in enumerate(
+            [(143, "INFO"), (35, "INFO"), (147, "WARN"), (60, "INFO"), (143, "INFO")]
+        )
+    ]
+    res, f = _formats(tmp_path, "hdfs.log", lines)
+    assert f.format == "timestamped" and f.no_timestamp == 0
+    out = res.compact()
+    assert out["checks"]["files_without_timestamps"] == []
+    assert out["coverage"]["first"] == "2008-11-09 20:35:10"
+    assert out["levels"] == {"INFO": 4, "WARN": 1}
 
 
 def test_syslog_rfc5424_and_rfc3164(tmp_path):
@@ -593,6 +612,23 @@ def test_glob_filters_a_folder(tmp_path):
         [str(tmp_path)], engine.analysis.TriageOptions(glob="*.log")
     )
     assert [f.name for f in res.an.files] == ["a.log"]
+
+
+def test_glob_filters_a_folder_given_as_a_relative_path(tmp_path, monkeypatch):
+    (tmp_path / "logs" / "sub").mkdir(parents=True)
+    _steady(tmp_path / "logs" / "a.log", hours=1)
+    _steady(tmp_path / "logs" / "sub" / "c.log", hours=1)
+    _steady(tmp_path / "logs" / "b.txt", hours=1)
+    monkeypatch.chdir(tmp_path)
+    for folder in ("logs", "./logs", "logs/", "LOGS" if os.name == "nt" else "logs"):
+        res = engine.report.triage(
+            [folder], engine.analysis.TriageOptions(glob="*.log")
+        )
+        assert sorted(f.name for f in res.an.files) == ["a.log", "c.log"], folder
+    res = engine.report.triage(
+        ["logs"], engine.analysis.TriageOptions(glob="sub/*.log")
+    )
+    assert [f.name for f in res.an.files] == ["c.log"]
 
 
 def _per_host_folders(root: Path, sub: str = "") -> None:
