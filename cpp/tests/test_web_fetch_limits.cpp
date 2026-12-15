@@ -1189,6 +1189,33 @@ TEST(WebPrivateOptIn, ANameForThisPCIsStillFetchedUnderTheOptIn) {
     EXPECT_EQ(counter.lookups.load(), 1);
 }
 
+TEST(WebPrivateOptIn, AnyOtherNameForLoopbackIsPinnedToo) {
+    // Pinning must not hinge on the name being "localhost": rebinding works through any name.
+    std::string name;
+    for (const char* candidate : {"localhost.", "localhost.localdomain", "gaia-test.localhost"}) {
+        const WebTools::HostCheck c = WebTools::checkHost(candidate, {}, true, false);
+        if (c.resolved && c.blocked.empty() && c.address.rfind("127.", 0) == 0) {
+            name = candidate;
+            break;
+        }
+    }
+    if (name.empty()) GTEST_SKIP() << "no name other than localhost resolves to 127.x on this machine";
+    {
+        const WebTools::HostCheck c = WebTools::checkHost(name, {}, false, true);
+        ASSERT_TRUE(c.resolved) << name;
+        EXPECT_TRUE(c.blocked.empty()) << c.blocked;
+        EXPECT_TRUE(c.address.rfind("127.", 0) == 0) << name << " was not pinned: " << c.address;
+    }
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("local page", "text/plain"); });
+    page.start();
+    AllowPrivateFetch optIn;
+    LookupCounter counter;
+    const json r = fetch("http://" + name + ":" + std::to_string(page.port) + "/p");
+    EXPECT_EQ(r.value("status", ""), "success") << name << ": " << r.dump();
+    EXPECT_EQ(counter.lookups.load(), 1) << name;
+}
+
 // tests/unit/test_guard_parity_fixtures.py holds the Python agent to the same cases.
 TEST(WebAddressScreen, AgreesWithThePythonAgentOnTheSharedCases) {
     const json fixture = sharedWebCases();
