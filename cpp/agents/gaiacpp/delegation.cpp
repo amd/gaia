@@ -364,6 +364,15 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
         allFiles.insert(allFiles.end(), paths.begin(), paths.end());
     }
     const std::string briefText = fold(brief);
+    // A tool's own error, repeated in the answer, is not a quote from a file.
+    std::string errorText;
+    for (const auto& c : calls) {
+        if (!c.succeeded && !c.error.empty()) errorText += fold(c.error) + "\x1f";
+    }
+    const auto givenNotRead = [&](const std::string& q) {
+        return (!briefText.empty() && briefText.find(q) != std::string::npos) ||
+               (!errorText.empty() && errorText.find(q) != std::string::npos);
+    };
 
     size_t quotes = 0, matched = 0;
     json unmatched = json::array();
@@ -429,8 +438,8 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
                     });
                 });
             });
-            // Words the task itself gave (a pattern to look for) are not the file's, found there or not.
-            if (!found && !briefText.empty() && briefText.find(quote) != std::string::npos) {
+            // Words the task itself gave (a pattern to look for) or a tool's error are not the file's.
+            if (!found && givenNotRead(quote)) {
                 --quotes;
                 continue;
             }
@@ -460,7 +469,7 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
     for (const auto& line : evidenceLines(answer)) {
         for (const auto& raw : quotesIn(line)) {
             const std::string quote = fold(unwrapQuote(raw));
-            if (quote.empty() || (!briefText.empty() && briefText.find(quote) != std::string::npos) ||
+            if (quote.empty() || givenNotRead(quote) ||
                 std::any_of(allNames.begin(), allNames.end(), [&](const std::string& n) {
                     return quote.find(n) != std::string::npos;
                 })) {
@@ -1009,6 +1018,19 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
         if (!fs::exists(fs::u8path(n.full), ec)) {
             return refusal(n.where + ": " + n.path + " does not exist. Check the name with file_search, then call again.");
         }
+        // Helpers read text only: a PDF or Office file given to one comes back as "can't read it".
+        if (fs::is_regular_file(fs::u8path(n.full), ec)) {
+            std::ifstream probe(fs::u8path(n.full), std::ios::binary);
+            std::string head(4096, '\0');
+            probe.read(&head[0], static_cast<std::streamsize>(head.size()));
+            head.resize(static_cast<size_t>(probe.gcount()));
+            if (probe.gcount() > 0 && textKind(head) == TextKind::Binary) {
+                return refusal(n.where + ": " + n.path +
+                               " is not a text file (a PDF, Office document or other binary format), and helpers "
+                               "can only read text. Read it yourself with a tool for its format (query_documents "
+                               "for PDF and Office documents, when you have it), or give helpers its text instead.");
+            }
+        }
         tasks[n.task].paths.push_back(n.full);
     }
 
@@ -1234,7 +1256,7 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
                 std::vector<HelperCall> calls;
                 // The step log clips arguments; the helper's own record keeps whole paths.
                 auto takeCalls = [&helper, &calls] {
-                    for (const auto& c : helper.lastCalls()) calls.push_back({c.name, c.args, c.succeeded});
+                    for (const auto& c : helper.lastCalls()) calls.push_back({c.name, c.args, c.succeeded, c.error});
                 };
                 helper.setStepLogger([this, run, i](const json& step) {
                     json line = step;

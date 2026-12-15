@@ -495,6 +495,20 @@ TEST(HelperEvidence, AQuoteOfTheBriefBesideItsFileIsNeitherMatchedNorUnmatched) 
     EXPECT_TRUE(evidenceUnconfirmed(only)) << "quoting only the task is quoting nothing from the file" << only.dump();
 }
 
+TEST(HelperEvidence, AToolsErrorRepeatedInTheAnswerIsNotAQuote) {
+    Workdir w;
+    const std::string doc = writeFile(w.path, "terms.md", "Payment is due within thirty days.\n");
+    const std::string err = doc + " is not a text file (47164 bytes of binary data). Don't guess what it says.";
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", doc}}, false, err},
+                                           {"file_read", {{"path", doc}}, true, ""}};
+    const json e = checkHelperEvidence(
+        "terms.md: the first read said \"47164 bytes of binary data\"; it reads \"Payment is due within thirty days.\"",
+        {doc}, calls, "", "Find the payment terms.");
+    EXPECT_EQ(e["quotes"], 1) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << e.dump();
+    EXPECT_FALSE(evidenceUnconfirmed(e)) << "the tool's own error is not a quote from the file" << e.dump();
+}
+
 TEST(HelperEvidence, AQuoteOfAWebPageMatchesItsTextAsWellAsItsMarkup) {
     Workdir w;
     const std::string page = writeFile(
@@ -1956,6 +1970,26 @@ TEST(DelegateTask, ARateLimitedHelperRunsAgainOnItsOwnAndKeepsItsTokens) {
     EXPECT_EQ(r["helpers"][1]["status"], "failed");
     EXPECT_EQ(r["helpers"][1]["reason"], "rate_limit");
     EXPECT_TRUE(has(r.value("advice", ""), "limiting requests")) << r.value("advice", "");
+}
+
+TEST(DelegateTask, ABinaryFileIsRefusedBeforeAnyHelperStarts) {
+    Workdir w;
+    w.write("note.txt", "hello");
+    std::string zip("PK\x03\x04\x14\x00\x06\x00", 8);
+    for (int i = 0; i < 400; ++i) zip.push_back(static_cast<char>((i * 151 + 7) % 256));
+    w.write("contract.docx", zip);
+    std::atomic<int> requests{0};
+    RoutedServer server([&](const json&) {
+        ++requests;
+        return RoutedServer::Reply{answer("done")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    const json r = delegate(agent, taskWithPaths("find the fee", json::array({w.str("note.txt"), w.str("contract.docx")})));
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "contract.docx is not a text file")) << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "query_documents")) << r.dump();
+    EXPECT_EQ(requests.load(), 0) << "no helper ran";
 }
 
 TEST(DelegateTask, AMissingPathOrAnUnknownHelperKindIsRefusedBeforeAnythingRuns) {

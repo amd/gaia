@@ -67,6 +67,7 @@ struct HelperCall {
     std::string name;
     json args;
     bool succeeded = false;
+    std::string error;  // what a failed call's tool said
 };
 
 /// What the told-to-helpers line promises: their quotes are checked against the files.
