@@ -30,12 +30,12 @@ Included demos:
 
 The agent connects to an OpenAI-compatible LLM server at `http://localhost:13305/api/v1` by default. The reference backend is [Lemonade Server](https://github.com/lemonade-sdk/lemonade), which runs models locally on AMD hardware.
 
-Install Lemonade Server v2026.50.3:
+Install Lemonade Server v2026.50.10:
 
 **Windows:**
 ```powershell
 # Download and run the MSI installer
-curl -L -o lemonade-server-minimal.msi https://github.com/lemonade-sdk/lemonade/releases/download/v2026.50.3/lemonade-server-minimal.msi
+curl -L -o lemonade-server-minimal.msi https://github.com/lemonade-sdk/lemonade/releases/download/v2026.50.10/lemonade-server-minimal.msi
 msiexec /i lemonade-server-minimal.msi
 ```
 
@@ -46,7 +46,7 @@ sudo add-apt-repository ppa:lemonade-team/stable
 sudo apt install lemonade-server
 ```
 
-Or browse all platform options on the [Lemonade v2026.50.3 release page](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.50.3).
+Or browse all platform options on the [Lemonade v2026.50.10 release page](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.50.10).
 
 How the server starts depends on the install, and there is no cross-platform
 `serve` command — Lemonade removed the `lemonade-server` CLI in 10.7. Windows
@@ -250,7 +250,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `LEMONADE_API_KEY` | library, gaiacpp | - | Endpoint key after `GAIA_API_KEY`; sent only to a loopback address or the server `LEMONADE_BASE_URL` names |
 | `LEMONADE_BASE_URL` | library, gaiacpp | `http://localhost:13305/api/v1` | Endpoint when nothing else names one, unless `GAIA_LEMONADE_EMBEDDED` is `1` |
 | `LEMONADE_MODEL` | library | - | `LemonadeClient`'s model when its config names none |
-| `NO_COLOR` | library | - | When set and not empty, the console's progress, errors and approval prompts carry no colour codes ([no-color.org](https://no-color.org)). Unset, they are coloured only on a terminal, never into a pipe or a file. The full-screen terminal UI keeps its own colours |
+| `NO_COLOR` | library | - | When set and not empty, the console's progress, errors and approval prompts carry no colour codes ([no-color.org](https://no-color.org)). Unset, they are coloured only on a terminal, never into a pipe or a file, and never in a `-p` run whose stdout is not a terminal or that has `--output-format json`. The full-screen terminal UI keeps its own colours |
 <!-- END cpp-env-vars -->
 
 **Example — enable streaming for a single run:**
@@ -301,6 +301,7 @@ cpp/
 ├── benchmarks/        # Performance benchmarks
 ├── packaging/         # Packages agent binaries and the Lemonade release archive
 ├── cmake/             # Package config, version (read from src/gaia/version.py), skill embedding
+├── prebuilt/          # Checksum pins for the prebuilt static OpenSSL
 ├── third_party/sqlite/  # Vendored SQLite amalgamation (see its README)
 └── triplets/          # vcpkg triplets
 ```
@@ -319,6 +320,7 @@ The public headers, and which ones are stable:
 | `gaia/clean_console.h` | Experimental | Clean console output handler for agent examples |
 | `gaia/console.h` | Stable | Console output system for agent display |
 | `gaia/context_eviction.h` | Experimental | Evict stale tool results from the request sent to the model, before the window fills |
+| `gaia/context_load.h` | Experimental | What a model call put on the model server, as Lemonade counted it |
 | `gaia/database.h` | Experimental | SQLite-backed structured persistence for GAIA agents |
 | `gaia/document_index.h` | Experimental | DocumentIndex: index documents into page-tagged chunks and retrieve the ones that answer a question |
 | `gaia/egress.h` | Experimental | Ask before text a turn read from a private source leaves through a web tool |

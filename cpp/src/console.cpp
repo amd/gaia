@@ -4,6 +4,7 @@
 #include "gaia/console.h"
 #include "gaia/visible_text.h"
 
+#include <atomic>
 #include <cstdio>
 #include <limits>
 #include <iomanip>
@@ -25,6 +26,8 @@ namespace {
 std::streambuf* const kStdoutBuf = std::cout.rdbuf();
 std::streambuf* const kStderrBuf = std::cerr.rdbuf();
 
+std::atomic<bool> g_colourOff{false};
+
 bool isTerminal(std::FILE* file) {
 #ifdef _WIN32
     return _isatty(_fileno(file)) != 0;
@@ -35,8 +38,10 @@ bool isTerminal(std::FILE* file) {
 
 }  // namespace
 
+void setColourOff(bool off) { g_colourOff = off; }
+
 bool enabledFor(const std::ostream& os) {
-    if (!getEnvVar("NO_COLOR").empty()) return false;
+    if (g_colourOff || !getEnvVar("NO_COLOR").empty()) return false;
     const std::streambuf* buf = os.rdbuf();
     if (buf == kStdoutBuf) return isTerminal(stdout);
     if (buf == kStderrBuf) return isTerminal(stderr);

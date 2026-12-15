@@ -62,6 +62,11 @@ std::string secondsText(std::chrono::milliseconds t) {
     out << t.count() / 1000.0;
     return out.str();
 }
+
+// A message as --debug prints it: stderr reaches logs, so every string in it is masked first.
+std::string debugDump(const json& message) {
+    return redactToolOutput(message).dump(2, ' ', false, json::error_handler_t::replace);
+}
 }  // namespace
 
 // ---- MCP tool confirmation classifier ----
@@ -851,7 +856,7 @@ bool StdioTransport::connect() {
 #endif
 
     if (debug_) {
-        std::cerr << "[MCP] Starting server: " << cmdLine << std::endl;
+        std::cerr << "[MCP] Starting server: " << redactCredentials(cmdLine) << std::endl;
     }
 
     if (!impl_->launch(cmdLine, envVars_)) {
@@ -893,7 +898,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
     };
 
     if (debug_) {
-        std::cerr << "[MCP] Sending: " << request.dump(2) << std::endl;
+        std::cerr << "[MCP] Sending: " << debugDump(request) << std::endl;
     }
 
     // Send request
@@ -997,7 +1002,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
                                      ". Servers must log to stderr, never stdout.");
         }
         if (debug_) {
-            std::cerr << "[MCP] Received: " << response.dump(2) << std::endl;
+            std::cerr << "[MCP] Received: " << debugDump(response) << std::endl;
         }
         if (isProgressFor(response, token)) {
             sawProgress = true;
@@ -1023,7 +1028,7 @@ void StdioTransport::sendNotification(const std::string& method, const json& par
     json message = {{"jsonrpc", "2.0"}, {"method", method}};
     if (!params.empty()) message["params"] = params;
     if (debug_) {
-        std::cerr << "[MCP] Notifying: " << message.dump(2) << std::endl;
+        std::cerr << "[MCP] Notifying: " << debugDump(message) << std::endl;
     }
     impl_->writeLine(message.dump());
 }
@@ -1266,7 +1271,7 @@ std::string HttpTransport::cancelOnServer(int id, const std::string& reason) {
                           {"method", "notifications/cancelled"},
                           {"params", cancelledNotice(id, reason)}};
     if (debug_) {
-        std::cerr << "[MCP] POST " << displayUrl_ << ": " << message.dump(2) << std::endl;
+        std::cerr << "[MCP] POST " << displayUrl_ << ": " << debugDump(message) << std::endl;
     }
     // Sent with the cancel check off: it has already fired and would stop this request too.
     struct Restore {
@@ -1299,7 +1304,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
                           {"method", method},
                           {"params", withProgressToken(params, token)}};
     if (debug_) {
-        std::cerr << "[MCP] POST " << displayUrl_ << ": " << request.dump(2) << std::endl;
+        std::cerr << "[MCP] POST " << displayUrl_ << ": " << debugDump(request) << std::endl;
     }
 
     std::string raw;
@@ -1406,7 +1411,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
     }
 
     if (debug_) {
-        std::cerr << "[MCP] Received: " << reply.dump(2) << std::endl;
+        std::cerr << "[MCP] Received: " << debugDump(reply) << std::endl;
     }
     return reply;
 }
@@ -1418,7 +1423,7 @@ void HttpTransport::sendNotification(const std::string& method, const json& para
     json message = {{"jsonrpc", "2.0"}, {"method", method}};
     if (!params.empty()) message["params"] = params;
     if (debug_) {
-        std::cerr << "[MCP] POST " << displayUrl_ << ": " << message.dump(2) << std::endl;
+        std::cerr << "[MCP] POST " << displayUrl_ << ": " << debugDump(message) << std::endl;
     }
 
     HttpResponse response;
@@ -1780,7 +1785,7 @@ json MCPClient::callTool(const std::string& toolName, const json& arguments) {
 
     if (debug_) {
         std::cerr << "[MCP] Calling tool: " << toolName << std::endl;
-        std::cerr << "[MCP] Arguments: " << arguments.dump(2) << std::endl;
+        std::cerr << "[MCP] Arguments: " << debugDump(arguments) << std::endl;
     }
 
     json response = transport_->sendRequest("tools/call", {

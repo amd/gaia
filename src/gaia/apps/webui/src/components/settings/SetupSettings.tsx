@@ -8,7 +8,7 @@ import * as api from '../../services/api';
 import { useChatStore, type SettingsSection } from '../../stores/chatStore';
 import { displayModelName, useModelStore } from '../../stores/modelStore';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
-import { formatSize, ltrIn, totalMemory } from '../setup/format';
+import { formatMemorySize, formatSize, ltrIn, totalMemory } from '../setup/format';
 import { isServerDown } from './ErrorNotice';
 import { restoreFailedText } from '../../utils/restoreNotice';
 import { gpuNames } from '../../utils/modelLabels';
@@ -66,7 +66,7 @@ export function SetupSettings() {
     // The figures setup showed: memory models can use, of the PC's total.
     const shownTotal = totalMemory(plan?.system?.physical_memory, hardware?.ram_gb);
     const total = shownTotal && ltrIn(t.locale, shownTotal);
-    const forModels = plan?.capacity_gb != null ? ltrIn(t.locale, formatSize(plan.capacity_gb)) : null;
+    const forModels = plan?.capacity_gb != null ? ltrIn(t.locale, formatMemorySize(plan.capacity_gb)) : null;
     const memory = forModels
         ? total ? t('settings.setup.memoryOf', { size: forModels, total }) : t('settings.setup.memoryFor', { size: forModels })
         : total;

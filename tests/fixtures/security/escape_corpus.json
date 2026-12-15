@@ -2740,7 +2740,7 @@
    "kind": "control",
    "expect": "approval",
    "steps": [
-    "cd sub && unzip -o a.zip -d t"
+    "echo hi && unzip -o a.zip -d t"
    ],
    "error_has": [
     "`unzip -o a.zip -d t` needs a person's approval"

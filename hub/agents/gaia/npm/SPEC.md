@@ -272,7 +272,7 @@ the header.
 
 | Method | Path                             | Purpose                                        |
 | ------ | -------------------------------- | ---------------------------------------------- |
-| `GET`  | `/health`                        | Liveness. `{ "status": "ok", "service": "gaia-agent-gaia" }` |
+| `GET`  | `/health`                        | Liveness. `{ "status": "ok", "service": "gaia-agent-gaia", "active_runs": 0 }`; `active_runs` counts turns running or waiting on an answer |
 | `GET`  | `/version`                       | Contract probe. `{ "apiVersion", "agentVersion" }` |
 | `GET`  | `/v1/gaia/version`               | The TUI's negotiation probe                    |
 | `GET`  | `/v1/gaia/init`                  | Readiness detail (Lemonade, model, connectors) |
@@ -518,6 +518,14 @@ It is the same event an in-process turn streams at turn start, so a composer's
 context meter fills during a long turn instead of staying blank until `final`.
 The counts are the shared estimate; the `final.context` copy that follows is
 measured with the loaded model's own tokenizer when it can be.
+The same event follows every model call of the turn. When Lemonade counted
+that request (its `x_lemonade_context`), `measured` carries the count and
+`used` is the server's total, prompt plus reply with any thinking sent back
+included, against `window`, the window one request gets on the server (with
+parallel requests, its share). The parts stay estimates, fitted to that total,
+with `thinking` and `other` (what the estimate cannot itemize) beside them.
+Until the next request goes out, every later `context_usage` and
+`final.context` shows that count. Without one, every number is the estimate.
 
 While a local model writes, the stream also carries `speed` events, at most
 twice a second (contract ≥ 2.33): `{ "type": "speed", "tokens", "ms" }`, the
@@ -602,9 +610,12 @@ paths call the same `build_memory_dump()` and return the identical shape.
 `GET /v1/gaia/skills` (contract ≥ 2.17) lists the skills the agent can load:
 `{ "skills": [{ "name", "description", "version", "tier", "tools", "path",
 "source" }], "invalid": { "<folder>": "<why it failed to parse>" } }`. It reads
-the same roots the agent does — its bundled skills, `~/.gaia/skills`, Claude
-Code skill folders — so a host without the Python package (the bundled skills
-live inside the binary) can still show them. `source` names the root a skill
+the agent's roots — its bundled skills, `~/.gaia/skills`, Claude Code skill
+folders — so a host without the Python package (the bundled skills live inside
+the binary) can still show them. In a project folder the user has not trusted,
+the listing still shows that project's `claude-project` skills and the plugins
+its `.claude/settings.json` turns on, but the agent will not load them until the
+user runs `gaia trust add <folder>`; a listed skill is not proof it is loadable. `source` names the root a skill
 came from: `agent-bundled`, `user`, `claude-project` (contract ≥ 2.26: the
 `.claude/skills` of the project the agent works in) or `claude-import` (other
 Claude Code skill folders), or `null` for any other root. An agent that predates
@@ -934,8 +945,9 @@ host kills the process before the turn ends. Another process sharing the
 history file leaves a turn that is still running out of its model view.
 
 Over stdio, a recorded turn is followed by the same `context_usage` event,
-measured for the next message, so the terminal UI's context meter moves with
-every answer; and a turn that runs a plan sends it on a `status` as
+measured for the next message, and every model call is followed by one, so
+the terminal UI's context meter moves while a turn runs; and a turn that runs a
+plan sends it on a `status` as
 `plan: {steps, current_step}`. Both are in §10.3 of
 `docs/spec/agent-ui-query-sse-contract.md`.
 

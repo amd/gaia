@@ -5,18 +5,25 @@
 
 The webui can't import Python, so it keeps its own copy of each limit below,
 read here from source. The browser pane's blocked-port list is one of them: a
-port missing there is a GAIA service a web page can reach.
+port missing there is a GAIA service a web page can reach. The tool-call JSON
+filter is another, checked both as text and against a fixture both sides run.
 """
 
+import json
 import re
 from pathlib import Path
 
+import pytest
+
+from gaia.agents.tools.audio_tools import SPEECH_MODEL_DOWNLOADED_PHASE
+from gaia.audio.transcript_analysis import BOUNDARY_GAP_SECONDS
 from gaia.llm.lemonade_client import DEFAULT_CONTEXT_SIZE, DEFAULT_PORT
 from gaia.mcp import ports as mcp_ports
 from gaia.ui.database import PLACEHOLDER_TITLES
 from gaia.ui.models import MAX_SESSION_TITLE_CHARS
 from gaia.ui.routers.speech import MAX_SPEECH_CHARS
 from gaia.ui.routers.system import _MIN_CONTEXT_SIZE
+from gaia.ui.sse_handler import _TOOL_CALL_JSON_SUB_RE, ANSWER_CHECK_PHASE
 
 REPO = Path(__file__).resolve().parents[2]
 WEBUI = "src/gaia/apps/webui"
@@ -98,3 +105,82 @@ def test_pane_blocks_every_mcp_port():
         f"gaia/mcp/ports.py {python}: the browser pane would let pages reach "
         "a GAIA service."
     )
+
+
+def _str_const(rel: str, name: str) -> str:
+    return _only_match(rel, rf"""const {name} = ['"]([^'"]*)['"];""")
+
+
+def test_same_item_seconds_matches_python():
+    rel = f"{WEBUI}/src/components/RecordingProgress.tsx"
+    ts = _int_const(rel, "SAME_ITEM_SECONDS")
+    assert ts == BOUNDARY_GAP_SECONDS, (
+        f"{rel} SAME_ITEM_SECONDS {ts} differs from "
+        f"gaia.audio.transcript_analysis.BOUNDARY_GAP_SECONDS {BOUNDARY_GAP_SECONDS}."
+    )
+
+
+def test_answer_check_phase_matches_python():
+    rel = f"{WEBUI}/src/components/ChatView.tsx"
+    ts = _str_const(rel, "ANSWER_CHECK_PHASE")
+    assert ts == ANSWER_CHECK_PHASE, (
+        f"{rel} ANSWER_CHECK_PHASE {ts!r} differs from "
+        f"gaia.ui.sse_handler.ANSWER_CHECK_PHASE {ANSWER_CHECK_PHASE!r}: a "
+        "check's reply would be added to the draft answer instead of replacing it."
+    )
+
+
+def test_speech_model_downloaded_phase_matches_python():
+    rel = f"{WEBUI}/src/utils/statusEvents.ts"
+    ts = _str_const(rel, "SPEECH_MODEL_DOWNLOADED")
+    assert ts == SPEECH_MODEL_DOWNLOADED_PHASE, (
+        f"{rel} SPEECH_MODEL_DOWNLOADED {ts!r} differs from "
+        "gaia.agents.tools.audio_tools.SPEECH_MODEL_DOWNLOADED_PHASE "
+        f"{SPEECH_MODEL_DOWNLOADED_PHASE!r}."
+    )
+
+
+def test_update_error_mark_matches_the_updater():
+    renderer = f"{WEBUI}/src/hooks/updateError.ts"
+    updater = f"{WEBUI}/services/auto-updater.cjs"
+    read = _str_const(renderer, "USER_ERROR_MARK")
+    written = _str_const(updater, "USER_ERROR_MARK")
+    assert read == written, (
+        f"{renderer} looks for {read!r} but {updater} writes {written!r}: "
+        "update errors would show as raw JSON."
+    )
+
+
+TOOL_CALL_JSON_TS = f"{WEBUI}/src/utils/toolCallJson.ts"
+TOOL_CALL_JSON_CASES = json.loads(
+    (REPO / "tests/fixtures/webui/tool_call_json_filter.json").read_text(
+        encoding="utf-8"
+    )
+)["cases"]
+
+
+def test_tool_call_json_filter_is_the_backends_pattern():
+    ts = _only_match(
+        TOOL_CALL_JSON_TS, r"(?m)^export const TOOL_CALL_JSON_SUB_RE = /(.+)/g;$"
+    )
+    python = _TOOL_CALL_JSON_SUB_RE.pattern
+    # The TS literal has no flag for DOTALL, which only changes what "." matches.
+    assert "." not in python, "the backend pattern now uses '.'; give TS the s flag"
+    assert ts == python, (
+        f"{TOOL_CALL_JSON_TS} TOOL_CALL_JSON_SUB_RE differs from "
+        "gaia.ui.sse_handler._TOOL_CALL_JSON_SUB_RE; change both together and "
+        "add a case to tests/fixtures/webui/tool_call_json_filter.json."
+    )
+
+
+def test_tool_call_json_cases_cover_both_outcomes():
+    stripped = [c for c in TOOL_CALL_JSON_CASES if c["input"] != c["expected"]]
+    kept = [c for c in TOOL_CALL_JSON_CASES if c["input"] == c["expected"]]
+    assert stripped and kept, "the fixture needs cases that strip and cases that keep"
+
+
+@pytest.mark.parametrize(
+    "case", TOOL_CALL_JSON_CASES, ids=[c["name"] for c in TOOL_CALL_JSON_CASES]
+)
+def test_tool_call_json_filter_cases(case):
+    assert _TOOL_CALL_JSON_SUB_RE.sub("", case["input"]) == case["expected"]

@@ -215,7 +215,10 @@ class TestRealTerminal:
     def test_answering_no_denies_and_the_tool_never_runs(self):
         payload = _result_line(self._run_behind_pty("n\r"))
         assert payload["result"]["status"] == "denied"
-        assert payload["result"]["error"] == "Tool 'send_now' was denied by the user."
+        assert (
+            payload["result"]["error"]
+            == "Tool 'send_now' was declined by the user, so it did not run."
+        )
         assert payload["executed"] == []
 
     def test_bare_enter_denies(self):

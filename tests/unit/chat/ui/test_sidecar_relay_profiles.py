@@ -1116,6 +1116,17 @@ class TestStartFailureFollowsTheChosenAgent:
         assert text.startswith(GAIA_PROFILE.start_failed_message)
         assert "Fast and light" not in text
 
+    def test_a_terminal_pin_onto_python_is_not_blamed_on_fast_and_light(
+        self, home, fast_and_light, monkeypatch
+    ):
+        from gaia.daemon.sidecars import fetch
+
+        monkeypatch.setattr(fetch, "pinned_flagship", lambda: "gaiapy")
+        text = GAIA_PROFILE.start_failed_text("start_failed", _GAIACPP_CRASHED)
+
+        assert text.startswith(GAIA_PROFILE.start_failed_message)
+        assert "Fast and light" not in text
+
     def test_the_chat_card_names_fast_and_light(
         self, home, fast_and_light, monkeypatch
     ):

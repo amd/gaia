@@ -336,7 +336,7 @@ TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_Denied) {
 
     json result = registry.executeTool("guarded", json::object());
     EXPECT_EQ(result["status"], "denied");
-    EXPECT_TRUE(result["error"].get<std::string>().find("denied") != std::string::npos);
+    EXPECT_TRUE(result["error"].get<std::string>().find("declined by the user") != std::string::npos);
     EXPECT_EQ(result["error"].get<std::string>().find("guarded"), std::string::npos);
 }
 
@@ -355,7 +355,7 @@ TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_DeniedUsesPlainActionWording) 
     json result = registry.executeTool("bash_execute", json::object());
     EXPECT_EQ(result["status"], "denied");
     const std::string err = result["error"].get<std::string>();
-    EXPECT_EQ(err, "Running that shell command was denied by user.");
+    EXPECT_EQ(err, "Running that shell command was declined by the user, so it did not run.");
     EXPECT_EQ(err.find("bash_execute"), std::string::npos);
     EXPECT_NE(result["hint"].get<std::string>().find("without naming internal tool IDs"), std::string::npos);
 }

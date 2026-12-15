@@ -370,13 +370,15 @@ To score gaiacpp, run a lane on it; each category's GAIA home then runs it:
 python util/run_eval_lane.py --lane <lane> --harness gaiacpp --harness-binary path/to/gaiacpp
 ```
 
-To A/B a `gaiacpp` PR in CI on the Strix Halo pool, dispatch `eval_flagship.yml` on the PR branch with `harness=gaiacpp` (and optionally `categories` or `tier=smoke`):
+`eval_flagship.yml` scores gaiacpp, the flagship, by default: on release-candidate tags, on the weekly backlog, and on a dispatch that leaves `harness` unset. To A/B a PR in CI on the Strix Halo pool, dispatch it on the PR branch (and optionally pass `categories` or `tier=smoke`); pass `harness=gaiapy` to score the Python harness instead:
 
 ```bash
-gh workflow run eval_flagship.yml --ref <branch> -f harness=gaiacpp -f tier=smoke
+gh workflow run eval_flagship.yml --ref <branch> -f tier=smoke
 ```
 
-The workflow builds `gaiacpp` from the dispatched ref, sets `GAIA_GAIACPP_PATH`, pins `flagship_agent` to `gaiacpp` in each category's isolated GAIA home, and compares against the `gaiacpp` baseline directory in `eval/ci_tiers.json` (`harness_baselines`).
+The outcome tasks (`gaia eval tasks`) in the same workflow still run on gaiapy, because their expectations were measured there.
+
+For a gaiacpp run, the workflow builds `gaiacpp` from the checked-out ref, sets `GAIA_GAIACPP_PATH`, pins `flagship_agent` to `gaiacpp` in each category's isolated GAIA home, and compares against the `gaiacpp` baseline directory in `eval/ci_tiers.json` (`harness_baselines`).
 
 | `--compare` exit | Meaning |
 |---|---|
@@ -399,6 +401,15 @@ the comparison instead. A scorecard written before these fields existed is not c
 serves them on a free port, and the runner rewrites each scenario's `~/gaia-eval` and
 `127.0.0.1:8765` to match, so two runs with different `--out` and `--port` never touch
 each other or `~`. Their evals still take turns on the machine-wide eval lock.
+
+In a lane run the agent under test never works in the checkout, whose `eval/scenarios`
+and `eval/corpus/manifest.json` hold every expected answer. `util/run_eval_lane.py` and
+CI copy the corpus documents, without their manifests, into a scratch folder outside the
+checkout (`python -m gaia.eval.agent_corpus --root <empty folder>`). That folder is the
+backend's working folder outside the `gaia_*` lanes and its only declared document
+root, and `GAIA_EVAL_CORPUS_DIR` points the runner at it. The run stops if the copy
+fails or would expose an answer. A scorecard records the folder as
+`config.fixtures.agent_corpus`; `null` means the agent was given the checkout's corpus.
 
 To score one model on a machine whose hardware would pick another, pin it and check it:
 

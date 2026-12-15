@@ -79,6 +79,42 @@ def server(monkeypatch):
     return reached
 
 
+class _Reader:
+    """GAIA's image-reader pick, as ``vision_reader`` gives it."""
+
+    def __init__(self):
+        self.pick = None  # None: the chat model reads images itself
+        self.asked = []
+
+    def __call__(self, chat_model, client):
+        self.asked.append((chat_model, client.base_url))
+        if self.pick is None:
+            from gaia.config import GaiaConfig
+            from gaia.llm.lemonade_client import resolve_default_chat_model
+
+            own = (
+                chat_model
+                or GaiaConfig.load().last_model
+                or resolve_default_chat_model()
+            )
+            return own, None
+        return self.pick
+
+
+@pytest.fixture(autouse=True)
+def reader(monkeypatch):
+    from gaia.llm import lemonade_client
+
+    pick = _Reader()
+    monkeypatch.setattr(lemonade_client, "vision_reader", pick)
+    monkeypatch.setattr(
+        lemonade_client,
+        "LemonadeClient",
+        lambda base_url=None, verbose=True: MagicMock(base_url=base_url),
+    )
+    return pick
+
+
 @pytest.fixture
 def python_run(monkeypatch):
     run = MagicMock(return_value=0)
@@ -171,6 +207,19 @@ def test_a_model_server_that_cannot_start_stops_the_run(
     )
     assert _main(monkeypatch, ["-p", "hi"]) == 1
     assert "could not be started" in capsys.readouterr().err
+    assert started == []
+
+
+def test_a_model_server_that_cannot_start_reports_gaiacpps_json_fields(
+    monkeypatch, gaiacpp, started, server, capsys
+):
+    server.side_effect = print_mode.PrintModeError(
+        "The model server could not be started.", kind="model_unreachable"
+    )
+    assert _main(monkeypatch, ["-p", "hi", "--output-format", "json"]) == 1
+    record = json.loads(capsys.readouterr().out)
+    assert record["error_kind"] == "model_unreachable"
+    assert record["result"] == "The model server could not be started."
     assert started == []
 
 
@@ -902,3 +951,80 @@ def test_every_gaiacpp_switch_is_gaias_passed_on_or_left_out_on_purpose():
         f"{', '.join(twice)}: in GAIACPP_PRINT_SWITCHES in {where} and also "
         "gaia's own option or left out on purpose. Keep it in one place."
     )
+
+
+# ── The model that reads pictures (#9960) ───────────────────────────────────
+
+_CLOUD = "fireworks.deepseek-v4p1-flash"
+_GEMMA = "Gemma-4-E4B-it-GGUF"
+
+
+def test_a_chat_model_that_cannot_see_gets_gaias_image_reader(
+    monkeypatch, gaiacpp, started, reader
+):
+    reader.pick = (_GEMMA, None)
+    assert _main(monkeypatch, ["-p", "hi", "--model", _CLOUD]) == 0
+    assert started == [
+        [str(gaiacpp), "-p", "--model", _CLOUD, "--vision-model", _GEMMA, "--", "hi"]
+    ]
+    assert reader.asked == [(_CLOUD, "http://127.0.0.1:1/api/v1")]
+
+
+def test_the_saved_chat_model_is_the_one_a_reader_is_picked_for(
+    monkeypatch, home, gaiacpp, started, reader
+):
+    (home / "config.json").write_text(json.dumps({"last_model": _CLOUD}), "utf-8")
+    reader.pick = (_GEMMA, None)
+    assert _main(monkeypatch, ["-p", "hi"]) == 0
+    assert started == [[str(gaiacpp), "-p", "--vision-model", _GEMMA, "--", "hi"]]
+    assert reader.asked[0][0] is None, "vision_reader reads the saved model itself"
+
+
+def test_a_chat_model_that_reads_images_itself_gets_no_flag(
+    monkeypatch, gaiacpp, started, reader
+):
+    reader.pick = (_GEMMA, None)
+    assert _main(monkeypatch, ["-p", "hi", "--model", _GEMMA]) == 0
+    assert started == [[str(gaiacpp), "-p", "--model", _GEMMA, "--", "hi"]]
+
+
+def test_with_no_reader_image_reading_is_turned_off_and_says_why(
+    monkeypatch, capsys, gaiacpp, started, reader
+):
+    reader.pick = (None, "No model here reads images.")
+    assert _main(monkeypatch, ["-p", "hi", "--model", _CLOUD]) == 0
+    assert started == [
+        [str(gaiacpp), "-p", "--model", _CLOUD, "--no-vision", "--", "hi"]
+    ]
+    assert "No model here reads images." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--vision-model", "Qwen3-VL-4B-Instruct-GGUF"],
+        ["--vision-model=Qwen3-VL-4B-Instruct-GGUF"],
+        ["--no-vision"],
+        ["--bare"],
+        ["--config", "settings.json"],
+    ],
+)
+def test_a_run_that_picks_its_own_reader_is_left_alone(
+    monkeypatch, gaiacpp, started, reader, flags
+):
+    reader.pick = (_GEMMA, None)
+    assert _main(monkeypatch, ["-p", "hi", "--model", _CLOUD, *flags]) == 0
+    [argv] = started
+    assert argv.count("--vision-model") <= 1
+    assert _GEMMA not in argv
+    assert reader.asked == []
+
+
+def test_another_model_server_gets_no_reader_from_gaias_server(
+    monkeypatch, gaiacpp, started, reader
+):
+    reader.pick = (_GEMMA, None)
+    argv = ["-p", "hi", "--model", _CLOUD, "--base-url", "http://10.0.0.9:8000/v1"]
+    assert _main(monkeypatch, argv) == 0
+    assert "--vision-model" not in started[0]
+    assert reader.asked == []

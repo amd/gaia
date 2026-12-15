@@ -19,6 +19,7 @@ const PURE_MODULES = [
     'utils/chatStream',
     'utils/citations',
     'utils/chatAlerts.core',
+    'utils/sizeUnits.core',
     'utils/format',
     'utils/liveStatus',
     'utils/longContent',

@@ -117,6 +117,8 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["result"], "all done");
     EXPECT_EQ(out["status"], "success");
+    ASSERT_TRUE(out.contains("error_kind")) << out.dump();
+    EXPECT_TRUE(out["error_kind"].is_null()) << out.dump();
     EXPECT_EQ(out["num_steps"], 2);
     EXPECT_EQ(out["num_llm_calls"], 2);
     EXPECT_EQ(out["num_tool_calls"], 1);
@@ -125,6 +127,8 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     EXPECT_EQ(out["cached_tokens"], 900);
     EXPECT_EQ(out["output_tokens"], 60);
     EXPECT_EQ(out["peak_context_tokens"], 1120) << "largest single request, not the sum";
+    EXPECT_EQ(out["cleared_tool_results"], 0) << "always present in the -p JSON, even at zero";
+    EXPECT_EQ(out["cleared_tool_tokens"], 0);
     EXPECT_EQ(out["usage"]["cached_tokens"], 900);
 
     std::ifstream in(log);
@@ -136,7 +140,7 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     EXPECT_FALSE(turn.contains("result")) << "the log keeps counters, not the answer";
     for (const char* key : {"num_steps", "num_llm_calls", "num_tool_calls", "error_count",
                             "input_tokens", "cached_tokens", "output_tokens",
-                            "peak_context_tokens"}) {
+                            "peak_context_tokens", "cleared_tool_results", "cleared_tool_tokens"}) {
         EXPECT_EQ(turn[key], out[key]) << key;
     }
     ASSERT_EQ(turn["llm_calls"].size(), 2u);
@@ -769,6 +773,7 @@ TEST_F(GaiacppCli, ATurnThatRanOutOfStepsWithAnAnswerIsIncompleteAndExitsOne) {
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["status"], "incomplete") << out.dump();
     EXPECT_EQ(out["is_error"], true);
+    EXPECT_EQ(out["error_kind"], "limit") << out.dump();
     EXPECT_EQ(out["result"], "all read");
 }
 
@@ -785,6 +790,7 @@ TEST_F(GaiacppCli, ATestsPassClaimNoTestRunBacksIsCaveatedAndTheRunIsIncomplete)
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["status"], "incomplete") << out.dump();
     EXPECT_EQ(out["is_error"], false) << out.dump();
+    EXPECT_TRUE(out["error_kind"].is_null()) << "a caveat is not a failure: " << out.dump();
     EXPECT_EQ(out["caveats_only"], true) << out.dump();
     EXPECT_EQ(out["result"], "Fixed it. All 4 tests pass.\n\nI couldn't confirm all of this:\n\n- No tests were run this turn.");
     ASSERT_EQ(mock.requestCount(), 3) << "sent back once, then caveated";
@@ -801,14 +807,19 @@ TEST_F(GaiacppCli, AGatedToolWithNobodyToAskEndsTheRunFailedAndNamesTheFlag) {
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["status"], "error") << out.dump();
     EXPECT_EQ(out["is_error"], true);
+    EXPECT_EQ(out["error_kind"], "refused") << out.dump();
     EXPECT_NE(out.value("error", "").find("'file_write'"), std::string::npos) << out.dump();
     EXPECT_NE(out.value("error", "").find("--dangerously-skip-permissions"), std::string::npos) << out.dump();
+    ASSERT_EQ(out["tool_calls"].size(), 1u) << out.dump();
+    EXPECT_EQ(out["tool_calls"][0]["refused"], true) << "the write never ran: " << out.dump();
+    EXPECT_EQ(out["tool_calls"][0]["ok"], false);
     EXPECT_EQ(mock.requestCount(), 1) << "the model is not asked again after the refusal";
 }
 
 TEST_F(GaiacppCli, ALoopTheModelThenAnswersFromIsASuccessAndExitsZero) {
     bench::MockLlmServer mock;
-    for (int i = 0; i < 8; ++i) {
+    // The read runs once, its repeat is refused, and a third ends the loop.
+    for (int i = 0; i < 3; ++i) {
         mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
     }
     mock.pushResponse(withUsage(finalAnswer("The note says hello."), 100, 0, 5));
@@ -818,7 +829,7 @@ TEST_F(GaiacppCli, ALoopTheModelThenAnswersFromIsASuccessAndExitsZero) {
     EXPECT_EQ(out["status"], "success") << out.dump();
     EXPECT_EQ(out["is_error"], false);
     EXPECT_EQ(out["result"], "The note says hello.");
-    EXPECT_EQ(out["num_llm_calls"], 9);
+    EXPECT_EQ(out["num_llm_calls"], 4);
 }
 
 TEST_F(GaiacppCli, EitherStepLimitVariableIsHonouredAndTheFlagWins) {
@@ -857,6 +868,7 @@ TEST_F(GaiacppCli, ARunThatThrowsStillPrintsOneJsonRecord) {
     ASSERT_TRUE(out.is_object()) << "stdout is not one JSON record: " << r.stdout_output;
     EXPECT_EQ(out["status"], "error");
     EXPECT_EQ(out["is_error"], true);
+    EXPECT_EQ(out["error_kind"], "setup") << out.dump();
     EXPECT_NE(out.value("result", "").find("GAIA_TURN_LOG"), std::string::npos) << out.dump();
     EXPECT_NE(r.stderr_output.find("GAIA_TURN_LOG"), std::string::npos) << r.stderr_output;
 }
@@ -963,6 +975,42 @@ TEST_F(GaiacppCli, EveryFailureAfterParsingEndsStdoutWithAnErrorRecord) {
     const fs::path oneRetry = dir_ / "one-retry.json";
     std::ofstream(oneRetry) << json{{"llmRetries", 1}}.dump();
     expectRecord(run(mock, "", " --config \"" + oneRetry.string() + "\""), "model failure");
+}
+
+// error_kind comes from the failure's HTTP status, so a caller can branch on it.
+TEST_F(GaiacppCli, AModelFailureNamesItsErrorKindFromTheStatusNotTheWording) {
+    const fs::path oneRetry = dir_ / "one-retry.json";
+    std::ofstream(oneRetry) << json{{"llmRetries", 1}}.dump();
+    const std::string args = " --config \"" + oneRetry.string() + "\"";
+    const auto kindFor = [&](int status, const std::string& message) {
+        bench::MockLlmServer mock;
+        for (int i = 0; i < 4; ++i) mock.pushResponse(json{{"error", {{"message", message}}}}.dump(), status);
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 1) << status << ": " << r.stderr_output;
+        const json out = json::parse(r.stdout_output, nullptr, false);
+        if (!out.is_object()) return "stdout is not one JSON record: " + r.stdout_output;
+        EXPECT_EQ(out.value("is_error", false), true) << r.stdout_output;
+        return out.value("error_kind", json()).dump();
+    };
+    EXPECT_EQ(kindFor(401, "invalid api key"), "\"auth\"");
+    EXPECT_EQ(kindFor(403, "forbidden"), "\"auth\"");
+    // Words that read like another kind must not change it.
+    EXPECT_EQ(kindFor(400, "401 Unauthorized: connection refused, model not found"), "\"task_failed\"");
+}
+
+TEST_F(GaiacppCli, AModelServerThatDoesNotAnswerIsModelUnreachable) {
+    const fs::path oneRetry = dir_ / "one-retry.json";
+    std::ofstream(oneRetry) << json{{"llmRetries", 1}}.dump();
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const gaia::ProcessResult r = gaia::ProcessRunner::run(
+        bin + " -p hi -m mock-model --base-url http://127.0.0.1:9/v1 --output-format json --no-memory "
+              "--no-skills --no-web --config \"" + oneRetry.string() + "\"",
+        60000, (dir_ / "work").string(), isolated());
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    const json out = json::parse(r.stdout_output, nullptr, false);
+    ASSERT_TRUE(out.is_object()) << r.stdout_output;
+    EXPECT_EQ(out["error_kind"], "model_unreachable") << out.dump();
 }
 
 // A default settings file is read by every mode: its "yolo"/"bare" must not quietly take the
@@ -1606,10 +1654,12 @@ TEST_F(GaiacppCli, AHelperRunShowsInTheJsonOutputAndTheStepLog) {
 
 TEST_F(GaiacppCli, AHelpersRetriesReachTheTopLevelTotals) {
     bench::MockLlmServer mock;
-    // One helper at a time, so the replies are taken in order: parent, helper 429, helper answer, parent.
+    // One helper at a time, so the replies are taken in order: parent, helper 429, helper read,
+    // helper answer, parent. The helper reads its file, so the evidence check does not ask again.
     mock.pushResponse(withUsage(
         toolCall("delegate_task", R"({"tasks":[{"task":"what does note.txt say","paths":["note.txt"]}]})"), 1000, 0, 40));
     mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 300, 0, 10));
     mock.pushResponse(withUsage(finalAnswer("note.txt says hello"), 350, 0, 15));
     mock.pushResponse(withUsage(finalAnswer("It says hello."), 1200, 0, 20));
 
@@ -1661,6 +1711,40 @@ TEST_F(GaiacppCli, AHostedModelThroughLemonadeGetsTheProvidersWindowUnlessOneIsG
         ASSERT_EQ(run(mock, "").exitCode, 0);
         EXPECT_EQ(windowIn(mock), "32768 t") << "a local model keeps the default";
     }
+}
+
+TEST_F(GaiacppCli, AHostedModelGetsTheWindowItsCatalogueListsCappedByTheUser) {
+    std::ofstream(dir_ / "work" / "second.txt") << "another file, so the prompt states how much there is to read";
+    auto windowIn = [](const bench::MockLlmServer& mock) {
+        const json body = json::parse(mock.receivedBodies().back());
+        const std::string asked = body["messages"].back()["content"].get<std::string>();
+        const std::string marker = "Your context window holds ";
+        const size_t at = asked.find(marker);
+        return at == std::string::npos ? std::string("(not stated)") : asked.substr(at + marker.size(), 7);
+    };
+    const char* kCatalogue = R"({"data":[
+        {"id":"fireworks.big","recipe":"cloud","max_context_window":200000,"context_length":4096},
+        {"id":"fireworks.small","recipe":"cloud","max_context_window":32768},
+        {"id":"fireworks.broken","recipe":"cloud","max_context_window":-1}]})";
+    const auto windowFor = [&](const std::string& args) {
+        bench::MockLlmServer mock;
+        mock.setModelsList(kCatalogue);
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        return windowIn(mock);
+    };
+    EXPECT_EQ(windowFor(" -m fireworks.big"), "200000 ");
+    EXPECT_EQ(windowFor(" -m fireworks.small"), "32768 t") << "a provider's 32K is not raised to 131072";
+    EXPECT_EQ(windowFor(" -m fireworks.broken"), "131072 ") << "a window that is not one is none";
+    EXPECT_EQ(windowFor(" -m fireworks.unlisted"), "131072 ");
+    EXPECT_EQ(windowFor(" -m fireworks.big --ctx-size 20000"), "20000 t") << "a window that was asked for wins";
+
+    fs::create_directories(dir_ / "gaia-home");
+    std::ofstream(dir_ / "gaia-home" / "config.json") << R"({"max_context_tokens": 65536})";
+    EXPECT_EQ(windowFor(" -m fireworks.big"), "65536 t") << "max_context_tokens caps it";
+    EXPECT_EQ(windowFor(" -m fireworks.small"), "32768 t");
+    EXPECT_EQ(windowFor(" -m fireworks.big --ctx-size 100000"), "100000 ") << "a chosen window is not capped";
 }
 
 TEST_F(GaiacppCli, AModelGaiaListsStartsAtItsOwnSmallestWindowUnlessOneIsGiven) {

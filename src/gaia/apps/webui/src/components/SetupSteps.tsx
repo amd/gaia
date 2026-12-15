@@ -7,7 +7,7 @@ import { useT } from '../i18n/useT';
 import type { GpuMemoryStatus, SetupPlan } from '../types';
 import { JobModels } from './setup/JobModels';
 import { ChecklistLoading, SelectionSummary, tooBigText } from './setup/ModelChecklist';
-import { formatSize } from './setup/format';
+import { formatMemorySize } from './setup/format';
 import { Reveal } from './setup/Reveal';
 import { SetupFooter } from './setup/SetupFooter';
 import { gpuGbAtSetting, restartLine } from './setup/GpuMemoryPanel';
@@ -171,7 +171,7 @@ export function ReadySummary({ plan, chatModel, gpu }: ReadyProps) {
                 <div className="is-warn"><dt>{t('setup.ready.gpu')}</dt><dd><AlertTriangle size={13} aria-hidden="true" /> {restartLine(t, gpu ? gpuGbAtSetting(gpu, pending.setting_gb) : null)}</dd></div>
             )}
             {pending?.state === 'took_effect' && (
-                <div><dt>{t('setup.ready.gpu')}</dt><dd>{gpu?.gpu_gb != null ? t('setup.ready.gpuNow', { gb: formatSize(gpu.gpu_gb) }) : t('setup.ready.gpuChanged')}</dd></div>
+                <div><dt>{t('setup.ready.gpu')}</dt><dd>{gpu?.gpu_gb != null ? t('setup.ready.gpuNow', { gb: formatMemorySize(gpu.gpu_gb) }) : t('setup.ready.gpuChanged')}</dd></div>
             )}
         </dl>
     );

@@ -50,6 +50,9 @@ class _Sse:
     def _emit(self, event):
         self.events.append(event)
 
+    def report_phase(self, phase, message):
+        self.events.append({"type": "status", "status": phase, "message": message})
+
 
 class Engine:
     """GAIA's embedded server as its state file, port and daemon show it."""

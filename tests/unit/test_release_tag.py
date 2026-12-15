@@ -427,10 +427,27 @@ def test_every_tag_builds_the_windows_setup_for_its_own_release(publish):
     assert "agent_ui_release" not in setup["with"]
     assert "agent_ui_publish_run_sha" not in setup["with"]
     assert "build-desktop-installers" in setup["needs"]
-    # And the core that build froze and real-engine checked: one freeze a run.
+    # And the core this run froze once and real-engine checked.
     assert setup["with"]["core_artifact"] == "gaia-core-win32-x64"
-    assert "artifact_prefix" not in publish["build-desktop-installers"]["with"]
     assert "needs.build-desktop-installers.result == 'success'" in setup["if"]
+    core, check = publish["core"], publish["core-check"]
+    for job in (core, check):
+        assert job["uses"] == "./.github/workflows/build_core.yml"
+        assert "artifact_prefix" not in job["with"]
+        assert job["with"]["tag"] == "${{ needs.validate.outputs.tag_name }}"
+        assert IS_RC not in job.get("if", "") and "environment" not in job
+    frozen = core["with"]["platforms"].split()
+    assert check["with"]["platforms"] == core["with"]["platforms"]
+    # The desktop three, the terminal two, and Linux Arm for install.sh.
+    assert sorted(frozen) == ["darwin-arm64", "linux-arm64", "linux-x64", "win32-x64"]
+    assert set(tui["with"]["platforms"].split()) <= set(frozen)
+    for packer in (publish["build-desktop-installers"], tui):
+        assert packer["with"]["core_from_run"] is True
+        assert not packer["with"].get("artifact_prefix")
+        assert "core-check" in packer["needs"]
+        assert "needs.core-check.result == 'success'" in packer["if"]
+    # The Intel Mac package keeps its own freeze, in the call nothing waits for.
+    assert "core_from_run" not in publish["tui-installers-intel"]["with"]
     for job in (tui, setup):
         assert job["with"]["version"] == "${{ needs.validate.outputs.npm_version }}"
 

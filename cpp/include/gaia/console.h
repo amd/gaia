@@ -24,10 +24,14 @@ using json = nlohmann::json;
 namespace ansi {
 
 /// Whether styles written to @p os are kept: never while NO_COLOR is set and not
-/// empty (https://no-color.org), otherwise only when @p os writes to this process's
-/// stdout or stderr and that is a terminal. Asked at each write, so std::cout
-/// pointed at stderr follows stderr.
+/// empty (https://no-color.org) or after setColourOff(true), otherwise only when
+/// @p os writes to this process's stdout or stderr and that is a terminal. Asked
+/// at each write, so std::cout pointed at stderr follows stderr.
 GAIA_API bool enabledFor(const std::ostream& os);
+
+/// Turn styles off for every stream, terminal or not, until called with false.
+/// gaiacpp -p does so when another program reads its output.
+GAIA_API void setColourOff(bool off);
 
 /// One ANSI style. Streamed, it is dropped unless enabledFor() that stream. As
 /// text it is decided for std::cout, where the consoles write.
@@ -88,6 +92,13 @@ public:
     virtual void printError(const std::string& message) = 0;
     virtual void printWarning(const std::string& message) = 0;
     virtual void printInfo(const std::string& message) = 0;
+
+    /// A warning the Agent UI shows in the reader's language: `key` names its translation and
+    /// `params` fill it, while `message` stays the English text. Default: printWarning(message).
+    virtual void printKeyedWarning(const std::string& message, const std::string& /*key*/,
+                                   const json& /*params*/) {
+        printWarning(message);
+    }
 
     // === Progress Indicators ===
     virtual void startProgress(const std::string& message) = 0;

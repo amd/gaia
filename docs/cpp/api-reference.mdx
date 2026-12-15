@@ -37,7 +37,7 @@ The return value on LLM failure:
 }
 ```
 
-A run also returns `llm_calls` and `tool_calls` (counts), `cleared_tool_results` and `cleared_tool_tokens` (old tool results cleared from the request to stay inside the window, and the tokens that freed), `usage` when the server reports token counts (`prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `peak_context_tokens`), and `telemetry`, which lists each model request and each tool call with its step and time; a tool call also carries its arguments with credentials masked, `ok`, and `refused` when it never ran.
+A run that a model call failed also returns `error_kind` when `errorKindOf` names the failure (`model_unreachable`, `model_missing`, `auth`, `refused` or `limit`). A run also returns `llm_calls` and `tool_calls` (counts), `cleared_tool_results` and `cleared_tool_tokens` (old tool results cleared from the request to stay inside the window, and the tokens that freed), `usage` when the server reports token counts (`prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `peak_context_tokens`), and `telemetry`, which lists each model request and each tool call with its step and time; a tool call also carries its arguments with credentials masked, `ok`, and `refused` when it never ran.
 
 Your application should check the `status` field (`success`, `incomplete` when the turn stopped short but `result` holds a closing answer, `error` or `cancelled`) — there is no exception to catch. HTTP timeouts: 30s connection, 120s read.
 
@@ -178,10 +178,10 @@ A call that failed after it was sent is never sent a second time: the server may
 
 ### Loop Detection
 
-The agent detects **infinite tool call loops** — when the LLM calls the same tool with the same arguments 4+ times in a row. When detected, the agent stops and returns:
+The agent detects **infinite tool call loops** — when the LLM calls the same tool with the same arguments 4+ times in a row. A call that only reads (a `file_read`, or a shell command that only reads, such as `ls`) is caught sooner: repeating one with the same arguments, with no call in between that may have changed something, is not run, and the model is told it already has that result; repeating it again ends the turn. When the agent stops for a loop and the model gives no closing answer, it returns:
 
 ```
-"Task stopped due to repeated tool call loop."
+"Task stopped before it was finished: the model kept repeating the same tool call."
 ```
 
 ---

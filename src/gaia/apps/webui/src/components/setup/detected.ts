@@ -5,7 +5,7 @@
 
 import type { MessageKey } from '../../i18n/registry';
 import type { PreflightReport, SetupDevice, SetupGaiaBuild, SetupPlan, SetupRole } from '../../types';
-import { formatSize, totalMemory } from './format';
+import { formatMemorySize, formatSize, totalMemory } from './format';
 
 export function deviceText(d: SetupDevice): string {
     return d.family ? `${d.name} (${d.family})` : d.name;
@@ -106,7 +106,7 @@ export function specText(plan: SetupPlan, hardware: PreflightReport | null): str
         `Processor: ${f.cpu?.name ?? f.sys?.processor ?? 'unknown'}${f.cpu?.cores ? ` (${f.cpu.cores} cores, ${f.cpu.threads ?? f.cpu.cores} threads)` : ''}`,
         `Graphics: ${f.graphics ?? 'none found'}`,
         `NPU: ${f.npus.map(deviceText).join('; ') || 'none found'}`,
-        `Memory: ${f.totalMemory ?? 'unknown'}${plan.capacity_gb != null ? `, ${formatSize(plan.capacity_gb)} for models${plan.memory_source ? ` (${plan.memory_source})` : ''}` : ''}`,
+        `Memory: ${f.totalMemory ?? 'unknown'}${plan.capacity_gb != null ? `, ${formatMemorySize(plan.capacity_gb)} for models${plan.memory_source ? ` (${plan.memory_source})` : ''}` : ''}`,
         `Models folder: ${f.modelsPath ?? 'unknown'}${f.freeGb != null ? ` (${formatSize(f.freeGb)} free)` : ''}`,
         `GAIA data and logs: ${f.gaiaHome ?? 'unknown'}`,
     ].join('\n');

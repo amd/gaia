@@ -4,7 +4,8 @@
 import { describe, expect, it } from 'vitest';
 import { stripIsolates, translateBare, type Say } from '../../../i18n/registry';
 import { tEn } from '../../../i18n/useT';
-import { DownloadMeter, formatEta, formatSize, formatSpeed, formatWholeGb, spokenEta } from '../format';
+import { formatGb } from '../../../utils/resourceTiles.core';
+import { DownloadMeter, formatBytes, formatEta, formatFitGb, formatMemorySize, formatSize, formatSpeed, formatWholeGb, spokenEta, totalMemory } from '../format';
 import { copyableCommand } from '../GpuMemoryPanel';
 import { driveName } from '../ModelChecklist';
 
@@ -28,6 +29,31 @@ describe('sizes, speeds and times', () => {
         expect(formatWholeGb(251.4)).toBe('251 GB');
         expect(formatWholeGb(999.4)).toBe('999 GB');
         expect(formatWholeGb(1794.4)).toBe('1.8 TB');
+    });
+
+    it('counts bytes and fit figures in the same decimal GB', () => {
+        expect(formatBytes(0)).toBe('0.0 GB');
+        expect(formatBytes(0.4e9)).toBe('400 MB');
+        expect(formatBytes(1500e9)).toBe('1.5 TB');
+        // Fit figures arrive in decimal GB and are displayed in binary GB.
+        expect(formatFitGb(103.1)).toBe('96.0 GB');
+        expect(formatGb(0)).toBe('0.0');
+        expect(formatGb(0.4e9)).toBe('0.4');
+        // Exactly 1 GiB in bytes is 1.0 binary GB.
+        expect(formatGb(1024 ** 3)).toBe('1.0');
+    });
+
+    it('agrees with the resource strip on a 128 GiB machine in binary GB', () => {
+        const bytes128GiB = 128 * 1024 ** 3;
+        expect(formatGb(bytes128GiB)).toBe('128.0');
+        // Download and file byte counts stay decimal GB: the same bytes read higher there.
+        expect(formatBytes(bytes128GiB)).toBe('137.4 GB');
+        expect(totalMemory('128.00 GB', null)).toBe('128.0 GB');
+        // The OS fallback arrives in decimal GB and is converted for display.
+        expect(totalMemory(null, 137.4)).toBe('128.0 GB');
+        expect(formatMemorySize(137.4)).toBe('128.0 GB');
+        expect(formatMemorySize(103.1)).toBe('96.0 GB');
+        expect(totalMemory(null, null)).toBeNull();
     });
 
     it('shows speed in MB/s', () => {
