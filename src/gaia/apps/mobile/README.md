@@ -74,6 +74,9 @@ PC. The simulator must reach the PC's home-network address, so run both on the s
   route guards (`python -m gaia.ui.export_route_access` from the repo root) and classifies each
   route as `pc`, `remote` and so on; do not edit it. `api/constants.test.ts` fails if the app
   calls a route a paired phone can't reach.
+- **Running chats.** `state/chatRuns.ts` merges the PC's list of running chats (`GET /api/chat/active`,
+  polled by `AppPolls.tsx`) with the turns this phone follows. The drawer's dots and
+  `ChatAlertFeed.tsx` read only that, so a chat in both raises one alert.
 - **Multiple PCs.** `pairedPcs.ts` and `PairedPcsScreen.tsx` keep several paired PCs. A pairing
   code may name home-network addresses only; the rules are in `homeNetwork.ts`, with a Swift twin
   in `HomeNetwork.swift`.
