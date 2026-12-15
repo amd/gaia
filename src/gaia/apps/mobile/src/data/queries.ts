@@ -22,7 +22,8 @@ export function failedWithoutData(query: Pick<Query, 'state'>): boolean {
  */
 export function useQueryFailure(query: UseQueryResult<unknown>): { failed: boolean; error: unknown } {
     const [lastError, setLastError] = useState<unknown>(null);
-    const next = query.data !== undefined ? null : (query.error ?? lastError);
+    // A query that never failed is another PC's, started fresh when the phone moved to it.
+    const next = query.data !== undefined || query.errorUpdateCount === 0 ? null : (query.error ?? lastError);
     if (next !== lastError) setLastError(next);
     const failed = query.data === undefined && (query.isError || query.errorUpdateCount > 0);
     return { failed, error: next };
