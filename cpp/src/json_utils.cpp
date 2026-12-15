@@ -565,6 +565,7 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
     if (trimmed.empty() || trimmed[0] != '{') {
         if (auto call = tagToolCall(trimmed)) {
             parsed.thought = call->prose;
+            parsed.callText = call->text;
             if (!call->problem.empty()) {
                 parsed.malformedToolCall = call->problem;
                 return parsed;
@@ -573,7 +574,6 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
             parsed.toolArgs = call->args;
             parsed.toolArgsAreText = call->textArgs;
             parsed.droppedToolCalls = call->dropped;
-            parsed.callText = call->text;
             return parsed;
         }
         // Models often say what they are about to do, then emit the call.

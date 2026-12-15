@@ -4913,9 +4913,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         ParsedResponse parsed =
             parseLlmResponse(response, [this](const std::string& name) { return tools_.hasTool(name); });
 
-        // Tool-call text repeated from the request or from a file read this turn is a quote, not a call.
+        // Tool-call text repeated from the request or from a file read this turn is a quote, not a call,
+        // even one that could not be run as written.
         bool quotedCall = false;
-        if (parsed.toolName.has_value()) {
+        if (parsed.toolName.has_value() || parsed.malformedToolCall.has_value()) {
             const auto squash = [](const std::string& text) {
                 std::string out;
                 for (const char c : text) {
