@@ -1467,6 +1467,13 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
         return "The internet is off for this chat, so GAIA didn't fetch that skill. Turn the internet on to add a "
                "skill from a link, or paste the skill's text instead.";
     }
+    if (name.rfind("browser_", 0) == 0) {
+        const auto url = args.is_object() ? args.find("url") : args.end();
+        if (url == args.end() || !url->is_string() || !urlIsLocal(url->get<std::string>())) {
+            return "The internet is off for this chat, so GAIA didn't use the browser. Turn the internet on to use it.";
+        }
+        return "";
+    }
     if (name == "web_fetch") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {

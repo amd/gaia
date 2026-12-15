@@ -66,11 +66,13 @@ bool onlyReads(const ToolInfo* tool, const std::string& name, const json& args) 
         "list_indexed_documents", "summarize_document", "query_specific_file", "search_indexed_chunks", "rag_status", "list_mcp_prompts", "list_mcp_resources", "list_skills",
         "load_skill", "query_documents", "read_mcp_resource", "read_tool_output", "recall",
         "search_code", "search_past_conversations", "search_skill_hub", "search_tools", "take_screenshot",
-        "transcribe_audio", "web_fetch", "web_search",
+        "transcribe_audio", "web_fetch", "web_search", "browser_snapshot", "browser_find", "browser_sessions",
     };
     if (kReading.count(name)) return true;
-    // A gated tool this call would not ask about: a read-only shell command such as ls or cat.
-    return tool && tool->policy == ToolPolicy::CONFIRM && tool->needsConfirm && !tool->needsConfirm(args);
+    // A gated tool this call would not ask about: a read-only shell command such as ls or cat. A tool
+    // whose host decides (the browser) is asked about the page as it stood, not as it is now.
+    return tool && tool->policy == ToolPolicy::CONFIRM && tool->needsConfirm && !tool->riskNote &&
+           !tool->needsConfirm(args);
 }
 
 // A missing key fails the first request that needs it, so tools that use no model still run.

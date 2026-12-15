@@ -330,6 +330,10 @@ public:
     /// callTool() with `meta` sent as the request's `_meta` when it is an object.
     json callTool(const std::string& toolName, const json& arguments, const json& meta);
 
+    /// Send a request and return its `result`; throws naming the server and
+    /// method when not connected or the server answers with an error.
+    json request(const std::string& method, const json& params);
+
     /// What the server declared in `initialize` (tools, resources, prompts…).
     const json& capabilities() const { return capabilities_; }
 
@@ -370,10 +374,6 @@ private:
     bool debug_;
     json serverInfo_;
     json capabilities_ = json::object();
-
-    /// Send a request and return its `result`; throws naming the server and
-    /// method when not connected or the server answers with an error.
-    json request(const std::string& method, const json& params);
     std::optional<std::vector<MCPToolSchema>> cachedTools_;
     std::string lastError_;
 };

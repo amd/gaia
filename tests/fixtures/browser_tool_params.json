@@ -1,0 +1,13 @@
+{
+  "_comment": "The live browser tools' arguments (true = required), as the Python tool host serves them and gaiacpp offers them. tests/unit/test_toolhost_browser.py and BrowserParity in cpp/tests/test_parity_guards.cpp both check against this file.",
+  "tools": {
+    "browser_open": {"url": true},
+    "browser_snapshot": {},
+    "browser_click": {"ref": true},
+    "browser_type": {"ref": true, "text": true, "press_enter": false},
+    "browser_login": {"url": true},
+    "browser_back": {},
+    "browser_find": {"text": true},
+    "browser_sessions": {}
+  }
+}

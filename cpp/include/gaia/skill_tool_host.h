@@ -66,6 +66,15 @@ public:
     void addBuiltin(const std::string& builtin, ToolInfo info, std::function<nlohmann::json()> meta = {},
                     std::function<void(const nlohmann::json&)> after = {});
 
+    /// addBuiltin() for a host that serves several tools; they share one host and its state.
+    void addBuiltinTools(const std::string& builtin, std::vector<ToolInfo> infos,
+                         std::function<nlohmann::json()> meta = {});
+
+    /// Ask the builtin's host whether a call of `tool` needs the user's OK before it runs
+    /// (gaia/confirmation): {"needed": bool, "note": "..."}, with the call's _meta.
+    /// @throws std::runtime_error when the host can't be reached or gives no such answer.
+    nlohmann::json confirmation(const std::string& builtin, const std::string& tool, const nlohmann::json& args);
+
     /// Call `tool` of `python -m gaia.toolhost --builtin <builtin>` for GAIA itself, never the
     /// model: nothing is registered. The host starts on the first call and keeps its state
     /// between calls. Returns the tool's value, or {"status": "error", ...}.
@@ -75,6 +84,7 @@ public:
 private:
     struct Host;
     nlohmann::json call(const std::shared_ptr<Host>& host, const std::string& tool, const nlohmann::json& args);
+    nlohmann::json metaFor(const Host& host) const;
     void connect(Host& host);
 
     ToolRegistry& registry_;

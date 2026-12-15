@@ -493,7 +493,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     }
 
     // A gate's note puts the call to the user even when its policy allows it.
-    const std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";
+    std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";
+    if (riskNote.empty() && tool->riskNote) riskNote = tool->riskNote(effectiveArgs);
 
     // 3. CONFIRM check
     if (!riskNote.empty() ||

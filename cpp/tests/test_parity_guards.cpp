@@ -1228,3 +1228,111 @@ TEST(SlideDecksParity, OnlyTheSkillsWhoseToolsReadTheChatAreSentIt) {
     EXPECT_EQ(reading, GaiaAgent::skillsReadingTheChat())
         << "a skill reading seen_sources must get them from gaiacpp, and none other should";
 }
+
+// The live browser's tools run in the tool host, and gaiacpp asks it before every call whether
+// the call needs the user's OK, as gaiapy decides. No answer means the user is asked.
+TEST(BrowserParity, EachCallAsksOnlyWhenTheBrowserHostSaysSoAndNoAnswerAsks) {
+    const fs::path dir = freshDir("browser");
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set((dir / "home").u8string());
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    hostPython.set(FAKE_TOOLHOST_BIN);
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(dir, false);
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    for (const auto& offered : GaiaAgent::browserTools()) {
+        ASSERT_NE(agent.toolRegistry().findTool(offered.name), nullptr) << offered.name;
+    }
+    std::vector<json> asked;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json& args) {
+        asked.push_back(args);
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    const auto click = [&](const std::string& ref) {
+        return agent.toolRegistry().executeTool("browser_click", {{"ref", ref}});
+    };
+
+    EXPECT_EQ(click("e1").value("tool", ""), "browser_click");
+    EXPECT_TRUE(asked.empty()) << "the host said this click needs no OK";
+    EXPECT_EQ(click("e2").value("tool", ""), "browser_click");
+    ASSERT_EQ(asked.size(), 1u);
+    EXPECT_EQ(click("e2").value("tool", ""), "browser_click");
+    EXPECT_EQ(asked.size(), 2u) << "an OK for one browser call is never saved for the next";
+    click("e9");
+    ASSERT_EQ(asked.size(), 3u);
+    EXPECT_EQ(asked.back().value("_risk_note", ""), "This clicks \"Place order\".");
+    click("bad");
+    ASSERT_EQ(asked.size(), 4u) << "no answer from the host is not a yes";
+    EXPECT_NE(asked.back().value("_risk_note", "").find("couldn't check"), std::string::npos) << asked.back().dump();
+
+    const json meta = click("e1")["meta"];
+    EXPECT_TRUE(meta.contains("gaia/chat")) << meta.dump();
+    EXPECT_TRUE(meta.contains("gaia/allowed_paths")) << meta.dump();
+}
+
+TEST(BrowserParity, ANewChatOrAnotherChatsHistoryGetsAFreshBrowserAndTheSameChatKeepsIt) {
+    const fs::path dir = freshDir("browser-chat");
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(dir, false));
+    mock.pushResponse(answer("One."));
+    agent.processQuery("First chat");
+    const std::string first = agent.browserChat();
+    mock.pushResponse(answer("Two."));
+    agent.processQuery("Still the first chat");
+    EXPECT_EQ(agent.browserChat(), first) << "a chat's second turn keeps its browser";
+
+    const auto kept = agent.history();
+    agent.clearHistory();
+    mock.pushResponse(answer("Three."));
+    agent.processQuery("A new chat");
+    const std::string second = agent.browserChat();
+    EXPECT_NE(second, first);
+
+    agent.setHistory(kept);
+    mock.pushResponse(answer("Four."));
+    agent.processQuery("Back in the first chat");
+    const std::string third = agent.browserChat();
+    EXPECT_NE(third, second) << "another chat's history is another browser";
+
+    // Another chat that opened with the same words is still another chat.
+    agent.clearHistory();
+    mock.pushResponse(answer("A different first answer."));
+    agent.processQuery("First chat");
+    const auto twin = agent.history();
+    agent.setHistory(kept);
+    mock.pushResponse(answer("Five."));
+    agent.processQuery("Back again");
+    const std::string fourth = agent.browserChat();
+    agent.setHistory(twin);
+    mock.pushResponse(answer("Six."));
+    agent.processQuery("In the twin");
+    EXPECT_NE(agent.browserChat(), fourth) << "same opener, different chat";
+}
+
+TEST(BrowserParity, TheInternetSwitchKeepsTheBrowserOffTheWebButOnThisPc) {
+    ToolInfo open;
+    open.name = "browser_open";
+    EXPECT_FALSE(internetRefusal(open, {{"url", "https://example.com"}}).empty());
+    EXPECT_TRUE(internetRefusal(open, {{"url", "http://localhost:5173"}}).empty());
+    ToolInfo click;
+    click.name = "browser_click";
+    EXPECT_FALSE(internetRefusal(click, {{"ref", "e1"}}).empty()) << "a page already open may be on the web";
+    for (const char* tool : {"browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_back",
+                             "browser_find"}) {
+        EXPECT_TRUE(scansForPlantedInstructions(tool)) << tool << " returns a page's own text";
+    }
+}
+
+TEST(BrowserParity, GaiacppOffersTheArgumentsTheBrowserHostServes) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "browser_tool_params.json");
+    ASSERT_TRUE(in) << "tests/fixtures/browser_tool_params.json is missing";
+    const json served = json::parse(in)["tools"];
+    json offered = json::object();
+    for (const auto& tool : GaiaAgent::browserTools()) {
+        json params = json::object();
+        for (const auto& p : tool.parameters) params[p.name] = p.required;
+        offered[tool.name] = params;
+    }
+    EXPECT_EQ(offered, served);
+}

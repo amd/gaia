@@ -40,52 +40,44 @@
       "outcome": "ported"
     },
     "browser_back": {
-      "outcome": "port",
+      "outcome": "ported",
       "via": "toolhost",
-      "batch": "J",
-      "note": "Bound to a Python browser-automation library."
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
     },
     "browser_click": {
-      "outcome": "port",
+      "outcome": "ported",
       "via": "toolhost",
-      "batch": "J",
-      "note": "Bound to a Python browser-automation library."
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
     },
     "browser_find": {
-      "outcome": "port",
+      "outcome": "ported",
       "via": "toolhost",
-      "batch": "J",
-      "note": "Bound to a Python browser-automation library."
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
     },
     "browser_login": {
-      "outcome": "port",
+      "outcome": "ported",
       "via": "toolhost",
-      "batch": "J",
-      "note": "Bound to a Python browser-automation library."
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
     },
     "browser_open": {
-      "outcome": "port",
+      "outcome": "ported",
       "via": "toolhost",
-      "batch": "J",
-      "note": "Bound to a Python browser-automation library."
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
     },
     "browser_sessions": {
-      "outcome": "port",
+      "outcome": "ported",
       "via": "toolhost",
-      "batch": "J",
-      "note": "Bound to a Python browser-automation library."
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
     },
     "browser_snapshot": {
-      "outcome": "port",
+      "outcome": "ported",
       "via": "toolhost",
-      "batch": "J",
-      "note": "Bound to a Python browser-automation library."
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
     },
     "browser_type": {
-      "outcome": "port",
+      "outcome": "ported",
       "via": "toolhost",
-      "batch": "J",
-      "note": "Bound to a Python browser-automation library."
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
     },
     "capture_skill": {
       "outcome": "ported",

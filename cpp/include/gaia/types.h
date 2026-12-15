@@ -320,6 +320,10 @@ struct ToolInfo {
     /// read-only shell command). Unset = every call asks.
     std::function<bool(const json& args)> needsConfirm;
 
+    /// A risk note for this call, or "", read when the registry's call gate gives none: a
+    /// note asks even when needsConfirm says no, and never saves an "always" grant.
+    std::function<std::string(const json& args)> riskNote;
+
     /// True when one result may take a quarter of the context window instead of the usual cap:
     /// for a tool whose result is already the short form of a lot of reading.
     bool wideResult = false;

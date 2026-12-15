@@ -87,6 +87,16 @@ var toolPhrases = map[string]toolPhrase{
 	"search_tools":     {With: "Looking for a tool to %s", Without: "Looking for a tool", Arg: "query"},
 	"unload_skill":     {With: "Unloading the %s skill", Without: "Unloading a skill", Arg: "name"},
 
+	// The live browser
+	"browser_open":     {With: "Opening %s in the browser", Without: "Opening a page in the browser", Arg: "url"},
+	"browser_snapshot": {Without: "Reading the page"},
+	"browser_click":    {Without: "Clicking on the page"},
+	"browser_type":     {Without: "Typing on the page"},
+	"browser_login":    {With: "Asking you to sign in to %s", Without: "Asking you to sign in", Arg: "url"},
+	"browser_back":     {Without: "Going back a page"},
+	"browser_find":     {With: "Finding %s on the page", Without: "Finding on the page", Arg: "text"},
+	"browser_sessions": {Without: "Checking your saved sign-ins"},
+
 	// Documents / RAG
 	"query_documents":       {With: "Searching your documents for %s", Without: "Searching your documents", Arg: "query"},
 	"search_documents":      {With: "Searching your documents for %s", Without: "Searching your documents", Arg: "query"},

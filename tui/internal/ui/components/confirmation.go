@@ -172,6 +172,16 @@ var confirmationRiskTiers = map[string]RiskTier{
 
 	"generate_music":        RiskWrite,
 	"generate_sound_effect": RiskWrite,
+
+	// The live browser: each asks only when acting could change something, or a sign-in is used.
+	"browser_open":     RiskWrite,
+	"browser_click":    RiskWrite,
+	"browser_type":     RiskWrite,
+	"browser_login":    RiskWrite,
+	"browser_back":     RiskRead,
+	"browser_snapshot": RiskRead,
+	"browser_find":     RiskRead,
+	"browser_sessions": RiskRead,
 }
 
 // actionTitles is the question the prompt asks, in words. The tool name is the
@@ -196,6 +206,14 @@ var actionTitles = map[string]string{
 	"sign_in_cli":          "Sign in to this command line tool?",
 	"remove_skill":         "Remove this skill?",
 	"capture_skill":        "Add this skill?",
+	"browser_open":         "Open this page in the browser?",
+	"browser_click":        "Click this on the page?",
+	"browser_type":         "Type this on the page?",
+	"browser_login":        "Sign in to this site?",
+	"browser_back":         "Go back a page?",
+	"browser_snapshot":     "Read this page?",
+	"browser_find":         "Search this page?",
+	"browser_sessions":     "List your saved sign-ins?",
 	"forget_everything":    "Erase all of GAIA's memory?",
 	"read_clipboard":       "Read your clipboard?",
 	"write_clipboard":      "Replace your clipboard?",

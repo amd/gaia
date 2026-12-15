@@ -553,6 +553,9 @@ class TestEveryGaiacppToolHasWords:
             "git_log",
             "git_show",
         }
+        # The live browser's tools act on a web page, not this PC: the UI words them as
+        # the Python agent's own, which share their names.
+        reads |= {t for t in listed["gated"] if t.startswith("browser_")}
         unmarked = [
             tool
             for tool in listed["gated"]

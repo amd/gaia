@@ -279,6 +279,12 @@ public:
     /// the Python agent runs it with.
     static ToolInfo runPythonTool();
     static ToolInfo captureSkillTool();
+    /// The live browser's tools, served by the tool host's browser builtin. Each asks first
+    /// only when that host says so; gaiacpp asks it before every call.
+    static std::vector<ToolInfo> browserTools();
+    /// Which chat the browser host serves: a new chat gets a fresh browser and no sign-ins.
+    std::string browserChat() const;
+    static std::size_t messageHash(const Message& m);
 
     /// Whether `manifest` / `set` configure a skill set, after checking it can be chosen: the
     /// manifest parses and declares the set. Skills are found only when the set loads.
@@ -693,6 +699,8 @@ private:
     AskUserCallback askUser_;
     // A question this turn went unanswered: the model's guess must not become a change nobody agreed to.
     std::atomic<bool> questionUnanswered_{false};
+    std::atomic<unsigned> chatsStarted_{0};  // chats begun: empty history, or another chat's at a turn's start
+    std::vector<std::size_t> chatTrail_;     // this chat's messages as its last turn left them, hashed
     // Why MCP servers the user set up have no tools, and the copy the user was last shown.
     std::string mcpNotice_;
     std::string mcpNoticeKey_;  // the Agent UI's translation of mcpNotice_, and its fill-ins

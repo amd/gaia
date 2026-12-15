@@ -35,6 +35,7 @@ _SERVER_INFO = {"name": "gaia-toolhost", "version": "1"}
 _ALLOWED_PATHS_KEY = "gaia/allowed_paths"
 _FULL_ACCESS_KEY = "gaia/full_access"
 _ASKS_FIRST_KEY = "gaia/asksFirst"
+_CONFIRMATION_METHOD = "gaia/confirmation"
 _UNDO_STAGING_KEY = "gaia/undo_staging"
 _UNDO_RECORD_KEY = "gaia/undo"
 _REQUEST_KEY = "gaia/request"
@@ -222,7 +223,7 @@ class ToolHost:
     ``/skills add``.
     """
 
-    BUILTINS = ("python", "app_help", "skills", "skill_link")
+    BUILTINS = ("python", "app_help", "skills", "skill_link", "browser")
 
     def __init__(
         self,
@@ -263,6 +264,10 @@ class ToolHost:
                 from gaia.toolhost.skill_link_host import SkillLinkHost
 
                 host = SkillLinkHost()
+            elif self._builtin == "browser":
+                from gaia.toolhost.browser_host import BrowserHost
+
+                host = BrowserHost(self._validator)
             else:
                 from gaia.toolhost.app_help_host import AppHelpHost
 
@@ -325,7 +330,33 @@ class ToolHost:
             return {"tools": [self._describe(n, e) for n, e in self._tools.items()]}
         if method == "tools/call":
             return self._call(params)
+        if method == _CONFIRMATION_METHOD:
+            return self._confirmation(params)
         raise _Refused(f"Method not found: {method}")
+
+    def _confirmation(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Whether a call needs the user's OK first: {"needed": bool, "note": str}."""
+        ask = getattr(self._builtin_host, "confirmation", None)
+        if ask is None:
+            raise _Refused(
+                f"{_CONFIRMATION_METHOD} is answered by the browser host only."
+            )
+        name = params.get("name")
+        args = params.get("arguments")
+        meta = params.get("_meta")
+        refusal = getattr(self._builtin_host, "refusal", None)
+        if isinstance(name, str) and refusal is not None and refusal(name):
+            # Nothing can run: the call itself says what is missing, with nothing to approve.
+            return {"needed": False, "note": ""}
+        if not isinstance(name, str) or name not in self._tools:
+            raise _Refused(f"{_CONFIRMATION_METHOD}: unknown tool {name!r}.")
+        if not isinstance(args, dict) or not isinstance(meta, dict):
+            raise _Refused(f"{_CONFIRMATION_METHOD} needs arguments and _meta objects.")
+        try:
+            self._builtin_host.prepare(meta)
+            return ask(name, args)
+        except Exception as exc:  # gaiacpp asks the user when no answer comes
+            raise _Refused(f"{type(exc).__name__}: {exc}") from exc
 
     def _describe(self, name: str, entry: Dict[str, Any]) -> Dict[str, Any]:
         from gaia.agents.base.agent import TOOLS_REQUIRING_CONFIRMATION
@@ -381,6 +412,10 @@ class ToolHost:
 
         name = params.get("name")
         entry = self._tools.get(name) if isinstance(name, str) else None
+        refusal = getattr(self._builtin_host, "refusal", None)
+        missing = refusal(name) if entry is None and refusal is not None else None
+        if missing:
+            return _call_result({"status": "error", "error": missing}, is_error=True)
         if entry is None:
             known = ", ".join(sorted(self._tools)) or "(none)"
             owner = "This skill" if self._skill is not None else "This host"
@@ -561,7 +596,7 @@ def main(argv: Optional[list] = None) -> int:
         choices=ToolHost.BUILTINS,
         help="One of GAIA's own Python tools instead: python serves run_python, "
         "app_help serves app_help, skills serves capture_skill, skill_link serves "
-        "the terminal app's /skills add.",
+        "the terminal app's /skills add, browser serves the live browser tools.",
     )
     parser.add_argument(
         "--root",

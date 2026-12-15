@@ -10,6 +10,9 @@
 //   crash        exits without answering
 //   skills_add   `/skills add`: previews, and on a confirm after a preview writes
 //                $GAIA_HOME/skills/linked-notes/SKILL.md; answers with its pid
+//   browser_*    echoes the tool and the call's _meta
+// gaia/confirmation answers by the call's `ref`: e1 runs unasked, e2 asks, e9 asks with a
+// note, and "bad" gets an error.
 // A skill folder named "refuse-me" is refused at initialize, as the real host
 // refuses a skill it can't serve.
 
@@ -83,6 +86,13 @@ int main(int argc, char** argv) {
                                 json::array({tool("show_recipe", {{"title", {{"type", "string"}}}}, {"title"}),
                                              tool("where"), tool("hang"), tool("crash"), tool("run_python"),
                                              tool("number"), tool("skills_add")})}};
+        } else if (method == "gaia/confirmation") {
+            const std::string ref = params.value("arguments", json::object()).value("ref", "");
+            if (ref == "bad") {
+                reply["error"] = {{"code", -32603}, {"message", "the browser is gone"}};
+            } else {
+                reply["result"] = {{"needed", ref != "e1"}, {"note", ref == "e9" ? "This clicks \"Place order\"." : ""}};
+            }
         } else if (method == "tools/call") {
             const std::string name = params.value("name", "");
             const json a = params.value("arguments", json::object());
@@ -114,6 +124,8 @@ int main(int argc, char** argv) {
                 reply["result"] = textResult(out);
             } else if (name == "number") {
                 reply["result"] = {{"content", json::array({{{"type", "text"}, {"text", "123"}}})}};
+            } else if (name.rfind("browser_", 0) == 0) {
+                reply["result"] = textResult({{"tool", name}, {"meta", params.value("_meta", json())}});
             } else if (name == "where") {
                 reply["result"] =
                     textResult({{"meta", params.value("_meta", json())}, {"argv", args}, {"pid", getpid()}});

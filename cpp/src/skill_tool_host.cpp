@@ -124,25 +124,68 @@ void SkillToolHost::connect(Host& host) {
 
 void SkillToolHost::addBuiltin(const std::string& builtin, ToolInfo info, std::function<json()> meta,
                                std::function<void(const json&)> after) {
+    if (after) {
+        info.callback = [after = std::move(after)](const json& result) -> json {
+            after(result);
+            return result;
+        };
+    }
+    std::vector<ToolInfo> infos;
+    infos.push_back(std::move(info));
+    addBuiltinTools(builtin, std::move(infos), std::move(meta));
+}
+
+void SkillToolHost::addBuiltinTools(const std::string& builtin, std::vector<ToolInfo> infos,
+                                    std::function<json()> meta) {
     if (options_.python.empty()) {
-        throw std::runtime_error("'" + info.name + "' needs GAIA's Python tools, which this install does not have.");
+        throw std::runtime_error("'" + (infos.empty() ? builtin : infos.front().name) +
+                                 "' needs GAIA's Python tools, which this install does not have.");
     }
     std::lock_guard<std::mutex> lock(mu_);
     if (builtins_.count(builtin)) throw std::runtime_error("The builtin '" + builtin + "' is already added.");
     auto host = std::make_shared<Host>();
     host->builtin = builtin;
     host->meta = std::move(meta);
-    host->tools.push_back(info.name);
     std::weak_ptr<Host> weak = host;
-    info.callback = [this, weak, tool = info.name, after = std::move(after)](const json& args) -> json {
-        const auto h = weak.lock();
-        if (!h) return json{{"status", "error"}, {"error", "GAIA's Python tools were stopped."}};
-        json result = call(h, tool, args);
-        if (after) after(result);
-        return result;
-    };
-    registry_.registerTool(std::move(info));
+    for (auto& info : infos) {
+        host->tools.push_back(info.name);
+        // A callback set before this point sees each result before the model does.
+        info.callback = [this, weak, tool = info.name, after = std::move(info.callback)](const json& args) -> json {
+            const auto h = weak.lock();
+            if (!h) return json{{"status", "error"}, {"error", "GAIA's Python tools were stopped."}};
+            json result = call(h, tool, args);
+            return after ? after(result) : result;
+        };
+        registry_.registerTool(std::move(info));
+    }
     builtins_[builtin] = host;
+}
+
+json SkillToolHost::confirmation(const std::string& builtin, const std::string& tool, const json& args) {
+    std::shared_ptr<Host> host;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        const auto it = builtins_.find(builtin);
+        if (it == builtins_.end() || !it->second) throw std::runtime_error("The builtin '" + builtin + "' isn't added.");
+        host = it->second;
+    }
+    std::lock_guard<std::mutex> lock(host->callMu);
+    if (!host->client || !host->client->isConnected()) connect(*host);
+    json answer;
+    try {
+        answer = host->client->request(
+            "gaia/confirmation",
+            {{"name", tool}, {"arguments", args.is_object() ? args : json::object()}, {"_meta", metaFor(*host)}});
+    } catch (const MCPTimeoutError&) {
+        host->client->disconnect();  // hung: the next call starts it again
+        throw;
+    }  // a refusal comes from a host that answered: it and its browser stay
+    const auto needed = answer.find("needed");
+    const auto note = answer.find("note");
+    if (needed == answer.end() || !needed->is_boolean() || note == answer.end() || !note->is_string()) {
+        throw std::runtime_error("gaia/confirmation gave no answer for " + tool + ": " + answer.dump());
+    }
+    return answer;
 }
 
 json SkillToolHost::callBuiltin(const std::string& builtin, const std::string& tool, const json& args) {
@@ -275,6 +318,26 @@ void requireInsideFolders(const json& record, const std::vector<std::string>& fo
 
 }  // namespace
 
+json SkillToolHost::metaFor(const Host& host) const {
+    json meta = json::object();
+    if (options_.folders) {
+        meta["gaia/allowed_paths"] = options_.folders();
+    } else {
+        meta["gaia/full_access"] = true;
+    }
+    const json extra = host.meta                                        ? host.meta()
+                       : host.builtin.empty() && options_.skillMeta ? options_.skillMeta(host.skill.name)
+                                                                    : json();
+    if (extra.is_object()) {
+        static const std::set<std::string> reserved = {"gaia/allowed_paths", "gaia/full_access",
+                                                       "gaia/undo_staging"};
+        for (const auto& [key, value] : extra.items()) {
+            if (!reserved.count(key)) meta[key] = value;  // never widens the folders set here
+        }
+    }
+    return meta;
+}
+
 json SkillToolHost::call(const std::shared_ptr<Host>& host, const std::string& tool, const json& args) {
     std::lock_guard<std::mutex> lock(host->callMu);
     const std::string shown = host->shown(tool);
@@ -285,22 +348,7 @@ json SkillToolHost::call(const std::shared_ptr<Host>& host, const std::string& t
     } catch (const std::exception& e) {
         return json{{"status", "error"}, {"error", e.what()}};
     }
-    json meta = json::object();
-    if (options_.folders) {
-        meta["gaia/allowed_paths"] = options_.folders();
-    } else {
-        meta["gaia/full_access"] = true;
-    }
-    const json extra = host->meta                                        ? host->meta()
-                       : host->builtin.empty() && options_.skillMeta ? options_.skillMeta(host->skill.name)
-                                                                     : json();
-    if (extra.is_object()) {
-        static const std::set<std::string> reserved = {"gaia/allowed_paths", "gaia/full_access",
-                                                       "gaia/undo_staging"};
-        for (const auto& [key, value] : extra.items()) {
-            if (!reserved.count(key)) meta[key] = value;  // never widens the folders set here
-        }
-    }
+    json meta = metaFor(*host);
     const bool recording = !undoStagingDirectory().empty();
     if (recording) meta["gaia/undo_staging"] = undoStagingDirectory();
     // A call cut short may have changed files without sending back what it copied.

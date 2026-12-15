@@ -244,6 +244,56 @@ ToolInfo GaiaAgent::captureSkillTool() {
     return info;
 }
 
+std::vector<ToolInfo> GaiaAgent::browserTools() {
+    auto make = [](const char* name, const char* description, std::vector<ToolParameter> parameters) {
+        ToolInfo info;
+        info.name = name;
+        info.description = description;
+        info.parameters = std::move(parameters);
+        info.atomic = true;
+        // The host decides per call, as on the Python agent; its answer is never saved as "always".
+        info.policy = ToolPolicy::CONFIRM;
+        info.allowAlways = false;
+        info.onDemand = true;
+        return info;
+    };
+    const ToolParameter ref{"ref", ToolParamType::STRING, true,
+                            "Element ref from browser_snapshot (e.g. 'e7'). Not a CSS selector."};
+    return {
+        make("browser_open",
+             "Open a URL in a real browser and list its interactive elements. Use when a page needs "
+             "JavaScript or is behind a login; prefer web_fetch for plain articles and docs. Reuses a saved "
+             "sign-in for the site when one exists. Returns the title, URL, element refs (e1, e2: pass to "
+             "browser_click and browser_type) and the page text.",
+             {{"url", ToolParamType::STRING, true, "Full URL to open (must start with http:// or https://)"}}),
+        make("browser_snapshot",
+             "Read the page open in the browser: its title, URL, text and interactive elements. Call it "
+             "again after anything that changes the page; refs are valid only until the next snapshot.",
+             {}),
+        make("browser_click", "Click an element on the current page.", {ref}),
+        make("browser_type",
+             "Type text into a field, or choose an option in a dropdown. Never type a password: use "
+             "browser_login, which hands the keyboard to the user.",
+             {ref,
+              {"text", ToolParamType::STRING, true, "Text to enter, or the option label to select"},
+              {"press_enter", ToolParamType::BOOLEAN, false,
+               "Press Enter afterwards: use to submit a search box"}}),
+        make("browser_login",
+             "Ask the user to sign in to a site, then save the session. Opens a visible window at the "
+             "sign-in page; GAIA never sees the password. Use when a page says the user is signed out.",
+             {{"url", ToolParamType::STRING, true, "The site's sign-in URL"}}),
+        make("browser_back", "Go back to the previous page, or close a tab and return to its opener.", {}),
+        make("browser_find",
+             "Search the whole current page for text and return what surrounds it, for what a snapshot "
+             "didn't show.",
+             {{"text", ToolParamType::STRING, true, "The text to look for (case-insensitive)"}}),
+        make("browser_sessions",
+             "List the sites GAIA has a saved sign-in for: which sites and when, never cookies.", {}),
+    };
+}
+
+std::string GaiaAgent::browserChat() const { return std::to_string(chatsStarted_.load()); }
+
 void GaiaAgent::wirePythonTool() {
     SkillToolHostOptions host;
     host.python = SkillToolHost::pythonFromEnv();
@@ -259,6 +309,50 @@ void GaiaAgent::wirePythonTool() {
         ShellSession& session = shell ? *shell : BashTools::defaultSession();
         return json{{"gaia/working_directory", session.cwd()}, {"gaia/tool_names", toolRegistry().enabledTools()}};
     });
+    if (options_.webTools && !options_.webOff) {
+        std::vector<ToolInfo> browser = browserTools();
+        for (auto& info : browser) {
+            auto fetch = [this, tool = info.name](const json& args) -> json {
+                try {
+                    return pythonToolHost_->confirmation("browser", tool, args);
+                } catch (const std::exception& e) {
+                    // No answer is not a yes: the user is asked.
+                    return json{{"needed", true},
+                                {"note", std::string("GAIA couldn't check whether this needs your OK (") + e.what() +
+                                             "), so it asks."}};
+                }
+            };
+            // The registry reads the note first, then (when there is none) whether to ask:
+            // one answer from the host serves both.
+            struct Asked {
+                std::mutex mu;
+                std::string key;
+                bool needed = true;
+            };
+            auto asked = std::make_shared<Asked>();
+            info.riskNote = [asked, fetch](const json& args) {
+                const json answer = fetch(args);
+                std::string note = answer.value("note", std::string());
+                std::lock_guard<std::mutex> lock(asked->mu);
+                asked->key = note.empty() ? args.dump() : std::string();
+                asked->needed = answer.value("needed", true);
+                return note;
+            };
+            info.needsConfirm = [asked, fetch](const json& args) {
+                {
+                    std::lock_guard<std::mutex> lock(asked->mu);
+                    if (!asked->key.empty() && asked->key == args.dump()) {
+                        asked->key.clear();
+                        return asked->needed;
+                    }
+                }
+                return fetch(args).value("needed", true);
+            };
+        }
+        pythonToolHost_->addBuiltinTools("browser", std::move(browser), [this] {
+            return json{{"gaia/chat", browserChat()}, {"gaia/request", turnRequest()}};
+        });
+    }
     if (options_.skills && skills_) {
         // The skill audit that judges a captured skill is Python's; a second copy here would drift.
         pythonToolHost_->addBuiltin(
@@ -2442,7 +2536,13 @@ ToolInfo GaiaAgent::reasoningEffortTool() {
     return info;
 }
 
+std::size_t GaiaAgent::messageHash(const Message& m) {
+    return std::hash<std::string>{}(std::to_string(static_cast<int>(m.role)) + '\n' + m.content);
+}
+
 void GaiaAgent::onTurnEnd() {
+    chatTrail_.clear();
+    for (const auto& m : history()) chatTrail_.push_back(messageHash(m));
     if (!turnResearchBrief_.empty()) {
         turnResearchBrief_.clear();
         rebuildSystemPrompt();
@@ -2477,6 +2577,12 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 void GaiaAgent::onTurnStart() {
     questionUnanswered_.store(false);
     items_.beginTurn(turnRequest());
+    // A new chat, or history that doesn't go on from the last turn's (another chat's, even one that
+    // opened with the same words): a fresh browser with no sign-ins.
+    const auto& h = history();
+    bool sameChat = !h.empty() && h.size() >= chatTrail_.size();
+    for (std::size_t i = 0; sameChat && i < chatTrail_.size(); ++i) sameChat = messageHash(h[i]) == chatTrail_[i];
+    if (!sameChat) chatsStarted_.fetch_add(1);
     noteSeen("user", json::object(), turnRequest());
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
