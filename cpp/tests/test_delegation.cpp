@@ -1754,6 +1754,37 @@ TEST(DelegateTask, EachHelpersRowGoesOutBeforeItEndsAndWhileItRuns) {
     EXPECT_EQ(last.helpers[0]["task"], "first");
 }
 
+TEST(DelegateTask, StopSendsOneProgressLineHoweverManyHelpersWait) {
+    Workdir w;
+    std::atomic<int> asked{0};
+    RoutedServer server([&](const json&) {
+        ++asked;
+        return RoutedServer::Reply{answer("too late"), 200, 1500};
+    });
+    GaiaAgent::Options o = optionsFor(w);
+    o.maxHelpers = 8;
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), o);
+    HelperRowsConsole* console = HelperRowsConsole::attach(agent);
+    std::atomic<bool> stop{false};
+    std::atomic<size_t> before{0};
+    agent.setCancelCheck([&] { return stop.load(); });
+    std::thread stopper([&] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return asked.load() >= 4; }, "helpers to be asking the model"));
+        before = console->reports().size();
+        stop.store(true);
+    });
+    std::vector<std::string> briefs;
+    for (int i = 0; i < 16; ++i) briefs.push_back("task " + std::to_string(i));
+    const json r = delegate(agent, tasksFor(briefs));
+    stopper.join();
+    agent.setCancelCheck(nullptr);
+
+    ASSERT_EQ(r["helpers"].size(), 16u) << r.dump(2);
+    const auto reports = console->reports();
+    EXPECT_LE(reports.size() - before.load(), 2u) << "one line at Stop, and at most one already on its way";
+    EXPECT_EQ(reports.back().message, "0 of 16 helpers done");
+}
+
 TEST(DelegateTask, StopAnswersAtOnceWhileAHelperWaitsOnTheModel) {
     Workdir w;
     std::atomic<int> asked{0};
@@ -1789,7 +1820,7 @@ TEST(DelegateTask, StopAnswersAtOnceWhileAHelperWaitsOnTheModel) {
     EXPECT_EQ(asked.load(), 2) << "a helper still waiting never starts";
     const auto reports = console->reports();
     ASSERT_FALSE(reports.empty());
-    EXPECT_EQ(reports.back().message, "3 of 3 helpers done");
+    EXPECT_EQ(reports.back().message, "0 of 3 helpers done") << "a stopped helper is not done";
     for (const auto& row : reports.back().helpers) {
         EXPECT_EQ(row["status"], "failed") << "no row is left showing a helper at work: " << row.dump();
         EXPECT_EQ(row["reason"], "cancelled");

@@ -1486,7 +1486,10 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
         }
         lastStates = std::move(states);
         lastReport = now;
-        std::string progress = std::to_string(run->ended) + " of " + std::to_string(total) + noun + " done";
+        // A helper the turn stopped is not done.
+        const auto stoppedCount = std::count_if(run->records.begin(), run->records.end(), stoppedRecord);
+        const size_t done = run->ended - static_cast<size_t>(stoppedCount);
+        std::string progress = std::to_string(done) + " of " + std::to_string(total) + noun + " done";
         if (run->failed > 0) progress += ", " + std::to_string(run->failed) + " failed";
         try {
             console().printHelperProgress(progress, rows);
