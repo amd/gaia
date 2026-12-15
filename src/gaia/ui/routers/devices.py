@@ -99,6 +99,8 @@ def _folder_checked() -> Iterator[None]:
         yield
     except UnsafeDeviceFolderError as e:
         raise _refused("unsafe_folder", str(e)) from e
+    except ListenerError as e:
+        raise _refused(e.code, e.detail) from e
 
 
 @router.get("/status", response_model=DeviceAccessStatus, dependencies=_AT_THE_PC)

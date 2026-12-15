@@ -2162,7 +2162,9 @@ one else's:
     Returns the status. **409** with `detail` `{"code", "message"}` when it
     can't: `port_in_use` (on macOS also when another program holds the port on
     just one of the PC's addresses), `unsafe_folder` (someone else can reach
-    `~/.gaia/devices`; use Reset pairing), `certificate` or `start_failed`.
+    `~/.gaia/devices`; use Reset pairing), `certificate` or `start_failed`
+    (also when the list of paired devices is damaged; GAIA leaves the file alone
+    until you use Reset pairing).
     PC-only.
   </Accordion>
 
