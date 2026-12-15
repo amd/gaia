@@ -991,6 +991,15 @@ TEST(MemoryStoreTest, OnlyARealRequestCountsAsAskingToForget) {
     }
 }
 
+TEST(MemoryStoreTest, AVeryLongLineIsReadForWhatItAsks) {
+    for (const std::string& line : {std::string(300000, 'a'), std::string(300000, ' ') + "x"}) {
+        EXPECT_TRUE(MemoryStore::asksToForget(line + ".\nForget my old address!!")) << line.size();
+        EXPECT_FALSE(MemoryStore::asksToForget(line)) << line.size();
+        EXPECT_TRUE(MemoryStore::copiedFromMaterial("Payments go to Kontoinhaber Muster", line,
+                                                    "Payments go to Kontoinhaber Muster"));
+    }
+}
+
 // The Memory page lists up to 1000; the model's own recall tool stays at 100.
 TEST(MemoryStoreTest, AListingReachesPastAHundredButTheModelsRecallDoesNot) {
     MemoryStore m(":memory:");
