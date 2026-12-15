@@ -3430,6 +3430,24 @@ TEST(AgentHeadlessChecks, AToolDeadlineIsCutToTheTimeLeft) {
     }
 }
 
+// A limit sent as text is cut like a number, since the registry reads "3600" as 3600 afterwards.
+TEST(AgentHeadlessChecks, ALimitSentAsTextIsCutToo) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "index_codebase", R"({"timeout":"3600"})"));
+    mock.pushResponse(call("c2", "bash_execute", R"({"command":"x","timeout_ms":"600000"})"));
+    mock.pushResponse(call("c3", "wait_for_condition", R"({"command":"x","timeout":"10"})"));
+    mock.pushResponse(answerReply("Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.timeLimitSec = 100;
+    TimedAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("index it");
+    ASSERT_EQ(agent.argsOf.size(), 3u);
+    EXPECT_LE(agent.argsOf["index_codebase"]["timeout"].get<long long>(), 70);
+    EXPECT_LE(agent.argsOf["bash_execute"]["timeout_ms"].get<long long>(), 70000);
+    EXPECT_EQ(agent.argsOf["wait_for_condition"]["timeout"], 10) << "shorter than the time left: kept";
+}
+
 // An index_codebase limit shorter than the time left is kept as given.
 TEST(AgentHeadlessChecks, AShorterIndexLimitIsKept) {
     bench::MockLlmServer mock;

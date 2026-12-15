@@ -2465,13 +2465,26 @@ json withinTimeLimit(const std::string& tool, const json& args,
     const double left =
         std::chrono::duration<double>(*deadline - now).count() - reserveSec;
     const double leftSec = (std::max)(1.0, left);
+    // A number sent as text counts too: the registry turns "3600" into 3600 after this cut.
+    const auto seconds = [](const json& v) -> std::optional<double> {
+        if (v.is_number()) return v.get<double>();
+        if (!v.is_string()) return std::nullopt;
+        const std::string& s = v.get_ref<const std::string&>();
+        try {
+            size_t used = 0;
+            const double d = std::stod(s, &used);
+            if (used == s.size()) return d;
+        } catch (const std::exception&) {
+        }
+        return std::nullopt;
+    };
     json out = args;
     if (shell) {
-        const json& given = out.contains("timeout_ms") ? out["timeout_ms"] : json(30000);
-        if (given.is_number() && given.get<double>() > leftSec * 1000) out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
+        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(30000));
+        if (given && *given > leftSec * 1000) out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
     } else {
-        const json& given = out.contains("timeout") ? out["timeout"] : json(120);
-        if (given.is_number() && given.get<double>() > leftSec) out["timeout"] = static_cast<long long>(leftSec);
+        const auto given = seconds(out.contains("timeout") ? out["timeout"] : json(120));
+        if (given && *given > leftSec) out["timeout"] = static_cast<long long>(leftSec);
     }
     return out;
 }
