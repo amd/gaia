@@ -368,7 +368,29 @@ std::string gitRoot(const std::string& folder) {
     if (folder.empty()) return "";
     const GitOut r = git(folder, "rev-parse --show-toplevel", 65536);
     if (r.exitCode != 0) return "";
-    return firstLine(r.out);
+    const std::string root = firstLine(r.out);
+    // Git names the root with links resolved (macOS: /private/var for /var); commands name it as the
+    // folder does, so the root is spelled as that folder's own ancestor.
+    std::error_code ec;
+    for (fs::path p = fs::u8path(folder).lexically_normal(); !p.empty(); p = p.parent_path()) {
+        if (fs::equivalent(p, fs::u8path(root), ec)) {
+            // Only a different place in the path is respelled; git's own spelling (C:/x) is kept.
+            const std::string spelled = p.generic_u8string();
+            const auto same = [](std::string a, std::string b) {
+#ifdef _WIN32
+                for (std::string* t : {&a, &b}) {
+                    std::replace(t->begin(), t->end(), '\\', '/');
+                    std::transform(t->begin(), t->end(), t->begin(),
+                                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                }
+#endif
+                return a == b;
+            };
+            return same(spelled, root) ? root : spelled;
+        }
+        if (p == p.parent_path()) break;
+    }
+    return root;
 }
 
 std::string headCommit(const std::string& root) {
@@ -788,8 +810,17 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         return copy;
     }
     removeTree(dest);
+    // The copy writes line endings as the project does, its own settings included.
+    std::string lineEndings;
+    for (const std::pair<const char*, std::set<std::string>>& key :
+         {std::pair<const char*, std::set<std::string>>{"core.autocrlf", {"true", "false", "input"}},
+          std::pair<const char*, std::set<std::string>>{"core.eol", {"lf", "crlf", "native"}}}) {
+        const std::string value = firstLine(git(root, std::string("config --get ") + key.first).out);
+        if (key.second.count(value)) lineEndings += std::string(" -c ") + key.first + "=" + value;
+    }
     const ProcessResult cloned = ProcessRunner::run(
-        "git clone -q --shared --no-checkout " + shellQuoted(root) + " " + shellQuoted(dest), kGitTimeoutMs);
+        "git clone -q --shared --no-checkout" + lineEndings + " " + shellQuoted(root) + " " + shellQuoted(dest),
+        kGitTimeoutMs);
     if (cloned.exitCode != 0) {
         copy.error = "git clone failed: " + firstLine(cloned.stderr_output);
         return copy;

@@ -83,6 +83,7 @@ struct Repo {
         write(root / "node_modules" / "dep" / "index.js", "module.exports = 1;\n");
         write(root / "src" / "app.ts", "import { A } from '../shared/CrudErrors';\n");
         git(root, "init -q");
+        git(root, "config core.autocrlf false");  // the files are written with LF, as on Linux
         git(root, "-c user.email=t@t -c user.name=t add -A");
         git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
     }

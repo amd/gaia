@@ -5324,10 +5324,10 @@ std::string GaiaAgent::reviewerRefusal(const std::string& command) {
         R"(|(?:^|[\s(/\\])uv\s+run\b.*\s--with)",
         std::regex::icase);
     static const std::regex script(
-        R"((?:^|[\s;&|(`])(?:\S*[/\\])?(?:bash|sh|zsh|dash|ksh)(?:\s+[-+]\w*[oO]\s+\w+|\s+--?[\w-]+|\s+\+\w+)*?\s+-\w*c\w*\s+(['"])((?:(?!\1)[\s\S])*)\1)"
-        R"(|(?:^|[\s;&|(`])eval\s+(['"])((?:(?!\3)[\s\S])*)\3)"
-        R"(|(?:^|[\s;&|(`])(?:\S*[/\\])?cmd(?:\.exe)?\s+/[cCkK]\s+(['"])((?:(?!\5)[\s\S])*)\5)"
-        R"(|(?:^|[\s;&|(`])(?:\S*[/\\])?(?:powershell|pwsh)(?:\.exe)?(?:\s+-\w+)*?\s+-c(?:ommand)?\s+(['"])((?:(?!\7)[\s\S])*)\7)",
+        R"re((?:^|[\s;&|(`])(?:\S*[/\\])?(?:bash|sh|zsh|dash|ksh)(?:\s+[-+]\w*[oO]\s+\w+|\s+--?[\w-]+|\s+\+\w+)*?\s+-\w*c\w*\s+(?:'([^']*)'|"([^"]*)"))re"
+        R"re(|(?:^|[\s;&|(`])eval\s+(?:'([^']*)'|"([^"]*)"))re"
+        R"re(|(?:^|[\s;&|(`])(?:\S*[/\\])?cmd(?:\.exe)?\s+/[cCkK]\s+(?:'([^']*)'|"([^"]*)"))re"
+        R"re(|(?:^|[\s;&|(`])(?:\S*[/\\])?(?:powershell|pwsh)(?:\.exe)?(?:\s+-\w+)*?\s+-c(?:ommand)?\s+(?:'([^']*)'|"([^"]*)"))re",
         std::regex::icase);
     const std::string refusal =
         "Not run: a reviewer doesn't install or remove packages: an install can change this user's environment, "
@@ -5348,7 +5348,7 @@ std::string GaiaAgent::reviewerRefusal(const std::string& command) {
         while (word < command.size() && std::string(" \t\n;&|(`").find(command[word]) != std::string::npos) ++word;
         if (runs.size() != command.size() || runs.compare(word, 2, command, word, 2) != 0) continue;
         std::string inner;
-        for (const int group : {2, 4, 6, 8}) {
+        for (int group = 1; group <= 8; ++group) {
             if ((*it)[group].matched) inner = (*it)[group].str();
         }
         if (inner.size() < command.size() && !reviewerRefusal(inner).empty()) return refusal;
