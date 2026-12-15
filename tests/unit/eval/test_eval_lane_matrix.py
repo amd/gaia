@@ -281,10 +281,10 @@ def test_the_gemma_lane_workflow_excludes_the_same_tags():
     assert f"$extraArgs = @({expected})" in workflow
 
 
-# --- the fake-gh scenarios (#4802) ---------------------------------------------
+# --- the fake-gh scenarios ---------------------------------------------------
 #
-# ghstub.install now writes gh, gh.cmd and gh.exe launchers on Windows
-# (#4636), so the seven scenarios that need the fake gh win argv resolution.
+# ghstub.install now writes gh, gh.cmd and gh.exe launchers on Windows,
+# so the seven scenarios that need the fake gh win argv resolution.
 # They must stay in every gaia_* lane; `live` stays excluded.
 
 GH_FIXTURE_SCENARIOS = (
