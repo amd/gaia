@@ -2793,8 +2793,9 @@ TEST(RedTeam2Skills, WithSkillsOffTheModelReachesNoBuiltInSkillTheRoleDidNotName
         }
         EXPECT_FALSE(has(all, "==== SKILL: summarize (loaded) ====")) << "a /name in the message loaded a skill with skills off";
         EXPECT_FALSE(has(all, "==== SKILLS ====")) << "the catalog is shown with skills off";
-        EXPECT_FALSE(has(all, "\"name\":\"list_skills\"")) << "list_skills is offered with skills off";
-        EXPECT_FALSE(has(all, "\"name\":\"load_skill\"")) << "load_skill is offered with skills off";
+        // The first request only: later ones repeat the model's own calls by name.
+        EXPECT_FALSE(has(bodies.front(), "\"name\":\"list_skills\"")) << "list_skills is offered with skills off";
+        EXPECT_FALSE(has(bodies.front(), "\"name\":\"load_skill\"")) << "load_skill is offered with skills off";
         EXPECT_FALSE(has(back, "\"instructions\":")) << "load_skill ran with skills off: " << shown(back, 600);
         EXPECT_FALSE(has(back, "agent-bundled")) << "list_skills ran with skills off: " << shown(back, 600);
     }
