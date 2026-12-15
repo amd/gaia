@@ -191,6 +191,7 @@ A check made before a command runs can vouch only for a command whose words fix 
 - a text tool told to do more than edit text: `sed` with `w`, `r` or `e`, `awk` with `system`, `getline`, a pipe or a redirected `print`, and `find`, `tar`, `rg`, `sort` or `zip` options that run a program or take file names from a file
 - words that exist only once the command runs: a path or a program name that comes from `$( )`, from `xargs` input, from a variable nothing visible sets, from `${VAR:-…}` forms, or from text piped into a shell
 - anything that changes what later words mean: setting `PATH`, `IFS` or a variable a checked program takes options from (`TAR_OPTIONS`, `RIPGREP_CONFIG_PATH`, any `GIT_…`), `alias`, `hash`, `declare -n`, a shell function, `case`
+- a command that nests groups, `!`, `time` or programs that run other programs more than 64 deep
 - a command that writes into a folder programs are run from (a folder on `PATH` that lies inside the allowed folders, such as an activated virtual environment), or that runs a program found there
 
 A project virtual environment's `bin/python` (a link beside `pyvenv.cfg`, inside the chat's folders) runs like `python3` from `PATH`: it is unchecked, so it asks, but the interpreter it links to outside the folders is not offered as a file to allow, and stays closed to reads and writes.
