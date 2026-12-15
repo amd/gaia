@@ -326,9 +326,14 @@ type CanonicalUsage struct {
 	// backend served from its own cache. Cached is the one class billed
 	// differently, so a session total that does not separate it cannot be
 	// turned into a cost.
-	InputTokens  int                 `json:"input_tokens"`
-	CachedTokens int                 `json:"cached_tokens"`
-	Metrics      *CanonicalTurnStats `json:"-"`
+	InputTokens  int `json:"input_tokens"`
+	CachedTokens int `json:"cached_tokens"`
+	// ClearedToolResults is how many already-read tool results the turn moved
+	// out of the prompt to make room, ClearedToolTokens about how many tokens
+	// that freed. Each stays readable through read_tool_output.
+	ClearedToolResults int                 `json:"cleared_tool_results"`
+	ClearedToolTokens  int                 `json:"cleared_tool_tokens"`
+	Metrics            *CanonicalTurnStats `json:"-"`
 }
 
 // usageWire decodes the usage object with the record left as raw bytes, so a

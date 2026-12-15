@@ -12,9 +12,9 @@ import (
 
 // The context meter says how full the model's view is before older turns drop
 // out of it: "ctx 64%" in the status bar, the breakdown on /context, and one
-// line under the answer before a message would push turns out. Nothing is
-// summarised or compacted — GAIA keeps long conversations in memory and
-// documents, so this only makes the limit visible.
+// line under the answer before a message would push turns out. Within a long
+// turn the agent may move already-read tool results out of the prompt; one
+// line under the answer says so, since each stays readable.
 
 // contextNearFull is the fill at which the meter outranks the scroll hints.
 const contextNearFull = 80
@@ -30,6 +30,9 @@ type contextMeter struct {
 	warning string
 	// failure is why the agent's last answer came without a measurement.
 	failure string
+	// cleared says the turn moved tool results out of the prompt; it waits for
+	// the turn to settle, like warning.
+	cleared string
 }
 
 // capacity is what the model sees before history drops: the fixed prompt plus
@@ -88,13 +91,36 @@ func atRiskWarning(atRisk []string) string {
 		" out of the model's view. It stays saved, and GAIA can recall it if you ask."
 }
 
-// flushContextWarning puts a pending warning under the answer it followed.
-func (m *ChatModel) flushContextWarning() {
-	if m.ctxMeter.warning == "" {
-		return
+// takeClearedResults records the results a turn moved out of the prompt.
+func (m *ChatModel) takeClearedResults(results, tokens int) {
+	m.ctxMeter.cleared = clearedNotice(results, tokens)
+}
+
+func clearedNotice(results, tokens int) string {
+	if results <= 0 {
+		return ""
 	}
-	m.messages = append(m.messages, Message{Role: RoleStatus, Content: m.ctxMeter.warning})
-	m.ctxMeter.warning = ""
+	what, them := fmt.Sprintf("%d older tool results", results), "them"
+	if results == 1 {
+		what, them = "1 older tool result", "it"
+	}
+	size := ""
+	if tokens > 0 {
+		size = fmt.Sprintf(" (about %s tokens)", thousands(tokens))
+	}
+	return "Moved " + what + " out of the prompt" + size +
+		" to make room. GAIA can still read " + them + " back."
+}
+
+// flushContextWarning puts pending context notices under the answer they followed.
+func (m *ChatModel) flushContextWarning() {
+	for _, notice := range []*string{&m.ctxMeter.cleared, &m.ctxMeter.warning} {
+		if *notice == "" {
+			continue
+		}
+		m.messages = append(m.messages, Message{Role: RoleStatus, Content: *notice})
+		*notice = ""
+	}
 }
 
 // contextHint is the status-bar meter, ranked so a narrow bar drops it before
