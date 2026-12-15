@@ -1,6 +1,6 @@
 ---
 title: "Overview"
-description: "The GAIA C++17 agent framework — agent loop, tool registry, MCP client, and cross-platform stdio"
+description: "The GAIA C++17 agent framework — agent loop, tool registry, and MCP client over stdio and HTTP"
 icon: "code"
 ---
 
@@ -25,13 +25,13 @@ The GAIA C++17 framework is a native implementation of the core agent system. It
 
 - Agent execution loop with state machine (planning, tool execution, error recovery, completion)
 - Tool registry with `registerTool()` for defining agent capabilities
-- MCP client with cross-platform stdio transport
+- MCP client over stdio and Streamable HTTP
 - JSON response parsing with multi-strategy fallback (code-block extraction, bracket matching, syntax fixing)
 - Console output with ANSI colors (`TerminalConsole`, `CleanConsole`) and silent mode (`SilentConsole`)
 - **Vision-language model (VLM) support** — `gaia::Image` + `processQuery(..., images)` overloads send images inline to OpenAI-compatible vision endpoints; see [API Reference](/cpp/api-reference#vision-language-models-vlm)
 
 <Info>
-The C++ framework focuses on the core agent loop and tool execution. The REST API server, RAG, and audio integrations are available in the [Python SDK](/quickstart); task-specific capabilities are provided through skills and connectors.
+The C++ framework also covers skills, document search, speech to text, image generation and an OpenAI-compatible server. Text to speech, speaker labels and the Claude provider are only in the [Python SDK](/quickstart); see the [comparison](#comparison-with-gaia-python-sdk).
 </Info>
 
 ---
@@ -60,7 +60,7 @@ flowchart TD
 1. User query enters `agent.processQuery()`
 2. Agent composes a system prompt (tool descriptions + response format) and sends it to the LLM via HTTP
 3. LLM returns a JSON plan with tool calls
-4. Agent executes each tool — either a locally registered C++ callback or a remote MCP tool via JSON-RPC 2.0 over stdio
+4. Agent executes each tool — either a locally registered C++ callback or a remote MCP tool via JSON-RPC 2.0 over stdio or Streamable HTTP
 5. Tool results feed back to the LLM for further reasoning
 6. Loop repeats until the LLM produces a final answer or the step limit is reached
 
@@ -318,7 +318,7 @@ cpp/
     agent.h                 # Core Agent class (processQuery, MCP connect)
     types.h                 # AgentConfig, Message, ToolInfo, ParsedResponse
     tool_registry.h         # Tool registration and execution
-    mcp_client.h            # MCP JSON-RPC client (stdio transport)
+    mcp_client.h            # MCP JSON-RPC client (stdio and Streamable HTTP)
     mcp_registry.h          # Resolves MCP server ids from ~/.gaia/mcp_servers.json
     json_utils.h            # JSON extraction with multi-strategy fallback
     console.h               # TerminalConsole / SilentConsole output handlers
@@ -372,13 +372,16 @@ cpp/
 |---------|--------|-------|
 | Agent loop (plan, tool, answer) | Yes | Yes |
 | Tool registration | Yes | Yes |
-| MCP client (stdio) | Yes | Yes |
+| MCP client | Yes (a server in a config file: stdio only) | Yes (stdio and Streamable HTTP) |
 | JSON parsing with fallbacks | Yes | Yes |
 | OpenAI-compatible LLM backend | Yes | Yes |
-| Multiple LLM providers (Claude, OpenAI) | Yes | Planned |
-| Task-specific capabilities via skills and connectors | Yes | `SKILL.md` parsing + skill sets (loader not shipped) |
-| REST API server | Yes | `gaia-bash` only |
-| Audio / RAG / Stable Diffusion | Yes | — |
+| Claude provider | Yes | Python-only |
+| OpenAI-compatible server | Yes (`gaia api`) | Yes (`gaiacpp serve`, or `gaia/api_server.h`) |
+| Skills (`SKILL.md`) | Yes | Yes (`gaia/skill_library.h`) |
+| Document Q&A (RAG) | Yes | Yes (`gaia/document_index.h`: keyword, or hybrid with an embedding model) |
+| Speech to text | Yes | Yes (`transcribe_audio`, through Lemonade) |
+| Image generation (Stable Diffusion) | Yes | Yes (`generate_image`, through Lemonade) |
+| Text to speech, speaker labels | Yes | Python-only |
 
 ---
 

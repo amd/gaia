@@ -4,7 +4,7 @@ description: "The architecture of gaiacpp and the gaia_core library: the parts, 
 icon: "diagram-project"
 ---
 
-`gaiacpp` is a thin product layer on the `gaia_core` C++ library. The library runs the agent loop, talks to the model, holds the tools and approvals, and keeps the conversation inside the model's window; `gaiacpp` adds the system prompt, about 40 tools, folder confinement and checks on the model's answers. Everything here applies to an agent you build on the library too, except where it says gaiacpp.
+`gaiacpp` is a thin product layer on the `gaia_core` C++ library. The library runs the agent loop, talks to the model, holds the tools and approvals, and keeps the conversation inside the model's window; `gaiacpp` adds the system prompt, its tools, folder confinement and checks on the model's answers. Everything here applies to an agent you build on the library too, except where it says gaiacpp.
 
 ## The parts
 
@@ -140,7 +140,7 @@ The window is the one the server says the model is loaded with, when that is lar
 - **Folders.** File, git and shell tools are confined to the working folder and `--allow-dir` folders. A link that leads outside counts as outside. See [Where the agent may work](/cpp/gaia-agent#where-the-agent-may-work).
 - **The shell check reads a command before it runs** and refuses one that names a place outside the folders, or goes online with `--no-web`. **It is not a sandbox.** A command whose effect can't be read from its words (`python`, a script, `make`, most `git`) is unchecked: it asks a person, and once approved it can do anything the user can. Headless modes refuse it unless `--full-access` is given.
 - **Secrets** in tool output are masked before the model or a log sees them, and credential files are refused by name. This is a backstop: a shell command that prints a credential file is not refused.
-- **`alwaysAllow` trusts the server** to name its tools honestly. A saved "always" for an MCP tool is kept under its server and the tool's own name (`mcpGrantKey`), so a second server can't inherit it through a colliding `mcp_<server>_<tool>` name.
+- **`alwaysAllow` trusts the server** to name its tools honestly. It is the only standing approval an MCP tool can have: an "always" answer on an MCP tool's card allows that one call and is never saved, so a second server can't inherit it through a colliding `mcp_<server>_<tool>` name.
 - **Outside JSON is depth-limited.** Model replies, tool arguments, MCP messages, requests to `serve`, `--mcp` and `--stdio`, session files, the automations outbox and stored skill corrections are refused past 256 levels of nesting (config files past 64) before anything recurses into them, so a hostile payload can't overflow the stack.
 - **`serve` runs every tool unasked,** so it requires a key, binds loopback and refuses other origins and hosts.
 

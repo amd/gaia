@@ -9,11 +9,11 @@ icon: "rocket"
 - **Native performance** — compiled binary, no interpreter overhead
 - **Easy integration** — add to any CMake project via FetchContent, git submodule, or find_package ([Integration Guide](/cpp/integration))
 - **Any LLM backend** — works with [Lemonade](https://lemonade-server.ai), llama.cpp, Ollama, vLLM, or any OpenAI-compatible server, with an API key or without ([details](/cpp/integration#using-alternative-llm-backends))
-- **Full MCP support** — connects to any MCP server via stdio transport
+- **Full MCP support** — connects to any MCP server over stdio or Streamable HTTP
 - **Full agent loop** — planning, tool execution, error recovery, multi-step plans
 
 <Info>
-**Source Code:** [`cpp/`](https://github.com/amd/gaia/tree/main/cpp) in the GAIA repository. The C++ framework focuses on the core agent loop and tool execution. The REST API server, RAG, and audio integrations are available in the [Python SDK](/quickstart); task-specific capabilities are provided through skills and connectors.
+**Source Code:** [`cpp/`](https://github.com/amd/gaia/tree/main/cpp) in the GAIA repository. The C++ framework also covers skills, document search, speech to text, image generation and an OpenAI-compatible server. Text to speech, speaker labels and the Claude provider are only in the [Python SDK](/quickstart); see the [comparison](/cpp/overview#comparison-with-gaia-python-sdk).
 </Info>
 
 ---
@@ -66,11 +66,19 @@ icon: "rocket"
   </Step>
 
   <Step title="Start an LLM server">
-    The agent connects to any OpenAI-compatible LLM server at `http://localhost:13305/api/v1` by default. The recommended backend is [Lemonade Server](https://lemonade-server.ai) (optimized for AMD hardware), which `gaia daemon` starts and supervises in the background:
+    The agent connects to any OpenAI-compatible LLM server at `http://localhost:13305/api/v1` by default. The recommended backend is [Lemonade Server](https://lemonade-server.ai) (optimized for AMD hardware). Open the Lemonade Server you installed in [Setup](/cpp/setup); the server runs in the background, so your terminal stays free.
+
+    - **Windows:** click the Lemonade tray icon, or search "Lemonade" in the Start menu.
+    - **Linux:** `systemctl --user start lemond`
+    - **macOS:** open the Lemonade app from Applications.
+
+    Check that it answers:
 
     ```bash
-    gaia daemon start
+    curl http://localhost:13305/api/v1/health
     ```
+
+    The GAIA apps run a model server of their own on another port. These demos don't use it.
 
     <Note>
     **Not using Lemonade?** Any OpenAI-compatible server works — llama.cpp, Ollama, vLLM, or a hosted endpoint (name the variable that holds its key in `AgentConfig::apiKeyEnv`). Just set `AgentConfig::baseUrl` and `AgentConfig::modelId`. See the [Integration Guide](/cpp/integration#using-alternative-llm-backends) for configuration examples.

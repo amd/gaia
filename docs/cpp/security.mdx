@@ -210,6 +210,7 @@ enum class ToolConfirmResult {
     ALLOW_ONCE,    // Execute this one call; ask again next time
     ALWAYS_ALLOW,  // Execute and remember the permission (see below)
     DENY,          // Reject this call; return an error to the LLM
+    UNATTENDED,    // Nobody could be asked, or nobody answered: not run, and not remembered as declined
 };
 
 using ToolConfirmCallback =

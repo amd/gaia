@@ -837,7 +837,8 @@ Unknown top-level keys are ignored, and `servers` is accepted as an alias for
 
 Everything that cannot produce a launchable config throws `MCPRegistryError` naming the
 id, the paths searched, and the ids that *are* available: a missing file, malformed JSON,
-an unknown id, an entry marked `"disabled": true`, or a non-stdio `type`. An agent
+an unknown id, an entry marked `"disabled": true`, or a `type` other than `stdio`, `http` or
+`streamable-http`. An agent
 silently losing its MCP tools is worse than one that refuses to start.
 
 An env or header value of `{"$keyring": "<service>:<name>"}`, the reference

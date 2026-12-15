@@ -503,10 +503,10 @@ That is the entire API surface. No embeddings endpoint, no streaming (unless `cf
   </Tab>
 
   <Tab title="Lemonade (default)">
-    [Lemonade Server](https://lemonade-server.ai) is the default backend, optimized for AMD Ryzen AI NPU and GPU acceleration. `gaia daemon` starts and supervises it for you in the background.
+    [Lemonade Server](https://lemonade-server.ai) is the default backend, optimized for AMD Ryzen AI NPU and GPU acceleration. Start the one you installed: from its tray icon or the Start menu on Windows, with `systemctl --user start lemond` on Linux, or from Applications on macOS. Then check that it answers:
 
     ```bash
-    gaia daemon start
+    curl http://localhost:13305/api/v1/health
     ```
 
     ```cpp

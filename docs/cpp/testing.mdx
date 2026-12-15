@@ -19,7 +19,7 @@ Both suites use [Google Test](https://github.com/google/googletest) (fetched aut
 
 ## Unit Tests
 
-Unit tests are built by default and run without an LLM server. `tests_mock` is built from 64 test files under `cpp/tests/`; these are the main ones:
+Unit tests are built by default and run without an LLM server. `tests_mock` is built from the test files under `cpp/tests/`; these are the main ones:
 
 | Module | Test file | What it covers |
 |--------|-----------|----------------|
@@ -175,9 +175,9 @@ This produces the `tests_integration` binary alongside the unit test binary.
 
 ### Running Integration Tests
 
-1. Start an LLM server with the Qwen model loaded. Gemma must also be downloaded for the native tool-calling tests; those tests load it as needed. `gaia daemon` starts and supervises the server in the background, so the same terminal stays free for the test run:
+1. Start an LLM server with the Qwen model loaded. Gemma must also be downloaded for the native tool-calling tests; those tests load it as needed. Start Lemonade from its tray icon or the Start menu, then check that it answers:
    ```bat
-   gaia daemon start
+   curl http://localhost:13305/api/v1/health
    ```
 
 2. Set environment variables (optional — defaults shown):
@@ -208,7 +208,7 @@ The C++ CI workflow (`.github/workflows/build_cpp.yml`) runs these jobs when a c
 
 | Job | Runs on | What it validates |
 |-----|---------|-------------------|
-| **Build & Test** | Ubuntu + Windows (cloud) | CMake build + unit tests + the `gaiacpp` chaos test |
+| **Build & Test** | Ubuntu + Windows + macOS (cloud) | CMake build + unit tests + the `gaiacpp` chaos test |
 | **Install Test** | Ubuntu + Windows (cloud) | `cmake --install` + `find_package` round-trip |
 | **Shared Library** | Ubuntu + Windows (cloud) | `BUILD_SHARED_LIBS=ON` compiles cleanly |
 | **Integration Tests** | STX hardware (self-hosted) | Full stack: LLM + MCP + WiFi + Health |
