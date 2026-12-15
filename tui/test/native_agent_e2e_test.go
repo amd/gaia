@@ -178,7 +178,23 @@ func (s *ownServer) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	message := map[string]any{"role": "assistant", "content": "Hello from GAIA's own server."}
 	finish := "stop"
-	if asked >= 0 && tried {
+	usage := map[string]int{"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18}
+	if read, ok := logsRead(body.Messages); ok {
+		// A long turn: one big read per step, reported as a full prompt.
+		usage = map[string]int{"prompt_tokens": 4000, "completion_tokens": 6, "total_tokens": 4006}
+		if read < readManyLogs {
+			args, _ := json.Marshal(map[string]string{"path": fmt.Sprintf("log%d.txt", read+1)})
+			call := map[string]any{"id": fmt.Sprintf("call_read_%d", read+1), "type": "function",
+				"function": map[string]any{"name": "file_read", "arguments": string(args)}}
+			if body.Stream {
+				call["index"] = 0
+			}
+			message = map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{call}}
+			finish = "tool_calls"
+		} else {
+			message["content"] = "All four logs read."
+		}
+	} else if asked >= 0 && tried {
 		message["content"] = "The write was tried."
 	} else if asked >= 0 {
 		args, _ := json.Marshal(map[string]string{"path": target, "content": "from gaiacpp"})
@@ -190,7 +206,6 @@ func (s *ownServer) chat(w http.ResponseWriter, r *http.Request) {
 		message = map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{call}}
 		finish = "tool_calls"
 	}
-	usage := map[string]int{"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18}
 	if !body.Stream {
 		json.NewEncoder(w).Encode(map[string]any{"id": "chatcmpl-own", "object": "chat.completion", "model": body.Model,
 			"choices": []any{map[string]any{"index": 0, "finish_reason": finish, "message": message}}, "usage": usage})
@@ -207,6 +222,24 @@ func (s *ownServer) chat(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "data: %s\n\n", chunk)
 	}
 	io.WriteString(w, "data: [DONE]\n\n")
+}
+
+// readManyLogs is how many files the "read-the-logs" turn reads, one per step.
+const readManyLogs = 4
+
+// logsRead reports whether this request is the "read-the-logs" turn, and how
+// many of its reads have come back.
+func logsRead(messages []chatMessage) (int, bool) {
+	asked, read := -1, 0
+	for i, m := range messages {
+		if m.Role == "user" && strings.Contains(fmt.Sprint(m.Content), "read-the-logs") {
+			asked, read = i, 0
+		}
+		if asked >= 0 && i > asked && m.Role == "tool" {
+			read++
+		}
+	}
+	return read, asked >= 0
 }
 
 // say types a chat message and sends it.
@@ -240,6 +273,39 @@ func writeGaiaRecord(t *testing.T, s *ownServer) {
 	if err := os.WriteFile(filepath.Join(home, ".gaia", "config.json"), config, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// startNativeTUI launches the terminal UI on the gaiacpp in programs, working
+// in work, with server known only from GAIA's own record.
+func startNativeTUI(t *testing.T, programs, work string, server *ownServer) *liveTUI {
+	t.Helper()
+	return startLiveTUIWith(t, func(root.FlagshipModel) root.FlagshipModel {
+		path := programs
+		if runtime.GOOS == "windows" {
+			path += string(os.PathListSeparator) + filepath.Join(os.Getenv("SystemRoot"), "System32")
+		} else {
+			path += string(os.PathListSeparator) + "/usr/bin" + string(os.PathListSeparator) + "/bin"
+		}
+		t.Setenv("PATH", path)
+		t.Chdir(work)
+		// Nothing names the server: not the harness's stub, not a key.
+		for _, name := range []string{"LEMONADE_BASE_URL", "LEMONADE_API_KEY", "GAIA_BASE_URL", "GAIA_API_KEY", "GAIA_HOME", "GAIA_CONFIG_FILE"} {
+			t.Setenv(name, "")
+			os.Unsetenv(name)
+		}
+		// The whole agent on every runner: automatic features would make a small one run Light.
+		t.Setenv("GAIA_HARNESS_RAM_GB", "64")
+		writeGaiaRecord(t, server)
+
+		cat, _, err := catalog.ForFlagship(catalog.NativeAgentBinary)
+		if err != nil {
+			t.Fatalf("selecting gaiacpp: %v", err)
+		}
+		agent := cat.Get(catalog.FlagshipID)
+		return root.NewFlagshipModel(*agent, false).WithCatalog(cat).
+			WithLocalPreflight(preflight.LocalOptions{Binary: agent.BinaryPath}).
+			WithPreflight(nil, preflight.Options{ReadyHold: time.Millisecond})
+	})
 }
 
 // The real gaiacpp as the terminal UI's agent on an installed GAIA: no address
@@ -276,34 +342,7 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside.txt")
 	server.writeOutside(outside)
 
-	tui := startLiveTUIWith(t, func(root.FlagshipModel) root.FlagshipModel {
-		path := programs
-		if runtime.GOOS == "windows" {
-			path += string(os.PathListSeparator) + filepath.Join(os.Getenv("SystemRoot"), "System32")
-		} else {
-			path += string(os.PathListSeparator) + "/usr/bin" + string(os.PathListSeparator) + "/bin"
-		}
-		t.Setenv("PATH", path)
-		t.Chdir(work)
-		// Nothing names the server: not the harness's stub, not a key.
-		for _, name := range []string{"LEMONADE_BASE_URL", "LEMONADE_API_KEY", "GAIA_BASE_URL", "GAIA_API_KEY", "GAIA_HOME", "GAIA_CONFIG_FILE"} {
-			t.Setenv(name, "")
-			os.Unsetenv(name)
-		}
-		// The whole agent on every runner: automatic features would make a small one run Light.
-		t.Setenv("GAIA_HARNESS_RAM_GB", "64")
-		writeGaiaRecord(t, server)
-
-		cat, _, err := catalog.ForFlagship(catalog.NativeAgentBinary)
-		if err != nil {
-			t.Fatalf("selecting gaiacpp: %v", err)
-		}
-		agent := cat.Get(catalog.FlagshipID)
-		return root.NewFlagshipModel(*agent, false).WithCatalog(cat).
-			WithLocalPreflight(preflight.LocalOptions{Binary: agent.BinaryPath}).
-			WithPreflight(nil, preflight.Options{ReadyHold: time.Millisecond})
-	})
-
+	tui := startNativeTUI(t, programs, work, server)
 	tui.call(http.MethodPost, "/resize", map[string]any{"cols": 120, "rows": 46})
 	tui.waitFor(map[string]any{"state": map[string]any{"view": control.ViewChat}})
 	tui.waitFor(map[string]any{"contains": "Ask anything"})
@@ -350,5 +389,50 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(t *testing.T) {
 	written, err := os.ReadFile(outside)
 	if err != nil || string(written) != "from gaiacpp" {
 		t.Fatalf("after both prompts were allowed, %s holds %q (%v)", outside, written, err)
+	}
+}
+
+// On a long local turn gaiacpp moves already-read results out of the prompt,
+// and the terminal UI says so under the answer.
+func TestNativeAgentSaysWhenItMovedResultsOutOfThePrompt(t *testing.T) {
+	native := realNativeAgent(t)
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	programs := t.TempDir()
+	copyProgram(t, native, filepath.Join(programs, catalog.NativeAgentBinary+suffix))
+
+	work := t.TempDir()
+	for i := 1; i <= readManyLogs; i++ {
+		var log strings.Builder
+		for line := 1; line <= 120; line++ {
+			fmt.Fprintf(&log, "%02d:%02d worker %d handled request %d\n", line/60, line%60, i, line)
+		}
+		if err := os.WriteFile(filepath.Join(work, fmt.Sprintf("log%d.txt", i)), []byte(log.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Low limits, so four small reads are enough to move the oldest out.
+	t.Setenv("GAIA_CONTEXT_EVICTION", "on")
+	t.Setenv("GAIA_EVICT_THRESHOLD", "1000")
+	t.Setenv("GAIA_EVICT_MIN_BATCH", "100")
+	t.Setenv("GAIA_EVICT_KEEP", "1")
+
+	server := startOwnServer(t)
+	tui := startNativeTUI(t, programs, work, server)
+	tui.call(http.MethodPost, "/resize", map[string]any{"cols": 120, "rows": 46})
+	tui.waitFor(map[string]any{"state": map[string]any{"view": control.ViewChat}})
+	tui.waitFor(map[string]any{"contains": "Ask anything"})
+
+	tui.say("read-the-logs and tell me what you find")
+	tui.waitFor(map[string]any{"contains": "All four logs read."})
+	tui.waitFor(map[string]any{"contains": "out of the prompt"})
+	screen := tui.screen()
+	if !regexp.MustCompile(`Moved \d+ older tool results? out of the prompt \(about [\d.k]+ tokens\) to make room`).MatchString(screen) {
+		t.Errorf("the notice does not say what moved:\n%s", screen)
+	}
+	if strings.Index(screen, "All four logs read.") > strings.Index(screen, "out of the prompt") {
+		t.Errorf("the notice should follow the answer:\n%s", screen)
 	}
 }

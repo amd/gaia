@@ -269,6 +269,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		}
 		usage := event.CanonicalUsageOf(e)
 		m.takeFinalContext(e)
+		m.takeClearedResults(usage.ClearedToolResults, usage.ClearedToolTokens)
 		// ttft is the BACKEND's own measurement or nothing — see
 		// CanonicalUsage. The client used to stamp it when the first token
 		// reached the screen, which on a multi-step turn is the time the agent
