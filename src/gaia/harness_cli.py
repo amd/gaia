@@ -178,19 +178,6 @@ def passed_switch_names(args) -> List[str]:
     return list(dict.fromkeys(name for name, _ in _passed_switches(args)))
 
 
-def conflicting_print_flags(args) -> Optional[str]:
-    """Why two of the flags given can't both apply, if two can't."""
-    if (
-        args.print_time_limit is not None
-        and "--max-turn-seconds" in passed_switch_names(args)
-    ):
-        return (
-            "--time-limit and --max-turn-seconds set the same limit: gaia -p "
-            "hands --time-limit to gaiacpp as --max-turn-seconds. Pass one."
-        )
-    return None
-
-
 def _settings_file_names_server(path: str) -> bool:
     """Whether settings file *path* picks the run's model server."""
     try:
@@ -345,8 +332,8 @@ def print_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
     if args.print_allowed_tools:
         argv += ["--allowed-tools", ",".join(args.print_allowed_tools)]
     if args.print_time_limit is not None:
-        # gaia -p's limit is for the one turn a -p run is, as gaiacpp's is.
-        argv += ["--max-turn-seconds", str(args.print_time_limit)]
+        # The soft limit the model is told of; --max-turn-seconds is the hard stop.
+        argv += ["--time-limit", str(args.print_time_limit)]
     if args.print_max_turn_tokens is not None:
         argv += ["--max-turn-tokens", str(args.print_max_turn_tokens)]
     if args.print_output_format:
