@@ -1166,7 +1166,10 @@ class DelegateToolsMixin:
             records.append(record)
             counts[record["status"]] += 1
             evidence = record.get("evidence") or {}
-            if any(k in evidence for k in ("unmatched", "unread", "unlooked_absence")):
+            if any(
+                k in evidence
+                for k in ("unmatched", "unread", "unlooked_absence", "unquoted")
+            ):
                 unconfirmed += 1
             for key in total:
                 total[key] += usage[key]
@@ -1223,8 +1226,9 @@ class DelegateToolsMixin:
                 "a quote in evidence.unmatched is not in the file named beside it, "
                 "a path in evidence.unread was never read or searched, and "
                 "evidence.unlooked_absence is a claim that something is absent made "
-                "without looking. Do not rely on those parts: check them yourself "
-                "or tell the user they are unconfirmed."
+                "without looking, and evidence.unquoted is an answer that quotes none "
+                "of its files. Do not rely on those parts: check them yourself or "
+                "tell the user they are unconfirmed."
             )
         if failed:
             advice.append(
@@ -1517,12 +1521,18 @@ _READ_TOOLS = {"read_file": "file_path"}
 #: lists it and looks inside no file.
 _SEARCH_TOOLS = {"search_file_content": "directory"}
 _UPPER_TO_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
+# A model quoting a quote swaps its inner marks, so every quote mark compares as '.
+_FOLD_MAP = {
+    **_UPPER_TO_LOWER,
+    **{ord(m): ord("'") for m in '"\u2018\u2019\u201c\u201d'},
+}
 _WHITE_SPACE = " \t\r\n\f\v"
 
 
 def _fold(text: str) -> str:
     """How a quote and a file are compared: each run of white space is one
-    space, ASCII letters are lower case, and nothing leads or trails."""
+    space, ASCII letters are lower case, every quote mark is ', and nothing
+    leads or trails."""
     out: List[str] = []
     word: List[str] = []
     for ch in text:
@@ -1534,7 +1544,7 @@ def _fold(text: str) -> str:
         word.append(ch)
     if word:
         out.append("".join(word))
-    return " ".join(out).translate(_UPPER_TO_LOWER)
+    return " ".join(out).translate(_FOLD_MAP)
 
 
 def _quotes_in(line: str) -> List[str]:
@@ -1644,9 +1654,10 @@ def check_helper_evidence(
 
     A quote on a line that names a file must be in that file; each path the
     helper was given must have been read or searched; "not found" needs a look
-    first. Returns ``{"quotes", "matched"}``, and ``"unmatched"``, ``"unread"``
-    and ``"unlooked_absence"`` for what it could not confirm. *assigned* are
-    the task's paths, resolved; *calls* come from :func:`_helper_calls`.
+    first. Returns ``{"quotes", "matched"}``, and ``"unmatched"``, ``"unread"``,
+    ``"unlooked_absence"`` and ``"unquoted"`` for what it could not confirm.
+    *assigned* are the task's paths, resolved; *calls* come from
+    :func:`_helper_calls`.
     """
 
     def full(path: Any) -> Optional[str]:
@@ -1748,6 +1759,16 @@ def check_helper_evidence(
     said = answer.translate(_UPPER_TO_LOWER).replace("\u2019", "'")
     absence = any(phrase in said for phrase in ABSENCE_PHRASES)
 
+    # An answer about given files that quotes none of them leaves nothing to confirm.
+    file_names = [_fold(name) for name in by_name]
+    cited = any(
+        quote
+        and not any(n in quote for n in file_names)
+        and not (" " not in quote and ("/" in quote or "\\" in quote))
+        for line in _evidence_lines(answer)
+        for quote in (_fold(raw) for raw in _quotes_in(line))
+    )
+
     out: Dict[str, Any] = {"quotes": quotes, "matched": matched}
     if unmatched:
         out["unmatched"] = unmatched
@@ -1755,6 +1776,8 @@ def check_helper_evidence(
         out["unread"] = unread
     if absence and ((not read and not searched) or not_looked):
         out["unlooked_absence"] = True
+    if not cited and not absence and assigned and answer.strip():
+        out["unquoted"] = True
     return out
 
 

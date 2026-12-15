@@ -251,7 +251,7 @@ def test_conclusions_come_back_with_the_contracted_shape(work):
                 continue
             if f"owner of {name}" not in text:
                 return _call("read_file", {"file_path": str(work / f"{name}.txt")})
-            return _answer(f"Owner of {name}.txt: Ada")
+            return _answer(f'{name}.txt: "owner of {name} is Ada"')
         raise AssertionError("unrouted request")
 
     parent = _parent(work)
@@ -1735,6 +1735,21 @@ def test_a_quote_beside_its_file_is_looked_up_there(work):
     }
 
 
+def test_a_quote_whose_inner_quote_marks_were_swapped_still_matches(work):
+    notes = work / "notes.md"
+    notes.write_text(
+        'She said \u201cship it on Friday\u201d and "test it first".\n',
+        encoding="utf-8",
+    )
+    e = check_helper_evidence(
+        "notes.md: \"She said 'ship it on Friday' and 'test it first'.\"\n"
+        "notes.md: \"She said 'ship it on Monday' and 'test it first'.\"",
+        [str(notes)],
+        [_read(notes)],
+    )
+    assert e["quotes"] == 2 and e["matched"] == 1, e
+
+
 def test_spacing_case_and_left_out_middles_still_match(work):
     notes = work / "notes.md"
     notes.write_text(
@@ -1804,6 +1819,22 @@ def test_a_long_unread_list_ends_with_how_many_more(work):
     e = check_helper_evidence("Done.", given, [])
     assert len(e["unread"]) == EVIDENCE_LISTED + 1
     assert e["unread"][-1] == "and 2 more"
+
+
+def test_an_answer_about_given_files_that_quotes_none_is_unconfirmed(work):
+    a = work / "lumen.md"
+    a.write_text("Rating: 4 of 5\nRenewal due in March\n")
+    assert check_helper_evidence("lumen | 4 | March", [str(a)], [_read(a)])["unquoted"]
+    assert check_helper_evidence(
+        "`lumen.md`: rating 4, renewal in March", [str(a)], [_read(a)]
+    )["unquoted"], "the file's own name in quotes is not a quote from it"
+    assert "unquoted" not in check_helper_evidence(
+        'lumen.md: "Rating: 4"', [str(a)], [_read(a)]
+    )
+    assert "unquoted" not in check_helper_evidence("lumen | 4 | March", [], [])
+    assert "unquoted" not in check_helper_evidence(
+        "A renewal date was not found.", [str(a)], [_read(a)]
+    )
 
 
 def test_saying_something_is_absent_needs_a_look_first(work):

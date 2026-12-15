@@ -495,6 +495,33 @@ TEST(HelperEvidence, AQuoteOfAWebPageMatchesItsTextAsWellAsItsMarkup) {
     EXPECT_EQ(e["unmatched"].size(), 1u) << "a sentence in neither the markup nor the text is still caught";
 }
 
+TEST(HelperEvidence, AQuoteOfAPagesTitleMatchesWithItsEntitiesDecoded) {
+    Workdir w;
+    const std::string page = writeFile(w.path, "minutes.html",
+                                       "<html><head><title>Web Payments Working Group &ndash; 31 July 2025</title>"
+                                       "</head><body><p>Agenda</p></body></html>\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}};
+    const json e = checkHelperEvidence("minutes.html: \"Web Payments Working Group \xE2\x80\x93 31 July 2025\"", {page},
+                                       calls, "");
+    EXPECT_EQ(e["quotes"], 1) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << "the text drops <head>, so the title is found in the page as written" << e.dump();
+}
+
+TEST(HelperEvidence, AQuoteWhoseInnerQuoteMarksWereSwappedStillMatches) {
+    Workdir w;
+    const std::string page =
+        writeFile(w.path, "minutes.html", "<p>We'll try to fix the issue raised today &quot;the poisoning attack&quot;</p>\n");
+    const std::string notes = writeFile(w.path, "notes.md", "She said \xE2\x80\x9Cship it on Friday\xE2\x80\x9D and left.\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}, {"file_read", {{"path", notes}}, true}};
+    const json e = checkHelperEvidence(
+        "minutes.html: \"We'll try to fix the issue raised today 'the poisoning attack'\"\n"
+        "notes.md: \"She said 'ship it on Friday' and left.\"\n"
+        "notes.md: \"She said 'ship it on Monday' and left.\"",
+        {page, notes}, calls, "");
+    EXPECT_EQ(e["quotes"], 3) << e.dump();
+    EXPECT_EQ(e["matched"], 2) << "a swapped quote mark is no difference; a changed word still is" << e.dump();
+}
+
 TEST(HelperEvidence, AGivenFileNeverReadIsListedAndSoIsAnUnlookedAbsence) {
     Workdir w;
     const std::string a = writeFile(w.path, "a.md", "alpha\n");
@@ -514,6 +541,22 @@ TEST(HelperEvidence, AGivenFileNeverReadIsListedAndSoIsAnUnlookedAbsence) {
     e = checkHelperEvidence("No mention of budgets.", {a, b}, searched, "");
     EXPECT_FALSE(e.contains("unread")) << "a content search over the folder reached both files";
     EXPECT_FALSE(e.contains("unlooked_absence"));
+}
+
+TEST(HelperEvidence, AnAnswerAboutGivenFilesThatQuotesNoneIsUnconfirmed) {
+    Workdir w;
+    const std::string a = writeFile(w.path, "lumen.md", "Rating: 4 of 5\nRenewal due in March\n");
+    const std::vector<HelperCall> read = {{"file_read", {{"path", a}}, true}};
+    json e = checkHelperEvidence("lumen | 4 | March", {a}, read, "");
+    EXPECT_TRUE(e.value("unquoted", false)) << e.dump();
+    EXPECT_TRUE(evidenceUnconfirmed(e));
+    e = checkHelperEvidence("`lumen.md`: rating 4, renewal in March", {a}, read, "");
+    EXPECT_TRUE(e.value("unquoted", false)) << "the file's own name in quotes is not a quote from it";
+    e = checkHelperEvidence("lumen.md: \"Rating: 4\"", {a}, read, "");
+    EXPECT_FALSE(e.contains("unquoted")) << "a short quote still cites the file";
+    EXPECT_FALSE(checkHelperEvidence("lumen | 4 | March", {}, {}, "").contains("unquoted")) << "no files were given";
+    EXPECT_FALSE(checkHelperEvidence("A renewal date was not found.", {a}, read, "").contains("unquoted"))
+        << "an absence after a look is judged by the absence check";
 }
 
 TEST(HelperEvidence, AQuoteFromAUtf16FileIsMatchedAgainstTheDecodedText) {
@@ -578,6 +621,32 @@ TEST(DelegateTask, AHelperWhoseQuoteIsNotInItsFileIsAskedAgainOnce) {
     EXPECT_FALSE(evidenceUnconfirmed(rec["evidence"])) << rec.dump(2);
     EXPECT_EQ(rec["evidence"]["first"]["unmatched"], json::array({"Owner: Somebody Invented"})) << rec.dump(2);
     EXPECT_EQ(r["summary"].get<std::string>().find("unconfirmed"), std::string::npos);
+}
+
+TEST(DelegateTask, AHelperThatQuotesNothingIsAskedOnceToQuote) {
+    Workdir w;
+    const std::string notes = writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\n");
+    std::atomic<int> askedToQuote{0};
+    RoutedServer server([&](const json& body) {
+        const std::string last = contentOf(body["messages"].back());
+        if (last.find("You quoted nothing from the files.") != std::string::npos) {
+            ++askedToQuote;
+            return RoutedServer::Reply{answer("notes_01.md: \"Owner: Diego Alvarez\"")};
+        }
+        if (last.find("notes_01.md") != std::string::npos && body["messages"].size() <= 3) {
+            return RoutedServer::Reply{call("file_read", {{"path", notes}})};
+        }
+        return RoutedServer::Reply{answer("notes_01.md: owner is Diego Alvarez")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    const json r = delegate(
+        agent, {{"tasks", json::array({{{"task", "Who owns it?"}, {"paths", json::array({notes})}}})}});
+    ASSERT_EQ(r["helpers"].size(), 1u) << r.dump(2);
+    const json& rec = r["helpers"][0];
+    EXPECT_EQ(askedToQuote.load(), 1);
+    EXPECT_TRUE(rec["evidence"].value("asked_again", false)) << rec.dump(2);
+    EXPECT_TRUE(rec["evidence"]["first"].value("unquoted", false)) << rec.dump(2);
+    EXPECT_FALSE(evidenceUnconfirmed(rec["evidence"])) << rec.dump(2);
 }
 
 TEST(DelegateTask, AHelperStillUnconfirmedIsCountedAndTheAgentWarned) {

@@ -116,19 +116,30 @@ const char* const kAbsencePhrases[] = {
 bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; }
 
 // How a quote and a file are compared: each run of white space is one space, ASCII letters are
-// lower case, and nothing leads or trails.
+// lower case, every quote mark is ' (a model quoting a quote swaps its inner marks), and nothing
+// leads or trails.
 std::string fold(const std::string& text) {
     std::string out;
     out.reserve(text.size());
     bool pendingSpace = false;
-    for (char c : text) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
         if (isSpace(c)) {
             pendingSpace = !out.empty();
             continue;
         }
         if (pendingSpace) out.push_back(' ');
         pendingSpace = false;
-        out.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c);
+        // U+2018, U+2019, U+201C and U+201D: E2 80 98, 99, 9C, 9D.
+        if (c == '\xE2' && i + 2 < text.size() && text[i + 1] == '\x80' &&
+            (text[i + 2] == '\x98' || text[i + 2] == '\x99' || text[i + 2] == '\x9C' || text[i + 2] == '\x9D')) {
+            out.push_back('\'');
+            i += 2;
+        } else if (c == '"') {
+            out.push_back('\'');
+        } else {
+            out.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c);
+        }
     }
     return out;
 }
@@ -323,7 +334,10 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
         raw = decodeLegacyText(raw);
         std::string text = fold(raw);
         // A helper may quote a web page as it reads, without its tags and entities.
-        if (isHtmlPath(path)) text += "\x1f" + fold(WebTools::htmlToText(raw));
+        // Or as written with its entities decoded: htmlToText drops <head>, and so the page's <title>.
+        if (isHtmlPath(path)) {
+            text += "\x1f" + fold(WebTools::htmlToText(raw)) + "\x1f" + fold(WebTools::decodeEntities(raw));
+        }
         return texts.emplace(path, std::move(text)).first->second;
     };
 
@@ -395,16 +409,37 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
     const bool absence = std::any_of(std::begin(kAbsencePhrases), std::end(kAbsencePhrases),
                                      [&](const char* p) { return said.find(p) != std::string::npos; });
 
+    // An answer about given files that quotes none of them leaves the check nothing to confirm.
+    bool cited = false;
+    for (const auto& line : evidenceLines(answer)) {
+        for (const auto& raw : quotesIn(line)) {
+            const std::string quote = fold(unwrapQuote(raw));
+            if (quote.empty() || std::any_of(allNames.begin(), allNames.end(), [&](const std::string& n) {
+                    return quote.find(n) != std::string::npos;
+                })) {
+                continue;
+            }
+            if (quote.find(' ') == std::string::npos &&
+                (quote.find('/') != std::string::npos || quote.find('\\') != std::string::npos)) {
+                continue;
+            }
+            cited = true;
+            break;
+        }
+        if (cited) break;
+    }
+
     json out = {{"quotes", quotes}, {"matched", matched}};
     if (!unmatched.empty()) out["unmatched"] = unmatched;
     if (!unread.empty()) out["unread"] = unread;
     if (absence && ((read.empty() && searched.empty()) || notLooked > 0)) out["unlooked_absence"] = true;
+    if (!cited && !absence && !assigned.empty() && !detail::trim(answer).empty()) out["unquoted"] = true;
     return out;
 }
 
 bool evidenceUnconfirmed(const json& evidence) {
-    return evidence.is_object() &&
-           (evidence.contains("unmatched") || evidence.contains("unread") || evidence.contains("unlooked_absence"));
+    return evidence.is_object() && (evidence.contains("unmatched") || evidence.contains("unread") ||
+                                    evidence.contains("unlooked_absence") || evidence.contains("unquoted"));
 }
 
 // ---- HelperAgent ----
@@ -1126,9 +1161,7 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
                     const std::string first = detail::trim(stripReasoning(r.value("result", "")));
                     evidence = checkHelperEvidence(first, task.paths, calls, run->cwd, brief);
                     // One more go when the answer quotes words its files lack or says "not found" unlooked.
-                    if ((evidence.contains("unmatched") || evidence.contains("unlooked_absence") ||
-                         evidence.contains("unread")) &&
-                        !run->stop.load() && stopReason().empty()) {
+                    if (evidenceUnconfirmed(evidence) && !run->stop.load() && stopReason().empty()) {
                         std::string ask = "Your answer could not be confirmed against the files.";
                         if (evidence.contains("unmatched")) {
                             ask += " These quotes are not in the file named beside them: " +
@@ -1138,6 +1171,7 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
                         if (evidence.contains("unlooked_absence")) {
                             ask += " You said something is not there without searching for it.";
                         }
+                        if (evidence.contains("unquoted")) ask += " You quoted nothing from the files.";
                         ask += " Read the files again and give your whole answer again. " + std::string(kEvidenceBrief) +
                                " Keep it under " + std::to_string(run->answerChars) + " characters.";
                         const json again = helper.processQuery(ask, options_.helperMaxSteps);
@@ -1157,7 +1191,7 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
                         r = std::move(merged);
                         if (answered) {
                             json first = json::object();
-                            for (const char* k : {"unmatched", "unread", "unlooked_absence"}) {
+                            for (const char* k : {"unmatched", "unread", "unlooked_absence", "unquoted"}) {
                                 if (evidence.contains(k)) first[k] = evidence[k];
                             }
                             evidence = checkHelperEvidence(detail::trim(stripReasoning(r.value("result", ""))),
@@ -1508,8 +1542,9 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
         advice += std::string(advice.empty() ? "" : " ") +
                   "The evidence check could not confirm part of what a helper said: a quote in evidence.unmatched "
                   "is not in the file named beside it, a path in evidence.unread was never read or searched, and "
-                  "evidence.unlooked_absence is a claim that something is absent made without looking. Do not "
-                  "rely on those parts: check them yourself or tell the user they are unconfirmed.";
+                  "evidence.unlooked_absence is a claim that something is absent made without looking, and "
+                  "evidence.unquoted is an answer that quotes none of its files. Do not rely on those parts: check "
+                  "them yourself or tell the user they are unconfirmed.";
     }
     if (turnedAwayStill) {
         advice += std::string(advice.empty() ? "" : " ") +

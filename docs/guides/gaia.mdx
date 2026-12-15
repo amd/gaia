@@ -238,12 +238,13 @@ The result's own `status` is `success` only when every helper is `ok`, `partial`
 
 | `evidence` field | Meaning |
 |---|---|
-| `quotes`, `matched` | How many quotes stood on a line that names a file (up to 12, each at least 12 characters), and how many are in that file. Spacing and letter case are ignored, and `...` may stand for a left-out middle. |
+| `quotes`, `matched` | How many quotes stood on a line that names a file (up to 12, each at least 12 characters), and how many are in that file. Spacing, letter case and the kind of quote mark are ignored, and `...` may stand for a left-out middle. |
 | `unmatched` | Up to three quotes that are not in the file named beside them. |
 | `unread` | Up to three paths the task gave that the helper never read or searched, then how many more. |
 | `unlooked_absence` | The answer says something is "not found" (or similar) though the helper looked at nothing, or left a given path unopened. |
+| `unquoted` | The task gave files, but the answer quotes none of them (a file's name in quotes does not count), so nothing in it could be checked. |
 
-A helper with any of the last three counts in `summary` ("3 of 3 helpers finished, 1 with unconfirmed evidence."), and `advice` tells the agent to check those parts itself or say they are unconfirmed. The helper's `status` does not change.
+A helper with any of the last four counts in `summary` ("3 of 3 helpers finished, 1 with unconfirmed evidence."), and `advice` tells the agent to check those parts itself or say they are unconfirmed. The helper's `status` does not change.
 
 ### Tools that need your approval
 
