@@ -60,6 +60,7 @@
     "prepublishOnly": "npm run build",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:desktop": "vite build && playwright test -c desktop-e2e/playwright.config.ts",
     "test:visual": "vite build && playwright test -c visual/playwright.config.ts",
     "docs:shots": "vite build && playwright test -c visual/docs.playwright.config.ts",
     "test:rtl": "vite build && playwright test -c visual/playwright.config.ts visual/rtl.visual.ts --project=light",
