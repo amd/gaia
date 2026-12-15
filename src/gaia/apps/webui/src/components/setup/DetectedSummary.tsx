@@ -92,7 +92,7 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
                     {f.freeGb != null ? <Tech>{formatSize(f.freeGb)}</Tech> : unknown}
                 </Row>
                 <Row label={t('setup.found.software')}>
-                    {f.software.length ? <Tech>{f.software.join(' · ')}</Tech> : unknown}
+                    {f.gaia ? <Tech>GAIA {f.gaia}</Tech> : unknown}
                     {f.build && f.build !== 'release' && <span className="found-chip">{t(`setup.found.build.${f.build}`)}</span>}
                 </Row>
             </dl>

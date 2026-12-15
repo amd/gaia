@@ -83,3 +83,19 @@ def test_no_package_metadata_is_source(monkeypatch):
     monkeypatch.setattr(version, "get_git_hash", lambda **_kw: "")
     info = version.build_info()
     assert info["kind"] == "source" and info["commit"] is None
+
+
+def test_a_checkout_reports_its_own_version_not_another_installs(installed):
+    # An old install's metadata must not label newer checkout code as that release.
+    installed("0.24.1", None, where="/home/you/gaia/src/gaia/version.py")
+    info = version.build_info()
+    assert info["kind"] == "source"
+    assert info["version"] == version.__version__ != "0.24.1"
+    assert info["commit"] == "57d72c9a"
+
+
+def test_a_release_candidate_checkout_stays_a_source_build(installed, monkeypatch):
+    monkeypatch.setattr(version, "__version__", "0.28.1rc7")
+    installed("0.24.1", None, where="/home/you/gaia/src/gaia/version.py")
+    info = version.build_info()
+    assert info["kind"] == "source" and info["version"] == "0.28.1rc7"

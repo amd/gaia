@@ -98,8 +98,7 @@ def build_info() -> Dict[str, Optional[str]]:
     from importlib.metadata import distribution
 
     current = get_package_version()
-    rc = re.search(r"rc(\d+)$", current)
-    kind = "release_candidate" if rc else "release"
+    kind = "release"
     try:
         recorded = distribution("amd-gaia").read_text("direct_url.json")
     except PackageNotFoundError:
@@ -121,7 +120,12 @@ def build_info() -> Dict[str, Optional[str]]:
         kind = "source"
     commit = None
     if kind == "source":
+        # The metadata may belong to another install; a checkout's version is its own.
+        current = __version__
         commit = get_git_hash(cwd=str(Path(__file__).resolve().parent)) or None
+    rc = re.search(r"rc(\d+)$", current)
+    if rc and kind == "release":
+        kind = "release_candidate"
     return {
         "version": current,
         "kind": kind,

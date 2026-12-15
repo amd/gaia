@@ -1627,15 +1627,15 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         <div><dt>{t('setup.plan.runsOn')}</dt><dd><bdi>{chatEntry && isNpu(chatEntry) ? t('setup.checks.npu') : plan.gpu_name ?? hardware?.gpu_name ?? t('setup.plan.cpu')}</bdi></dd></div>
                                         <div><dt>{t('setup.plan.diskAfter')}</dt><dd><bdi dir="ltr">{totals(plan, selection).afterGb != null ? formatSize(Math.max(0, totals(plan, selection).afterGb as number)) : '—'}</bdi></dd></div>
                                     </dl>
-                                    <ul className="setup-reasons">
+                                    <div className="setup-card-lines">
                                         {chatEntry && (chatEntry.fits === false || (chatEntry.fits === true && chatEntry.tight)) && (
-                                            <li role="note">{tooBigText(chatEntry, t)}</li>
+                                            <p role="note">{tooBigText(chatEntry, t)}</p>
                                         )}
-                                        <li>{t(remoteServer ? 'setup.plan.why.privateRemote' : 'setup.plan.why.private')}</li>
-                                        {visionOffOnNpu(chatEntry) && <li>{t('setup.plan.why.noImagesNpu')}</li>}
-                                    </ul>
-                                    <details className="setup-disclosure">
-                                        <summary>{t('setup.plan.more')}</summary>
+                                        <p>{t(remoteServer ? 'setup.plan.why.privateRemote' : 'setup.plan.why.private')}</p>
+                                        {visionOffOnNpu(chatEntry) && <p>{t('setup.plan.why.noImagesNpu')}</p>}
+                                    </div>
+                                    <details className="setup-card-more">
+                                        <summary><ChevronRight size={14} className="setup-card-chevron" aria-hidden="true" />{t('setup.plan.more')}</summary>
                                         <ul className="setup-reasons">
                                             {!selection.chatChosen && <li>{t('setup.plan.why.evaluated')}</li>}
                                             {!selection.chatChosen && !remoteServer && plan.left_for_apps_gb != null && <li>{t('setup.plan.why.headroom', { left: formatFitGb(plan.left_for_apps_gb) })}</li>}
@@ -1658,11 +1658,11 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                             <input type="radio" name="setup-where" checked={where === 'gateway'} onChange={() => setWhere('gateway')} disabled={runGoing} aria-labelledby="setup-where-gateway" />
                                             <span id="setup-where-gateway">{t('setup.plan.gateway')}</span>
                                         </p>
-                                        <ul className="setup-reasons">
-                                            <li>{t('setup.plan.gatewayWhy.short')}</li>
-                                        </ul>
-                                        <details className="setup-disclosure">
-                                            <summary>{t('setup.plan.more')}</summary>
+                                        <div className="setup-card-lines">
+                                            <p>{t('setup.plan.gatewayWhy.short')}</p>
+                                        </div>
+                                        <details className="setup-card-more">
+                                            <summary><ChevronRight size={14} className="setup-card-chevron" aria-hidden="true" />{t('setup.plan.more')}</summary>
                                             <ul className="setup-reasons">
                                                 <li>{t('setup.plan.gatewayWhy.sent')}</li>
                                                 <li>{t('setup.plan.cloudWhy.stillLocal')}</li>
@@ -1680,11 +1680,11 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         ? <p className="setup-hint">{t('settings.privacy.localOnlyBlocked')}</p>
                                         : (
                                             <>
-                                                <ul className="setup-reasons">
-                                                    <li>{t('setup.plan.cloudWhy.key')}</li>
-                                                </ul>
-                                                <details className="setup-disclosure">
-                                                    <summary>{t('setup.plan.more')}</summary>
+                                                <div className="setup-card-lines">
+                                                    <p>{t('setup.plan.cloudWhy.key')}</p>
+                                                </div>
+                                                <details className="setup-card-more">
+                                                    <summary><ChevronRight size={14} className="setup-card-chevron" aria-hidden="true" />{t('setup.plan.more')}</summary>
                                                     <ul className="setup-reasons">
                                                         <li>{t('setup.plan.cloudWhy.sent')}</li>
                                                         <li>{t('setup.plan.cloudWhy.stillLocal')}</li>
