@@ -1312,3 +1312,36 @@ def test_an_unexpected_lookup_failure_is_not_read_as_signed_out(monkeypatch):
     monkeypatch.setattr(session_store, "origin_of", _broken)
     with pytest.raises(RuntimeError, match="session store is broken"):
         _Agent().browser_origin_is_authenticated("https://bank.example")
+
+
+def test_a_tab_still_loading_is_not_taken_for_a_closed_browser():
+    """Reading a page mid-navigation fails; its browser is still there."""
+    from types import SimpleNamespace
+
+    from gaia.browser.driver import PlaywrightDriver
+    from gaia.browser.errors import ElementNotFound
+
+    class Page:
+        def __init__(self, closed):
+            self.closed = closed
+
+        def is_closed(self):
+            return self.closed
+
+        def evaluate(self, *_args):
+            raise RuntimeError("Execution context was destroyed")
+
+        def locator(self, selector):
+            return selector
+
+    opener = Page(closed=False)
+    driver = PlaywrightDriver(headless=True)
+    driver._context = SimpleNamespace(cookies=lambda: [], pages=[opener])
+    driver._page = Page(closed=True)
+    driver._generation = 4
+
+    assert driver._usable()
+    assert driver._page is opener
+    with pytest.raises(ElementNotFound):
+        driver._locator_for("g4e1")
+    assert driver._locator_for("g5e1")

@@ -21,6 +21,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import queue
+import re
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
@@ -129,6 +130,8 @@ class PlaywrightDriver:
         self._fetch_failure: Optional[str] = None
         #: Bumped per snapshot so refs from an older page cannot resolve.
         self._generation = 0
+        #: Snapshots older than this one read a page that has since closed.
+        self._oldest_generation = 0
         #: ref -> frame that issued it, for refs inside an iframe.
         self._frames_by_ref: Dict[str, Any] = {}
         #: Last native dialog seen, surfaced once in the next snapshot.
@@ -181,7 +184,7 @@ class PlaywrightDriver:
                 self._page = pages[-1]
                 # Refs read before the switch must fail: the approval check would
                 # still judge them by the page that closed.
-                self._snapshot()
+                self._oldest_generation = self._generation + 1
         except Exception as e:  # noqa: BLE001 — the browser is gone
             logger.debug("Browser no longer answers: %s", e)
             return False
@@ -903,6 +906,9 @@ class PlaywrightDriver:
         it has to come back off before the selector is built.
         """
         ref_selector(ref)  # validate the caller-supplied form
+        issued = re.match(r"g(\d+)", ref)
+        if issued and int(issued[1]) < self._oldest_generation:
+            raise ElementNotFound(ref)
         frame = (getattr(self, "_frames_by_ref", None) or {}).get(ref)
         return (frame or self._page).locator(ref_selector(in_frame_ref(ref)))
 
