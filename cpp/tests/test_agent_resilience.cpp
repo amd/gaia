@@ -3016,7 +3016,7 @@ protected:
                 return json{{"status", "ok"}};
             },
             {{"s", ToolParamType::INTEGER, true, "Seconds"}});
-        for (const char* name : {"bash_execute", "wait_for_condition", "other_tool"}) {
+        for (const char* name : {"bash_execute", "wait_for_condition", "index_codebase", "other_tool"}) {
             toolRegistry().registerTool(
                 name, "Records its arguments",
                 [this, name](const json& args) -> json {
@@ -3406,25 +3406,61 @@ TEST(AgentHeadlessChecks, AToolDeadlineIsCutToTheTimeLeft) {
         mock.pushResponse(call("c1", "bash_execute", R"({"command":"x","timeout_ms":600000})"));
         mock.pushResponse(call("c2", "wait_for_condition", R"({"command":"x"})"));
         mock.pushResponse(call("c3", "other_tool", R"({"timeout":600})"));
+        mock.pushResponse(call("c4", "index_codebase", R"({"path":"."})"));
         mock.pushResponse(answerReply("Waited."));
         AgentConfig cfg = cfgFor(mock);
         cfg.timeLimitSec = limit;
         TimedAgent agent(cfg);
         agent.initForTest();
         agent.processQuery("wait for it");
-        ASSERT_EQ(agent.argsOf.size(), 3u) << limit;
+        ASSERT_EQ(agent.argsOf.size(), 4u) << limit;
         if (limit) {
             const long long ms = agent.argsOf["bash_execute"]["timeout_ms"].get<long long>();
             EXPECT_LE(ms, 70000) << "100 s less 30 s, less the time used";
             EXPECT_GE(ms, 60000);
             ASSERT_TRUE(agent.argsOf["wait_for_condition"].contains("timeout")) << "its 120 s default, cut";
             EXPECT_LE(agent.argsOf["wait_for_condition"]["timeout"].get<long long>(), 70);
+            ASSERT_TRUE(agent.argsOf["index_codebase"].contains("timeout")) << "its 120 s default, cut";
+            EXPECT_LE(agent.argsOf["index_codebase"]["timeout"].get<long long>(), 70);
+            EXPECT_GE(agent.argsOf["index_codebase"]["timeout"].get<long long>(), 1);
         } else {
             EXPECT_EQ(agent.argsOf["bash_execute"]["timeout_ms"], 600000);
             EXPECT_FALSE(agent.argsOf["wait_for_condition"].contains("timeout"));
+            EXPECT_FALSE(agent.argsOf["index_codebase"].contains("timeout")) << "the tool's own 120 s applies";
         }
         EXPECT_EQ(agent.argsOf["other_tool"]["timeout"], 600) << "units unknown: untouched";
     }
+}
+
+// A limit sent as text is cut like a number, since the registry reads "3600" as 3600 afterwards.
+TEST(AgentHeadlessChecks, ALimitSentAsTextIsCutToo) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "index_codebase", R"({"timeout":"3600"})"));
+    mock.pushResponse(call("c2", "bash_execute", R"({"command":"x","timeout_ms":"600000"})"));
+    mock.pushResponse(call("c3", "wait_for_condition", R"({"command":"x","timeout":"10"})"));
+    mock.pushResponse(answerReply("Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.timeLimitSec = 100;
+    TimedAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("index it");
+    ASSERT_EQ(agent.argsOf.size(), 3u);
+    EXPECT_LE(agent.argsOf["index_codebase"]["timeout"].get<long long>(), 70);
+    EXPECT_LE(agent.argsOf["bash_execute"]["timeout_ms"].get<long long>(), 70000);
+    EXPECT_EQ(agent.argsOf["wait_for_condition"]["timeout"], 10) << "shorter than the time left: kept";
+}
+
+// An index_codebase limit shorter than the time left is kept as given.
+TEST(AgentHeadlessChecks, AShorterIndexLimitIsKept) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "index_codebase", R"({"timeout":10})"));
+    mock.pushResponse(answerReply("Indexed."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.timeLimitSec = 100;
+    TimedAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("index it");
+    EXPECT_EQ(agent.argsOf["index_codebase"]["timeout"], 10);
 }
 
 TEST(AgentHeadlessChecks, ATimeLimitRoundTripsAndIsNeverNegative) {
