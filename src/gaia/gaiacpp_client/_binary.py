@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import sys
 from collections import deque
@@ -59,22 +60,61 @@ TOOLHOST_PYTHON_ENV = "GAIA_TOOLHOST_PYTHON"
 
 
 def toolhost_python() -> Optional[str]:
-    """This interpreter, for gaiacpp's Python tool host; None in a frozen program.
+    """The Python gaiacpp's tool host runs with, or None when there is none.
 
-    A frozen program can't run ``-m gaia.toolhost``, so gaiacpp is given no
-    Python there and the tools the host serves stay off.
+    From source, this interpreter. A frozen program can't run ``-m
+    gaia.toolhost`` itself, so there it is the installed ``gaia-agent``, whose
+    binary runs ``-I -X utf8 -m gaia.toolhost`` as Python does; with none
+    installed, gaiacpp gets no Python and the tools the host serves stay off.
     """
-    if not sys.executable or getattr(sys, "frozen", False):
+    if not getattr(sys, "frozen", False):
+        return sys.executable or None
+    agent = installed_gaia_agent()
+    return str(agent) if agent is not None else None
+
+
+@functools.lru_cache(maxsize=1)
+def installed_gaia_agent() -> Optional[Path]:
+    """The verified ``gaia-agent`` GAIA installed, without downloading one.
+
+    Checked once per process: the check hashes the whole binary.
+
+    A copy that fails its checksum is logged and not used: gaiacpp runs without
+    the tool host rather than run a binary GAIA can't vouch for.
+    """
+    import logging
+
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError
+
+    log = logging.getLogger(__name__)
+    try:
+        found = fetch.hub_installed_binary(fetch.FLAGSHIP_AGENT_ID)
+        if found is None:
+            placed = fetch.installer_verified_binary(fetch.FLAGSHIP_AGENT_ID)
+            found = placed.binary_path if placed is not None else None
+    except IntegrityError as e:
+        log.error(
+            "gaiacpp gets no Python tool host: the installed gaia-agent failed its "
+            "check (%s). Run `gaia init` to reinstall it.",
+            e,
+        )
         return None
-    return sys.executable
+    if found is None:
+        log.warning(
+            "gaiacpp gets no Python tool host: no gaia-agent is installed, so "
+            "app_help, run_python, skills' own tools and workspace mode's sandbox "
+            "are off. Run `gaia init` to install it."
+        )
+    return found
 
 
 def child_env(extra: Optional[Dict[str, str]]) -> Dict[str, str]:
     """This process's environment with *extra* on top.
 
     gaiacpp runs a loaded skill's own Python tools with this interpreter
-    (``python -m gaia.toolhost``), unless the environment names another. A
-    frozen program can't run ``-m``, so it names none.
+    (``python -m gaia.toolhost``), unless the environment names another; a
+    frozen program names the installed ``gaia-agent`` (:func:`toolhost_python`).
     """
     env = dict(os.environ)
     python = toolhost_python()

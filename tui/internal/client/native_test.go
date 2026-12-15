@@ -593,3 +593,52 @@ func TestHelpFlagsAreReadWholeAndNotFromInsideWords(t *testing.T) {
 		t.Errorf("a flag was read from inside a word: %v", known)
 	}
 }
+
+// gaiacpp's Python tool host runs on gaia-agent, whose binary takes a python
+// command line; a Python the user named is theirs and is left alone.
+func TestTheNativeAgentGetsGaiaAgentAsItsToolHost(t *testing.T) {
+	logf := func(string, ...any) {}
+	swap := func(t *testing.T, found string) {
+		t.Helper()
+		was := findToolHost
+		findToolHost = func() string { return found }
+		t.Cleanup(func() { findToolHost = was })
+	}
+
+	t.Run("the gaia-agent the terminal app found", func(t *testing.T) {
+		swap(t, "/opt/gaia/gaia-agent")
+		got := withToolHost([]string{"PATH=/bin"}, logf)
+		want := []string{"PATH=/bin", "GAIA_TOOLHOST_PYTHON=/opt/gaia/gaia-agent"}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("env = %v\nwant  %v", got, want)
+		}
+	})
+
+	t.Run("a Python the user named", func(t *testing.T) {
+		swap(t, "/opt/gaia/gaia-agent")
+		env := []string{"PATH=/bin", "gaia_toolhost_python=/usr/bin/python3"}
+		if got := withToolHost(env, logf); !reflect.DeepEqual(got, env) {
+			t.Errorf("env = %v\nwant  %v", got, env)
+		}
+	})
+
+	t.Run("a blank one is not a choice", func(t *testing.T) {
+		swap(t, "/opt/gaia/gaia-agent")
+		got := withToolHost([]string{"GAIA_TOOLHOST_PYTHON= "}, logf)
+		if got[len(got)-1] != "GAIA_TOOLHOST_PYTHON=/opt/gaia/gaia-agent" {
+			t.Errorf("env = %v", got)
+		}
+	})
+
+	t.Run("no gaia-agent", func(t *testing.T) {
+		swap(t, "")
+		var said string
+		got := withToolHost([]string{"PATH=/bin"}, func(f string, a ...any) { said = fmt.Sprintf(f, a...) })
+		if !reflect.DeepEqual(got, []string{"PATH=/bin"}) {
+			t.Errorf("env = %v", got)
+		}
+		if !strings.Contains(said, "without GAIA's Python tool host") {
+			t.Errorf("logged %q", said)
+		}
+	})
+}

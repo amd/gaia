@@ -62,6 +62,11 @@ Linux only -- the binary carries its build distro's OpenSSL:
  13. That script completes a certificate-verified HTTPS request to github.com
      on the binary's own OpenSSL.
 
+gaiacpp's tool host -- gaiacpp names this binary as its Python in an install:
+
+ 15. ``<binary> -I -X utf8 -m gaia.toolhost --builtin app_help`` answers MCP's
+     initialize and lists ``app_help``, as gaiacpp starts it.
+
 Speaker labelling -- sherpa-onnx is bundled, ALSA is not:
 
  14. sherpa-onnx imports inside the binary. On Linux it loads the host's
@@ -590,6 +595,55 @@ def check_old_name(binary: Path) -> bool:
     return True
 
 
+def check_toolhost(binary: Path) -> bool:
+    """The binary serves gaiacpp's Python tool host, started as gaiacpp starts it."""
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    ]
+    with tempfile.TemporaryDirectory(prefix="gaia-smoke-toolhost-") as tmp:
+        result = subprocess.run(
+            [
+                str(binary),
+                "-I",
+                "-X",
+                "utf8",
+                "-m",
+                "gaia.toolhost",
+                "--builtin",
+                "app_help",
+            ],
+            input="".join(json.dumps(r) + "\n" for r in requests),
+            cwd=tmp,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
+        )
+    replies = {}
+    for line in result.stdout.splitlines():
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(reply, dict) and "id" in reply:
+            replies[reply["id"]] = reply
+    tools = [
+        t.get("name") for t in replies.get(2, {}).get("result", {}).get("tools", [])
+    ]
+    log(f"tool host: exit {result.returncode}, tools {tools}")
+    if "app_help" not in tools:
+        log(
+            "FAIL: the binary does not serve gaiacpp's tool host, so app_help, "
+            "run_python, skills' own tools and workspace mode's sandbox are off "
+            f"for gaiacpp in the installed app. stderr: {result.stderr[-1500:]!r}"
+        )
+        return False
+    log("tool host check PASS -- gaiacpp's tool host runs in the binary")
+    return True
+
+
 #: Prints how many CA certificates a script's default SSL context loaded.
 TLS_TRUST_SCRIPT = """import ssl, sys
 count = ssl.create_default_context().cert_store_stats()["x509_ca"]
@@ -902,7 +956,9 @@ def main(argv=None) -> int:
     results["blas_threads"] = check_blas_threads(binary)
     log("checking the package's old name")
     results["old_name"] = check_old_name(binary)
-    expected = 11 + args.diarize
+    log("checking gaiacpp's tool host")
+    results["toolhost"] = check_toolhost(binary)
+    expected = 12 + args.diarize
     if sys.platform.startswith("linux"):
         log("checking a script's TLS trust store")
         results["tls_trust"] = check_tls_trust(binary)

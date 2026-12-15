@@ -582,6 +582,79 @@ def test_a_file_with_interpreter_flags_runs(project, child_env):
     assert result.stdout.strip() == "['x']"
 
 
+@pytest.mark.parametrize(
+    "argv,expected",
+    [
+        (
+            ["-I", "-X", "utf8", "-m", "gaia.toolhost", "--builtin", "fence"],
+            (True, True),
+        ),
+        (["-X", "utf8=1", "s.py"], (False, True)),
+        (["-I", "s.py"], (True, False)),
+        (["-X", "dev", "-m", "json.tool"], (False, False)),
+        (["s.py", "-I"], (False, False)),
+    ],
+)
+def test_isolation_and_utf8_are_read_from_the_leading_options(argv, expected):
+    assert python_runner.interpreter_options(argv) == expected
+
+
+def test_isolated_mode_keeps_the_working_folder_off_the_import_path(tmp_path):
+    """gaiacpp starts the tool host with -I so a project's own module can't stand in for GAIA's."""
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "shadow_mod_x.py").write_text("print('shadowed')\n", encoding="utf-8")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.dirname(python_runner.__file__)
+
+    # A frozen binary starts with no working folder on sys.path; `python -c` adds one.
+    as_frozen = (
+        "import os, sys\nsys.path[:] = [p for p in sys.path if p not in ('', os.getcwd())]\n"
+        + _DISPATCH
+    )
+
+    def run(argv):
+        return subprocess.run(
+            [sys.executable, "-c", as_frozen, *argv],
+            cwd=str(work),
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
+        )
+
+    plain = run(["-m", "shadow_mod_x"])
+    isolated = run(["-I", "-m", "shadow_mod_x"])
+
+    assert plain.returncode == 0 and "shadowed" in plain.stdout, plain.stderr
+    assert isolated.returncode == 1
+    assert "No module named shadow_mod_x" in isolated.stderr
+
+
+def test_utf8_mode_writes_text_files_as_utf8_when_frozen(tmp_path):
+    out = tmp_path / "out.txt"
+    code = f"open({str(out)!r}, 'w').write('caf\\u00e9')"
+    frozen_dispatch = "import sys\nsys.frozen = True\n" + _DISPATCH
+    env = dict(os.environ)
+    env.pop("PYTHONUTF8", None)
+    env["PYTHONPATH"] = os.path.dirname(python_runner.__file__)
+    result = subprocess.run(
+        [sys.executable, "-c", frozen_dispatch, "-X", "utf8", "-c", code],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert out.read_bytes() == "caf\u00e9".encode("utf-8")
+
+
 def test_an_agent_argv_falls_through_to_the_agent(project, child_env):
     assert _dispatch(["--json-events"], project, child_env).returncode == 97
 

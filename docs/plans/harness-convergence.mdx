@@ -134,9 +134,11 @@ Two rules keep it small:
 - **Which Python.** gaiacpp runs the interpreter named by `GAIA_TOOLHOST_PYTHON`, isolated
   (`-I`), so a project's own `json.py` or `gaia/` can't stand in for the real modules. The
   Python client sets it to its own interpreter when it starts gaiacpp, and so does GAIA's
-  daemon, which starts gaiacpp for the Agent UI, when it runs on a Python with GAIA (not a
-  frozen build). The terminal app starts gaiacpp itself and names none yet, so there the
-  host's tools stay off. The installers will set it once they ship the host. Without one, `load_skill` says the skill's tools can't
+  daemon, which starts gaiacpp for the Agent UI, when it runs on Python. An installed GAIA
+  has no Python, so there the daemon names the installed `gaia-agent`, checked against its
+  install record, and the terminal app names the `gaia-agent` it would run as the Python
+  agent: both programs take `-I -X utf8 -m gaia.toolhost` as Python does, and the frozen
+  build bundles `gaia.toolhost` (the release smoke test starts it). Without one, `load_skill` says the skill's tools can't
   run here and its instructions still load. It never runs some other Python it found.
 - **The same trust gates as gaiapy, before any import.** A `.claude` skill's code and a
   captured skill's code before `gaia skill promote` never run: gaiacpp refuses the first,
@@ -243,7 +245,7 @@ Ordered by how many people hit them and how small they are.
 | **F. Media** | Speech, dictation, transcript tools, video transcription, music and sound effects (music, sound effects, text to speech, dictation, speaker labels, transcript analysis, subtitle export and transcription of files and links done; voice separation next) | Calls to Lemonade endpoints |
 | **H. Mail and calendar** | The read-only mail tools; calendar and sending through the tool host | **Blocked on a private security review** of how a token reaches the tool. No design is written here on purpose |
 | **I. Running Python** | Done: `run_python`, its job runner and the write scan on code the agent runs, all served by the tool host (section 4.3). A run that Stop or the time limit kills marks the turn's undo incomplete rather than listing what it wrote | Uses the tool host's interpreter |
-| **J. Tool host** | Done: the host itself, and the own tools of the guides, calculators, log-triage, office-docs, report-from-sources and rss-digest skills. Done too: `capture_skill`, judged by the Python skill audit; and the terminal app's `/skills add <link>`, gaiapy's preview-then-confirm flow, now one copy that both harnesses call; and the slide-decks skill, whose figure check gets the chat's user messages and tool results from gaiacpp; and the live browser's headless tools, where gaiacpp asks the host before each call whether it needs the user's OK. Still owed: the browser-pane skill, which drives GAIA desktop's pane. The installers don't ship the host yet, so it runs where gaiacpp is started by the Python client or by a daemon running on Python, or `GAIA_TOOLHOST_PYTHON` names a Python with GAIA | Section 4.3 |
+| **J. Tool host** | Done: the host itself, and the own tools of the guides, calculators, log-triage, office-docs, report-from-sources and rss-digest skills. Done too: `capture_skill`, judged by the Python skill audit; and the terminal app's `/skills add <link>`, gaiapy's preview-then-confirm flow, now one copy that both harnesses call; and the slide-decks skill, whose figure check gets the chat's user messages and tool results from gaiacpp; and the live browser's headless tools, where gaiacpp asks the host before each call whether it needs the user's OK. Still owed: the browser-pane skill, which drives GAIA desktop's pane. Done too: installed apps, where the daemon and the terminal app name the installed `gaia-agent`, whose binary runs the host as Python does | Section 4.3 |
 | **K. Developer mode** | The eight engineering tools and `--developer-mode` | |
 | **L. Sandbox** | Done: workspace mode on `--stdio` (`--workspace`, the `workspace` control) and on the sidecar (`/sessions/{id}/workspace`, `/query`'s `workspace_folders`). Edits in the folders run unasked; a shell command that starts there runs unasked in the Python agent's bubblewrap sandbox, which the tool host builds and settles (section 4.3), so its rules stay one copy | Linux only, as on gaiapy. Without a tool host (the terminal app today) commands ask and the status says so (`no_toolhost`) |
 | **M. Run options** | Hybrid local and cloud routing | `--attempts` is a loop in the `gaia` command around whole runs, not a harness feature |

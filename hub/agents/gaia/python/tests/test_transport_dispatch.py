@@ -20,6 +20,7 @@ loud argparse error rather than a quiet switch to the other one.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 
 import pytest
@@ -385,3 +386,62 @@ def test_print_needs_an_amd_gaia_that_knows_harness(
     assert fix in err
     assert ("amd-gaia package" in err) is not frozen
     assert piped == []
+
+
+def test_a_python_command_line_runs_as_python_not_as_the_agent(served, piped):
+    """gaiacpp names `gaia-agent` as its tool host's Python: `-I -X utf8 -m <module>` runs it."""
+    code = entry_mod.main(["-u", "-c", "raise SystemExit(7)"])
+
+    assert code == 7
+    assert served == [] and piped == []
+
+
+def _checkout_paths():
+    """This checkout's gaia, gaiapy and runner, as the parent process found them."""
+    import gaiapy
+
+    import gaia
+    import gaia_python_runner
+
+    return [
+        os.path.dirname(os.path.dirname(gaia.__file__)),
+        os.path.dirname(os.path.dirname(gaiapy.__file__)),
+        os.path.dirname(gaia_python_runner.__file__),
+    ]
+
+
+def test_the_installed_script_serves_gaiacpps_tool_host():
+    """The console script answers MCP's initialize as gaiacpp's tool host."""
+    import json
+    import subprocess
+
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    ]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            # Imported first: -I then drops PYTHONPATH, which is how this checkout is found.
+            "import sys, gaia.toolhost, gaia_python_runner; "
+            "from gaiapy.entry import main; sys.exit(main())",
+            "-I",
+            "-X",
+            "utf8",
+            "-m",
+            "gaia.toolhost",
+            "--builtin",
+            "app_help",
+        ],
+        input="".join(json.dumps(r) + "\n" for r in requests),
+        capture_output=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(_checkout_paths())},
+        timeout=120,
+        check=False,
+    )
+    replies = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    tools = [t["name"] for t in replies[-1]["result"]["tools"]]
+    assert result.returncode == 0, result.stderr
+    assert tools == ["app_help"]

@@ -123,8 +123,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     """Dispatch this process onto one of the agent's two transports.
 
     A flag belonging to the other transport is an argparse error from the one
-    that was selected — never a quiet switch to the other.
+    that was selected — never a quiet switch to the other. A ``python``
+    command line runs as Python, as the frozen binary does, so gaiacpp can
+    name this program as its tool host's Python.
     """
+    args = sys.argv[1:] if argv is None else list(argv)
+    # An amd-gaia older than the runner has none: argv then goes to the agent's parser.
+    try:
+        from gaia_python_runner import dispatch as python_dispatch
+    except ImportError:
+        python_dispatch = None
+    if python_dispatch is not None:
+        python_exit = python_dispatch(args)
+        if python_exit is not None:
+            return python_exit
     try:
         from gaia.platform_guard import avoid_wmi
     except ImportError:  # amd-gaia older than the WMI guard; the pin allows it
