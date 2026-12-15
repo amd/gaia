@@ -60,6 +60,16 @@ def test_a_404_names_the_model_and_provider_and_is_not_retryable():
     assert msg.endswith(TUI_MODEL_SWITCH_HINT)
 
 
+def test_the_sentence_is_the_one_gaiacpp_says():
+    """gaiacpp's twin: ModelLoadTest.ACloudModelItsConnectedProviderDoesNotList..."""
+    err = LemonadeCloudModelUnavailableError("fireworks.no-such-model", "fireworks")
+    assert err.user_message == (
+        "`fireworks.no-such-model` isn't available on Fireworks AI (HTTP 404): it "
+        "isn't deployed there, was renamed, or your account has no access to it. "
+        "Trying again won't help. Pick another model with /model in the TUI."
+    )
+
+
 def test_a_404_flattened_to_text_is_still_recognised():
     """A wrapper that drops the cause chain keeps only the client's wording."""
     flat = RuntimeError(f"Error in send_messages: {_cloud_request_error(404, 'amd')}")

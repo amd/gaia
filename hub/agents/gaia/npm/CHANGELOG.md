@@ -46,6 +46,10 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Fixed
 
+- **A misspelled or retired cloud model is named as the problem.** gaiacpp said it
+  had lost its connection to the provider and to reconnect it, even while the
+  provider's other models worked. It now says the provider doesn't have that model
+  and to pick another.
 - **gaiacpp gives a hosted model its provider's context window.** A cloud model
   (`fireworks.…`, `amd.…`, or one Lemonade routes to a provider) now runs at the
   window Lemonade's catalogue lists for it, so a 200K model gets 200K and a 32K

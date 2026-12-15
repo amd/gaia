@@ -172,6 +172,11 @@ public:
     int slowRequestCount() const { return slowCount_.load(); }
     /// Number of GETs to /api/v1/models (the whole catalog) seen so far.
     int modelsRequestCount() const { return modelsCount_.load(); }
+    /// Target of each of those requests, query included, in order.
+    std::vector<std::string> modelsRequestTargets() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return modelsTargets_;
+    }
 
     /// Body GET /api/v1/health answers with from now on.
     void setHealth(const std::string& body) {
@@ -184,6 +189,9 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         modelsList_ = body;
     }
+
+    /// Status every later GET /api/v1/models answers with (200 by default).
+    void setModelsStatus(int status) { modelsStatus_ = status; }
 
     /// Body every later POST /api/v1/pull answers with, as an event stream (one
     /// `complete` event by default).
@@ -304,9 +312,11 @@ private:
             res.set_content(pullStream_, "text/event-stream");
         });
 
-        server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
+        server_->Get("/api/v1/models", [this](const httplib::Request& req, httplib::Response& res) {
             ++modelsCount_;
+            res.status = modelsStatus_.load();
             std::lock_guard<std::mutex> lk(mu_);
+            modelsTargets_.push_back(req.target);
             res.set_content(modelsList_, "application/json");
         });
 
@@ -523,6 +533,8 @@ private:
     bool reportModelLoaded_ = true;
     std::atomic<int> loadStatus_{200};
     std::string modelsList_ = kModelsList;
+    std::atomic<int> modelsStatus_{200};
+    std::vector<std::string> modelsTargets_;
     std::string health_;
     std::string loadError_ = R"({"error":"load refused"})";
     std::string pullStream_ = "event: complete\ndata: {\"file_index\":1,\"total_files\":1,\"percent\":100}\n\n";

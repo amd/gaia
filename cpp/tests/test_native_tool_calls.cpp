@@ -2343,6 +2343,74 @@ TEST(ModelLoadTest, ACloudModelMissingAfterARestartNamesTheLostProvider) {
     }
 }
 
+namespace {
+/// What a turn on cloud `model` ends with when the server 404s its load.
+json missingCloudModelTurn(bench::MockLlmServer& mock, const std::string& model) {
+    mock.setLoadStatus(404);
+    mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model not found.","type":"model_not_found"}})");
+    AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+    cfg.llmRetries = 0;
+    cfg.apiKey = "test-key";
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    return agent.processQuery("hello");
+}
+} // namespace
+
+TEST(ModelLoadTest, ACloudModelItsConnectedProviderDoesNotListIsNotALostConnection) {
+    for (const auto& [prefix, where] : {std::pair<std::string, std::string>{"amd", "the AMD LLM Gateway"},
+                                        {"fireworks", "Fireworks AI"}}) {
+        bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+        mock.setModelsList(json{{"data", {{{"id", "Gemma-4-E4B-it-GGUF"}, {"recipe", "llamacpp"}},
+                                          {{"id", prefix + ".glm-5p3-flash"}, {"recipe", "cloud"}}}}}
+                               .dump());
+        const std::string model = prefix + ".no-such-model";
+        const json r = missingCloudModelTurn(mock, model);
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_EQ(r.value("error_kind", ""), "model_missing") << r.dump();
+        // Python's words (LemonadeCloudModelUnavailableError); the Agent UI reads them to offer no retry.
+        EXPECT_EQ(r.value("result", ""),
+                  "`" + model + "` isn't available on " + where +
+                      " (HTTP 404): it isn't deployed there, was renamed, or your account has no access to it. "
+                      "Trying again won't help. Pick another model with /model in the TUI.");
+        EXPECT_EQ(mock.requestCount(), 0);
+
+        const auto targets = mock.modelsRequestTargets();
+        ASSERT_FALSE(targets.empty());
+        EXPECT_EQ(targets.back(), "/api/v1/models");
+        EXPECT_EQ(mock.receivedHeaderOn("/api/v1/models", "Authorization").back(), "Bearer test-key");
+    }
+}
+
+TEST(ModelLoadTest, ACloudModelIsALostConnectionUnlessItsProviderListsOthers) {
+    const std::string model = "fireworks.glm-5p3-flash";
+    const std::string lost = "GAIA's AI engine lost its connection to Fireworks AI (it may have restarted), so `" +
+                             model + "` isn't available. Reconnect Fireworks AI in the TUI provider settings, then "
+                             "send your message again.";
+    const struct {
+        const char* what;
+        int status;
+        const char* body;
+    } cases[] = {
+        {"only local models and another provider's", 200,
+         R"({"data":[{"id":"Gemma-4-E4B-it-GGUF"},{"id":"amd.DeepSeek-V4.1-Flash"},{"id":"fireworks-local"}]})"},
+        {"the provider came back with the model", 200,
+         R"({"data":[{"id":"fireworks.other"},{"id":"fireworks.glm-5p3-flash"}]})"},
+        {"the list request fails", 500, R"({"data":[{"id":"fireworks.other"}]})"},
+        {"the list is not JSON", 200, "<html>"},
+        {"the list is not a list", 200, R"({"data":{"id":"fireworks.other"}})"},
+        {"entries that are not models", 200, R"({"data":["fireworks.other",null,{}]})"},
+    };
+    for (const auto& c : cases) {
+        bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+        mock.setModelsStatus(c.status);
+        mock.setModelsList(c.body);
+        const json r = missingCloudModelTurn(mock, model);
+        EXPECT_EQ(r.value("result", ""), lost) << c.what;
+        EXPECT_EQ(r.value("error_kind", ""), "model_missing") << c.what;
+    }
+}
+
 TEST(NativeToolCallsTest, ACompactToolCallingModelDropsTheProseToolList) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);
