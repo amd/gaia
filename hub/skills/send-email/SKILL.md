@@ -2,7 +2,7 @@
 name: send-email
 description: Draft, reply to, forward and send email from the user's connected Gmail or Outlook account, with their approval of the exact message. Use when the user asks to send, write, reply to, answer, forward or draft an email, or to change, send or delete a saved draft.
 license: MIT
-version: 1.0.0
+version: 1.0.1
 metadata:
   gaia:
     security_tier: community
