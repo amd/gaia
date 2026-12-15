@@ -615,7 +615,8 @@ class PlaywrightDriver:
         url = event["request"]["url"]
         previous = event.get("redirectedRequestId")
         hops = self._redirects.pop(previous, 0) + 1 if previous else 0
-        self._redirects[event["requestId"]] = hops
+        if hops:
+            self._redirects[event["requestId"]] = hops
         if hops > MAX_REDIRECT_HOPS:
             self._fetch_failure = f"more than {MAX_REDIRECT_HOPS} redirects"
             return "Failed"
