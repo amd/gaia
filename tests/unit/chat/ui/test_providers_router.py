@@ -1588,6 +1588,28 @@ def test_connect_environment_key_wins_409(client, lemonade, keys):
     assert "LEMONADE_FIREWORKS_API_KEY" in resp.json()["detail"]
 
 
+def test_connect_tags_the_os_prompt_409_so_only_it_is_retried(
+    client, lemonade, keys
+):
+    lemonade.cloud["fireworks"] = {"name": "fireworks"}
+    keys["ensure_result"] = credential_wait.CredentialStoreWaiting(
+        "macOS is asking GAIA for keychain access."
+    )
+    resp = client.post("/api/providers/fireworks/connect", json={})
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"] == {
+        "status": "os_prompt_waiting",
+        "message": "macOS is asking GAIA for keychain access.",
+    }
+
+
+def test_connect_refusals_carry_no_waiting_tag(client, lemonade, keys):
+    lemonade.answers[("POST", "cloud/auth")] = (409, {})
+    resp = client.post("/api/providers/fireworks/connect", json={"api_key": KEY})
+    assert resp.status_code == 409
+    assert isinstance(resp.json()["detail"], str)
+
+
 def test_connect_old_lemonade_409(client, lemonade, keys):
     lemonade.answers[("POST", "install")] = (404, {})
     resp = client.post("/api/providers/fireworks/connect", json={"api_key": KEY})
@@ -1737,7 +1759,8 @@ def test_connect_blank_key_while_a_keychain_prompt_is_open_says_so(
     resp = client.post("/api/providers/fireworks/connect", json={})
     _answered_with_the_dialog_open(keychain_prompt)
     assert resp.status_code == 409, resp.text
-    assert "Look for a system dialog" in resp.json()["detail"]
+    assert resp.json()["detail"]["status"] == "os_prompt_waiting"
+    assert "Look for a system dialog" in resp.json()["detail"]["message"]
 
     keychain_prompt["answered"].set()
     _wait_for_reads_to_drain()

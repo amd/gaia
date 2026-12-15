@@ -27,8 +27,9 @@ export async function connectProvider(
 export const CONNECT_RETRY_MS = 2000;
 
 /**
- * Connect, waiting out an OS credential-store prompt: a 409 means the OS is
- * still asking the user, so say so and ask again until they answer.
+ * Connect, waiting out an OS credential-store prompt: a 409 tagged
+ * `os_prompt_waiting` means the OS is still asking the user, so say so and ask
+ * again until they answer. Any other 409 is a refusal and fails at once.
  */
 export async function connectProviderWaitingForOs(
     provider: string,
@@ -40,7 +41,7 @@ export async function connectProviderWaitingForOs(
         try {
             return await connectProvider(provider, body);
         } catch (err) {
-            if (!(err instanceof ApiError) || err.httpStatus !== 409 || stopped()) throw err;
+            if (!(err instanceof ApiError) || err.httpStatus !== 409 || err.reason !== 'os_prompt_waiting' || stopped()) throw err;
             onWaiting(err.detail);
             await new Promise((resolve) => setTimeout(resolve, CONNECT_RETRY_MS));
         }

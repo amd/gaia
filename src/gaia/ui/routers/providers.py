@@ -132,9 +132,11 @@ _TIMEOUT = 60
 class ProviderError(Exception):
     """A provider call failed, with the remedy."""
 
-    def __init__(self, message: str, status: int = 502):
+    def __init__(self, message: str, status: int = 502, *, waiting: bool = False):
         super().__init__(message)
         self.status = status
+        # The OS is showing a key-store prompt: the screen asks again, nothing failed.
+        self.waiting = waiting
 
 
 class _ModelListFailed(ProviderError):
@@ -1467,8 +1469,13 @@ class LocalRestartResponse(WireModel):
 # ── Routes ─────────────────────────────────────────────────────────────────
 
 
+OS_PROMPT_WAITING = "os_prompt_waiting"
+
+
 def _raise(e: ProviderError) -> None:
-    detail = surface_wording(str(e), "agent_ui")
+    detail: Any = surface_wording(str(e), "agent_ui")
+    if e.waiting:
+        detail = {"status": OS_PROMPT_WAITING, "message": detail}
     raise HTTPException(status_code=e.status, detail=detail) from e
 
 
@@ -1809,7 +1816,7 @@ def connect_provider(
                 raise ProviderError(str(e), 423) from e
             except CredentialStoreWaiting as e:
                 # 409, not a failure: the screen shows this and asks again.
-                raise ProviderError(str(e), 409) from e
+                raise ProviderError(str(e), 409, waiting=True) from e
             except (CloudKeyError, requests.RequestException) as e:
                 raise ProviderError(str(e), 502) from e
             if provider == FIREWORKS and not (_cloud_entry(provider) or {}).get(
@@ -1820,7 +1827,7 @@ def connect_provider(
                 except CredentialStoreLocked as e:
                     raise ProviderError(str(e), 423) from e
                 except CredentialStoreWaiting as e:
-                    raise ProviderError(str(e), 409) from e
+                    raise ProviderError(str(e), 409, waiting=True) from e
                 if stored:
                     env = _env_key(provider)
                     # Do not copy a GAIA environment key into the credential
