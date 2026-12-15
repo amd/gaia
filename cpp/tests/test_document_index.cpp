@@ -5,6 +5,7 @@
 
 #include <gaia/chunking.h>
 #include <gaia/document_index.h>
+#include <gaia/process.h>
 #include <gaia/tool_registry.h>
 
 #include <algorithm>
