@@ -93,6 +93,13 @@ public:
     virtual void printWarning(const std::string& message) = 0;
     virtual void printInfo(const std::string& message) = 0;
 
+    /// A warning the Agent UI shows in the reader's language: `key` names its translation and
+    /// `params` fill it, while `message` stays the English text. Default: printWarning(message).
+    virtual void printKeyedWarning(const std::string& message, const std::string& /*key*/,
+                                   const json& /*params*/) {
+        printWarning(message);
+    }
+
     // === Progress Indicators ===
     virtual void startProgress(const std::string& message) = 0;
     virtual void stopProgress() = 0;
