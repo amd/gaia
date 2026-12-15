@@ -254,6 +254,7 @@ subcommand instead.
 | `duration_s` | Wall-clock seconds for the turn, excluding server start-up |
 | `error_count` | Errors the agent recorded during the turn |
 | `error` | Only when `is_error`: why the turn failed |
+| `error_kind` | Only when the run failed before its turn started: why, as a word a script can branch on (see below) |
 | `time_limit_reached` | Only when `--time-limit` ended the turn early |
 | `attempts` | Only with `--attempts` above 1: each attempt's `is_error`, `status`, `error` (why it failed), `duration_s`, steps, tool calls and tokens. The top-level counts include them |
 | `conversation` | Only with `--verbose`: the turn's messages and tool calls |
@@ -276,7 +277,10 @@ goes to stderr, once: a failed turn whose answer is that reason (a refused gated
 tool, say) leaves stdout empty in text mode; in json mode stdout still carries one object, with `is_error: true`
 and an `error` field, so a script never has to parse a traceback. A failure
 before the turn starts (no prompt, server down) prints only `type`, `is_error`,
-`status` and `error`.
+`status`, `error`, the same reason in `result`, and `error_kind`, which names the
+cause as `gaiacpp` does ([the list](/cpp/gaia-agent#headless-runs)): for example
+`model_unreachable` when the model server does not answer, `model_missing` when the
+model is unknown or was not downloaded, and `setup` for a bad prompt or flag.
 
 #### Independent attempts
 

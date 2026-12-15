@@ -903,6 +903,11 @@ class SSEOutputHandler(OutputHandler):
             # was cut off; either way it is not commentary.
             self._text_since_tool = ""
             self._shown_fence, self._shown_line_start = None, True
+        if etype == "context_usage":
+            # Streamed reports carry the panel's rows too, so it can follow them.
+            from gaia.ui.turn_insights import with_categories
+
+            event = with_categories(event)
         self.event_queue.put(event)
 
     def _fence_at(self, unshown: str) -> "tuple[Optional[str], bool]":
@@ -1428,6 +1433,9 @@ class SSEOutputHandler(OutputHandler):
 
     def report_speed(self, tokens: int, ms: int):
         self._emit({"type": "speed", "tokens": tokens, "ms": ms})
+
+    def report_context(self, usage: Dict[str, Any]):
+        self._emit({"type": "context_usage", **usage})
 
     # === Structured-render map (#2109) ===
 
