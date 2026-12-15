@@ -701,3 +701,90 @@ def test_skills_add_previews_then_adds_exactly_the_previewed_version(
     assert _result(by_id[5])["added"] is False
     assert previews == ["acme/skills", "acme/skills"]
     assert _result(by_id[6])["type"] == "error"
+
+
+SEES_CHAT_PY = '''
+from gaia.agents.base.tools import tool
+from gaia.skills.context import current
+
+
+@tool
+def what_was_said() -> dict:
+    """What the agent says the chat holds."""
+    agent = current().agent
+    seen = getattr(agent, "seen_sources", None)
+    return {
+        "request": getattr(agent, "_original_user_input", None),
+        "seen": None if seen is None else [list(s) for s in seen()],
+    }
+'''
+
+
+def test_a_skill_sees_the_chat_only_when_gaiacpp_sends_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    skill = tmp_path / "skills" / "facts"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        SKILL_MD.replace("name: notes", "name: facts")
+        .replace("read_note", "what_was_said")
+        .replace("          file_path: {type: string, required: true}\n", "")
+        .replace("        parameters:\n", ""),
+        encoding="utf-8",
+    )
+    (skill / "tools.py").write_text(SEES_CHAT_PY, encoding="utf-8")
+    folders = {"gaia/allowed_paths": [str(tmp_path)]}
+    chat = {
+        **folders,
+        "gaia/request": "Make a deck on Q3 revenue of $4.2M",
+        "gaia/seen_sources": [
+            ["user", {}, "Make a deck on Q3 revenue of $4.2M"],
+            ["file_read", {"path": "q3.csv"}, "revenue,4.2"],
+        ],
+    }
+    replies = _exchange(
+        ToolHost(skill, "user"),
+        _init(),
+        _call(2, "what_was_said", {}, chat),
+        # Not sent again: the next call sees none, not the last call's.
+        _call(3, "what_was_said", {}, folders),
+        _call(4, "what_was_said", {}, {**folders, "gaia/seen_sources": [["user"]]}),
+    )
+    by_id = {r["id"]: r for r in replies}
+    seen = _result(by_id[2])
+    assert seen["request"] == "Make a deck on Q3 revenue of $4.2M"
+    assert seen["seen"][1] == ["file_read", {"path": "q3.csv"}, "revenue,4.2"]
+    assert _result(by_id[3]) == {"request": None, "seen": None}
+    assert "gaia/seen_sources" in _result(by_id[4])["error"]
+
+
+def test_slide_decks_checks_a_decks_figures_against_the_chat_gaiacpp_sends(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    skill = REPO / "hub" / "skills" / "slide-decks"
+    request = "Make a one-slide deck on our revenue"
+    markdown = "## Revenue\n- Revenue reached $7.7M this year"
+
+    def build(rid, said):
+        return _call(
+            rid,
+            "build_deck_from_markdown",
+            {"markdown": markdown, "output_path": str(tmp_path / f"deck{rid}.pptx")},
+            {
+                "gaia/allowed_paths": [str(tmp_path)],
+                "gaia/request": request,
+                "gaia/seen_sources": [["user", {}, request], *said],
+            },
+        )
+
+    replies = _exchange(
+        ToolHost(skill, "agent-bundled"),
+        _init(),
+        build(2, []),
+        build(3, [["file_read", {"path": "sales.csv"}, "year,revenue_musd\n2026,7.7"]]),
+    )
+    by_id = {r["id"]: r for r in replies}
+    unsourced = json.dumps(_result(by_id[2]))
+    sourced = json.dumps(_result(by_id[3]))
+    assert "in nothing the user said or a tool" in unsourced and "7.7" in unsourced
+    assert "in nothing the user said or a tool" not in sourced, sourced[:800]

@@ -419,8 +419,7 @@
   },
   "skill_tools": {
     "add_slide": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "slide-decks"
     },
@@ -473,14 +472,12 @@
       "skill": "browser-pane"
     },
     "build_deck": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "slide-decks"
     },
     "build_deck_from_markdown": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "slide-decks"
     },
@@ -518,8 +515,7 @@
       "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
     },
     "deck_outline_from_markdown": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "slide-decks"
     },
@@ -537,8 +533,7 @@
       "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
     },
     "export_slide_image": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "slide-decks"
     },
@@ -560,8 +555,7 @@
       "skill": "report-from-sources"
     },
     "list_blueprints": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "slide-decks"
     },
@@ -580,8 +574,7 @@
       "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
     },
     "outline_from_blueprint": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "slide-decks"
     },
@@ -659,8 +652,7 @@
       "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
     },
     "update_deck_prefs": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "slide-decks"
     },
@@ -672,14 +664,12 @@
       "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
     },
     "update_slide": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "slide-decks"
     },
     "verify_deck": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
       "skill": "slide-decks"
     },

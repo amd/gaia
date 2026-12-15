@@ -7,11 +7,13 @@
 
 #pragma once
 
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -329,6 +331,7 @@ protected:
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
     void onToolResult(const std::string& name, const json& args, json& result) override;
+    void noteSeen(const std::string& source, const json& args, const std::string& text);
 
     UsageStats sideUsage() const override;
 
@@ -349,6 +352,11 @@ public:
     /// Answer `/skills add <words>`: preview what a link holds, then on `confirm` add exactly
     /// that version. {"type": "final", "answer", "added"} (added: an add ran) or {"type": "error", "detail"}.
     json addSkillsFromLink(const std::vector<std::string>& words);
+    /// Skills whose tools check facts against the chat: their calls get conversationMeta().
+    static const std::set<std::string>& skillsReadingTheChat();
+    /// gaia/request (this turn's message) and gaia/seen_sources ([source, args, text] for each
+    /// user message and tool result this chat, as gaiapy's seen_sources() lists them).
+    json conversationMeta() const;
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 
@@ -635,6 +643,12 @@ private:
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;
     std::vector<std::string> toolMaterial_;  // this session's latest tool results, whitespace folded
+    struct SeenSource {
+        std::string source;
+        json args;
+        std::string text;
+    };
+    std::deque<SeenSource> seenSources_;  // this chat's user messages and tool results, guarded by toolMaterialMu_
     mutable std::map<std::string, std::string> shownCards_;  // suggestion id -> the approval card last built for it
     mutable std::mutex learnedNotesMu_;
     mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged

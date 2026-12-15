@@ -32,6 +32,9 @@ struct SkillToolHostOptions {
     int timeoutSec = 600;
     /// True once the user pressed Stop: the call in flight ends and its host is stopped.
     std::function<bool()> cancelled;
+    /// More _meta for each call of the named skill's tools, read at the call; it can't
+    /// replace the folders, full access or undo fields.
+    std::function<nlohmann::json(const std::string& skillName)> skillMeta;
 };
 
 class GAIA_API SkillToolHost {

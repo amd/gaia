@@ -19,6 +19,8 @@
 #include <sstream>
 
 #include <gaia/file_tools.h>
+#include <gaia/utf8.h>
+#include <gaia/history_summary.h>
 #include <gaia/data_analysis.h>
 #include <gaia/document_summary.h>
 #include <gaia/folder_tools.h>
@@ -281,6 +283,9 @@ void GaiaAgent::wireSkillToolHost() {
     host.python = SkillToolHost::pythonFromEnv();
     if (const auto ws = workspace_) host.folders = [ws] { return ws->roots(); };
     host.cancelled = [this] { return isCancelled(); };
+    host.skillMeta = [this](const std::string& skill) {
+        return skillsReadingTheChat().count(skill) ? conversationMeta() : json::object();
+    };
     skillToolHost_ = std::make_unique<SkillToolHost>(toolRegistry(), std::move(host));
     skills_->setToolHost([this](const Skill& s) { return skillToolHost_->start(s); },
                          [this](const std::string& name) { skillToolHost_->stop(name); });
@@ -543,6 +548,45 @@ void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& re
     if (!memory_ || memoryOff() || memoryPrivate()) return;
     memory_->storeTurn(sessionId, "user", request);
     memory_->storeTurn(sessionId, "assistant", answer);
+}
+
+void GaiaAgent::noteSeen(const std::string& source, const json& args, const std::string& text) {
+    // gaiapy's note_seen(): the latest 200, 20,000 characters each.
+    constexpr std::size_t kKept = 200, kChars = 20000;
+    std::string cut = utf8Clip(text, kChars);
+    // A new chat starts with nothing seen; a resumed one has only its user messages.
+    const bool newChat = source == "user" && history().empty();
+    std::lock_guard<std::mutex> lock(toolMaterialMu_);
+    if (newChat) seenSources_.clear();
+    seenSources_.push_back({source, args.is_object() ? args : json::object(), std::move(cut)});
+    while (seenSources_.size() > kKept) seenSources_.pop_front();
+}
+
+const std::set<std::string>& GaiaAgent::skillsReadingTheChat() {
+    static const std::set<std::string> names = {"slide-decks"};
+    return names;
+}
+
+json GaiaAgent::conversationMeta() const {
+    json seen = json::array();
+    // Earlier user messages first, as gaiapy restores them from history: the user's own words,
+    // not the memory context framed around them, which holds other chats' text.
+    for (const auto& m : history()) {
+        if (m.role != MessageRole::USER) continue;
+        std::string text = m.content;
+        if (m.parts) {
+            for (const auto& part : *m.parts) {
+                if (part.kind == ContentPart::Kind::TEXT) {
+                    text = part.text;
+                    break;
+                }
+            }
+        }
+        seen.push_back({"user", json::object(), history_summary::userWords(text)});
+    }
+    std::lock_guard<std::mutex> lock(toolMaterialMu_);
+    for (const auto& s : seenSources_) seen.push_back({s.source, s.args, s.text});
+    return {{"gaia/request", turnRequest()}, {"gaia/seen_sources", std::move(seen)}};
 }
 
 json GaiaAgent::addSkillsFromLink(const std::vector<std::string>& words) {
@@ -2276,6 +2320,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         toolMaterial_.push_back(std::move(folded));
         if (toolMaterial_.size() > kCalls) toolMaterial_.erase(toolMaterial_.begin());
     }
+    noteSeen(name, args, raw);
     flagPlantedInstructions(name, result);
 }
 
@@ -2432,6 +2477,7 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 void GaiaAgent::onTurnStart() {
     questionUnanswered_.store(false);
     items_.beginTurn(turnRequest());
+    noteSeen("user", json::object(), turnRequest());
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;

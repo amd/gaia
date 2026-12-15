@@ -1183,3 +1183,48 @@ TEST(SkillsAddParity, AConfirmedAddIsOfferedAtOnceAndSkillsOffAddsNothing) {
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
+
+// slide-decks checks a deck's figures against what the user said and what tools returned this chat,
+// as gaiapy's seen_sources() lists them. gaiacpp keeps the same record and sends it to that skill only.
+TEST(SlideDecksParity, ADecksSkillSeesWhatTheUserSaidAndWhatToolsReturnedThisChat) {
+    const fs::path work = freshDir("seen-sources");
+    std::ofstream(work / "q3.csv") << "quarter,revenue\nQ3,4.2\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("file_read", {{"path", (work / "q3.csv").u8string()}}));
+    mock.pushResponse(answer("Read it."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(work, false));
+    agent.processQuery("Make a deck on Q3 revenue");
+
+    json meta = agent.conversationMeta();
+    EXPECT_EQ(meta["gaia/request"], "Make a deck on Q3 revenue");
+    bool user = false, read = false;
+    for (const auto& s : meta["gaia/seen_sources"]) {
+        ASSERT_TRUE(s.is_array() && s.size() == 3 && s[1].is_object()) << s.dump();
+        user = user || (s[0] == "user" && s[2] == "Make a deck on Q3 revenue");
+        read = read || (s[0] == "file_read" && s[2].get<std::string>().find("Q3,4.2") != std::string::npos &&
+                        s[1].value("path", "") == (work / "q3.csv").u8string());
+    }
+    EXPECT_TRUE(user && read) << meta.dump();
+
+    agent.clearHistory();
+    mock.pushResponse(answer("Hello."));
+    agent.processQuery("A new chat");
+    meta = agent.conversationMeta();
+    ASSERT_FALSE(meta["gaia/seen_sources"].empty());
+    for (const auto& s : meta["gaia/seen_sources"]) {
+        EXPECT_EQ(s[2], "A new chat") << "a new chat starts with nothing seen: " << meta.dump();
+    }
+}
+
+TEST(SlideDecksParity, OnlyTheSkillsWhoseToolsReadTheChatAreSentIt) {
+    const fs::path skills = fs::u8path(GAIA_REPO_FIXTURES_DIR).parent_path().parent_path() / "hub" / "skills";
+    std::set<std::string> reading;
+    for (const auto& entry : fs::directory_iterator(skills)) {
+        std::ifstream in(entry.path() / "tools.py");
+        if (!in) continue;
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (text.find("seen_sources") != std::string::npos) reading.insert(entry.path().filename().u8string());
+    }
+    EXPECT_EQ(reading, GaiaAgent::skillsReadingTheChat())
+        << "a skill reading seen_sources must get them from gaiacpp, and none other should";
+}

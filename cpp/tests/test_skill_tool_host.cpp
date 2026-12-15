@@ -413,3 +413,21 @@ TEST(SkillToolHost, ABuiltinCutShortWhileATurnIsRecordedMarksItsUndoIncompleteUn
     ASSERT_EQ(m["untracked"].size(), 1u) << m.dump();
     EXPECT_EQ(m["untracked"][0]["kind"], "crash") << "named for the tool, not for a skill";
 }
+
+TEST(SkillToolHost, ASkillsOwnMetaReachesItsCallsAndCantWidenTheFolders) {
+    Rig rig;
+    const Skill guides = rig.skill("guides");
+    const Skill other = rig.skill("other");
+    SkillToolHostOptions o = rig.options();
+    o.skillMeta = [](const std::string& skill) {
+        return skill == "guides" ? json{{"gaia/request", "Make a deck"}, {"gaia/allowed_paths", {"/"}}} : json::object();
+    };
+    SkillToolHost host(rig.reg, o);
+    host.start(guides);
+    host.start(other);
+    const json mine = rig.reg.executeTool("guides/where", json::object());
+    EXPECT_EQ(mine["meta"]["gaia/request"], "Make a deck") << mine.dump();
+    EXPECT_EQ(mine["meta"]["gaia/allowed_paths"], (json{"/work/a", "/work/b"})) << "a skill's meta can't widen them";
+    const json theirs = rig.reg.executeTool("other/where", json::object());
+    EXPECT_FALSE(theirs["meta"].contains("gaia/request")) << theirs.dump();
+}

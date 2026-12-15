@@ -291,14 +291,14 @@ json SkillToolHost::call(const std::shared_ptr<Host>& host, const std::string& t
     } else {
         meta["gaia/full_access"] = true;
     }
-    if (host->meta) {
-        const json extra = host->meta();
-        if (extra.is_object()) {
-            static const std::set<std::string> reserved = {"gaia/allowed_paths", "gaia/full_access",
-                                                           "gaia/undo_staging"};
-            for (const auto& [key, value] : extra.items()) {
-                if (!reserved.count(key)) meta[key] = value;  // never widens the folders set here
-            }
+    const json extra = host->meta                                        ? host->meta()
+                       : host->builtin.empty() && options_.skillMeta ? options_.skillMeta(host->skill.name)
+                                                                     : json();
+    if (extra.is_object()) {
+        static const std::set<std::string> reserved = {"gaia/allowed_paths", "gaia/full_access",
+                                                       "gaia/undo_staging"};
+        for (const auto& [key, value] : extra.items()) {
+            if (!reserved.count(key)) meta[key] = value;  // never widens the folders set here
         }
     }
     const bool recording = !undoStagingDirectory().empty();

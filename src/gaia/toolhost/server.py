@@ -29,7 +29,6 @@ NEEDS_FULL_AGENT: Dict[str, str] = {
     "browser-pane": "the live browser pane",
     "calendar": "a connected calendar account",
     "send-email": "a connected mailbox",
-    "slide-decks": "the conversation so far, to check a deck's figures against",
 }
 
 _SERVER_INFO = {"name": "gaia-toolhost", "version": "1"}
@@ -38,6 +37,8 @@ _FULL_ACCESS_KEY = "gaia/full_access"
 _ASKS_FIRST_KEY = "gaia/asksFirst"
 _UNDO_STAGING_KEY = "gaia/undo_staging"
 _UNDO_RECORD_KEY = "gaia/undo"
+_REQUEST_KEY = "gaia/request"
+_SEEN_SOURCES_KEY = "gaia/seen_sources"
 
 
 class _Refused(Exception):
@@ -126,6 +127,42 @@ class _HostAgent:
     def __init__(self, skill: Any) -> None:
         self.path_validator: Any = None
         self.loaded_skills = {skill.name: skill}
+
+    def take_conversation(self, meta: Dict[str, Any]) -> None:
+        """This call's request and the chat's user messages and tool results, when gaiacpp sent them.
+
+        Sent only to skills that check facts against the chat (slide-decks); without
+        them ``seen_sources`` stays missing, as on an agent that keeps none.
+
+        Raises:
+            ValueError: they are not the shapes gaiacpp sends.
+        """
+        for key in ("_original_user_input", "seen_sources"):
+            self.__dict__.pop(key, None)
+        if _SEEN_SOURCES_KEY not in meta and _REQUEST_KEY not in meta:
+            return
+        request = meta.get(_REQUEST_KEY, "")
+        seen = meta.get(_SEEN_SOURCES_KEY, [])
+        well_formed = isinstance(request, str) and isinstance(seen, list)
+        sources = []
+        for entry in seen if well_formed else []:
+            if not (
+                isinstance(entry, list)
+                and len(entry) == 3
+                and isinstance(entry[0], str)
+                and isinstance(entry[1], dict)
+                and isinstance(entry[2], str)
+            ):
+                well_formed = False
+                break
+            sources.append((entry[0], entry[1], entry[2]))
+        if not well_formed:
+            raise ValueError(
+                f"_meta['{_REQUEST_KEY}'] must be text and _meta['{_SEEN_SOURCES_KEY}'] "
+                "a list of [source, args, text]."
+            )
+        self.__dict__["_original_user_input"] = request
+        self.__dict__["seen_sources"] = lambda: list(sources)
 
     def __getattr__(self, name: str) -> Any:
         raise AttributeError(
@@ -374,6 +411,7 @@ class ToolHost:
             agent = self._agent
             try:
                 agent.path_validator = self._validator(params.get("_meta"))
+                agent.take_conversation(meta)
                 refusal = path_argument_refusal(agent, args)
             except Exception as exc:  # answered, never a dead host
                 return _call_result(
