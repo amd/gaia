@@ -201,7 +201,7 @@ def user_denial_message(tool_name: str) -> str:
 
     Worded as the person's own choice, never as something that failed or
     was refused: the model relays this wording, and "denied" taught it to
-    report a user's no as an error (#4492).
+    report a user's no as an error.
     """
     return f"Tool '{tool_name}' was declined by the user, so it did not run."
 

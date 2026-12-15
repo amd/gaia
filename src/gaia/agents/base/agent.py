@@ -112,7 +112,7 @@ from gaia.agents.base.denied_effects import (
     DeniedEffects,
     Effect,
     absent_program,
-    declined_call_key,
+    is_bare_acknowledgement,
     is_bare_yes,
     render_call,
 )
@@ -1017,7 +1017,7 @@ DECLINED_HINT = (
 
 
 def _declined_reapproval_hint(tool_name: str, tool_args: Any) -> str:
-    """The way back the user is offered for a call they just declined (#4492).
+    """The way back the user is offered for a call they just declined.
 
     One answerable question about the exact call, unless a cheap fact
     settles it first: a program a PATH lookup cannot find will not run
@@ -1038,8 +1038,9 @@ def _declined_reapproval_hint(tool_name: str, tool_args: Any) -> str:
     return (
         " If nothing else can do the job, end your answer by asking the "
         "user one question about this exact call: Run it now? Reply yes "
-        f"and I will run exactly `{rendered}`. Ask only about that call, "
-        "and say plainly that you did not run it because the user said no."
+        f"and I will put exactly `{rendered}` to you again, and run it "
+        "only if you approve it there. Ask only about that call, and say "
+        "plainly that you did not run it because the user said no."
     )
 
 
@@ -4601,11 +4602,9 @@ Do NOT wrap conversational replies in JSON.
         self._denied_effects = DeniedEffects()
         # Exact calls the user declined; kept for the chat, not reset per turn.
         self._declined_calls = DeclinedCalls()
-        # The most recent declined call a bare yes may still take back (#4492).
+        # The most recent declined call a bare yes may still take back.
         # Spent by the next user message, whatever it turns out to be.
         self._pending_reapproval: Optional[Dict[str, Any]] = None
-        # The exact call a consumed yes approved for this turn, once only.
-        self._reapproved_call_key: Optional[str] = None
         # (turn, call) for each approval prompt nobody answered.
         self._expired_calls: set = set()
         # (turn, path) for each access prompt declined or left unanswered.
@@ -9655,7 +9654,7 @@ Do NOT wrap conversational replies in JSON.
     def _note_declined_call(self, tool_name: str, tool_args: Any) -> None:
         """Keep this exact call off the approval card for the rest of the chat.
 
-        It is also the call a bare yes may take back (#4492): only the most
+        It is also the call a bare yes may take back: only the most
         recent decline is kept as that offer, and only until the user's
         next message.
         """
@@ -9669,30 +9668,31 @@ Do NOT wrap conversational replies in JSON.
                 "tool_name": recent_tool,
                 "tool_args": recent_args,
                 "rendered": rendered,
-                "turn": getattr(self, "_turn_seq", 0),
             }
 
     def forget_declined_calls(self) -> None:
         """A cleared chat starts with no declined calls, as a new one would."""
         self._declined_calls = DeclinedCalls()
         self._pending_reapproval = None
-        self._reapproved_call_key = None
 
     def _consume_declined_reapproval(self, message: str) -> Optional[str]:
         """Spend the reapproval offer on *message*; return guidance or None.
 
-        Any user message spends it: a bare yes takes the exact declined
-        call back (still through every normal check when the model runs
-        it), anything else lets the offer lapse. A program that is now
-        demonstrably absent is surfaced instead of running or re-asking.
+        Any user message spends it, because this method is called for
+        every user message: a bare yes lifts the exact declined call so
+        it goes to the approval card again, anything else lets the offer
+        lapse. A bare acknowledgement (ok, sure) is a spent offer with
+        no lift, so it returns an empty note that blocks the older lift.
+        A program that is now demonstrably absent is surfaced instead
+        of running or re-asking. A yes never approves anything by
+        itself: the card in the same dispatch is the approval.
         """
         pending = getattr(self, "_pending_reapproval", None)
         if not pending:
             return None
         self._pending_reapproval = None
-        turn = getattr(self, "_turn_seq", 0)
-        if pending.get("turn", turn) not in (turn, turn - 1):
-            return None
+        if is_bare_acknowledgement(message):
+            return ""
         if not is_bare_yes(message):
             return None
         tool_name = pending["tool_name"]
@@ -9724,14 +9724,14 @@ Do NOT wrap conversational replies in JSON.
                 if conflict is None:
                     break
                 ledger.denials.remove(conflict[0])
-        self._reapproved_call_key = declined_call_key(tool_name, tool_args)
-        logger.info("The user said yes to declined call %s", rendered)
+        logger.info("The user said yes; putting declined call %s back", rendered)
         return (
             f"GAIA note: the user replied yes to your question about "
-            f"running `{rendered}`. That yes approves exactly that one "
-            "call, with exactly the arguments shown earlier, and no other "
-            f"call. Call tool `{tool_name}` with exactly those arguments "
-            "now. "
+            f"running `{rendered}`. That yes asks for that exact call "
+            "again, with exactly the arguments shown earlier, and no "
+            f"other call. Call tool `{tool_name}` with exactly those "
+            "arguments now; it will be put to the user for approval "
+            "once more before it runs. "
             "Do not change the tool, command, or arguments. If GAIA policy "
             "refuses that exact call, say plainly that GAIA policy refused "
             "it and do not try another route to it."
@@ -9740,9 +9740,10 @@ Do NOT wrap conversational replies in JSON.
     def _lift_declined_calls(self, message: str) -> Optional[str]:
         """Let the calls *message* asks for again be put to the user again.
 
-        A bare yes taken as reapproval (#4492) returns the guidance for
-        the model instead; every other re-ask keeps the older lift, which
-        only puts the call to the user again and runs nothing unasked.
+        A bare yes lifts the most recent decline to its card again and
+        returns the guidance for the model; every other re-ask keeps the
+        older lift, which only puts the call to the user again and runs
+        nothing unasked.
         """
         note = self._consume_declined_reapproval(message)
         if note is not None:
@@ -10556,17 +10557,6 @@ Do NOT wrap conversational replies in JSON.
                 ),
             }
 
-        # A consumed bare yes (#4492) approves this one exact call, once.
-        # It is spent here, before any check, so no later call can spend it;
-        # policy below still runs first in effect, because a refusal
-        # returns before the confirmation gate this approval skips.
-        reapproved_key = getattr(self, "_reapproved_call_key", None)
-        reapproval = reapproved_key is not None and reapproved_key == declined_call_key(
-            tool_name, tool_args
-        )
-        if reapproval:
-            self._reapproved_call_key = None
-
         # Validate first, confirm second: a call the guardrails already refuse
         # must never reach a prompt.
         refusal = self._policy_refusal(tool_name, tool_args)
@@ -10609,12 +10599,13 @@ Do NOT wrap conversational replies in JSON.
             _record_refused_write(self, tool_name, tool_args, refusal)
             return {**refusal, **NOT_EXECUTED} if isinstance(refusal, dict) else refusal
 
-        # The very call the user just said no to is not put to them again,
-        # unless their bare yes just took that exact call back (#4492).
-        if not reapproval:
-            repeated = Agent._repeat_of_declined_call(self, tool_name, tool_args)
-            if repeated is not None:
-                return repeated
+        # The very call the user just said no to is not put to them again.
+        # A bare yes lifts it in DeclinedCalls first (see
+        # _consume_declined_reapproval), so a lifted call reaches the
+        # normal confirmation gate below like any other call.
+        repeated = Agent._repeat_of_declined_call(self, tool_name, tool_args)
+        if repeated is not None:
+            return repeated
 
         # A "no" covers the effect, not the tool: another route to it is asked
         # about, never taken silently.
@@ -10737,19 +10728,7 @@ Do NOT wrap conversational replies in JSON.
             or prompt_args.get(NEEDS_PERSON_ARG)
             or prompt_args.get(EXACT_TEXT_ARG)
         )
-        if reapproval and rerun is None:
-            # The bare yes already approved this exact call, so it is not
-            # put to the person again. Policy above has had its say, and a
-            # re-run question (rerun) still goes to its own card below.
-            # The approval is still recorded as on the prompt path, which
-            # a confirm-once shell line runs only against.
-            noted = getattr(self, "note_confirmed_call", None)
-            if callable(noted):
-                noted(tool_name, tool_args)
-            if outside is not None:
-                self._read_validator().add_allowed_path(str(outside))
-                logger.info("User allowed writing %s for this session", outside)
-        elif one_time or self._tool_requires_confirmation(tool_name, tool_args):
+        if one_time or self._tool_requires_confirmation(tool_name, tool_args):
             # Handed-over text asks for no command or file change; a person
             # asked to approve one would only be pressing Deny. Under full
             # access nobody is asked, so the call runs.
@@ -15162,7 +15141,6 @@ Do NOT wrap conversational replies in JSON.
         self._keep_granted_folder()
         session_folder = self._session_folder()
         self._denied_effects = DeniedEffects(session_folder)
-        self._reapproved_call_key = None
         reapproval_note = Agent._lift_declined_calls(
             self, getattr(self, "_original_user_input", None) or user_input
         )

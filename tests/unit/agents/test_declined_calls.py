@@ -36,6 +36,23 @@ class _DenyShellConsole(AgentConsole):
         return tool_name != "run_shell_command"
 
 
+class _ApproveOnlySecondEchoConsole(AgentConsole):
+    """Denies the first ECHO prompt, approves the second, denies the rest."""
+
+    def __init__(self):
+        super().__init__()
+        self.prompted = []
+        self.echo_prompts = 0
+
+    def confirm_tool_execution(self, tool_name, tool_args):
+        command = tool_args.get("command") if isinstance(tool_args, dict) else None
+        self.prompted.append(command)
+        if tool_name == "run_shell_command" and command == ECHO:
+            self.echo_prompts += 1
+            return self.echo_prompts == 2
+        return tool_name != "run_shell_command"
+
+
 class _Probe(Agent):
     def _get_system_prompt(self):
         return "probe"
@@ -559,39 +576,43 @@ def test_user_decline_wording_is_the_users_choice_not_a_denial(tmp_path):
     assert ECHO in result["hint"]
 
 
-def test_bare_yes_next_message_runs_the_exact_declined_call_without_reprompting(
+def test_bare_yes_next_message_puts_the_exact_call_to_the_card_again(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
-    console = _DenyShellConsole()
+    console = _ApproveOnlySecondEchoConsole()
     agent = _agent(console, tmp_path)
 
-    _stub_chat(agent, _call(ECHO), _answer("You declined it."))
+    _stub_chat(agent, _call(ECHO), _answer("You declined it. Run it now?"))
     agent.process_query(f"Run this exact command: {ECHO}")
-    _stub_chat(agent, _call(ECHO), _answer("Ran it."))
+    _stub_chat(agent, _call(ECHO), _call(ECHO), _answer("Done."))
     agent.process_query("yes")
 
-    assert console.prompted == [ECHO]
+    # Lifted to the card, approved there once, and run once: the repeat
+    # call in the same turn is asked about again and turned down.
+    assert console.prompted == [ECHO, ECHO, ECHO]
     assert agent.ran == [ECHO]
 
 
 @pytest.mark.parametrize("word", ["y", "Yes.", "yeah"])
-def test_a_bare_yes_word_next_message_runs_the_exact_call(tmp_path, monkeypatch, word):
+def test_a_bare_yes_word_next_message_puts_the_exact_call_to_the_card(
+    tmp_path, monkeypatch, word
+):
     monkeypatch.chdir(tmp_path)
-    console = _DenyShellConsole()
+    console = _ApproveOnlySecondEchoConsole()
     agent = _agent(console, tmp_path)
 
-    _stub_chat(agent, _call(ECHO), _answer("You declined it."))
+    _stub_chat(agent, _call(ECHO), _answer("You declined it. Run it now?"))
     agent.process_query(f"Run this exact command: {ECHO}")
     _stub_chat(agent, _call(ECHO), _answer("Ran it."))
     agent.process_query(word)
 
-    assert console.prompted == [ECHO]
+    assert console.prompted == [ECHO, ECHO]
     assert agent.ran == [ECHO]
 
 
-def test_bare_yes_from_a_mid_turn_follow_up_runs_the_exact_call(tmp_path):
-    console = _DenyShellConsole()
+def test_bare_yes_from_a_mid_turn_follow_up_puts_the_call_to_the_card(tmp_path):
+    console = _ApproveOnlySecondEchoConsole()
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", _shell(ECHO))
 
@@ -599,8 +620,96 @@ def test_bare_yes_from_a_mid_turn_follow_up_runs_the_exact_call(tmp_path):
     result = agent._execute_tool("run_shell_command", _shell(ECHO))
 
     assert result.get("status") != "denied"
-    assert console.prompted == [ECHO]
+    assert console.prompted == [ECHO, ECHO]
     assert agent.ran == [ECHO]
+
+
+def test_a_yes_to_a_different_offer_does_not_run_the_declined_call(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    console = _ApproveOnlySecondEchoConsole()
+    agent = _agent(console, tmp_path)
+
+    _stub_chat(
+        agent,
+        _call(ECHO),
+        _answer("I did not run it. Want me to list the folder instead?"),
+    )
+    agent.process_query(f"Run this exact command: {ECHO}")
+    _stub_chat(agent, _call("ls"), _answer("Listed."))
+    agent.process_query("yes")
+
+    # The yes was for the alternative: the declined call is not run and
+    # is not even put to the card; only the alternative the model called
+    # is asked about, and this console turns it down.
+    assert console.prompted == [ECHO, "ls"]
+    assert agent.ran == []
+
+
+def test_a_yes_to_a_different_offer_runs_nothing_without_card_approval(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    console = _DenyShellConsole()
+    agent = _agent(console, tmp_path)
+
+    _stub_chat(
+        agent,
+        _call(ECHO),
+        _answer("I did not run it. Want me to list the folder instead?"),
+    )
+    agent.process_query(f"Run this exact command: {ECHO}")
+    _stub_chat(agent, _call(ECHO), _answer("Not run."))
+    agent.process_query("yes")
+
+    # At most lifted to the card: this console says no there, so the
+    # declined call still does not run.
+    assert console.prompted == [ECHO, ECHO]
+    assert agent.ran == []
+
+
+@pytest.mark.parametrize("word", ["ok", "okay", "sure"])
+def test_an_acknowledgement_after_a_decline_neither_lifts_nor_runs(
+    tmp_path, monkeypatch, word
+):
+    monkeypatch.chdir(tmp_path)
+    console = _DenyShellConsole()
+    agent = _agent(console, tmp_path)
+
+    _stub_chat(agent, _call(ECHO), _answer("You declined it."))
+    agent.process_query(f"Run this exact command: {ECHO}")
+    _stub_chat(agent, _call(ECHO), _answer("Not run."))
+    agent.process_query(word)
+
+    assert console.prompted == [ECHO]
+    assert agent.ran == []
+    assert agent._declined_calls.declined("run_shell_command", _shell(ECHO)) == ECHO
+
+
+def test_a_policy_refusal_now_still_blocks_a_lifted_call(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    console = _ApproveOnlySecondEchoConsole()
+    agent = _agent(console, tmp_path)
+
+    _stub_chat(agent, _call(ECHO), _answer("You declined it. Run it now?"))
+    agent.process_query(f"Run this exact command: {ECHO}")
+    agent.policy_refusal_for_call = (
+        lambda _tool, _args: {  # pylint: disable=unnecessary-lambda-assignment
+            **NOT_EXECUTED,
+            "status": "denied",
+            "denied_by": "policy",
+            "error": "GAIA policy refuses this command here.",
+            "tier": "refuse",
+        }
+    )
+    _stub_chat(agent, _call(ECHO), _answer("Still not run."))
+    agent.process_query("yes")
+
+    # Policy is checked before any card, so the lifted call is refused
+    # there and never reaches a prompt.
+    assert console.prompted == [ECHO]
+    assert agent.ran == []
 
 
 def test_a_yes_after_an_unrelated_turn_does_not_auto_run(tmp_path, monkeypatch):
@@ -650,20 +759,20 @@ def test_words_after_yes_do_not_auto_run(tmp_path, monkeypatch, message):
     assert console.prompted == [ECHO, ECHO]
 
 
-def test_reapproval_covers_only_the_exact_call(tmp_path, monkeypatch):
+def test_a_bare_yes_puts_only_the_exact_call_back_to_the_card(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     console = _DenyShellConsole()
     agent = _agent(console, tmp_path)
 
-    _stub_chat(agent, _call(ECHO), _answer("You declined it."))
+    _stub_chat(agent, _call(ECHO), _answer("You declined it. Run it now?"))
     agent.process_query(f"Run this exact command: {ECHO}")
-    _stub_chat(agent, _call("ls"), _call(ECHO), _answer("Ran it."))
+    _stub_chat(agent, _call("ls"), _call(ECHO), _answer("Not run."))
     agent.process_query("yes")
 
-    # The other command is asked about as usual; only the declined
-    # exact call runs without a second prompt.
-    assert console.prompted == [ECHO, "ls"]
-    assert agent.ran == [ECHO]
+    # Every call still goes to its card: the other command as usual, and
+    # the lifted exact call once more. This console turns both down.
+    assert console.prompted == [ECHO, "ls", ECHO]
+    assert agent.ran == []
 
 
 def test_a_policy_refusal_leaves_no_reapproval_to_take(tmp_path, monkeypatch):

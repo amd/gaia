@@ -2464,14 +2464,20 @@ _NEGATED_ASK = re.compile(
     re.IGNORECASE,
 )
 #: A message that is only a yes: one word, optionally punctuated.
-_BARE_YES = re.compile(
-    r"^\s*(?:y|yes|yeah|yep|ok|okay|sure)\s*[!.]?\s*$", re.IGNORECASE
-)
+#: Acknowledgements are not approvals, so ok/sure stay out of this set.
+_BARE_YES = re.compile(r"^\s*(?:y|yes|yeah|yep)\s*[!.]?\s*$", re.IGNORECASE)
+#: A message that is only an acknowledgement: heard, not approval.
+_BARE_ACKNOWLEDGEMENT = re.compile(r"^\s*(?:ok|okay|sure)\s*[!.]?\s*$", re.IGNORECASE)
 
 
 def is_bare_yes(message: Any) -> bool:
     """True when *message* is a single affirmative word and nothing else."""
     return isinstance(message, str) and bool(_BARE_YES.match(message))
+
+
+def is_bare_acknowledgement(message: Any) -> bool:
+    """True when *message* only acknowledges, approving nothing."""
+    return isinstance(message, str) and bool(_BARE_ACKNOWLEDGEMENT.match(message))
 
 
 def _spaced(value: Any) -> Any:
