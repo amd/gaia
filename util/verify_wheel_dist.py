@@ -65,6 +65,7 @@ ALLOWED_EXTENSIONS = {
     ".jpg",
     ".jpeg",
     ".webp",
+    ".webm",
     ".txt",
 }
 
