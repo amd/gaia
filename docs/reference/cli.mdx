@@ -254,6 +254,7 @@ subcommand instead.
 | `duration_s` | Wall-clock seconds for the turn, excluding server start-up |
 | `error_count` | Errors the agent recorded during the turn |
 | `error` | Only when `is_error`: why the turn failed |
+| `error_kind` | Only when the run failed before its turn started: why, as a word a script can branch on (see below) |
 | `time_limit_reached` | Only when `--time-limit` ended the turn early |
 | `attempts` | Only with `--attempts` above 1: each attempt's `is_error`, `status`, `error` (why it failed), `duration_s`, steps, tool calls and tokens. The top-level counts include them |
 | `conversation` | Only with `--verbose`: the turn's messages and tool calls |
@@ -276,7 +277,10 @@ goes to stderr, once: a failed turn whose answer is that reason (a refused gated
 tool, say) leaves stdout empty in text mode; in json mode stdout still carries one object, with `is_error: true`
 and an `error` field, so a script never has to parse a traceback. A failure
 before the turn starts (no prompt, server down) prints only `type`, `is_error`,
-`status` and `error`.
+`status`, `error`, the same reason in `result`, and `error_kind`, which names the
+cause as `gaiacpp` does ([the list](/cpp/gaia-agent#headless-runs)): for example
+`model_unreachable` when the model server does not answer, `model_missing` when the
+model is unknown or was not downloaded, and `setup` for a bad prompt or flag.
 
 #### Independent attempts
 
@@ -2116,7 +2120,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `undo_retention_days` | `7` | Days to keep the copies that let a turn's file changes be undone — see [Undo a turn](/guides/agent-ui/documents#undo-a-turn) |
 | `chat_retention_days` | `0` | Delete chats, TUI sessions and messaging-adapter transcripts with no activity in this many days (1–3650); `0` keeps everything. Pinned chats are kept — see [Privacy](/guides/agent-ui/control#privacy) |
 | `undo_max_mb` | `500` | Megabytes those copies may use; the oldest turns are removed first; the size limit never removes the newest |
-| `image_model` | _(unset = `SDXL-Turbo`)_ | The Lemonade model GAIA creates images with when a request names none — see [Settings → Image creation](/guides/agent-ui#settings) |
+| `image_model` | _(unset = `SDXL-Turbo`)_ | The Lemonade model GAIA creates images with when a request names none — see [Settings → Image creation](/guides/agent-ui/settings#settings) |
 | `image_size` | _(unset = auto)_ | `WIDTHxHEIGHT` for those images, or `auto` for the model's own default. Sizes differ per model, so set it to `auto` when you change `image_model` here (Settings and `/image` do that for you) |
 | `image_steps` | _(unset = auto)_ | Generation steps (1–100), or `auto` for the model's own default |
 | `project_context` | _(unset = auto)_ | Whether the agent puts a repository's `CLAUDE.md`, `AGENTS.md` and `.claude/skills` in its prompt: `full`, `off`, or `auto` to decide per model (Claude gets them, other models don't), after you trust the folder when asked. `GAIA_PROJECT_CONTEXT` overrides it — see [Project instructions and skills](/guides/project-map#project-instructions-and-skills) |

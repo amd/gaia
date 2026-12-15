@@ -362,9 +362,12 @@ public:
 
     static std::string pastedDataRefusal(const std::string& command, const std::vector<std::string>& roots);
 
-    /// The small CSV a command names that file_read has not returned this turn; empty when there is none.
+    /// The small CSV a command works on that file_read has not returned this turn; empty when there is
+    /// none. A table only listed among other files a command prints, or one written since `turnBegan`,
+    /// is not one.
     static std::string unreadTable(const std::string& command, const std::vector<CallSeen>& calls,
-                                   const std::vector<std::string>& roots);
+                                   const std::vector<std::string>& roots,
+                                   std::filesystem::file_time_type turnBegan = std::filesystem::file_time_type::min());
 
     /// command with a backslash put before each ${name} or $name that a POSIX shell would
     /// replace, usually with nothing, inside an inline script it expands (python -c "...", or an
@@ -394,6 +397,23 @@ public:
     static std::optional<std::string> unlookedAbsentNote(const std::string& request,
                                                          const std::string& answer,
                                                          const std::vector<CallSeen>& calls);
+
+    /// Whether a request asks for something live (weather, news, a price, a score), and if so
+    /// whether a web lookup this turn succeeded, failed, or never ran.
+    enum class LiveLookup { NotLive, Looked, Failed, None };
+    static LiveLookup liveLookup(const std::string& request, const std::vector<CallSeen>& calls);
+
+    /// A live answer that gives current figures nobody looked up: the reason, for the user's caveat.
+    static std::optional<std::string> unlookedLiveFiguresNote(const std::string& request,
+                                                              const std::string& answer,
+                                                              const std::vector<CallSeen>& calls);
+
+    /// The request asks for something live (weather, news, a price, a score) and the answer came
+    /// from memory: no web lookup ran. canSearch says whether web_search could have.
+    static std::optional<std::string> unlookedLiveNote(const std::string& request,
+                                                       const std::string& answer,
+                                                       const std::vector<CallSeen>& calls,
+                                                       bool canSearch);
 
     /// The answer offers to read or work something out instead of doing it.
     static std::optional<std::string> handBackNote(const std::string& answer,
@@ -429,6 +449,7 @@ public:
 
     /// The answer gives two or more figures as saved, and saved (the text of the files it
     /// says it wrote) holds none of them. Figures the request itself gave don't count.
+    /// nullopt too when the answer says the file leaves them out, or the file holds one bare value.
     static std::optional<std::string> unsavedFiguresNote(const std::string& answer,
                                                          const std::string& request,
                                                          const std::string& saved);
@@ -459,6 +480,7 @@ private:
     mutable std::mutex turnListingMu_;
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
+    std::filesystem::file_time_type turnFileClockAt_ = std::filesystem::file_time_type::min();  // the same moment on the file clock
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began

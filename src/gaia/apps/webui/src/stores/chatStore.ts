@@ -208,7 +208,7 @@ interface ChatState {
     // Sessions
     sessions: Session[];
     currentSessionId: string | null;
-    /** IDs of sessions with a pending backend delete — filtered from poll results. */
+    /** IDs of sessions whose backend delete is in flight; polls must not resurrect them. */
     pendingDeleteIds: string[];
     setSessions: (sessions: Session[]) => void;
     setCurrentSession: (id: string | null) => void;
@@ -551,7 +551,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         : { currentSessionId: id }),
     addSession: (session) =>
         set((state) => ({ sessions: [session, ...state.sessions] })),
-    // The chat's queued messages go with it; the delete button says so first.
+    // Queued messages go with the chat when its pending delete commits; Undo keeps them queued.
     removeSession: (id) => {
         memoryOnlyQueues.delete(id);
         set((state) => {

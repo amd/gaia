@@ -567,7 +567,11 @@ export function thoughtDurations(steps: AgentStep[]): Map<number, number> {
     let run: AgentStep[] = [];
     const close = (end?: number) => {
         const last = run[run.length - 1];
-        const span = end != null ? end - run[0].timestamp : last?.latencyMs;
+        // A saved step with no timestamp (0, from before stamps were kept)
+        // has no known start: fall back to a saved latency, else no duration
+        // at all rather than a span measured from zero.
+        const start = run[0].timestamp;
+        const span = end != null && start > 0 && end > 0 ? end - start : last?.latencyMs;
         if (span != null && span >= 0) for (const piece of run) out.set(piece.id, span);
         run = [];
     };
