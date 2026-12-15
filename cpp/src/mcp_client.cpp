@@ -1671,6 +1671,11 @@ bool MCPClient::connect() {
         auto result = response.value("result", json::object());
         serverInfo_ = result.value("serverInfo", json::object());
         capabilities_ = result.value("capabilities", json::object());
+        if (result.contains("instructions") && result["instructions"].is_string()) {
+            instructions_ = result["instructions"].get<std::string>();
+        } else {
+            instructions_.clear();
+        }
 
         transport_->sendNotification("notifications/initialized");
 
@@ -1692,6 +1697,7 @@ void MCPClient::disconnect() {
         transport_->disconnect();
     }
     cachedTools_.reset();
+    instructions_.clear();
 }
 
 bool MCPClient::isConnected() const {

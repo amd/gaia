@@ -323,6 +323,9 @@ public:
     /// What the server declared in `initialize` (tools, resources, prompts…).
     const json& capabilities() const { return capabilities_; }
 
+    /// Optional usage instructions returned by the server in `initialize`.
+    const std::string& instructions() const { return instructions_; }
+
     /// resources/list — every entry ({uri, name, description, mimeType}),
     /// following pagination. Throws on a JSON-RPC error or when not connected.
     json listResources();
@@ -360,6 +363,7 @@ private:
     bool debug_;
     json serverInfo_;
     json capabilities_ = json::object();
+    std::string instructions_;
 
     /// Send a request and return its `result`; throws naming the server and
     /// method when not connected or the server answers with an error.
