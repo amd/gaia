@@ -1141,9 +1141,8 @@ class EmailToolsMixin:
             message asks the user directly for a reply, decision or meeting
             time AND the user already wrote in that thread. Cold outreach,
             newsletters and automated mail never qualify. An empty list does
-            not mean nobody is waiting: a first ask in a thread the user never
-            wrote in is not covered, so scan the inbox with list_inbox before
-            saying no one is waiting.
+            not mean nobody is waiting: it skips new threads, so check
+            list_inbox.
 
             Scans the `active` mailbox only. `scan_truncated`: older mail was
             not scanned — say so.
