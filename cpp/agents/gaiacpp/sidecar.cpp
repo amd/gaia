@@ -1997,7 +1997,8 @@ private:
             json terminal;
             std::vector<std::string> withheld;
             std::string routedModel;
-            if (run->cancelled) {
+            const bool started = !run->cancelled;
+            if (!started) {
                 terminal = {{"type", "final"}, {"answer", ""}};
             } else try {
                 busy.emplace();
