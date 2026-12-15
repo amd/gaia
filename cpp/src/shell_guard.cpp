@@ -907,19 +907,11 @@ public:
     Judge(const Workspace* ws, const std::map<std::string, std::string>& env, ShellJudgement& out)
         : ws_(ws), env_(env), out_(out) {
         // The folders programs are looked up in, as this process will hand them to the shell.
-        const std::string path = getEnvVar("PATH");
+        searchPath_ = searchPathFolders(getEnvVar("PATH"));
 #ifdef _WIN32
-        // Git Bash drops an empty entry and the quotes around one.
-        for (std::string entry : gaia::detail::splitNonEmpty(path, ';')) {
-            entry.erase(std::remove(entry.begin(), entry.end(), '"'), entry.end());
-            if (!entry.empty()) searchPath_.push_back(entry);
-        }
-#else
-        for (size_t from = 0; from <= path.size();) {
-            const size_t colon = (std::min)(path.find(':', from), path.size());
-            searchPath_.push_back(path.substr(from, colon - from));
-            from = colon + 1;
-        }
+        // Git Bash adds .exe whatever PATHEXT says.
+        endings_.push_back(".exe");
+        for (auto& ending : gaia::detail::splitNonEmpty(programExtensions(), ';')) endings_.push_back(std::move(ending));
 #endif
     }
 
@@ -1223,16 +1215,11 @@ private:
 
     // True when the shell would run a file inside the allowed folders for this bare program name.
     bool runsFromWorkspace(const std::string& program, const State& st) const {
-#ifdef _WIN32
-        static const std::vector<std::string> kEndings = {"", ".exe", ".cmd", ".bat"};
-#else
-        static const std::vector<std::string> kEndings = {""};
-#endif
         for (const auto& entry : searchPath_) {
             const bool relative = entry.empty() || !isAbsolute(entry);
             for (const auto& base : relative ? st.folders : std::vector<std::string>{""}) {
                 const fs::path dir = relative ? fs::u8path(base) / fs::u8path(entry) : fs::u8path(entry);
-                for (const auto& ending : kEndings) {
+                for (const auto& ending : endings_) {
                     if (!holdsFile(dir, program + ending)) continue;
                     const Workspace::Place where = ws_->locate((dir / fs::u8path(program + ending)).u8string(), "");
                     return where.allowed && !where.system;
@@ -2835,6 +2822,7 @@ private:
     bool alters_ = false;    // ...and every file it names is made, moved or deleted
     bool reader_ = true;     // the program being judged only reads (pureReaders()), so may read a read-only folder
     std::vector<std::string> searchPath_;
+    std::vector<std::string> endings_{""};  // what the shell may add to a program's name
 #ifdef _WIN32
     mutable std::map<std::string, std::set<std::string>> searchPathKeys_;  // by the folder relative entries start from
     mutable std::map<std::wstring, std::set<std::wstring>> filesIn_;  // lower-cased names, by folder

@@ -591,20 +591,22 @@ TEST(ShellConfinementWindows, ProgramsAreLookedUpInEachFolderOnPath) {
     fs::create_directories(ws / "sub");
     fs::create_directories(before);
     std::ofstream(before / "elsewhere.exe") << "MZ";
-    for (const char* name : {"cat.exe", "grep.cmd", "sort.bat", "head", "elsewhere.exe"}) {
+    for (const char* name : {"cat.exe", "grep.cmd", "sort.bat", "head", "wc.com", "cut.vbs", "uniq.js", "elsewhere.exe"}) {
         std::ofstream(ws / "tools" / name) << "x";
     }
     std::ofstream(ws / "in.txt") << "x";
-    testsupport::EnvGuard pathEnv("PATH");
+    testsupport::EnvGuard pathEnv("PATH"), extensions("PATHEXT");
+    extensions.set(".COM;.EXE;.BAT;.CMD;.VBS");
     pathEnv.set(before.u8string() + ";;\"" + (ws / "tools").u8string() + "\";");
     gaia::Workspace workspace({ws.u8string()});
     const auto judge = [&](const std::string& command) {
         return gaia::judgeShellCommand(command, ws.u8string(), {}, &workspace);
     };
-    for (const char* command : {"cat in.txt", "grep x in.txt", "sort in.txt", "head in.txt"}) {
+    for (const char* command : {"cat in.txt", "grep x in.txt", "sort in.txt", "head in.txt", "wc in.txt", "cut -c1 in.txt"}) {
         EXPECT_NE(judge(command).opaque.find("a folder this agent may write to"), std::string::npos)
             << command << ": '" << judge(command).opaque << "'";
     }
+    EXPECT_TRUE(judge("uniq in.txt").inside()) << "PATHEXT leaves .js out: " << judge("uniq in.txt").opaque;
     EXPECT_TRUE(judge("tail in.txt").inside()) << judge("tail in.txt").opaque;
     EXPECT_EQ(judge("elsewhere in.txt").opaque.find("a folder this agent may write to"), std::string::npos)
         << "the first match on PATH is the one that runs";

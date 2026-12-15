@@ -1400,12 +1400,31 @@ std::string pathKey(const fs::path& p) {
     return key;
 }
 
+std::vector<std::string> searchPathFolders(const std::string& pathList) {
+    std::vector<std::string> folders;
+#ifdef _WIN32
+    for (std::string entry : gaia::detail::splitNonEmpty(pathList, kPathListSep)) {
+        entry.erase(std::remove(entry.begin(), entry.end(), '"'), entry.end());
+        if (!entry.empty()) folders.push_back(entry);
+    }
+#else
+    for (size_t from = 0; from <= pathList.size();) {
+        const size_t end = (std::min)(pathList.find(kPathListSep, from), pathList.size());
+        folders.push_back(pathList.substr(from, end - from));
+        from = end + 1;
+    }
+#endif
+    return folders;
+}
+
+std::string programExtensions() { return getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD"); }
+
 bool shadowsAProgram(const fs::path& target, const std::string& pathList, const std::string& pathext) {
     const std::string ext = gaia::detail::lowerAscii(target.extension().u8string());
     const std::vector<std::string> exts = gaia::detail::splitNonEmpty(gaia::detail::lowerAscii(pathext), ';');
     if (ext.empty() || std::find(exts.begin(), exts.end(), ext) == exts.end()) return false;
     const std::string stem = target.stem().u8string();
-    for (const auto& dir : gaia::detail::splitNonEmpty(pathList, kPathListSep)) {
+    for (const auto& dir : searchPathFolders(pathList)) {
         for (const auto& e : exts) {
             std::error_code ec;
             if (fs::exists(fs::u8path(dir) / fs::u8path(stem + e), ec)) return true;
@@ -1609,11 +1628,11 @@ bool landsWhereCodeRuns(const fs::path& resolved) {
     }
     const std::string pathList = getEnvVar("PATH");
     const std::string parent = pathKey(resolved.parent_path());
-    for (const auto& dir : gaia::detail::splitNonEmpty(pathList, kPathListSep)) {
-        if (pathKey(fs::u8path(dir)) == parent) return true;
+    for (const auto& dir : searchPathFolders(pathList)) {
+        if (pathKey(fs::u8path(dir.empty() ? "." : dir)) == parent) return true;
     }
 #ifdef _WIN32
-    if (shadowsAProgram(resolved, pathList, getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD"))) return true;
+    if (shadowsAProgram(resolved, pathList, programExtensions())) return true;
 #endif
     return false;
 }

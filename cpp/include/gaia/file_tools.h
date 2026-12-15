@@ -31,6 +31,13 @@ GAIA_API std::string decodeLegacyText(const std::string& raw);
 /// A path as a comparable key: the filesystem's own spelling, case-folded on Windows.
 GAIA_API std::string pathKey(const std::filesystem::path& p);
 
+/// The folders of a PATH value, in order. Windows drops an empty entry and the quotes around one;
+/// elsewhere an empty entry is the working folder.
+GAIA_API std::vector<std::string> searchPathFolders(const std::string& pathList);
+
+/// The extensions Windows runs a program by, as PATHEXT lists them (";"-separated).
+GAIA_API std::string programExtensions();
+
 /// cmd.exe runs a git.bat in the current folder before the real git: true when `target`'s
 /// extension is one of `pathext` (";"-separated) and a program of its name is in a folder
 /// on `pathList` (the PATH format of this platform).
