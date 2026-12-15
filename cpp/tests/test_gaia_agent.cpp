@@ -5868,6 +5868,79 @@ TEST(GaiaAgentTest, TestsOfOnePackageInACargoWorkspaceAreSentBackForTheWhole) {
         {{"file_edit", {{"path", "/app/README.md"}}, R"({"success":true})", true}, ran("cargo test -p a", "/app")}, ws));
 }
 
+namespace {
+// Exposes the answer checks the agent loop runs.
+class AnswerChecks : public GaiaAgent {
+public:
+    using GaiaAgent::GaiaAgent;
+    using GaiaAgent::announcedStepNote;
+    using GaiaAgent::partialSuiteNote;
+    using GaiaAgent::reviewFinalAnswer;
+    using GaiaAgent::unconfirmedClaims;
+    using GaiaAgent::unresolvedClaims;
+};
+}  // namespace
+
+// Long tool output and a long answer never throw out of an answer check (MSVC's std::regex threw
+// error_stack on them), and a long line of cargo flags is still read as a test run.
+TEST(GaiaAgentTest, EveryAnswerCheckTakesAVeryLongInput) {
+    std::string flags = "cargo";
+    for (int i = 0; i < 20000; ++i) flags += " --flag-" + std::to_string(i) + "=v";
+    const auto ran = [](const std::string& command, const std::string& out) {
+        const json o = {{"cwd", "/app"}, {"exit_code", 0}, {"stdout", out}, {"stderr", ""}};
+        return GaiaAgent::CallSeen{"bash_execute", {{"command", command}}, o.dump(), true};
+    };
+    std::string log;
+    for (int i = 0; i < 4000; ++i) log += "test tests::case_" + std::to_string(i) + " ... ok\n";
+    log += "test result: ok. 4000 passed\n";
+    const GaiaAgent::CallSeen edited{"file_edit", {{"path", "/app/meta/src/a.rs"}}, R"({"success":true})", true};
+    const auto ws = [](const std::string& p) {
+        return p == "/app/Cargo.toml" ? std::string("[workspace]\nmembers = [\"meta\"]\n") : std::string();
+    };
+    std::optional<std::string> note;
+    ASSERT_NO_THROW(note = GaiaAgent::partialWorkspaceTestNote({edited, ran(flags + " test -p meta", log)}, ws));
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("covered: meta)"), std::string::npos) << note->substr(0, 300);
+
+    std::string answerText = "All tests pass; saved report.md with totals 1,234 and 5,678. ";
+    for (int i = 0; i < 3000; ++i) {
+        answerText += "Next I will read src/module_" + std::to_string(i) + ".rs and run `cargo test -p crate_" +
+                      std::to_string(i) + " --offline`. ";
+    }
+    const std::vector<GaiaAgent::CallSeen> calls = {edited, ran(flags + " test", log), ran("pytest -q", log)};
+    EXPECT_NO_THROW(GaiaAgent::unsupportedTestClaim(answerText, calls, answerText));
+    EXPECT_NO_THROW(GaiaAgent::claimedFiles(answerText));
+    EXPECT_NO_THROW(GaiaAgent::unsavedFiguresNote(answerText, answerText, log));
+
+    Workdir w;
+    CwdGuard cwd(w.path);
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    AnswerChecks agent(cfg, optionsFor(w));
+    EXPECT_NO_THROW(agent.announcedStepNote(answerText));
+    EXPECT_NO_THROW(agent.reviewFinalAnswer(answerText));
+    EXPECT_NO_THROW(agent.unresolvedClaims(answerText));
+    EXPECT_NO_THROW(agent.unconfirmedClaims(answerText));
+    EXPECT_NO_THROW(agent.partialSuiteNote());
+
+    // A whole turn: a file written with the long log, then the long answer.
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json write = {{"id", "c1"},
+                        {"type", "function"},
+                        {"function",
+                         {{"name", "file_write"},
+                          {"arguments", json{{"path", (w.path / "report.md").string()}, {"content", log}}.dump()}}}};
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", nullptr},
+                                                                  {"tool_calls", json::array({write})}}}}})}}
+                          .dump());
+    for (int i = 0; i < 6; ++i) mock.pushResponse(answer(answerText));
+    json out;
+    ASSERT_NO_THROW(out = agent.processQuery("Save the test log to report.md"));
+    EXPECT_EQ(out["result"].get<std::string>().rfind("All tests pass", 0), 0u) << out.dump().substr(0, 500);
+}
+
 // Text an echo only prints is no test run, but piped into a shell it is, and after then/do it is
 // still only printed; a substitution that finds a log to show runs nothing.
 TEST(GaiaAgentTest, PrintedTextPipedToAShellRunsAndShownLogsDoNot) {
