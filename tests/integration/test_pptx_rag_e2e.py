@@ -18,7 +18,6 @@ from pathlib import Path
 
 import pytest
 
-
 #: What tests/test_rag_integration.py runs on, so the lane pulls one chat model.
 CHAT_MODEL = "Qwen3-4B-Instruct-2507-GGUF"
 
