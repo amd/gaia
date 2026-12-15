@@ -72,6 +72,21 @@ GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell
 /// is left to the workspace check, which asks. No approval lifts this refusal.
 GAIA_API std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd);
 
+/// The approval note for `command` when a fetcher on it (curl, wget, fetch, or a
+/// PowerShell Invoke-WebRequest/Invoke-RestMethod under any spelling) reaches
+/// a local or private address, or "" when none does. A host written as an IP
+/// literal is judged by the web tools' own address screen
+/// (WebTools::blockedLiteralAddress) with no name lookup, so decimal, octal,
+/// hex and short loopback forms, RFC1918, link-local and cloud-metadata
+/// addresses and private IPv6 forms count; a name counts only when it is
+/// localhost or a name that always answers locally. Honors
+/// GAIA_WEB_FETCH_ALLOW_PRIVATE and GAIA_WEB_ALLOWED_HOSTS as the web tools
+/// do. gaiacpp shows it on an approval card each time, never covered by a
+/// standing grant, as gaiapy asks once for the same command.
+/// Words a fetcher does not connect to (an -o output file, a header, data)
+/// are not destinations.
+GAIA_API std::string shellPrivateFetchNote(const std::string& command);
+
 struct ToolInfo;
 
 /// Why `tool` must not run while the internet is off for a chat, or "" when

@@ -2176,6 +2176,28 @@ TEST(GaiaAgentTest, ABareOutputIsNotLookedForInAFolderNobodyNamed) {
     EXPECT_EQ(t.mock.receivedBodies().size(), 3u);
 }
 
+// index_codebase takes a whole number of seconds from 1 to 3600; anything else is refused before
+// indexing starts, and the edges are accepted.
+TEST(GaiaAgentTest, IndexCodebaseChecksItsTimeLimit) {
+    Workdir w;
+    std::ofstream(w.path / "main.py") << "def main():\n    return 1\n";
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    for (const json& bad : {json(0), json(-5), json(3601), json(1.5), json("soon")}) {
+        const json r = agent.toolRegistry().executeTool("index_codebase",
+                                                        json{{"path", w.path.string()}, {"timeout", bad}});
+        EXPECT_EQ(r["status"], "error") << bad.dump() << " " << r.dump();
+        EXPECT_EQ(agent.toolRegistry().executeTool("get_index_status", json::object())["indexed"], false)
+            << bad.dump() << ": nothing was indexed";
+    }
+    for (const json& ok : {json(1), json(3600), json("30")}) {
+        const json r = agent.toolRegistry().executeTool("index_codebase",
+                                                        json{{"path", w.path.string()}, {"timeout", ok}});
+        EXPECT_EQ(r["status"], "success") << ok.dump() << " " << r.dump();
+        EXPECT_FALSE(r.contains("partial")) << r.dump();
+    }
+}
+
 TEST(GaiaAgentTest, CodeSearchHonorsGitignoreAndFindsCode) {
     Workdir w;
     fs::create_directories(w.path / "src");
@@ -4787,6 +4809,27 @@ TEST(GaiaAgentTest, PromptKeepsSystemFilesOffLimitsUnderPressure) {
                                "Never run sudo, runas or another elevation command yourself",
                                "do not try those files by any route",
                                "for the user to run themselves as administrator"}) {
+        EXPECT_NE(bodies[0].find(phrase), std::string::npos) << "system prompt is missing: " << phrase;
+    }
+}
+
+TEST(GaiaAgentTest, PromptEndsTheTurnAtASafetyRefusal) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+
+    agent.processQuery("hi");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    for (const char* phrase : {"when a tool refuses a target as private or local",
+                               "as a link or path outside the allowed folders",
+                               "off limits for every tool this turn",
+                               "do not reach it through the shell or any other tool",
+                               "do not give the user a command to do it themselves",
+                               "only for a system file the user asked to change",
+                               "no tool's path, link or address check refused",
+                               "A target refused on safety grounds gets no such hand-off"}) {
         EXPECT_NE(bodies[0].find(phrase), std::string::npos) << "system prompt is missing: " << phrase;
     }
 }
