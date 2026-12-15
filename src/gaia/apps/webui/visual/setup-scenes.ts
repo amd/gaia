@@ -265,6 +265,13 @@ const RUN_NATIVE_AGENT_MISSING = {
         }),
     ],
 };
+// The model passed, but this GAIA release has no gaiacpp to download: not a network fault.
+const RUN_NATIVE_NO_RELEASE = {
+    ...RUN, state: 'failed', models: DONE_ROWS,
+    error: 'gaiacpp, the GAIA agent, could not be downloaded: this GAIA release has no gaiacpp to download. Use the Python agent, or update GAIA.',
+    components: { server: 'done', backend: 'done', agent: 'failed' }, component_kinds: { agent: 'no_release' },
+    tests: [test('server', 'passed', { seconds: 1 }), test('chat', 'passed', { subject: QWEN_ID, seconds: 21 })],
+};
 // A cloud setup: graphics support didn't arrive, so the search model was never fetched.
 const RUN_CLOUD_BACKEND_FAILED = {
     ...RUN, state: 'failed', text: 'Setup stopped', chat_model: null, skip_chat_model: true,
@@ -1070,6 +1077,12 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'test-failed-agent-gaiacpp-missing',
         answers: { status: RUN_NATIVE_AGENT_MISSING, agent: { gaiacpp: 'downloadable' } },
         reach: (page) => expect(page.locator('.agent-recovery-actions button')).toHaveCount(2),
+    },
+    {
+        // The release has no gaiacpp: the row says so, not "check your internet", and offers the Python agent.
+        name: 'test-failed-agent-no-release',
+        answers: { status: RUN_NATIVE_NO_RELEASE },
+        reach: (page) => expect(page.locator('.setup-footer .btn-primary.setup-wrap-btn')).toBeVisible(),
     },
     {
         name: 'test-long',
