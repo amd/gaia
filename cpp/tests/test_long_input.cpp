@@ -159,6 +159,7 @@ TEST(LongInput, ScriptChecksReadALongCommandInOnePass) {
     EXPECT_NE(gaia::GaiaAgent::oneLineBlockRefusal("python -c \"import os; for " + words + ": pass\""), "");
     EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("python -c \"import os; for " + words + "\""), "");
     EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("python" + std::string(bytes, ' ') + "-c 'print(1)'"), "");
+    EXPECT_EQ(gaia::GaiaAgent::oneLineBlockRefusal("echo python" + std::string(bytes, '3')), "");
 }
 
 TEST(LongInput, ScriptDollarsTheShellSetsAreLeftAlone) {
@@ -224,11 +225,52 @@ TEST_F(UnreadTable, MatchesThePatternsItReplaced) {
     EXPECT_GT(others, 5);
 }
 
+// Beside another file, a table is named only when the command starts a program that works on it.
+TEST_F(UnreadTable, AProgramThatWorksOnTablesIsKnownAsBefore) {
+    static const std::regex script(
+        R"((?:^|[\s;&|(`'"])(?:python[\d.]*|py|node|perl|ruby|Rscript|g?awk|sqlite3|duckdb|mlr|csv\w+)(?:\.exe)?(?=[\s;&|)'"]|$))",
+        std::regex::icase);
+    int programs = 0, others = 0;
+    for (const std::string word :
+         {"python", "python3", "Python3.12", "python3.12.exe", "python.", "python.exe", "pythonw", "python3x", "py",
+          "PY.EXE", "pyx", "py.test", "node", "nodes", "perl", "ruby", "Rscript", "rscript.exe", "awk", "gawk", "mawk",
+          "awk.exe.exe", "sqlite3", "sqlite", "duckdb", "mlr", "csvcut", "csvstat.exe", "csv", "csv.exe", "csv_x1",
+          "csv-cut", "csvcut.py", ".py", "./python", "a=python", "'python'", "`awk", "(awk)", "{awk}", "[awk", "awk;",
+          "awk,", "awk>x", "a|mlr", "a&&py", "\"node\"", "$py"}) {
+        for (const std::string text : {word, "x " + word, word + " -f y", "x\t" + word + "\ny"}) {
+            const std::string command = text + " README.md sales.csv";
+            const bool expected = std::regex_search(command, script);
+            ++(expected ? programs : others);
+            EXPECT_EQ(unread(command), expected ? "sales.csv" : "") << command;
+        }
+    }
+    EXPECT_GT(programs, 60);
+    EXPECT_GT(others, 60);
+}
+
+// The script of `python -c` is found as before.
+TEST(LongInput, AnInlinePythonScriptIsFoundAsBefore) {
+    static const std::regex inlineScript(R"(\bpython[\d.]*(?:\.exe)?\s{1,99}-c\s{1,99}(["']))", std::regex::icase);
+    int found = 0, others = 0;
+    for (const std::string start :
+         {"python -c '", "python3.12 -c \"", "PYTHON.EXE -C '", "python3..exe -c '", "/usr/bin/python3\t-c  '",
+          "python  -c\n'", "pythonw -c '", "xpython -c '", "_python -c '", "python -u -c '", "python-c '", "python -c'",
+          "python -c x'", "python.exe.exe -c '", "python python -c '", "python -c", "python", "pythonpython -c '"}) {
+        const bool expected = std::regex_search(start, inlineScript);
+        ++(expected ? found : others);
+        EXPECT_EQ(!gaia::GaiaAgent::oneLineBlockRefusal(start + "import os; for x in y: pass").empty(), expected) << start;
+    }
+    EXPECT_GT(found, 6);
+    EXPECT_GT(others, 6);
+}
+
 TEST_F(UnreadTable, IsLinear) {
     const size_t bytes = 1 << 16;  // a longer command is cut to this before the check
     auto shapes = pathologicalShapes(bytes);
     shapes["stars"] = repeated("a*", bytes);
     shapes["drives"] = repeated("a:", bytes);
+    shapes["csv word"] = "csv" + std::string(bytes, 'a');
+    shapes["python word"] = "python" + std::string(bytes, '3');
     for (const auto& [name, text] : shapes) {
         const auto start = Clock::now();
         EXPECT_EQ(unread("echo " + text), "") << name;
@@ -312,6 +354,8 @@ TEST_F(LongInputCli, ACommandWithAVeryLongWordRuns) {
         const std::string word(letters, 'a');
         const std::map<std::string, std::string> commands = {
             {"echo", "echo " + word},
+            {"csv word", "echo csv" + word},
+            {"python word", "echo python" + std::string(letters, '3')},
             {"path", "ls " + repeated("src/pkg/", letters)},
             {"quoted word", "echo \"" + word + "\""},
             {"heredoc", "cat <<'EOF'\n" + word + "\nEOF"},

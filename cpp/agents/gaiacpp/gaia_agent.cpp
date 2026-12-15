@@ -5276,13 +5276,28 @@ std::string blockAfterSemicolon(const std::string& script) {
     }
     return "";
 }
+
+// Where the script of the first `python -c "…"` starts, past its quote; npos when there is none.
+size_t inlinePythonAt(const std::string& command) {
+    const std::string low = detail::lowerAscii(command);
+    for (size_t at = low.find("python"); at != std::string::npos; at = low.find("python", at + 1)) {
+        if (at > 0 && wordChar(low[at - 1])) continue;
+        size_t end = at + 6;
+        while (end < low.size() && ((low[end] >= '0' && low[end] <= '9') || low[end] == '.')) ++end;
+        if (low[end - 1] == '.' && low.compare(end, 3, "exe") == 0) end += 3;
+        const size_t flag = spaceEnd(low, end);
+        if (flag == end || low.compare(flag, 2, "-c") != 0) continue;
+        const size_t quote = spaceEnd(low, flag + 2);
+        if (quote > flag + 2 && quote < low.size() && (low[quote] == '"' || low[quote] == '\'')) return quote + 1;
+    }
+    return std::string::npos;
+}
 }  // namespace
 
 std::string GaiaAgent::oneLineBlockRefusal(const std::string& command) {
-    static const std::regex inline_(R"(\bpython[\d.]*(?:\.exe)?\s{1,99}-c\s{1,99}(["']))", std::regex::icase);
-    std::smatch m;
-    if (!std::regex_search(command, m, inline_)) return "";
-    const std::string script = m.suffix().str();
+    const size_t from = inlinePythonAt(command);
+    if (from == std::string::npos) return "";
+    const std::string script = command.substr(from);
     if (script.find('\n') != std::string::npos) return "";
     const std::string block = blockAfterSemicolon(script);
     if (block.empty()) return "";
@@ -5327,16 +5342,35 @@ bool namesOtherFile(const std::string& text) {
     }
     return false;
 }
+
+// Whether a command names a program that runs a script or works on tables, as a word of its own.
+bool runsScriptProgram(const std::string& text) {
+    static const std::set<std::string> names = {"py",  "node", "perl",    "ruby",   "rscript",
+                                                "awk", "gawk", "sqlite3", "duckdb", "mlr"};
+    const auto among = [](char c, const char* chars) { return spaceChar(c) || (c != '\0' && std::strchr(chars, c)); };
+    for (size_t at = 0; at < text.size(); ++at) {
+        if (!wordChar(text[at]) || (at > 0 && !among(text[at - 1], ";&|(`'\""))) continue;
+        size_t end = at;
+        while (end < text.size() && (wordChar(text[end]) || text[end] == '.')) ++end;
+        const size_t from = at;
+        at = end;
+        if (end < text.size() && !among(text[end], ";&|)'\"")) continue;
+        std::string name = detail::lowerAscii(text.substr(from, end - from));
+        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
+        if (names.count(name)) return true;
+        if (name.rfind("python", 0) == 0 && name.find_first_not_of("0123456789.", 6) == std::string::npos) return true;
+        // csvkit's programs: csvcut, csvstat and the rest.
+        if (name.rfind("csv", 0) == 0 && name.size() > 3 && name.find('.') == std::string::npos) return true;
+    }
+    return false;
+}
 }  // namespace
 
 std::string GaiaAgent::unreadTable(const std::string& command, const std::vector<CallSeen>& calls,
                                    const std::vector<std::string>& roots, fs::file_time_type turnBegan) {
     constexpr std::uintmax_t kWholeRead = 32 * 1024;  // what file_read returns in one piece
-    static const std::regex script(
-        R"((?:^|[\s;&|(`'"])(?:python[\d.]*|py|node|perl|ruby|Rscript|g?awk|sqlite3|duckdb|mlr|csv\w+)(?:\.exe)?(?=[\s;&|)'"]|$))",
-        std::regex::icase);
     // Printing the table beside other files is a look around the folder, not work on the table.
-    if (!std::regex_search(command, script) && namesOtherFile(command)) return "";
+    if (!runsScriptProgram(command) && namesOtherFile(command)) return "";
     std::error_code ec;
     for (const std::string& table : tablesNamed(command)) {
         const fs::path named = fs::u8path(table);
