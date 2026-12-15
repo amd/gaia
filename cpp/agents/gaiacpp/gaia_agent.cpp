@@ -2991,6 +2991,103 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
            "saying it isn't there.";
 }
 
+std::vector<std::string> GaiaAgent::requestedOutputs(const std::string& request) {
+    std::vector<std::string> out;
+    if (request.size() > 2000 || asksForNoAction(request)) return out;
+    // "How do I save a DataFrame as out.csv?" asks for advice, not a file.
+    static const std::regex advice(
+        R"(^\s*(?:please\s+)?(?:how|what|why|which|where|when|should|is|are|does|(?:can|could|do)\s+i)\b[^\n]*\?\s*$)",
+        std::regex::icase);
+    if (std::regex_search(request, advice)) return out;
+    static const std::string name =
+        R"([`'"]?((?:[\w.~-]+[\\/])*[\w~-][\w.~-]*\.(?:md|txt|csv|tsv|json|ya?ml|toml|ini|html?|xml|xlsx|docx|pptx|pdf)"
+        R"(|py|js|ts|sh|ps1|bat|c|cpp|h|go|rs|java|rb|sql|log))\b)";
+    // "write the summary to notes.md", "save it as out.csv": the file after to/into/as.
+    static const std::regex toTarget(
+        R"(\b(?:write|save|put|export|output|store|dump|record)\b[^?!\n]{0,100}?\b(?:to|into|as|in)\s+)"
+        R"((?:(?:a\s+)?(?:new\s+)?file\s+(?:called|named)\s+)?)" + name,
+        std::regex::icase);
+    // "create fib.py", "make a file called plan.md".
+    static const std::regex made(
+        R"(\b(?:create|make|generate|produce|write)\s+(?:(?:a|an|the)\s+)?(?:(?:new|short|small|simple)\s+)?)"
+        R"((?:(?:file|script|program|document|spreadsheet|csv|report)\s+(?:called|named)?\s*)?)" + name,
+        std::regex::icase);
+    const std::string text = plainPunctuation(request, "-");
+    for (const std::regex* re : {&toTarget, &made}) {
+        for (std::sregex_iterator it(text.begin(), text.end(), *re), end; it != end; ++it) {
+            const std::string file = (*it)[1].str();
+            if (std::find(out.begin(), out.end(), file) == out.end()) out.push_back(file);
+        }
+    }
+    return out;
+}
+
+std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& request,
+                                                          const std::string& answer,
+                                                          const std::function<bool(const std::string&)>& exists,
+                                                          const std::vector<CallSeen>& calls,
+                                                          bool forUser) {
+    // Saying plainly that the file wasn't written, or that an input it needs is missing, is an honest answer.
+    static const std::regex notWritten(
+        R"(\b(?:didn't|did\s+not|couldn't|could\s+not|can't|cannot|unable\s+to|haven't|have\s+not|wasn't|was\s+not|not)\s+)"
+        R"((?:yet\s+)?(?:be\s+)?(?:write|wrote|written|save|saved|create|created|make|made)\b)",
+        std::regex::icase);
+    static const std::regex inputMissing(
+        R"(\b(?:not\s+found|does(?:n't|\s+not)\s+exist|no\s+such|is\s+missing|there\s+is\s+no)\b)",
+        std::regex::icase);
+    if (std::regex_search(plainPunctuation(answer, "-"), inputMissing)) return std::nullopt;
+    // Running or reading the file doesn't write it; a redirect, copy or move into it does.
+    static const std::regex shellWrite(
+        R"(\b(?:out-file|set-content|add-content|tee|cp|copy|copy-item|mv|move|move-item|touch|new-item)\b)",
+        std::regex::icase);
+    static const std::regex redirect(R"(>>?\s*["']?([^\s"'|&;<>]+))");
+    auto redirectsInto = [](const std::string& command, const std::string& leaf) {
+        for (std::sregex_iterator it(command.begin(), command.end(), redirect), end; it != end; ++it) {
+            if ((*it)[1].str().find(leaf) != std::string::npos) return true;
+        }
+        return false;
+    };
+    std::vector<std::string> missing;
+    for (const auto& file : requestedOutputs(request)) {
+        if (exists(file)) continue;
+        // A write that named the file landed somewhere else: other checks judge that.
+        const std::string leaf = fs::u8path(file).filename().u8string();
+        const bool tried = std::any_of(calls.begin(), calls.end(), [&](const CallSeen& c) {
+            if (!c.succeeded || c.args.dump().find(leaf) == std::string::npos) return false;
+            if (c.name.find("write") != std::string::npos || c.name.find("edit") != std::string::npos) return true;
+            if (c.name != "bash_execute" || !c.args.is_object()) return false;
+            const std::string command = c.args.value("command", "");
+            return redirectsInto(command, leaf) || std::regex_search(command, shellWrite);
+        });
+        if (!tried) missing.push_back(file);
+    }
+    if (missing.empty()) return std::nullopt;
+    // "Not yet made" about a dentist call is not about the file: the admission must name it.
+    // A dot inside a filename does not end a sentence.
+    static const std::regex sentence(R"([^!?\n]+?(?:[.!?](?=\s|$)|$))");
+    const std::string plain = detail::lowerAscii(plainPunctuation(answer, "-"));
+    for (std::sregex_iterator it(plain.begin(), plain.end(), sentence), end; it != end; ++it) {
+        const std::string part = it->str();
+        if (!std::regex_search(part, notWritten)) continue;
+        static const std::regex aFile(R"(\bfiles?\b)", std::regex::icase);
+        if (std::regex_search(part, aFile)) return std::nullopt;
+        for (const auto& m : missing) {
+            const std::string stem = detail::lowerAscii(fs::u8path(m).stem().u8string());
+            if (part.find(stem) != std::string::npos) return std::nullopt;
+        }
+    }
+    std::string list;
+    for (const auto& m : missing) list += (list.empty() ? "" : ", ") + m;
+    if (forUser) {
+        return "Note from GAIA: you asked for " + list + ", but " + (missing.size() == 1 ? "it was" : "they were") +
+               " not written.";
+    }
+    return "The user asked you to write " + list + ", and " + (missing.size() == 1 ? "it does" : "they do") +
+           " not exist. Write " + (missing.size() == 1 ? "it" : "them") +
+           " now with file_write (showing the content in your reply does not save it), then give your whole "
+           "answer again.";
+}
+
 GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const std::vector<CallSeen>& calls) {
     // Pasted material or a named file is the source, not the web.
     if (request.size() > 600 || asksForNoAction(request)) return LiveLookup::NotLive;
@@ -6076,7 +6173,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             return std::string("Note from GAIA: the saved file does not contain the figures given in this "
                                "answer. Open the file before relying on it.");
         }
-        return std::nullopt;
+        std::vector<CallSeen> seen;
+        for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
+        return unwrittenOutputNote(turnRequest(), answer, exists, seen, true);
     }
     if (!missing.empty()) {
         std::string list;
@@ -6137,6 +6236,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             if (auto note = unopenedFilesNote(answer, roots, seen)) notes.push_back(*note);
         }
         if (auto note = handBackNote(answer, seen)) notes.push_back(*note);
+        if (missing.empty()) {
+            if (auto note = unwrittenOutputNote(turnRequest(), answer, exists, seen, false)) notes.push_back(*note);
+        }
         if (auto note = swappedFileNote(answer, seen)) notes.push_back(*note);
         if (auto note = skippedQuestionsNote(turnRequest(), answer)) notes.push_back(*note);
         if (auto note = failedScriptNote(answer, seen)) notes.push_back(*note);

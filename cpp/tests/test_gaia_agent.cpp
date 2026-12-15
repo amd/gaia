@@ -2659,6 +2659,77 @@ TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
         "I found two policies. To answer I need to check their content. Which policy should I check?", listed));
 }
 
+TEST(GaiaAgentTest, AnAdmissionThatStartsWithTheFileNameCounts) {
+    const auto none = [](const std::string&) { return false; };
+    const std::string ask = "read todo.txt and write a summary to summary.md";
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(ask, "summary.md could not be saved: the folder is read-only.", none,
+                                                {}, false));
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(ask, "Summary was not saved.", none, {}, false));
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(ask, "Here is the summary: 4 open items.", none, {}, false));
+}
+
+TEST(GaiaAgentTest, TheFilesARequestAsksToBeWrittenAreFound) {
+    using V = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::requestedOutputs(
+                  "read todo.txt, count the open items, and write a short summary of them to summary.md"),
+              V{"summary.md"});
+    EXPECT_EQ(GaiaAgent::requestedOutputs("create fib.py that prints the 20th Fibonacci number and run it"),
+              V{"fib.py"});
+    EXPECT_EQ(GaiaAgent::requestedOutputs("make a file called plan.md with three steps"), V{"plan.md"});
+    EXPECT_EQ(GaiaAgent::requestedOutputs("save a copy of data.csv as data_backup.csv"), V{"data_backup.csv"});
+    EXPECT_EQ(GaiaAgent::requestedOutputs("export the totals to `out/totals.csv`"), V{"out/totals.csv"});
+    // Inputs, edits and plain questions ask for no new file.
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("How do I save a DataFrame as out.csv?").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("what's the best way to export to totals.csv?").empty());
+    EXPECT_EQ(GaiaAgent::requestedOutputs("can you write the summary to summary.md?"), V{"summary.md"});
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("summarize report.pdf").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("write a summary of report.pdf in plain English").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("fix the bug in app.py").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("which region had the highest revenue in sales.csv?").empty());
+    EXPECT_TRUE(GaiaAgent::requestedOutputs("Don't run any tools yet. Plan how to create fib.py.").empty());
+}
+
+TEST(GaiaAgentTest, ARequestedFileThatWasNeverWrittenIsSentBack) {
+    const std::string request = "read todo.txt, count the open items, and write a short summary of them to summary.md";
+    auto none = [](const std::string&) { return false; };
+    auto note = GaiaAgent::unwrittenOutputNote(request, "You have 4 open items: passport, Dana, bike, dentist.",
+                                               none, {}, false);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("summary.md"), std::string::npos) << *note;
+    EXPECT_NE(note->find("file_write"), std::string::npos) << *note;
+    // Showing the content is not saving it.
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(request, "**Summary for summary.md:**\n- passport", none, {}, false));
+    // Written, or honestly not.
+    auto all = [](const std::string&) { return true; };
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "Done, saved to summary.md.", all, {}, false));
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "4 open items. I couldn't write summary.md: the folder "
+                                                "is read-only.", none, {}, false));
+    // An item that was "not yet made" is not an admission about the file.
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(request, "**Open (4):**\n- Call the dentist - Not yet made\n"
+                                               "What would you like to tackle first?", none, {}, false));
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "4 open items. The summary was not saved.", none, {},
+                                                false));
+    // A call that named the file tried to write it; where it landed is another check's job.
+    const std::vector<GaiaAgent::CallSeen> elsewhere = {
+        {"bash_execute", {{"command", "echo hi > ../other/summary.md"}}}};
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "4 open items.", none, elsewhere, false));
+    const std::vector<GaiaAgent::CallSeen> wroteElsewhere = {
+        {"file_write", {{"path", "C:/other/summary.md"}, {"content", "x"}}}};
+    EXPECT_FALSE(GaiaAgent::unwrittenOutputNote(request, "4 open items.", none, wroteElsewhere, false));
+    // Running, reading or failing to write the file is not writing it.
+    const std::string fibAsk = "write fib.py that prints the 20th Fibonacci number, then run it";
+    const std::vector<GaiaAgent::CallSeen> ranIt = {
+        {"bash_execute", {{"command", "python fib.py 2>&1 || python -c \"print(6765)\""}}}};
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(fibAsk, "The result is 6765.", none, ranIt, false));
+    const std::vector<GaiaAgent::CallSeen> failedWrite = {
+        {"file_write", {{"path", "fib.py"}, {"content", "x"}}, "denied", false}};
+    EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(fibAsk, "The result is 6765.", none, failedWrite, false));
+    // After the send-back, the user is told.
+    auto told = GaiaAgent::unwrittenOutputNote(request, "4 open items.", none, {}, true);
+    ASSERT_TRUE(told.has_value());
+    EXPECT_EQ(told->rfind("Note from GAIA", 0), 0u) << *told;
+}
+
 TEST(GaiaAgentTest, ALiveAnswerFromMemoryIsSentBackToSearch) {
     const std::string forecast =
         "Seattle's current weather is 8 degrees C (46 F), partly cloudy with light winds of 15 km/h.";
