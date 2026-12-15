@@ -83,11 +83,21 @@ class _Reader:
     """GAIA's image-reader pick, as ``vision_reader`` gives it."""
 
     def __init__(self):
-        self.pick = (None, "No model here reads images.")
+        self.pick = None  # None: the chat model reads images itself
         self.asked = []
 
     def __call__(self, chat_model, client):
         self.asked.append((chat_model, client.base_url))
+        if self.pick is None:
+            from gaia.config import GaiaConfig
+            from gaia.llm.lemonade_client import resolve_default_chat_model
+
+            own = (
+                chat_model
+                or GaiaConfig.load().last_model
+                or resolve_default_chat_model()
+            )
+            return own, None
         return self.pick
 
 
@@ -978,11 +988,15 @@ def test_a_chat_model_that_reads_images_itself_gets_no_flag(
     assert started == [[str(gaiacpp), "-p", "--model", _GEMMA, "--", "hi"]]
 
 
-def test_with_no_reader_downloaded_nothing_is_added(
-    monkeypatch, gaiacpp, started, reader
+def test_with_no_reader_image_reading_is_turned_off_and_says_why(
+    monkeypatch, capsys, gaiacpp, started, reader
 ):
+    reader.pick = (None, "No model here reads images.")
     assert _main(monkeypatch, ["-p", "hi", "--model", _CLOUD]) == 0
-    assert started == [[str(gaiacpp), "-p", "--model", _CLOUD, "--", "hi"]]
+    assert started == [
+        [str(gaiacpp), "-p", "--model", _CLOUD, "--no-vision", "--", "hi"]
+    ]
+    assert "No model here reads images." in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
