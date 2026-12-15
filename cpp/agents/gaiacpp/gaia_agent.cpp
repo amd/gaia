@@ -4484,7 +4484,11 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
         return TestClaimGap{claim, "the tests run this turn didn't pass", Kind::Contradicted};
     }
     if (hiddenFailure && !failureReported) {
-        std::string shown = hiddenFailure->command;
+        // A long `cd "…" &&` prefix would fill the quote and hide what failed.
+        static const std::regex leadingCd(R"(^\s*(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+)");
+        std::string shown = std::regex_replace(hiddenFailure->command, leadingCd, "",
+                                               std::regex_constants::format_first_only);
+        if (shown.find_first_not_of(" \t\r\n") == std::string::npos) shown = hiddenFailure->command;
         if (shown.size() > 80) shown = shown.substr(0, 77) + "...";
         return TestClaimGap{claim, "`" + shown + "` didn't pass when it last ran", Kind::Contradicted};
     }
