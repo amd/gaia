@@ -3178,7 +3178,9 @@ GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const st
     static const std::regex alwaysLive(R"(\b(?:weather|forecast|news|headlines?)\b)", std::regex::icase);
     static const std::regex changing(
         R"(\b(?:prices?|costs?|worth|trading|exchange\s+rate|rates?|stocks?|shares?|bitcoin|btc|ethereum|crypto\w*)"
-        R"(|dollars?|euros?|yen|pounds?|currenc(?:y|ies)|scores?|standings|won|winner|results?)\b)",
+        R"(|dollars?|euros?|yen|pounds?|currenc(?:y|ies)|scores?|standings|won(?!'t)|winner)"
+        // Bare "results" would catch build and test results.
+        R"(|(?:election|game|match|race|vote|poll|lottery|primary)\s+results?)\b)",
         std::regex::icase);
     static const std::regex now(
         R"(\b(?:right\s+now|now|today|tonight|tomorrow|yesterday|currently|current|latest|most\s+recent|live)"
