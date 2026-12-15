@@ -16,7 +16,7 @@ const RecommendedModel = "fireworks.deepseek-v4p1-flash"
 
 // developerModels are the Fireworks models developer mode runs on, the same
 // names as DEVELOPER_MODELS in src/gaia/developer_mode.py.
-var developerModels = map[string]bool{"deepseek-v4p1-flash": true, "deepseek-v4-pro-0813": true}
+var developerModels = map[string]bool{"deepseek-v4p1-flash": true}
 
 // IsDeveloperModel reports a model developer mode runs on, in either id
 // spelling. It mirrors is_developer_model in src/gaia/developer_mode.py;

@@ -1229,10 +1229,9 @@ stdout belongs to the TUI once it is exec'd, and to machine-readable JSON for
   in the host process, or `developer_mode: true` in `~/.gaia/config.json` (the
   Developer mode switch in both apps); `GAIA_DEVELOPER_MODE=0` turns a saved
   switch off.
-- **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash`
-  or `fireworks.deepseek-v4-pro-0813`. On any other model the skill and tools are
-  not loaded, and after a mid-chat model switch each tool refuses until the chat
-  is back on one of them. `gaia engineering` and the engineering MCP server accept only
+- **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash`.
+  On any other model the skill and tools are not loaded, and after a mid-chat
+  model switch each tool refuses until the chat is back on it. `gaia engineering` and the engineering MCP server accept only
   the explicit `--developer-mode` flag. It is separate from diagnostic `--dev`.
 - **Surface.** Only in that mode does the agent load the `gaia-harness-engineering`
   skill and the `share_engineering_context`, `append_engineering_context`,

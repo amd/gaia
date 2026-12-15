@@ -43,6 +43,8 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
   still sends a script that works on a small CSV to `file_read` first, but no
   longer refuses a command that prints the table beside other files, or one that
   checks a table written earlier in the same turn.
+- **Developer mode runs only on `fireworks.deepseek-v4p1-flash`.** Fireworks no
+  longer serves `fireworks.deepseek-v4-pro-0813`, so the model gate drops it.
 
 ### Fixed
 

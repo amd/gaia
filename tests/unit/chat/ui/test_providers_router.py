@@ -2092,10 +2092,10 @@ def test_cloud_models_are_prefixed_and_ranked_first(client, lemonade):
         "fireworks.zz-model",
     ]
     top = models[0]
-    assert (top["rank"], top["note"]) == (1, "best overall, fastest")
+    assert (top["rank"], top["note"]) == (1, "fastest")
     assert top["evidence"] == RECOMMENDED_MODELS[0].evidence
     assert top["downloaded"] is True
-    assert models[1]["rank"] == 2
+    assert models[1]["rank"] == 3
     assert models[2]["note"] is None and models[2]["evidence"] is None
 
 
