@@ -179,6 +179,9 @@ def _no_sidecar_preload(request, monkeypatch):
     """A relayed turn's model load needs Lemonade; only its own tests run it."""
     if request.node.get_closest_marker("sidecar_preload"):
         return
+    # Suites installed without the [ui] extra can't import the chat helpers.
+    if importlib.util.find_spec("fastapi") is None:
+        return
     from gaia.ui import _chat_helpers
 
     monkeypatch.setattr(_chat_helpers, "_load_for_sidecar_turn", lambda *_a: None)
