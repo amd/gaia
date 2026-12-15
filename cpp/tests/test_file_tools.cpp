@@ -107,7 +107,8 @@ TEST_F(FileToolsTest, FileRead_AMissingFileNamesTheNearMatchBesideIt) {
     EXPECT_NE(error.find("q3_summary.md"), std::string::npos) << error;
     EXPECT_NE(error.find("tell the user"), std::string::npos) << error;
     const std::string other = real.substr(0, real.size() - std::string("q3_summary.md").size()) + "budget.md";
-    EXPECT_EQ(tool.callback({{"path", other}}).value("error", "").find("q3_summary.md"), std::string::npos);
+    const std::string unlike = tool.callback({{"path", other}}).value("error", "");
+    EXPECT_EQ(unlike.find("nearly the same name"), std::string::npos) << "no near match is claimed" << unlike;
 }
 
 TEST_F(FileToolsTest, FileRead_ALaterVersionBesideTheFileIsPointedOut) {
@@ -281,6 +282,29 @@ TEST_F(FileToolsTest, FileRead_WithLineRange) {
     EXPECT_TRUE(content.find("DDD") != std::string::npos);
     EXPECT_TRUE(content.find("AAA") == std::string::npos);
     EXPECT_TRUE(content.find("EEE") == std::string::npos);
+}
+
+TEST_F(FileToolsTest, FileRead_AMissingFileSaysWhatItsFolderHolds) {
+    ToolInfo tool = FileIOTools::fileRead();
+    fs::create_directories(tempDir_ / "contracts");
+    for (int i = 0; i < 12; ++i) {
+        std::ofstream(tempDir_ / "contracts" / ("vendor" + std::string(1, static_cast<char>('a' + i)) + ".md")) << "Fee";
+    }
+    std::ofstream(tempDir_ / "contracts" / "index.txt") << "list";
+    std::ofstream(tempDir_ / "contracts" / ".draft.md") << "hidden";
+
+    const std::string error = tool.callback({{"path", (tempDir_ / "contracts" / "sellers.md").string()}}).value("error", "");
+    EXPECT_EQ(error.rfind("Cannot open file: ", 0), 0u) << error;
+    EXPECT_NE(error.find("Its folder holds 12 .md files: vendora.md, vendorb.md"), std::string::npos) << error;
+    EXPECT_NE(error.find("vendorj.md, and 2 more."), std::string::npos) << "ten listed, sorted" << error;
+    EXPECT_EQ(error.find(".draft.md"), std::string::npos) << error;
+    EXPECT_NE(error.find("file_search"), std::string::npos) << error;
+
+    const std::string csv = tool.callback({{"path", (tempDir_ / "contracts" / "sellers.csv").string()}}).value("error", "");
+    EXPECT_NE(csv.find("Its folder holds 13 files, none of them .csv."), std::string::npos) << csv;
+    const std::string noFolder =
+        tool.callback({{"path", (tempDir_ / "nowhere" / "sellers.md").string()}}).value("error", "");
+    EXPECT_NE(noFolder.find("neither does its folder"), std::string::npos) << noFolder;
 }
 
 TEST_F(FileToolsTest, FileRead_MissingFile) {
