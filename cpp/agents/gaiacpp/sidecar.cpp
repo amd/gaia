@@ -136,6 +136,7 @@ constexpr auto kKeepalive = std::chrono::seconds(10);
 constexpr int kStreamWorkers = 64;
 // Set while this thread's chat holds the working folder for a tool call.
 thread_local bool holdingFolder = false;
+constexpr auto kStoppedTurnWait = std::chrono::seconds(240);  // for a stopped turn to wind down, as on the Python agent
 // Every open turn's stream holds a worker; the rest stay free for approvals and cancels.
 constexpr size_t kMaxOpenTurns = 32;
 constexpr size_t kMaxSessions = 256;      // idle chats beyond this are forgotten, oldest first
@@ -330,6 +331,7 @@ struct Session {
     std::unique_lock<std::timed_mutex>* turnLock = nullptr;  // the working-folder lock while this chat holds it
     SidecarConsole* console = nullptr;  // owned by agent
     std::atomic<bool> busy{false};
+    std::shared_ptr<Run> holder;  // the run that last took `busy`, under currentMu
     std::atomic<bool> bypass{false};
     std::shared_ptr<Run> current;
     std::mutex currentMu;
@@ -1002,6 +1004,26 @@ private:
         s.console = consolePtr;
         s.builtWith = roots;
         s.indexed.clear();  // a new agent has a new document index
+    }
+
+    // Makes `run` this chat's turn. A turn the user stopped is waited out, since it winds down after
+    // Stop has answered; one still going is refused at once.
+    static bool takeTurn(Session& s, const std::shared_ptr<Run>& run) {
+        const auto deadline = std::chrono::steady_clock::now() + kStoppedTurnWait;
+        for (;;) {
+            bool expected = false;
+            const bool took = s.busy.compare_exchange_strong(expected, true);
+            {
+                std::lock_guard<std::mutex> lock(s.currentMu);
+                if (took) {
+                    s.holder = run;
+                    return true;
+                }
+                if (!s.holder || !s.holder->cancelled) return false;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
     }
 
     // The folder card: true when this chat may now use `path`. Runs on the turn's thread.
@@ -1943,8 +1965,7 @@ private:
         }
         // '~' is not a session id character, so a one-turn key can never name a real chat.
         auto s = session(sid.empty() ? "~" + runId : sid);
-        bool expected = false;
-        if (!s->busy.compare_exchange_strong(expected, true)) {
+        if (!takeTurn(*s, run)) {
             {
                 std::lock_guard<std::mutex> lock(runsMu_);
                 runs_.erase(runId);
