@@ -42,6 +42,7 @@ from gaia.messaging.telegram_api import (
     TelegramFileTooBig,
     TelegramNetworkError,
     TelegramRetryAfter,
+    TelegramTimedOut,
     TelegramUpdate,
     require_token,
 )
@@ -349,12 +350,13 @@ class TelegramAdapter:
         return EditOutcome.DELIVERED, 0.0
 
     async def _deliver(
-        self, send: Callable[[str], Awaitable], text: str, user
+        self, send: Callable[[str], Awaitable], text: str, user, *, posts: bool
     ) -> EditOutcome:
         """Send finished text, and report whether Telegram accepted it.
 
         A rate limit is waited out, up to ``MAX_RATE_LIMIT_WAIT`` in all, and a
-        network failure gets one retry. A Telegram refusal is not retried, and
+        network failure gets one retry, except a timeout when *send* ``posts`` a new
+        message, which may have arrived. A Telegram refusal is not retried, and
         "message is not modified" means an earlier edit did land even when its
         response was lost.
         """
@@ -377,7 +379,7 @@ class TelegramAdapter:
                 log.info("Waiting %gs for Telegram's rate limit", pause)
                 await asyncio.sleep(pause)
             except TelegramNetworkError as e:
-                if retried:
+                if retried or (posts and isinstance(e, TelegramTimedOut)):
                     log.warning(
                         "Final Telegram message failed for user %s: %s", user.id, e
                     )
@@ -616,11 +618,13 @@ class TelegramAdapter:
             log.warning("Final Telegram edit for user %s was already rejected", user.id)
             outcome = EditOutcome.CONTENT_REJECTED
         elif first != last_edited:
-            outcome = await self._deliver(reply.edit_text, first, user)
+            outcome = await self._deliver(reply.edit_text, first, user, posts=False)
         for page in rest:
             if outcome is not EditOutcome.DELIVERED:
                 break
-            outcome = await self._deliver(update.message.reply_text, page, user)
+            outcome = await self._deliver(
+                update.message.reply_text, page, user, posts=True
+            )
         if outcome is EditOutcome.DELIVERED:
             return
         warning = (

@@ -470,3 +470,14 @@ def test_a_github_error_is_said_plainly(monkeypatch, status, headers, said):
     assert github_watch.load() == []
     with pytest.raises(RuntimeError, match=f"HTTP {status}"):
         github_watch._fetch("https://api.github.com/repos/a/b/issues", {}, None)
+
+
+def test_a_watched_repository_that_is_gone_is_said_plainly(monkeypatch):
+    import httpx
+
+    def get(url, **_kwargs):
+        return httpx.Response(404, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+    with pytest.raises(RuntimeError, match="renamed, deleted or made private"):
+        github_watch._fetch("https://api.github.com/repos/a/b/issues", {}, None)

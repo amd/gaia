@@ -1048,6 +1048,23 @@ async def test_a_rest_of_the_answer_that_cannot_be_sent_is_reported(monkeypatch)
     assert reply_text.await_args == call(FINAL_DELIVERY_WARNING)
 
 
+@pytest.mark.asyncio
+async def test_a_page_whose_send_timed_out_is_not_posted_twice(monkeypatch):
+    """Telegram may have posted it before the reply was lost."""
+    adapter, reply, reply_text, update = _answering(monkeypatch, ["word " * 2000])
+
+    async def times_out(text):
+        if text not in ("Thinking...", FINAL_DELIVERY_WARNING):
+            raise TelegramTimedOut("timed out", method="sendMessage")
+        return reply
+
+    reply_text.side_effect = times_out
+    await adapter._handle_message(update, None)
+    sent = [c.args[0] for c in reply_text.await_args_list]
+    assert len(sent) == len(set(sent)) == 3, "a page was posted again"
+    assert sent[-1] == FINAL_DELIVERY_WARNING
+
+
 def _bot_api(get_file, file_status=200):
     """A real client whose Telegram is a fake transport; records what was sent."""
     import json

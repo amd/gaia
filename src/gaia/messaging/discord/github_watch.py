@@ -126,6 +126,11 @@ def _refuse_error(response: Any) -> None:
             "GitHub refused access (HTTP 403). The account signed in on this PC may "
             "not be allowed to see this repository, or GitHub is limiting requests."
         )
+    elif code == 404:
+        why = (
+            "GitHub no longer shows this repository (HTTP 404). It may have been "
+            "renamed, deleted or made private."
+        )
     elif code >= 500:
         why = f"GitHub is having trouble right now (HTTP {code}). Try again later."
     else:
