@@ -2622,6 +2622,95 @@ TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
         "I found two policies. To answer I need to check their content. Which policy should I check?", listed));
 }
 
+TEST(GaiaAgentTest, ALiveAnswerFromMemoryIsSentBackToSearch) {
+    const std::string forecast =
+        "Seattle's current weather is 8 degrees C (46 F), partly cloudy with light winds of 15 km/h.";
+    auto note = GaiaAgent::unlookedLiveNote("check the weather in seattle", forecast, {}, true);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("web_search"), std::string::npos) << *note;
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("what's the latest news about AMD?", "AMD announced new chips.", {}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("what's the price of bitcoin right now?", "About $64,000.", {}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("how many yen is 100 US dollars today?", "About 15,000 yen.", {}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("who won the most recent Formula 1 race?", "Max Verstappen.", {}, true));
+    // Refusing to browse while web_search is there is the same miss.
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("check the weather in seattle",
+                                            "I can't browse the internet, so I can't check the weather.", {}, true));
+}
+
+TEST(GaiaAgentTest, ALiveAnswerThatLookedOrNeedsNoLookupIsKept) {
+    const std::string forecast = "It is 8 degrees C and partly cloudy in Seattle.";
+    const std::vector<GaiaAgent::CallSeen> searched = {{"web_search", {{"query", "seattle weather"}}}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("check the weather in seattle", forecast, searched, true));
+    const std::vector<GaiaAgent::CallSeen> curled = {
+        {"bash_execute", {{"command", "curl -s wttr.in/Seattle?format=3"}}}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("check the weather in seattle", forecast, curled, true));
+    const std::vector<GaiaAgent::CallSeen> viaMcp = {{"mcp__weather__forecast", {{"city", "Seattle"}}}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("check the weather in seattle", forecast, viaMcp, true));
+    // A question back is not an answer from memory.
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what's the weather like?", "Which city should I check?", {}, true));
+    // Not a lookup: concepts, writing, code, or a local source.
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("why is the sky blue?", "Rayleigh scattering.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("explain how weather forecasts work", "Models...", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("write a short news article about a cat that won a prize",
+                                             "Local cat wins.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what is the latest price in prices.csv?", "$12.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("summarize the news in the attached email", "It says...", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what was the price of a stamp in 1990?", "25 cents.", {}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("Don't use any tools. What's the weather usually like in Seattle?",
+                                             "Mild and wet.", {}, true));
+}
+
+TEST(GaiaAgentTest, AFailedSearchFollowedByFiguresFromMemoryIsSentBack) {
+    const std::vector<GaiaAgent::CallSeen> limited = {
+        {"web_search", {{"query", "AMD news"}}, "{\"error\":\"Search is rate-limited\"}", false}};
+    auto note = GaiaAgent::unlookedLiveNote("what's the latest news about AMD?",
+                                            "From my knowledge, AMD launched new Zen 5 chips in 2025.", limited, true);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("lookup failed"), std::string::npos) << *note;
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("what's the latest news about AMD?",
+                                             "Search is rate-limited right now, so I couldn't get today's news.",
+                                             limited, true));
+}
+
+TEST(GaiaAgentTest, AdmittingNoLookupButGivingAFigureAnywayIsSentBack) {
+    const std::vector<GaiaAgent::CallSeen> limited = {
+        {"web_search", {{"query", "usd jpy"}}, "{\"error\":\"TLS\"}", false}};
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("how many yen is 100 US dollars today?",
+                                            "I can't reach the web, but $100 USD is approximately 14,650 JPY today.",
+                                            limited, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("check the weather in seattle",
+                                            "I can't check live data. Seattle is usually around 8\xC2\xB0""C now.", {},
+                                            false));
+}
+
+TEST(GaiaAgentTest, LiveFiguresNobodyLookedUpGetACaveat) {
+    const std::vector<GaiaAgent::CallSeen> limited = {
+        {"web_search", {{"query", "btc"}}, "{\"error\":\"rate-limited\"}", false}};
+    auto gap = GaiaAgent::unlookedLiveFiguresNote("what's the price of bitcoin right now?", "It is $94,231.", limited);
+    ASSERT_TRUE(gap.has_value());
+    EXPECT_NE(gap->find("not looked up"), std::string::npos) << *gap;
+    EXPECT_TRUE(GaiaAgent::unlookedLiveFiguresNote("how many yen is 100 US dollars today?", "About 15,000 yen.", {}));
+    // No figure, a figure that was looked up, or a question that isn't live: no caveat.
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("what's the price of bitcoin right now?",
+                                                    "I couldn't look it up: search is rate-limited.", limited));
+    const std::vector<GaiaAgent::CallSeen> searched = {{"web_search", {{"query", "btc"}}, "BTC $94,231", true}};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("what's the price of bitcoin right now?", "It is $94,231.",
+                                                    searched));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("what is 17 times 23?", "391.", {}));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote("which region had the highest revenue in sales.csv?",
+                                                    "South, with $4,840.", {}));
+}
+
+TEST(GaiaAgentTest, WithNoWebALiveFigureFromMemoryIsSentBack) {
+    auto note = GaiaAgent::unlookedLiveNote("check the weather in seattle", "It is 8 degrees C and cloudy.", {}, false);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("web access is off"), std::string::npos) << *note;
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(
+        "check the weather in seattle", "I can't check live weather: web access is off in this chat.", {}, false));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(
+        "check the weather in seattle", "I don't have internet access here, so I can't look that up.", {}, false));
+}
+
 TEST(GaiaAgentTest, AnOptionalExtraOrARiskyStepIsNotSentBack) {
     const std::vector<GaiaAgent::CallSeen> worked = {{"file_read", {{"path", "sales.csv"}}}};
     EXPECT_FALSE(GaiaAgent::handBackNote(
