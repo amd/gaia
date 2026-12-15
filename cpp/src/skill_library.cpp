@@ -51,7 +51,7 @@ constexpr const char* kCatalogHeader =
     "each one before starting, even if they overlap — also when you realise it "
     "partway through. A skill whose instructions follow below is loaded; do not load it again.";
 
-// Python's CATALOG_DESCRIPTION_CHARS: at 240, hub skills lost their "Use for ..." triggers.
+// Same number as Python's CATALOG_DESCRIPTION_CHARS, but counted in bytes: non-ASCII text cuts sooner.
 constexpr size_t kCatalogDescriptionChars = 480;
 
 std::string executableDir() {
