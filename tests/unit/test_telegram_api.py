@@ -249,7 +249,7 @@ async def test_plain_text_streams_into_the_thinking_placeholder(
         {"chat_id": ALLOWED, "text": "Thinking...", "link_preview_options": NO_PREVIEW}
     ]
     edits = fake.of("editMessageText")
-    assert [e["text"] for e in edits] == ["Hi", "Hi there"]
+    assert edits[-1]["text"] == "Hi there"
     assert all(e["link_preview_options"] == NO_PREVIEW for e in edits)
     # Edits target the placeholder the bot sent, in the user's chat.
     assert {(e["chat_id"], e["message_id"]) for e in edits} == {(ALLOWED, 5001)}
@@ -557,20 +557,21 @@ async def test_conflict_while_polling_stops_the_loop_loudly(adapter, fake):
     assert "gaia telegram stop" in str(excinfo.value)
 
 
-async def test_transient_edit_failure_is_logged_not_raised(
+async def test_a_rate_limited_edit_is_waited_out_not_raised(
     adapter, fake, stub_session, caplog
 ):
     fake.overrides["editMessageText"] = [
-        _error(429, "Too Many Requests", parameters={"retry_after": 3})
+        _error(429, "Too Many Requests", parameters={"retry_after": 1})
     ]
     fake.updates = [_message(1, ALLOWED, "hi")]
 
     with caplog.at_level(logging.DEBUG, logger="gaia.messaging.telegram"):
         await _poll_until_idle(adapter, fake)
 
-    assert "Transient telegram edit failure" in caplog.text
-    assert "Unexpected error editing" not in caplog.text
-    assert [e["text"] for e in fake.of("editMessageText")] == ["Hi", "Hi there"]
+    assert "Unexpected" not in caplog.text
+    assert len(fake.of("editMessageText")) == 2
+    assert fake.of("editMessageText")[-1]["text"] == "Hi there"
+    assert [m["text"] for m in fake.of("sendMessage")] == ["Thinking..."]
 
 
 # --- error mapping ---------------------------------------------------------

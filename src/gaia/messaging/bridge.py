@@ -171,6 +171,54 @@ def turn_idle_message(seconds: float) -> str:
     )
 
 
+def _fitting_prefix(text: str, room: int, length: Callable[[str], int]) -> int:
+    """How many characters of *text* fit in *room*, as *length* measures them."""
+    used = 0
+    for i, char in enumerate(text):
+        used += length(char)
+        if used > room:
+            return i
+    return len(text)
+
+
+def split_reply(text: str, limit: int, length: Callable[[str], int] = len) -> List[str]:
+    """Split *text* at line boundaries into messages of at most *limit*.
+
+    A message that ends inside a code fence closes it, and the next reopens it,
+    so the second half of a code block does not render as prose. *length* is how
+    the platform counts a message.
+    """
+    if length(text) <= limit:
+        return [text]
+    # Room for a reopened fence line and a closing one.
+    room = limit - 40
+    pieces: List[str] = []
+    for line in text.splitlines(keepends=True):
+        while length(line) > room:
+            # Cut at a space when there is one, so a link is not split in two.
+            fits = _fitting_prefix(line, room, length)
+            cut = line.rfind(" ", fits // 2, fits) + 1 or fits
+            pieces.append(line[:cut])
+            line = line[cut:]
+        pieces.append(line)
+    chunks: List[str] = []
+    current = ""
+    fence: Optional[str] = None
+    for piece in pieces:
+        if current and length(current) + length(piece) > room:
+            if fence is not None:
+                current += "```" if current.endswith("\n") else "\n```"
+            chunks.append(current)
+            current = f"{fence}\n" if fence is not None else ""
+        current += piece
+        stripped = piece.strip()
+        if stripped.startswith("```"):
+            fence = None if fence is not None else stripped[:20]
+    if current.strip():
+        chunks.append(current)
+    return chunks
+
+
 class AgentChannelError(RuntimeError):
     """The agent child could not be started, or died and cannot be used."""
 
