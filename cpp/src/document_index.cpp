@@ -21,6 +21,7 @@
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
+#include "path_utils.h"
 #include "pdf_text.h"
 #include "text_util.h"
 #include "shell_quote.h"
@@ -1896,7 +1897,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     index.parameters = {{"path", ToolParamType::STRING, true, "File or folder to index."}};
     index.policy = ToolPolicy::ALLOW;
     index.callback = [this, checkPath, mode](const json& args) -> json {
-        const std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (checkPath) {
             const std::string why = checkPath(path);
             if (!why.empty()) return {{"status", "error"}, {"error", why}};

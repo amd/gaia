@@ -294,10 +294,12 @@ json withoutRefs(const json& schema, const json& root, std::vector<std::string>&
 }
 
 // Gives each part inside `schema` that accepts anything a type list saying so. Some model servers
-// refuse the whole request over a part with no type.
+// refuse the whole request over a part with no type. A part that is `false` accepts nothing and is
+// said another way, since some refuse a bare `false` too.
 void typeOpenParts(json& schema) {
+    const auto isFalse = [](const json& part) { return part.is_boolean() && !part.get<bool>(); };
     const auto visit = [](json& part) {
-        if (part.is_boolean()) part = json::object();
+        if (part == true) part = json::object();
         if (!part.is_object()) return;
         static const char* const kShapes[] = {"type", "anyOf", "oneOf", "allOf", "enum", "const", "properties", "items"};
         if (std::none_of(std::begin(kShapes), std::end(kShapes), [&](const char* key) { return part.contains(key); })) {
@@ -306,6 +308,10 @@ void typeOpenParts(json& schema) {
         typeOpenParts(part);
     };
     if (!schema.is_object()) return;
+    if (schema.contains("items") && isFalse(schema["items"])) {  // no items past the listed ones
+        schema["maxItems"] = schema.contains("prefixItems") ? schema["prefixItems"].size() : 0;
+        schema.erase("items");
+    }
     if (schema.contains("items")) visit(schema["items"]);
     if (schema.contains("additionalProperties") && schema["additionalProperties"].is_object()) {
         visit(schema["additionalProperties"]);
@@ -313,6 +319,12 @@ void typeOpenParts(json& schema) {
     for (const char* key : {"anyOf", "oneOf", "allOf", "properties"}) {
         const auto inner = schema.find(key);
         if (inner == schema.end() || !inner->is_structured()) continue;
+        // A field that may not be given, or a choice nothing matches, is left out.
+        if (inner->is_object()) {
+            for (auto it = inner->begin(); it != inner->end();) it = isFalse(*it) ? inner->erase(it) : std::next(it);
+        } else if (std::string(key) != "allOf" && !std::all_of(inner->begin(), inner->end(), isFalse)) {
+            inner->erase(std::remove_if(inner->begin(), inner->end(), isFalse), inner->end());
+        }
         for (auto& part : *inner) visit(part);
     }
 }
@@ -405,6 +417,7 @@ ToolInfo MCPToolSchema::toToolInfo(const std::string& serverName) const {
     if (inputSchema.is_object() && inputSchema.contains("properties") && inputSchema["properties"].is_object()) {
         auto required = inputSchema.value("required", json::array());
         for (auto& [paramName, paramSchema] : inputSchema["properties"].items()) {
+            if (paramSchema == false) continue;  // an argument that may not be given
             ToolParameter param;
             param.name = paramName;
             // A schema may be `true`, or refer to a part the server keeps under $defs.

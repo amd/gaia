@@ -1136,6 +1136,27 @@ TEST(MCPParameterSchemaTest, AnOpenPartInsideAParameterIsSentWithTypes) {
     EXPECT_TRUE(sent["row"]["properties"]["cell"]["type"].is_array()) << sent.dump();
 }
 
+// `false` accepts nothing: it is never sent as "anything", nor as a bare `false`, which some model servers refuse.
+TEST(MCPParameterSchemaTest, APartThatAcceptsNothingIsNotOffered) {
+    const ToolInfo info = toolWithSchema(R"({"type": "object", "properties": {
+        "retired": false,
+        "row": {"type": "object", "properties": {"name": {"type": "string"}, "legacy": false},
+                "additionalProperties": false},
+        "limit": {"anyOf": [false, {"type": "integer"}]},
+        "pair": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "integer"}], "items": false},
+        "none": {"type": "array", "items": false}}})");
+    const json sent = sentProperties(info);
+    EXPECT_FALSE(sent.contains("retired")) << sent.dump();
+    EXPECT_EQ(sent["row"]["properties"], (json{{"name", {{"type", "string"}}}}));
+    EXPECT_EQ(sent["row"]["additionalProperties"], false);
+    EXPECT_EQ(sent["limit"]["anyOf"], json::parse(R"([{"type": "integer"}])"));
+    EXPECT_EQ(typeOf(info, "limit"), ToolParamType::INTEGER);
+    EXPECT_EQ(sent["pair"]["prefixItems"].size(), 2u);
+    EXPECT_EQ(sent["pair"]["maxItems"], 2);
+    EXPECT_EQ(sent["none"]["maxItems"], 0);
+    EXPECT_FALSE(sent["pair"].contains("items") || sent["none"].contains("items")) << sent.dump();
+}
+
 namespace {
 
 /// Answers tools/list a page at a time, two tools a page, for `pages` pages; 0 = it never ends.
