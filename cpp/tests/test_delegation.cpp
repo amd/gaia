@@ -475,6 +475,26 @@ TEST(HelperEvidence, AnUnanchoredQuoteOfTheBriefANameOrANumberIsNotEvidence) {
     EXPECT_FALSE(evidenceUnconfirmed(e));
 }
 
+TEST(HelperEvidence, AQuoteOfTheBriefBesideItsFileIsNeitherMatchedNorUnmatched) {
+    Workdir w;
+    const std::string doc = writeFile(w.path, "vendorh.md", "The annual fee is eight thousand US dollars.\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", doc}}, true}};
+    const std::string brief =
+        "Find the fee. It reads like 'The yearly charge is <words> US dollars.' or 'The annual fee is <words>'.";
+    const json e = checkHelperEvidence(
+        "vendorh.md: no \"yearly charge\" line; it says \"The annual fee is eight thousand US dollars.\"\n"
+        "vendorh.md: \"The annual fee is nine thousand US dollars.\"",
+        {doc}, calls, "", brief);
+    EXPECT_EQ(e["quotes"], 2) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << "the brief's own words are skipped; a changed fee still fails" << e.dump();
+    EXPECT_EQ(e["unmatched"].size(), 1u) << e.dump();
+
+    const json only = checkHelperEvidence("vendorh.md: the fee is \"The yearly charge is <words> US dollars.\"", {doc},
+                                          calls, "", brief);
+    EXPECT_EQ(only["quotes"], 0) << only.dump();
+    EXPECT_TRUE(evidenceUnconfirmed(only)) << "quoting only the task is quoting nothing from the file" << only.dump();
+}
+
 TEST(HelperEvidence, AQuoteOfAWebPageMatchesItsTextAsWellAsItsMarkup) {
     Workdir w;
     const std::string page = writeFile(

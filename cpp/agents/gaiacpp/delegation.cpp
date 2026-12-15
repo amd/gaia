@@ -429,6 +429,11 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
                     });
                 });
             });
+            // Words the task itself gave (a pattern to look for) are not the file's, found there or not.
+            if (!found && !briefText.empty() && briefText.find(quote) != std::string::npos) {
+                --quotes;
+                continue;
+            }
             if (found) {
                 ++matched;
             } else if (unmatched.size() < kEvidenceListed) {
@@ -450,12 +455,13 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
     const bool absence = std::any_of(std::begin(kAbsencePhrases), std::end(kAbsencePhrases),
                                      [&](const char* p) { return said.find(p) != std::string::npos; });
 
-    // An answer about given files that quotes none of them leaves the check nothing to confirm.
-    bool cited = false;
+    // An answer about given files that quotes none of them, or only its task, leaves nothing to confirm.
+    bool cited = matched > 0;
     for (const auto& line : evidenceLines(answer)) {
         for (const auto& raw : quotesIn(line)) {
             const std::string quote = fold(unwrapQuote(raw));
-            if (quote.empty() || std::any_of(allNames.begin(), allNames.end(), [&](const std::string& n) {
+            if (quote.empty() || (!briefText.empty() && briefText.find(quote) != std::string::npos) ||
+                std::any_of(allNames.begin(), allNames.end(), [&](const std::string& n) {
                     return quote.find(n) != std::string::npos;
                 })) {
                 continue;
