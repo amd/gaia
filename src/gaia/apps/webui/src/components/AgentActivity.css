@@ -1128,3 +1128,40 @@
     font-size: 12px;
     word-break: break-all;
 }
+
+.flow-step-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.flow-step-thumb-link {
+    display: inline-block;
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    border: 1px solid var(--border-light);
+    background: var(--bg-secondary);
+    transition: border-color 0.15s ease;
+}
+
+.flow-step-thumb-link:hover {
+    border-color: var(--accent);
+}
+
+.flow-step-thumb {
+    display: block;
+    max-width: 220px;
+    max-height: 140px;
+    object-fit: contain;
+}
+
+.flow-step-images-inline {
+    padding: 0 10px 8px 28px;
+    margin-top: 2px;
+}
+
+.flow-step-thumb.is-compact {
+    max-width: 140px;
+    max-height: 90px;
+}

@@ -1018,6 +1018,8 @@ export interface AgentStep {
     mcpTool?: string;
     /** The text an MCP tool returned. */
     mcpOutput?: McpOutput;
+    /** Safe /api/files/uploads/... URLs of images returned or inspected by this tool step. */
+    images?: string[];
     /** Tool call latency in milliseconds. */
     latencyMs?: number;
     /** Card key the tool's result drew, persisted for reload (for type='tool'). */

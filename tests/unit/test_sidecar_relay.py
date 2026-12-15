@@ -1190,3 +1190,63 @@ class TestEarlyCancelRace:
         )
         relay.relay_query(handler, proxy, query="q", context=[])
         assert resp.closed is False
+
+
+class TestToolImageUrls:
+    """``chat_image_urls`` on a sidecar ``tool_result`` are forwarded as ``images``
+    only when they point to ``/api/files/uploads/`` and survive SSE translation."""
+
+    def test_safe_upload_urls_forwarded_and_translated(self):
+        from gaia.ui.sse_translation import SUMMARY_VIEW_KEYS
+
+        handler = _FakeHandler()
+        proxy = _ScriptedProxy(
+            _events(
+                {
+                    "type": "tool_result",
+                    "tool": "mcp_browser_screenshot",
+                    "data": {
+                        "status": "success",
+                        "content": "ok",
+                        "chat_image_urls": [
+                            "/api/files/uploads/tool-123-1.png",
+                            "https://evil.example/track.png",
+                            "/api/files/other/secret.png",
+                            "javascript:alert(1)",
+                            42,
+                        ],
+                    },
+                },
+                {"type": "final", "answer": "done"},
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+
+        tool_results = [e for e in handler.events if e.get("type") == "tool_result"]
+        assert len(tool_results) == 1
+        assert tool_results[0]["images"] == ["/api/files/uploads/tool-123-1.png"]
+        assert "images" in SUMMARY_VIEW_KEYS
+
+    def test_unsafe_only_urls_omit_images_field(self):
+        handler = _FakeHandler()
+        proxy = _ScriptedProxy(
+            _events(
+                {
+                    "type": "tool_result",
+                    "tool": "analyze_image",
+                    "data": {
+                        "status": "success",
+                        "chat_image_urls": [
+                            "https://evil.example/a.png",
+                            "file:///etc/passwd",
+                        ],
+                    },
+                },
+                {"type": "final", "answer": "done"},
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+
+        tool_results = [e for e in handler.events if e.get("type") == "tool_result"]
+        assert len(tool_results) == 1
+        assert "images" not in tool_results[0]

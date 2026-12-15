@@ -144,6 +144,8 @@ export interface StreamEvent {
         duration_seconds?: number;
         truncated?: boolean;
     };
+    /** Safe /api/files/uploads/... URLs of images returned or inspected by a tool. */
+    images?: string[];
     /** Agent ID of the newly created agent (for agent_created events). */
     agent_id?: string;
     /** Confirmation ID (for permission_request events). */

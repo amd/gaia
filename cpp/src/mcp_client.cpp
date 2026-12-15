@@ -1759,7 +1759,21 @@ std::string contentBlockText(const json& block) {
 json mcpToolResultForModel(const json& result) {
     if (!result.is_object() || !result.contains("content") || !result["content"].is_array()) return result;
     std::string text;
+    json images = json::array();
+    constexpr size_t kMaxMcpImages = 4;
+    constexpr size_t kMaxMcpImageB64Bytes = 8 * 1024 * 1024;
     for (const auto& block : result["content"]) {
+        if (block.is_object() && stringField(block, "type") == "image") {
+            const std::string data = stringField(block, "data");
+            const std::string mime = stringField(block, "mimeType");
+            const std::string effectiveMime = mime.empty() ? "image/png" : mime;
+            if (!data.empty() && images.size() < kMaxMcpImages && data.size() <= kMaxMcpImageB64Bytes) {
+                images.push_back("data:" + effectiveMime + ";base64," + data);
+                if (!text.empty()) text += "\n";
+                text += "[image (" + effectiveMime + ") attached for vision inspection]";
+                continue;
+            }
+        }
         const std::string part = contentBlockText(block);
         if (part.empty()) continue;
         if (!text.empty()) text += "\n";
@@ -1773,6 +1787,7 @@ json mcpToolResultForModel(const json& result) {
     } else {
         out["content"] = text;
     }
+    if (!images.empty()) out["_mcp_images"] = std::move(images);
     if (result.contains("structuredContent")) out["structuredContent"] = result["structuredContent"];
     return out;
 }

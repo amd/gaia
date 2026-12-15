@@ -1021,3 +1021,36 @@ TEST(MCPToolResultTest, StructuredContentIsKept) {
     EXPECT_EQ(r.value("content", ""), "22 C");
     EXPECT_EQ(r["structuredContent"]["celsius"], 22);
 }
+
+TEST(MCPToolResultTest, ImageBlocksPreserveDataUrisInMcpImages) {
+    const json r = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "text"}, {"text", "captured"}},
+                                  {{"type", "image"}, {"data", "iVBORw0KGgo="}, {"mimeType", "image/jpeg"}},
+                                  {{"type", "image"}, {"data", "R0lGODlhAQAB"}},
+                                  {{"type", "image"}, {"data", ""}, {"mimeType", "image/png"}}})}});
+    const std::string text = r.value("content", "");
+    EXPECT_NE(text.find("captured"), std::string::npos);
+    EXPECT_NE(text.find("[image (image/jpeg) attached for vision inspection]"), std::string::npos);
+    EXPECT_NE(text.find("[image (image/png) attached for vision inspection]"), std::string::npos);
+    ASSERT_TRUE(r.contains("_mcp_images"));
+    ASSERT_TRUE(r["_mcp_images"].is_array());
+    ASSERT_EQ(r["_mcp_images"].size(), 2u);
+    EXPECT_EQ(r["_mcp_images"][0], "data:image/jpeg;base64,iVBORw0KGgo=");
+    EXPECT_EQ(r["_mcp_images"][1], "data:image/png;base64,R0lGODlhAQAB");
+}
+
+TEST(MCPToolResultTest, ImageBlocksRespectCountAndSizeCaps) {
+    json blocks = json::array();
+    for (int i = 0; i < 6; ++i) {
+        blocks.push_back({{"type", "image"}, {"data", "AAAA"}, {"mimeType", "image/png"}});
+    }
+    const json capped = mcpToolResultForModel({{"content", blocks}});
+    ASSERT_TRUE(capped.contains("_mcp_images"));
+    EXPECT_EQ(capped["_mcp_images"].size(), 4u);
+
+    const std::string oversized(8 * 1024 * 1024 + 1, 'A');
+    const json tooBig = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "image"}, {"data", oversized}, {"mimeType", "image/png"}}})}});
+    EXPECT_FALSE(tooBig.contains("_mcp_images"));
+    EXPECT_EQ(tooBig.value("content", "").find(oversized), std::string::npos);
+}

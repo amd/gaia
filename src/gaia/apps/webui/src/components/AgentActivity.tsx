@@ -736,6 +736,26 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                 </div>
             </button>
 
+            {!isExpanded && step.images && step.images.length > 0 && (
+                <div className="flow-step-images flow-step-images-inline">
+                    {step.images.map((rawUrl) => {
+                        const src = safeUrlTransform(rawUrl, 'src');
+                        if (!src) return null;
+                        return (
+                            <a
+                                key={rawUrl}
+                                href={src}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flow-step-thumb-link"
+                            >
+                                <img src={src} alt="" className="flow-step-thumb is-compact" loading="lazy" />
+                            </a>
+                        );
+                    })}
+                </div>
+            )}
+
             {step.needsModel === 'vision' && !step.active && <VisionOffer />}
 
             {isExpanded && (
@@ -785,6 +805,25 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                                 {step.success === false ? t('activity.detail.error') : t('activity.detail.result')}
                             </span>
                             <StepResult text={step.result} renderShort={(text) => linkifyPaths(text, t)} />
+                        </div>
+                    )}
+                    {step.images && step.images.length > 0 && (
+                        <div className="flow-step-images">
+                            {step.images.map((rawUrl) => {
+                                const src = safeUrlTransform(rawUrl, 'src');
+                                if (!src) return null;
+                                return (
+                                    <a
+                                        key={rawUrl}
+                                        href={src}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="flow-step-thumb-link"
+                                    >
+                                        <img src={src} alt="" className="flow-step-thumb" loading="lazy" />
+                                    </a>
+                                );
+                            })}
                         </div>
                     )}
                     {/* Retrieved document chunks */}
