@@ -155,13 +155,16 @@ def test_a_refused_fetch_of_the_open_page_points_back_to_the_browser(browser_cha
     assert "browser_snapshot" in refusal and "browser_click" in refusal
 
 
-def test_a_refused_fetch_elsewhere_says_nothing_about_the_browser(browser_chat):
+@pytest.mark.parametrize("elsewhere", ["http://10.0.0.5/", "http://127.0.0.1:8080/"])
+def test_a_refused_fetch_elsewhere_says_nothing_about_the_browser(
+    browser_chat, elsewhere
+):
     agent, model = browser_chat("browser_open")
     _run(
         agent,
         model,
         ("browser_open", {"url": URL}),
-        ("fetch_page", {"url": "http://10.0.0.5/"}),
+        ("fetch_page", {"url": elsewhere}),
         "Done.",
     )
     refusal = [m for m in model.requests[-1][0] if m["role"] == "tool"][-1]["content"]
