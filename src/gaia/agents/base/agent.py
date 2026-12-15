@@ -16464,6 +16464,7 @@ Do NOT wrap conversational replies in JSON.
                 )
                 if given_up is not None:
                     final_answer = given_up
+                    loop_break_answer_unprinted = True
                     break
                 if self._console_cancelled():
                     cancelled_by_console = True
@@ -16648,6 +16649,7 @@ Do NOT wrap conversational replies in JSON.
                             steps_taken,
                         )
                         cancelled_by_console = final_answer is None
+                        loop_break_answer_unprinted = True
                         break
                     messages.append(
                         {
@@ -16744,6 +16746,7 @@ Do NOT wrap conversational replies in JSON.
                             steps_taken,
                         )
                         cancelled_by_console = final_answer is None
+                        loop_break_answer_unprinted = True
                         break
                     # The "continue" below asks the LLM to correct itself —
                     # not a fatal top-level failure.
@@ -16794,6 +16797,7 @@ Do NOT wrap conversational replies in JSON.
                             steps_taken,
                         )
                         cancelled_by_console = final_answer is None
+                        loop_break_answer_unprinted = True
                         break
                     # The "continue" below asks the LLM to correct itself —
                     # not a fatal top-level failure.
