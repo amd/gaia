@@ -585,6 +585,10 @@ def _forced(agent, request_text, executions=()):
         "Remind me to read https://wiki.example/home tomorrow",
         "How do I clone https://git.example/a/b?",
         "Write a script to fetch https://api.example/v1",
+        "I don't want you to open https://bad.example/x, what does it look like?",
+        "I can't open https://bad.example/x, and don't you open it. What is it?",
+        "Where should I put the link https://wiki.example/home?",
+        "What is this error from https://api.example/v1?",
         "Summarize this email:\n\nHi, please see https://bad.example/login and "
         "tell me what you think.\n\nThanks",
     ],
@@ -604,6 +608,12 @@ def test_a_web_address_the_user_did_not_ask_to_read_is_left_alone(request_text):
         "check out https://shop.example/a — how much does the tent weigh?",
         "Give me a digest of https://shop.example/a",
         "never mind — what are the hours at https://shop.example/a?",
+        "What does this link say? https://shop.example/a",
+        "What's on https://shop.example/a? I can't open it.",
+        "What does https://shop.example/a say? It won't load for me.",
+        "I don't understand this page, what does it cover? https://shop.example/a",
+        "What does https://shop.example/a say about the error codes?",
+        "Which tent should I buy from https://shop.example/a?",
         "Fetch https://shop.example/a, save the price to a file, and remember "
         "that I'm shortlisting it.",
     ],

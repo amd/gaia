@@ -147,6 +147,13 @@ _SAYS_NO = re.compile(
     r"|no (?:need|\w+ing)|(?:without|stop) \w+ing)\b|n't\b",
     re.IGNORECASE,
 )
+#: "I can't open it", "it won't load": why the user is asking, not a refusal.
+_USER_CANNOT = re.compile(
+    r"\b(?:i|we) (?:can't|cannot|can not|couldn't|don't (?:understand|know|get|see))\b"
+    r"|\b(?:it|page|site|link) (?:won't|doesn't|didn't|isn't|will not) "
+    r"(?:load|open|work)(?:ing)?\b",
+    re.IGNORECASE,
+)
 #: The question is about the address itself, not the page behind it.
 _ABOUT_ADDRESS = re.compile(
     r"\b(?:urls?|uri|address|domain|host|hostname|port|phish\w*|scam\w*|spam\w*|safe"
@@ -155,9 +162,11 @@ _ABOUT_ADDRESS = re.compile(
 )
 #: The address is material for some other job: saving it, cloning it, coding with it.
 _OTHER_USE = re.compile(
-    r"\b(?:link|remember|remind|save|bookmark|add|clone|install|download|block|send"
-    r"|publish|upload|push|script|code|curl|command|function|error|transcribe|video"
-    r"|podcast|recording|name for|should|how (?:do|can|to|would|did)"
+    r"\b(?:remember|remind|save|bookmark|add|clone|install|download|block|send"
+    r"|publish|upload|push|script|code|curl|command|function|transcribe|video"
+    r"|podcast|recording|name for|how (?:do|can|to|would|did|should)"
+    r"|should (?:i|we) (?:name|call|title|label|put|keep|store|file|cite)"
+    r"|(?:get|got|getting|gives?|gave|throws?|returns?|this|an) (?:\w+ )?error"
     r"|(?:share|post)(?= (?:it|this|that|to|with|<))"
     r"|(?:did|have|can|could|do|may|must) (?:i|we)|(?:did|have) you)\b",
     re.IGNORECASE,
@@ -188,7 +197,7 @@ def _url_asked_about(request: str, used: List[str]) -> str:
 
     request = _straight_apostrophes(request)
     words = _URL.sub(" ", request)
-    if _SAYS_NO.search(words) or _ABOUT_ADDRESS.search(words):
+    if _SAYS_NO.search(_USER_CANNOT.sub(" ", words)) or _ABOUT_ADDRESS.search(words):
         return ""
     # A link inside pasted text is not one the user asked to have read.
     own = _own_words(request)
