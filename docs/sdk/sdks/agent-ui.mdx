@@ -1513,7 +1513,14 @@ Deleting a chat deletes its copies.
     `measurement_failed`, with the agent's words in `reason_detail` (absent
     when the agent never reports a measurement, coded `not_reported`); an
     older UI shows `reason` as sent. A streaming
-    turn sends estimates of the same numbers as a `context_usage` event.
+    turn sends estimates of the same numbers as a `context_usage` event, and
+    one more after every model call. When Lemonade counted the chat's latest
+    request (`x_lemonade_context`), `measured` carries its count and `used` is
+    that total, prompt plus reply with any thinking sent back, against the
+    `window` one request gets on the server; the parts are estimates fitted to
+    it, with `thinking` and `other` (what the estimate cannot itemize) beside
+    them. It stays until the next request, or until the chat's model or window
+    changes.
   </Accordion>
 
   <Accordion title="GET /api/chat/context-fit/{session_id}">

@@ -60,6 +60,36 @@ except ImportError:
     )
 
 
+def _tolerate_unencodable_output() -> None:
+    """Let a non-UTF-8 stdout/stderr replace emoji instead of raising.
+
+    Embedding apps skip ``gaia.logger.configure()``, so a redirected stdout on
+    Windows stays strict cp1252 and the first emoji raises UnicodeEncodeError.
+    The host's encoding is kept; only the error handler changes.
+    """
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if (
+            stream is None
+            or getattr(stream, "closed", False)
+            or not hasattr(stream, "reconfigure")
+        ):
+            continue
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("_", "-")
+        if encoding.startswith("utf") or getattr(stream, "errors", None) != "strict":
+            continue
+        try:
+            stream.reconfigure(errors="replace")
+        except (OSError, ValueError, LookupError, AttributeError, TypeError) as e:
+            logger.warning(
+                "Could not make sys.%s (%s) tolerate emoji; set "
+                "PYTHONIOENCODING=utf-8 to avoid UnicodeEncodeError: %s",
+                name,
+                encoding,
+                e,
+            )
+
+
 # === Confirmation-gated tools ===
 #
 # Tools in ``Agent.confirmation_required_tools()`` must never execute without an
@@ -572,6 +602,9 @@ class OutputHandler(ABC):
     def report_speed(self, tokens: int, ms: int) -> None:
         """How fast the model is writing: *tokens* after its first, *ms* since it. Optional."""
 
+    def report_context(self, usage: Dict[str, Any]) -> None:
+        """What a model call held, in the ``context_usage`` shape, after each call. Optional."""
+
     def restart_answer(self, message: str) -> None:
         """The reply streamed so far was cut off and the step starts over.
 
@@ -605,6 +638,7 @@ class OutputHandler(ABC):
         tok_per_s: Optional[float] = None,
         input_tokens: Optional[int] = None,
         cached_tokens: Optional[int] = None,
+        steps_taken: Optional[int] = None,
     ):
         """Print final answer/result.
 
@@ -617,6 +651,9 @@ class OutputHandler(ABC):
         tok_per_s: the backend's own generation rate for this turn, if it
         reported one. None means unmeasured — never derive it from the turn's
         wall clock, which includes tool time and agent overhead.
+        steps_taken: the agent's own step count for the turn, loop steps plus
+        a closing call a limit stop makes. Step headers alone drop that
+        closing call from the count a footer shows.
         """
         ...
 
@@ -1253,6 +1290,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
             auto_approve_gated_tools: Run confirmation-gated tools without asking.
                 Unattended harnesses only; every approval is logged.
         """
+        _tolerate_unencodable_output()
         self.auto_approve_gated_tools = auto_approve_gated_tools
         self.rich_available = RICH_AVAILABLE
         self.console = Console() if self.rich_available else None
@@ -1883,6 +1921,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         tok_per_s: Optional[float] = None,  # pylint: disable=unused-argument
         input_tokens: Optional[int] = None,  # pylint: disable=unused-argument
         cached_tokens: Optional[int] = None,  # pylint: disable=unused-argument
+        steps_taken: Optional[int] = None,  # pylint: disable=unused-argument
     ) -> None:
         """
         Print the final answer with appropriate styling.
@@ -2386,6 +2425,7 @@ class SilentConsole(TerminalConfirmationMixin, OutputHandler):
             auto_approve_gated_tools: Run confirmation-gated tools without asking.
                 Unattended harnesses only; every approval is logged.
         """
+        _tolerate_unencodable_output()
         self.streaming_buffer = ""  # Maintain compatibility
         self.silence_final_answer = silence_final_answer
         self.auto_approve_gated_tools = auto_approve_gated_tools
@@ -2405,6 +2445,7 @@ class SilentConsole(TerminalConfirmationMixin, OutputHandler):
         tok_per_s: Optional[float] = None,  # pylint: disable=unused-argument
         input_tokens: Optional[int] = None,  # pylint: disable=unused-argument
         cached_tokens: Optional[int] = None,  # pylint: disable=unused-argument
+        steps_taken: Optional[int] = None,  # pylint: disable=unused-argument
     ) -> None:
         """
         Print the final answer.

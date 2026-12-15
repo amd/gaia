@@ -3363,6 +3363,11 @@ class TestRunKeyboardInterruptExitCode(unittest.TestCase):
                 "gaia.llm.lemonade_manager.LemonadeManager.ensure_ready",
                 return_value=True,
             ),
+            patch("gaia.llm.lemonade_client.resolve_ctx_size", return_value=65536),
+            patch(
+                "gaia.llm.lemonade_client.fit_ctx_to_free_memory",
+                side_effect=lambda _model, ctx, *_a, **_k: ctx,
+            ),
             patch("sys.stdout", new_callable=io.StringIO) as mock_stdout,
         ):
             rc = cmd.run()

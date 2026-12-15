@@ -23,7 +23,7 @@ import sys
 
 import pytest
 
-from gaia.connectors.errors import ConnectorsError
+from gaia.connectors.errors import AuthRequiredError, ConnectorsError
 from gaia.connectors.grants import _grants_path as resolved_grants_path
 from gaia.connectors.grants import (
     check_agent_grant,
@@ -32,6 +32,7 @@ from gaia.connectors.grants import (
     load_grants,
     revoke_agent_grant,
 )
+from gaia.connectors.store import delete_connection, save_connection
 
 # Real catalog scopes. ``grant_agent`` enforces the connector's own ceiling
 # (#915), so a synthetic S1 is no longer a grantable scope anywhere — these
@@ -44,6 +45,16 @@ S3 = "https://www.googleapis.com/auth/gmail.modify"
 @pytest.fixture
 def fake_home(tmp_path, monkeypatch):
     monkeypatch.setattr("gaia.connectors.grants.Path.home", lambda: tmp_path)
+    import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+    from gaia.connectors.registry import REGISTRY
+
+    save_connection(
+        provider="google",
+        account_email="alice@example.com",
+        refresh_token="seed-refresh",
+        scopes=list(REGISTRY.get("google").available_scopes),
+        client_id_hash="seed-hash",
+    )
     return tmp_path
 
 
@@ -215,3 +226,167 @@ class TestNamespacedAgentIds:
         listing = list_agent_grants("google")
         assert "builtin:chat" in listing
         assert "custom:abc:chat" not in listing
+
+
+class TestConnectionScopeLimit:
+    """Issue #10588: an OAuth connector grant cannot exceed what the stored
+    connection actually carries, and cannot be written when not connected."""
+
+    def test_grant_with_no_connection_raises_and_does_not_write(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("gaia.connectors.grants.Path.home", lambda: tmp_path)
+
+        with pytest.raises(AuthRequiredError) as exc:
+            grant_agent("google", "installed:gaia", [S1])
+
+        assert exc.value.reason is AuthRequiredError.Reason.NOT_CONNECTED
+        assert exc.value.provider == "google"
+        assert exc.value.agent_id == "installed:gaia"
+        assert not _grants_path(tmp_path).exists()
+        assert list_agent_grants("google") == {}
+
+    def test_grant_with_reauth_required_only_raises_and_does_not_write(
+        self, tmp_path, monkeypatch
+    ):
+        from gaia.connectors import accounts
+
+        monkeypatch.setattr("gaia.connectors.grants.Path.home", lambda: tmp_path)
+        monkeypatch.setattr(
+            "gaia.connectors.accounts.index_path",
+            lambda: tmp_path / ".gaia" / "connectors" / "accounts.json",
+        )
+        accounts.record_account(
+            "google",
+            accounts.LEGACY_SLOT,
+            account_id="sub-1",
+            email="alice@example.com",
+            state="reauth_required",
+        )
+
+        with pytest.raises(AuthRequiredError) as exc:
+            grant_agent("google", "installed:gaia", [S1])
+
+        assert exc.value.reason is AuthRequiredError.Reason.REAUTH_REQUIRED
+        assert not _grants_path(tmp_path).exists()
+
+    def test_grant_exceeding_readonly_connection_raises_and_does_not_write(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("gaia.connectors.grants.Path.home", lambda: tmp_path)
+        compose = "https://www.googleapis.com/auth/gmail.compose"
+        save_connection(
+            provider="google",
+            account_email="alice@example.com",
+            refresh_token="rt",
+            scopes=[S1],
+            client_id_hash="h",
+        )
+
+        with pytest.raises(AuthRequiredError) as exc:
+            grant_agent("google", "installed:gaia", [S1, compose])
+
+        assert exc.value.reason is AuthRequiredError.Reason.CONNECTION_MISSING_SCOPES
+        assert exc.value.missing_scopes == [compose]
+        assert set(exc.value.full_scopes) == {S1, compose}
+        assert "gaia connectors connect google --scopes" in str(exc.value)
+        assert not _grants_path(tmp_path).exists()
+        assert list_agent_grants("google") == {}
+
+    def test_grant_subset_of_connected_scopes_succeeds(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("gaia.connectors.grants.Path.home", lambda: tmp_path)
+        compose = "https://www.googleapis.com/auth/gmail.compose"
+        save_connection(
+            provider="google",
+            account_email="alice@example.com",
+            refresh_token="rt",
+            scopes=[S1, compose],
+            client_id_hash="h",
+        )
+
+        grant_agent("google", "installed:gaia", [S1])
+        assert list_agent_grants("google") == {"installed:gaia": [S1]}
+
+    def test_multi_account_union_covers_grant_and_rejects_uncovered(
+        self, tmp_path, monkeypatch
+    ):
+        from gaia.connectors import accounts
+
+        monkeypatch.setattr("gaia.connectors.grants.Path.home", lambda: tmp_path)
+        monkeypatch.setattr(
+            "gaia.connectors.accounts.index_path",
+            lambda: tmp_path / ".gaia" / "connectors" / "accounts.json",
+        )
+        compose = "https://www.googleapis.com/auth/gmail.compose"
+        accounts.save_signed_in_account(
+            "google",
+            account_id="alice-sub",
+            email="alice@example.com",
+            refresh_token="rt-a",
+            scopes=[S1],
+            client_id_hash="h",
+        )
+        accounts.save_signed_in_account(
+            "google",
+            account_id="bob-sub",
+            email="bob@example.com",
+            refresh_token="rt-b",
+            scopes=[S1, compose],
+            client_id_hash="h",
+            add_account=True,
+        )
+
+        # Covered by Bob's connected scopes.
+        grant_agent("google", "installed:gaia", [S1, compose])
+        assert list_agent_grants("google") == {"installed:gaia": [S1, compose]}
+
+        # Neither account carries S2 (gmail.send).
+        with pytest.raises(AuthRequiredError) as exc:
+            grant_agent("google", "installed:gaia", [S1, S2])
+        assert exc.value.reason is AuthRequiredError.Reason.CONNECTION_MISSING_SCOPES
+        assert exc.value.missing_scopes == [S2]
+        # Prior grant is untouched.
+        assert list_agent_grants("google") == {"installed:gaia": [S1, compose]}
+
+    def test_narrowing_grant_allowed_while_reauth_required(self, tmp_path, monkeypatch):
+        from gaia.connectors import accounts
+
+        monkeypatch.setattr("gaia.connectors.grants.Path.home", lambda: tmp_path)
+        monkeypatch.setattr(
+            "gaia.connectors.accounts.index_path",
+            lambda: tmp_path / ".gaia" / "connectors" / "accounts.json",
+        )
+        compose = "https://www.googleapis.com/auth/gmail.compose"
+        save_connection(
+            provider="google",
+            refresh_token="rt",
+            account_email="user@example.com",
+            scopes=[S1, compose],
+            client_id_hash="h",
+        )
+        grant_agent("google", "installed:gaia", [S1, compose])
+
+        # Account drops into reauth_required; removing a scope still succeeds.
+        accounts.record_account(
+            "google",
+            accounts.LEGACY_SLOT,
+            account_id="sub-1",
+            email="user@example.com",
+            state="reauth_required",
+        )
+        grant_agent("google", "installed:gaia", [S1])
+        assert list_agent_grants("google") == {"installed:gaia": [S1]}
+
+        # Widening back while still in reauth_required must fail loudly.
+        with pytest.raises(AuthRequiredError) as exc:
+            grant_agent("google", "installed:gaia", [S1, compose])
+        assert exc.value.reason is AuthRequiredError.Reason.REAUTH_REQUIRED
+
+    def test_non_oauth_mcp_connector_does_not_require_oauth_connection(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("gaia.connectors.grants.Path.home", lambda: tmp_path)
+        delete_connection("google")
+
+        grant_agent("mcp-tavily", "installed:gaia", ["use"])
+        assert list_agent_grants("mcp-tavily") == {"installed:gaia": ["use"]}

@@ -7,7 +7,7 @@
  */
 
 import { expect, type Locator, type Page } from '@playwright/test';
-import { AGENT_DOWNLOAD_FAILED, AGENT_DOWNLOADING, SETTINGS, withAgentPrograms, type AgentProgramsAnswers } from './fixtures';
+import { AGENT_DOWNLOAD_FAILED, AGENT_DOWNLOADING, SETTINGS, shownText, withAgentPrograms, type AgentProgramsAnswers } from './fixtures';
 
 const entry = (over: Record<string, unknown> & { id: string }) => ({
     roles: ['chat'], purpose: 'Answers your chats', if_skipped: null, recipe: 'llamacpp', size_gb: 1, full_size_gb: 1,
@@ -190,6 +190,15 @@ const RUN_AGENT_COMING = {
     models: [row(EMBED_ID, ['embedding'], 'verifying', 330e6, 330e6), row(GEMMA_ID, ['chat', 'vision'], 'verifying', 5.97e9, 5.97e9)],
     overall: { bytes_done: 6.3e9, bytes_total: 6.3e9, speed_bps: 0, eta_s: null, percent: 100, failed: 0 },
 };
+// Every byte is in and nothing else is coming; the models wait on their load check.
+const RUN_CHECKING = {
+    ...RUN,
+    components: { server: 'done', backend: 'done' },
+    models: [row(EMBED_ID, ['embedding'], 'verifying', 330e6, 330e6), row(GEMMA_ID, ['chat', 'vision'], 'verifying', 5.97e9, 5.97e9)],
+    overall: { bytes_done: 6.3e9, bytes_total: 6.3e9, speed_bps: 0, eta_s: null, percent: 100, failed: 0 },
+};
+/** The overall line's time estimate, in English or Arabic. */
+const TIME_ESTIMATE = /Estimating|\bleft\b|التقدير|يتبقى/;
 const RUN_LONG = {
     ...RUN,
     models: [row(QWEN_ID, ['chat', 'vision'], 'downloading', 7.6e9, 23.3e9)],
@@ -255,6 +264,13 @@ const RUN_NATIVE_AGENT_MISSING = {
             agent_problem: { code: 'gaiacpp_missing', detail: NATIVE_MISSING },
         }),
     ],
+};
+// The model passed, but this GAIA release has no gaiacpp to download: not a network fault.
+const RUN_NATIVE_NO_RELEASE = {
+    ...RUN, state: 'failed', models: DONE_ROWS,
+    error: 'gaiacpp, the GAIA agent, could not be downloaded: this GAIA release has no gaiacpp to download. Use the Python agent, or update GAIA.',
+    components: { server: 'done', backend: 'done', agent: 'failed' }, component_kinds: { agent: 'no_release' },
+    tests: [test('server', 'passed', { seconds: 1 }), test('chat', 'passed', { subject: QWEN_ID, seconds: 21 })],
 };
 // A cloud setup: graphics support didn't arrive, so the search model was never fetched.
 const RUN_CLOUD_BACKEND_FAILED = {
@@ -920,6 +936,8 @@ export const SETUP_SCENES: SetupScene[] = [
         reach: async (page) => {
             await expect(page.locator('.dl-row').first()).toBeVisible();
             await expect(page.locator('.setup-contents')).toBeVisible();
+            // Mid-download the line estimates the time left, which proves download-checking's absence check can fail.
+            await expect(page.locator('.dl-overall-line')).toContainText(TIME_ESTIMATE);
             await expect(page.getByRole('button', { pressed: false }).first()).toBeVisible();
             // A running download keeps a way out in the same bar every step's actions sit in.
             await expect(page.locator('.setup-footer .btn-secondary')).toBeVisible();
@@ -970,6 +988,17 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'download-agent-coming',
         answers: { status: RUN_AGENT_COMING },
         reach: (page) => expect(page.locator('.dl-overall-line')).toContainText(/GAIA/),
+    },
+    {
+        // At 100% there is no time left to estimate, though the models are still being checked.
+        name: 'download-checking',
+        answers: { status: RUN_CHECKING },
+        reach: async (page) => {
+            const line = page.locator('.dl-overall-line');
+            await expect.poll(() => shownText(line)).toContain('100%');
+            await expect(page.getByRole('progressbar', { name: /Overall|الإجمالي/ })).toHaveAttribute('aria-valuenow', '100');
+            await expect(line).not.toContainText(TIME_ESTIMATE);
+        },
     },
     {
         name: 'download-long',
@@ -1048,6 +1077,12 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'test-failed-agent-gaiacpp-missing',
         answers: { status: RUN_NATIVE_AGENT_MISSING, agent: { gaiacpp: 'downloadable' } },
         reach: (page) => expect(page.locator('.agent-recovery-actions button')).toHaveCount(2),
+    },
+    {
+        // The release has no gaiacpp: the row says so, not "check your internet", and offers the Python agent.
+        name: 'test-failed-agent-no-release',
+        answers: { status: RUN_NATIVE_NO_RELEASE },
+        reach: (page) => expect(page.locator('.setup-footer .btn-primary.setup-wrap-btn')).toBeVisible(),
     },
     {
         name: 'test-long',

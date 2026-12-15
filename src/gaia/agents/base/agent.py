@@ -4793,6 +4793,12 @@ Do NOT wrap conversational replies in JSON.
         self.apply_context_eviction(model_id, cloud=use_claude or model_is_cloud)
         # Set by the step head when a batch fires; the step's stats record takes it.
         self._pending_eviction: Optional[Dict[str, int]] = None
+        # The messages of the model call in flight, and how many of them were sent.
+        self._sent_request: Optional[Tuple[List[Dict[str, Any]], int]] = None
+        # The latest request the server counted (context_usage shape), and the
+        # window GAIA had loaded then: the meter shows it until the next one.
+        self._request_context: Optional[Dict[str, Any]] = None
+        self._request_context_window: Optional[int] = None
         # What the last overflow shrink put away.
         self._last_overflow_items: List[Dict[str, Any]] = []
 
@@ -5130,6 +5136,40 @@ Do NOT wrap conversational replies in JSON.
         if self._context_evictor is not None:
             self._context_evictor.note_prompt_tokens(perf_stats)
         conversation.append({"role": "system", "content": stats_record})
+        self._report_request_context(perf_stats)
+
+    def _report_request_context(self, stats: Optional[Dict[str, Any]]) -> None:
+        """Show what the step's model call held, counted by Lemonade where it says.
+
+        Streamed as ``context_usage`` after every call, so a long turn's
+        growth, the thinking sent back included, is visible while it runs.
+        """
+        sent = self._sent_request
+        if sent is None:
+            return
+        self._sent_request = None
+        from gaia.agents.base.history import (
+            context_measurement,
+            context_window,
+            request_context_usage,
+            sent_model,
+        )
+
+        messages, count = sent
+        # The reply the call got is in the model's context too.
+        reply = [m for m in messages[count : count + 1] if m.get("role") == "assistant"]
+        try:
+            measured = context_measurement(stats, sent_model(self))
+            usage = request_context_usage(
+                self, list(messages[:count]) + reply, measured
+            )
+            if measured is not None:
+                self._request_context = usage
+                self._request_context_window = context_window(self)
+        except Exception as e:  # noqa: BLE001 - a meter must never fail the turn
+            logger.warning("Could not measure the context of step's request: %s", e)
+            return
+        self.console.report_context(usage)
 
     def _record_unrecorded_step(self, conversation: List[Dict[str, Any]]) -> None:
         """Record a step that called the model but left the loop early (a cut-off
@@ -14205,7 +14245,7 @@ Do NOT wrap conversational replies in JSON.
                             "Its answer is not in later turns' context."
                         ) from e
                     # The list itself shows the turn just recorded.
-                    history.prepare(self, "")
+                    history.prepare(self, "", defer=True)
                 return result
         finally:
             # The impl re-raises on purpose (the wrong-ctx reload its caller
@@ -14259,7 +14299,7 @@ Do NOT wrap conversational replies in JSON.
         self.conversation_history = history
         if previous is not None:
             previous.close()
-        history.prepare(self, "")
+        history.prepare(self, "", defer=True)
         return history
 
     def switch_model(
@@ -14799,12 +14839,16 @@ Do NOT wrap conversational replies in JSON.
         except OSError as e:
             logger.warning("Could not save a long message to %s: %s", path, e)
             return user_input
+        from gaia.agents.base.history import (
+            LONG_MESSAGE_NOTE_HEAD,
+            LONG_MESSAGE_NOTE_TAIL,
+        )
+
         note = (
-            f"[GAIA: the user's message is {len(raw):,} characters long. Its full "
+            f"{LONG_MESSAGE_NOTE_HEAD}{len(raw):,} characters long. Its full "
             f"text is saved at {path}, exactly as typed: the file holds the "
             "request itself too, not only the text it is about. To count, search "
-            "or process it, read that file with a tool; never copy the message "
-            "into a tool call.]"
+            f"or process it, read that file with a tool; {LONG_MESSAGE_NOTE_TAIL}"
         )
         return f"{note}\n\n{user_input}"
 
@@ -15736,6 +15780,7 @@ Do NOT wrap conversational replies in JSON.
                     try:
                         self._before_model_call(messages)
                         self._log_prefix_sent()
+                        self._sent_request = (messages, len(messages))
                         model_calls += 1
                         response_stream = self.chat.send_messages_stream(
                             messages=self._with_session_context(messages),
@@ -16004,6 +16049,7 @@ Do NOT wrap conversational replies in JSON.
                     try:
                         self._before_model_call(messages)
                         self._log_prefix_sent()
+                        self._sent_request = (messages, len(messages))
                         model_calls += 1
                         chat_response = self.chat.send_messages(
                             messages=self._with_session_context(messages),
@@ -16286,6 +16332,10 @@ Do NOT wrap conversational replies in JSON.
             # shape for native tool_calls, raw text otherwise — see
             # ``_build_assistant_message`` for the why).
             messages.append(self._build_assistant_message(response, parsed, reasoning))
+            # The call is over: show what it held now, before its tools run,
+            # not once the step is recorded after them.
+            if response_stats:
+                self._report_request_context(response_stats)
             if "answer" not in parsed:
                 answer_beside_tool_calls = _answer_beside_tool_calls(
                     parsed.get("content") if parsed.get("tool_calls") else None,
@@ -18138,6 +18188,7 @@ Do NOT wrap conversational replies in JSON.
                     cached_tokens=_sum_cached_tokens(conversation),
                     ttft_seconds=_query_ttft_seconds(conversation),
                     tok_per_s=_query_tok_per_s(conversation),
+                    steps_taken=steps_taken,
                 )
                 break
 
@@ -18340,6 +18391,7 @@ Do NOT wrap conversational replies in JSON.
                         cached_tokens=_sum_cached_tokens(conversation),
                         ttft_seconds=_query_ttft_seconds(conversation),
                         tok_per_s=_query_tok_per_s(conversation),
+                        steps_taken=steps_taken,
                     )
 
         # Closes the last step, filling its stats record before anyone reads
@@ -18433,6 +18485,7 @@ Do NOT wrap conversational replies in JSON.
                 cached_tokens=_sum_cached_tokens(conversation),
                 ttft_seconds=_query_ttft_seconds(conversation),
                 tok_per_s=_query_tok_per_s(conversation),
+                steps_taken=steps_taken,
             )
 
         # Print completion message

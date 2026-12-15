@@ -903,6 +903,11 @@ class SSEOutputHandler(OutputHandler):
             # was cut off; either way it is not commentary.
             self._text_since_tool = ""
             self._shown_fence, self._shown_line_start = None, True
+        if etype == "context_usage":
+            # Streamed reports carry the panel's rows too, so it can follow them.
+            from gaia.ui.turn_insights import with_categories
+
+            event = with_categories(event)
         self.event_queue.put(event)
 
     def _fence_at(self, unshown: str) -> "tuple[Optional[str], bool]":
@@ -1429,6 +1434,9 @@ class SSEOutputHandler(OutputHandler):
     def report_speed(self, tokens: int, ms: int):
         self._emit({"type": "speed", "tokens": tokens, "ms": ms})
 
+    def report_context(self, usage: Dict[str, Any]):
+        self._emit({"type": "context_usage", **usage})
+
     # === Structured-render map (#2109) ===
 
     # Mapping from tool name to the card "kind" the frontend's render-card
@@ -1587,6 +1595,7 @@ class SSEOutputHandler(OutputHandler):
         tok_per_s: Optional[float] = None,
         input_tokens: Optional[int] = None,
         cached_tokens: Optional[int] = None,
+        steps_taken: Optional[int] = None,
     ):
         if answer:
             # A native tool-call envelope is a control frame, never the
@@ -1611,6 +1620,14 @@ class SSEOutputHandler(OutputHandler):
             answer = answer.strip()
             if answer and scope_line:
                 answer = f"{answer}\n\n{scope_line}"
+        # The header count drops a closing call made past the last header;
+        # the agent's own count includes it, so the footer never goes below it.
+        if (
+            isinstance(steps_taken, int)
+            and not isinstance(steps_taken, bool)
+            and steps_taken > self._step_count
+        ):
+            self._step_count = steps_taken
         event: Dict[str, Any] = {
             "type": "answer",
             "content": _fix_double_escaped(answer) if answer else answer,
@@ -1780,7 +1797,10 @@ class SSEOutputHandler(OutputHandler):
                     content = envelope.get("content")
                     answer = content if isinstance(content, str) else None
             if isinstance(answer, str) and answer.strip():
-                self._emit({"type": "answer", "content": answer})
+                # Mid-turn text, not the printed answer: streamed so the
+                # canonical translator folds it to a token instead of ending
+                # the turn here without the printed answer's usage.
+                self._emit({"type": "answer", "content": answer, "streamed": True})
             logger.debug("Filtered response envelope: %s", self._stream_buffer[:100])
             rest = self._stream_buffer[consumed:].lstrip()
             self._stream_buffer = ""

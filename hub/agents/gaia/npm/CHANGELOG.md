@@ -36,6 +36,13 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
   plugins its `.claude/settings.json` or `settings.local.json` turns on, and
   names the fix: `gaia trust add <folder>`. `GET /v1/gaia/skills` still lists
   those skills.
+- **Clearing old tool results starts sooner on 16K windows.** gaiacpp now clears in
+  batches of 15% of the window at every size, as gaiapy does, so a long turn with a
+  small model's full tool list no longer overflows before the first batch forms.
+- **gaiacpp stops turning away commands that only glance at a small table.** It
+  still sends a script that works on a small CSV to `file_read` first, but no
+  longer refuses a command that prints the table beside other files, or one that
+  checks a table written earlier in the same turn.
 
 ### Fixed
 
@@ -48,6 +55,17 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 ## [0.3.13]
 
 Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
+
+### Changed
+
+- **The context meter shows what Lemonade holds, during the turn.** `context_usage` now
+  follows every model call, not just the turn's start, and when Lemonade counts the
+  request (its `x_lemonade_context`) `used` is that count, prompt plus reply with any
+  thinking sent back, against the window one request gets on the server. The new
+  `measured` field says so; `thinking` and `other` (chat formatting and what else the
+  estimate cannot itemize) join the parts. Other servers keep the estimate. On a
+  Lemonade that runs requests in parallel, the window GAIA fits a chat to on your own
+  server is one request's share.
 
 ### Fixed
 

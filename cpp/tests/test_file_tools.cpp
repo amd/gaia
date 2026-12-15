@@ -162,6 +162,47 @@ TEST_F(FileToolsTest, FileRead_AStrayWindows1252ByteIsShownAsItsCharacter) {
     EXPECT_FALSE(tool.callback({{"path", plain}}).contains("note"));
 }
 
+TEST_F(FileToolsTest, FileRead_AWindows1252FileIsDecoded) {
+    ToolInfo tool = FileIOTools::fileRead();
+    const std::string menu = writeFile("menu_ansi.txt", "Caf\xE9 cr\xE8me br\xFBl\xE9" "e \x97 \x80" "12, \xE0 la carte\n");
+    const json read = tool.callback({{"path", menu}});
+    EXPECT_EQ(read.value("content", ""),
+              "Caf\xC3\xA9 cr\xC3\xA8me br\xC3\xBBl\xC3\xA9" "e \xE2\x80\x94 \xE2\x82\xAC" "12, \xC3\xA0 la carte")
+        << read.dump();
+    EXPECT_NE(read.value("note", "").find("Windows-1252"), std::string::npos) << read.dump();
+
+    // Russian in CP1251 is valid Windows-1252 too, but would decode to gibberish.
+    const std::string russian = writeFile("notes_1251.txt", "\xcf\xf0\xe8\xe2\xe5\xf2 \xec\xe8\xf0 \xef\xf0\xe8\xe2\xe5\xf2\n");
+    EXPECT_NE(tool.callback({{"path", russian}}).value("error", "").find("legacy encoding"), std::string::npos);
+    // A byte Windows-1252 leaves undefined rules it out.
+    const std::string undefined = writeFile("undefined.txt", "Caf\xE9 cr\xE8me br\xFBl\xE9" "e \x81\x9D\n");
+    EXPECT_NE(tool.callback({{"path", undefined}}).value("error", "").find("legacy encoding"), std::string::npos);
+}
+
+// file_edit adds ASCII to a Windows-1252 file but refuses text that would land as UTF-8 inside it.
+TEST_F(FileToolsTest, FileEdit_AWindows1252FileTakesOnlyAsciiText) {
+    const std::string raw = "Caf\xE9 cr\xE8me, price 12\n";
+    const std::string menu = writeFile("menu_edit.txt", raw);
+    ASSERT_FALSE(FileIOTools::fileRead().callback({{"path", menu}}).contains("error"));
+    const json refused =
+        FileIOTools::fileEdit().callback({{"path", menu}, {"old_string", "price"}, {"new_string", "prix \xC3\xA0"}});
+    EXPECT_NE(refused.value("error", "").find("legacy encoding"), std::string::npos) << refused.dump();
+    EXPECT_EQ(readFile(menu), raw) << "a refused edit leaves the file as it was";
+    const json edited =
+        FileIOTools::fileEdit().callback({{"path", menu}, {"old_string", "price"}, {"new_string", "cost"}});
+    EXPECT_FALSE(edited.contains("error")) << edited.dump();
+    EXPECT_EQ(readFile(menu), "Caf\xE9 cr\xE8me, cost 12\n");
+}
+
+// The text a helper's quotes are checked against is decoded the way file_read shows it.
+TEST(DecodeLegacyText, DecodesWhatFileReadDecodes) {
+    EXPECT_EQ(decodeLegacyText("Caf\xE9 cr\xE8me\n"), "Caf\xC3\xA9 cr\xC3\xA8me\n");
+    EXPECT_EQ(decodeLegacyText(std::string("\xFF\xFE" "A\0", 4)), "A");
+    EXPECT_EQ(decodeLegacyText("plain text\n"), "plain text\n");
+    const std::string russian = "\xcf\xf0\xe8\xe2\xe5\xf2 \xec\xe8\xf0\n";
+    EXPECT_EQ(decodeLegacyText(russian), russian) << "other code pages are left as they are";
+}
+
 TEST_F(FileToolsTest, FileRead_ACsvComesWithItsTotals) {
     ToolInfo tool = FileIOTools::fileRead();
     const std::string messy = writeFile(
@@ -315,6 +356,49 @@ TEST_F(FileToolsTest, FileWriteAndEdit_RelativePathReturnsAbsolutePath) {
     EXPECT_TRUE(editedPath.is_absolute()) << edited.dump();
     EXPECT_EQ(fs::weakly_canonical(editedPath), fs::weakly_canonical(tempDir_ / "rel_notes.md"));
     EXPECT_EQ(readFile((tempDir_ / "rel_notes.md").string()), "hello gaia\n");
+}
+
+TEST_F(FileToolsTest, FileWrite_RefusesARelativePathThatRepeatsTheWorkingFolder) {
+    const fs::path work = tempDir_ / "todo-3" / "work";
+    fs::create_directories(work);
+    struct CwdGuard {
+        fs::path prev = fs::current_path();
+        explicit CwdGuard(const fs::path& dir) { fs::current_path(dir); }
+        ~CwdGuard() {
+            std::error_code ec;
+            fs::current_path(prev, ec);
+        }
+    } cwd(work);
+
+    for (const std::string path : {"todo-3/work/summary.md", "work/summary.md"}) {
+        json result = FileIOTools::fileWrite().callback({{"path", path}, {"content", "notes\n"}});
+        ASSERT_TRUE(result.contains("error")) << path << ": " << result.dump();
+        const std::string error = result["error"].get<std::string>();
+        EXPECT_NE(error.find("Nothing was written"), std::string::npos) << error;
+        EXPECT_NE(error.find((fs::current_path() / "summary.md").u8string()), std::string::npos) << error;
+        EXPECT_FALSE(fs::exists(work / "todo-3")) << path;
+        EXPECT_FALSE(fs::exists(work / "work")) << path;
+        EXPECT_NE(error.find("absolute path"), std::string::npos) << "a wanted subfolder stays reachable: " << error;
+    }
+
+    // A same-named subfolder the model does want (mysite/mysite/) is written by its absolute path.
+    json nested =
+        FileIOTools::fileWrite().callback({{"path", (work / "work" / "settings.py").u8string()}, {"content", "x"}});
+    ASSERT_FALSE(nested.contains("error")) << nested.dump();
+    EXPECT_TRUE(fs::exists(work / "work" / "settings.py"));
+    fs::remove_all(work / "work");
+
+    json plain = FileIOTools::fileWrite().callback({{"path", "summary.md"}, {"content", "notes\n"}});
+    ASSERT_FALSE(plain.contains("error")) << plain.dump();
+    EXPECT_TRUE(fs::exists(work / "summary.md"));
+
+    json other = FileIOTools::fileWrite().callback({{"path", "drafts/work/a.md"}, {"content", "x"}});
+    ASSERT_FALSE(other.contains("error")) << other.dump();
+
+    fs::create_directories(work / "work");
+    json existing = FileIOTools::fileWrite().callback({{"path", "work/b.md"}, {"content", "x"}});
+    ASSERT_FALSE(existing.contains("error")) << existing.dump();
+    EXPECT_TRUE(fs::exists(work / "work" / "b.md"));
 }
 
 TEST_F(FileToolsTest, FileWrite_EmptyPath) {

@@ -1882,6 +1882,8 @@ class MemoryStore:
         )
         row = cursor.fetchone()
         if row:
+            # A deleted memory's stale search entry can hold this reused rowid.
+            self._conn.execute("DELETE FROM knowledge_fts WHERE rowid = ?", (row[0],))
             self._conn.execute(
                 "INSERT INTO knowledge_fts (rowid, content, domain, category) "
                 "VALUES (?, ?, ?, ?)",
@@ -1971,6 +1973,74 @@ class MemoryStore:
                 self._count_use_locked(results)
 
         return results
+
+    def count_sensitive_matches(
+        self,
+        query: str = "",
+        category: str | None = None,
+        context: str | None = None,
+        entity: str | None = None,
+        domain: str | None = None,
+        time_from: str | None = None,
+        time_to: str | None = None,
+    ) -> int:
+        """Count active sensitive rows matching *query* and the filters.
+
+        Returns only a count, never content, so ``recall`` can report how
+        many sensitive entries a gated search left out. With a query the
+        match is the FTS5 search above (AND, with the OR fallback when AND
+        finds nothing); without one it is every active sensitive row the
+        filters name.
+        """
+        conditions = ["k.superseded_by IS NULL", "COALESCE(k.sensitive, 0) = 1"]
+        params: list = []
+        if category is not None:
+            conditions.append("k.category = ?")
+            params.append(category)
+        if context is not None:
+            conditions.append("k.context = ?")
+            params.append(context)
+        if entity is not None:
+            conditions.append("k.entity = ?")
+            params.append(entity)
+        if domain is not None:
+            conditions.append("k.domain = ?")
+            params.append(domain)
+        if time_from is not None:
+            conditions.append("k.created_at >= ?")
+            params.append(time_from)
+        if time_to is not None:
+            conditions.append("k.created_at <= ?")
+            params.append(time_to)
+
+        def _count(match: str) -> int:
+            where = " AND ".join(conditions + ["knowledge_fts MATCH ?"])
+            sql = (
+                "SELECT COUNT(*) FROM knowledge k "
+                f"JOIN knowledge_fts f ON k.rowid = f.rowid WHERE {where}"
+            )
+            with self._locked():
+                return self._conn.execute(sql, (*params, match)).fetchone()[0]
+
+        if not query:
+            where = " AND ".join(conditions)
+            sql = f"SELECT COUNT(*) FROM knowledge k WHERE {where}"
+            with self._locked():
+                return self._conn.execute(sql, tuple(params)).fetchone()[0]
+        try:
+            safe = _sanitize_fts5_query(query, use_and=True)
+            if not safe:
+                return 0
+            found = _count(safe)
+            if found:
+                return found
+            or_query = _sanitize_fts5_query(query, use_and=False)
+            if or_query and or_query != safe:
+                return _count(or_query)
+            return 0
+        except sqlite3.OperationalError as e:
+            logger.debug("[MemoryStore] FTS5 sensitive count error: %s", e)
+            return 0
 
     def count_use(self, items: List[Dict]) -> None:
         """Record that *items* were recalled: confidence, use count, last used.
