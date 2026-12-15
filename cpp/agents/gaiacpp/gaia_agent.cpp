@@ -2291,6 +2291,11 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         // Same per-model choice as the main request and Python's vision path.
         if (const auto thinking = knownThinking(model)) {
             body["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
+        } else {
+            // At its default, DeepSeek on Venice spent all 8192 tokens reasoning about one image and never answered.
+            AgentConfig readerCfg = c;
+            readerCfg.modelId = model;
+            if (resolveCloudProvider(readerCfg) == "venice") body["reasoning_effort"] = "none";
         }
         // A failure, with the run's tally: two with none that worked, or a model that can't take
         // images at all, turn the tool off so no more time goes into it.

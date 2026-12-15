@@ -861,6 +861,7 @@ TEST(GaiaAgentTest, AnalyzeImageSendsTheImageToTheModel) {
     }
     EXPECT_TRUE(hasImage);
     EXPECT_FALSE(body.contains("chat_template_kwargs")) << "Gemma has no thinking switch";
+    EXPECT_FALSE(body.contains("reasoning_effort")) << "only Venice models get thinking turned off";
 
     json outside = agent.toolRegistry().executeTool(
         "analyze_image", json{{"path", "/etc/hostname"}, {"question", "?"}});
@@ -900,6 +901,26 @@ TEST(GaiaAgentTest, AnalyzeImageSendsTheVisionModelsOwnThinkingChoice) {
             EXPECT_EQ(body["chat_template_kwargs"], c.want) << label;
         }
     }
+}
+
+TEST(GaiaAgentTest, AnalyzeImageTurnsThinkingOffOnAVeniceModel) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.setModelsList(
+        R"({"data":[{"id":"venice.deepseek-fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat","vision"]}]})");
+    mock.pushResponse(answer("A pixel."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "venice.deepseek-fast";
+    GaiaAgent::Options o = optionsFor(w);
+    o.visionModel = "venice.deepseek-fast";
+    GaiaAgent agent(cfg, o);
+    json r = agent.toolRegistry().executeTool(
+        "analyze_image", json{{"path", (w.path / "dot.png").string()}, {"question", "What is this?"}});
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    const json body = json::parse(mock.receivedBodies().back());
+    EXPECT_EQ(body.value("reasoning_effort", ""), "none") << body.dump();
+    EXPECT_FALSE(body.contains("chat_template_kwargs"));
 }
 
 TEST(GaiaAgentTest, ClaimingTestsRanWithoutRunningThemIsSentBack) {
