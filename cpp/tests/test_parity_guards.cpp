@@ -1135,3 +1135,51 @@ TEST(CaptureSkillParity, ACaptureLandsWhereGaiacppReadsSkillsAndAFailedHubInstal
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
+
+// `/skills add` runs gaiapy's own preview-then-confirm flow in the tool host (a stand-in here). What
+// gaiacpp owns is the rest: one host keeps the preview for the confirm, and an added skill is offered at once.
+TEST(SkillsAddParity, AConfirmedAddIsOfferedAtOnceAndSkillsOffAddsNothing) {
+    const fs::path dir = fs::temp_directory_path() / ("gaia-skills-add-" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir / "home" / "skills" / "standup-notes");
+    std::ofstream(dir / "home" / "skills" / "standup-notes" / "SKILL.md")
+        << "---\nname: standup-notes\ndescription: Standup notes.\n---\n\nBody\n";
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set((dir / "home").u8string());
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    hostPython.set(FAKE_TOOLHOST_BIN);
+    bench::MockLlmServer mock;
+    AgentConfig c;
+    c.baseUrl = mock.baseUrl();
+    c.modelId = "Gemma-4-E4B-it-GGUF";
+    c.silentMode = true;
+    GaiaAgent::Options o;
+    o.webTools = false;
+    o.memoryPath = ":memory:";
+    const auto offered = [](GaiaAgent& agent) {
+        for (const auto& [name, _] : agent.availableSkillCommands()) {
+            if (name == "linked-notes") return true;
+        }
+        return false;
+    };
+    {
+        GaiaAgent agent(c, o);
+        const json preview = agent.addSkillsFromLink({"acme/skills"});
+        EXPECT_EQ(preview.value("type", ""), "final") << preview.dump();
+        EXPECT_EQ(preview.value("added", true), false);
+        EXPECT_FALSE(offered(agent));
+        const json added = agent.addSkillsFromLink({"acme/skills", "confirm"});
+        EXPECT_EQ(added.value("added", false), true) << added.dump();
+        EXPECT_TRUE(offered(agent)) << "an added skill is offered without a restart";
+        EXPECT_EQ(agent.toolRegistry().executeTool("load_skill", {{"name", "linked-notes"}}).value("status", ""),
+                  "success");
+    }
+    {
+        GaiaAgent::Options off = o;
+        off.skills = false;
+        GaiaAgent agent(c, off);
+        const json refused = agent.addSkillsFromLink({"acme/skills", "confirm"});
+        EXPECT_EQ(refused.value("type", ""), "error") << refused.dump();
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}

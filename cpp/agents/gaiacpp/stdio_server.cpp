@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <iostream>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -742,21 +743,39 @@ json StdioServer::warmUp() {
 }
 
 json StdioServer::runSkillsCommand(const std::string& arg) {
-    static const std::string usage = "`/skills` lists installed skills. Type `/<skill-name>` to run one.";
+    static const std::string usage =
+        "`/skills` lists installed skills. Type `/<skill-name>` to run one. `/skills add <link>` shows what a skill or "
+        "skills library holds — a GitHub repo or folder, `owner/repo`, a skills.sh page, or an https .zip — then "
+        "`/skills add <link> confirm` adds it. Add `--allow-code` to also add skills that ship scripts.";
+    // The apps offer each installed skill as a slash command, so a new one is sent at once.
+    const auto sendSkills = [this]() -> size_t {
+        json commands = json::array();
+        for (const auto& [name, description] : agent_.rescanSkillCommands()) {
+            commands.push_back({{"name", name}, {"description", description}});
+        }
+        const size_t count = commands.size();
+        write({{"type", "status"}, {"message", ""}, {"skills", std::move(commands)}});
+        return count;
+    };
     if (!arg.empty()) {
-        const bool adding = arg == "add" || arg.rfind("add ", 0) == 0;
-        return {{"type", "error"},
-                {"detail", adding ? "gaiacpp does not add a skill from a link yet. " + usage : usage}};
+        std::vector<std::string> words;
+        std::istringstream in(arg);
+        for (std::string w; in >> w;) words.push_back(w);
+        if (words.size() < 2 || words[0] != "add") return {{"type", "error"}, {"detail", usage}};
+        words.erase(words.begin());
+        const auto link = std::find_if(words.begin(), words.end(),
+                                       [](const std::string& w) { return w != "--allow-code" && w != "confirm"; });
+        if (link != words.end()) write({{"type", "status"}, {"status", "working"}, {"message", "Reading " + *link + "…"}});
+        json out = agent_.addSkillsFromLink(words);
+        if (out.value("added", false)) sendSkills();
+        out.erase("added");
+        return out;
     }
-    json commands = json::array();
+    const size_t count = sendSkills();
     std::string listing;
-    size_t count = 0;
-    for (const auto& [name, description] : agent_.rescanSkillCommands()) {
-        commands.push_back({{"name", name}, {"description", description}});
+    for (const auto& [name, description] : agent_.availableSkillCommands()) {
         listing += (listing.empty() ? "`" : ", `") + name + "`";
-        ++count;
     }
-    write({{"type", "status"}, {"message", ""}, {"skills", std::move(commands)}});
     return {{"type", "final"},
             {"answer", "**Installed skills (" + std::to_string(count) + "):** " + (listing.empty() ? "none" : listing) +
                            "\n\n" + usage}};

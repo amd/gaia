@@ -802,10 +802,13 @@
       }
     },
     "/skills add <link> on stdio": {
-      "outcome": "port",
-      "batch": "J",
+      "outcome": "ported",
       "via": "toolhost",
-      "note": "Its own preview-then-confirm flow (gaia.skills.link: preview_link, add_from_link), not capture_skill: the Python link reader and audit, served by the tool host to the command."
+      "note": "One copy, gaia.skills.link_command: gaiapy calls it, and gaiacpp's terminal server reaches it through the tool host (--builtin skill_link), never offered to the model. The host lives for the chat, so a preview's pin is there for the confirm.",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/gaia_agent.cpp",
+        "text": "callBuiltin(\"skill_link\", \"skills_add\""
+      }
     },
     "stdio session index (/sessions, /context)": {
       "outcome": "ported",

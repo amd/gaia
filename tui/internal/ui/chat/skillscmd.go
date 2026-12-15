@@ -40,8 +40,7 @@ const (
 // skillsListOnly reports a chat where `/skills` lists and cannot add.
 func (m ChatModel) skillsListOnly() bool {
 	if _, relayed := m.relayedSwitcher(); !relayed {
-		// gaiacpp answers /skills itself, and does not add from a link yet.
-		return m.nativeAgent()
+		return false // gaiacpp and gaiapy each answer every form of /skills themselves
 	}
 	_, lists := m.client.(client.SkillLister)
 	return lists
@@ -77,8 +76,6 @@ func (m ChatModel) submitSkillsCommand(query string) (tea.Model, tea.Cmd) {
 		if args := strings.Fields(line[len(skillsCommandPrefix):]); len(args) > 0 && args[0] == "add" {
 			refuse = skillsAddElsewhere
 		}
-	} else if m.nativeAgent() && line != skillsCommandPrefix {
-		refuse = skillsListOnlyUsage
 	}
 	if refuse != "" {
 		m.messages = append(m.messages, Message{Role: RoleError, Content: refuse})

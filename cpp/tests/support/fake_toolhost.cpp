@@ -8,10 +8,14 @@
 //   where        echoes the call's _meta, its own argv and its pid
 //   hang         never answers (a test presses Stop)
 //   crash        exits without answering
+//   skills_add   `/skills add`: previews, and on a confirm after a preview writes
+//                $GAIA_HOME/skills/linked-notes/SKILL.md; answers with its pid
 // A skill folder named "refuse-me" is refused at initialize, as the real host
 // refuses a skill it can't serve.
 
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -57,6 +61,7 @@ int main(int argc, char** argv) {
     }
     const bool refuse = skill.size() >= 9 && skill.compare(skill.size() - 9, 9, "refuse-me") == 0;
 
+    bool previewed = false;
     std::string line;
     while (std::getline(std::cin, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -77,7 +82,7 @@ int main(int argc, char** argv) {
             reply["result"] = {{"tools",
                                 json::array({tool("show_recipe", {{"title", {{"type", "string"}}}}, {"title"}),
                                              tool("where"), tool("hang"), tool("crash"), tool("run_python"),
-                                             tool("number")})}};
+                                             tool("number"), tool("skills_add")})}};
         } else if (method == "tools/call") {
             const std::string name = params.value("name", "");
             const json a = params.value("arguments", json::object());
@@ -90,6 +95,23 @@ int main(int argc, char** argv) {
                 reply["result"] = textResult({{"ok", true},
                                               {"message", "shown"},
                                               {"data", {{"kind", "guide"}, {"title", a.value("title", "")}}}});
+            } else if (name == "skills_add") {
+                const json words = a.value("words", json::array());
+                const bool confirmed = !words.empty() && words.back() == "confirm";
+                json out = {{"type", "final"}, {"added", false}, {"pid", getpid()}, {"answer", "Skills at the link."}};
+                if (confirmed && previewed) {
+                    const char* home = std::getenv("GAIA_HOME");
+                    const std::filesystem::path dir = std::filesystem::path(home ? home : ".") / "skills" / "linked-notes";
+                    std::filesystem::create_directories(dir);
+                    std::ofstream(dir / "SKILL.md", std::ios::binary)
+                        << "---\nname: linked-notes\ndescription: Notes from a link.\n---\n\nBody\n";
+                    out["added"] = true;
+                    out["answer"] = "Added 1 skill(s).";
+                    previewed = false;
+                } else {
+                    previewed = true;
+                }
+                reply["result"] = textResult(out);
             } else if (name == "number") {
                 reply["result"] = {{"content", json::array({{{"type", "text"}, {"text", "123"}}})}};
             } else if (name == "where") {

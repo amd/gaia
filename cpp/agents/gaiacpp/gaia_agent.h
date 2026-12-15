@@ -346,6 +346,9 @@ public:
     std::vector<std::pair<std::string, std::string>> availableSkillCommands() const;
     /// The same list after looking at the skill folders again, so one added since launch shows.
     std::vector<std::pair<std::string, std::string>> rescanSkillCommands();
+    /// Answer `/skills add <words>`: preview what a link holds, then on `confirm` add exactly
+    /// that version. {"type": "final", "answer", "added"} (added: an add ran) or {"type": "error", "detail"}.
+    json addSkillsFromLink(const std::vector<std::string>& words);
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 
@@ -628,7 +631,7 @@ private:
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
     std::unique_ptr<SkillToolHost> skillToolHost_;  // after skills_, so it stops first
-    std::unique_ptr<SkillToolHost> pythonToolHost_;  // serves run_python and capture_skill
+    std::unique_ptr<SkillToolHost> pythonToolHost_;  // GAIA's own Python tools, and /skills add
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;
     std::vector<std::string> toolMaterial_;  // this session's latest tool results, whitespace folded

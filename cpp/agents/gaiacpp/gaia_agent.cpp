@@ -545,6 +545,32 @@ void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& re
     memory_->storeTurn(sessionId, "assistant", answer);
 }
 
+json GaiaAgent::addSkillsFromLink(const std::vector<std::string>& words) {
+    if (!options_.skills || !skills_) {
+        return {{"type", "error"}, {"detail", "Skills are off for this chat, so none can be added."}};
+    }
+    if (!pythonToolHost_) {
+        return {{"type", "error"},
+                {"detail", "Adding a skill from a link needs GAIA's Python tools, which this install does not have."}};
+    }
+    // The preview, its audit and the pinned add are gaia.skills.link_command, one copy for both harnesses.
+    const json out = pythonToolHost_->callBuiltin("skill_link", "skills_add", json{{"words", words}});
+    if (!out.is_object()) return {{"type", "error"}, {"detail", "GAIA's Python tools sent back no answer."}};
+    if (out.value("status", "") == "error") {
+        const json& why = out.contains("error") ? out["error"] : json("GAIA's Python tools failed.");
+        return {{"type", "error"}, {"detail", why.is_string() ? why.get<std::string>() : why.dump()}};
+    }
+    const std::string type = out.value("type", "");
+    if (type == "error") return {{"type", "error"}, {"detail", out.value("detail", "")}};
+    if (type != "final") return {{"type", "error"}, {"detail", "GAIA's Python tools sent back an unknown answer."}};
+    const bool added = out.value("added", false);
+    if (added) {
+        skills_->refresh();  // load_skill, the list and the slash commands see it, as after install_skill
+        skillsChanged();
+    }
+    return {{"type", "final"}, {"answer", out.value("answer", "")}, {"added", added}};
+}
+
 const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {
     static const std::vector<std::string> scopes = {"installed:gaia", "GaiaAgent"};
     return scopes;

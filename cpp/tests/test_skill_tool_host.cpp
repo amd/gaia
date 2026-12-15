@@ -16,6 +16,7 @@
 #include "gaia/skill_library.h"
 #include "gaia/skill_tool_host.h"
 #include "gaia/tool_registry.h"
+#include "support/env.h"
 #include "support/unique_temp.h"
 
 namespace fs = std::filesystem;
@@ -363,6 +364,34 @@ TEST(SkillToolHost, ABuiltinRunsInItsOwnHostUnderItsOwnNameAndStartsOnItsFirstCa
     info.name = "where";
     EXPECT_THROW(bare.addBuiltin("python", info), std::runtime_error);
     EXPECT_EQ(rig.reg.findTool("where"), nullptr);
+}
+
+TEST(SkillToolHost, ABuiltinCalledForGaiaItselfRegistersNothingAndKeepsOneHost) {
+    Rig rig;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set((rig.root / "home").u8string());
+    rig.reg.registerTool([] {
+        gaia::ToolInfo other;
+        other.name = "skills_add";
+        other.callback = [](const json&) { return json{{"mine", true}}; };
+        return other;
+    }());
+    {
+        SkillToolHost host(rig.reg, rig.options());
+        const json first = host.callBuiltin("skill_link", "skills_add", {{"words", {"acme/skills"}}});
+        const json second = host.callBuiltin("skill_link", "skills_add", {{"words", {"acme/skills", "confirm"}}});
+        EXPECT_EQ(first["added"], false) << first.dump();
+        EXPECT_EQ(second["added"], true) << "the preview is still there for the confirm: " << second.dump();
+        EXPECT_EQ(first["pid"], second["pid"]) << "one host keeps the preview between calls";
+        EXPECT_TRUE(host.started().empty());
+    }
+    EXPECT_EQ(rig.reg.executeTool("skills_add", json::object())["mine"], true)
+        << "a host that registered nothing takes nothing away";
+
+    SkillToolHostOptions none = rig.options();
+    none.python.clear();
+    SkillToolHost bare(rig.reg, none);
+    EXPECT_THROW(bare.callBuiltin("skill_link", "skills_add", json::object()), std::runtime_error);
 }
 
 TEST(SkillToolHost, ABuiltinCutShortWhileATurnIsRecordedMarksItsUndoIncompleteUnderItsOwnName) {

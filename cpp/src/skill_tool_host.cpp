@@ -145,6 +145,23 @@ void SkillToolHost::addBuiltin(const std::string& builtin, ToolInfo info, std::f
     builtins_[builtin] = host;
 }
 
+json SkillToolHost::callBuiltin(const std::string& builtin, const std::string& tool, const json& args) {
+    if (options_.python.empty()) {
+        throw std::runtime_error("'" + tool + "' needs GAIA's Python tools, which this install does not have.");
+    }
+    std::shared_ptr<Host> host;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto& slot = builtins_[builtin];
+        if (!slot) {
+            slot = std::make_shared<Host>();  // registers nothing, so its tool list stays empty
+            slot->builtin = builtin;
+        }
+        host = slot;
+    }
+    return call(host, tool, args);
+}
+
 std::vector<std::string> SkillToolHost::start(const Skill& skill) {
     if (options_.python.empty()) {
         throw std::runtime_error("The tools of skill '" + skill.name +

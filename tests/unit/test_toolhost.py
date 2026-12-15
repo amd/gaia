@@ -648,3 +648,56 @@ def test_capture_skill_fetches_no_link_while_the_web_is_off(tmp_path, monkeypatc
     pasted = _result(by_id[10])
     assert pasted["status"] == "success", pasted
     assert "gaia/web_off" in _result(by_id[11])["error"]
+
+
+def test_skills_add_previews_then_adds_exactly_the_previewed_version(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    from gaia.skills import link
+
+    pin = "commit:" + "b" * 40
+    previews = []
+
+    def preview(url, manager=None):
+        previews.append(url)
+        return link.LinkPreview(
+            link=url,
+            source=url,
+            skills=[link.LinkSkill(name="deslop", description="tidy", path="deslop")],
+            pin=pin,
+        )
+
+    adds = []
+
+    def add(url, names=None, *, allow_code, pin, manager):
+        adds.append((url, allow_code, pin))
+        return link.LinkAddResult(added=[{"name": "deslop"}])
+
+    monkeypatch.setattr(link, "preview_link", preview)
+    monkeypatch.setattr(link, "add_from_link", add)
+    words = lambda *w: {"words": list(w)}  # noqa: E731
+    replies = _exchange(
+        ToolHost(builtin="skill_link"),
+        _init(),
+        _list(),
+        # A confirm before any preview only previews.
+        _call(3, "skills_add", words("acme/skills", "confirm"), {}),
+        _call(4, "skills_add", words("acme/skills", "confirm"), {}),
+        # The pin went with that add: the next confirm previews again.
+        _call(5, "skills_add", words("acme/skills", "confirm"), {}),
+        _call(6, "skills_add", words("acme/skills", "extra", "confirm"), {}),
+    )
+    by_id = {r["id"]: r for r in replies}
+    (listed,) = by_id[2]["result"]["tools"]
+    assert listed["name"] == "skills_add"
+    first = _result(by_id[3])
+    assert first["type"] == "final" and first["added"] is False
+    assert "Nothing was added yet" in first["answer"]
+    assert link.SECURITY_WARNING in first["answer"]
+    added = _result(by_id[4])
+    assert added["added"] is True and "Added 1 skill(s)" in added["answer"]
+    assert adds == [("acme/skills", False, pin)]
+    assert _result(by_id[5])["added"] is False
+    assert previews == ["acme/skills", "acme/skills"]
+    assert _result(by_id[6])["type"] == "error"

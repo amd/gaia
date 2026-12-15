@@ -36,6 +36,7 @@
 #include "../agents/gaiacpp/stdio_server.h"
 #include "gaia/memory_store.h"
 #include "gaia/process.h"
+#include "gaia/skill_tool_host.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
 #include "support/wait_until.h"
@@ -3322,8 +3323,10 @@ TEST_F(GaiacppStdioBinary, TheSkillsCommandListsWhatIsInstalledWithoutAskingTheM
     bench::MockLlmServer mock;
     testsupport::EnvGuard homeEnv("HOME");
     testsupport::EnvGuard profileEnv("USERPROFILE");
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
     homeEnv.set(fakeHome.u8string());
     profileEnv.set(fakeHome.u8string());
+    testsupport::unsetEnv("GAIA_TOOLHOST_PYTHON");
 
     const std::string flags = "--model mock-model --native-tools always --no-memory --no-web";
     const ProcessResult r = run(mock.baseUrl(), flags,
@@ -3347,9 +3350,38 @@ TEST_F(GaiacppStdioBinary, TheSkillsCommandListsWhatIsInstalledWithoutAskingTheM
     EXPECT_NE(listed.find("**Installed skills ("), std::string::npos) << listed;
     EXPECT_NE(listed.find("`pstack:recall`"), std::string::npos) << listed;
     EXPECT_EQ(ends[1].value("type", ""), "error");
-    EXPECT_NE(ends[1].value("detail", "").find("does not add a skill from a link yet"), std::string::npos) << ends[1].dump();
+    EXPECT_NE(ends[1].value("detail", "").find("needs GAIA's Python tools"), std::string::npos) << ends[1].dump();
     EXPECT_EQ(ends[2].value("type", ""), "error");
     EXPECT_NE(ends[2].value("detail", "").find("`/skills` lists installed skills"), std::string::npos) << ends[2].dump();
+}
+
+// `/skills add` is gaiapy's own preview-then-confirm flow, run by the tool host: its link rules answer here.
+TEST_F(GaiacppStdioBinary, SkillsAddRunsTheOnePythonFlowWithoutAskingTheModel) {
+    if (SkillToolHost::pythonFromEnv().empty()) GTEST_SKIP() << "GAIA_TOOLHOST_PYTHON names no Python with GAIA";
+    bench::MockLlmServer mock;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set((dir_ / "gaia-home").u8string());
+    const std::string flags = "--model mock-model --native-tools always --no-memory --no-web";
+    const ProcessResult r = run(mock.baseUrl(), flags,
+                                {json{{"gaia_query", "/skills add http://example.com/skills.zip"}}.dump(),
+                                 json{{"gaia_query", "/skills add notalink confirm"}}.dump(),
+                                 json{{"gaia_query", "/skills add"}}.dump()});
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0) << "a command is not a question for the model";
+    std::vector<json> ends;
+    size_t reading = 0;
+    for (const auto& e : parseEvents(splitLines(r.stdout_output))) {
+        const std::string type = e.value("type", "");
+        if (type == "final" || type == "error") ends.push_back(e);
+        if (type == "status" && e.value("message", "").rfind("Reading ", 0) == 0) ++reading;
+    }
+    ASSERT_EQ(ends.size(), 3u) << r.stdout_output;
+    EXPECT_EQ(reading, 2u) << r.stdout_output;
+    EXPECT_NE(ends[0].value("detail", "").find("only https links are accepted"), std::string::npos) << ends[0].dump();
+    EXPECT_NE(ends[1].value("detail", "").find("doesn't look like a link"), std::string::npos) << ends[1].dump();
+    EXPECT_NE(ends[2].value("detail", "").find("/skills add <link> confirm"), std::string::npos) << ends[2].dump();
+    EXPECT_FALSE(fs::exists(dir_ / "gaia-home" / "skills")) << "nothing is added before a preview and a confirm";
 }
 
 // A server connected in GAIA that can't start is named to the user and the model; the turn still runs.

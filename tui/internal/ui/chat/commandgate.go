@@ -50,8 +50,7 @@ func isQuitCommand(query string) bool {
 // nativeLacks is what gaiacpp does not do yet, by the command that needs it.
 // Each entry is checked against cpp/agents/gaiacpp/stdio_server.cpp.
 var nativeLacks = map[string]string{
-	skillsCommandPrefix + " add": "add a skill from a link",
-	"/workspace":        "run commands in the workspace sandbox",
+	"/workspace": "run commands in the workspace sandbox",
 }
 
 // nativeUnavailable is the refusal for a command gaiacpp cannot serve, or "".

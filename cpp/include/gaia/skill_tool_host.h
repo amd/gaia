@@ -63,6 +63,12 @@ public:
     void addBuiltin(const std::string& builtin, ToolInfo info, std::function<nlohmann::json()> meta = {},
                     std::function<void(const nlohmann::json&)> after = {});
 
+    /// Call `tool` of `python -m gaia.toolhost --builtin <builtin>` for GAIA itself, never the
+    /// model: nothing is registered. The host starts on the first call and keeps its state
+    /// between calls. Returns the tool's value, or {"status": "error", ...}.
+    /// @throws std::runtime_error when this install has no tool-host Python.
+    nlohmann::json callBuiltin(const std::string& builtin, const std::string& tool, const nlohmann::json& args);
+
 private:
     struct Host;
     nlohmann::json call(const std::shared_ptr<Host>& host, const std::string& tool, const nlohmann::json& args);

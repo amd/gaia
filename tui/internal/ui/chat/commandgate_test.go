@@ -116,16 +116,16 @@ func TestTheNativeRefusalNamesTheWayToSwitch(t *testing.T) {
 		"this session runs, doesn't run commands in the workspace sandbox yet. Start gaia-cli with --agent-program gaiapy to use it." {
 		t.Errorf("refusal = %q", got)
 	}
-	if got := m.WithAgentPrograms().nativeUnavailable("/skills ADD https://example.com/a/b"); !strings.Contains(got, "doesn't add a skill from a link yet") ||
+	if got := m.WithAgentPrograms().nativeUnavailable("/WORKSPACE"); !strings.Contains(got, "doesn't run commands in the workspace sandbox yet") ||
 		!strings.HasSuffix(got, "Type /agent gaiapy to switch.") {
 		t.Errorf("a chat that can switch does not say how: %q", got)
 	}
-	for _, served := range []string{"/sessions", "/sessions all", "/context", "/skills"} {
+	for _, served := range []string{"/sessions", "/sessions all", "/context", "/skills", "/skills add x"} {
 		if got := m.nativeUnavailable(served); got != "" {
 			t.Errorf("%s is refused on gaiacpp, which serves it: %q", served, got)
 		}
 	}
-	for _, line := range []string{"/skills add x", "/Workspace"} {
+	for _, line := range []string{"/Workspace"} {
 		updated, _ := m.submit(line)
 		next := updated.(ChatModel)
 		if next.streaming || !strings.Contains(gateError(next), "(the Python agent)") {
@@ -271,20 +271,17 @@ func TestAnotherAgentKeepsItsOwnSlashCommands(t *testing.T) {
 	}
 }
 
-// gaiacpp lists its skills itself; the other forms of /skills never reach it as chat text.
-func TestSkillsOnGaiacppListsAndRefusesTheRest(t *testing.T) {
-	m := gaiacppChat(t)
-	updated, _ := m.submit("/skills")
-	if next := updated.(ChatModel); !sentToModel(next) {
-		t.Fatalf("/skills was not sent to gaiacpp: %q", gateError(next))
-	}
-	updated, _ = gaiacppChat(t).submit("/skills frobnicate")
-	if next := updated.(ChatModel); next.streaming || gateError(next) != skillsListOnlyUsage {
-		t.Errorf("an unknown form of /skills: streaming=%v, %q", next.streaming, gateError(next))
+// gaiacpp answers every form of /skills itself: it lists, adds from a link, and explains the rest.
+func TestSkillsOnGaiacppGoesToGaiacpp(t *testing.T) {
+	for _, line := range []string{"/skills", "/skills add acme/skills", "/skills add acme/skills confirm", "/skills frobnicate"} {
+		updated, _ := gaiacppChat(t).submit(line)
+		if next := updated.(ChatModel); !sentToModel(next) {
+			t.Errorf("%q was not sent to gaiacpp: %q", line, gateError(next))
+		}
 	}
 	for _, c := range gaiacppChat(t).paletteFiltered() {
-		if c.Name == skillsCommandPrefix && c.Desc != skillsListOnlyDesc {
-			t.Errorf("the palette promises more than a list: %q", c.Desc)
+		if c.Name == skillsCommandPrefix && c.Desc == skillsListOnlyDesc {
+			t.Errorf("the palette hides adding, which gaiacpp does: %q", c.Desc)
 		}
 	}
 }
