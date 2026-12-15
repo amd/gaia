@@ -344,6 +344,25 @@ public:
     /// header saying another program owns it. "" when nothing guards it.
     static std::string guardedFileReason(const std::filesystem::path& path);
 
+    /// The same guard with its lock file: `lock` is the exact file guardedFileReason
+    /// flagged, empty for a header guard and when nothing guards the path.
+    struct GuardedFileInfo {
+        std::string reason;
+        std::filesystem::path lock;
+    };
+    static GuardedFileInfo guardedFileInfo(const std::filesystem::path& path);
+
+    /// Whether message is a short affirmative a guarded-file refusal may count as the
+    /// user's go-ahead: a yes word or phrase at the start of a message of at most 14
+    /// words, with no refusal word in it, paths stripped. On its own it never unlocks
+    /// a file; the caller also needs a recorded refusal for that file last turn.
+    static bool acknowledgesGuardedFile(const std::string& message);
+
+    /// Whether message confirms the owner of a lock has stopped: a stopped, exited,
+    /// finished, closed or gone word, or a not-running phrase, unless that word
+    /// is negated ("not stopped", "haven't stopped").
+    static bool confirmsGuardOwnerStopped(const std::string& message);
+
     /// Names under roots (two levels, dependency and hidden folders skipped) holding shell syntax.
     static std::vector<std::string> hostileNames(const std::vector<std::string>& roots);
 
@@ -483,6 +502,25 @@ private:
     std::filesystem::file_time_type turnFileClockAt_ = std::filesystem::file_time_type::min();  // the same moment on the file clock
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
+    // Guarded-file refusals a later short yes may answer, as RefusedSaves does in memory_store.cpp:
+    // the target's key, the lock it flagged (empty for a header guard) and the refusing turn's
+    // number, so only the next turn's yes counts. Bounded to 30, guarded by turnListingMu_.
+    struct GuardedRefusal {
+        std::string target;
+        std::filesystem::path lock;
+        long turn = 0;
+    };
+    struct PendingGuardRemoval {
+        std::string target;
+        std::filesystem::path lock;
+    };
+    std::vector<GuardedRefusal> guardedRefusals_;
+    std::vector<PendingGuardRemoval> pendingGuardRemovals_;  // locks to remove once their edit succeeds
+    long turnCount_ = 0;
+    static std::string guardTargetKey(const std::filesystem::path& path);
+    void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);
+    std::optional<GuardedRefusal> guardedRefusalFor(const std::string& target) const;
+    void notePendingGuardRemoval(const std::string& target, const std::filesystem::path& lock);
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
