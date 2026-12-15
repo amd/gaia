@@ -38,7 +38,6 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--embedding-model": True,
     "--feature-tier": True,
     "--image-model": True,
-    "--max-helpers": True,
     "--max-tokens": True,
     "--max-turn-seconds": True,
     "--no-documents": False,
@@ -340,6 +339,8 @@ def print_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
         argv += ["--output-format", args.print_output_format]
     if args.print_max_steps is not None:
         argv += ["--max-steps", str(args.print_max_steps)]
+    if args.print_max_helpers is not None:
+        argv += ["--max-helpers", str(args.print_max_helpers)]
     if args.print_yes:
         argv.append("--yes")
     if args.print_no_web:

@@ -80,6 +80,9 @@ type CanonicalStatusEvent struct {
 	Phase string `json:"phase,omitempty"`
 	Words int    `json:"words,omitempty"`
 	Chars int    `json:"chars,omitempty"`
+	// Helpers is each helper of a running delegate_task call, sent with the
+	// "helpers" phase: its task, state, steps, seconds and tokens so far.
+	Helpers []HelperRow `json:"helpers,omitempty"`
 	// RetractsAnswer takes back the answer text streamed since the last tool
 	// call: it was cut off ("answer_restart") or a check replaces it ("answer_check").
 	RetractsAnswer bool `json:"retracts_answer,omitempty"`
@@ -100,6 +103,18 @@ type CanonicalStatusEvent struct {
 	// PC ("unsupported_os", "not_installed", "blocked"); empty when they run
 	// in the sandbox, or when not reported.
 	CommandsAsk string `json:"commands_ask,omitempty"`
+}
+
+// HelperRow is one helper of a delegate_task call as a person sees it. Status
+// is "waiting" or "running" while the call runs, then "ok", "partial" or "failed".
+type HelperRow struct {
+	ID     int     `json:"id"`
+	Task   string  `json:"task"`
+	Status string  `json:"status"`
+	Reason string  `json:"reason,omitempty"`
+	Steps  int     `json:"steps,omitempty"`
+	WallS  float64 `json:"wall_s,omitempty"`
+	Tokens int     `json:"tokens,omitempty"`
 }
 
 // PlanState is a plan as the agent runs it.

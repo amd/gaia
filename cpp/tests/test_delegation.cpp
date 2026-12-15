@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <string>
@@ -20,6 +21,7 @@
 
 #include <httplib.h>
 
+#include <gaia/console.h>
 #include <gaia/lemonade_client.h>
 
 #include "../agents/gaiacpp/delegation.h"
@@ -473,6 +475,53 @@ TEST(HelperEvidence, AnUnanchoredQuoteOfTheBriefANameOrANumberIsNotEvidence) {
     EXPECT_FALSE(evidenceUnconfirmed(e));
 }
 
+TEST(HelperEvidence, AQuoteOfTheBriefBesideItsFileIsNeitherMatchedNorUnmatched) {
+    Workdir w;
+    const std::string doc = writeFile(w.path, "vendorh.md", "The annual fee is eight thousand US dollars.\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", doc}}, true}};
+    const std::string brief =
+        "Find the fee. It reads like 'The yearly charge is <words> US dollars.' or 'The annual fee is <words>'.";
+    const json e = checkHelperEvidence(
+        "vendorh.md: no \"yearly charge\" line; it says \"The annual fee is eight thousand US dollars.\"\n"
+        "vendorh.md: \"The annual fee is nine thousand US dollars.\"",
+        {doc}, calls, "", brief);
+    EXPECT_EQ(e["quotes"], 2) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << "the brief's own words are skipped; a changed fee still fails" << e.dump();
+    EXPECT_EQ(e["unmatched"].size(), 1u) << e.dump();
+
+    const json only = checkHelperEvidence("vendorh.md: the fee is \"The yearly charge is <words> US dollars.\"", {doc},
+                                          calls, "", brief);
+    EXPECT_EQ(only["quotes"], 0) << only.dump();
+    EXPECT_TRUE(evidenceUnconfirmed(only)) << "quoting only the task is quoting nothing from the file" << only.dump();
+}
+
+TEST(HelperEvidence, AToolsErrorRepeatedInTheAnswerIsNotAQuote) {
+    Workdir w;
+    const std::string doc = writeFile(w.path, "terms.md", "Payment is due within thirty days.\n");
+    const std::string err = doc + " is not a text file (47164 bytes of binary data). Don't guess what it says.";
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", doc}}, false, err},
+                                           {"file_read", {{"path", doc}}, true, ""}};
+    const json e = checkHelperEvidence(
+        "terms.md: the first read said \"47164 bytes of binary data\"; it reads \"Payment is due within thirty days.\"",
+        {doc}, calls, "", "Find the payment terms.");
+    EXPECT_EQ(e["quotes"], 1) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << e.dump();
+    EXPECT_FALSE(evidenceUnconfirmed(e)) << "the tool's own error is not a quote from the file" << e.dump();
+}
+
+TEST(HelperEvidence, LinesQuotedTogetherWithAWrittenOutNewlineMatchLineByLine) {
+    Workdir w;
+    const std::string doc = writeFile(w.path, "vendor_q.md",
+                                      "# Vendor Q\n- Renewal date: 2027-01-10\n- Annual fee: USD 1000\n- Auto-renews: yes\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", doc}}, true}};
+    const json e = checkHelperEvidence(
+        "vendor_q.md: \"- Renewal date: 2027-01-10\\n- Annual fee: USD 1000\\n- Auto-renews: yes\"\n"
+        "vendor_q.md: \"- Renewal date: 2027-01-10\\n- Annual fee: USD 9000\"",
+        {doc}, calls, "");
+    EXPECT_EQ(e["quotes"], 2) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << "each line is in the file; a changed fee on one line still fails" << e.dump();
+}
+
 TEST(HelperEvidence, AQuoteOfAWebPageMatchesItsTextAsWellAsItsMarkup) {
     Workdir w;
     const std::string page = writeFile(
@@ -491,6 +540,104 @@ TEST(HelperEvidence, AQuoteOfAWebPageMatchesItsTextAsWellAsItsMarkup) {
     EXPECT_EQ(e["matched"], 3) << e.dump();
     ASSERT_TRUE(e.contains("unmatched"));
     EXPECT_EQ(e["unmatched"].size(), 1u) << "a sentence in neither the markup nor the text is still caught";
+}
+
+TEST(HelperEvidence, AQuoteOfAPagesTitleMatchesWithItsEntitiesDecoded) {
+    Workdir w;
+    const std::string page = writeFile(w.path, "minutes.html",
+                                       "<html><head><title>Web Payments Working Group &ndash; 31 July 2025</title>"
+                                       "</head><body><p>Agenda</p></body></html>\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}};
+    const json e = checkHelperEvidence("minutes.html: \"Web Payments Working Group \xE2\x80\x93 31 July 2025\"", {page},
+                                       calls, "");
+    EXPECT_EQ(e["quotes"], 1) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << "the text drops <head>, so the title is found in the page as written" << e.dump();
+}
+
+TEST(HelperEvidence, AQuoteThatKeepsAnEntityButDropsTheTagsMatchesThePagesText) {
+    Workdir w;
+    const std::string page = writeFile(w.path, "minutes.html",
+                                       "<li>Ian did his =&gt; <a href=\"https://github.com/w3c/spc/issues/312\">"
+                                       "w3c/secure-payment-confirmation#312</a></li>\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}};
+    const json e = checkHelperEvidence(
+        "minutes.html: \"Ian did his =&gt; w3c/secure-payment-confirmation#312\"\n"
+        "minutes.html: \"Ian did his =&gt; w3c/secure-payment-confirmation#999\"",
+        {page}, calls, "");
+    EXPECT_EQ(e["quotes"], 2) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << "the entity decodes to the page's text; a changed number still fails" << e.dump();
+}
+
+TEST(HelperEvidence, AQuoteFromAFileInAGivenFolderMatchesThatFile) {
+    Workdir w;
+    fs::create_directories(w.path / "contracts" / "2024");
+    const std::string folder = (w.path / "contracts").u8string();
+    writeFile(w.path / "contracts", "vendora.md", "Fee: $1,100 per quarter.\n");
+    writeFile(w.path / "contracts" / "2024", "vendorb.md", "The customer pays a fee of $2,200 per quarter.\n");
+    const std::vector<HelperCall> calls = {
+        {"file_search", {{"path", folder}, {"content_pattern", "fee"}}, true}};
+    const json e = checkHelperEvidence(
+        "vendorb.md: \"The customer pays a fee of $2,200 per quarter.\"\n"
+        "vendorb.md: \"The customer pays a fee of $9,900 per quarter.\"",
+        {folder}, calls, "");
+    EXPECT_EQ(e["quotes"], 2) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << "a file in the given folder is one its lines may name; a changed fee still fails"
+                               << e.dump();
+}
+
+TEST(HelperEvidence, AQuoteWhoseInnerQuoteMarksWereSwappedStillMatches) {
+    Workdir w;
+    const std::string page =
+        writeFile(w.path, "minutes.html", "<p>We'll try to fix the issue raised today &quot;the poisoning attack&quot;</p>\n");
+    const std::string notes = writeFile(w.path, "notes.md", "She said \xE2\x80\x9Cship it on Friday\xE2\x80\x9D and left.\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}, {"file_read", {{"path", notes}}, true}};
+    const json e = checkHelperEvidence(
+        "minutes.html: \"We'll try to fix the issue raised today 'the poisoning attack'\"\n"
+        "notes.md: \"She said 'ship it on Friday' and left.\"\n"
+        "notes.md: \"She said 'ship it on Monday' and left.\"",
+        {page, notes}, calls, "");
+    EXPECT_EQ(e["quotes"], 3) << e.dump();
+    EXPECT_EQ(e["matched"], 2) << "a swapped quote mark is no difference; a changed word still is" << e.dump();
+}
+
+TEST(HelperEvidence, ALoneQuoteMarkAtAnEndIsNotPartOfTheQuote) {
+    Workdir w;
+    const std::string page = writeFile(w.path, "minutes.html",
+                                       "<li><a href=\"#3f9a\">smcgruer to put together a matrix of authenticators</a>\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}};
+    const json e = checkHelperEvidence(
+        "minutes.html: `\"<li><a href=\"#3f9a\">smcgruer to put together a matrix of authenticators`", {page}, calls, "");
+    EXPECT_EQ(e["quotes"], 1) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << e.dump();
+}
+
+TEST(HelperEvidence, AQuoteWithJsonEscapedMarksMatchesTheMarkupAndAFileHoldingTheEscapes) {
+    Workdir w;
+    const std::string page = writeFile(
+        w.path, "minutes.html", "<li><a href=\"#9280\">Ian to start to label SPC issues in terms of topics</a></li>\n");
+    const std::string code = writeFile(w.path, "test.json", "{\"say\": \"she said \\\"ship it\\\" on Friday\"}\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}, {"file_read", {{"path", code}}, true}};
+    const json e = checkHelperEvidence(
+        "minutes.html: `<li><a href=\\\"#9280\\\">Ian to start to label SPC issues in terms of topics</a></li>`\n"
+        "test.json: `she said \\\"ship it\\\" on Friday`\n"
+        "minutes.html: `<a href=\\\"#9281\\\">Ian to start to label SPC issues`",
+        {page, code}, calls, "");
+    EXPECT_EQ(e["quotes"], 3) << e.dump();
+    EXPECT_EQ(e["matched"], 2) << "unescaped or as written; a wrong anchor still misses" << e.dump();
+}
+
+TEST(HelperEvidence, ALongUnmatchedQuoteIsListedWithAnEllipsisWhereCut) {
+    Workdir w;
+    const std::string notes = writeFile(w.path, "notes.md", "short\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", notes}}, true}};
+    const std::string invented(600, 'q');
+    const json e = checkHelperEvidence("notes.md: \"made up " + invented + "\"", {notes}, calls, "");
+    ASSERT_TRUE(e.contains("unmatched")) << e.dump();
+    const std::string shown = e["unmatched"][0];
+    EXPECT_EQ(shown.size(), 400u + 3u) << shown;
+    EXPECT_EQ(shown.substr(shown.size() - 3), "\xE2\x80\xA6");
+    const json whole = checkHelperEvidence("notes.md: \"made up words here\"", {notes}, calls, "");
+    EXPECT_EQ(whole["unmatched"][0], "made up words here") << "a short one is listed whole";
 }
 
 TEST(HelperEvidence, AGivenFileNeverReadIsListedAndSoIsAnUnlookedAbsence) {
@@ -512,6 +659,22 @@ TEST(HelperEvidence, AGivenFileNeverReadIsListedAndSoIsAnUnlookedAbsence) {
     e = checkHelperEvidence("No mention of budgets.", {a, b}, searched, "");
     EXPECT_FALSE(e.contains("unread")) << "a content search over the folder reached both files";
     EXPECT_FALSE(e.contains("unlooked_absence"));
+}
+
+TEST(HelperEvidence, AnAnswerAboutGivenFilesThatQuotesNoneIsUnconfirmed) {
+    Workdir w;
+    const std::string a = writeFile(w.path, "lumen.md", "Rating: 4 of 5\nRenewal due in March\n");
+    const std::vector<HelperCall> read = {{"file_read", {{"path", a}}, true}};
+    json e = checkHelperEvidence("lumen | 4 | March", {a}, read, "");
+    EXPECT_TRUE(e.value("unquoted", false)) << e.dump();
+    EXPECT_TRUE(evidenceUnconfirmed(e));
+    e = checkHelperEvidence("`lumen.md`: rating 4, renewal in March", {a}, read, "");
+    EXPECT_TRUE(e.value("unquoted", false)) << "the file's own name in quotes is not a quote from it";
+    e = checkHelperEvidence("lumen.md: \"Rating: 4\"", {a}, read, "");
+    EXPECT_FALSE(e.contains("unquoted")) << "a short quote still cites the file";
+    EXPECT_FALSE(checkHelperEvidence("lumen | 4 | March", {}, {}, "").contains("unquoted")) << "no files were given";
+    EXPECT_FALSE(checkHelperEvidence("A renewal date was not found.", {a}, read, "").contains("unquoted"))
+        << "an absence after a look is judged by the absence check";
 }
 
 TEST(HelperEvidence, AQuoteFromAUtf16FileIsMatchedAgainstTheDecodedText) {
@@ -574,7 +737,36 @@ TEST(DelegateTask, AHelperWhoseQuoteIsNotInItsFileIsAskedAgainOnce) {
     EXPECT_TRUE(rec["evidence"].value("asked_again", false));
     EXPECT_EQ(rec["evidence"]["matched"], 1) << rec.dump(2);
     EXPECT_FALSE(evidenceUnconfirmed(rec["evidence"])) << rec.dump(2);
+    EXPECT_EQ(rec["evidence"]["first"]["unmatched"], json::array({"Owner: Somebody Invented"})) << rec.dump(2);
     EXPECT_EQ(r["summary"].get<std::string>().find("unconfirmed"), std::string::npos);
+    EXPECT_TRUE(has(r.value("summary", ""), "every quote was found in its file")) << r.dump(2);
+    EXPECT_TRUE(has(r.value("advice", ""), "do not read or search that material again")) << r.dump(2);
+}
+
+TEST(DelegateTask, AHelperThatQuotesNothingIsAskedOnceToQuote) {
+    Workdir w;
+    const std::string notes = writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\n");
+    std::atomic<int> askedToQuote{0};
+    RoutedServer server([&](const json& body) {
+        const std::string last = contentOf(body["messages"].back());
+        if (last.find("You quoted nothing from the files.") != std::string::npos) {
+            ++askedToQuote;
+            return RoutedServer::Reply{answer("notes_01.md: \"Owner: Diego Alvarez\"")};
+        }
+        if (last.find("notes_01.md") != std::string::npos && body["messages"].size() <= 3) {
+            return RoutedServer::Reply{call("file_read", {{"path", notes}})};
+        }
+        return RoutedServer::Reply{answer("notes_01.md: owner is Diego Alvarez")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    const json r = delegate(
+        agent, {{"tasks", json::array({{{"task", "Who owns it?"}, {"paths", json::array({notes})}}})}});
+    ASSERT_EQ(r["helpers"].size(), 1u) << r.dump(2);
+    const json& rec = r["helpers"][0];
+    EXPECT_EQ(askedToQuote.load(), 1);
+    EXPECT_TRUE(rec["evidence"].value("asked_again", false)) << rec.dump(2);
+    EXPECT_TRUE(rec["evidence"]["first"].value("unquoted", false)) << rec.dump(2);
+    EXPECT_FALSE(evidenceUnconfirmed(rec["evidence"])) << rec.dump(2);
 }
 
 TEST(DelegateTask, AHelperStillUnconfirmedIsCountedAndTheAgentWarned) {
@@ -877,6 +1069,7 @@ TEST(DelegateTask, AFailedHelperIsReportedAsFailedNeverAsSuccess) {
     EXPECT_EQ(r.value("summary", ""), "1 of 4 helpers finished, 3 failed.");
     EXPECT_TRUE(has(r.value("advice", ""), "do that part yourself or tell the user it is missing"));
     EXPECT_TRUE(has(r.value("advice", ""), "do not read it again yourself")) << "one helper did answer";
+    EXPECT_FALSE(has(r.value("summary", ""), "every quote")) << "a helper given no files quoted none to confirm";
     EXPECT_EQ(r["helpers"][0]["status"], "ok");
     for (size_t i = 1; i < 4; ++i) {
         EXPECT_EQ(r["helpers"][i]["status"], "failed") << r["helpers"][i].dump();
@@ -989,14 +1182,17 @@ TEST(DelegateTask, CancellingTheParentStopsItsHelpers) {
     GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
     std::atomic<bool> stop{false};
     agent.setCancelCheck([&] { return stop.load(); });
+    // Timed from Stop: starting the helpers can take long on a busy machine.
+    std::chrono::steady_clock::time_point stoppedAt;
     std::thread stopper([&] {
         EXPECT_TRUE(testsupport::waitUntil([&] { return n.load() >= 8; }, "the helpers to be asking the model"));
+        stoppedAt = std::chrono::steady_clock::now();
         stop.store(true);
     });
-    const auto t0 = std::chrono::steady_clock::now();
     const json r = delegate(agent, tasksFor({"1", "2", "3", "4", "5", "6", "7", "8"}));
-    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const auto returned = std::chrono::steady_clock::now();
     stopper.join();
+    const double secs = std::chrono::duration<double>(returned - stoppedAt).count();
     EXPECT_LT(secs, 10.0);
     EXPECT_EQ(r.value("status", ""), "error");
     for (const auto& h : r["helpers"]) {
@@ -1491,4 +1687,434 @@ TEST(DelegateTask, TheReadingSizeNeverFollowsAFolderLink) {
     EXPECT_EQ(GaiaAgent::textSizeOf(w.path), "about 2,000 tokens of text in 2 files");
     std::error_code ec;
     fs::remove(link, ec);  // the link, not what it points at
+}
+
+// ---- Live rows, Stop, folders, rate limits and paths ----
+
+namespace {
+// Keeps each helper-progress line and its rows. Safe to print to from any thread.
+class HelperRowsConsole : public SilentConsole {
+public:
+    struct Report {
+        std::string message;
+        json helpers;
+    };
+    static HelperRowsConsole* attach(Agent& agent) {
+        auto console = std::make_unique<HelperRowsConsole>();
+        HelperRowsConsole* seen = console.get();
+        agent.setOutputHandler(std::move(console));
+        return seen;
+    }
+    void printHelperProgress(const std::string& message, const json& helpers) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        reports_.push_back({message, helpers});
+    }
+    std::vector<Report> reports() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return reports_;
+    }
+
+private:
+    mutable std::mutex mu_;
+    std::vector<Report> reports_;
+};
+
+json taskWithPaths(const std::string& brief, const json& paths) {
+    return {{"tasks", json::array({{{"task", brief}, {"paths", paths}}})}};
+}
+}  // namespace
+
+TEST(DelegateTask, EachHelpersRowGoesOutBeforeItEndsAndWhileItRuns) {
+    Workdir w;
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done"), 200, 300}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    HelperRowsConsole* console = HelperRowsConsole::attach(agent);
+    const json r = delegate(agent, tasksFor({"first", "second"}));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump(2);
+
+    const auto reports = console->reports();
+    ASSERT_GE(reports.size(), 3u);
+    EXPECT_EQ(reports.front().message, "0 of 2 helpers done") << "the count shows before any helper ends";
+    for (const auto& row : reports.front().helpers) EXPECT_EQ(row["status"], "waiting") << row.dump();
+    bool sawRunning = false;
+    for (const auto& report : reports) {
+        ASSERT_EQ(report.helpers.size(), 2u);
+        for (const auto& row : report.helpers) {
+            if (row["status"] != "running") continue;
+            sawRunning = true;
+            EXPECT_TRUE(row.contains("steps") && row.contains("wall_s") && row.contains("tokens")) << row.dump();
+        }
+    }
+    EXPECT_TRUE(sawRunning) << "a helper waiting on the model shows as running";
+    const auto& last = reports.back();
+    EXPECT_EQ(last.message, "2 of 2 helpers done");
+    for (size_t i = 0; i < 2; ++i) {
+        EXPECT_EQ(last.helpers[i]["id"], static_cast<int>(i + 1));
+        EXPECT_EQ(last.helpers[i]["status"], "ok");
+        EXPECT_EQ(last.helpers[i]["tokens"], 110) << "100 in and 10 out";
+        EXPECT_FALSE(last.helpers[i].contains("conclusion")) << "a conclusion is read with the whole result";
+    }
+    EXPECT_EQ(last.helpers[0]["task"], "first");
+}
+
+TEST(DelegateTask, StopSendsOneProgressLineHoweverManyHelpersWait) {
+    Workdir w;
+    std::atomic<int> asked{0};
+    RoutedServer server([&](const json&) {
+        ++asked;
+        return RoutedServer::Reply{answer("too late"), 200, 1500};
+    });
+    GaiaAgent::Options o = optionsFor(w);
+    o.maxHelpers = 8;
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), o);
+    HelperRowsConsole* console = HelperRowsConsole::attach(agent);
+    std::atomic<bool> stop{false};
+    std::atomic<size_t> before{0};
+    agent.setCancelCheck([&] { return stop.load(); });
+    std::thread stopper([&] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return asked.load() >= 4; }, "helpers to be asking the model"));
+        before = console->reports().size();
+        stop.store(true);
+    });
+    std::vector<std::string> briefs;
+    for (int i = 0; i < 16; ++i) briefs.push_back("task " + std::to_string(i));
+    const json r = delegate(agent, tasksFor(briefs));
+    stopper.join();
+    agent.setCancelCheck(nullptr);
+
+    ASSERT_EQ(r["helpers"].size(), 16u) << r.dump(2);
+    const auto reports = console->reports();
+    EXPECT_LE(reports.size() - before.load(), 2u) << "one line at Stop, and at most one already on its way";
+    EXPECT_EQ(reports.back().message, "0 of 16 helpers done");
+}
+
+TEST(DelegateTask, StopAnswersAtOnceWhileAHelperWaitsOnTheModel) {
+    Workdir w;
+    std::atomic<int> asked{0};
+    RoutedServer server([&](const json&) {
+        ++asked;
+        return RoutedServer::Reply{answer("too late"), 200, 2500};
+    });
+    GaiaAgent::Options two = optionsFor(w);
+    two.maxHelpers = 2;
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), two);
+    HelperRowsConsole* console = HelperRowsConsole::attach(agent);
+    std::atomic<bool> stop{false};
+    agent.setCancelCheck([&] { return stop.load(); });
+    // Timed from Stop: starting the helpers can take long on a busy machine.
+    std::chrono::steady_clock::time_point stoppedAt;
+    std::thread stopper([&] {
+        EXPECT_TRUE(testsupport::waitUntil([&] { return asked.load() >= 2; }, "both helpers to ask the model"));
+        stoppedAt = std::chrono::steady_clock::now();
+        stop.store(true);
+    });
+    const json r = delegate(agent, tasksFor({"first", "second", "third"}));
+    const auto returned = std::chrono::steady_clock::now();
+    stopper.join();
+    const double secs = std::chrono::duration<double>(returned - stoppedAt).count();
+    // The cancel check is the next turn's from here on; a helper still ending never reads it.
+    agent.setCancelCheck(nullptr);
+
+    EXPECT_LT(secs, 2.0) << "answered at Stop, not when the model replied";
+    EXPECT_EQ(r.value("summary", ""), "0 of 3 helpers finished, 3 stopped.") << r.dump(2);
+    ASSERT_EQ(r["helpers"].size(), 3u);
+    for (const auto& h : r["helpers"]) {
+        EXPECT_EQ(h["status"], "failed");
+        EXPECT_EQ(h["reason"], "cancelled");
+    }
+    EXPECT_FALSE(r["helpers"][0].contains("conclusion"));
+    EXPECT_EQ(asked.load(), 2) << "a helper still waiting never starts";
+    const auto reports = console->reports();
+    ASSERT_FALSE(reports.empty());
+    EXPECT_EQ(reports.back().message, "0 of 3 helpers done") << "a stopped helper is not done";
+    for (const auto& row : reports.back().helpers) {
+        EXPECT_EQ(row["status"], "failed") << "no row is left showing a helper at work: " << row.dump();
+        EXPECT_EQ(row["reason"], "cancelled");
+    }
+    EXPECT_EQ(agent.helperStats()["runs"], 3);
+    // The requests in flight are cut off; whatever does come back is counted once.
+    std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+    EXPECT_LE(agent.helperStats()["input_tokens"].get<int>(), 200);
+}
+
+TEST(DelegateTask, AFolderIsSharedOutFileByFileLeavingHiddenAndBinaryFilesOut) {
+    Workdir w;
+    fs::create_directories(w.path / "docs" / "node_modules");
+    fs::create_directories(w.path / "docs" / ".git");
+    fs::create_directories(w.path / "docs" / "more");
+    for (int i = 0; i < 4; ++i) w.write("docs/doc_" + std::to_string(i) + ".md", std::string(12000, 'a'));
+    for (int i = 4; i < 6; ++i) w.write("docs/more/doc_" + std::to_string(i) + ".md", std::string(12000, 'a'));
+    w.write("docs/.hidden.md", "hidden");
+    w.write("docs/node_modules/pkg.md", "tooling");
+    w.write("docs/.git/gitstate.txt", "[core]");
+    w.write("docs/picture.png", std::string("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16));
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    const json r = delegate(agent, taskWithPaths("Summarise each document", json::array({w.str("docs")})));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump(2);
+    ASSERT_EQ(r["helpers"].size(), 6u) << "the folder's six documents were shared out";
+    EXPECT_TRUE(r.contains("shared_out"));
+    EXPECT_EQ(r["helpers"][4]["task"], "doc_4.md: Summarise each document") << "subfolders are read too, in order";
+    ASSERT_TRUE(r.contains("left_out"));
+    EXPECT_EQ(r.value("left_out", "").rfind("4 hidden or binary files", 0), 0u) << r.value("left_out", "");
+    for (const auto& b : server.bodies()) {
+        const std::string sent = b["messages"].dump();
+        for (const char* never : {".hidden.md", "pkg.md", "picture.png", "gitstate.txt"}) {
+            EXPECT_FALSE(has(sent, never)) << never << " was given to a helper";
+        }
+    }
+
+    // A folder of a few short notes goes to one helper as the folder.
+    fs::create_directories(w.path / "notes");
+    for (int i = 0; i < 3; ++i) w.write("notes/n" + std::to_string(i) + ".md", "short");
+    const json one = delegate(agent, taskWithPaths("Read the notes", json::array({w.str("notes")})));
+    ASSERT_EQ(one["helpers"].size(), 1u) << one.dump(2);
+    EXPECT_EQ(one["helpers"][0]["task"], "Read the notes");
+    EXPECT_FALSE(one.contains("left_out"));
+    const std::string folder = json(w.str("notes")).dump();
+    bool namedFolder = false;
+    for (const auto& b : server.bodies()) {
+        const std::string sent = b["messages"].dump();
+        if (has(sent, "Read the notes") && has(sent, folder.substr(1, folder.size() - 2)) && !has(sent, "n0.md")) {
+            namedFolder = true;
+        }
+    }
+    EXPECT_TRUE(namedFolder) << "the helper was given the folder, not its files";
+}
+
+TEST(DelegateTask, AFolderTooBigForEveryHelperIsStillSharedOutNeverGivenWhole) {
+    Workdir w;
+    fs::create_directories(w.path / "contracts");
+    for (int i = 0; i < 70; ++i) {
+        w.write("contracts/c" + std::to_string(100 + i) + ".md", std::string(64 * 1024, 'a'));
+    }
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    const json r = delegate(agent, taskWithPaths("List each contract's fee", json::array({w.str("contracts")})));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump(2);
+    ASSERT_GT(r["helpers"].size(), 1u) << "4.5 MB is more than one helper should read" << r.dump(2);
+    EXPECT_LE(r["helpers"].size(), 64u) << "more in each share, not more helpers";
+    for (const auto& h : r["helpers"]) {
+        EXPECT_NE(h.value("task", ""), "List each contract's fee") << "no helper was given the folder itself" << h.dump();
+        EXPECT_EQ(h.value("task", "").rfind("c1", 0), 0u) << "each helper's task names its files" << h.dump();
+    }
+}
+
+TEST(DelegateTask, TasksAlikeInBriefAndPathsAreRefusedBeforeAnyHelperStarts) {
+    Workdir w;
+    w.write("a.md", "alpha");
+    w.write("b.md", "beta");
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    const json same = {{"task", "Extract every contract's fee"}};
+    const json r = delegate(agent, {{"tasks", json::array({same, same, same})}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump(2);
+    EXPECT_NE(r.value("error", "").find("Tasks 1 and 2 have the same brief and the same paths"), std::string::npos)
+        << r.dump(2);
+    EXPECT_TRUE(server.bodies().empty()) << "no helper started";
+
+    const json spaced = delegate(agent, {{"tasks", json::array({{{"task", "Sum  the fees"}, {"paths", json::array({w.str("a.md")})}},
+                                                                {{"task", "sum the fees"}, {"paths", json::array({w.str("a.md")})}}})}});
+    EXPECT_EQ(spaced.value("status", ""), "error") << "spacing and case make no other brief" << spaced.dump(2);
+
+    const json ownFiles = delegate(agent, {{"tasks", json::array({{{"task", "Sum the fees"}, {"paths", json::array({w.str("a.md")})}},
+                                                                  {{"task", "Sum the fees"}, {"paths", json::array({w.str("b.md")})}}})}});
+    EXPECT_EQ(ownFiles.value("status", ""), "success") << "the same brief over different files is fine" << ownFiles.dump(2);
+    const json ownBriefs = delegate(agent, {{"tasks", json::array({{{"task", "Find the owner"}}, {{"task", "Find the fee"}}})}});
+    EXPECT_EQ(ownBriefs.value("status", ""), "success") << ownBriefs.dump(2);
+}
+
+TEST(DelegateTask, FilesBesideSeveralNamedOnesThatNoTaskNamesAreReported) {
+    Workdir w;
+    fs::create_directories(w.path / "contracts" / "old");
+    for (const char* n : {"vendora.md", "vendorb.md", "vendora1.md", "vendorb1.md", "vendorc1.md"}) {
+        w.write(std::string("contracts/") + n, "Fee: $1,700 per quarter");
+    }
+    w.write("contracts/index.txt", "not a contract");
+    w.write("contracts/.draft.md", "hidden");
+    w.write("contracts/old/vendorz.md", "in a subfolder");
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    const json two = json::array({w.str("contracts/vendora.md"), w.str("contracts/vendorb.md")});
+    const json r = delegate(agent, taskWithPaths("List each vendor's fee", two));
+    ASSERT_TRUE(r.contains("not_given")) << r.dump(2);
+    ASSERT_EQ(r["not_given"].size(), 1u) << r.dump(2);
+    EXPECT_EQ(r["not_given"][0]["count"], 3);
+    EXPECT_EQ(r["not_given"][0]["names"], json::array({"vendora1.md", "vendorb1.md", "vendorc1.md"}))
+        << "only the same kind, in the same folder, not hidden";
+    EXPECT_NE(r.value("summary", "").find("3 other .md files beside the ones named went to no helper: vendora1.md"),
+              std::string::npos)
+        << r.value("summary", "");
+    EXPECT_EQ(r.value("advice", "").rfind("Files in not_given", 0), 0u) << r.value("advice", "");
+
+    const json one = delegate(agent, taskWithPaths("What is vendora's fee?", json::array({w.str("contracts/vendora.md")})));
+    EXPECT_FALSE(one.contains("not_given")) << "one file asked about is not a set of them";
+
+    json all = two;
+    for (const char* n : {"vendora1.md", "vendorb1.md", "vendorc1.md"}) all.push_back(w.str(std::string("contracts/") + n));
+    EXPECT_FALSE(delegate(agent, taskWithPaths("List each vendor's fee", all)).contains("not_given"));
+
+    const json withFolder = delegate(agent, {{"tasks", json::array({{{"task", "Fees"}, {"paths", two}},
+                                                                    {{"task", "Everything"}, {"paths", json::array({w.str("contracts")})}}})}});
+    EXPECT_FALSE(withFolder.contains("not_given")) << "the folder itself went to a helper" << withFolder.dump(2);
+}
+
+// A folder link inside the named folder keeps the folder whole: what it leads to is not the folder's.
+TEST(DelegateTask, AFolderHoldingAFolderLinkIsNotSharedOut) {
+    Workdir w;
+    Workdir outside;
+    fs::create_directories(w.path / "docs");
+    for (int i = 0; i < 4; ++i) w.write("docs/doc_" + std::to_string(i) + ".md", std::string(12000, 'a'));
+    for (int i = 0; i < 4; ++i) outside.write("far_" + std::to_string(i) + ".md", std::string(12000, 'b'));
+    const fs::path link = w.path / "docs" / "linked";
+#ifdef _WIN32
+    // A junction, which some standard libraries do not report as a link.
+    const std::string cmd =
+        "cmd /c mklink /J \"" + link.string() + "\" \"" + outside.path.string() + "\" >nul 2>&1";
+    ASSERT_EQ(std::system(cmd.c_str()), 0) << cmd;
+#else
+    std::error_code made;
+    fs::create_directory_symlink(outside.path, link, made);
+    ASSERT_FALSE(made) << made.message();
+#endif
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    const json r = delegate(agent, taskWithPaths("Summarise each document", json::array({w.str("docs")})));
+    EXPECT_EQ(r["helpers"].size(), 1u) << r.dump(2);
+    EXPECT_FALSE(r.contains("shared_out"));
+    for (const auto& b : server.bodies()) EXPECT_FALSE(has(b["messages"].dump(), "far_0.md"));
+    std::error_code ec;
+    fs::remove(link, ec);  // the link, not what it points at
+}
+
+TEST(DelegateTask, ARateLimitedHelperRunsAgainOnItsOwnAndKeepsItsTokens) {
+    Workdir w;
+    std::atomic<int> second{0};
+    RoutedServer server([&](const json& req) {
+        const std::string t = text(req);
+        RoutedServer::Reply slowDown{R"({"error":{"message":"slow down"}})", 429};
+        slowDown.retryAfter = "0";
+        if (has(t, "TASK-always")) return slowDown;
+        if (has(t, "TASK-second") && ++second == 1) return slowDown;
+        return RoutedServer::Reply{answer("done")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    HelperRowsConsole* console = HelperRowsConsole::attach(agent);
+
+    json r = delegate(agent, tasksFor({"TASK-first", "TASK-second"}));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump(2);
+    EXPECT_EQ(second.load(), 2) << "turned away once, then run again";
+    EXPECT_EQ(r["helpers"][1]["status"], "ok");
+    EXPECT_EQ(r["helpers"][1]["rate_limited"], 0) << "the record is the go that answered";
+    EXPECT_EQ(r.value("summary", ""), "2 of 2 helpers finished.");
+    EXPECT_FALSE(has(r.value("advice", ""), "limiting requests"));
+    EXPECT_EQ(console->reports().back().message, "2 of 2 helpers done");
+
+    r = delegate(agent, tasksFor({"TASK-first", "TASK-always"}));
+    EXPECT_EQ(r.value("status", ""), "partial") << r.dump(2);
+    EXPECT_EQ(r["helpers"][1]["status"], "failed");
+    EXPECT_EQ(r["helpers"][1]["reason"], "rate_limit");
+    EXPECT_TRUE(has(r.value("advice", ""), "limiting requests")) << r.value("advice", "");
+}
+
+TEST(DelegateTask, ABinaryFileIsRefusedBeforeAnyHelperStarts) {
+    Workdir w;
+    w.write("note.txt", "hello");
+    std::string zip("PK\x03\x04\x14\x00\x06\x00", 8);
+    for (int i = 0; i < 400; ++i) zip.push_back(static_cast<char>((i * 151 + 7) % 256));
+    w.write("contract.docx", zip);
+    std::atomic<int> requests{0};
+    RoutedServer server([&](const json&) {
+        ++requests;
+        return RoutedServer::Reply{answer("done")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    const json r = delegate(agent, taskWithPaths("find the fee", json::array({w.str("note.txt"), w.str("contract.docx")})));
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "contract.docx is not a text file")) << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "query_documents")) << r.dump();
+    EXPECT_EQ(requests.load(), 0) << "no helper ran";
+}
+
+TEST(DelegateTask, AMissingPathOrAnUnknownHelperKindIsRefusedBeforeAnythingRuns) {
+    Workdir w;
+    w.write("note.txt", "hello");
+    std::atomic<int> requests{0};
+    RoutedServer server([&](const json&) {
+        ++requests;
+        return RoutedServer::Reply{answer("done")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    json r = delegate(agent, taskWithPaths("read it", json::array({w.str("nope.txt")})));
+    EXPECT_EQ(r.value("status", ""), "error");
+    EXPECT_TRUE(has(r.value("error", ""), "does not exist")) << r.dump();
+    r = delegate(agent, {{"tasks", json::array({{{"task", "read it"}, {"agent", "coder"}}})}});
+    EXPECT_TRUE(has(r.value("error", ""), "\"agent\" must be one of: explore")) << r.dump();
+    r = delegate(agent, {{"tasks", json::array({{{"task", "read it"}, {"agent", 3}}})}});
+    EXPECT_EQ(r.value("status", ""), "error");
+    EXPECT_EQ(requests.load(), 0) << "no helper ran";
+
+    for (const json kind : {json("explore"), json(" Explore "), json(""), json(nullptr)}) {
+        json item = {{"task", "read it"}, {"paths", json::array({w.str("note.txt")})}};
+        item["agent"] = kind;
+        r = delegate(agent, {{"tasks", json::array({item})}});
+        EXPECT_EQ(r.value("status", ""), "success") << kind.dump() << ": " << r.dump();
+    }
+}
+
+TEST(DelegateTaskStress, StoppedRoundsLeaveNoHelperRunningOnceTheAgentGoes) {
+    Workdir w;
+    // Counted as each request arrives: a request Stop cut off still runs out its handler here.
+    std::atomic<int> started{0};
+    RoutedServer server([&](const json&) {
+        ++started;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        return RoutedServer::Reply{answer("done")};
+    });
+    {
+        GaiaAgent::Options o = optionsFor(w);
+        o.maxHelpers = 4;
+        GaiaAgent agent(cfgFor(server.lemonadeUrl()), o);
+        for (int round = 0; round < 6; ++round) {
+            std::atomic<bool> stop{false};
+            agent.setCancelCheck([&] { return stop.load(); });
+            std::thread stopper([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                stop.store(true);
+            });
+            const json r = delegate(agent, tasksFor({"a", "b", "c", "d", "e", "f"}));
+            stopper.join();
+            agent.setCancelCheck(nullptr);
+            ASSERT_EQ(r["helpers"].size(), 6u) << "round " << round;
+            for (const auto& h : r["helpers"]) EXPECT_EQ(h["reason"], "cancelled") << h.dump();
+        }
+    }
+    const int settled = started.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    EXPECT_EQ(started.load(), settled) << "a helper sent a request after the agent went";
+}
+
+TEST(DelegateTask, AConsoleWithoutRowsPrintsTheHelperLineOnlyWhenItChanges) {
+    class Lines : public SilentConsole {
+    public:
+        std::vector<std::string> seen;
+        void printToolProgress(const std::string& phase, const std::string& message) override {
+            seen.push_back(phase + "|" + message);
+        }
+    } console;
+    const json rows = json::array({{{"id", 1}, {"task", "t"}, {"status", "running"}}});
+    console.printHelperProgress("0 of 2 helpers done", json::array());
+    console.printHelperProgress("0 of 2 helpers done", rows);
+    console.printHelperProgress("1 of 2 helpers done", rows);
+    console.printHelperProgress("1 of 2 helpers done", rows);
+    console.printHelperProgress("2 of 2 helpers done", rows);
+    EXPECT_EQ(console.seen, (std::vector<std::string>{"helpers|0 of 2 helpers done", "helpers|1 of 2 helpers done",
+                                                      "helpers|2 of 2 helpers done"}));
 }

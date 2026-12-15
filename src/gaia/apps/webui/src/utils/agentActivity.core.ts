@@ -8,6 +8,7 @@ import { tEn, type Translate } from '../i18n/translator';
 import type { AgentStep } from '../types';
 import { markStrayDirection, visibleName } from './calendarApproval.core';
 import { localizeNarration } from './liveStatus';
+import { DELEGATE_TOOL } from './helperRun';
 
 export const SKILL_USE_TOOLS = new Set(['load_skill', 'use_skill']);
 
@@ -147,6 +148,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     if (GAIA_WRITTEN_TOOLS.has(step.tool ?? '')) return toolFallbackLabel(step, t);
     // A present-tense narration would read as if a call that never ran had run.
     if ((step.declined || step.timedOut || step.refused || step.autoDeclined || step.skipped) && !step.active) return toolFallbackLabel(step, t);
+    // Said in the UI's language; the row's summary carries the count.
+    if (step.tool === DELEGATE_TOOL) return toolFallbackLabel(step, t);
     // A bare present-tense label from tool_start ("Listing automations") switches to past tense once finished.
     const bare = step.tool ? bareToolName(step.tool) : undefined;
     if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {

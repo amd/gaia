@@ -110,6 +110,15 @@ public:
         printInfo(message);
     }
 
+    /// The same line for delegate_task, with each helper's row (id, task, status, steps,
+    /// wall_s, tokens) so a UI can show them while the call runs. It comes each time a row
+    /// changes; the default prints the line alone, only when its text changed.
+    virtual void printHelperProgress(const std::string& message, const json& /*helpers*/) {
+        if (message == lastHelperLine_) return;
+        lastHelperLine_ = message;
+        printToolProgress("helpers", message);
+    }
+
     /// The model is still reasoning and has written `words` words of it so far. Sent every
     /// few seconds, so a long think is not silence. Default: nothing.
     virtual void printReasoningProgress(size_t /*words*/) {}
@@ -150,6 +159,9 @@ public:
     /// Wire consoles emit the canonical `answer_check` retraction instead of
     /// leaking the internal review prompt; terminal consoles print `detail`.
     virtual void printAnswerRetracted(const std::string& detail) { printWarning(detail); }
+
+private:
+    std::string lastHelperLine_;  // printHelperProgress's default: the line it printed last
 };
 
 /// Terminal console with ANSI color output.

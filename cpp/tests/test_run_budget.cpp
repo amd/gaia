@@ -562,6 +562,28 @@ TEST(RunBudgetHelpers, AnAgentThatIsNotCountedLeavesTheTurnsBudgetAlone) {
     EXPECT_EQ(mock.requestCount(), 3);
 }
 
+TEST(RunBudgetHelpers, AHelperLetGoOfStopsCountingTowardTheTurn) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "nap", json::object(), 10, 5));
+    mock.pushResponse(answer("the helper's answer", 400, 100));
+    mock.pushResponse(answer("done", 10, 5));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnTokens = 200;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    agent.duringNap = [&mock](BudgetAgent& self) {
+        BudgetAgent helper(cfgFor(mock));
+        helper.initForTest();
+        helper.countTokensToward(self);
+        helper.stopCountingTokens();
+        EXPECT_EQ(helper.processQuery("look it up")["status"], "success");
+    };
+
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(r["status"], "success") << "a helper let go of spends no turn's tokens: " << r.dump();
+    EXPECT_EQ(mock.requestCount(), 3);
+}
+
 TEST(RunBudgetHelpers, HelpersOnManyThreadsAreCountedExactly) {
     constexpr int kHelpers = 8, kTurns = 20;
     bench::MockLlmServer mock;

@@ -613,6 +613,14 @@ void JsonEventOutputHandler::printToolProgress(const std::string& phase, const s
     emit({{"type", "status"}, {"message", message}, {"phase", phase}});
 }
 
+void JsonEventOutputHandler::printHelperProgress(const std::string& message, const json& helpers) {
+    if (!stdio()) {
+        OutputHandler::printHelperProgress(message, helpers);
+        return;
+    }
+    emit({{"type", "status"}, {"message", message}, {"phase", "helpers"}, {"helpers", helpers}});
+}
+
 void JsonEventOutputHandler::printReasoningProgress(size_t words) {
     if (!stdio()) return;
     emit({{"type", "status"}, {"phase", "reasoning"}, {"words", words},

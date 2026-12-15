@@ -2167,6 +2167,8 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
     return out;
 }
 
+std::string WebTools::decodeEntities(const std::string& html) { return decodeHtmlEntities(html); }
+
 std::string WebTools::htmlToText(const std::string& html) {
     std::string out;
     out.reserve(html.size() / 2);

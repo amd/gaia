@@ -1613,7 +1613,7 @@ TEST_F(GaiacppCli, AHelperRunShowsInTheJsonOutputAndTheStepLog) {
     mock.pushResponse(withUsage(
         toolCall("delegate_task", R"({"tasks":[{"task":"what does note.txt say","paths":["note.txt"]}]})"), 1000, 0, 40));
     mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 300, 0, 10));
-    mock.pushResponse(withUsage(finalAnswer("note.txt says hello"), 350, 200, 15));
+    mock.pushResponse(withUsage(finalAnswer("note.txt says \"hello\""), 350, 200, 15));
     mock.pushResponse(withUsage(finalAnswer("It says hello."), 1200, 900, 20));
     const fs::path steps = dir_ / "steps.jsonl";
 
@@ -1644,6 +1644,9 @@ TEST_F(GaiacppCli, AHelperRunShowsInTheJsonOutputAndTheStepLog) {
         if (step.value("kind", "") == "helper") {
             ++helperLines;
             EXPECT_EQ(step["status"], "ok");
+            ASSERT_TRUE(step.contains("paths")) << line;
+            ASSERT_EQ(step["paths"].size(), 1u) << line;
+            EXPECT_EQ(fs::u8path(step["paths"][0].get<std::string>()).filename(), "note.txt") << line;
         } else if (step.contains("helper")) {
             ++helperCalls;
         }
@@ -1660,7 +1663,7 @@ TEST_F(GaiacppCli, AHelpersRetriesReachTheTopLevelTotals) {
         toolCall("delegate_task", R"({"tasks":[{"task":"what does note.txt say","paths":["note.txt"]}]})"), 1000, 0, 40));
     mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
     mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 300, 0, 10));
-    mock.pushResponse(withUsage(finalAnswer("note.txt says hello"), 350, 0, 15));
+    mock.pushResponse(withUsage(finalAnswer("note.txt says \"hello\""), 350, 0, 15));
     mock.pushResponse(withUsage(finalAnswer("It says hello."), 1200, 0, 20));
 
     const gaia::ProcessResult r = run(mock, "", " --max-helpers 1 --no-final-check");

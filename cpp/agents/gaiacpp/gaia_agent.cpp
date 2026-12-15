@@ -96,6 +96,15 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 }
 
 GaiaAgent::~GaiaAgent() {
+    // A helper stopped mid-call still reads this agent until it ends.
+    std::vector<HelperStraggler> stragglers;
+    {
+        std::lock_guard<std::mutex> lock(helperStragglersMu_);
+        stragglers.swap(helperStragglers_);
+    }
+    for (auto& s : stragglers) {
+        if (s.thread.joinable()) s.thread.join();
+    }
     // The resolver reads memory_, which is destroyed before skills_.
     if (skills_) skills_->setBodyResolver({});
     // A subagent can hold the workspace past this agent; its skill folders go with this agent.
@@ -1326,8 +1335,8 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "on the working directory in this chat says how much there is to read and how much your context window holds. Use "
                       "helpers when the work is several independent pieces of reading or judgement, such as one "
                       "per file or source, and above all when reading it all yourself would take more than about "
-                      "half your window. When the same brief fits many files, send one task that lists them all "
-                      "in paths: the tool shares them among helpers, so do not write the brief again for each "
+                      "half your window. When the same brief fits many files, send one task whose paths list them "
+                      "or name their folder: the tool shares the files among helpers, so do not write the brief again for each "
                       "file. Otherwise give one task per piece. Make a brief complete: what to find and the "
                       "exact answer format, kept short. Do the work yourself when one command or script covers "
                       "it, when it is small, or when it writes. "

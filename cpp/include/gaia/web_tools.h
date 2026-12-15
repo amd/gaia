@@ -124,6 +124,9 @@ public:
     /// line breaks, decodes common entities, collapses blank runs.
     static std::string htmlToText(const std::string& html);
 
+    /// `html` with its entities decoded (`&ndash;`, `&quot;`, `&#8211;` and the like) and its tags kept.
+    static std::string decodeEntities(const std::string& html);
+
     /// Parse DuckDuckGo html or lite search results HTML into structured hits.
     static std::vector<WebSearchResult> parseSearchHtml(const std::string& html, int maxResults = 5);
 

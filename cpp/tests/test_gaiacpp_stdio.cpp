@@ -687,18 +687,25 @@ TEST_F(GaiacppStdio, ADelegationReportsProgressOnTheHelpersPhaseAndPreviewsItsSu
     EXPECT_EQ(final["answer"], "Ada and Li.");
 
     std::vector<std::string> progress;
-    json call, result;
+    json call, result, lastRows;
     for (const auto& e : events()) {
         const std::string type = e.value("type", "");
-        if (type == "status" && e.value("phase", "") == "helpers") progress.push_back(e.value("message", ""));
+        if (type == "status" && e.value("phase", "") == "helpers") {
+            progress.push_back(e.value("message", ""));
+            ASSERT_TRUE(e.contains("helpers") && e["helpers"].is_array()) << e.dump();
+            lastRows = e["helpers"];
+        }
         if (type == "tool_call") call = e;
         if (type == "tool_result") result = e;
     }
     ASSERT_TRUE(call.is_object());
     EXPECT_EQ(call["narration"], "Handing 2 tasks to helpers");
-    ASSERT_EQ(progress.size(), 2u) << "one progress status per helper that ends";
-    EXPECT_EQ(progress[0], "1 of 2 helpers done");
-    EXPECT_EQ(progress[1], "2 of 2 helpers done");
+    ASSERT_GE(progress.size(), 2u);
+    EXPECT_EQ(progress.front(), "0 of 2 helpers done") << "the count shows before any helper ends";
+    EXPECT_EQ(progress.back(), "2 of 2 helpers done");
+    ASSERT_EQ(lastRows.size(), 2u);
+    EXPECT_EQ(lastRows[0]["status"], "ok");
+    EXPECT_EQ(lastRows[1]["task"], "Who owns notes_02.md?");
     ASSERT_TRUE(result.is_object());
     EXPECT_EQ(result["data"]["status"], "success") << result.dump();
     EXPECT_EQ(result["preview"], "2 of 2 helpers finished.");
@@ -722,9 +729,15 @@ TEST_F(GaiacppStdio, ADelegationWhereEveryHelperFailedPreviewsTheSummaryWithoutT
     EXPECT_NE(result["data"]["error"].get<std::string>().find(advice), std::string::npos);
     EXPECT_EQ(result["preview"], "0 of 2 helpers finished, 2 failed.");
     const json last = waitEvent(
-        [](const json& e) { return e.value("type", "") == "status" && e.value("phase", "") == "helpers"; }, 2);
+        [](const json& e) {
+            return e.value("type", "") == "status" && e.value("phase", "") == "helpers" &&
+                   e.value("message", "").rfind("2 of 2", 0) == 0;
+        },
+        1);
     ASSERT_TRUE(last.is_object());
     EXPECT_EQ(last["message"], "2 of 2 helpers done, 2 failed");
+    ASSERT_EQ(last["helpers"].size(), 2u);
+    EXPECT_EQ(last["helpers"][1]["status"], "failed");
 }
 
 TEST_F(GaiacppStdio, AStreamedAnswerArrivesAsTokensWithReasoningLeftOut) {

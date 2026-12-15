@@ -931,6 +931,32 @@ TEST_F(GaiacppSidecar, AChatsAgentHasDelegateTaskByDefault) {
     EXPECT_TRUE(offered);
 }
 
+TEST_F(GaiacppSidecar, AnAgentUiTurnShowsEachHelpersRowWhileTheyRun) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json tasks = json::array({{{"task", "Who owns notes_01.md?"}}, {{"task", "Who owns notes_02.md?"}}});
+    mock().pushResponse(toolReply("delegate_task", {{"tasks", tasks}}));
+    mock().pushResponse(answerReply("Owner: Ada"));
+    mock().pushResponse(answerReply("Owner: Li"));
+    mock().pushResponse(answerReply("Ada and Li."));
+    Turn t(port_, queryBody("run-rows", "who owns the notes?", {{"session_id", "chat-rows"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+
+    std::vector<json> rows;
+    for (const auto& e : t.events()) {
+        if (e.value("type", "") == "status" && e.value("phase", "") == "helpers") rows.push_back(e);
+    }
+    ASSERT_GE(rows.size(), 2u) << t.describe();
+    EXPECT_EQ(rows.front().value("message", ""), "0 of 2 helpers done");
+    for (const auto& row : rows.front()["helpers"]) EXPECT_EQ(row["status"], "waiting") << row.dump();
+    EXPECT_EQ(rows.back().value("message", ""), "2 of 2 helpers done");
+    ASSERT_EQ(rows.back()["helpers"].size(), 2u) << rows.back().dump();
+    for (const auto& row : rows.back()["helpers"]) {
+        EXPECT_EQ(row["status"], "ok") << row.dump();
+        EXPECT_EQ(row["tokens"], 128);
+    }
+    EXPECT_EQ(rows.back()["helpers"][1]["task"], "Who owns notes_02.md?");
+}
+
 // ---- launch flags: the harness modes' parts, off for every chat ----
 
 std::set<std::string> toolNames(const json& listed) {
@@ -2376,7 +2402,7 @@ TEST_F(GaiacppSidecar, HelperReadsStayInTheirChatsOwnFolderWhileAnotherChatRuns)
     mock().holdNextResponse(releaseHelper.get_future().share(), toolReply("file_read", {{"path", "note.txt"}}));
     mock().pushResponse(toolReply("file_read", {{"path", "note.txt"}}));
     mock().pushResponse(answerReply("Chat B read other."));
-    mock().pushResponse(answerReply("Helper read work note."));
+    mock().pushResponse(answerReply("Helper read work note: \"hello from the work folder\""));
     mock().pushResponse(answerReply("Chat A done."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
