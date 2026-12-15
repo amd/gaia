@@ -350,7 +350,7 @@ Some knowledge is private -- email addresses, API tokens, health information, fi
 | Memory page | Normal display | Hidden until clicked |
 | Terminal `/memory` view | Normal display | Shown in full, tagged `sensitive` -- not blurred |
 
-The agent can still reach sensitive data when you ask for it in your own words: mention sensitive, private, secret, password or PIN, or ask it to forget something. Text the agent reads from a file or web page can't unlock them, and they are never put in the session context at the start of the first user message.
+The agent can still reach sensitive data when you ask for it in your own words: mention sensitive, private, secret, password or PIN, ask it to forget something, or ask directly for your own fact in a search ("what's my ...", "when's my ...", "do you remember my ..."), which returns the private rows that search matches while listings still leave private rows out and say how many. Text the agent reads from a file or web page can't unlock them, and they are never put in the session context at the start of the first user message. Allergies and dietary restrictions are saved as ordinary facts unless you ask to keep them private, so later chats can apply them to food suggestions.
 
 ```
 You: "Remember Sarah's email is sarah@company.com, mark it as sensitive"

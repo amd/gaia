@@ -1938,6 +1938,10 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		if arg := modelCommandArg(query); arg != "" && !client.IsClaudeModelID(arg) {
 			query = modelCommandPrefix + " " + m.followFeatures(arg)
 		}
+		// gaiacpp's own list is every model the server knows, tested or not.
+		if modelCommandArg(query) == "" && m.nativeAgent() {
+			return m.openModelPicker()
+		}
 		// The relay has no `/model` turn: sent as one it is a question.
 		if sw, ok := m.relayedSwitcher(); ok {
 			if m.relayedSwitching {
