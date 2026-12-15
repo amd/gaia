@@ -244,6 +244,14 @@ describe('AutomationsSettings', () => {
         expect(calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4')).toHaveLength(1);
     });
 
+    it('keeps the ask in chat hint in the pane intro on gaiacpp', async () => {
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        routes = { 'GET /automations': () => ({ body: { automations: [DIGEST], delivers: true } }) };
+        render(<AutomationsSettings />);
+        expect(await screen.findByText(/To add one or change what it does, ask GAIA in chat/)).toBeTruthy();
+        expect(screen.queryByText(/switch to Full-featured/)).toBeNull();
+    });
+
     it('shows the backend reason when a change fails', async () => {
         routes = {
             'GET /automations': () => ({ body: { automations: [DIGEST], delivers: true } }),
