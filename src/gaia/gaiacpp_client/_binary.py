@@ -103,7 +103,7 @@ def installed_gaia_agent() -> Optional[Path]:
     if found is None:
         log.warning(
             "gaiacpp gets no Python tool host: no gaia-agent is installed, so "
-            "app_help, run_python, skills' own tools and workspace mode's sandbox "
+            "run_python, skills' own tools and workspace mode's sandbox "
             "are off. Run `gaia init` to install it."
         )
     return found

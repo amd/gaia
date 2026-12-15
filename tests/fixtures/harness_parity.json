@@ -27,10 +27,8 @@
       "gaiacpp": "analyze_image"
     },
     "app_help": {
-      "outcome": "port",
-      "batch": "J",
-      "via": "toolhost",
-      "note": "Reads the app guides bundled with the Python package and builds the Agent UI card."
+      "outcome": "ported",
+      "note": "Native, with the app guides compiled into gaiacpp; the Agent UI card is the same."
     },
     "bookmark": {
       "outcome": "retire",

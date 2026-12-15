@@ -506,34 +506,6 @@ def test_a_working_folder_outside_the_runs_folders_runs_in_scratch(
     assert "gaia-scratch" in os.path.basename(ran_in), ran_in
 
 
-def test_app_help_answers_from_the_guides_and_never_asks():
-    replies = _exchange(ToolHost(builtin="app_help"), _init(), _list())
-    (listed,) = replies[1]["result"]["tools"]
-    assert listed["name"] == "app_help"
-    assert listed["annotations"]["gaia/asksFirst"] is False
-    assert listed["annotations"]["readOnlyHint"] is True
-
-
-def test_app_help_puts_controls_on_the_desktop_apps_card_only():
-    topic = {"topic": "turn on dark mode"}
-    replies = _exchange(
-        ToolHost(builtin="app_help"),
-        _init(),
-        _call(2, "app_help", topic, {"gaia/surface": "agent_ui"}),
-        _call(3, "app_help", topic, {"gaia/surface": "tui"}),
-        _call(4, "app_help", topic, {"gaia/surface": "web"}),
-    )
-    by_id = {r["id"]: r for r in replies}
-    desktop = _result(by_id[2])
-    assert desktop["status"] == "success" and desktop["sections"], desktop
-    assert desktop["app_card"]["kind"] == "app_help"
-    terminal = _result(by_id[3])
-    assert terminal["status"] == "success" and "app_card" not in terminal
-    assert all(s["app"] == "GAIA terminal app" for s in terminal["sections"])
-    unknown = _result(by_id[4])
-    assert unknown["status"] == "error" and "gaia/surface" in unknown["error"]
-
-
 _CAPTURED = textwrap.dedent("""\
     ---
     name: meeting-notes
