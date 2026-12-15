@@ -3920,20 +3920,24 @@ struct RunnerRow {
     const char* name;
     std::string command;
 };
+// std::regex recurses per character of a loop inside a loop (MSVC gives up at 600), so no row
+// nests an unbounded one: `later` is "any words, then", and flags are few and short.
 const std::vector<RunnerRow>& runnerRows() {
+    const std::string later = R"((?=\s)[\s\S]*\s)", soonest = R"((?=\s)[\s\S]*?\s)";
+    const std::string flags = R"(\s+(?:-\S{1,100}\s+){0,5})";
     const std::string ends = R"((?:\.exe|\.cmd)?(?=[\s;&|)`]|$))";  // a bare name, as a whole word
     static const std::vector<RunnerRow> rows = {
         {"pytest", R"((?:pytest|py\.test))" + ends},
-        {"python -m", R"((?:python[0-9.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*-m\s*(?:pytest|unittest|doctest)\b)"},
-        {"uv/poetry run", R"((?:uv|poetry|pipenv|hatch|pdm)\s+run\s+(?:\S+\s+)*?(?:pytest|python\s+-m\s+(?:pytest|unittest))\b)"},
+        {"python -m", R"((?:python[0-9.]*|py)(?:\.exe)?)" + flags + R"(-m\s*(?:pytest|unittest|doctest)\b)"},
+        {"uv/poetry run", R"((?:uv|poetry|pipenv|hatch|pdm)\s+run)" + soonest + R"((?:pytest|python\s+-m\s+(?:pytest|unittest))\b)"},
         {"tox, nox", "(?:tox|nox)" + ends},
         {"nose2", "nose2" + ends},
         {"doctest", R"(doctest\.(?:testmod|testfile|DocTestRunner|DocTestSuite)\s*\()"},
-        {"sphinx doctest", R"(sphinx(?:-build)?(?:\.exe)?\s+(?:\S+\s+)*?-b\s*doctest\b)"},
+        {"sphinx doctest", R"(sphinx(?:-build)?(?:\.exe)?)" + soonest + R"(-b\s*doctest\b)"},
         {"jest, vitest, mocha", "(?:jest|vitest|mocha)" + ends},
         {"npx", R"(npx\s+(?:jest|vitest|mocha)\b)"},
-        {"npm, yarn, pnpm, bun", R"((?:npm|yarn|pnpm|bun)(?:\.cmd)?\s+(?:-\S+\s+)*(?:run\s+)?test\b)"},
-        {"node --test", R"(node(?:\.exe)?\s+(?:\S+\s+)*?--test\b)"},
+        {"npm, yarn, pnpm, bun", R"((?:npm|yarn|pnpm|bun)(?:\.cmd)?)" + flags + R"((?:run\s+)?test\b)"},
+        {"node --test", R"(node(?:\.exe)?)" + soonest + R"(--test\b)"},
         {"deno test", R"(deno\s+test\b)"},
         {"go test", R"(go\s+test\b)"},
         {"cargo test", R"(cargo\s+test\b)"},
@@ -3941,15 +3945,15 @@ const std::vector<RunnerRow>& runnerRows() {
         {"dotnet test", R"(dotnet\s+test\b)"},
         {"swift test", R"(swift\s+test\b)"},
         {"mix test", R"(mix\s+test\b)"},
-        {"bazel test", R"((?:bazel|bazelisk)\s+(?:-\S+\s+)*test\b)"},
-        {"maven", R"((?:mvn|mvnw)\s+(?:\S+\s+)*(?:test|verify)\b)"},
-        {"gradle", R"(gradlew?(?:\.bat)?\s+(?:\S+\s+)*(?:test|check)\b)"},
-        {"make, ninja", R"((?:make|gmake|ninja)\s+(?:\S+\s+)*(?:tests?|check|doctest)\b)"},
+        {"bazel test", R"((?:bazel|bazelisk))" + flags + R"(test\b)"},
+        {"maven", R"((?:mvn|mvnw))" + later + R"((?:test|verify)\b)"},
+        {"gradle", R"(gradlew?(?:\.bat)?)" + later + R"((?:test|check)\b)"},
+        {"make, ninja", R"((?:make|gmake|ninja))" + later + R"((?:tests?|check|doctest)\b)"},
         {"ctest", "ctest" + ends},
         {"phpunit", "phpunit" + ends},
         {"rspec", "rspec" + ends},
         // ./misc_tests, build/tests_mock, tests/unit_test.exe: a program, not a script, with "test" in its name.
-        {"a test program", R"((?:\./|(?:[\w.-]+/)+)(?:[\w-]*[_-])?tests?(?:[_-][\w-]*)?(?:\.exe|\.out)?(?=[\s;&|)]|$))"},
+        {"a test program", R"([\w.-][\w./-]*/(?:|[\w-]*[_-])tests?(?:[_-][\w-]*|)(?:\.exe|\.out)?(?=[\s;&|)]|$))"},
     };
     return rows;
 }
@@ -3998,6 +4002,13 @@ bool startsCommand(const std::string& s, size_t at) {
         }
     }
     return false;
+}
+
+// The start of a command, after its leading space: what a pattern that reads how a command begins is
+// given, since std::regex runs out of stack on a long one.
+std::string commandHead(const std::string& s) {
+    const size_t from = s.find_first_not_of(" \t\n\v\f\r");
+    return from == std::string::npos ? "" : s.substr(from, 400);
 }
 
 // The command with the text that echo and printf only print blanked out, same length so positions
@@ -4131,7 +4142,8 @@ std::string withoutInertText(const std::string& command) {
                 const size_t lineStart = out.find_last_of("\n;&|", i == 0 ? 0 : i - 1);
                 const std::string head = out.substr(lineStart == std::string::npos ? 0 : lineStart + 1,
                                                     i - (lineStart == std::string::npos ? 0 : lineStart + 1));
-                const bool runs = std::regex_search(head, interpreter);
+                const std::string headEnd = head.substr(head.size() - (std::min)(head.size(), size_t{400}));
+                const bool runs = std::regex_search(headEnd, interpreter);
                 pendingDocs.push_back({m[2].str(), rest.compare(0, 3, "<<-") == 0, runs});
                 i += static_cast<size_t>(m.length(0)) - 1;
             }
@@ -4165,6 +4177,7 @@ std::optional<RunnerAt> runnerAt(const std::string& command) {
         R"(|sudo(?:\s+-\S+)*\s+|env(?:\s+-\S+)*\s+|nice(?:\s+-n\s*-?\d+)?\s+|timeout\s+(?:-\S+\s+)*\S+\s+)"
         R"(|stdbuf(?:\s+-\S+)+\s+|(?:uv|poetry|pipenv|hatch|pdm|bundle)\s+(?:run|exec)(?:\s+-\S+)*\s+)"
         R"(|(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-c\s*["']?|(?:echo|printf)(?:\s+-\w+)*\s+["']?))");
+    constexpr size_t kMost = 8000;  // libstdc++ overflows the stack on a loop over some 35,000 characters
     size_t from = 0;
     for (size_t i = 0; i <= text.size(); ++i) {
         const bool cut = i == text.size() || std::string(";|&\n()`").find(text[i]) != std::string::npos;
@@ -4177,10 +4190,12 @@ std::optional<RunnerAt> runnerAt(const std::string& command) {
         }
         size_t p = from;
         const size_t to = i;
+        static const std::regex setting(R"(^[A-Za-z_]\w*=\S*\s+)");
         for (int guard = 0; guard < 16 && p < to; ++guard) {
+            p = (std::min)(text.find_first_not_of(" \t\r\v\f", p), to);
             std::smatch m;
-            const std::string rest = text.substr(p, to - p);
-            if (!std::regex_search(rest, m, lead, std::regex_constants::match_continuous) || m.length(0) == 0) break;
+            const std::string rest = text.substr(p, (std::min)(to - p, kMost)), head = rest.substr(0, 400);
+            if ((!std::regex_search(head, m, lead) && !std::regex_search(rest, m, setting)) || m.length(0) == 0) break;
             p += static_cast<size_t>(m.length(0));
         }
         if (p < to) {
@@ -4192,7 +4207,7 @@ std::optional<RunnerAt> runnerAt(const std::string& command) {
             if (slash != std::string::npos && slash >= p && slash < tokenEnd) starts.push_back(slash);
             for (const size_t start : starts) {
                 std::smatch m;
-                const std::string rest = text.substr(start, to - start);
+                const std::string rest = text.substr(start, (std::min)(to - start, kMost));
                 if (std::regex_search(rest, m, testRunnerWords(), std::regex_constants::match_continuous)) {
                     return RunnerAt{start, static_cast<size_t>(m.length(0)), from, to};
                 }
@@ -4370,6 +4385,26 @@ std::vector<std::string> shellSegments(const std::string& command) {
     }
 }
 
+// The words of a command: a closed quote belongs to the word around it, spaces and all; one never
+// closed is an ordinary character. A plain scan: std::regex runs out of stack on one long word.
+std::vector<std::string> shellWords(const std::string& s) {
+    const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+    std::vector<std::string> words;
+    for (size_t i = 0; i < s.size();) {
+        if (space(s[i])) {
+            ++i;
+            continue;
+        }
+        const size_t from = i;
+        while (i < s.size() && !space(s[i])) {
+            const size_t close = s[i] == '"' || s[i] == '\'' ? s.find(s[i], i + 1) : std::string::npos;
+            i = close == std::string::npos ? i + 1 : close + 1;
+        }
+        words.push_back(s.substr(from, i - from));
+    }
+    return words;
+}
+
 // The command substitutions in a command, `$(…)` and backquoted, as [begin, end) and the text
 // inside; one nested in another is left to the one that holds it. Single quotes hide them.
 struct Substitution {
@@ -4445,7 +4480,7 @@ bool onlyFindsOrShows(const std::string& command) {
     for (const std::string& segment : shellSegments(*shown)) {
         if (segment.find_first_not_of(" \t\r") == std::string::npos) continue;
         any = true;
-        if (!std::regex_search(segment, finds) && !onlyShowsText(segment)) return false;
+        if (!std::regex_search(commandHead(segment), finds) && !onlyShowsText(segment)) return false;
     }
     return any;
 }
@@ -4464,11 +4499,12 @@ bool onlyAsksGit(const std::string& command) {
     bool asks = false;
     for (const std::string& segment : shellSegments(command)) {
         if (segment.find_first_not_of(" \t\r") == std::string::npos) continue;
-        if (std::regex_search(segment, reads)) {
+        const std::string head = commandHead(segment);
+        if (std::regex_search(head, reads)) {
             asks = true;
             continue;
         }
-        if (!std::regex_search(segment, cd) && !onlyShowsText(segment)) return false;
+        if (!std::regex_search(head, cd) && !onlyShowsText(segment)) return false;
     }
     return asks;
 }
@@ -4481,7 +4517,7 @@ bool onlyShowsText(const std::string& command) {
         R"(^\s*(?:echo|printf|cat|type|more|less|head|tail|grep|egrep|findstr|sort|wc|true|false|:|cd|pwd|ls|dir|)"
         R"(Get-Content|gc|Write-Output|Write-Host|Select-String|Select-Object|Out-String|sleep|Start-Sleep)(?:\s|$))",
         std::regex::icase);
-    static const std::regex inlineCode(R"(^\s*(?:python[0-9.]*|py|node)(?:\.exe)?\s+(?:-\S+\s+)*-[ce]\s)",
+    static const std::regex inlineCode(R"(^\s*(?:python[0-9.]*|py|node)(?:\.exe)?\s+(?:-\S{1,100}\s+){0,5}-[ce]\s)",
                                        std::regex::icase);
     static const std::regex runsTests(R"(\b(?:pytest|unittest|jest|vitest|mocha|doctest)\b)", std::regex::icase);
     // A command substitution runs what is inside it: `echo "$(pytest)"` is a test run, not text
@@ -4492,8 +4528,9 @@ bool onlyShowsText(const std::string& command) {
     for (const std::string& segment : shellSegments(*shown)) {
         if (segment.find_first_not_of(" \t\r") == std::string::npos) continue;
         any = true;
-        const bool printsCode = std::regex_search(segment, inlineCode) && !std::regex_search(segment, runsTests);
-        if (!printsCode && !std::regex_search(segment, show)) return false;
+        const std::string head = commandHead(segment);
+        const bool printsCode = std::regex_search(head, inlineCode) && !std::regex_search(segment, runsTests);
+        if (!printsCode && !std::regex_search(head, show)) return false;
     }
     return any;
 }
@@ -4502,7 +4539,6 @@ bool onlyShowsText(const std::string& command) {
 // A copy or move onto a source file, or a recursive copy into a folder. A backup (`*.bak`,
 // `x_backup.py`, a `backup/` folder) or a copy into a temp folder leaves the code as it was.
 bool copiesOverCode(const std::string& segment) {
-    static const std::regex word(R"((?:"[^"]*"|'[^']*'|\S)+)");
     static const std::regex verb(R"(^(?:cp|mv|copy|move|Copy-Item|Move-Item|cpi|mi)$)", std::regex::icase);
     static const std::regex copyVerb(R"(^(?:cp|copy|Copy-Item|cpi)$)", std::regex::icase);
     static const std::regex source(GAIA_SOURCE_EXT R"($)", std::regex::icase);
@@ -4511,8 +4547,7 @@ bool copiesOverCode(const std::string& segment) {
                                     std::regex::icase);
     static const std::regex shortFlags(R"(-[A-Za-z]{1,4})");
     std::vector<std::string> words;
-    for (std::sregex_iterator it(segment.begin(), segment.end(), word), end; it != end; ++it) {
-        std::string w = it->str();
+    for (std::string& w : shellWords(segment)) {
         w.erase(std::remove_if(w.begin(), w.end(), [](char ch) { return ch == '"' || ch == '\''; }), w.end());
         words.push_back(w);
     }
@@ -4545,21 +4580,44 @@ bool copiesOverCode(const std::string& segment) {
     return std::regex_search(dest, source) || (recursive && std::regex_match(words[0], copyVerb));
 }
 
+// Output sent into a source file: the target of a `>` or `>>`, or a file a PowerShell write names.
+bool redirectsIntoCode(const std::string& command) {
+    static const std::regex source(R"([^\s|;&>"'])" GAIA_SOURCE_EXT R"(\b)", std::regex::icase);
+    static const std::regex cmdlet(R"(\b(?:Set-Content|Add-Content|Out-File)\b)", std::regex::icase);
+    const auto namesSource = [&command](size_t from, size_t to) {
+        to = (std::min)(to, command.size());
+        return std::regex_search(command.substr(from, to - from), source);
+    };
+    for (size_t i = 0; (i = command.find('>', i)) != std::string::npos; ++i) {
+        if (i > 0 && std::string(">&0123456789").find(command[i - 1]) != std::string::npos) continue;
+        const size_t after = command.compare(i, 2, ">>") == 0 ? i + 2 : i + 1;
+        size_t target = command.find_first_not_of(" \t\n\v\f\r", after);
+        if (target == std::string::npos) break;
+        if (command[target] == '"' || command[target] == '\'') ++target;
+        if (namesSource(target, command.find_first_of(" \t\n\v\f\r|;&>\"'", target))) return true;
+    }
+    for (std::sregex_iterator it(command.begin(), command.end(), cmdlet), end; it != end; ++it) {
+        const size_t from = static_cast<size_t>(it->position(0) + it->length(0));
+        if (namesSource(from, command.find_first_of("|;&", from))) return true;
+    }
+    return false;
+}
+
 // A shell command that rewrites code in place: sed -i, a patch, a git checkout, a redirect, a copy,
 // move or tee into a source file. `git checkout -b name` only makes a branch at the current commit.
 bool shellChangesCode(const std::string& command) {
     static const std::regex edit(
-        R"(\bsed\s+(?:-[^\s]*\s+)*-[a-zA-Z]*i|\bperl\s+-[a-zA-Z]*i)"
-        R"(|\bgit\s+(?:apply|am|checkout(?!\s+-[bB]\s+[^\s;&|]+\s*(?:$|[;&|\n]))|restore|revert|cherry-pick|)"
-        R"(stash\s+(?:pop|apply))\b|(?:^|[\s;&|(])patch\s)"
-        R"(|(?:(?:^|[^>&0-9])>>?\s*["']?|\b(?:Set-Content|Add-Content|Out-File)\b[^|;&]*?)[^\s|;&>"']+)" GAIA_SOURCE_EXT
-        R"(\b)",
+        R"(\bsed\s+(?:-\S{0,100}\s+){0,5}-[a-zA-Z]{0,30}i|\bperl\s+-[a-zA-Z]{0,30}i)"
+        R"(|\bgit\s+(?:apply|am|checkout(?!\s+-[bB]\s+[^\s;&|]{1,255}\s*(?:$|[;&|\n]))|restore|revert|cherry-pick|)"
+        R"(stash\s+(?:pop|apply))\b|(?:^|[\s;&|(])patch\s)",
         std::regex::icase);
     // tee writes every file it names.
-    static const std::regex tee(R"(^\s*tee\s+(?:-\S+\s+)*.*)" GAIA_SOURCE_EXT R"(\b)", std::regex::icase);
-    if (std::regex_search(command, edit)) return true;
+    static const std::regex tee(R"(^tee\s)", std::regex::icase);
+    static const std::regex source(GAIA_SOURCE_EXT R"(\b)", std::regex::icase);
+    if (std::regex_search(command, edit) || redirectsIntoCode(command)) return true;
     for (const std::string& segment : shellSegments(command)) {
-        if (std::regex_search(segment, tee) || copiesOverCode(segment)) return true;
+        const bool tees = std::regex_search(commandHead(segment), tee) && std::regex_search(segment, source);
+        if (tees || copiesOverCode(segment)) return true;
     }
     return false;
 }
@@ -4636,7 +4694,6 @@ std::string checkTarget(const std::string& command) {
         R"((?:\s*\|\s*(?:tail|head|tee|more|less|out-string|out-host|select-object\s+-(?:first|last))(?:\s+[^|;&<>]*)?)"
         R"(|\s+\d?>>?\s*(?:&\d|[^\s|;&<>]+))\s*$)",
         std::regex::icase);
-    static const std::regex word(R"((?:"[^"]*"|'[^']*'|\S)+)");
     static const std::regex pythonPytest(R"((?:^|\s)(?:python[0-9.]*|py)(?:\.exe)?\s+-m\s+pytest\b)", std::regex::icase);
     static const std::regex pytestWord(R"((?:^|[/\\])(?:pytest|py\.test)(?:\.exe)?$)", std::regex::icase);
     static const std::regex shortFlags(R"(-[A-Za-z]+)");
@@ -4654,16 +4711,17 @@ std::string checkTarget(const std::string& command) {
         std::istringstream in(command);
         for (std::string w; in >> w;) text += (text.empty() ? "" : " ") + w;
     }
-    for (std::string trimmed; !(trimmed = std::regex_replace(text, trim, "")).empty() && trimmed != text;) {
-        text = trimmed;
+    for (std::string trimmed;; text = trimmed) {
+        const size_t end = text.size() - (std::min)(text.size(), size_t{4000});  // the trimming is at the end
+        trimmed = text.substr(0, end) + std::regex_replace(text.substr(end), trim, "");
+        if (trimmed.empty() || trimmed == text) break;
     }
     text = std::regex_replace(text, pythonPytest, " pytest");
     // How dependencies are fetched, not which tests run: `cargo test --offline` that failed for a
     // crate it couldn't fetch is answered by `cargo test`.
     static const std::regex fetchFlags(R"(\s--(?:offline|locked|frozen)(?=\s|$))");
     text = std::regex_replace(text, fetchFlags, "");
-    std::vector<std::string> words;
-    for (std::sregex_iterator it(text.begin(), text.end(), word), end; it != end; ++it) words.push_back(it->str());
+    const std::vector<std::string> words = shellWords(text);
     std::string kept;
     auto keep = [&kept](const std::string& w) { kept += (kept.empty() ? "" : " ") + w; };
     bool inPytest = false;
@@ -4970,7 +5028,7 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
     if (hiddenFailure && !failureReported) {
         // A long `cd "…" &&` prefix would fill the quote and hide what failed.
         static const std::regex leadingCd(R"(^\s*(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+)");
-        std::string shown = std::regex_replace(hiddenFailure->command, leadingCd, "",
+        std::string shown = std::regex_replace(hiddenFailure->command.substr(0, 400), leadingCd, "",
                                                std::regex_constants::format_first_only);
         if (shown.find_first_not_of(" \t\r\n") == std::string::npos) shown = hiddenFailure->command;
         if (shown.size() > 80) shown = shown.substr(0, 77) + "...";

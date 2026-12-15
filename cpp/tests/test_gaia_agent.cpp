@@ -1874,6 +1874,68 @@ TEST(GaiaAgentTest, AnInventedRunIsSentBackOnceThenTheTurnIsIncomplete) {
     }
 }
 
+TEST(GaiaAgentTest, AFalseTestsPassClaimAfterALongCommandIsStillSentBack) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    std::string code = "x = 1";
+    while (code.size() < 2000) code += "; x = x + 1";
+    mock.pushResponse(shellCall("python -c \"" + code + "\""));
+    mock.pushResponses(answer("Fixed the bug in stats.py. All 4 tests pass."), 2);
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json r = agent.processQuery("fix the bug in stats.py and run the tests");
+    ASSERT_EQ(mock.receivedBodies().size(), 3u) << r.dump();
+    EXPECT_NE(mock.receivedBodies()[2].find("but no tests were run this turn"), std::string::npos);
+    EXPECT_EQ(r["status"], "incomplete");
+}
+
+// Each judged as its short form is, whatever its length: std::regex gives up, or crashes, on a long one.
+TEST(GaiaAgentTest, ALongCommandIsJudgedAsAShortOneIs) {
+    const GaiaAgent::CallSeen passed = shellRun("pytest", 0, "== 3 passed in 0.10s ==");
+    const std::string notRun = "no tests were run this turn";
+    const std::string stale = "the tests ran before the last change, so they don't cover it";
+    for (const size_t n : {size_t{20}, size_t{700}, size_t{2000}, size_t{40000}}) {
+        const std::string word(n, 'a'), spaces(n, ' ');
+        std::string words;
+        while (words.size() < n) words += "word ";
+        for (const std::string& command :
+             {"python -c \"" + words + "\"", "python -c '" + word + "'", "ls " + word, "ls \"" + words + "\"",
+              "echo \"" + words + "\"", "echo" + spaces + "done", "make " + words, "node " + words,
+              "python -" + word + " x.py", "X=" + word + " ls"}) {
+            EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass.", {shellRun(command, 0, "ok")})), notRun)
+                << n << ": " << command.substr(0, 30);
+        }
+        for (const std::string& command :
+             {"pytest -k \"" + words + "\"", "pytest tests/" + word, "X=" + word + " pytest", "make " + words + " test",
+              "cd \"" + words + "\" && pytest"}) {
+            EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass.",
+                                                          {shellRun(command, 0, "== 3 passed in 0.10s ==")})),
+                      "")
+                << n << ": " << command.substr(0, 30);
+        }
+        for (const std::string& command :
+             {"cp \"" + words + "\" a.py", "sed -i s/" + word + "/b/ a.py", "echo " + word + " > a.py",
+              "echo x | tee " + word + ".py", "Set-Content a.py \"" + words + "\""}) {
+            EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass.", {passed, shellRun(command, 0, "")})), stale)
+                << n << ": " << command.substr(0, 30);
+        }
+    }
+}
+
+// A quote never closed is an ordinary character, so the words after it still stand alone.
+TEST(GaiaAgentTest, AnUnclosedQuoteDoesNotHideTheFileACopyLandsOn) {
+    const GaiaAgent::CallSeen passed = shellRun("pytest", 0, "== 3 passed in 0.10s ==");
+    for (const char* command : {"cp it's.txt a.py", "cp \"my file.py\" b.py", "cp x 'a b'.py"}) {
+        EXPECT_NE(why(GaiaAgent::unsupportedTestClaim("All tests pass.", {passed, shellRun(command, 0, "")})), "")
+            << command;
+    }
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass.", {passed, shellRun("cp a.py \"a b.bak\"", 0, "")})),
+              "");
+}
+
 TEST(GaiaAgentTest, AnInventedFixIsSentBackOnceThenTheTurnIsIncomplete) {
     const std::string claim = "I have corrected the total function in pricing.py so it applies the discount.";
     for (const bool honestAfter : {false, true}) {
