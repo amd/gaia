@@ -741,7 +741,7 @@ class TestGateNeverCrashes:
         # Nobody said no — the reason must not blame the user.
         reason = console.confirmation_denied_reason("send_now")
         assert "could not present the request or read an answer" in reason
-        assert "denied by the user" not in reason
+        assert "declined by the user" not in reason
 
     def test_undisplayable_request_denies_without_prompting(self, tty, monkeypatch):
         """If the request cannot be rendered, do not ask the user to approve
