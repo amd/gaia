@@ -547,9 +547,11 @@ class _Site:
                 status, headers, page = respond(self.path)
                 page = page.encode()
                 self.send_response(status)
-                for name, value in headers:
+                for name, value in {
+                    "Content-Type": "text/html",
+                    **dict(headers),
+                }.items():
                     self.send_header(name, value)
-                self.send_header("Content-Type", "text/html")
                 self.send_header("Content-Length", str(len(page)))
                 self.end_headers()
                 self.wfile.write(page)
@@ -580,6 +582,9 @@ class _Site:
         self._server.server_close()
 
 
+CACHEABLE = ("Cache-Control", "max-age=600")
+
+
 @pytest.fixture
 def redirecting():
     """``(driver, home, other, refused)``; ``home`` and ``other`` differ by host, so not in cookies."""
@@ -587,6 +592,8 @@ def redirecting():
 
     def home(path):
         other, refused = sites["other"].url, sites["refused"].url
+        if path.startswith("/ahead/") or path.startswith("/rules-"):
+            return _speculative_page(path.removeprefix("/ahead"), refused)
         if path.startswith("/count"):
             n = int(path[len("/count") :])
             if n:
@@ -601,7 +608,7 @@ def redirecting():
             "/relative/start": (302, [("Location", "../account/home")]),
             "/sso": (302, [("Location", "/sso2"), ("Set-Cookie", "step=1; Path=/")]),
             "/sso2": (302, [("Location", f"{other}/welcome")]),
-            "/to-refused": (302, [("Location", f"{refused}/page")]),
+            "/to-refused": (302, [("Location", f"{refused}/page"), CACHEABLE]),
             "/via-other": (302, [("Location", f"{other}/to-refused")]),
         }
         if path in routes:
@@ -639,7 +646,9 @@ def redirecting():
 
     sites["home"] = _Site("127.0.0.1", home)
     sites["other"] = _Site("localhost", other)
-    sites["refused"] = _Site("127.0.0.1", lambda path: (200, [], "REFUSED-BODY"))
+    sites["refused"] = _Site(
+        "127.0.0.1", lambda path: (200, [CACHEABLE], "REFUSED-BODY")
+    )
 
     def allow(url):
         return not url.startswith(sites["refused"].url)
@@ -765,6 +774,93 @@ def test_popups_follow_redirects_and_are_screened(redirecting):
     _click_named(driver, driver.back(), "bad")
     assert home.got("/to-refused")
     assert refused.connections == 0
+
+
+SPECULATIVE = [
+    f"{kind}-{target}"
+    for kind in ("prefetch", "prerender", "header", "link-prerender")
+    for target in ("direct", "redirected")
+]
+
+
+def _speculative_page(path, refused):
+    """The page at ``path``, which asks for ``refused`` to be loaded ahead of a click."""
+    import json
+
+    kind, _, target = path.strip("/").rpartition("-")
+    url = f"{refused}/page" if target == "direct" else "/to-refused"
+    action = "prerender" if kind == "prerender" else "prefetch"
+    rules = json.dumps(
+        {action: [{"source": "list", "urls": [url], "eagerness": "immediate"}]}
+    )
+    if kind == "rules":
+        return 200, [("Content-Type", "application/speculationrules+json")], rules
+    headers, head = [], ""
+    if kind == "header":
+        headers = [("Speculation-Rules", f'"/rules-{target}"')]
+    elif kind in ("prefetch", "prerender"):
+        head = f'<script type="speculationrules">{rules}</script>'
+    else:
+        rel = {
+            "link-prerender": 'rel="prerender"',
+            "link": 'rel="prefetch"',
+            "link-document": 'rel="prefetch" as="document"',
+        }[kind]
+        head = f'<link {rel} href="{url}">'
+    return 200, headers, f'{head}<title>Ahead</title><a href="{url}">go</a>'
+
+
+@pytest.mark.parametrize("name", SPECULATIVE)
+def test_a_page_cannot_have_a_refused_address_loaded_ahead(redirecting, name):
+    driver, home, _other, refused = redirecting
+    snap = driver.goto(f"{home.url}/ahead/{name}")
+    assert snap["title"] == "Ahead"
+    driver._submit(lambda: driver._page.wait_for_timeout(1000))
+    assert refused.connections == 0
+    _click_named(driver, snap, "go")
+    assert refused.connections == 0
+
+
+@pytest.mark.parametrize("kind", ["link", "link-document"])
+@pytest.mark.parametrize("target", ["direct", "redirected"])
+def test_a_click_is_screened_when_the_answer_is_already_cached(
+    redirecting, kind, target
+):
+    driver, home, _other, refused = redirecting
+    snap = driver.goto(f"{home.url}/ahead/{kind}-{target}")
+    driver._submit(lambda: driver._page.wait_for_timeout(1000))
+    assert [r["path"] for r in refused.requests] == ["/page"]  # now in the cache
+
+    driver._last_blocked = None
+    after = _click_named(driver, snap, "go")
+
+    assert driver._last_blocked == f"{refused.url}/page"
+    assert "REFUSED-BODY" not in after["text"]
+    assert len(refused.requests) == 1
+
+
+def test_turning_off_loading_ahead_keeps_playwrights_own_switches():
+    from playwright.sync_api import sync_playwright
+
+    def feature_lists(browser):
+        arguments = browser.new_browser_cdp_session().send(
+            "Browser.getBrowserCommandLine"
+        )["arguments"]
+        # Chromium keeps the last value of a repeated switch.
+        lists = dict(a.split("=", 1) for a in arguments if "able-features=" in a)
+        return {switch: set(names.split(",")) for switch, names in lists.items()}
+
+    driver = browser_driver.PlaywrightDriver(allow_navigation=lambda url: True)
+    with sync_playwright() as pw:
+        launch = pw.chromium.launch
+        pw.chromium.launch = lambda headless, args=(): launch(
+            headless=True, args=[*args, "--enable-automation"]
+        )
+        default = feature_lists(pw.chromium.launch(headless=True))
+        ours = feature_lists(driver._launch(pw))
+    assert default["--disable-features"]
+    for switch, features in browser_driver.NO_SPECULATIVE_LOADS.items():
+        assert ours[switch] == default[switch] | {features}
 
 
 def test_redirects_are_followed_up_to_the_limit(redirecting):
