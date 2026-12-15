@@ -1493,9 +1493,13 @@ class _DownloadProgress:
 
 
 def _failure_kind(exc: BaseException) -> str:
-    """``transient`` when running setup again may get past *exc*, else ``other``."""
+    """``transient`` when running setup again may get past *exc*, ``no_release``
+    when this GAIA release has no gaiacpp to download, else ``other``."""
+    from gaia.daemon.sidecars.errors import KIND_NO_RELEASE
     from gaia.hub import prerelease
 
+    if getattr(exc, "kind", None) == KIND_NO_RELEASE:
+        return KIND_NO_RELEASE
     return "transient" if prerelease.is_transient_failure(exc) else "other"
 
 
@@ -3961,20 +3965,14 @@ class InitCommand:
                 from gaia.llm.lemonade_client import (
                     fit_ctx_to_free_memory,
                     resolve_ctx_size,
-                    runs_on_npu,
                 )
                 from gaia.llm.lemonade_manager import LemonadeManager
 
-                # The window the chat model gets in the memory free right now.
+                # The window the chat model gets in the memory free right now:
+                # its own, as the apps size it, or they would keep a smaller load.
                 min_ctx = fit_ctx_to_free_memory(
                     self._chat_model(client),
-                    # An NPU model's window is its own (64K for the twins, 32K
-                    # for other FLM builds), not one profile-wide number.
-                    (
-                        resolve_ctx_size(self._chat_model(client))
-                        if runs_on_npu(self._chat_model(client))
-                        else resolve_ctx_size(device="gpu")
-                    ),
+                    resolve_ctx_size(self._chat_model(client)),
                     client.base_url,
                 )
 

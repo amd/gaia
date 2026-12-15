@@ -39,14 +39,20 @@ namespace gaia {
 
 namespace {
 
-// Mirrors Python's skill_catalog.CATALOG_HEADER in intent.
+// Python's skill_catalog.CATALOG_HEADER; loaded skills follow it as "==== SKILL: <name> ..." blocks.
 constexpr const char* kCatalogHeader =
     "==== SKILLS ====\n"
-    "Installed skills. Each carries instructions for a kind of work. Call load_skill "
-    "for every skill whose description matches any part of the request before you "
-    "start that part, then follow its instructions.";
+    "Installed skills. Each carries instructions for a kind of work; some "
+    "pre-approve a CLI (such as gh). Never refuse its commands as unloaded or "
+    "missing: load the skill and check. Skills combine: "
+    "call load_skill for EVERY skill whose description matches any part of the "
+    "request — what it reads (files, data, logs, notes, the web) and what it "
+    "produces (a deck, workbook, document, report). When several match, load "
+    "each one before starting, even if they overlap — also when you realise it "
+    "partway through. A skill whose instructions follow below is loaded; do not load it again.";
 
-constexpr size_t kCatalogDescriptionChars = 240;
+// Same number as Python's CATALOG_DESCRIPTION_CHARS, but counted in bytes: non-ASCII text cuts sooner.
+constexpr size_t kCatalogDescriptionChars = 480;
 
 std::string executableDir() {
 #ifdef _WIN32
@@ -704,6 +710,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         "List the skills installed on this machine (name, description, where it is installed, "
         "loaded or not), plus any SKILL.md that failed to parse.";
     list.policy = ToolPolicy::ALLOW;
+    list.usesWorkingFolder = false;
     list.callback = [this](const json&) -> json {
         json items = json::array();
         for (const auto& [name, s] : skills_) {
@@ -726,6 +733,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         "the skill covers, then follow the instructions.";
     load.parameters = {{"name", ToolParamType::STRING, true, "Skill name, as listed."}};
     load.policy = ToolPolicy::ALLOW;
+    load.usesWorkingFolder = false;
     load.callback = [this](const json& args) -> json {
         const std::string name = args.value("name", "");
         Skill s;

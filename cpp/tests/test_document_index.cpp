@@ -128,6 +128,73 @@ TEST(DocumentIndexTest, ReindexReplacesAFilesChunks) {
     EXPECT_NE(hits[0].chunk.text.find("epsilon"), std::string::npos);
 }
 
+// A directory run asks shouldStop before each file: stopped at once, nothing is indexed; stopped
+// after two files, those two stay; never stopped, or with no check, everything is indexed.
+TEST(DocumentIndexTest, ADirectoryRunStopsWhenAsked) {
+    TempDir d;
+    for (int i = 0; i < 5; ++i) d.write("f" + std::to_string(i) + ".txt", "word" + std::to_string(i) + " shared");
+    {
+        DocumentIndex idx;
+        DirectoryIndexReport r;
+        r.filesAttempted = 99;  // a stale report is reset, not added to
+        EXPECT_EQ(idx.indexDirectory(d.path.string(), nullptr, [] { return true; }, &r), 0u);
+        EXPECT_TRUE(r.stopped);
+        EXPECT_EQ(r.filesFound, 5u);
+        EXPECT_EQ(r.filesAttempted, 0u);
+        EXPECT_TRUE(idx.files().empty());
+    }
+    {
+        DocumentIndex idx;
+        DirectoryIndexReport r;
+        int asked = 0;
+        EXPECT_EQ(idx.indexDirectory(d.path.string(), nullptr, [&asked] { return ++asked > 2; }, &r), 2u);
+        EXPECT_TRUE(r.stopped);
+        EXPECT_EQ(r.filesAttempted, 2u);
+        EXPECT_EQ(idx.files().size(), 2u) << "what was indexed before the stop stays";
+    }
+    {
+        DocumentIndex idx;
+        DirectoryIndexReport r;
+        EXPECT_EQ(idx.indexDirectory(d.path.string(), nullptr, [] { return false; }, &r), 5u);
+        EXPECT_FALSE(r.stopped);
+        EXPECT_EQ(r.filesAttempted, 5u);
+        EXPECT_EQ(idx.files().size(), 5u);
+    }
+    {
+        DocumentIndex idx;
+        EXPECT_EQ(idx.indexDirectory(d.path.string()), 5u) << "no check: unbounded, as before";
+    }
+}
+
+// Removing a file that was never indexed, or was already removed, changes nothing; the files
+// indexed around it keep their chunks and vectors.
+TEST(DocumentIndexTest, RemovingAFileNotIndexedLeavesTheIndexIntact) {
+    TempDir d;
+    const std::string a = d.write("a.txt", "alpha apple");
+    const std::string b = d.write("b.txt", "bravo banana");
+    const std::string c = d.write("c.txt", "charlie cherry");
+    DocumentIndex idx(letterEmbed, "letters");
+    idx.indexFile(a);
+    idx.indexFile(b);
+    idx.removeFile(c);
+    EXPECT_EQ(idx.files().size(), 2u);
+    idx.removeFile(b);
+    EXPECT_EQ(idx.files().size(), 1u);
+    idx.removeFile(b);
+    EXPECT_EQ(idx.files().size(), 1u) << "a second removal finds nothing to remove";
+    idx.indexFile(b);
+    idx.indexFile(c);
+    idx.removeFile(a);
+    const auto files = idx.files();
+    EXPECT_EQ(files.size(), 2u);
+    const auto hits = idx.query("cherry", 3);
+    ASSERT_FALSE(hits.empty());
+    EXPECT_NE(hits[0].chunk.text.find("cherry"), std::string::npos);
+    idx.clear();
+    idx.indexFile(a);
+    EXPECT_EQ(idx.files().size(), 1u) << "clear forgets every file";
+}
+
 TEST(DocumentIndexTest, ABadEmbeddingLeavesThePreviousIndexIntact) {
     TempDir d;
     const std::string f = d.write("notes.txt", "alpha beta gamma");

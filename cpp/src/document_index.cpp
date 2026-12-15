@@ -1704,10 +1704,13 @@ void DocumentIndex::clear() {
     termFreq_.clear();
     lengths_.clear();
     docFreq_.clear();
+    fileChunks_.clear();
     if (vectors_) vectors_->clear();
 }
 
 void DocumentIndex::removeFileLocked(const std::string& file) {
+    // A file not yet indexed has nothing to move; scanning would make a fresh index quadratic.
+    if (fileChunks_.erase(file) == 0) return;
     std::vector<DocumentChunk> chunks;
     std::vector<std::map<std::string, int>> tf;
     std::vector<size_t> lens;
@@ -1790,12 +1793,25 @@ size_t DocumentIndex::indexFile(const std::string& path) {
         lengths_.push_back(toks.size());
         chunks_.push_back(std::move(fresh[j]));
     }
+    if (!fresh.empty()) fileChunks_[file] = fresh.size();
     return fresh.size();
 }
 
-size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures) {
+size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures,
+                                     const std::function<bool()>& shouldStop,
+                                     DirectoryIndexReport* report) {
+    DirectoryIndexReport local;
+    DirectoryIndexReport& r = report ? *report : local;
+    r = {};
+    const auto files = indexableFiles(root, false);
+    r.filesFound = files.size();
     size_t total = 0;
-    for (const auto& file : indexableFiles(root, false)) {
+    for (const auto& file : files) {
+        if (shouldStop && shouldStop()) {
+            r.stopped = true;
+            break;
+        }
+        ++r.filesAttempted;
         try {
             total += indexFile(file);
         } catch (const std::exception& e) {
@@ -1949,6 +1965,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         {"file", ToolParamType::STRING, false, "Only search files whose path contains this."},
     };
     query.policy = ToolPolicy::ALLOW;
+    query.usesWorkingFolder = false;
     query.callback = [this, mode](const json& args) -> json {
         if (files().empty()) {
             // A document taken off the chat lands here too: never steer the model back to it.
@@ -1981,6 +1998,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     list.name = "list_indexed_documents";
     list.description = "List the documents indexed so far and how many passages each has.";
     list.policy = ToolPolicy::ALLOW;
+    list.usesWorkingFolder = false;
     list.callback = [this, mode](const json&) -> json {
         json items = json::array();
         for (const auto& [f, n] : files()) items.push_back({{"file", f}, {"chunks", n}});

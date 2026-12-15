@@ -55,6 +55,13 @@ struct GAIA_API MissingDocumentReader : std::runtime_error {
     std::string program;
 };
 
+/// How far an indexDirectory run got. `stopped` is set when shouldStop ended it early.
+struct GAIA_API DirectoryIndexReport {
+    size_t filesFound = 0;
+    size_t filesAttempted = 0;  // read, or tried and listed in failures
+    bool stopped = false;
+};
+
 class GAIA_API DocumentIndex {
 public:
     /// @param embed  Vector embedder, or empty for keyword-only retrieval.
@@ -81,7 +88,12 @@ public:
     /// Index every supported file under `root`, skipping what .gitignore
     /// ignores, VCS / dependency / build folders and files over 1 MB.
     /// `failures` collects "path: reason" for files that couldn't be read.
-    size_t indexDirectory(const std::string& root, std::vector<std::string>* failures = nullptr);
+    /// `shouldStop` (may be empty) is asked before each file; once it returns
+    /// true no new file is started, what was indexed stays, and `report` (if
+    /// given) says how far the run got.
+    size_t indexDirectory(const std::string& root, std::vector<std::string>* failures = nullptr,
+                          const std::function<bool()>& shouldStop = {},
+                          DirectoryIndexReport* report = nullptr);
 
     /// Top `k` chunks for `query`, optionally only from files whose path contains `fileFilter`.
     std::vector<DocumentHit> query(const std::string& query, size_t k = 5,
@@ -112,6 +124,7 @@ private:
     std::vector<std::map<std::string, int>> termFreq_;
     std::vector<size_t> lengths_;
     std::map<std::string, int> docFreq_;
+    std::map<std::string, size_t> fileChunks_;
     std::unique_ptr<VectorIndex> vectors_;
 };
 

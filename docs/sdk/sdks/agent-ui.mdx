@@ -830,7 +830,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="POST /api/system/warm-up">
-    Read a new chat's system prompt and tool schemas into Lemonade's prompt cache, so the first message doesn't wait on them. The UI calls this when a new chat opens, and with `?fresh=true` when the user presses **Try again** on a picked model that failed to load. Only one warm-up runs at a time, a repeat within 30 s of a finished one does nothing, and none starts while a streamed chat turn runs; a fresh request made then starts once no turn is running. Cloud models and models that aren't downloaded are skipped, so it never starts a download or a paid request. When the GAIA agent runs in its daemon sidecar (a Hub install), the model is loaded but the prompt is not read, since the sidecar reads its own. It is skipped on a PC with under 24 GB of RAM, where the model loads with the first message instead, and before first-run setup has finished, when it would load a model setup didn't pick. A chat turn on the model being warmed waits for the warm-up and reuses what it cached; a turn on any other model, local or cloud, stops it, so the warm-up never loads over the turn's model. A local turn that arrives while the warm-up is loading its model waits for that load to finish first, since it can't be interrupted and holds the memory the turn's own load needs. An NPU (FastFlowLM) model is only loaded, not primed: FastFlowLM reuses a prompt only when the next request continues it, so the first message reads the prompt either way. A fresh request (a model pick, or `?fresh=true`) skips the 30 s debounce, and one made while a warm-up runs starts as soon as that one ends, stopping it first when it is loading a different model. Returns the warm-up state, with the `model` it loads and its `device` (`npu`, `gpu` or `cpu`) once known. `GET /api/system/warm-up` returns the same state without starting one, and `GET /api/system/status` carries it as `warm_up`.
+    Read a new chat's system prompt and tool schemas into Lemonade's prompt cache, so the first message doesn't wait on them. The UI no longer calls it when a new chat opens, so opening the app loads no model; it calls it with `?fresh=true` when the user presses **Try again** on a picked model that failed to load, and the backend starts one when a model is picked. Only one warm-up runs at a time, a repeat within 30 s of a finished one does nothing, and none starts while a streamed chat turn runs; a fresh request made then starts once no turn is running. Cloud models and models that aren't downloaded are skipped, so it never starts a download or a paid request. When the GAIA agent runs in its daemon sidecar (a Hub install), the model is loaded but the prompt is not read, since the sidecar reads its own. It is skipped on a PC with under 24 GB of RAM, where the model loads with the first message instead, and before first-run setup has finished, when it would load a model setup didn't pick. A chat turn on the model being warmed waits for the warm-up and reuses what it cached; a turn on any other model, local or cloud, stops it, so the warm-up never loads over the turn's model. A local turn that arrives while the warm-up is loading its model waits for that load to finish first, since it can't be interrupted and holds the memory the turn's own load needs. An NPU (FastFlowLM) model is only loaded, not primed: FastFlowLM reuses a prompt only when the next request continues it, so the first message reads the prompt either way. A fresh request (a model pick, or `?fresh=true`) skips the 30 s debounce, and one made while a warm-up runs starts as soon as that one ends, stopping it first when it is loading a different model. Returns the warm-up state, with the `model` it loads and its `device` (`npu`, `gpu` or `cpu`) once known. `GET /api/system/warm-up` returns the same state without starting one, and `GET /api/system/status` carries it as `warm_up`.
 
     **Response:**
     ```json
@@ -1513,7 +1513,14 @@ Deleting a chat deletes its copies.
     `measurement_failed`, with the agent's words in `reason_detail` (absent
     when the agent never reports a measurement, coded `not_reported`); an
     older UI shows `reason` as sent. A streaming
-    turn sends estimates of the same numbers as a `context_usage` event.
+    turn sends estimates of the same numbers as a `context_usage` event, and
+    one more after every model call. When Lemonade counted the chat's latest
+    request (`x_lemonade_context`), `measured` carries its count and `used` is
+    that total, prompt plus reply with any thinking sent back, against the
+    `window` one request gets on the server; the parts are estimates fitted to
+    it, with `thinking` and `other` (what the estimate cannot itemize) beside
+    them. It stays until the next request, or until the chat's model or window
+    changes.
   </Accordion>
 
   <Accordion title="GET /api/chat/context-fit/{session_id}">
@@ -2582,7 +2589,7 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
   </Accordion>
 
   <Accordion title="DELETE /api/memory/knowledge/{knowledge_id}">
-    Delete a knowledge entry. An entry about the user is recorded as forgotten, and current copies of it (the same fact about the same subject, however it was worded or tagged, in any context) are forgotten with it; the response then lists every erased id as `knowledge_ids`.
+    Delete a knowledge entry. An entry about the user is recorded as forgotten, and current copies of it (the rows of its fact group, and the same fact about the same subject however it was worded or tagged, in any context; never a row that only contains the fact or shares its figure) are forgotten with it; the response then lists every erased id as `knowledge_ids`, and `sensitive` says whether any erased row was sensitive. When none was, `copies` holds the other erased rows (`content`, `category`, `domain`, `context`, `entity`, `due_at`) so **Undo** can restore all of them. The Memory page drops every listed row, says how many went when more than one did, and offers no **Undo** after a sensitive forget.
   </Accordion>
 
   <Accordion title="GET /api/memory/upcoming">

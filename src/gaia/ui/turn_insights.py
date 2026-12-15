@@ -258,9 +258,28 @@ def context_categories(usage: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
     if usage.get("query"):
         rows.append(("query", "Your message", usage["query"]))
+    if usage.get("thinking"):
+        rows.append(("thinking", "Thinking", usage["thinking"]))
+    if usage.get("other"):
+        # Counted by the server, not itemized by GAIA: chat formatting and the like.
+        rows.append(("other", "Chat formatting and other", usage["other"]))
     return [
         {"key": key, "label": label, "tokens": tokens} for key, label, tokens in rows
     ]
+
+
+def with_categories(usage: Dict[str, Any]) -> Dict[str, Any]:
+    """*usage* with the panel's ``categories``, when it has the parts for them.
+
+    A report streamed during a turn then fills the panel's rows as the fetched
+    one does.
+    """
+    if "categories" in usage:
+        return usage
+    try:
+        return {**usage, "categories": context_categories(usage)}
+    except (KeyError, TypeError):
+        return usage
 
 
 def tools_by_load(agent: Any) -> Dict[str, List[str]]:

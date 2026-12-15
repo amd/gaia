@@ -273,12 +273,12 @@ def test_load_model_exception_ends_the_turn():
 
 
 # ---------------------------------------------------------------------------
-# 9. SSE handler receives "Loading LLM model..." when load is triggered
+# 9. The SSE handler names the model while it loads
 # ---------------------------------------------------------------------------
 
 
 def test_sse_loading_message_emitted():
-    """When a load is triggered, an info SSE with 'Loading LLM model...' is sent."""
+    """A triggered load shows the loading_model phase the chat's live line reads."""
     health = _health_ok([])
     sse = _sse()
 
@@ -292,13 +292,9 @@ def test_sse_loading_message_emitted():
 
         _maybe_load_expected_model("Qwen3.5-35B-A3B-GGUF", sse_handler=sse)
 
-    info_calls = [
-        c
-        for c in sse._emit.call_args_list
-        if c.args[0].get("status") == "info"
-        and "Loading LLM model" in c.args[0].get("message", "")
-    ]
-    assert info_calls, "Expected 'Loading LLM model...' info SSE when triggering load"
+    sse.report_phase.assert_any_call(
+        "loading_model", "Loading Qwen3.5-35B-A3B-GGUF into memory"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -736,3 +732,60 @@ def test_a_turn_on_an_npu_model_that_may_not_fit_still_loads(monkeypatch):
         _maybe_load_expected_model(model, sse_handler=_sse())
 
     mock_cls.return_value.load_model.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# 10. A gaiacpp (sidecar) turn loads its model here first, so the wait shows
+# ---------------------------------------------------------------------------
+
+
+def _sidecar_status(loaded):
+    status = MagicMock(running=True)
+    client = MagicMock()
+    client.get_status.return_value = status
+    client._find_loaded_entry.return_value = {"model_name": loaded} if loaded else None
+    return client
+
+
+@pytest.mark.sidecar_preload
+@pytest.mark.parametrize("model", ["fireworks.deepseek-v4p1-flash", "hybrid", None, ""])
+def test_sidecar_turn_loads_nothing_for_a_cloud_or_hybrid_model(model):
+    from gaia.ui._chat_helpers import _load_for_sidecar_turn
+
+    with (
+        patch(_LEMONADE_CLIENT, return_value=_sidecar_status(None)),
+        patch("gaia.ui._chat_helpers._maybe_load_expected_model") as load,
+        patch(
+            "gaia.ui._chat_helpers._ui_cloud_provider",
+            side_effect=lambda m: (
+                "fireworks" if str(m).startswith("fireworks.") else None
+            ),
+        ),
+    ):
+        _load_for_sidecar_turn(model, _sse(), threading.Event())
+    load.assert_not_called()
+
+
+@pytest.mark.sidecar_preload
+def test_sidecar_turn_leaves_a_loaded_model_alone():
+    from gaia.ui._chat_helpers import _load_for_sidecar_turn
+
+    with (
+        patch(_LEMONADE_CLIENT, return_value=_sidecar_status("gemma4-it-e4b-FLM")),
+        patch("gaia.ui._chat_helpers._maybe_load_expected_model") as load,
+    ):
+        _load_for_sidecar_turn("gemma4-it-e4b-FLM", _sse(), threading.Event())
+    load.assert_not_called()
+
+
+@pytest.mark.sidecar_preload
+def test_sidecar_turn_loads_an_unloaded_model_with_the_turn_watching():
+    from gaia.ui._chat_helpers import _load_for_sidecar_turn
+
+    sse, cancel = _sse(), threading.Event()
+    with (
+        patch(_LEMONADE_CLIENT, return_value=_sidecar_status(None)),
+        patch("gaia.ui._chat_helpers._maybe_load_expected_model") as load,
+    ):
+        _load_for_sidecar_turn("gemma4-it-e4b-FLM", sse, cancel)
+    load.assert_called_once_with("gemma4-it-e4b-FLM", sse, cancel)
