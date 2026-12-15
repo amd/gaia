@@ -400,6 +400,53 @@ std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& p
 
 namespace {
 
+size_t editDistance(const std::string& a, const std::string& b) {
+    std::vector<size_t> row(b.size() + 1);
+    for (size_t j = 0; j <= b.size(); ++j) row[j] = j;
+    for (size_t i = 1; i <= a.size(); ++i) {
+        size_t diag = row[0];
+        row[0] = i;
+        for (size_t j = 1; j <= b.size(); ++j) {
+            const size_t up = row[j];
+            row[j] = (std::min)({row[j] + 1, row[j - 1] + 1, diag + (a[i - 1] == b[j - 1] ? 0 : 1)});
+            diag = up;
+        }
+    }
+    return row[b.size()];
+}
+
+// The working folder a path names with a typo in it (claud for claude, a dropped slash), with the
+// rest of the path kept; nothing for a path that exists or is far from every root.
+std::optional<std::string> misspelledRoot(const std::string& path, const std::vector<std::string>& roots) {
+    std::error_code ec;
+    if (fs::exists(fs::u8path(path), ec)) return std::nullopt;
+    auto norm = [](std::string p) {
+        std::replace(p.begin(), p.end(), '\\', '/');
+        while (p.size() > 1 && p.back() == '/') p.pop_back();
+        return detail::lowerAscii(std::move(p));
+    };
+    const std::string asked = norm(path);
+    for (const auto& root : roots) {
+        const std::string r = norm(root);
+        if (r.size() < 12 || asked.rfind(r, 0) == 0) continue;
+        const size_t limit = (std::min<size_t>)(3, r.size() / 10);
+        size_t best = limit + 1, bestLen = 0;
+        for (size_t len = r.size() > 4 ? r.size() - 4 : 0; len <= (std::min)(asked.size(), r.size() + 4); ++len) {
+            if (len < asked.size() && asked[len] != '/') continue;  // the rest starts at a separator
+            const size_t d = editDistance(asked.substr(0, len), r);
+            if (d < best) best = d, bestLen = len;
+        }
+        if (best == 0 || best > limit) continue;
+        std::string rest = path.substr(bestLen);
+        std::replace(rest.begin(), rest.end(), '\\', '/');
+        std::string fixed = root;
+        while (!fixed.empty() && (fixed.back() == '/' || fixed.back() == '\\')) fixed.pop_back();
+        return fixed + rest;
+    }
+    return std::nullopt;
+}
+
+
 // Each file's size and write time, so a server turned on or off shows as a change.
 std::string fileStamps(const std::vector<std::string>& paths) {
     std::string out;
@@ -710,6 +757,11 @@ void GaiaAgent::registerTools() {
                 const Workspace::Outside out = judge();
                 if (out.refusal.empty()) return "";
                 if (!askPathAccess_ || out.askPath.empty() || out.askPath == asked) return out.refusal;
+                // A misspelled working folder is a typo to fix, not a new place to ask the user about.
+                if (const auto meant = misspelledRoot(out.askPath, ws->roots())) {
+                    return "There is no " + out.askPath + ": that looks like a typo of the working folder. Use " +
+                           *meant + " instead.";
+                }
                 asked = out.askPath;
                 if (!askPathAccess_(asked)) {
                     return "Refused: the user did not allow GAIA to use " + asked +
@@ -4851,20 +4903,6 @@ bool isScriptPath(const std::string& path) {
     return std::regex_search(path, script);
 }
 
-size_t editDistance(const std::string& a, const std::string& b) {
-    std::vector<size_t> row(b.size() + 1);
-    for (size_t j = 0; j <= b.size(); ++j) row[j] = j;
-    for (size_t i = 1; i <= a.size(); ++i) {
-        size_t diag = row[0];
-        row[0] = i;
-        for (size_t j = 1; j <= b.size(); ++j) {
-            const size_t up = row[j];
-            row[j] = (std::min)({row[j] + 1, row[j - 1] + 1, diag + (a[i - 1] == b[j - 1] ? 0 : 1)});
-            diag = up;
-        }
-    }
-    return row[b.size()];
-}
 
 }  // namespace
 

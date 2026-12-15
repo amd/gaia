@@ -2341,6 +2341,36 @@ TEST(GaiaAgentTest, ATinyModelRunsInLightModeWithoutTheAdvancedTools) {
     EXPECT_TRUE(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "create_automation"));
 }
 
+TEST(GaiaAgentTest, AMisspelledWorkingFolderIsCorrectedNotAskedAbout) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.setPathAccessPrompt([&asked](const std::string& path) {
+        asked.push_back(path);
+        return false;
+    });
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    // One letter dropped from the folder's name, as a small model types it.
+    std::string root = w.path.generic_u8string();
+    std::string typo = root;
+    const size_t at = typo.rfind('/') + 2;
+    typo.erase(at, 1);
+    json r = agent.toolRegistry().executeTool("file_write", json{{"path", typo + "/fib.py"}, {"content", "x"}});
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(r.dump().find("typo of the working folder"), std::string::npos) << r.dump();
+    EXPECT_NE(r.dump().find("fib.py"), std::string::npos) << "names the corrected path: " << r.dump();
+    EXPECT_TRUE(asked.empty()) << "the user was asked about " << asked.front();
+    EXPECT_FALSE(fs::exists(fs::u8path(typo)));
+
+    // A real folder elsewhere is still a question for the user.
+    agent.toolRegistry().executeTool("file_write",
+                                     json{{"path", (elsewhere.path / "a.txt").generic_u8string()}, {"content", "x"}});
+    EXPECT_EQ(asked.size(), 1u);
+}
+
 TEST(GaiaAgentTest, ANamedFileNeverOpenedOrAScriptNeverRunIsSentBack) {
     auto all = [](const std::string&) { return true; };
     const std::string misquote = "q3_summary.md says Q3 revenue was $20M. What's 10% of the Q3 revenue?";
