@@ -683,7 +683,11 @@ def _dispatch_one(
             imgs = [
                 u
                 for u in raw_urls
-                if isinstance(u, str) and u.startswith("/api/files/uploads/")
+                if isinstance(u, str)
+                and u.startswith("/api/files/uploads/")
+                and "/../" not in u
+                and "\\" not in u
+                and not u.endswith("/..")
             ]
             if imgs:
                 out["images"] = imgs

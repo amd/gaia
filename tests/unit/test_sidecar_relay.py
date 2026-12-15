@@ -1210,6 +1210,9 @@ class TestToolImageUrls:
                         "content": "ok",
                         "chat_image_urls": [
                             "/api/files/uploads/tool-123-1.png",
+                            "/api/files/uploads/../secret",
+                            "/api/files/uploads/..",
+                            "/api/files/uploads/sub\\img.png",
                             "https://evil.example/track.png",
                             "/api/files/other/secret.png",
                             "javascript:alert(1)",

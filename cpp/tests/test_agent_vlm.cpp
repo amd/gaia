@@ -435,6 +435,7 @@ TEST(AgentVlmTest, McpToolImageSurvivesRedactionAndAttachesToNextLlmCall) {
     class ImageToolAgent : public Agent {
     public:
         using Agent::Agent;
+        bool onToolResultSawMcpImages = false;
         void registerShot(const std::string& uri) {
             ToolInfo info;
             info.name = "mcp_browser_screenshot";
@@ -446,6 +447,13 @@ TEST(AgentVlmTest, McpToolImageSurvivesRedactionAndAttachesToNextLlmCall) {
             };
             toolRegistry().registerTool(std::move(info));
         }
+
+    protected:
+        void onToolResult(const std::string& /*name*/, const json& /*args*/, json& result) override {
+            if (result.is_object() && result.contains("_mcp_images")) {
+                onToolResultSawMcpImages = true;
+            }
+        }
     };
 
     AgentConfig cfg = makeCfg(mock.baseUrl(), "Qwen3-VL-4B-Instruct-GGUF");
@@ -456,6 +464,7 @@ TEST(AgentVlmTest, McpToolImageSurvivesRedactionAndAttachesToNextLlmCall) {
 
     json result = agent.processQuery("check the page", 4);
     EXPECT_EQ(result["result"], "done");
+    EXPECT_FALSE(agent.onToolResultSawMcpImages);
     ASSERT_GE(mock.receivedBodies().size(), 2u);
 
     const json secondReq = parseBody(mock.receivedBodies()[1]);
@@ -466,8 +475,8 @@ TEST(AgentVlmTest, McpToolImageSurvivesRedactionAndAttachesToNextLlmCall) {
         if (m["role"] == "tool" && m["content"].is_string()) {
             const std::string content = m["content"].get<std::string>();
             EXPECT_EQ(content.find("_mcp_images"), std::string::npos);
-            if (content.find("/api/files/uploads/tool-") != std::string::npos &&
-                content.find("![screenshot](/api/files/uploads/tool-") != std::string::npos) {
+            EXPECT_EQ(content.find("![screenshot]"), std::string::npos);
+            if (content.find("/api/files/uploads/tool-") != std::string::npos) {
                 sawToolMsgWithUrl = true;
             }
         }
@@ -492,4 +501,160 @@ TEST(AgentVlmTest, McpToolImageSurvivesRedactionAndAttachesToNextLlmCall) {
         }
     }
     EXPECT_EQ(savedCount, 1u);
+}
+
+TEST(AgentVlmTest, McpToolImagesNotSentToModelWhenVisionOff) {
+    const auto tempHome = std::filesystem::temp_directory_path() / testsupport::perProcess("mcp_img_novision");
+    std::filesystem::create_directories(tempHome);
+    const std::string prevHome = std::getenv("GAIA_HOME") ? std::getenv("GAIA_HOME") : "";
+    const bool hadPrevHome = std::getenv("GAIA_HOME") != nullptr;
+#ifdef _WIN32
+    _putenv_s("GAIA_HOME", tempHome.string().c_str());
+#else
+    setenv("GAIA_HOME", tempHome.string().c_str(), 1);
+#endif
+    struct RestoreEnv {
+        bool had;
+        std::string prev;
+        std::filesystem::path dir;
+        ~RestoreEnv() {
+#ifdef _WIN32
+            _putenv_s("GAIA_HOME", had ? prev.c_str() : "");
+#else
+            if (had) setenv("GAIA_HOME", prev.c_str(), 1);
+            else unsetenv("GAIA_HOME");
+#endif
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } guard{hadPrevHome, prevHome, tempHome};
+
+    const std::string dataUri = "data:image/png;base64,UE5HREFUQQ==";
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        R"({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_shot_nv","type":"function","function":{"name":"mcp_browser_screenshot","arguments":"{}"}}]}}]})");
+    mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"done"}}]})");
+
+    class ImageToolAgent : public Agent {
+    public:
+        using Agent::Agent;
+        void registerShot(const std::string& uri) {
+            ToolInfo info;
+            info.name = "mcp_browser_screenshot";
+            info.description = "Take a screenshot";
+            info.atomic = true;
+            info.callback = [uri](const json&) -> json {
+                return {{"content", "[image (image/png)]"},
+                        {"_mcp_images", json::array({uri})}};
+            };
+            toolRegistry().registerTool(std::move(info));
+        }
+    };
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "Qwen3-4B-GGUF");
+    cfg.maxSteps = 4;
+    cfg.streaming = false;
+    cfg.visionEnabled = false;
+    ImageToolAgent agent(cfg);
+    agent.registerShot(dataUri);
+
+    json result = agent.processQuery("check the page", 4);
+    EXPECT_EQ(result["result"], "done");
+    ASSERT_GE(mock.receivedBodies().size(), 2u);
+
+    const json secondReq = parseBody(mock.receivedBodies()[1]);
+    ASSERT_TRUE(secondReq.contains("messages"));
+    bool sawAnyImagePart = false;
+    for (const auto& m : secondReq["messages"]) {
+        if (m["role"] == "tool" && m["content"].is_string()) {
+            EXPECT_EQ(m["content"].get<std::string>().find("_mcp_images"), std::string::npos);
+        }
+        if (m["content"].is_array()) {
+            for (const auto& part : m["content"]) {
+                if (part.contains("type") && part["type"] == "image_url") {
+                    sawAnyImagePart = true;
+                }
+            }
+        }
+    }
+    EXPECT_FALSE(sawAnyImagePart);
+}
+
+TEST(AgentVlmTest, UserImageAttachmentSurvivesMcpToolImageTurn) {
+    const auto tempHome = std::filesystem::temp_directory_path() / testsupport::perProcess("mcp_img_keepuser");
+    std::filesystem::create_directories(tempHome);
+    const std::string prevHome = std::getenv("GAIA_HOME") ? std::getenv("GAIA_HOME") : "";
+    const bool hadPrevHome = std::getenv("GAIA_HOME") != nullptr;
+#ifdef _WIN32
+    _putenv_s("GAIA_HOME", tempHome.string().c_str());
+#else
+    setenv("GAIA_HOME", tempHome.string().c_str(), 1);
+#endif
+    struct RestoreEnv {
+        bool had;
+        std::string prev;
+        std::filesystem::path dir;
+        ~RestoreEnv() {
+#ifdef _WIN32
+            _putenv_s("GAIA_HOME", had ? prev.c_str() : "");
+#else
+            if (had) setenv("GAIA_HOME", prev.c_str(), 1);
+            else unsetenv("GAIA_HOME");
+#endif
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } guard{hadPrevHome, prevHome, tempHome};
+
+    const std::string toolDataUri = "data:image/png;base64,UE5HREFUQQ==";
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        R"({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_shot_u1","type":"function","function":{"name":"mcp_browser_screenshot","arguments":"{}"}}]}}]})");
+    mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"compared"}}]})");
+
+    class ImageToolAgent : public Agent {
+    public:
+        using Agent::Agent;
+        void registerShot(const std::string& uri) {
+            ToolInfo info;
+            info.name = "mcp_browser_screenshot";
+            info.description = "Take a screenshot";
+            info.atomic = true;
+            info.callback = [uri](const json&) -> json {
+                return {{"content", "[image (image/png)]"},
+                        {"_mcp_images", json::array({uri})}};
+            };
+            toolRegistry().registerTool(std::move(info));
+        }
+    };
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "Qwen3-VL-4B-Instruct-GGUF");
+    cfg.maxSteps = 4;
+    cfg.streaming = false;
+    ImageToolAgent agent(cfg);
+    agent.registerShot(toolDataUri);
+
+    Image userImg = Image::fromBytes(makePngBytes());
+    const std::string userDataUri = userImg.toDataUri();
+    json result = agent.processQuery("compare my image with the screenshot", {userImg}, 4);
+    EXPECT_EQ(result["result"], "compared");
+    ASSERT_GE(mock.receivedBodies().size(), 2u);
+
+    const json secondReq = parseBody(mock.receivedBodies()[1]);
+    ASSERT_TRUE(secondReq.contains("messages"));
+    bool sawUserOriginalImage = false;
+    bool sawToolImage = false;
+    for (const auto& m : secondReq["messages"]) {
+        if (m["role"] == "user" && m["content"].is_array()) {
+            for (const auto& part : m["content"]) {
+                if (part["type"] == "image_url") {
+                    const std::string url = part["image_url"]["url"].get<std::string>();
+                    if (url == userDataUri) sawUserOriginalImage = true;
+                    if (url == toolDataUri) sawToolImage = true;
+                }
+            }
+        }
+    }
+    EXPECT_TRUE(sawUserOriginalImage);
+    EXPECT_TRUE(sawToolImage);
 }

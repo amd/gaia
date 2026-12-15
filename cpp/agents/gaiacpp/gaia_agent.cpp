@@ -2411,18 +2411,25 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                 std::error_code ec;
                 const auto src = fs::u8path(path);
                 if (fs::is_regular_file(src, ec)) {
-                    static std::atomic<uint64_t> visSeq{0};
-                    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                        std::chrono::system_clock::now().time_since_epoch())
-                                        .count();
-                    std::string ext = src.extension().u8string();
-                    if (ext.empty() || ext.size() > 8) ext = ".png";
-                    const std::string fname =
-                        "tool-" + std::to_string(ms) + "-" + std::to_string(++visSeq) + ext;
                     const auto dir = fs::u8path(home) / "chat" / "uploads";
-                    fs::create_directories(dir, ec);
-                    fs::copy_file(src, dir / fname, fs::copy_options::overwrite_existing, ec);
-                    if (!ec) {
+                    std::error_code canonEc;
+                    const auto canonSrc = fs::weakly_canonical(src, canonEc);
+                    const auto canonDir = fs::weakly_canonical(dir, canonEc);
+                    std::string fname;
+                    if (!canonEc && canonSrc.parent_path() == canonDir) {
+                        fname = src.filename().u8string();
+                    } else {
+                        static std::atomic<uint64_t> visSeq{0};
+                        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::system_clock::now().time_since_epoch())
+                                            .count();
+                        std::string ext = src.extension().u8string();
+                        if (ext.empty() || ext.size() > 8) ext = ".png";
+                        fname = "tool-" + std::to_string(ms) + "-" + std::to_string(++visSeq) + ext;
+                        fs::create_directories(dir, ec);
+                        fs::copy_file(src, dir / fname, fs::copy_options::overwrite_existing, ec);
+                    }
+                    if (!ec && !fname.empty()) {
                         const std::string url = "/api/files/uploads/" + fname;
                         out["chat_image_urls"] = json::array({url});
                         out["chat_markdown"] = "![image](" + url + ")";

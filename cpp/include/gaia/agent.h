@@ -588,6 +588,11 @@ protected:
     /// subclass can note or flag what the tool brought in. `name` is the resolved tool name.
     virtual void onToolResult(const std::string& /*name*/, const json& /*args*/, json& /*result*/) {}
 
+    /// Whether the active chat model can accept inline image_url content parts
+    /// (such as MCP tool screenshots). Defaults to config_.visionEnabled;
+    /// subclasses override when vision is disabled or routed to a separate model.
+    virtual bool acceptsInlineImages() const { return config_.visionEnabled; }
+
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
 
