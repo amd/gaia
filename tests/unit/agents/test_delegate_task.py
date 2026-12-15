@@ -1761,6 +1761,21 @@ def test_a_lone_quote_mark_at_an_end_is_not_part_of_the_quote(work):
     assert e == {"quotes": 1, "matched": 1}
 
 
+def test_a_quote_with_json_escaped_marks_still_matches(work):
+    page = work / "minutes.txt"
+    page.write_text('<a href="#9280">Ian to label SPC issues by topic</a>\n')
+    code = work / "test.json"
+    code.write_text('{"say": "she said \\"ship it\\" on Friday"}\n')
+    e = check_helper_evidence(
+        'minutes.txt: `<a href=\\"#9280\\">Ian to label SPC issues by topic</a>`\n'
+        'test.json: `she said \\"ship it\\" on Friday`\n'
+        'minutes.txt: `<a href=\\"#9281\\">Ian to label SPC issues`',
+        [str(page), str(code)],
+        [_read(page), _read(code)],
+    )
+    assert e["quotes"] == 3 and e["matched"] == 2, e
+
+
 def test_a_long_unmatched_quote_is_listed_with_an_ellipsis_where_cut(work):
     notes = work / "notes.md"
     notes.write_text("short\n")

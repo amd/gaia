@@ -391,10 +391,23 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
             const std::vector<std::string> pieces = piecesOf(quote);
             if (pieces.empty()) continue;
             ++quotes;
+            // A model may write markup's quotes JSON-escaped (href=\"#9280\"); a file may hold \" itself.
+            std::vector<std::vector<std::string>> readings = {pieces};
+            if (quote.find('\\') != std::string::npos) {
+                std::string plain;
+                for (size_t k = 0; k < quote.size(); ++k) {
+                    if (quote[k] == '\\' && k + 1 < quote.size() && (quote[k + 1] == '\'' || quote[k + 1] == '\\')) ++k;
+                    plain.push_back(quote[k]);
+                }
+                if (plain != quote) readings.push_back(piecesOf(plain));
+            }
             const bool found = std::any_of(files.begin(), files.end(), [&](const std::string& f) {
                 const std::string& text = textOf(f);
-                return std::all_of(pieces.begin(), pieces.end(),
-                                   [&](const std::string& p) { return text.find(p) != std::string::npos; });
+                return std::any_of(readings.begin(), readings.end(), [&](const std::vector<std::string>& ps) {
+                    return !ps.empty() && std::all_of(ps.begin(), ps.end(), [&](const std::string& p) {
+                        return text.find(p) != std::string::npos;
+                    });
+                });
             });
             if (found) {
                 ++matched;

@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -1753,7 +1754,12 @@ def check_helper_evidence(
             if not pieces:
                 continue
             quotes += 1
-            if any(all(p in text_of(f) for p in pieces) for f in files):
+            # A model may write markup's quotes JSON-escaped; a file may hold \" itself.
+            readings = [pieces]
+            plain = re.sub(r"\\(['\\])", r"\1", quote)
+            if plain != quote and _pieces_of(plain):
+                readings.append(_pieces_of(plain))
+            if any(all(p in text_of(f) for p in ps) for f in files for ps in readings):
                 matched += 1
             elif len(unmatched) < EVIDENCE_LISTED:
                 said = raw.strip(_WHITE_SPACE)

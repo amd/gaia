@@ -533,6 +533,21 @@ TEST(HelperEvidence, ALoneQuoteMarkAtAnEndIsNotPartOfTheQuote) {
     EXPECT_EQ(e["matched"], 1) << e.dump();
 }
 
+TEST(HelperEvidence, AQuoteWithJsonEscapedMarksMatchesTheMarkupAndAFileHoldingTheEscapes) {
+    Workdir w;
+    const std::string page = writeFile(
+        w.path, "minutes.html", "<li><a href=\"#9280\">Ian to start to label SPC issues in terms of topics</a></li>\n");
+    const std::string code = writeFile(w.path, "test.json", "{\"say\": \"she said \\\"ship it\\\" on Friday\"}\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}, {"file_read", {{"path", code}}, true}};
+    const json e = checkHelperEvidence(
+        "minutes.html: `<li><a href=\\\"#9280\\\">Ian to start to label SPC issues in terms of topics</a></li>`\n"
+        "test.json: `she said \\\"ship it\\\" on Friday`\n"
+        "minutes.html: `<a href=\\\"#9281\\\">Ian to start to label SPC issues`",
+        {page, code}, calls, "");
+    EXPECT_EQ(e["quotes"], 3) << e.dump();
+    EXPECT_EQ(e["matched"], 2) << "unescaped or as written; a wrong anchor still misses" << e.dump();
+}
+
 TEST(HelperEvidence, ALongUnmatchedQuoteIsListedWithAnEllipsisWhereCut) {
     Workdir w;
     const std::string notes = writeFile(w.path, "notes.md", "short\n");
