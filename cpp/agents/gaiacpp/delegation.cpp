@@ -401,6 +401,11 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
                 }
                 if (plain != quote) readings.push_back(piecesOf(plain));
             }
+            // A quote of a page's text may keep an entity (=&gt;) while dropping the tags around it.
+            if (quote.find('&') != std::string::npos) {
+                const std::string decoded = fold(WebTools::decodeEntities(quote));
+                if (decoded != quote) readings.push_back(piecesOf(decoded));
+            }
             const bool found = std::any_of(files.begin(), files.end(), [&](const std::string& f) {
                 const std::string& text = textOf(f);
                 return std::any_of(readings.begin(), readings.end(), [&](const std::vector<std::string>& ps) {
@@ -1623,7 +1628,14 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
         if (rec.contains("evidence") && evidenceUnconfirmed(rec["evidence"])) ++unconfirmed;
     }
     if (unconfirmed > 0) summary += ", " + std::to_string(unconfirmed) + " with unconfirmed evidence";
-    summary += ".";
+    // Every finished helper quoted its files and every quote was found there.
+    const bool allConfirmed =
+        ok > 0 && unconfirmed == 0 && std::all_of(records.begin(), records.end(), [](const json& rec) {
+            if (rec.value("status", "") != "ok") return true;
+            return rec.contains("evidence") && rec["evidence"].value("quotes", 0) > 0 &&
+                   rec["evidence"].value("matched", 0) == rec["evidence"].value("quotes", 0);
+        });
+    summary += allConfirmed ? "; every quote was found in its file." : ".";
     size_t notGivenCount = 0;
     for (const auto& g : notGiven) notGivenCount += g.value("count", size_t{0});
     if (notGivenCount > 0) {
@@ -1637,9 +1649,12 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
                    (notGiven.size() > 1 ? " (more in not_given)." : ".");
     }
     // Without this a capable model reads everything again itself, which costs far more than the helpers did.
-    std::string advice = ok > 0 ? "The helpers read this material: answer from their conclusions and do not read it "
-                                  "again yourself. Check one claim only if it looks wrong or two helpers disagree."
-                                : "";
+    std::string advice =
+        allConfirmed ? "The helpers read this material and every quote they gave was found in its file: answer from "
+                       "their conclusions and do not read or search that material again."
+        : ok > 0     ? "The helpers read this material: answer from their conclusions and do not read it again "
+                       "yourself. Check one claim only if it looks wrong or two helpers disagree."
+                     : "";
     if (notGivenCount > 0) {
         // First, because a missed file is a missing row the parent cannot see by reading the conclusions.
         advice = std::string("Files in not_given sit beside the ones you named and went to no helper. If the user "

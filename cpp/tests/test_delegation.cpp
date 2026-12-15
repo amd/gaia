@@ -507,6 +507,20 @@ TEST(HelperEvidence, AQuoteOfAPagesTitleMatchesWithItsEntitiesDecoded) {
     EXPECT_EQ(e["matched"], 1) << "the text drops <head>, so the title is found in the page as written" << e.dump();
 }
 
+TEST(HelperEvidence, AQuoteThatKeepsAnEntityButDropsTheTagsMatchesThePagesText) {
+    Workdir w;
+    const std::string page = writeFile(w.path, "minutes.html",
+                                       "<li>Ian did his =&gt; <a href=\"https://github.com/w3c/spc/issues/312\">"
+                                       "w3c/secure-payment-confirmation#312</a></li>\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}};
+    const json e = checkHelperEvidence(
+        "minutes.html: \"Ian did his =&gt; w3c/secure-payment-confirmation#312\"\n"
+        "minutes.html: \"Ian did his =&gt; w3c/secure-payment-confirmation#999\"",
+        {page}, calls, "");
+    EXPECT_EQ(e["quotes"], 2) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << "the entity decodes to the page's text; a changed number still fails" << e.dump();
+}
+
 TEST(HelperEvidence, AQuoteWhoseInnerQuoteMarksWereSwappedStillMatches) {
     Workdir w;
     const std::string page =
@@ -661,6 +675,8 @@ TEST(DelegateTask, AHelperWhoseQuoteIsNotInItsFileIsAskedAgainOnce) {
     EXPECT_FALSE(evidenceUnconfirmed(rec["evidence"])) << rec.dump(2);
     EXPECT_EQ(rec["evidence"]["first"]["unmatched"], json::array({"Owner: Somebody Invented"})) << rec.dump(2);
     EXPECT_EQ(r["summary"].get<std::string>().find("unconfirmed"), std::string::npos);
+    EXPECT_TRUE(has(r.value("summary", ""), "every quote was found in its file")) << r.dump(2);
+    EXPECT_TRUE(has(r.value("advice", ""), "do not read or search that material again")) << r.dump(2);
 }
 
 TEST(DelegateTask, AHelperThatQuotesNothingIsAskedOnceToQuote) {
@@ -989,6 +1005,7 @@ TEST(DelegateTask, AFailedHelperIsReportedAsFailedNeverAsSuccess) {
     EXPECT_EQ(r.value("summary", ""), "1 of 4 helpers finished, 3 failed.");
     EXPECT_TRUE(has(r.value("advice", ""), "do that part yourself or tell the user it is missing"));
     EXPECT_TRUE(has(r.value("advice", ""), "do not read it again yourself")) << "one helper did answer";
+    EXPECT_FALSE(has(r.value("summary", ""), "every quote")) << "a helper given no files quoted none to confirm";
     EXPECT_EQ(r["helpers"][0]["status"], "ok");
     for (size_t i = 1; i < 4; ++i) {
         EXPECT_EQ(r["helpers"][i]["status"], "failed") << r["helpers"][i].dump();
