@@ -4875,6 +4875,7 @@ TEST(GaiaAgentTest, PromptEndsTheTurnAtASafetyRefusal) {
                                "as a link or path outside the allowed folders",
                                "off limits for every tool this turn",
                                "do not reach it through the shell or any other tool",
+                               "do not describe or guess what it holds",
                                "do not give the user a command to do it themselves",
                                "only for a system file the user asked to change",
                                "no tool's path, link or address check refused",
