@@ -76,12 +76,21 @@ def _agent_ran(detail: str) -> bool:
 
 
 def _chosen_program(agent_id: str) -> Optional[Harness]:
-    """The flagship's program when it isn't the full-featured Python one; else ``None``."""
+    """The flagship's program when it isn't the full-featured Python one; else ``None``.
+
+    A terminal's pin wins over the saved choice, as it does when the daemon starts it.
+    """
     from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import SidecarError
 
     if agent_id != fetch.FLAGSHIP_AGENT_ID:
         return None
-    name = fetch.saved_flagship()
+    try:
+        pinned = fetch.pinned_flagship()
+    except SidecarError:
+        # The start failure itself names the unreadable pin; this only names a program.
+        pinned = None
+    name = pinned or fetch.saved_flagship()
     return None if name == PYTHON_HARNESS else harness(name)
 
 
