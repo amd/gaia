@@ -322,6 +322,11 @@ end of a turn and writes it again, a `status` with `retracts_answer: true`
 call: drop the `token` text since the last tool call, so the turn shows one
 answer. A check that keeps the answer sends no retraction.
 
+**Showing warnings in the user's language?** A warning `status`
+(`level: "warning"`) may carry `key`, a locale message key, and `params`, its
+string values. Render the key in your own language and show `message`, the
+English sentence, for a key you don't know.
+
 **Showing how full the model's window is?** From contract 2.21 the `final`
 event carries `context`: the window size, the tokens the next call will take,
 and what takes them (prompt, tools, documents, history). Older binaries leave

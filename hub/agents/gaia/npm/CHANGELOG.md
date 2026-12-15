@@ -27,6 +27,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Over stdio the `workspace` control verb and `--workspace` do the same for
   the folder the session was opened in, and the status ping lists the modes the
   agent offers in `permission_modes`.
+- **Warnings can be shown in the user's language.** A warning `status` event
+  (`level: "warning"`) may now carry `key`, a locale message key, and
+  `params`, its string values, for the memory-unavailable and dropped-MCP-server
+  warnings. `message` keeps the English sentence for clients that don't know
+  the key.
 Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Changed
