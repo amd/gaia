@@ -4912,8 +4912,8 @@ std::optional<std::string> GaiaAgent::untouchedNamedFileNote(const std::string& 
                 if (used == leaf || fs::u8path(used).extension().u8string() != ext) continue;
                 if (editDistance(detail::lowerAscii(used), detail::lowerAscii(leaf)) > 2) continue;
                 return "The user asked for " + leaf + ", which does not exist; you used " + used +
-                       " instead and your answer doesn't say so. Give your whole answer again and state that " +
-                       leaf + " does not exist and that you used " + used + ".";
+                       " instead and your answer doesn't say so. Give your whole answer again, starting with "
+                       "this sentence: \"There is no " + leaf + ", so I used " + used + ".\"";
             }
         }
     }
@@ -4932,6 +4932,10 @@ std::optional<std::string> GaiaAgent::unbackedSaveNote(const std::string& reques
         std::regex::icase);
     static const std::regex asksToRemember(R"(\b(?:remember|keep\s+in\s+mind|don'?t\s+forget|note\s+that)\b)",
                                            std::regex::icase);
+    // "Remember that ..." as the request itself, not "do you remember ...?".
+    static const std::regex tellsToRemember(
+        R"(^\s*(?:please\s+)?(?:remember|keep\s+in\s+mind|don'?t\s+forget|note)\b(?![^?]*\?\s*$))",
+        std::regex::icase);
     static const std::regex memoryClaim(
         R"(\b(?:(?:i'?ve|i\s+have)\s+(?:noted|saved|stored|remembered)|(?:i'?ll|i\s+will)\s+)"
         R"((?:remember|keep\s+(?:that|it)\s+in\s+mind|note)|(?:noted|saved|stored)\s+(?:that|your|it))\b)",
@@ -4959,6 +4963,10 @@ std::optional<std::string> GaiaAgent::unbackedSaveNote(const std::string& reques
         return std::string("Your answer says a reminder is set, but you have no way to set reminders in this chat "
                            "and none was set. Say so plainly (a phone or calendar reminder would do it) and give "
                            "your whole answer again.");
+    }
+    if (canRemember && std::regex_search(request, tellsToRemember) && !called({"remember", "update_memory"})) {
+        return std::string("The user asked you to remember something, and nothing was saved. Save it with "
+                           "remember now, then answer in one short sentence.");
     }
     if (std::regex_search(request, asksToRemember) && claims(memoryClaim) && !called({"remember", "update_memory"})) {
         if (canRemember) {

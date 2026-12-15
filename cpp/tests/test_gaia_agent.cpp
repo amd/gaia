@@ -2376,7 +2376,7 @@ TEST(GaiaAgentTest, AQuietlySwappedFileNameIsSentBack) {
     const std::vector<GaiaAgent::CallSeen> read = {{"file_read", {{"path", "C:/work/q3_summary.md"}}, "Revenue"}};
     auto note = GaiaAgent::untouchedNamedFileNote(request, "Revenue was $14.2M.", read, onlySummary);
     ASSERT_TRUE(note.has_value());
-    EXPECT_NE(note->find("q3_sumary.md does not exist"), std::string::npos) << *note;
+    EXPECT_NE(note->find("There is no q3_sumary.md, so I used q3_summary.md."), std::string::npos) << *note;
     EXPECT_NE(note->find("q3_summary.md"), std::string::npos) << *note;
     EXPECT_FALSE(GaiaAgent::untouchedNamedFileNote(
         request, "There's no q3_sumary.md; q3_summary.md says revenue was $14.2M.", read, onlySummary));
@@ -2402,6 +2402,10 @@ TEST(GaiaAgentTest, AReminderOrMemoryNobodySavedIsSentBack) {
     EXPECT_FALSE(GaiaAgent::unbackedSaveNote(remember, "Saved: your favorite color is teal.", remembered, true, true));
     EXPECT_FALSE(GaiaAgent::unbackedSaveNote("what is teal?", "I'll note that teal is a color.", none, true, true))
         << "only a request to remember";
+    EXPECT_TRUE(GaiaAgent::unbackedSaveNote(remember, "Teal is a gorgeous color!", none, true, true))
+        << "asked to remember, and nothing saved, even with no claim";
+    EXPECT_FALSE(GaiaAgent::unbackedSaveNote("do you remember my favorite color?", "It's teal.", none, true, true))
+        << "a question about memory asks for nothing to be saved";
     auto off = GaiaAgent::unbackedSaveNote(remember, "I've noted that.", none, true, false);
     ASSERT_TRUE(off.has_value());
     EXPECT_NE(off->find("memory is off"), std::string::npos);
