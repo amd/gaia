@@ -124,7 +124,7 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
     if (checkSkillConfig(cfg.skillManifest, cfg.skillSet)) {
         if (!skills_) {
             // Skills are off: nothing is listed for the model to pick, only the named set loads.
-            std::vector<SkillRoot> roots = SkillLibrary::defaultRoots();
+            std::vector<SkillRoot> roots = gaiacppSkillRoots(/*configuredSetOnly=*/true);
             for (SkillRoot& root : roots) root.listed = false;
             skills_ = std::make_unique<SkillLibrary>(std::move(roots));
             setSkillLoader(skills_.get());

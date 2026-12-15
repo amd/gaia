@@ -6225,6 +6225,29 @@ TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItStillStartsAndServesTheConfigur
     EXPECT_TRUE(tools.count("file_read"));
 }
 
+#ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+// A skill carried inside the program is in no skills folder until it is unpacked.
+TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItServesABuiltInSkillTheSetNames) {
+    fs::create_directories(root_ / "deploy" / "role");
+    std::ofstream(root_ / "deploy" / "role" / "gaia-agent.yaml") << "skills:\n  - research-report\n";
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(settings({{"skillManifest", "role/gaia-agent.yaml"}}), "", {"--no-skills"}));
+    Turn t(port_, queryBody("run-light-builtin", "hello", {{"session_id", "chat-light-builtin"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    const std::string body = mock().receivedBodies().back();
+    const std::string system = json::parse(body)["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(system.find("==== SKILL: research-report (loaded) ===="), std::string::npos);
+    EXPECT_EQ(system.find("==== SKILL: ", system.find("==== SKILL: ") + 1), std::string::npos)
+        << "a skill the set did not name was loaded";
+    EXPECT_EQ(system.find("==== SKILLS ===="), std::string::npos) << "no catalog";
+    const auto tools = chatTools("chat-light-builtin");
+    EXPECT_FALSE(tools.count("list_skills"));
+    EXPECT_FALSE(tools.count("load_skill"));
+    EXPECT_TRUE(tools.count("file_read"));
+}
+#endif
+
 // The daemon hands the saved setting over in the environment, as the user's settings file wrote it.
 TEST_F(GaiacppSidecar, TheSavedToolTierIsReadWhateverItsCaseAndSpaces) {
     mock().pushResponse(answerReply("ok"));
