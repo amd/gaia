@@ -4741,12 +4741,22 @@ def _turn_retryable(
 
 
 def _turn_program(agent_type: str) -> Optional[str]:
-    """``gaiapy`` or ``gaiacpp`` for a flagship turn, else None."""
+    """``gaiapy`` or ``gaiacpp`` for a flagship turn, else None.
+
+    A terminal's pin wins over the saved choice: the UI's ensure sends no
+    program, so the daemon starts the agent on the pinned one.
+    """
     from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import SidecarError
 
     if agent_type != FLAGSHIP_AGENT_ID:
         return None
-    program = fetch.saved_flagship()
+    try:
+        program = fetch.pinned_flagship() or fetch.saved_flagship()
+    except SidecarError as e:
+        # The agent's own start reports the bad pin; this only labels the turn.
+        logger.warning("chat: cannot tell which program the agent runs on: %s", e)
+        return None
     return (
         program if program in (fetch.PYTHON_FLAGSHIP, fetch.NATIVE_FLAGSHIP) else None
     )
@@ -4763,9 +4773,9 @@ def _failed_turn_program(
     """
     from gaia.daemon.sidecars import fetch
 
-    if agent_type != FLAGSHIP_AGENT_ID or failure in _NOT_THE_AGENTS_FAULT:
+    if failure in _NOT_THE_AGENTS_FAULT:
         return None
-    if fetch.saved_flagship() != fetch.NATIVE_FLAGSHIP:
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
         return None
     return fetch.NATIVE_FLAGSHIP
 
