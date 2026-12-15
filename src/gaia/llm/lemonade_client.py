@@ -2984,8 +2984,12 @@ def requested_thinking(
     return mr.thinking
 
 
-#: Cloud providers known to accept ``chat_template_kwargs.enable_thinking``.
-_THINKING_SWITCH_PROVIDERS = frozenset({"fireworks", "amd"})
+#: Cloud models known to accept ``chat_template_kwargs.enable_thinking``: a part
+#: of the model id, and the providers it was tried on. Others can answer HTTP 400.
+_THINKING_SWITCH_MODELS = {
+    "deepseek": frozenset({"fireworks", "amd"}),
+    "hy4-flash": frozenset({"fireworks"}),
+}
 
 
 def no_thinking_kwargs(model_id: Optional[str]) -> Dict[str, Any]:
@@ -2996,17 +3000,19 @@ def no_thinking_kwargs(model_id: Optional[str]) -> Dict[str, Any]:
     returns nothing. Empty for local models whose template has no thinking switch
     (``requested_thinking`` is None). A cloud model gets ``reasoning_effort=None``
     so no configured effort is added and it runs in its provider's own mode;
-    DeepSeek on Fireworks or the AMD gateway also gets the thinking switch off,
-    since it reasons hard by default (7,274 of 8,192 tokens on one reply) and
-    both accept the switch. Other providers, such as an added OpenAI-compatible one, may
-    reject the unknown ``chat_template_kwargs`` field (HTTP 400), so they never
-    get it.
+    the models in ``_THINKING_SWITCH_MODELS`` also get the thinking switch off,
+    since they reason hard by default (DeepSeek spent 7,274 of 8,192 tokens on
+    one reply). Other models and providers may reject the unknown
+    ``chat_template_kwargs`` field (HTTP 400), so they never get it.
     """
     if not isinstance(model_id, str):
         return {}
     provider = cloud_model_provider(model_id)
     if provider:
-        if provider in _THINKING_SWITCH_PROVIDERS and "deepseek" in model_id.lower():
+        if any(
+            name in model_id.lower() and provider in providers
+            for name, providers in _THINKING_SWITCH_MODELS.items()
+        ):
             return {
                 "chat_template_kwargs": {"enable_thinking": False},
                 "reasoning_effort": None,
