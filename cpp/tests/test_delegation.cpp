@@ -509,6 +509,19 @@ TEST(HelperEvidence, AToolsErrorRepeatedInTheAnswerIsNotAQuote) {
     EXPECT_FALSE(evidenceUnconfirmed(e)) << "the tool's own error is not a quote from the file" << e.dump();
 }
 
+TEST(HelperEvidence, LinesQuotedTogetherWithAWrittenOutNewlineMatchLineByLine) {
+    Workdir w;
+    const std::string doc = writeFile(w.path, "vendor_q.md",
+                                      "# Vendor Q\n- Renewal date: 2027-01-10\n- Annual fee: USD 1000\n- Auto-renews: yes\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", doc}}, true}};
+    const json e = checkHelperEvidence(
+        "vendor_q.md: \"- Renewal date: 2027-01-10\\n- Annual fee: USD 1000\\n- Auto-renews: yes\"\n"
+        "vendor_q.md: \"- Renewal date: 2027-01-10\\n- Annual fee: USD 9000\"",
+        {doc}, calls, "");
+    EXPECT_EQ(e["quotes"], 2) << e.dump();
+    EXPECT_EQ(e["matched"], 1) << "each line is in the file; a changed fee on one line still fails" << e.dump();
+}
+
 TEST(HelperEvidence, AQuoteOfAWebPageMatchesItsTextAsWellAsItsMarkup) {
     Workdir w;
     const std::string page = writeFile(

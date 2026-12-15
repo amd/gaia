@@ -101,7 +101,8 @@ std::uintmax_t helperShareBytes(int roomTokens) {
 
 const char* const kEvidenceBrief =
     "Your quotes are checked against the files: copy each one exactly, in double quotes, on the "
-    "same line as the name of the file it is from.";
+    "same line as the name of the file it is from. Do this even when the task asks for an exact "
+    "answer format: add the quote lines after it.";
 
 namespace {
 constexpr size_t kEvidenceQuotes = 12;     // most quotes looked up in one answer
@@ -249,7 +250,8 @@ bool within(const std::string& path, const std::string& root) {
 // The quote's pieces between "..." or "…", each long enough to look up.
 std::vector<std::string> piecesOf(const std::string& quote) {
     std::string rest = quote;
-    for (const std::string gap : {std::string("..."), std::string("\xE2\x80\xA6")}) {
+    // Lines quoted together, joined by a written-out \n, are matched line by line.
+    for (const std::string gap : {std::string("..."), std::string("\xE2\x80\xA6"), std::string("\\n")}) {
         for (size_t at = rest.find(gap); at != std::string::npos; at = rest.find(gap, at + 1)) {
             rest.replace(at, gap.size(), "\n");
         }
