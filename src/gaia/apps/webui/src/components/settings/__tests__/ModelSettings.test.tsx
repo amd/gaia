@@ -12,7 +12,12 @@ import * as thinkingApi from '../../../services/thinkingApi';
 import { mockSetupApis, SETTINGS } from '../../../test/setupApiMocks';
 import type { ActiveModel, ProviderInfo, ProviderModel } from '../../../types';
 
-vi.mock('../../../services/api');
+vi.mock('../../../services/api', async (importOriginal) => {
+    const real = await importOriginal<typeof api>();
+    const mocked = Object.fromEntries(Object.entries(real).map(([k, v]) => [k, typeof v === 'function' ? vi.fn() : v]));
+    // The error class stays real, so a tagged 409 reads as one.
+    return { ...mocked, ApiError: real.ApiError };
+});
 vi.mock('../../../services/thinkingApi');
 
 const mockedApi = vi.mocked(api);
@@ -291,6 +296,37 @@ describe('ModelSettings provider keys', () => {
         fireEvent.change(within(card).getByLabelText('Fireworks AI API key'), { target: { value: 'bad' } });
         fireEvent.click(within(card).getByRole('button', { name: 'Connect' }));
         expect(await within(card).findByRole('alert')).toHaveTextContent('Fireworks rejected the key (401)');
+    });
+
+    it("asks before setting a provider up on the user's own Lemonade, then connects with the yes", async () => {
+        const ask = "Your Lemonade Server at http://localhost:13305/api/v1 doesn't have Fireworks AI set up.";
+        mockedApi.connectProviderWaitingForOs
+            .mockRejectedValueOnce(new api.ApiError(ask, 409, ask, 'users_server_ask', [], { status: 'users_server_ask', message: ask }))
+            .mockResolvedValueOnce({ ...fireworks(), models_discovered: true, remembered: true, remember_error: null });
+        const card = await openFireworks();
+        fireEvent.change(within(card).getByLabelText('Fireworks AI API key'), { target: { value: 'fw-secret' } });
+        fireEvent.click(within(card).getByRole('button', { name: 'Connect' }));
+        const sheet = await screen.findByRole('alertdialog', { name: /Add Fireworks AI to your Lemonade Server/ });
+        expect(within(sheet).getByText(/doesn't have Fireworks AI set up/)).toBeInTheDocument();
+        expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Add it' }));
+        await waitFor(() => expect(mockedApi.connectProviderWaitingForOs).toHaveBeenLastCalledWith(
+            'fireworks', { api_key: 'fw-secret', allow_server_change: true }, expect.any(Function), expect.any(Function),
+        ));
+    });
+
+    it("says nothing changed when the user declines setting up their own Lemonade", async () => {
+        const ask = "Your Lemonade Server doesn't have Fireworks AI set up.";
+        mockedApi.connectProviderWaitingForOs.mockRejectedValueOnce(
+            new api.ApiError(ask, 409, ask, 'users_server_ask', [], { status: 'users_server_ask', message: ask }),
+        );
+        const card = await openFireworks();
+        fireEvent.change(within(card).getByLabelText('Fireworks AI API key'), { target: { value: 'fw-secret' } });
+        fireEvent.click(within(card).getByRole('button', { name: 'Connect' }));
+        const sheet = await screen.findByRole('alertdialog', { name: /Add Fireworks AI to your Lemonade Server/ });
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        expect(mockedApi.connectProviderWaitingForOs).toHaveBeenCalledTimes(1);
     });
 
     it('removes a stored key only after confirming', async () => {

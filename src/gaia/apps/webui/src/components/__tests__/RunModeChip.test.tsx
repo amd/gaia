@@ -229,6 +229,31 @@ describe('RunModeChip', () => {
         expect(screen.getByRole('button', { name: 'Cloud' })).toBeInTheDocument();
     });
 
+    it('offers the AMD gateway on a network that reaches it, and opens its settings to connect', async () => {
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, FIREWORKS, { ...AMD_UNCONNECTED, network: { reachable: true, detail: null } }],
+            active: LOCAL_ACTIVE, lemonade_error: null,
+        });
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        expect(await within(dialog).findByText('AMD LLM Gateway')).toBeInTheDocument();
+        expect(mockedApi.listProviderModels).not.toHaveBeenCalledWith('amd');
+        fireEvent.click(within(dialog).getByText('Connect AMD LLM Gateway in Settings'));
+        expect(useChatStore.getState().settingsSection).toBe('model');
+        expect(useChatStore.getState().settingsProvider).toBe('amd');
+    });
+
+    it('leaves the AMD gateway out when this network cannot reach it', async () => {
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, FIREWORKS, { ...AMD_UNCONNECTED, network: { reachable: false, detail: 'no route' } }],
+            active: LOCAL_ACTIVE, lemonade_error: null,
+        });
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        await within(dialog).findByText('Fireworks AI');
+        expect(within(dialog).queryByText('AMD LLM Gateway')).not.toBeInTheDocument();
+    });
+
     it('lists models from connected providers only', async () => {
         render(<RunModeChip />);
         const dialog = await openPicker();

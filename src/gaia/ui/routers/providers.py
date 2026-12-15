@@ -1656,9 +1656,12 @@ def _no_models_message(provider: str, view: Dict[str, Any]) -> str:
 
 def _register_on_gaias_server(provider: str, base_url: str) -> None:
     from gaia.llm.cloud_keys import users_server_provider_message
-    from gaia.llm.lemonade_choice import is_users_server
+    from gaia.llm.lemonade_choice import (
+        is_users_server,
+        provider_allowed_on_users_server,
+    )
 
-    if is_users_server(base_url):
+    if is_users_server(base_url) and not provider_allowed_on_users_server(provider):
         raise ProviderError(users_server_provider_message(base_url, provider), 409)
     _install(provider, ConnectRequest())
 
@@ -1721,6 +1724,8 @@ class ConnectRequest(BaseModel):
     base_url: Optional[str] = None
     auth_header_name: Optional[str] = None
     auth_header_prefix: Optional[str] = None
+    # The user said yes to setting the provider up on their own Lemonade Server.
+    allow_server_change: bool = False
 
 
 @router.post(
@@ -1778,7 +1783,9 @@ def connect_provider(
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e)) from e
     if _uses_users_server():
-        return _connect_on_users_server(provider)
+        settled = _connect_on_users_server(provider, body.allow_server_change)
+        if settled is not None:
+            return settled
     try:
         _require_loopback(_base_url())
         if key and _known_models_active(provider):
@@ -1951,22 +1958,39 @@ def _uses_users_server() -> bool:
         _raise(e)
 
 
-def _connect_on_users_server(provider: str) -> Dict[str, Any]:
-    """Use the provider as the user's own server already has it; change nothing.
+USERS_SERVER_ASK = "users_server_ask"
 
-    A key typed here is not sent anywhere: handing it to the user's server
-    would change that server's setup.
+
+def _connect_on_users_server(
+    provider: str, allow_change: bool
+) -> Optional[Dict[str, Any]]:
+    """Connect on the user's own server; None means set it up as on GAIA's own.
+
+    Without the user's yes, the provider is used as their server has it and a
+    typed key goes nowhere; a missing provider gets a question, not a change.
     """
-    from gaia.llm.cloud_keys import provider_usable, users_server_provider_message
+    from gaia.llm.cloud_keys import provider_usable, users_server_ask_message
+    from gaia.llm.lemonade_choice import (
+        allow_provider_on_users_server,
+        provider_allowed_on_users_server,
+    )
 
+    if provider_allowed_on_users_server(provider):
+        return None
     try:
         entry = _cloud_entry(provider)
     except ProviderError as e:
         _raise(e)
     if not provider_usable(entry):
+        if allow_change:
+            allow_provider_on_users_server(provider)
+            return None
         raise HTTPException(
             status_code=409,
-            detail=users_server_provider_message(_base_url(), provider),
+            detail={
+                "status": USERS_SERVER_ASK,
+                "message": users_server_ask_message(_base_url(), provider),
+            },
         )
     return {
         **_provider_view(provider, entry),

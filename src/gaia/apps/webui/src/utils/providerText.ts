@@ -34,3 +34,13 @@ export function providerNotice(
     }
     return providerText(t, `providers.${provider.id}.notice`, provider.privacy_notice);
 }
+
+/**
+ * Whether the model menus list *p*: local and connected providers, Fireworks
+ * (to ask for its key), any provider Lemonade has registered, and the AMD
+ * LLM Gateway whenever its host answers from this network.
+ */
+export function shownInModelMenus(p: ProviderInfo): boolean {
+    return !p.remote || !!p.models_discovered || p.id === 'fireworks' || !!p.registered
+        || (p.id === 'amd' && p.network?.reachable === true);
+}

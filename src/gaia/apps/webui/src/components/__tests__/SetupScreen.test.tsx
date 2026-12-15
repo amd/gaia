@@ -1956,11 +1956,35 @@ describe('SetupScreen: cloud', () => {
         await open();
         await toKey();
         fireEvent.click(screen.getByRole('radio', { name: /AMD LLM Gateway/ }));
-        expect(await screen.findByText(/doesn.t send your server a key or change its setup/)).toBeInTheDocument();
+        expect(await screen.findByText(/asks before adding it/)).toBeInTheDocument();
         expect(screen.queryByLabelText(/API key/)).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
         await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith('amd.m1'));
         expect(mockedApi.connectProviderWaitingForOs).toHaveBeenCalledWith('amd', { api_key: undefined }, expect.any(Function), expect.any(Function));
+    });
+
+    it("on the user's own Lemonade without the provider, asks before adding it, then sends the key", async () => {
+        mockedApi.getLemonadeTarget.mockResolvedValue({
+            ...TARGET, mode: 'external', saved_mode: 'external', source: 'config',
+            base_url: FOUND.url, saved_base_url: FOUND.url, offer: false,
+        });
+        connects('amd');
+        const ask = "Your Lemonade Server at http://localhost:13305/api/v1 doesn't have AMD LLM Gateway set up.";
+        mockedApi.connectProviderWaitingForOs.mockRejectedValueOnce(
+            new api.ApiError(ask, 409, ask, 'users_server_ask', [], { status: 'users_server_ask', message: ask }),
+        );
+        await open();
+        await toKey();
+        fireEvent.click(screen.getByRole('radio', { name: /AMD LLM Gateway/ }));
+        fireEvent.click(await screen.findByRole('button', { name: /Test and connect/ }));
+        expect(await screen.findByText(/doesn't have AMD LLM Gateway set up/)).toBeInTheDocument();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText(/API key/), { target: { value: 'gw-secret' } });
+        fireEvent.click(screen.getByRole('button', { name: /Add to my server/ }));
+        await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith('amd.m1'));
+        expect(mockedApi.connectProviderWaitingForOs).toHaveBeenLastCalledWith(
+            'amd', { api_key: 'gw-secret', allow_server_change: true }, expect.any(Function), expect.any(Function),
+        );
     });
 
     it('keeps the gateway choice after a reload and lets the user switch provider', async () => {

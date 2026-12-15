@@ -351,6 +351,9 @@ class GaiaConfig:
             default, keeps everything.
         skipped_models: Models the user chose not to download. ``gaia init``
             and first-run setup leave them out until the user asks for one.
+        users_server_providers: Cloud providers the user let GAIA register,
+            and hold the key for, on their own Lemonade Server (``external``
+            mode). GAIA changes nothing else on that server.
         vision_model: Model that reads scans and images, when the user chose
             one in setup. ``None`` uses the chat model if it reads images,
             else Gemma.
@@ -452,6 +455,7 @@ class GaiaConfig:
     undo_max_mb: int = 500
     chat_retention_days: int = 0
     skipped_models: List[str] = field(default_factory=list)
+    users_server_providers: List[str] = field(default_factory=list)
     project_context: Optional[str] = None
     image_model: Optional[str] = None
     image_size: Optional[str] = None
@@ -526,6 +530,8 @@ class GaiaConfig:
             return cls._coerce_lemonade_url(value)
         if key == "skipped_models":
             return cls._coerce_model_list(value)
+        if key == "users_server_providers":
+            return cls._coerce_provider_list(value)
         if key == "project_context":
             return cls._check_project_context(value, "gaia config", "Use one of those.")
         if key in ("image_model", "image_size", "image_steps"):
@@ -597,6 +603,20 @@ class GaiaConfig:
         ):
             raise GaiaConfigError(
                 f"skipped_models takes model ids, comma-separated, but got {value!r}."
+            )
+        return list(dict.fromkeys(v.strip() for v in value))
+
+    @staticmethod
+    def _coerce_provider_list(value: Any) -> List[str]:
+        """Cloud provider ids; the CLI passes them comma-separated."""
+        if isinstance(value, str):
+            value = [v for v in (p.strip() for p in value.split(",")) if v]
+        if not isinstance(value, list) or not all(
+            isinstance(v, str) and v.strip() for v in value
+        ):
+            raise GaiaConfigError(
+                "users_server_providers takes cloud provider ids, comma-separated "
+                f"(for example amd,fireworks), but got {value!r}."
             )
         return list(dict.fromkeys(v.strip() for v in value))
 
@@ -954,6 +974,16 @@ class GaiaConfig:
                     f"GAIA config at {config_file}: 'skipped_models' must be a "
                     f"list of model ids, but it is {skipped!r}. Fix it by hand, "
                     "or delete the key to download every model setup needs."
+                )
+        if "users_server_providers" in data:
+            allowed = data["users_server_providers"]
+            if not isinstance(allowed, list) or not all(
+                isinstance(v, str) for v in allowed
+            ):
+                raise GaiaConfigError(
+                    f"GAIA config at {config_file}: 'users_server_providers' must "
+                    f"be a list of cloud provider ids, but it is {allowed!r}. Fix "
+                    "it by hand, or delete the key so GAIA asks again."
                 )
         cls._check_run_modes(data, f"GAIA config at {config_file}")
         if "custom_models" in data:

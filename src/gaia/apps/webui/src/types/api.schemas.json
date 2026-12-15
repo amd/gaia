@@ -2257,6 +2257,11 @@
   "ConnectRequest": {
     "description": "Register a cloud provider in Lemonade; ``api_key`` blank keeps the current key.",
     "properties": {
+      "allow_server_change": {
+        "default": false,
+        "title": "Allow Server Change",
+        "type": "boolean"
+      },
       "api_key": {
         "anyOf": [
           {

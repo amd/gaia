@@ -125,7 +125,7 @@ describe('RunModeSettings', () => {
         serve({ ...FIREWORKS, models_discovered: false });
         render(<RunModeSettings />);
         const cloud = await card('Cloud');
-        expect(within(cloud).getByText('Cloud needs a Fireworks AI key before it can be used.')).toBeInTheDocument();
+        expect(within(cloud).getByText('Cloud needs a connected cloud provider before it can be used.')).toBeInTheDocument();
         expect(within(cloud).getByRole('button', { name: 'Use Cloud' })).toBeDisabled();
         expect(within(cloud).queryByLabelText('Chat', { selector: 'select' })).not.toBeInTheDocument();
 
@@ -134,6 +134,32 @@ describe('RunModeSettings', () => {
         expect(state.settingsSection).toBe('model');
         expect(state.settingsProvider).toBe('fireworks');
         expect(state.settingsJump?.target).toBe('[data-settings-target="cloud-key"]');
+    });
+
+    it('on a network that reaches the AMD gateway, sends Add your key to the gateway', async () => {
+        const gateway: ProviderInfo = {
+            id: 'amd', name: 'AMD LLM Gateway', remote: true, models_discovered: false, privacy_notice: 'Sent to your gateway.',
+            network: { reachable: true, detail: null },
+        };
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, { ...FIREWORKS, models_discovered: false }, gateway], active: ACTIVE, lemonade_error: null,
+        });
+        render(<RunModeSettings />);
+        fireEvent.click(within(await card('Cloud')).getByRole('button', { name: 'Add your key' }));
+        expect(useChatStore.getState().settingsProvider).toBe('amd');
+    });
+
+    it('leaves Add your key on Fireworks when the gateway is out of reach', async () => {
+        const gateway: ProviderInfo = {
+            id: 'amd', name: 'AMD LLM Gateway', remote: true, models_discovered: false, privacy_notice: 'Sent to your gateway.',
+            network: { reachable: false, detail: "can't reach llm-api.amd.com" },
+        };
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, { ...FIREWORKS, models_discovered: false }, gateway], active: ACTIVE, lemonade_error: null,
+        });
+        render(<RunModeSettings />);
+        fireEvent.click(within(await card('Cloud')).getByRole('button', { name: 'Add your key' }));
+        expect(useChatStore.getState().settingsProvider).toBe('fireworks');
     });
 
     it('says a saved key that found no models is not working, and opens the key field', async () => {

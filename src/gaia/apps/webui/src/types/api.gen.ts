@@ -1038,6 +1038,7 @@ export interface ConfirmToolResponse {
  * Register a cloud provider in Lemonade; ``api_key`` blank keeps the current key.
  */
 export interface ConnectRequest {
+  allow_server_change?: boolean;
   api_key?: string | null;
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;

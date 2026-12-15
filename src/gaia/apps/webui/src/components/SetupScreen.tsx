@@ -544,6 +544,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const [notFetched, setNotFetched] = useState<string[]>([]);
     // GAIA uses a Lemonade the user runs, so the Connect step changes nothing there.
     const [usersServer, setUsersServer] = useState(false);
+    // The question before GAIA sets the provider up on the user's own Lemonade Server.
+    const [serverAsk, setServerAsk] = useState<string | null>(null);
+    const asksKey = !usersServer || serverAsk !== null;
     /** The user typed in another server after GAIA's own run: that run's error is no longer theirs. */
     const [leftOwnRun, setLeftOwnRun] = useState(false);
     /** GAIA restarted during a download; the plan offers to pick it up. */
@@ -1150,7 +1153,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         try {
             await api.connectProviderWaitingForOs(
                 choice,
-                { api_key: (!usersServer && key) || undefined },
+                { api_key: (asksKey && key) || undefined, ...(serverAsk !== null ? { allow_server_change: true } : {}) },
                 (waiting) => setKeyState({ busy: true, error: null, done: false, waiting }),
                 () => !mounted.current,
             );
@@ -1170,18 +1173,25 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             }
             if (latest !== plan) setPlan(latest);
             setKey('');
+            setServerAsk(null);
             setKeyState({ busy: false, error: null, done: true });
             saveChoice(choice);
             if (pickRef.current) void proceedWithAgent({ acknowledgeLowDisk: false }, latest ?? undefined);
             else void download(false, latest);
         } catch (err) {
-            setKeyState({ busy: false, error: errorText(err), done: false });
+            if (err instanceof api.ApiError && err.reason === 'users_server_ask' && serverAsk === null) {
+                setServerAsk(err.detail);
+                setKeyState({ busy: false, error: null, done: false });
+            } else {
+                setKeyState({ busy: false, error: errorText(err), done: false });
+            }
         }
-    }, [choice, key, cloudPick, cloudDefault, selectModel, usersServer, download, proceedWithAgent, t, running, plan, localSearchModels, localSearch]);
+    }, [choice, key, cloudPick, cloudDefault, selectModel, asksKey, serverAsk, download, proceedWithAgent, t, running, plan, localSearchModels, localSearch]);
 
     const switchCloud = useCallback((id: ProviderId) => {
         saveChoice(id);
         setChoice(id);
+        setServerAsk(null);
         setCloudPick(id === inUseCloud ? inUseModel : null);
         setCloudDefault(null);
         setKeyState({ busy: false, error: null, done: false });
@@ -1808,7 +1818,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     />
                                 </ul>
                             )}
-                            {!usersServer && (
+                            {asksKey && (
                                 <>
                                     <label className="setup-key-label" htmlFor="setup-key-input">
                                         {t('setup.key.labelFor', { provider: choiceTitle(CHOICES.find((c) => c.id === choice) ?? CHOICES[1], t) })}
@@ -1830,7 +1840,11 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     </div>
                                 </>
                             )}
-                            <p className="setup-hint">{usersServer ? t('setup.key.usersServer') : t('setup.key.where')}</p>
+                            {serverAsk !== null ? (
+                                <p className="setup-hint" role="status"><bdi>{serverAsk}</bdi> {t('setup.key.serverAsk')}</p>
+                            ) : (
+                                <p className="setup-hint">{usersServer ? t('setup.key.usersServer') : t('setup.key.where')}</p>
+                            )}
                             {envKey && !usersServer && !key && (
                                 <p className="setup-hint" role="status">{t('setup.key.foundEnv', { name: envKey.name, hint: envKey.key_hint ?? '' })}</p>
                             )}
@@ -1840,7 +1854,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             <SetupFooter>
                                 <button type="button" className="btn-secondary" onClick={backToPlan} disabled={keyState.busy}>{t('setup.back')}</button>
                                 <button type="submit" form="setup-key-form" className="btn-primary" disabled={keyState.busy || unavailable(choice) || runGoing}>
-                                    {keyState.busy && <Loader2 size={13} className="spin" />} {t('setup.key.connect')}
+                                    {keyState.busy && <Loader2 size={13} className="spin" />} {t(serverAsk !== null ? 'setup.key.serverAskConfirm' : 'setup.key.connect')}
                                 </button>
                             </SetupFooter>
                         </form>

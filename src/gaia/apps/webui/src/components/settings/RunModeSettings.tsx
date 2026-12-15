@@ -10,6 +10,7 @@ import { useChatStore } from '../../stores/chatStore';
 import { cloudProviderName, displayModelName, syncModelAfterSettingChange, useModelStore } from '../../stores/modelStore';
 import { sameListedModel } from '../modelMeta';
 import { useT } from '../../i18n/useT';
+import { shownInModelMenus } from '../../utils/providerText';
 import type { ProviderInfo, ProviderModel, RunMode, RunModeId, RunModesView } from '../../types';
 import './RunModeSettings.css';
 
@@ -49,8 +50,7 @@ export function RunModeSettings() {
         try {
             const [modes, { providers }] = await Promise.all([api.getRunModes(), api.listProviders()]);
             const lists = await Promise.all(providers
-                // A cloud provider is listed once connected; Fireworks always, so its key can be asked for.
-                .filter((p) => !p.remote || p.models_discovered || p.id === 'fireworks')
+                .filter(shownInModelMenus)
                 .map(async (provider): Promise<Listed> => {
                     if (provider.blocked || (provider.remote && !provider.models_discovered)) return { provider, models: [] };
                     try {
@@ -112,6 +112,10 @@ export function RunModeSettings() {
         const canUse = !blocked && !needsKey && !notDownloaded;
         const modeName = t(`runMode.${mode.id}`);
         const provider = mode.chat.provider_name ?? cloudProviderName('fireworks');
+        // Where a cloud key is added: the gateway when this network reaches it, else Fireworks.
+        const keyProvider = lists.find((l) => l.provider.id === 'amd' && l.provider.network?.reachable === true)
+            ? 'amd' : 'fireworks';
+        const moreModelsProvider = cloud ? (connected[0]?.provider.id ?? keyProvider) : 'local';
         const Icon = cloud ? Cloud : Cpu;
         const optionLabel = (m: ProviderModel) => {
             const base = m.display_name ?? displayModelName(m.id);
@@ -175,7 +179,7 @@ export function RunModeSettings() {
                         <button
                             type="button"
                             className="btn-secondary"
-                            onClick={() => jumpToSetting({ section: 'model', target: CLOUD_KEY_TARGET }, 'fireworks')}
+                            onClick={() => jumpToSetting({ section: 'model', target: CLOUD_KEY_TARGET }, keyProvider)}
                         >
                             {t(keyNotWorking ? 'runMode.settings.checkKey' : 'runMode.settings.addKey')}
                         </button>
@@ -223,7 +227,7 @@ export function RunModeSettings() {
                             <button
                                 type="button"
                                 className="link-btn run-mode-more"
-                                onClick={() => openSettings('model', cloud ? 'fireworks' : 'local')}
+                                onClick={() => openSettings('model', moreModelsProvider)}
                             >
                                 {t('runMode.settings.moreModels')}
                             </button>

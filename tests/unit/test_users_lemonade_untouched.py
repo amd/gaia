@@ -100,7 +100,16 @@ class FakeLemonade:
                 return self._reply({}, 404)
 
             def do_POST(self):
-                self._record()
+                body = self._record()
+                path = self.path.split("/api/v1/", 1)[-1]
+                if path == "cloud/auth" and isinstance(body, dict):
+                    # Like Lemonade: a held key makes the provider list models.
+                    name = body.get("provider")
+                    entry = next((p for p in fake.providers if p["name"] == name), None)
+                    if entry is None:
+                        entry = {"name": name, "env_var_set": False}
+                        fake.providers.append(entry)
+                    entry.update(runtime_key_set=True, models_discovered=3)
                 self._reply(
                     {"status": "success", "models_discovered": 3, "auth_state": {}}
                 )
@@ -236,6 +245,28 @@ class TestGuard:
     def test_env_chosen_server_is_not_guarded(self, env_server):
         assert choice.setup_change_refusal(f"{env_server.url}/install", "POST") is None
 
+    def test_a_yes_opens_only_that_providers_registration_and_key(self, users_server):
+        _save(users_server_providers=["amd"])
+        url = users_server.url
+        amd = {"backend": "cloud", "provider": "amd"}
+        assert choice.setup_change_refusal(f"{url}/install", "POST", amd) is None
+        assert choice.setup_change_refusal(f"{url}/uninstall", "POST", amd) is None
+        assert (
+            choice.setup_change_refusal(f"{url}/cloud/auth", "POST", {"provider": "amd"})
+            is None
+        )
+        assert choice.setup_change_refusal(f"{url}/cloud/auth/amd", "DELETE") is None
+        # Everything else on their server stays refused.
+        fireworks = {"backend": "cloud", "provider": "fireworks"}
+        assert choice.setup_change_refusal(f"{url}/install", "POST", fireworks)
+        assert choice.setup_change_refusal(f"{url}/cloud/auth/fireworks", "DELETE")
+        assert choice.setup_change_refusal(
+            f"{url}/install", "POST", {"recipe": "llamacpp", "provider": "amd"}
+        )
+        assert choice.setup_change_refusal(f"{url}/install", "POST")
+        assert choice.setup_change_refusal(f"{url}/delete", "POST", {"provider": "amd"})
+        assert choice.setup_change_refusal(f"{url}/unload", "POST", amd)
+
 
 # ---------------------------------------------------------------------------
 # First-run setup: Connect a cloud provider (Agent UI)
@@ -270,22 +301,49 @@ class TestSetupConnect:
             keyring == {}
         ), "a pasted key must not be kept for a server it never reached"
 
-    def test_connect_without_the_provider_refuses_and_writes_nothing(
+    def test_connect_without_the_provider_asks_and_writes_nothing(
         self, client, users_server, keyring
     ):
         r = client.post("/api/providers/amd/connect", json={"api_key": "pasted"})
         assert r.status_code == 409
-        assert "does not change your server's setup" in r.json()["detail"]
-        assert "gaia config set lemonade_mode gaia" in r.json()["detail"]
+        detail = r.json()["detail"]
+        assert detail["status"] == "users_server_ask"
+        assert "doesn't have AMD LLM Gateway set up" in detail["message"]
         assert users_server.setup_writes() == []
+        assert GaiaConfig.load().users_server_providers == []
+        assert keyring == {}
 
-    def test_connect_with_a_keyless_provider_refuses_and_sends_no_key(
+    def test_connect_with_a_keyless_provider_asks_and_sends_no_key(
         self, client, users_server, keyring
     ):
         users_server.providers = [_provider("fireworks", key=False, models=0)]
         r = client.post("/api/providers/fireworks/connect", json={"api_key": "k"})
         assert r.status_code == 409
-        assert "LEMONADE_FIREWORKS_API_KEY" in r.json()["detail"]
+        assert r.json()["detail"]["status"] == "users_server_ask"
+        assert users_server.setup_writes() == []
+
+    def test_yes_sets_the_provider_up_and_is_remembered(
+        self, client, users_server, keyring
+    ):
+        r = client.post(
+            "/api/providers/amd/connect",
+            json={"api_key": "pasted", "allow_server_change": True},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["models_discovered"] is True
+        routes = [path for _, path, _ in users_server.setup_writes()]
+        assert routes == ["install", "cloud/auth"]
+        assert users_server.posts("install")[0]["backend"] == "cloud"
+        assert GaiaConfig.load().users_server_providers == ["amd"]
+        assert "pasted" in keyring.values()
+
+    def test_yes_for_one_provider_does_not_cover_another(
+        self, client, users_server, keyring
+    ):
+        _save(users_server_providers=["amd"])
+        r = client.post("/api/providers/fireworks/connect", json={"api_key": "k"})
+        assert r.status_code == 409
+        assert r.json()["detail"]["status"] == "users_server_ask"
         assert users_server.setup_writes() == []
 
     def test_listing_providers_hands_the_users_server_no_stored_key(
@@ -358,6 +416,28 @@ class TestChatStart:
         with pytest.raises(GatewayError, match="does not change your server's setup"):
             GatewayManager().ensure_authenticated()
         assert users_server.setup_writes() == []
+
+    def test_after_a_yes_the_kept_key_is_replayed_into_the_users_server(
+        self, users_server, keyring
+    ):
+        from gaia.llm.cloud_keys import ensure_authenticated, remember_key
+
+        _save(users_server_providers=["fireworks"])
+        remember_key("fireworks", "kept")
+        users_server.providers = [_provider("fireworks", key=False, models=0)]
+        assert ensure_authenticated("fireworks") is True
+        assert users_server.posts("cloud/auth") == [
+            {"provider": "fireworks", "api_key": "kept"}
+        ]
+
+    def test_after_a_yes_the_gateway_token_is_replayed(self, users_server, keyring):
+        from gaia.llm.gateway import GatewayManager, remember_token
+
+        _save(users_server_providers=["amd"])
+        remember_token("kept")
+        users_server.providers = [_provider("amd", key=False, models=0)]
+        assert GatewayManager().ensure_authenticated() is True
+        assert [b["provider"] for b in users_server.posts("cloud/auth")] == ["amd"]
 
     def test_control_stored_key_is_replayed_into_an_env_chosen_server(
         self, env_server, keyring

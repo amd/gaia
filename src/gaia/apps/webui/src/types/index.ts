@@ -1464,6 +1464,8 @@ export interface ConnectProviderBody {
     base_url?: string;
     auth_header_name?: string;
     auth_header_prefix?: string;
+    /** The user said yes to setting the provider up on their own Lemonade Server. */
+    allow_server_change?: boolean;
 }
 
 // ── Tool permissions (GET /api/chat/permissions) ─────────────────────────

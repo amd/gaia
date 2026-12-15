@@ -741,6 +741,8 @@ def setup_change_refusal(
         return None
     saved, route = match
     route = route.split("?", 1)[0]
+    if _allowed_provider_change(route, method, payload):
+        return None
     if route.startswith("cloud/auth"):
         return users_server_unchanged_message(saved, _SETUP_ROUTES["cloud/auth"])
     if route in _SETUP_ROUTES:
@@ -750,6 +752,36 @@ def setup_change_refusal(
     if route == "load" and isinstance(payload, dict) and payload.get("save_options"):
         return users_server_unchanged_message(saved, "save model load options")
     return None
+
+
+def _allowed_provider_change(route: str, method: str, payload: Optional[dict]) -> bool:
+    """A cloud provider registration or key the user let GAIA manage on their server."""
+    allowed = set(_config().users_server_providers)
+    if not allowed:
+        return False
+    if method.upper() == "DELETE" and route.startswith("cloud/auth/"):
+        return route[len("cloud/auth/") :] in allowed
+    if not isinstance(payload, dict) or payload.get("provider") not in allowed:
+        return False
+    if route == "cloud/auth":
+        return True
+    return route in ("install", "uninstall") and payload.get("backend") == "cloud"
+
+
+def provider_allowed_on_users_server(provider: str) -> bool:
+    """True once the user let GAIA set *provider* up on their own server."""
+    return provider in _config().users_server_providers
+
+
+def allow_provider_on_users_server(provider: str) -> None:
+    """Remember the user's yes: GAIA may register *provider* on their server."""
+    from gaia.config import GaiaConfig
+
+    def add(config) -> None:
+        if provider not in config.users_server_providers:
+            config.users_server_providers = [*config.users_server_providers, provider]
+
+    GaiaConfig.update(add)
 
 
 def is_users_server(url: str) -> bool:

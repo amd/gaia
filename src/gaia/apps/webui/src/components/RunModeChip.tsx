@@ -18,7 +18,7 @@ import { SupportTag } from './SupportTag';
 import { UntestedBackendTag } from './UntestedBackendTag';
 import { formatPrice } from './settings/cloudPrice';
 import { useT, type Translate } from '../i18n/useT';
-import { providerName, providerNotice } from '../utils/providerText';
+import { providerName, providerNotice, shownInModelMenus } from '../utils/providerText';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { MarkedText, markLtr } from './MarkedText';
 import type { ProviderInfo, ProviderModel, RunModeId, RunModesView } from '../types';
@@ -186,8 +186,7 @@ export function RunModeChip() {
             const [{ providers, lemonade_error }, modes] = await Promise.all([api.listProviders(), api.getRunModes()]);
             if (lemonade_error) throw new Error(lemonade_error);
             setView(modes);
-            // Fireworks is always offered (with "Add your key"); the gateway once registered.
-            const shown = providers.filter((p) => !p.remote || p.models_discovered || p.id === 'fireworks' || p.registered);
+            const shown = providers.filter(shownInModelMenus);
             const lists = await Promise.all(shown.map(async (provider) => {
                 if (provider.blocked) return { provider, models: [], error: t('settings.privacy.localOnlyBlocked') };
                 if (provider.remote && !provider.models_discovered) return { provider, models: [] };

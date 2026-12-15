@@ -5,6 +5,7 @@ import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Cloud, Cpu, Loader2, Plus, Trash2 } from 'lucide-react';
 import * as api from '../../services/api';
+import { ApiError } from '../../services/api';
 import * as providersApi from '../../services/providersApi';
 import { useModelStore, displayModelName, distinctModelLabels, sameModelId, syncModelAfterSettingChange } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -52,6 +53,8 @@ export function ModelSettings() {
     // The Add provider tab is open instead of a provider's card.
     const [adding, setAdding] = useState(false);
     const [confirmRemoveProvider, setConfirmRemoveProvider] = useState(false);
+    // The question before GAIA sets the provider up on the user's own Lemonade Server.
+    const [serverAsk, setServerAsk] = useState<string | null>(null);
     const setChosen = useCallback((id: ProviderId) => { setAdding(false); setChosenProvider(id); }, []);
     const [models, setModels] = useState<ProviderModel[] | null>(null);
     const [modelsError, setModelsError] = useState<string | null>(null);
@@ -145,20 +148,23 @@ export function ModelSettings() {
         setShowAllFireworksModels(false);
         setJustAdded(false);
         setConfirmRemoveProvider(false);
+        setServerAsk(null);
     }, [chosen]);
     useEffect(() => {
         if (connected) void loadModels(chosen);
         else setModels(null);
     }, [chosen, connected, loadModels]);
 
-    const connect = useCallback(async () => {
+    const connect = useCallback(async (allowServerChange = false) => {
         if (!provider) return;
         setBusy('connect');
         setNotice(null);
+        setServerAsk(null);
         try {
+            const allow = allowServerChange ? { allow_server_change: true } : {};
             const body = chosen === 'amd'
-                ? { api_key: key || undefined, ...Object.fromEntries(Object.entries(amd).filter(([, v]) => v !== '')) }
-                : { api_key: key || undefined };
+                ? { api_key: key || undefined, ...allow, ...Object.fromEntries(Object.entries(amd).filter(([, v]) => v !== '')) }
+                : { api_key: key || undefined, ...allow };
             const movedOn = () => !mounted.current || chosenRef.current !== chosen;
             const r = await api.connectProviderWaitingForOs(
                 chosen,
@@ -179,7 +185,8 @@ export function ModelSettings() {
             await loadProviders();
         } catch (err) {
             if (mounted.current && chosenRef.current === chosen) {
-                setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
+                if (err instanceof ApiError && err.reason === 'users_server_ask') setServerAsk(err.detail);
+                else setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
             }
         } finally {
             if (mounted.current) setBusy(null);
@@ -663,6 +670,17 @@ export function ModelSettings() {
                     onCancel={() => setConfirmRemoveProvider(false)}
                 >
                     <p>{t('settings.providers.removeBody', { name: provider.name })}</p>
+                </ConfirmSheet>
+            )}
+            {serverAsk && provider && (
+                <ConfirmSheet
+                    title={t('settings.key.serverAskTitle', { name: provider.name })}
+                    confirmLabel={t('settings.key.serverAskConfirm')}
+                    cancelLabel={t('settings.key.cancel')}
+                    onConfirm={() => void connect(true)}
+                    onCancel={() => setServerAsk(null)}
+                >
+                    <p><bdi>{serverAsk}</bdi></p>
                 </ConfirmSheet>
             )}
             {confirmForget && provider && (
