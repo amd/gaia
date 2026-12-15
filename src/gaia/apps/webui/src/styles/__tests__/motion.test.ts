@@ -92,6 +92,17 @@ describe('motion system', () => {
         const css = stripComments(CSS_SOURCES['/src/styles/motion.css']);
         const block = reducedRanges(css).map(([a, b]) => css.slice(a, b)).join('\n');
         expect(block).toMatch(/\.thinking-indicator\.is-live \.thinking-indicator-text\s*\{[^}]*mask-image:\s*none/);
+        expect(block).toMatch(/\.sb-row\.is-running \.sb-row-title\s*\{[^}]*mask-image:\s*none;[^}]*animation:\s*fade-cut-inline both/);
+    });
+
+    it('sweeps a chat-list title only while that chat is working', () => {
+        const css = stripComments(CSS_SOURCES['/src/styles/motion.css']);
+        const sweeping = [...css.matchAll(/([^{}]+)\{[^{}]*animation:[^;}]*statusShimmer[^}]*\}/g)].map((m) => m[1].trim());
+        expect(sweeping).toContain('.sb-row.is-running .sb-row-title');
+        expect(sweeping.filter((selector) => selector.includes('.sb-row'))).toEqual(['.sb-row.is-running .sb-row-title']);
+        // Waiting on the user and a finished turn each play once, then stop.
+        expect(css).toMatch(/\.sb-state\.is-waiting::after\s*\{[^}]*animation:\s*sbNeedsYou[^;}]*\b2\s*;/);
+        expect(css).toMatch(/\.sb-row\.is-finished\s*\{[^}]*animation:\s*spAppearWash(?![^;}]*infinite)/);
     });
 
     // Keyframe names are global: two definitions of one name and the stylesheet

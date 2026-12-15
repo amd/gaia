@@ -51,6 +51,8 @@ export interface ApiSchemas {
   ChatSpendItem: ChatSpendItem;
   ChatSpendReport: ChatSpendReport;
   ChatSpendToday: ChatSpendToday;
+  ChildSessionListResponse: ChildSessionListResponse;
+  ChildSessionResponse: ChildSessionResponse;
   CloudUsageTokens: CloudUsageTokens;
   CommandOutputResponse: CommandOutputResponse;
   CommitRequest: CommitRequest;
@@ -277,6 +279,8 @@ export interface ApiSchemas {
   QuickLink: QuickLink;
   RateCard: RateCard;
   RemoveModelRequest: RemoveModelRequest;
+  RenameSessionGroupRequest: RenameSessionGroupRequest;
+  RenameSessionGroupResponse: RenameSessionGroupResponse;
   ResourceUsage: ResourceUsage;
   RestartRequest: RestartRequest;
   RetryChoiceRequest: RetryChoiceRequest;
@@ -303,7 +307,9 @@ export interface ApiSchemas {
   SessionDetachResponse: SessionDetachResponse;
   SessionEnvironment: SessionEnvironment;
   SessionGit: SessionGit;
+  SessionGroupRequest: SessionGroupRequest;
   SessionListResponse: SessionListResponse;
+  SessionMessageRequest: SessionMessageRequest;
   SessionOutputs: SessionOutputs;
   SessionPermissionsResponse: SessionPermissionsResponse;
   SessionPinRequest: SessionPinRequest;
@@ -366,6 +372,7 @@ export interface ApiSchemas {
   SpendingModelRow: SpendingModelRow;
   SpendingReport: SpendingReport;
   StartCardView: StartCardView;
+  StartChildSessionRequest: StartChildSessionRequest;
   StartScreenResponse: StartScreenResponse;
   StartWorkingFolder: StartWorkingFolder;
   SummarizedContext: SummarizedContext;
@@ -1002,6 +1009,20 @@ export interface ChatSpendToday {
   unpriced_answers: number;
   usd: number;
   [k: string]: unknown | undefined;
+}
+export interface ChildSessionListResponse {
+  sessions: ChildSessionResponse[];
+}
+/**
+ * A started session: its state and, once a turn has ended, its report.
+ */
+export interface ChildSessionResponse {
+  id: string;
+  report?: string | null;
+  report_pending?: boolean;
+  state: string;
+  title: string;
+  working_folder?: string | null;
 }
 export interface CloudUsageTokens {
   answers: number;
@@ -3439,6 +3460,16 @@ export interface RateCard {
 export interface RemoveModelRequest {
   model_id: string;
 }
+/**
+ * Rename a group; an empty or missing ``new_name`` empties it.
+ */
+export interface RenameSessionGroupRequest {
+  name: string;
+  new_name?: string | null;
+}
+export interface RenameSessionGroupResponse {
+  changed: number;
+}
 export interface ResourceUsage {
   cpu?: CpuUsage | null;
   devices?: DeviceUsage[];
@@ -3710,6 +3741,12 @@ export interface SessionGit {
   [k: string]: unknown | undefined;
 }
 /**
+ * File a chat under a group; an empty or missing name takes it out.
+ */
+export interface SessionGroupRequest {
+  group?: string | null;
+}
+/**
  * List of sessions.
  */
 export interface SessionListResponse {
@@ -3725,6 +3762,7 @@ export interface SessionResponse {
   device?: string;
   document_ids?: string[];
   effective_model?: string | null;
+  group?: string | null;
   id: string;
   inference_description?: string | null;
   inference_provider?: string | null;
@@ -3735,13 +3773,21 @@ export interface SessionResponse {
   mail_provider?: string | null;
   message_count?: number;
   model: string;
+  parent_session_id?: string | null;
   pinned?: boolean;
   private?: boolean;
+  report_pending?: boolean;
   system_prompt?: string | null;
   title: string;
   title_is_custom?: boolean;
   unread?: boolean;
   updated_at: string;
+}
+/**
+ * A message for a started session from the session that started it.
+ */
+export interface SessionMessageRequest {
+  message: string;
 }
 /**
  * Everything the chat produced, newest first.
@@ -4488,6 +4534,14 @@ export interface StartCardView {
   skill: string;
   title: string;
   [k: string]: unknown | undefined;
+}
+/**
+ * Start a session from another session, on a brief.
+ */
+export interface StartChildSessionRequest {
+  brief: string;
+  title: string;
+  working_folder?: string | null;
 }
 /**
  * A new chat's task cards and working folder; ``skills_error`` says why there are no cards.

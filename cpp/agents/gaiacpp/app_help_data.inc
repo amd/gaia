@@ -1135,6 +1135,32 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Chatting with GAIA \342\200\272 Chats GAIA starts",
+     "On any model but the smallest (Qwen3.5 2B, Gemma 4 E2B), GAIA can start other chats for side tasks and bring their reports back. Each one sits under the chat that started it in the sidebar.",
+     "",
+     ""},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Chats GAIA starts \342\200\272 Following, stopping and tidying started chats",
+     "- **From the chat that started them**, a **Started:** row under its title lists\n"
+         "  each one with its state (a dot while it works, a check when done, a cross when\n"
+         "  it failed) and opens it on a click. If one is waiting for you, the row says so.\n"
+         "- **Open one** to read everything it did, or type into it yourself.\n"
+         "- **Rename** or **Stop** it from its row.\n"
+         "- **A permission prompt in one** puts it under **Needs you**; answer it there.\n"
+         "  A started chat never has more access than the chat that started it.\n"
+         "- **Its first message is a brief** from the chat that started it, shown as a\n"
+         "  note. Reports come back as a note too, one block per chat: its title (click\n"
+         "  to open it), how it ended, and what it said.\n"
+         "- **More than five** under one chat show as five and **Show N more**; the ones\n"
+         "  working or unread come first among the five.\n"
+         "\n"
+         "GAIA can also tidy the chat list when you ask (\"put my tax chats in a group\n"
+         "called Taxes\", \"pin this chat\", \"rename this chat to Japan trip\"). It files\n"
+         "chats into groups, pins and renames\n"
+         "them. It can't see or change a private chat other than the one you ask from.",
+     "",
+     ""},
+    {"agent_ui",
      "Chatting with GAIA \342\200\272 Long chats",
      "In a long chat, older turns can leave the model's view while they stay saved; ask GAIA to recall anything from before. Once the context window is more than half full, a meter beside the run-mode chip shows how full it is.",
      "",
@@ -1753,8 +1779,9 @@ constexpr SectionEntry kSections[] = {
          "  Skills open their tabs in Settings.\n"
          "  **Needs you** at the top holds chats waiting on a permission or a question;\n"
          "  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n"
-         "  and older. A dot on each chat says whether it is running, waiting for you, done\n"
-         "  or failed; a finished chat keeps its dot until you open it. Eval and\n"
+         "  and older. A mark on each chat says how it is doing: a dot while it runs (hollow\n"
+         "  while it waits in line), an alert mark when it waits for you, a check when it is\n"
+         "  done, a cross when it failed; a finished chat keeps its mark until you open it. Eval and\n"
          "  scheduled runs are hidden behind **Show background runs** at the end of\n"
          "  the list. To rename a chat, double-click it or click the pencil on its row;\n"
          "  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n"
@@ -1765,7 +1792,28 @@ constexpr SectionEntry kSections[] = {
          "  menu, and Delete acts at once the same way. At the bottom: where answers are generated\n"
          "  right now (the place, such as Local or Fireworks AI, above the model's name;\n"
          "  hover for the full text),\n"
-         "  notifications, mobile access and Settings. Collapse it with `Ctrl+B` (`\342\214\230B` on macOS).",
+         "  notifications, mobile access and Settings. Collapse it with `Ctrl+B` (`\342\214\230B` on macOS).\n"
+         "- **Groups:** file a chat under a group with the folder icon on its row (**Move to",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Your chats \342\200\272 The sidebar",
+     "  group** in the **\342\213\257** menu on a phone): pick a group, or **New group\342\200\246** to name\n"
+         "  one. Groups are listed by name after Pinned. Click a group's name to fold it; a\n"
+         "  folded group shows a dot while a chat inside it is working. The pencil on a\n"
+         "  group renames it and **Ungroup** takes its chats out. A pinned chat stays under\n"
+         "  Pinned and keeps its group. After a move, a rename or an ungroup, **Undo** is\n"
+         "  offered at the foot of the list for fifteen seconds. If GAIA did the filing, ask\n"
+         "  it to undo it. A folded group still shows\n"
+         "  the chat you have open.\n"
+         "- **Which chats are working:** the title of a working chat has a light band\n"
+         "  sweeping across it, so you can find the busy ones at a glance. A chat that\n"
+         "  starts waiting for you rings its dot twice, and one that finishes while you are\n"
+         "  elsewhere is highlighted once. With your system's reduce-motion setting on,\n"
+         "  nothing moves and the dots carry the state. When the list is long enough to\n"
+         "  scroll, a line at its top counts the chats working and the ones that need you;\n"
+         "  click a count to jump to the first one. With the sidebar collapsed, the same\n"
+         "  two counts show on the rail.",
      "",
      ""},
     {"agent_ui",
@@ -5154,7 +5202,38 @@ constexpr SectionEntry kSections[] = {
          "scheduled runs. Sessions are kept by the GAIA agent the TUI starts itself,\n"
          "under `~/.gaia/tui/history/`. When the agent is an installed binary that runs\n"
          "through the background service instead, it doesn't keep them yet: `/sessions`\n"
-         "and `--resume` say so rather than showing an empty list. `gaiacpp`, the Fast and light agent, doesn't keep sessions yet either: `--resume` with it stops and names Full-featured to use instead, and so does `/sessions`.",
+         "and `--resume` say so rather than showing an empty list. `gaiacpp`, the Fast and light agent, doesn't keep sessions yet either: `--resume` with it stops and names Full-featured to use instead, and so does `/sessions`.\n"
+         "\n"
+         "To keep the list in order, press `p` on a session to pin it under **Pinned** at\n"
+         "the top, and `p` again to unpin it. Press `g` to type a group name of up to 40\n"
+         "characters: the session moves under that name, groups are listed by name after\n"
+         "the pinned sessions, and an empty name takes it out of its group. A session GAIA\n"
+         "started stays with the session that started it, so pin or group that one instead.\n"
+         "A session waiting on you is listed under **Needs you** at the very top, wherever\n"
+         "it is filed, with the session that started it. The group prompt lists the groups\n"
+         "you already have.",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 Reopening a session \342\200\272 Sessions GAIA starts",
+     "On any model but Qwen3.5 2B and Gemma 4 E2B, GAIA can start other sessions for side tasks and\n"
+         "bring their reports back into your chat. Each one is listed under the session\n"
+         "that started it, with its own state, and the list refreshes every second.\n"
+         "\n"
+         "| Key | Does |\n"
+         "|---|---|\n"
+         "| `Enter` | Opens it. One that is still working asks first: `s` stops it and opens it, `k` keeps it running |\n"
+         "| `n` | Renames the selected session (any session, not only a started one) |\n"
+         "| `x` | Stops a working session this chat started |\n"
+         "\n"
+         "- **A started session's permission prompt appears in your chat**, named with\n"
+         "  the session's title, while GAIA waits for it. Nothing runs unasked.\n"
+         "- **Its first message is a brief from the session that started it**, shown as a\n"
+         "  note. Type into it like any chat once it is open.\n"
+         "- **`/sessions` typed during a turn opens when the turn ends**, like any\n"
+         "  message you queue.\n"
+         "- **Closing a chat ends the sessions it is still running.** Their transcripts\n"
+         "  stay and reopen. A turn stopped this way is listed as `done`.",
      "",
      ""},
     {"tui",

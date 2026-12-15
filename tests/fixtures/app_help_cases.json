@@ -524,6 +524,12 @@
         "sections": [
           {
             "app": "GAIA desktop app",
+            "title": "Chatting with GAIA › Chats GAIA starts › Following, stopping and tidying started chats",
+            "where": [],
+            "text_bytes": 1095
+          },
+          {
+            "app": "GAIA desktop app",
             "title": "What you can do › The app itself › Updates on your terms",
             "where": [],
             "text_bytes": 136
@@ -532,13 +538,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Your chats › The sidebar",
             "where": [],
-            "text_bytes": 1385
-          },
-          {
-            "app": "GAIA desktop app",
-            "title": "The desktop app › Updates and installing a specific version › Pinning and going back a version",
-            "where": [],
-            "text_bytes": 1341
+            "text_bytes": 1572
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. The user is in the desktop app and may have no terminal: give the way inside the app, never a command to type."
@@ -554,7 +554,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › Reopening a session",
             "where": [],
-            "text_bytes": 1446
+            "text_bytes": 1108
           },
           {
             "app": "GAIA terminal app",
@@ -580,21 +580,21 @@
         "sections": [
           {
             "app": "GAIA desktop app",
+            "title": "Chatting with GAIA › Chats GAIA starts › Following, stopping and tidying started chats",
+            "where": [],
+            "text_bytes": 1095
+          },
+          {
+            "app": "GAIA desktop app",
             "title": "Documents, files and history › Your chats › The sidebar",
             "where": [],
-            "text_bytes": 1385
+            "text_bytes": 1572
           },
           {
             "app": "GAIA desktop app",
             "title": "What you can do › The app itself › Updates on your terms",
             "where": [],
             "text_bytes": 136
-          },
-          {
-            "app": "GAIA desktop app",
-            "title": "The desktop app › Updates and installing a specific version › Pinning and going back a version",
-            "where": [],
-            "text_bytes": 1341
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -746,17 +746,17 @@
           },
           {
             "app": "GAIA terminal app",
+            "title": "Terminal UI › Reopening a session › Sessions GAIA starts",
+            "where": [],
+            "text_bytes": 1026
+          },
+          {
+            "app": "GAIA terminal app",
             "title": "Terminal UI › Which agent program answers › Getting gaiacpp",
             "where": [
               "Settings › Agent & model"
             ],
             "text_bytes": 965
-          },
-          {
-            "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
-            "where": [],
-            "text_bytes": 1320
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -775,18 +775,16 @@
             "text_bytes": 1446
           },
           {
+            "app": "GAIA terminal app",
+            "title": "Terminal UI › Reopening a session › Sessions GAIA starts",
+            "where": [],
+            "text_bytes": 1026
+          },
+          {
             "app": "GAIA desktop app",
             "title": "Documents, files and history › The document pane › Writing, editing and reopening a document",
             "where": [],
             "text_bytes": 1386
-          },
-          {
-            "app": "GAIA terminal app",
-            "title": "Terminal UI › Which agent program answers › Getting gaiacpp",
-            "where": [
-              "Settings › Agent & model"
-            ],
-            "text_bytes": 965
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -1136,9 +1134,9 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › When GAIA asks permission",
+            "title": "Terminal UI › Reopening a session › Sessions GAIA starts",
             "where": [],
-            "text_bytes": 1497
+            "text_bytes": 1026
           },
           {
             "app": "GAIA terminal app",

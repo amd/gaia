@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Message } from '../types';
+import { isSessionNote } from './sessionNotes';
 
 interface KeyLike {
     key: string;
@@ -20,10 +21,10 @@ export function isEditLastKey(e: KeyLike, value: string): boolean {
         && value === '';
 }
 
-/** The user's most recent message, the one Up-arrow edits. */
+/** The user's most recent message, the one Up-arrow edits; notes from other sessions are skipped. */
 export function lastSentMessage(messages: readonly Message[]): Message | undefined {
     for (let i = messages.length - 1; i >= 0; i--) {
-        if (messages[i].role === 'user') return messages[i];
+        if (messages[i].role === 'user' && !isSessionNote(messages[i].content)) return messages[i];
     }
     return undefined;
 }

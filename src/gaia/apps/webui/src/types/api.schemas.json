@@ -2045,6 +2045,73 @@
     "title": "ChatSpendToday",
     "type": "object"
   },
+  "ChildSessionListResponse": {
+    "properties": {
+      "sessions": {
+        "items": {
+          "$ref": "#/components/schemas/ChildSessionResponse"
+        },
+        "title": "Sessions",
+        "type": "array"
+      }
+    },
+    "required": [
+      "sessions"
+    ],
+    "title": "ChildSessionListResponse",
+    "type": "object"
+  },
+  "ChildSessionResponse": {
+    "description": "A started session: its state and, once a turn has ended, its report.",
+    "properties": {
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "report": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Report"
+      },
+      "report_pending": {
+        "default": false,
+        "title": "Report Pending",
+        "type": "boolean"
+      },
+      "state": {
+        "title": "State",
+        "type": "string"
+      },
+      "title": {
+        "title": "Title",
+        "type": "string"
+      },
+      "working_folder": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Working Folder"
+      }
+    },
+    "required": [
+      "id",
+      "title",
+      "state"
+    ],
+    "title": "ChildSessionResponse",
+    "type": "object"
+  },
   "CloudUsageTokens": {
     "properties": {
       "answers": {
@@ -12702,6 +12769,44 @@
     "title": "RemoveModelRequest",
     "type": "object"
   },
+  "RenameSessionGroupRequest": {
+    "description": "Rename a group; an empty or missing ``new_name`` empties it.",
+    "properties": {
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "new_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "New Name"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "title": "RenameSessionGroupRequest",
+    "type": "object"
+  },
+  "RenameSessionGroupResponse": {
+    "properties": {
+      "changed": {
+        "title": "Changed",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "changed"
+    ],
+    "title": "RenameSessionGroupResponse",
+    "type": "object"
+  },
   "ResourceUsage": {
     "properties": {
       "cpu": {
@@ -13676,6 +13781,24 @@
     "title": "SessionGit",
     "type": "object"
   },
+  "SessionGroupRequest": {
+    "description": "File a chat under a group; an empty or missing name takes it out.",
+    "properties": {
+      "group": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Group"
+      }
+    },
+    "title": "SessionGroupRequest",
+    "type": "object"
+  },
   "SessionListResponse": {
     "description": "List of sessions.",
     "properties": {
@@ -13696,6 +13819,20 @@
       "total"
     ],
     "title": "SessionListResponse",
+    "type": "object"
+  },
+  "SessionMessageRequest": {
+    "description": "A message for a started session from the session that started it.",
+    "properties": {
+      "message": {
+        "title": "Message",
+        "type": "string"
+      }
+    },
+    "required": [
+      "message"
+    ],
+    "title": "SessionMessageRequest",
     "type": "object"
   },
   "SessionOutputs": {
@@ -13804,6 +13941,17 @@
         ],
         "title": "Effective Model"
       },
+      "group": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Group"
+      },
       "id": {
         "title": "Id",
         "type": "string"
@@ -13888,6 +14036,17 @@
         "title": "Model",
         "type": "string"
       },
+      "parent_session_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Parent Session Id"
+      },
       "pinned": {
         "default": false,
         "title": "Pinned",
@@ -13896,6 +14055,11 @@
       "private": {
         "default": false,
         "title": "Private",
+        "type": "boolean"
+      },
+      "report_pending": {
+        "default": false,
+        "title": "Report Pending",
         "type": "boolean"
       },
       "system_prompt": {
@@ -17809,6 +17973,37 @@
       "needs_input"
     ],
     "title": "StartCardView",
+    "type": "object"
+  },
+  "StartChildSessionRequest": {
+    "description": "Start a session from another session, on a brief.",
+    "properties": {
+      "brief": {
+        "title": "Brief",
+        "type": "string"
+      },
+      "title": {
+        "maxLength": 200,
+        "title": "Title",
+        "type": "string"
+      },
+      "working_folder": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Working Folder"
+      }
+    },
+    "required": [
+      "title",
+      "brief"
+    ],
+    "title": "StartChildSessionRequest",
     "type": "object"
   },
   "StartScreenResponse": {

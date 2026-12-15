@@ -3,7 +3,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { Copy, Hash, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import { Copy, FolderInput, Hash, Pencil, Pin, PinOff, Square, Trash2 } from 'lucide-react';
 import { useEscapeLayer } from '../hooks/useEscapeToClose';
 import { useT } from '../i18n/useT';
 import type { Session } from '../types';
@@ -18,6 +18,12 @@ interface SessionRowMenuItemsProps {
     onCopyId: () => void;
     onCopyTitle: () => void;
     onDelete: () => void;
+    /** Set while a started session's turn can be stopped. */
+    onStop?: () => void;
+    /** Set on a session that can be filed under a group. */
+    onMoveToGroup?: () => void;
+    /** False for a started session, which stays under the one that started it. */
+    pinnable?: boolean;
 }
 
 export function SessionRowMenuItems({
@@ -28,6 +34,9 @@ export function SessionRowMenuItems({
     onCopyId,
     onCopyTitle,
     onDelete,
+    onStop,
+    onMoveToGroup,
+    pinnable = true,
 }: SessionRowMenuItemsProps) {
     const t = useT();
     const iconSize = variant === 'popover' ? 15 : 14;
@@ -39,10 +48,24 @@ export function SessionRowMenuItems({
                 <Pencil size={iconSize} aria-hidden="true" />
                 <span>{t('row.rename')}</span>
             </button>
-            <button type="button" role={itemRole} className="popover-item" onClick={onPin}>
-                {session.pinned ? <PinOff size={iconSize} aria-hidden="true" /> : <Pin size={iconSize} aria-hidden="true" />}
-                <span>{session.pinned ? t('row.unpin') : t('row.pin')}</span>
-            </button>
+            {onStop && (
+                <button type="button" role={itemRole} className="popover-item" onClick={onStop}>
+                    <Square size={iconSize} aria-hidden="true" />
+                    <span>{t('row.stop')}</span>
+                </button>
+            )}
+            {onMoveToGroup && (
+                <button type="button" role={itemRole} className="popover-item" onClick={onMoveToGroup}>
+                    <FolderInput size={iconSize} aria-hidden="true" />
+                    <span>{t('group.moveTo')}</span>
+                </button>
+            )}
+            {pinnable && (
+                <button type="button" role={itemRole} className="popover-item" onClick={onPin}>
+                    {session.pinned ? <PinOff size={iconSize} aria-hidden="true" /> : <Pin size={iconSize} aria-hidden="true" />}
+                    <span>{session.pinned ? t('row.unpin') : t('row.pin')}</span>
+                </button>
+            )}
             <div className="popover-divider" role="separator" />
             <button
                 type="button"
@@ -87,6 +110,8 @@ interface SessionContextMenuProps {
     onCopyId: () => void;
     onCopyTitle: () => void;
     onDelete: () => void;
+    onStop?: () => void;
+    pinnable?: boolean;
 }
 
 export function SessionContextMenu({
@@ -100,6 +125,8 @@ export function SessionContextMenu({
     onCopyId,
     onCopyTitle,
     onDelete,
+    onStop,
+    pinnable,
 }: SessionContextMenuProps) {
     const t = useT();
     const menuRef = useRef<HTMLDivElement>(null);
@@ -207,6 +234,8 @@ export function SessionContextMenu({
                 onCopyId={onCopyId}
                 onCopyTitle={onCopyTitle}
                 onDelete={onDelete}
+                onStop={onStop}
+                pinnable={pinnable}
             />
         </div>,
         document.body,

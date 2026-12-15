@@ -198,7 +198,12 @@ def test_a_crash_outside_the_turn_leaves_the_session_failed(tmp_path, monkeypatc
 
 def test_the_index_layout_matches_the_wire_contract():
     contract = json.loads(WIRE.read_text(encoding="utf-8"))["session_index"]
-    assert contract["argv"] == ["--history-file", "--session-kind"]
+    assert contract["argv"] == [
+        "--history-file",
+        "--session-kind",
+        "--parent-session",
+        "--session-title",
+    ]
     assert contract["version"] == session_index.INDEX_VERSION
     assert contract["statuses"] == list(session_index.STATUSES)
     assert contract["default_kind"] == session_index.KIND_CHAT
@@ -339,3 +344,196 @@ def test_a_lock_held_for_an_instant_is_waited_out(tmp_path, monkeypatch):
     reopened = SessionIndex(str(path), "chat")
     assert calls, "the lock was free on the first try; the test proved nothing"
     reopened.closed()
+
+
+# ── Parent link and given titles ─────────────────────────────────────────
+
+
+def test_a_started_session_records_its_parent_and_keeps_its_given_title(tmp_path):
+    index = SessionIndex(
+        str(tmp_path / "5e550001.sqlite3"), "chat", "5e55000a", "Count files"
+    )
+    index.turn_started("a long brief that would otherwise become the title")
+
+    meta = _meta(index)
+    assert meta["parent"] == "5e55000a"
+    assert meta["title"] == "Count files" and meta["title_custom"] is True
+
+
+def test_a_session_the_user_started_has_no_parent_and_a_question_title(tmp_path):
+    index = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    index.turn_started("what is in this folder?")
+
+    meta = _meta(index)
+    assert meta["parent"] == "" and meta["title_custom"] is False
+    assert meta["title"] == "what is in this folder?"
+
+
+def test_reopening_keeps_the_parent_and_the_given_title(tmp_path):
+    path = str(tmp_path / "5e550001.sqlite3")
+    first = SessionIndex(path, "chat", "5e55000a", "Count files")
+    first.turn_started("q")
+    first.observe({"type": "final", "answer": "a"})
+    first.closed()
+
+    # The TUI reopens it with neither flag.
+    again = SessionIndex(path, "chat")
+
+    assert again.meta["parent"] == "5e55000a"
+    assert again.meta["title"] == "Count files" and again.meta["title_custom"] is True
+    again.closed()
+
+
+def test_an_index_written_before_these_fields_reopens_with_defaults(tmp_path):
+    path = tmp_path / "5e550001.sqlite3"
+    path.with_suffix(".json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "id": "5e550001",
+                "title": "old",
+                "kind": "chat",
+                "status": "done",
+                "created_at": 1.0,
+                "updated_at": 1.0,
+                "pid": 0,
+                "turns": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    index = SessionIndex(str(path), "chat")
+
+    assert index.meta["parent"] == "" and index.meta["title_custom"] is False
+    assert index.meta["title"] == "old" and index.meta["turns"] == 2
+    index.closed()
+
+
+def test_rename_from_another_process_survives_the_owners_next_save(tmp_path):
+    owner = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    owner.turn_started("first question")
+
+    session_index.rename_session(tmp_path, "5e550001", "  Parser   comparison ")
+    owner.observe({"type": "final", "answer": "a"})
+
+    meta = _meta(owner)
+    assert meta["title"] == "Parser comparison" and meta["title_custom"] is True
+    assert meta["status"] == "done" and meta["turns"] == 1
+
+
+def test_renaming_its_own_session_and_clearing_keeps_the_given_title(tmp_path):
+    index = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    index.turn_started("first question")
+    index.rename("My notes")
+    index.cleared()
+
+    assert _meta(index)["title"] == "My notes"
+
+
+@pytest.mark.parametrize(
+    "session_id,title,fragment",
+    [
+        ("5e550001", "   ", "cannot be empty"),
+        ("5e5500ff", "Name", "no session 5e5500ff is listed"),
+        ("../etc/passwd", "Name", "is not a session id"),
+    ],
+)
+def test_a_rename_that_cannot_apply_raises(tmp_path, session_id, title, fragment):
+    index = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    index.turn_started("q")
+
+    with pytest.raises(ValueError, match=fragment):
+        session_index.rename_session(tmp_path, session_id, title)
+
+
+def test_filing_from_another_process_survives_the_owners_next_save(tmp_path):
+    owner = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    owner.turn_started("first question")
+    before = _meta(owner)["updated_at"]
+
+    session_index.file_session(tmp_path, "5e550001", group="  Home   admin ")
+    session_index.file_session(tmp_path, "5e550001", pinned=True)
+    filed = session_index.read_meta(tmp_path, "5e550001")
+    assert filed["group"] == "Home admin" and filed["pinned"] is True
+    assert filed["updated_at"] == before
+
+    owner.observe({"type": "final", "answer": "a"})
+    meta = _meta(owner)
+    assert meta["group"] == "Home admin" and meta["pinned"] is True
+    assert meta["status"] == "done"
+
+    session_index.file_session(tmp_path, "5e550001", group="")
+    owner.turn_started("second question")
+    assert _meta(owner)["group"] == "" and _meta(owner)["pinned"] is True
+
+
+def test_the_owner_files_itself_without_moving_in_the_list(tmp_path):
+    index = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    index.file(pinned=True)
+    assert not index.meta_path.exists()
+
+    index.turn_started("q")
+    before = _meta(index)["updated_at"]
+    assert _meta(index)["pinned"] is True
+
+    index.file(group="  Home   admin ")
+    meta = _meta(index)
+    assert meta["group"] == "Home admin" and meta["pinned"] is True
+    assert meta["updated_at"] == before and meta["status"] == "running"
+
+
+def test_a_group_keeps_its_spelling_whatever_case_is_typed(tmp_path):
+    first = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    second = SessionIndex(str(tmp_path / "5e550002.sqlite3"), "chat")
+    first.turn_started("q")
+    second.turn_started("q")
+
+    session_index.file_session(tmp_path, "5e550001", group="Work")
+    session_index.file_session(tmp_path, "5e550002", group="work")
+    assert session_index.read_meta(tmp_path, "5e550002")["group"] == "Work"
+
+    second.file(group="WORK")
+    assert _meta(second)["group"] == "Work"
+    first.closed()
+    second.closed()
+
+
+def test_a_listing_remembers_the_folder_a_started_session_works_in(tmp_path):
+    session_index.create_listing(
+        tmp_path, "5e550002", "chat", "5e550001", "Kid", "/repo/pkg"
+    )
+    assert session_index.read_meta(tmp_path, "5e550002")["folder"] == "/repo/pkg"
+
+    owner = SessionIndex(str(tmp_path / "5e550002.sqlite3"), "chat", "5e550001", "Kid")
+    owner.turn_started("q")
+    assert _meta(owner)["folder"] == "/repo/pkg"
+    owner.closed()
+
+
+def test_a_new_listing_is_in_no_group_and_not_pinned(tmp_path):
+    index = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    index.turn_started("q")
+
+    assert _meta(index)["group"] == "" and _meta(index)["pinned"] is False
+
+
+def test_a_started_session_or_an_unknown_one_cannot_be_filed(tmp_path):
+    session_index.create_listing(tmp_path, "5e550002", "chat", "5e550001", "Kid")
+
+    with pytest.raises(ValueError, match="started by another session"):
+        session_index.file_session(tmp_path, "5e550002", pinned=True)
+    with pytest.raises(ValueError, match="no session 5e5500ff is listed"):
+        session_index.file_session(tmp_path, "5e5500ff", group="X")
+    with pytest.raises(ValueError, match="is not a session id"):
+        session_index.file_session(tmp_path, "../x", group="X")
+    assert session_index.read_meta(tmp_path, "5e550002")["pinned"] is False
+
+
+def test_read_all_skips_files_that_are_not_session_listings(tmp_path):
+    index = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    index.turn_started("q")
+    (tmp_path / "notes.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "5e550002.json").write_text("not json", encoding="utf-8")
+
+    assert [m["id"] for m in session_index.read_all(tmp_path)] == ["5e550001"]

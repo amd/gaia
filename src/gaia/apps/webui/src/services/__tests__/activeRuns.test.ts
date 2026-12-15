@@ -112,3 +112,58 @@ describe('active-runs poll', () => {
         expect(mockedApi.getActiveRuns).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('a chat the list has not seen yet', () => {
+    const known = (...ids: string[]) => ids.map((id) => ({
+        id, title: id, created_at: '2026-11-28T09:00:00Z', updated_at: '2026-11-28T09:00:00Z', model: '',
+        system_prompt: null, message_count: 0, document_ids: [],
+    }));
+
+    beforeEach(() => useChatStore.setState({ sessions: known('a') }));
+
+    it('reloads the chat list once for a running chat it lacks, not on every poll', async () => {
+        const reload = vi.fn(async () => {});
+        mockedApi.getActiveRuns.mockResolvedValue({ session_ids: ['a', 'new'], queued: [], awaiting_user: {} });
+        stop = startActiveRunsPoll({ onUnknownSession: reload });
+        await advance(0);
+        expect(reload).toHaveBeenCalledTimes(1);
+        await advance(BUSY_INTERVAL_MS * 5);
+        expect(mockedApi.getActiveRuns.mock.calls.length).toBeGreaterThanOrEqual(5);
+        expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks again for the next new one, queued or waiting on the user', async () => {
+        const reload = vi.fn(async () => {});
+        mockedApi.getActiveRuns.mockResolvedValue({ session_ids: ['a'], queued: ['q'], awaiting_user: {} });
+        stop = startActiveRunsPoll({ onUnknownSession: reload });
+        await advance(0);
+        expect(reload).toHaveBeenCalledTimes(1);
+        mockedApi.getActiveRuns.mockResolvedValue({ session_ids: ['a'], queued: ['q'], awaiting_user: { w: 'permission' } });
+        await advance(BUSY_INTERVAL_MS);
+        expect(reload).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not reload while every running chat is known', async () => {
+        const reload = vi.fn(async () => {});
+        useChatStore.setState({ sessions: known('a', 'b') });
+        mockedApi.getActiveRuns.mockResolvedValue({ session_ids: ['a'], queued: ['b'], awaiting_user: { a: 'permission' } });
+        stop = startActiveRunsPoll({ onUnknownSession: reload });
+        await advance(0);
+        await advance(BUSY_INTERVAL_MS * 3);
+        expect(reload).not.toHaveBeenCalled();
+    });
+
+    it('waits for a reload in flight before asking again', async () => {
+        let finish: () => void = () => {};
+        const reload = vi.fn(() => new Promise<void>((done) => { finish = done; }));
+        mockedApi.getActiveRuns.mockResolvedValue({ session_ids: ['n1'], queued: [], awaiting_user: {} });
+        stop = startActiveRunsPoll({ onUnknownSession: reload });
+        await advance(0);
+        mockedApi.getActiveRuns.mockResolvedValue({ session_ids: ['n1', 'n2'], queued: [], awaiting_user: {} });
+        await advance(BUSY_INTERVAL_MS * 2);
+        expect(reload).toHaveBeenCalledTimes(1);
+        finish();
+        await advance(BUSY_INTERVAL_MS);
+        expect(reload).toHaveBeenCalledTimes(2);
+    });
+});
