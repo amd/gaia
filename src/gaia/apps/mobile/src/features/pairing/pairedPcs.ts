@@ -1,10 +1,15 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
 
 import { normalizeBaseUrl } from '@/api/http';
-import { useConnectionStore } from '@/state/connection';
+import { dropAllTurns } from '@/data';
+import { useChatAlertBannerStore } from '@/state/chatAlertBanner';
+import { resetChatRuns } from '@/state/chatRuns';
+import { pcOf, useConnectionStore } from '@/state/connection';
+import { clearNotifications } from '@/state/notifications';
 
 import { getPairingService } from './registry';
 import type { PairedPc } from './service';
@@ -22,9 +27,21 @@ export function isCurrentPc(pc: PairedPc, baseUrl: string | undefined): boolean 
     return !!baseUrl && normalizeBaseUrl(pc.connection.baseUrl) === normalizeBaseUrl(baseUrl);
 }
 
-// Chats, skills and the rest belong to the PC that was in use.
-function dropPcData(queryClient: QueryClient) {
-    queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'pairing' });
+/** Chats, notifications and the rest belong to the PC they came from, so none outlive a change of PC, whatever changed it. */
+export function useDropPcDataOnChange(): void {
+    const queryClient = useQueryClient();
+    useEffect(
+        () =>
+            useConnectionStore.subscribe((state, prev) => {
+                if (pcOf(state.connection) === pcOf(prev.connection)) return;
+                queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'pairing' });
+                dropAllTurns();
+                resetChatRuns();
+                useChatAlertBannerStore.getState().dismiss();
+                clearNotifications();
+            }),
+        [queryClient],
+    );
 }
 
 export function useUsePc() {
@@ -34,29 +51,23 @@ export function useUsePc() {
             await getPairingService().use(pc.id);
             useConnectionStore.getState().setConnection(pc.connection);
         },
-        onSuccess: () => {
-            dropPcData(queryClient);
-            return queryClient.invalidateQueries({ queryKey: PCS_KEY });
-        },
+        onSuccess: () => queryClient.invalidateQueries({ queryKey: PCS_KEY }),
     });
 }
 
-/** Forgetting the PC in use leaves no connection, so the app returns to the welcome screen. */
+/** Forgetting the PC in use moves to another paired PC; with none left the app returns to the welcome screen. */
 export function useForgetPc() {
     const queryClient = useQueryClient();
     return useMutation({
         mutationFn: async (pc: PairedPc) => {
             await getPairingService().forget(pc.id);
-            if (isCurrentPc(pc, useConnectionStore.getState().connection?.baseUrl)) {
-                useConnectionStore.getState().clearConnection();
-                dropPcData(queryClient);
-            }
+            if (isCurrentPc(pc, useConnectionStore.getState().connection?.baseUrl)) useConnectionStore.getState().clearConnection();
         },
         onSuccess: () => queryClient.invalidateQueries({ queryKey: PCS_KEY }),
     });
 }
 
-/** After a pin mismatch: forget the PC in use, which sends the app back to the welcome screen. */
+/** After a pin mismatch: forget the PC in use, as `useForgetPc` does. */
 export function usePairAgain() {
     const forget = useForgetPc();
     return useMutation({

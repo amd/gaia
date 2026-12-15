@@ -7,6 +7,7 @@ import { Platform } from 'react-native';
 import { useConnectionStore } from '@/state/connection';
 import { Screen, Spinner, Stack } from '@/ui';
 
+import { useDropPcDataOnChange } from './pairedPcs';
 import { PairingFlow } from './PairingFlow';
 
 /**
@@ -17,6 +18,7 @@ import { PairingFlow } from './PairingFlow';
 export function PairingGate({ children }: { children: ReactNode }) {
     const connected = useConnectionStore((s) => s.connection !== null);
     const restored = useConnectionStore((s) => s.restored);
+    useDropPcDataOnChange();
     // A browser can't pin a certificate: the web build uses the same-origin or seeded connection.
     if (Platform.OS === 'web') return <>{children}</>;
     // Paired, not reachable: an unreachable PC is the connection banner's to show, never a reason to re-pair.

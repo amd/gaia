@@ -77,8 +77,9 @@ PC. The simulator must reach the PC's home-network address, so run both on the s
 - **Running chats.** `state/chatRuns.ts` merges the PC's list of running chats (`GET /api/chat/active`,
   polled by `AppPolls.tsx`) with the turns this phone follows. The drawer's dots and
   `ChatAlertFeed.tsx` read only that, so a chat in both raises one alert.
-- **Multiple PCs.** `pairedPcs.ts` and `PairedPcsScreen.tsx` keep several paired PCs. A pairing
-  code may name home-network addresses only; the rules are in `homeNetwork.ts`, with a Swift twin
+- **Multiple PCs.** `pairedPcs.ts` and `PairedPcsScreen.tsx` keep several paired PCs. Whenever
+  the PC in use changes, `useDropPcDataOnChange` drops everything the last one sent; add any new per-PC
+  store to it. A pairing code may name home-network addresses only; the rules are in `homeNetwork.ts`, with a Swift twin
   in `HomeNetwork.swift`.
 
 ## Strings, Arabic and design rules
