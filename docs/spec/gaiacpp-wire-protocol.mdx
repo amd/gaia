@@ -49,7 +49,7 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 
 | Field | Meaning |
 |---|---|
-| `status`, `is_error` | The turn's [status](#how-a-turn-ends); `is_error` is true for anything but `success` |
+| `status`, `is_error` | The turn's [status](#how-a-turn-ends); `is_error` is true for anything but `success`, except a caveated answer (`caveats_only`) |
 | `error_kind` | Why the run failed, for a caller to branch on instead of matching `result`: `model_unreachable`, `model_missing`, `auth`, `refused`, `limit`, `cancelled`, `setup` or `task_failed` ([what each means](/cpp/gaia-agent#headless-runs)); `null` when `is_error` is false |
 | `result` | The answer, or the reason it failed |
 | `model` | The model id the run used |
@@ -57,6 +57,7 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 | `num_llm_calls` | Requests to the model, a closing answer after the step limit included |
 | `num_tool_calls` | Tools run; a `delegate_task` call counts once |
 | `tool_errors`, `error_count` | Tool calls that failed |
+| `llm_retries`, `rate_limited` | Attempts made again after a transient model failure, and how many of those followed an HTTP 429; helpers' included |
 | `input_tokens`, `cached_tokens`, `output_tokens` | Summed over every request, helpers' included; 0 when the server reports none |
 | `peak_context_tokens` | The largest single request, prompt plus reply |
 | `cleared_tool_results`, `cleared_tool_tokens` | Older tool results cleared from the request at the head of a step, before the window filled, and the tokens that freed (estimated); 0 when none. Results shortened after an overflow, and earlier turns' results stubbed at the end of a turn, are not counted |
@@ -64,6 +65,7 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 | `duration_s`, `cpu_s`, `peak_rss_mb` | Wall time, CPU time and peak memory of the gaiacpp process alone |
 | `max_steps`, `step_limit_reached` | The step limit (`null` for none) and whether it ended the turn |
 | `stop_reason` | Only when something ended the turn early, such as `time_limit_reached` or `token_limit_reached` (see [How a turn ends](#how-a-turn-ends)) |
+| `caveats_only` | Only when true: the turn finished, but the answer carries an "I couldn't confirm all of this:" caveat. `status` is `incomplete`, `is_error` is false and the exit code is 0 |
 | `usage` | The server's usage object |
 | `helpers` | Only when helpers ran: `runs`, `ok`, `partial`, `failed`, `width`, their token share, `wall_s` |
 | `session_id` | The saved session, for `--resume`. Absent with `--no-session-persistence` |
