@@ -179,6 +179,30 @@ TEST_F(FileToolsTest, FileRead_AWindows1252FileIsDecoded) {
     EXPECT_NE(tool.callback({{"path", undefined}}).value("error", "").find("legacy encoding"), std::string::npos);
 }
 
+// file_edit adds ASCII to a Windows-1252 file but refuses text that would land as UTF-8 inside it.
+TEST_F(FileToolsTest, FileEdit_AWindows1252FileTakesOnlyAsciiText) {
+    const std::string raw = "Caf\xE9 cr\xE8me, price 12\n";
+    const std::string menu = writeFile("menu_edit.txt", raw);
+    ASSERT_FALSE(FileIOTools::fileRead().callback({{"path", menu}}).contains("error"));
+    const json refused =
+        FileIOTools::fileEdit().callback({{"path", menu}, {"old_string", "price"}, {"new_string", "prix \xC3\xA0"}});
+    EXPECT_NE(refused.value("error", "").find("legacy encoding"), std::string::npos) << refused.dump();
+    EXPECT_EQ(readFile(menu), raw) << "a refused edit leaves the file as it was";
+    const json edited =
+        FileIOTools::fileEdit().callback({{"path", menu}, {"old_string", "price"}, {"new_string", "cost"}});
+    EXPECT_FALSE(edited.contains("error")) << edited.dump();
+    EXPECT_EQ(readFile(menu), "Caf\xE9 cr\xE8me, cost 12\n");
+}
+
+// The text a helper's quotes are checked against is decoded the way file_read shows it.
+TEST(DecodeLegacyText, DecodesWhatFileReadDecodes) {
+    EXPECT_EQ(decodeLegacyText("Caf\xE9 cr\xE8me\n"), "Caf\xC3\xA9 cr\xC3\xA8me\n");
+    EXPECT_EQ(decodeLegacyText(std::string("\xFF\xFE" "A\0", 4)), "A");
+    EXPECT_EQ(decodeLegacyText("plain text\n"), "plain text\n");
+    const std::string russian = "\xcf\xf0\xe8\xe2\xe5\xf2 \xec\xe8\xf0\n";
+    EXPECT_EQ(decodeLegacyText(russian), russian) << "other code pages are left as they are";
+}
+
 TEST_F(FileToolsTest, FileRead_ACsvComesWithItsTotals) {
     ToolInfo tool = FileIOTools::fileRead();
     const std::string messy = writeFile(

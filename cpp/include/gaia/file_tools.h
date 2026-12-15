@@ -25,6 +25,9 @@ GAIA_API TextKind textKind(const std::string& head);
 /// UTF-16 text as UTF-8; the byte order comes from the mark, else from which bytes are NUL.
 GAIA_API std::string utf16ToUtf8(const std::string& raw);
 
+/// Text as file_read shows it: UTF-16 and Western Windows-1252 decoded to UTF-8, anything else as is.
+GAIA_API std::string decodeLegacyText(const std::string& raw);
+
 /// A path as a comparable key: the filesystem's own spelling, case-folded on Windows.
 GAIA_API std::string pathKey(const std::filesystem::path& p);
 

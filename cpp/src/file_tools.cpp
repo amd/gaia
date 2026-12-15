@@ -690,6 +690,14 @@ static std::string windows1252ToUtf8(const std::string& text) {
     return out;
 }
 
+std::string decodeLegacyText(const std::string& raw) {
+    const std::string head = raw.substr(0, 8192);
+    const TextKind kind = textKind(head);
+    if (kind == TextKind::Utf16) return utf16ToUtf8(raw);
+    if (kind == TextKind::LegacyEncoding && looksLikeWindows1252(head)) return windows1252ToUtf8(raw);
+    return raw;
+}
+
 /// Rewrites bytes that are not UTF-8 as the Windows-1252 characters they most likely are.
 static size_t repairLegacyBytes(std::string& text) {
     std::string out;
@@ -1097,7 +1105,8 @@ json FileIOTools::doFileRead(const json& args) {
         if (crlfFile && !decodedUtf16) out["line_endings"] = "crlf";
         if (decodedWindows1252) {
             out["note"] = "This file is Windows-1252 text; the content shown is decoded. A program that opens it "
-                          "must name the encoding (Python: encoding='cp1252'), and file_edit cannot change it.";
+                          "must name the encoding (Python: encoding='cp1252'), and file_edit can change only its "
+                          "ASCII text.";
         }
         if (decodedUtf16) {
             out["note"] = "This file is UTF-16; the content shown is decoded. A program that opens it must name "
@@ -1712,6 +1721,14 @@ json FileIOTools::doFileEdit(const json& args) {
         std::string content;
         if (!readWholeFile(path, content)) {
             return json{{"error", "Cannot open file: " + path}};
+        }
+        // Non-ASCII text would land as UTF-8 inside a legacy-encoded file, leaving it in two encodings.
+        const bool nonAsciiEdit = std::any_of(newStr.begin(), newStr.end(), [](char c) { return c & 0x80; });
+        std::string probe = nonAsciiEdit ? content : std::string();
+        if (nonAsciiEdit && repairLegacyBytes(probe) > 0) {
+            return json{{"error", path + " is text in a legacy encoding (for example Windows-1252), not UTF-8, so "
+                                      "file_edit can't add non-ASCII text to it. Edit it with a program that names "
+                                      "the encoding, for example Python's open(path, encoding='cp1252')."}};
         }
 
         const LineBreaks breaks = lineBreaksOf(content);
