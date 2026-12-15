@@ -6314,11 +6314,12 @@ for (const locale of ['ar', 'en']) {
         expect(await audit(page)).toEqual([]);
     });
 
-    test(`settings automations: remove confirmation (${locale})`, async ({ page }) => {
+    test(`settings automations: remove offers Undo (${locale})`, async ({ page }) => {
         await open(page, '', locale, (p) => withAutomations(p, AUTOMATIONS));
         await openAutomations(page);
         await page.locator('.automation-card').first().locator('.btn-danger').click();
-        await expect(page.getByRole('alertdialog')).toBeVisible();
+        await expect(page.getByRole('alertdialog')).toHaveCount(0);
+        await expect(page.locator('.schedule-removed-notice')).toBeVisible();
         await shot(page, `automations-${locale}-remove`);
         expect(await audit(page)).toEqual([]);
     });
