@@ -66,7 +66,8 @@ TEST(GoalCommandTest, LeavesLookAlikesInTheCondition) {
 TEST(GoalCommandTest, SaysWhatIsWrong) {
     for (const char* bad : {"--check \"x\"", "a --check", "a --check \"\"", "a --max-rounds 0", "a --max-rounds x",
                             "a --max-rounds 99999999999999", "a --max-rounds", "a --check ruff format --check .",
-                            "a --check npm test", "a --check ruff --check-only", "a --check --max-rounds 5",
+                            "a --check npm test", "a --check npm test\n--check make", "a --check ruff --check-only",
+                            "a --check --max-rounds 5",
                             "a --check \"npm test"}) {
         const auto cmd = parseGoalCommand(bad);
         EXPECT_EQ(cmd.kind, Kind::Invalid) << bad;

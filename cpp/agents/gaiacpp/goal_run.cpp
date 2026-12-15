@@ -282,8 +282,9 @@ GoalCommand parseGoalCommand(const std::string& args) {
             }
             // A guess at where an unquoted command ends could run a different one.
             const std::string rest = trim(text.substr(at));
-            static const std::regex option_(R"(^--(check|max-rounds)(=|\s|$))");
-            if (!quoted && !rest.empty() && !std::regex_search(rest, option_)) {
+            static const std::regex option_(R"(--(check|max-rounds)(?![^=\s]))");
+            if (!quoted && !rest.empty() &&
+                !std::regex_search(rest, option_, std::regex_constants::match_continuous)) {
                 return invalid("Put the whole `--check` command in quotes, for example `--check \"npm test\"`.");
             }
             cmd.spec.checks.push_back(command);
