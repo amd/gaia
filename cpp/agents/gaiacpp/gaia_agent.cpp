@@ -5154,6 +5154,53 @@ std::set<std::string> figuresIn(const std::string& text, bool claimsOnly, bool e
     return out;
 }
 
+// Where `cargo test`, `cargo t`, `cargo +nightly --offline test` or `~/.cargo/bin/cargo nextest run`
+// starts in text (at the space, `(` or `/` before cargo), or npos. Scanned by hand: std::regex
+// recursed per character of the flags and overflowed MSVC's stack on a long line of them.
+size_t cargoTestAt(const std::string& s) {
+    const auto at = [&s](size_t k) { return k < s.size() ? static_cast<unsigned char>(s[k]) : '\0'; };
+    const auto word = [&at](size_t k) { return std::isalnum(at(k)) || at(k) == '_'; };
+    const auto space = [&at](size_t k) { return at(k) != '\0' && std::isspace(at(k)); };
+    const auto skipSpace = [&space](size_t& k) {
+        const size_t from = k;
+        while (space(k)) ++k;
+        return k > from;
+    };
+    const auto isWord = [&](size_t k, const std::string& w) {
+        return s.compare(k, w.size(), w) == 0 && !word(k + w.size()) && at(k + w.size()) != '-';
+    };
+    for (size_t k = s.find("cargo"); k != std::string::npos; k = s.find("cargo", k + 1)) {
+        if (k > 0 && !space(k - 1) && s[k - 1] != '(' && s[k - 1] != '/') continue;
+        const size_t start = k > 0 ? k - 1 : 0;
+        size_t i = k + 5;
+        if (s.compare(i, 4, ".exe") == 0) i += 4;
+        while (skipSpace(i)) {
+            if (isWord(i, "test") || isWord(i, "t")) return start;
+            if (s.compare(i, 7, "nextest") == 0) {
+                size_t j = i + 7;
+                if (skipSpace(j) && isWord(j, "run")) return start;
+                break;
+            }
+            size_t j = i + 1;
+            if (at(i) == '+') {  // +toolchain
+                while (word(j) || at(j) == '.' || at(j) == '-') ++j;
+                if (j == i + 1) break;
+            } else if (at(i) == '-') {  // -f, --flag, --flag=value
+                if (at(j) == '-') ++j;
+                if (!word(j)) break;
+                while (word(j) || at(j) == '-') ++j;
+                if (at(j) == '=' && at(j + 1) != '\0' && !space(j + 1)) {
+                    while (at(j) != '\0' && !space(j)) ++j;
+                }
+            } else {
+                break;
+            }
+            i = j;
+        }
+    }
+    return std::string::npos;
+}
+
 }  // namespace
 
 std::optional<std::string> GaiaAgent::unsavedFiguresNote(const std::string& answer, const std::string& request,
@@ -5180,10 +5227,6 @@ std::optional<std::string> GaiaAgent::unsavedFiguresNote(const std::string& answ
 
 std::optional<std::string> GaiaAgent::partialWorkspaceTestNote(
     const std::vector<CallSeen>& calls, const std::function<std::string(const std::string&)>& read) {
-    // `cargo test`, `cargo t`, `cargo +nightly --offline test`, `~/.cargo/bin/cargo nextest run`. Each
-    // flag token matches one way only, so a long line of them can't make the search blow up.
-    static const std::regex cargoTest(
-        R"((?:^|[\s(/])cargo(?:\.exe)?(?:\s+(?:\+[\w.-]+|-{1,2}\w[\w-]*(?:=\S+)?))*\s+(?:test|t|nextest\s+run)(?![\w-]))");
     static const std::regex whole(R"(\s--(?:workspace|all)(?![\w-]))");
     static const std::regex onePackage(R"(\s(?:-p|--package)(?:[\s=]+|(?=["'\w]))["']?([\w.-]+))");
     static const std::regex manifestPath(R"re(\s--manifest-path(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+)))re");
@@ -5247,9 +5290,9 @@ std::optional<std::string> GaiaAgent::partialWorkspaceTestNote(
             }
         }
         for (size_t si = 0; si < segments.size(); ++si) {
-            std::smatch at;
-            if (!std::regex_search(segments[si], at, cargoTest)) continue;
-            std::string segment = " " + segments[si].substr(static_cast<size_t>(at.position(0)));
+            const size_t at = cargoTestAt(segments[si]);
+            if (at == std::string::npos) continue;
+            std::string segment = " " + segments[si].substr(at);
             const size_t passed = segment.find(" -- ");  // what follows goes to the test binaries
             if (passed != std::string::npos) segment.resize(passed);
             if (std::regex_search(segment, whole)) {  // the whole workspace ran
