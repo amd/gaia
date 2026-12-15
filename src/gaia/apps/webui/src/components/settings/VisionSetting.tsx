@@ -41,7 +41,9 @@ export function VisionSetting() {
     const chatId = plan.chat_model?.id;
     const chat = catalog.find((e) => e.id === chatId);
     const chatReads = !!chat?.reads_images;
-    const others = catalog.filter((e) => canReadImages(e) && (!chatReads || e.id !== chatId));
+    // No second model loads beside an NPU chat model, so only offer the NPU chat model itself.
+    const onNpu = chat?.recipe === 'flm';
+    const others = catalog.filter((e) => canReadImages(e) && (!chatReads || e.id !== chatId) && (!onNpu || e.id === chatId));
     const saved = plan.vision_model ?? null;
     // GAIA's choice is saved as nothing; picking the chat model is the same choice only when GAIA trusts it.
     const value = saved && (!chatReads || saved !== chatId) ? saved : '';

@@ -69,6 +69,19 @@ describe('Reading images in Settings', () => {
         await waitFor(() => expect(select).toHaveValue(other.id));
     });
 
+    it('hides non-chat GPU vision models when chat runs on NPU, while keeping a vision-labeled NPU chat model pickable', async () => {
+        const npuChat = entry({ id: 'custom-npu-vlm-FLM', name: 'Custom NPU VLM', recipe: 'flm', roles: ['chat'], planned: true, downloaded: true, vision_label: true, gaia_model: false });
+        const p = plan([npuChat, GEMMA_ON_DISK]);
+        mockedApi.getSetupPlan.mockResolvedValue(p);
+        mockedApi.chooseSetupVisionModel.mockResolvedValue({ ...p, vision_model: npuChat.id });
+        render(<VisionSetting />);
+        const select = await screen.findByLabelText('Reading images');
+        expect(screen.getByRole('option', { name: 'Custom NPU VLM (Untested)' })).toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: /Gemma 4 E4B/ })).not.toBeInTheDocument();
+        fireEvent.change(select, { target: { value: npuChat.id } });
+        await waitFor(() => expect(mockedApi.chooseSetupVisionModel).toHaveBeenCalledWith(npuChat.id));
+    });
+
     it('shows why saving failed', async () => {
         mockedApi.getSetupPlan.mockResolvedValue(plan([QWEN_CHAT, GEMMA_ON_DISK]));
         mockedApi.chooseSetupVisionModel.mockRejectedValue(new Error('Gemma-4-E4B-it-GGUF can\'t read images.'));
