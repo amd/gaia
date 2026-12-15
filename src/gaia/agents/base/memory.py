@@ -1289,6 +1289,21 @@ def _lifted_from_tools(
     return len(lifted) >= 2 or any(ch.isdigit() for word in lifted for ch in word)
 
 
+def tool_record_entry(tool_name: str, tool_args: Any, raw: str) -> Dict[str, str]:
+    """One call of a turn's tool record, as extraction's source check reads it.
+
+    *raw* is the call's result as text, or its error. gaiacpp's calls are
+    recorded through this too (``gaia.toolhost.memory_host``), so both agents
+    cut and join them the same way.
+    """
+    cap = EXTRACTION_TOOL_RECORD_DETAIL_CHARS
+    # Slice before splitting: a multi-MB read_file result would otherwise
+    # build a million-element word list to keep a few thousand characters.
+    detail = " ".join(raw[: cap * 8].split())[:cap]
+    args = json.dumps(tool_args, default=str, ensure_ascii=False)[:cap]
+    return {"tool": tool_name, "text": f"{args}\n{detail}"}
+
+
 def _copied_from_material(
     content: str, user_input: str, material: str, prior: str = ""
 ) -> bool:
@@ -3747,16 +3762,11 @@ class MemoryMixin(ProceduralMemoryMixin):
         listing ``Agent`` ahead of ``MemoryMixin`` shadows this override, so
         its source check sees only the answer.
         """
-        cap = EXTRACTION_TOOL_RECORD_DETAIL_CHARS
         raw = error_msg if error_msg is not None else str(result)
-        # Slice before splitting: a multi-MB read_file result would otherwise
-        # build a million-element word list to keep a few thousand characters.
-        detail = " ".join(raw[: cap * 8].split())[:cap]
-        args = json.dumps(tool_args, default=str, ensure_ascii=False)[:cap]
         record = getattr(self, "_turn_tool_record", None)
         if record is None:
             record = self._turn_tool_record = []
-        record.append({"tool": tool_name, "text": f"{args}\n{detail}"})
+        record.append(tool_record_entry(tool_name, tool_args, raw))
         del record[:-EXTRACTION_TOOL_RECORD_MAX_CALLS]
 
         wide = SESSION_SOURCE_RECORD_DETAIL_CHARS

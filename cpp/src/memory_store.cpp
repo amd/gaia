@@ -403,6 +403,8 @@ void ensureSchema(Database& db) {
 
 }  // namespace
 
+std::string MemoryStore::now() { return nowIso(); }
+
 std::string MemoryStore::defaultPath() {
     // A blank override is an error, not a fallback, the way Python's
     // resolve_memory_db_path treats it: falling back would write to the user's

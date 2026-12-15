@@ -113,8 +113,7 @@ void SkillToolHost::connect(Host& host) {
     } else {
         args.insert(args.end(), {"--builtin", host.builtin});
     }
-    auto transport = std::make_unique<StdioTransport>(options_.python, std::move(args),
-                                                      std::map<std::string, std::string>{},
+    auto transport = std::make_unique<StdioTransport>(options_.python, std::move(args), options_.env,
                                                       host.timeoutSec > 0 ? host.timeoutSec : options_.timeoutSec);
     const std::string label = host.builtin.empty() ? "skill:" + host.skill.name : "builtin:" + host.builtin;
     auto client = std::make_unique<MCPClient>(label, std::move(transport));

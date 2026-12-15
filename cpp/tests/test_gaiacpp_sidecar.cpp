@@ -314,6 +314,8 @@ protected:
                 {"GAIA_MODEL_ID", std::string("mock-model")},
                 {"GAIA_CONFIRM_TIMEOUT_MS", std::nullopt},
                 {"GAIA_AUTO_APPROVE_TOOLS", std::nullopt},
+                // No tool host: memory upkeep would start a real Python after every turn.
+                {"GAIA_TOOLHOST_PYTHON", std::nullopt},
                 // Memory, skills and the default folder all live under a throwaway home.
                 {"GAIA_HOME", home},
                 {"GAIA_DAEMON_HOME", std::nullopt},

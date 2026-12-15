@@ -400,31 +400,10 @@ struct StdioTransport::Impl {
             return false;
         }
 
-        // Build merged environment block if overrides provided
-        std::string envBlock;
-        LPVOID lpEnv = nullptr;
-        if (!envVars.empty()) {
-            // Enumerate current process environment and merge overrides
-            LPCH envStrings = GetEnvironmentStrings();
-            std::map<std::string, std::string> merged;
-            if (envStrings) {
-                LPCH p = envStrings;
-                while (*p) {
-                    std::string entry(p);
-                    size_t eq = entry.find('=');
-                    if (eq != std::string::npos && eq > 0)
-                        merged[entry.substr(0, eq)] = entry.substr(eq + 1);
-                    p += strlen(p) + 1;
-                }
-                FreeEnvironmentStrings(envStrings);
-            }
-            for (const auto& kv : envVars)
-                merged[kv.first] = kv.second;
-            for (const auto& kv : merged)
-                envBlock += kv.first + "=" + kv.second + '\0';
-            envBlock += '\0';
-            lpEnv = envBlock.empty() ? nullptr : static_cast<LPVOID>(&envBlock[0]);
-        }
+        // This process's environment with the overrides over it, in UTF-16: a profile folder
+        // named in letters outside the code page (C:\Users\José) reaches the server intact.
+        std::wstring envBlock = envVars.empty() ? std::wstring() : detail::childEnvironment(envVars);
+        LPVOID lpEnv = envBlock.empty() ? nullptr : static_cast<LPVOID>(&envBlock[0]);
 
         // A bare name is resolved on PATH only: CreateProcess would look in the working folder
         // first, and it only adds .exe while npx, npm and yarn ship as .cmd files.
@@ -464,7 +443,7 @@ struct StdioTransport::Impl {
                 nullptr,
                 wideCmd.data(),
                 nullptr, nullptr,
-                TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+                TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
                 lpEnv, nullptr,
                 &si, &procInfo
             );

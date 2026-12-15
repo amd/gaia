@@ -1561,6 +1561,7 @@ int runStdio(const Cli& cli) {
         so.launchEffort = settings.launchEffort;
         so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
         so.hybrid = settings.hybrid;
+        so.memoryUpkeep = true;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
         so.historyFile = cli.historyFile;

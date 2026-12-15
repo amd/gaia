@@ -4,6 +4,7 @@
 #include "sidecar.h"
 
 #include "learning.h"
+#include "memory_upkeep.h"
 
 #include <atomic>
 #include <chrono>
@@ -704,9 +705,11 @@ public:
         std::cerr << "gaiacpp " GAIACPP_VERSION " sidecar (api " << kApiVersion << ") on http://" << opts_.host
                   << ":" << port << std::endl;
         if (opts_.learning) learnerThread_ = std::thread([this] { learnLoop(); });
+        startMemoryUpkeep();
         const auto stopLearner = [this] {
             stopLearning_ = true;
             if (learnerThread_.joinable()) learnerThread_.join();
+            if (upkeep_) upkeep_->drain(MemoryUpkeep::kExitWaitSeconds);
         };
         try {
             server_.listen_after_bind();
@@ -2647,6 +2650,7 @@ private:
                     }
                     if (!s->temporary && !run->unattended && !terminal.value("failed", false)) {
                         queueForLearning(*s, text, cfg.modelId, eraseAtStart);
+                        queueForMemory(*s, text, terminal.value("answer", ""), cfg.modelId);
                     }
                     if (hasTurns) {
                         // Before this turn the history was exactly what the UI sent, less what the turn
@@ -3014,6 +3018,43 @@ private:
         learner_.enqueue(std::move(item));
     }
 
+    // ---- memory upkeep ----
+
+    void startMemoryUpkeep() {
+        if (opts_.noMemory) return;
+        const std::string python = SkillToolHost::pythonFromEnv();
+        if (python.empty()) {
+            std::cerr << "memory: facts from finished chats are not saved: GAIA's Python tools are not installed "
+                         "here (GAIA_TOOLHOST_PYTHON is unset)"
+                      << std::endl;
+            return;
+        }
+        upkeep_ = std::make_unique<MemoryUpkeep>(python, [this] { return turnsOpen(); });
+        upkeep_->start([this] {
+            const ModelServer server = modelServer();
+            return MemoryUpkeep::Server{server.baseUrl, server.apiKey};
+        });
+    }
+
+    // Keeps a finished turn for memory upkeep: what the user said, the answer, and what its tools did.
+    void queueForMemory(Session& s, const std::string& text, const std::string& answer, const std::string& modelId) {
+        if (!upkeep_ || !s.agent || !s.agent->memoryUpkeepAllowed()) return;
+        const GaiaAgent::TurnMemoryFacts facts = s.agent->turnMemoryFacts();
+        UpkeepTurn turn;
+        turn.sessionId = s.agent->memorySessionId();
+        turn.userInput = text;
+        turn.answer = answer;
+        turn.toolCalls = facts.toolCalls;
+        turn.saidAt = facts.saidAt;
+        turn.eraseCount = facts.eraseCount;
+        turn.userForgot = facts.forgot;
+        turn.savedIds = facts.savedIds;
+        turn.folder = s.agent->workingFolder();
+        turn.modelId = modelId;
+        turn.stillAllowed = [off = s.memoryOff, kept = s.memoryPrivate] { return !off->load() && !kept->load(); };
+        upkeep_->enqueue(std::move(turn));
+    }
+
     // One reply from the chat's model, for a review. nullopt when a turn arrived and ended it.
     std::optional<std::string> askForReview(const ModelServer& server, const std::string& modelId,
                                             const std::string& system, const std::string& user,
@@ -3144,6 +3185,7 @@ private:
         }
     }
     SkillLearner learner_;
+    std::unique_ptr<MemoryUpkeep> upkeep_;
     std::thread learnerThread_;
     std::atomic<bool> stopLearning_{false};
     std::mutex announcedMu_;

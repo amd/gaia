@@ -50,6 +50,7 @@
 #include "embedded_skills.h"
 #include "path_utils.h"
 #include "learning.h"
+#include "memory_upkeep.h"
 #include "tool_search.h"
 #include "wait_condition.h"
 #include "text_util.h"
@@ -2850,8 +2851,45 @@ void GaiaAgent::onTurnEnd() {
     }
 }
 
+GaiaAgent::TurnMemoryFacts GaiaAgent::turnMemoryFacts() const {
+    std::lock_guard<std::mutex> lock(turnFactsMu_);
+    TurnMemoryFacts facts = turnFacts_;
+    facts.eraseCount = turnEraseCount_;
+    return facts;
+}
+
+bool GaiaAgent::memoryUpkeepAllowed() const {
+    return memory_ && !memoryOff() && !memoryPrivate() && !memorySessionId_.empty();
+}
+
+void GaiaAgent::noteForMemoryUpkeep(const ToolCallRecord& call) {
+    static const std::set<std::string> kMemoryTools = {
+        "remember", "recall", "update_memory", "forget", "forget_everything", "search_past_conversations"};
+    const json out = json::parse(call.output, nullptr, false);
+    const std::string status = out.is_object() ? out.value("status", "") : "";
+    std::lock_guard<std::mutex> lock(turnFactsMu_);
+    if (kMemoryTools.count(call.name) == 0) {
+        turnFacts_.toolCalls.push_back(upkeepToolCall(call.name, call.args, call.output, call.error));
+        while (turnFacts_.toolCalls.size() > MemoryUpkeep::kMaxToolCalls) {
+            turnFacts_.toolCalls.erase(turnFacts_.toolCalls.begin());
+        }
+        return;
+    }
+    if (!call.executed || !call.error.empty()) return;
+    // As gaiapy: only a forget that removed something stands in for extraction's delete.
+    if ((call.name == "forget" && status == "success") || (call.name == "forget_everything" && status == "cleared")) {
+        turnFacts_.forgot = true;
+    } else if (call.name == "remember" && status == "success" && out.contains("id") && out["id"].is_string()) {
+        turnFacts_.savedIds.push_back(out["id"].get<std::string>());
+    } else if (call.name == "update_memory" && status == "success" && call.args.is_object() &&
+               call.args.value("id", json()).is_string()) {
+        turnFacts_.savedIds.push_back(call.args["id"].get<std::string>());
+    }
+}
+
 void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
     if (!memory_ || memoryOff() || memoryPrivate() || memorySessionId_.empty()) return;
+    noteForMemoryUpkeep(call);
     if (call.name == "forget_everything") {
         // As Python's finally does: work after the wipe counts from the new erase count.
         try {
@@ -2902,6 +2940,11 @@ void GaiaAgent::onTurnStart() {
     if (!mcpNotice_.empty() && mcpNotice_ != mcpNoticeShown_) {
         console().printKeyedWarning(mcpNotice_, mcpNoticeKey_, mcpNoticeParams_);
         mcpNoticeShown_ = mcpNotice_;
+    }
+    {
+        std::lock_guard<std::mutex> lock(turnFactsMu_);
+        turnFacts_ = TurnMemoryFacts{};
+        turnFacts_.saidAt = MemoryStore::now();
     }
     turnEraseCount_.reset();
     if (memory_ && !memoryOff() && !memoryPrivate()) {

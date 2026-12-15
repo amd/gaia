@@ -1,0 +1,295 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""gaiacpp's memory upkeep, run by the Python agent's own memory code.
+
+gaiacpp decides when a job runs (after a finished turn, while nobody is in a
+turn) and whether it may (memory on, the chat not private). This host decides
+what is kept, with :class:`~gaia.agents.base.memory.MemoryMixin`'s guards, on
+the ``memory.db`` both agents share. It serves no tools.
+
+``gaia/memory/open`` opens memory once, with its startup work (the embedder,
+the vector index); gaiacpp sends it when the first turn is queued. A job is
+then two requests: ``gaia/memory/extract`` asks the model and stores no memory,
+and stops early, answering ``{"cancelled": true}``, once the file it names as
+``cancel_file`` appears (gaiacpp creates it when a user turn starts);
+``gaia/memory/apply`` writes what it proposed.
+
+No key is taken from gaiacpp: the chat client and the embedder resolve their
+servers' keys as the Python agent does, each scoped to its own server.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import threading
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+from gaia.agents.base.memory import (
+    EXTRACTION_TOOL_RECORD_MAX_CALLS,
+    MemoryMixin,
+    _ExtractionJob,
+    _is_lesson,
+    tool_record_entry,
+)
+from gaia.chat.sdk import LLMCallCancelled
+
+#: How often extract looks for its cancel file.
+_CANCEL_POLL_S = 0.1
+
+#: Proposals kept for ``apply``; one in flight is the normal case.
+_MAX_PENDING = 8
+
+
+def _string(params: Dict[str, Any], key: str, required: bool = True) -> str:
+    value = params.get(key, "")
+    if not isinstance(value, str) or (required and not value.strip()):
+        raise ValueError(f"{key} must be a non-empty string")
+    return value
+
+
+def _optional_int(params: Dict[str, Any], key: str) -> Optional[int]:
+    value = params.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{key} must be an integer")
+    return value
+
+
+def _tool_record(calls: Any) -> List[Dict[str, str]]:
+    """gaiacpp's calls as gaiapy's ``_record_tool_call`` keeps them."""
+    if calls is None:
+        return []
+    if not isinstance(calls, list):
+        raise ValueError("tool_calls must be a list")
+    record = []
+    for call in calls:
+        if not isinstance(call, dict) or not isinstance(call.get("tool"), str):
+            raise ValueError("each tool call needs a 'tool' name")
+        error = call.get("error")
+        raw = error if isinstance(error, str) and error else call.get("result", "")
+        record.append(
+            tool_record_entry(
+                call["tool"],
+                call.get("arguments", {}),
+                raw if isinstance(raw, str) else str(raw),
+            )
+        )
+    return record[-EXTRACTION_TOOL_RECORD_MAX_CALLS:]
+
+
+class _UpkeepAgent(MemoryMixin):
+    """A memory agent with no agent loop: a store, the chat's model, and one turn at a time.
+
+    Everything it keeps goes through :class:`MemoryMixin`'s own extraction and guards.
+    """
+
+    def __init__(self, model: str, base_url: str, embedder: str) -> None:
+        from gaia.chat.sdk import AgentConfig, AgentSDK
+
+        self.working_directory: Optional[str] = None
+        self._lesson_context_cache: Optional[str] = None
+        self._memory_context = "global"  # each job sets its chat's
+        self._memory_session_id = ""
+        self.init_memory(embedding_model=embedder)
+        if self.memory_store is None:
+            why = self.memory_unavailable_message() or "memory could not start"
+            raise RuntimeError(f"Memory upkeep can't run: {why}")
+        self.base_url = base_url
+        self.chat = AgentSDK(AgentConfig(model=model, base_url=base_url))
+
+    def use_model(self, model: str) -> None:
+        """Read the next turns with *model*; memory itself stays open."""
+        from gaia.chat.sdk import AgentConfig, AgentSDK
+
+        if self.chat.config.model != model:
+            self.chat = AgentSDK(AgentConfig(model=model, base_url=self.base_url))
+
+    def job(self, params: Dict[str, Any]) -> _ExtractionJob:
+        """The turn gaiacpp sent, as gaiapy's after-turn hook would have queued it."""
+        context = _string(params, "context", required=False) or "global"
+        saved = params.get("saved_ids") or []
+        if not isinstance(saved, list) or not all(isinstance(s, str) for s in saved):
+            raise ValueError("saved_ids must be a list of ids")
+        user_forgot = params.get("user_forgot", False)
+        if not isinstance(user_forgot, bool):
+            raise ValueError("user_forgot must be true or false")
+        user_input = _string(params, "user_input")
+        answer = _string(params, "assistant_response", required=False)
+        tool_record = _tool_record(params.get("tool_calls"))
+        erase_count = _optional_int(params, "erase_count")
+        said_at = _string(params, "said_at", required=False)
+
+        self._memory_context = context
+        self._memory_session_id = _string(params, "session_id")
+        # The chat's folder decides which workspace a project fact is filed under.
+        self.working_directory = _string(params, "folder", required=False) or None
+        self._lesson_context_cache = None
+        return _ExtractionJob(
+            user_input=user_input,
+            assistant_response=answer,
+            context=context,
+            queued_at=0.0,
+            tool_record=tool_record,
+            read_scope=self._read_scope(),
+            said_at=said_at or datetime.now().astimezone().isoformat(),
+            erase_count=erase_count,
+            user_forgot=user_forgot,
+            # Of the rows this turn's remember / update_memory saved, the sensitive ones,
+            # as _note_if_sensitive keeps them: a plain restatement of one is not stored.
+            sensitive_ids=tuple(
+                i
+                for i in saved
+                if (self.memory_store.get_item(i) or {}).get("sensitive")
+            ),
+            workspace=self._extraction_workspace() if context == "global" else None,
+        )
+
+    def propose(
+        self, job: _ExtractionJob, cancel_file: str = ""
+    ) -> Tuple[List[Dict], List[Dict]]:
+        """The model's operations for *job*, and the memories it was shown; writes nothing.
+
+        Raises LLMCallCancelled once *cancel_file* exists.
+        """
+        cancel = self._extraction_cancel_event()
+        cancel.clear()
+        done = threading.Event()
+
+        def watch() -> None:
+            while not done.wait(_CANCEL_POLL_S):
+                if os.path.exists(cancel_file):
+                    cancel.set()
+                    return
+
+        watcher = None
+        if cancel_file:
+            if os.path.exists(cancel_file):
+                raise LLMCallCancelled("a user turn started")
+            watcher = threading.Thread(
+                target=watch, name="gaia-memory-cancel", daemon=True
+            )
+            watcher.start()
+        try:
+            return self._propose(job)
+        finally:
+            done.set()
+            if watcher is not None:
+                watcher.join()
+
+    def _propose(self, job: _ExtractionJob) -> Tuple[List[Dict], List[Dict]]:
+        existing = [
+            item
+            for item in self._hybrid_search(
+                job.user_input, context=job.read_scope, top_k=10, count_as_use=False
+            )
+            if not _is_lesson(item)
+        ]
+        operations = self._extract_via_llm(
+            job.user_input,
+            job.assistant_response,
+            existing,
+            job.tool_record,
+            user_forgot=job.user_forgot,
+        )
+        return operations, existing
+
+    def write(
+        self, job: _ExtractionJob, operations: List[Dict], existing: List[Dict]
+    ) -> Dict[str, int]:
+        """Apply *operations* through gaiapy's guards; the counts of what changed."""
+        if not operations:
+            return {"stored": 0, "updated": 0, "deleted": 0}
+        counts = self._execute_extraction_operations(
+            operations,
+            existing,
+            context=job.context,
+            said_at=job.said_at,
+            erase_count=job.erase_count,
+            sensitive_ids=job.sensitive_ids,
+            workspace=job.workspace,
+        )
+        return {
+            "stored": counts.stored,
+            "updated": counts.updated,
+            "deleted": counts.deleted,
+        }
+
+
+class MemoryHost:
+    """Answers gaiacpp's ``gaia/memory/*`` requests."""
+
+    ASKS_FIRST = False
+
+    def __init__(self) -> None:
+        self.tools: Dict[str, Dict[str, Any]] = {}
+        self._agent: Optional[_UpkeepAgent] = None
+        self._agent_key: Optional[Tuple[str, str]] = None
+        self._pending: Dict[str, Tuple[_ExtractionJob, List[Dict], List[Dict]]] = {}
+
+    def load(self) -> None:
+        """Nothing to load: the store opens on the first job."""
+
+    @property
+    def methods(self):
+        return {
+            "gaia/memory/open": self.open,
+            "gaia/memory/extract": self.extract,
+            "gaia/memory/apply": self.apply,
+        }
+
+    def _agent_for(self, params: Dict[str, Any]) -> _UpkeepAgent:
+        """One memory agent per server and embedder, kept open; a new model only changes its chat."""
+        from gaia.agents.registry import machine_embedding_model
+
+        model = _string(params, "model")
+        base_url = _string(params, "base_url")
+        # The PC's one embedder, as gaiapy picks it: memory's vectors all come from it.
+        embedder = _string(params, "embedding_model", required=False) or (
+            machine_embedding_model()
+        )
+        key = (base_url, embedder)
+        if self._agent is not None and self._agent_key == key:
+            self._agent.use_model(model)
+            return self._agent
+        if self._agent is not None:
+            self._agent.memory_store.close()
+            self._agent, self._agent_key = None, None
+            self._pending.clear()  # proposals carry rows of the store just closed
+        self._agent, self._agent_key = _UpkeepAgent(model, base_url, embedder), key
+        return self._agent
+
+    def open(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Open memory for the chat's model, startup work and all, before any job needs it."""
+        self._agent_for(params)
+        return {"open": True}
+
+    def extract(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Ask the model what one finished turn adds to memory; store nothing yet.
+
+        Returns ``{"token", "operations"}``, which ``apply`` writes, or
+        ``{"cancelled": true}`` when the cancel file appeared first.
+        """
+        cancel_file = _string(params, "cancel_file", required=False)
+        agent = self._agent_for(params)
+        job = agent.job(params)
+        try:
+            operations, existing = agent.propose(job, cancel_file)
+        except LLMCallCancelled:
+            return {"cancelled": True}
+        token = secrets.token_hex(8)
+        self._pending[token] = (job, operations, existing)
+        while len(self._pending) > _MAX_PENDING:
+            self._pending.pop(next(iter(self._pending)))
+        return {"token": token, "operations": len(operations)}
+
+    def apply(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Write what ``extract`` proposed, through gaiapy's guards."""
+        token = _string(params, "token")
+        pending = self._pending.pop(token, None)
+        if pending is None or self._agent is None:
+            raise ValueError(f"no extraction is waiting under token {token}")
+        return self._agent.write(*pending)

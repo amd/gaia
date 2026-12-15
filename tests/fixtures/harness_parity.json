@@ -854,8 +854,13 @@
       "note": "The same router, labels, policies and settings, on the sidecar, --stdio and -p. The sidecar and -p report each turn's route; --stdio names the routed model in its status line, as gaiapy's does."
     },
     "memory: facts saved from a finished turn (extraction)": {
-      "outcome": "port",
-      "batch": "N"
+      "outcome": "ported",
+      "batch": "N",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/memory_upkeep.cpp",
+        "text": "MemoryUpkeep::Outcome MemoryUpkeep::runNext("
+      },
+      "note": "gaiacpp queues each finished turn of a chat in the Agent UI or the terminal app and runs it while no chat is busy; the tool host's memory builtin keeps facts with gaiapy's own extraction and its guards. A new turn stops a running job, and the last turns are saved before exit."
     },
     "memory: old chats folded into summaries (consolidation)": {
       "outcome": "port",
@@ -874,8 +879,8 @@
       "batch": "N"
     },
     "memory: insights inferred across chats (inferred_insights)": {
-      "outcome": "port",
-      "batch": "N"
+      "outcome": "host",
+      "reason": "Runs only when the user asks, from gaia memory bootstrap --infer or the memory dashboard, never inside a turn: the app's job, not the agent's."
     },
     "skills written from repeated work (skill synthesis)": {
       "outcome": "port",

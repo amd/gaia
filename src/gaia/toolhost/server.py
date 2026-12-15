@@ -220,11 +220,12 @@ class ToolHost:
 
     With *builtin* instead, serve one of GAIA's own Python tools: ``python``
     serves ``run_python``, ``skills`` serves ``capture_skill`` and ``skill_link`` serves the terminal app's
-    ``/skills add``. ``fence`` serves no tool: it answers workspace mode's
-    ``gaia/fence/*`` requests.
+    ``/skills add``. ``fence`` and ``memory`` serve no tool: they answer
+    workspace mode's ``gaia/fence/*`` and memory upkeep's ``gaia/memory/*``
+    requests.
     """
 
-    BUILTINS = ("python", "skills", "skill_link", "browser", "fence")
+    BUILTINS = ("python", "skills", "skill_link", "browser", "fence", "memory")
 
     def __init__(
         self,
@@ -269,6 +270,10 @@ class ToolHost:
                 from gaia.toolhost.browser_host import BrowserHost
 
                 host = BrowserHost(self._validator)
+            elif self._builtin == "memory":
+                from gaia.toolhost.memory_host import MemoryHost
+
+                host = MemoryHost()
             else:  # "fence": the constructor took only BUILTINS
                 from gaia.toolhost.fence_host import FenceHost
 
@@ -609,7 +614,8 @@ def main(argv: Optional[list] = None) -> int:
         help="One of GAIA's own Python tools instead: python serves run_python, "
         "skills serves capture_skill, skill_link serves "
         "the terminal app's /skills add, browser serves the live browser tools, "
-        "fence answers workspace mode's sandbox requests.",
+        "fence answers workspace mode's sandbox requests, memory runs "
+        "memory upkeep.",
     )
     parser.add_argument(
         "--root",

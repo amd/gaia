@@ -62,6 +62,8 @@ class GAIA_API MemoryStore {
 public:
     /// The shared database path: GAIA_MEMORY_DB, else $GAIA_HOME/memory.db, else ~/.gaia/memory.db.
     static std::string defaultPath();
+    /// Now, as the store writes times: local time with its offset, as Python's isoformat() does.
+    static std::string now();
 
     /// Opens (creating) the store. ":memory:" gives a throwaway one. Facts a
     /// gaiacpp before the shared store kept in memory-cpp.db beside it are

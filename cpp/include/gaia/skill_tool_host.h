@@ -35,6 +35,9 @@ struct SkillToolHostOptions {
     /// More _meta for each call of the named skill's tools, read at the call; it can't
     /// replace the folders, full access or undo fields.
     std::function<nlohmann::json(const std::string& skillName)> skillMeta;
+    /// Variables set over this process's environment for each host it starts; an empty
+    /// value clears one.
+    std::map<std::string, std::string> env;
 };
 
 class GAIA_API SkillToolHost {

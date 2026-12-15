@@ -402,6 +402,20 @@ TEST(SkillToolHost, ABuiltinRunsInItsOwnHostUnderItsOwnNameAndStartsOnItsFirstCa
     EXPECT_EQ(rig.reg.findTool("where"), nullptr);
 }
 
+TEST(SkillToolHost, AHostsEnvironmentReachesItIntactInAnyLetters) {
+    Rig rig;
+    SkillToolHostOptions o = rig.options();
+    const std::string value = "C:\\Users\\Jos\xc3\xa9\\\xe6\x9d\xb1\xe4\xba\xac";  // José, 東京
+    o.env = {{"FAKE_ECHO_ENV", value}};
+    SkillToolHost host(rig.reg, std::move(o));
+    gaia::ToolInfo info;
+    info.name = "where";
+    info.description = "Where the builtin runs.";
+    host.addBuiltin("python", info);
+    const json where = rig.reg.executeTool("where", json::object());
+    EXPECT_EQ(where.value("env", ""), value) << where.dump();
+}
+
 TEST(SkillToolHost, ABuiltinCalledForGaiaItselfRegistersNothingAndKeepsOneHost) {
     Rig rig;
     testsupport::EnvGuard gaiaHome("GAIA_HOME");

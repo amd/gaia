@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <random>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -206,6 +207,18 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       acceptEdits_(options_.acceptEdits),
       workspace_(options_.workspace) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
+    // One memory session per chat: its transcript's name when it has one, so a reopened chat goes on
+    // under the same id; otherwise one of its own, as gaiapy's stdio starts each session.
+    if (agent_.memorySessionId() == "gaiacpp") {
+        if (!options_.historyFile.empty()) {
+            agent_.setMemorySessionId("tui-" + fs::u8path(options_.historyFile).stem().u8string());
+        } else {
+            std::random_device rd;
+            std::ostringstream id;
+            id << "tui-" << std::hex << rd() << rd();
+            agent_.setMemorySessionId(id.str());
+        }
+    }
     if (options_.hybrid) {
         hybrid_ = std::make_unique<HybridRouter>(
             HybridSettings::load(),
@@ -221,6 +234,65 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
     AgentConfig cfg = agent_.config();
     cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
     agent_.setConfig(cfg);
+}
+
+void StdioServer::startMemoryUpkeep() {
+    if (!options_.memory || !options_.memoryUpkeep) return;
+    const std::string python = SkillToolHost::pythonFromEnv();
+    if (python.empty()) {
+        std::lock_guard<std::mutex> lock(logMutex_);
+        log() << "[gaiacpp] memory: facts from finished chats are not saved: GAIA's Python tools are not "
+                 "installed here (GAIA_TOOLHOST_PYTHON is unset)"
+              << std::endl;
+        return;
+    }
+    upkeep_ = std::make_unique<MemoryUpkeep>(python, [this] {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return inFlight_;
+    });
+    upkeep_->start([this] {
+        std::lock_guard<std::mutex> lock(upkeepServerMu_);
+        return upkeepServer_;
+    });
+}
+
+void StdioServer::keepForMemory(const std::string& query, const std::string& answer) {
+    if (!agent_.memoryUpkeepAllowed()) return;
+    try {
+        // Kept for search_past_conversations, as gaiapy's stdio keeps every turn.
+        agent_.rememberTurn(agent_.memorySessionId(), query, answer);
+    } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> lock(logMutex_);
+        log() << "[gaiacpp] could not keep the turn for past-chat search: " << e.what() << std::endl;
+    }
+    if (!upkeep_) return;
+    const AgentConfig cfg = agent_.config();
+    {
+        // The key this chat's own calls send, so the host's model call and embedder are let in too.
+        std::string key;
+        try {
+            key = resolveApiKey(cfg);
+        } catch (const std::exception&) {
+            // A named key variable that is unset: the chat itself could not have run, so nothing is queued.
+            return;
+        }
+        std::lock_guard<std::mutex> lock(upkeepServerMu_);
+        upkeepServer_ = {cfg.baseUrl, key};
+    }
+    const GaiaAgent::TurnMemoryFacts facts = agent_.turnMemoryFacts();
+    UpkeepTurn turn;
+    turn.sessionId = agent_.memorySessionId();
+    turn.userInput = query;
+    turn.answer = answer;
+    turn.toolCalls = facts.toolCalls;
+    turn.saidAt = facts.saidAt;
+    turn.eraseCount = facts.eraseCount;
+    turn.userForgot = facts.forgot;
+    turn.savedIds = facts.savedIds;
+    turn.folder = agent_.workingFolder();
+    turn.modelId = cfg.modelId;
+    turn.stillAllowed = [this] { return agent_.memoryUpkeepAllowed(); };
+    upkeep_->enqueue(std::move(turn));
 }
 
 StdioServer::~StdioServer() {
@@ -889,6 +961,7 @@ void StdioServer::runQuery(const std::string& query, bool events) {
     json terminal;
     std::optional<json> turn;  // an agent turn's result: the library writes its terminal event
     std::optional<RouteDecision> route;  // a hybrid session's pick for this turn
+    bool userTurn = false;               // the user's own words went to the model
     try {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -947,6 +1020,7 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                     transcript_->begin({question});
                 }
                 try {
+                    userTurn = true;
                     turn = agent_.processQuery(query);
                 } catch (...) {
                     // A turn that never ran must not come back as a question when the session reopens.
@@ -963,6 +1037,9 @@ void StdioServer::runQuery(const std::string& query, bool events) {
     } catch (...) {
         // Anything else would end the process and the session with it.
         terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}};
+    }
+    if (userTurn && turn && turn->value("status", "success") != "error" && !cancelled_.load()) {
+        keepForMemory(query, turn->value("result", ""));
     }
     if (turn && turn->value("status", "success") != "error") {
         // What the next message will find in the window, before the turn's last event. A meter never fails a turn.
@@ -1092,6 +1169,7 @@ int StdioServer::run() {
             });
         }
         reader_ = std::thread([this] { pumpStdin(); });
+        startMemoryUpkeep();
         for (;;) {
             Item item;
             {
@@ -1142,6 +1220,14 @@ int StdioServer::run() {
                 std::lock_guard<std::mutex> lock(logMutex_);
                 log() << "[gaiacpp] could not report it on stdout: " << e.what() << std::endl;
             }
+        }
+    }
+    if (upkeep_) {
+        // As gaiapy's stdio does before it exits: the last turns' memories, bounded by the host's exit grace.
+        const std::size_t left = upkeep_->drain(MemoryUpkeep::kExitWaitSeconds);
+        if (left > 0) {
+            std::lock_guard<std::mutex> lock(logMutex_);
+            log() << "[gaiacpp] memory: " << left << " finished turn(s) not saved before exit" << std::endl;
         }
     }
     listing([](SessionIndex& index) { index.closed(); });

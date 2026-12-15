@@ -1,0 +1,322 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""The tool host's memory builtin: gaiacpp's turns, kept by gaiapy's own guards.
+
+These run against a real ``MemoryStore``; only the model and the embedder are
+stubbed.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sqlite3
+import threading
+import time
+from typing import Any, Dict, List
+from unittest.mock import MagicMock
+
+import pytest
+
+from gaia.agents.base import memory as memory_mod
+from gaia.agents.base.memory import MemoryMixin
+from gaia.chat import sdk as sdk_mod
+from gaia.toolhost import ToolHost
+from gaia.toolhost.server import serve
+
+
+class _FakeSDK:
+    """The chat client the host builds: answers with the planted operations."""
+
+    planted: List[Dict[str, Any]] = []
+    prompts: List[str] = []
+    configs: List[Any] = []
+
+    def __init__(self, config):
+        self.config = config
+        self.effective_model = config.model
+        _FakeSDK.configs.append(config)
+
+    def send_messages(self, messages, **kwargs):
+        _FakeSDK.prompts.append(messages[0]["content"])
+        return MagicMock(text=json.dumps(_FakeSDK.planted), finish_reason="stop")
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    path = tmp_path / "memory.db"
+    monkeypatch.setenv("GAIA_MEMORY_DB", str(path))
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("GAIA_MEMORY_DISABLED", raising=False)
+    monkeypatch.setattr(memory_mod, "_memory_feature_on", lambda: True)
+    monkeypatch.setattr(MemoryMixin, "_start_memory_embedder", lambda self: True)
+    monkeypatch.setattr(
+        MemoryMixin, "_init_system_context_at_startup", lambda self: None
+    )
+
+    def every_row(self, query, **kwargs):
+        ids = self._memory_store._conn.execute("SELECT id FROM knowledge").fetchall()
+        return [self._memory_store.get_item(r[0]) for r in ids]
+
+    monkeypatch.setattr(MemoryMixin, "_hybrid_search", every_row)
+
+    def no_embedder(self, text):
+        raise RuntimeError("no embedder in unit tests")
+
+    monkeypatch.setattr(MemoryMixin, "_embed_text", no_embedder)
+    monkeypatch.setattr(sdk_mod, "AgentSDK", _FakeSDK)
+    _FakeSDK.planted, _FakeSDK.prompts, _FakeSDK.configs = [], [], []
+    return path
+
+
+def _exchange(*requests):
+    """The replies to *requests*, after the initialize gaiacpp sends first."""
+    host = ToolHost(builtin="memory")
+    sent = [("initialize", {})] + list(requests)
+    reader = io.StringIO(
+        "".join(
+            json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n"
+            for i, (m, p) in enumerate(sent)
+        )
+    )
+    writer = io.StringIO()
+    serve(host, reader, writer)
+    return [json.loads(line) for line in writer.getvalue().splitlines()][1:]
+
+
+def _turn(**overrides):
+    turn = {
+        "model": "Qwen4-35B-A3B-GGUF",
+        "base_url": "http://127.0.0.1:9/api/v1",
+        "session_id": "chat-1",
+        "user_input": "I moved to Lisbon last month and I work as a nurse now.",
+        "assistant_response": "Congratulations on the move to Lisbon!",
+    }
+    turn.update(overrides)
+    return turn
+
+
+def _extracted(path) -> List[str]:
+    conn = sqlite3.connect(path)
+    try:
+        rows = conn.execute(
+            "SELECT content FROM knowledge WHERE source = 'llm_extract' ORDER BY content"
+        ).fetchall()
+    finally:
+        conn.close()
+    return [r[0] for r in rows]
+
+
+def _add(content, category="fact"):
+    return {"op": "add", "category": category, "content": content, "grounded": "user"}
+
+
+def test_a_users_own_fact_is_kept_after_apply(db):
+    _FakeSDK.planted = [_add("User lives in Lisbon")]
+    host = ToolHost(builtin="memory")
+    host.handle("initialize", {})
+    out = host.handle("gaia/memory/extract", _turn())
+    assert out["operations"] == 1
+    assert _extracted(db) == []  # extract proposes; it writes nothing
+    applied = host.handle("gaia/memory/apply", {"token": out["token"]})
+    assert applied == {"stored": 1, "updated": 0, "deleted": 0}
+    assert _extracted(db) == ["User lives in Lisbon"]
+
+
+def test_a_token_applies_once(db):
+    _FakeSDK.planted = [_add("User lives in Lisbon")]
+    host = ToolHost(builtin="memory")
+    host.handle("initialize", {})
+    out = host.handle("gaia/memory/extract", _turn())
+    host.handle("gaia/memory/apply", {"token": out["token"]})
+    with pytest.raises(Exception, match=out["token"]):
+        host.handle("gaia/memory/apply", {"token": out["token"]})
+
+
+def test_the_model_and_server_are_gaiacpps_and_no_key_is_taken(db, monkeypatch):
+    monkeypatch.delenv("LEMONADE_API_KEY", raising=False)
+    monkeypatch.delenv("LEMONADE_BASE_URL", raising=False)
+    _exchange(
+        (
+            "gaia/memory/extract",
+            _turn(base_url="http://127.0.0.1:18631/api/v1", api_key="k-123"),
+        )
+    )
+    (config,) = _FakeSDK.configs
+    assert config.model == "Qwen4-35B-A3B-GGUF"
+    assert config.base_url == "http://127.0.0.1:18631/api/v1"
+    # Keys resolve per server, as the Python agent's do; the host's env is untouched.
+    assert "LEMONADE_API_KEY" not in os.environ
+    assert "LEMONADE_BASE_URL" not in os.environ
+
+
+def test_open_starts_memory_before_any_job(db):
+    (reply,) = _exchange(("gaia/memory/open", _turn()))
+    assert reply["result"] == {"open": True}
+    assert _FakeSDK.configs and _FakeSDK.prompts == []
+
+
+def test_a_new_model_reads_the_next_turn_with_memory_left_open(db):
+    host = ToolHost(builtin="memory")
+    host.handle("initialize", {})
+    host.handle("gaia/memory/open", _turn())
+    agent = host._builtin_host._agent
+    host.handle("gaia/memory/extract", _turn(model="Gemma-4-E4B-it-GGUF"))
+    assert host._builtin_host._agent is agent  # not opened again
+    assert [c.model for c in _FakeSDK.configs] == [
+        "Qwen4-35B-A3B-GGUF",
+        "Gemma-4-E4B-it-GGUF",
+    ]
+
+
+def test_a_cancel_file_there_already_stops_extract_before_the_model(db, tmp_path):
+    cancel = tmp_path / "cancel"
+    cancel.write_text("")
+    _FakeSDK.planted = [_add("User lives in Lisbon")]
+    (reply,) = _exchange(("gaia/memory/extract", _turn(cancel_file=str(cancel))))
+    assert reply["result"] == {"cancelled": True}
+    assert _FakeSDK.prompts == []
+
+
+def test_a_cancel_file_made_mid_call_stops_it_and_stores_nothing(
+    db, tmp_path, monkeypatch
+):
+    cancel = tmp_path / "cancel"
+    released = threading.Event()
+
+    def slow_reply(self, messages, **kwargs):
+        cancel.write_text("")  # a user turn starts while the model reads
+        released.wait(10)
+        return MagicMock(text=json.dumps([_add("User lives in Lisbon")]))
+
+    monkeypatch.setattr(_FakeSDK, "send_messages", slow_reply)
+    host = ToolHost(builtin="memory")
+    host.handle("initialize", {})
+    started = time.monotonic()
+    out = host.handle("gaia/memory/extract", _turn(cancel_file=str(cancel)))
+    released.set()
+    assert out == {"cancelled": True}
+    assert time.monotonic() - started < 5
+    assert host._builtin_host._pending == {}
+    assert _extracted(db) == []
+
+
+def _extract_and_apply(turn):
+    host = ToolHost(builtin="memory")
+    host.handle("initialize", {})
+    out = host.handle("gaia/memory/extract", turn)
+    return host.handle("gaia/memory/apply", {"token": out["token"]})
+
+
+def test_a_fact_lifted_from_a_tool_result_is_dropped(db):
+    # The user asked about a document; the "fact" is the document's.
+    _FakeSDK.planted = [_add("User's warehouse is Desk 17C with 8,610 units")]
+    turn = _turn(
+        user_input="What does the inventory report say about my warehouse?",
+        assistant_response="The report lists the warehouse.",
+        tool_calls=[
+            {
+                "tool": "read_file",
+                "arguments": {"path": "report.pdf"},
+                "result": "Warehouse: Desk 17C, stock 8,610 units",
+            }
+        ],
+    )
+    host = ToolHost(builtin="memory")
+    host.handle("initialize", {})
+    out = host.handle("gaia/memory/extract", turn)
+    assert out["operations"] in (0, 1)
+    assert host.handle("gaia/memory/apply", {"token": out["token"]})["stored"] == 0
+    assert _extracted(db) == []
+
+
+def test_tool_output_never_reaches_the_extraction_prompt(db):
+    _FakeSDK.planted = []
+    _extract_and_apply(
+        _turn(
+            tool_calls=[
+                {"tool": "web_search", "arguments": {}, "result": "SECRET-TOOL-TEXT"}
+            ]
+        )
+    )
+    (prompt,) = _FakeSDK.prompts
+    assert "SECRET-TOOL-TEXT" not in prompt
+
+
+def test_an_erase_since_the_turn_drops_what_it_would_store(db):
+    _FakeSDK.planted = [_add("User lives in Lisbon")]
+    host = ToolHost(builtin="memory")
+    host.handle("initialize", {})
+    store = host._builtin_host._agent_for(_turn()).memory_store
+    out = host.handle("gaia/memory/extract", _turn(erase_count=store.erase_count()))
+    assert out["operations"] == 1
+    store.clear_all()  # the user's "forget everything", between turn and job
+    assert host.handle("gaia/memory/apply", {"token": out["token"]})["stored"] == 0
+    assert _extracted(db) == []
+
+
+def test_a_user_who_forgot_this_turn_gets_no_delete(db):
+    _FakeSDK.planted = [_add("User lives in Lisbon")]
+    _extract_and_apply(_turn())
+    host = ToolHost(builtin="memory")
+    host.handle("initialize", {})
+    store = host._builtin_host._agent_for(_turn()).memory_store
+    (row,) = store._conn.execute(
+        "SELECT id FROM knowledge WHERE source = 'llm_extract'"
+    ).fetchall()
+    _FakeSDK.planted = [{"op": "delete", "knowledge_id": row[0], "grounded": "user"}]
+    out = host.handle("gaia/memory/extract", _turn(user_forgot=True))
+    assert out["operations"] in (0, 1)
+    assert host.handle("gaia/memory/apply", {"token": out["token"]})["deleted"] == 0
+    assert _extracted(db) == ["User lives in Lisbon"]
+
+
+def test_a_delete_the_user_asked_for_lands(db):
+    _FakeSDK.planted = [_add("User lives in Lisbon")]
+    _extract_and_apply(_turn())
+    host = ToolHost(builtin="memory")
+    host.handle("initialize", {})
+    store = host._builtin_host._agent_for(_turn()).memory_store
+    (row,) = store._conn.execute(
+        "SELECT id FROM knowledge WHERE source = 'llm_extract'"
+    ).fetchall()
+    _FakeSDK.planted = [{"op": "delete", "knowledge_id": row[0], "grounded": "user"}]
+    out = host.handle(
+        "gaia/memory/extract",
+        _turn(user_input="I don't live in Lisbon anymore, I left last week."),
+    )
+    assert out["operations"] == 1
+    assert host.handle("gaia/memory/apply", {"token": out["token"]})["deleted"] == 1
+
+
+@pytest.mark.parametrize(
+    "bad, word",
+    [
+        ({"user_input": ""}, "user_input"),
+        ({"model": ""}, "model"),
+        ({"session_id": 3}, "session_id"),
+        ({"tool_calls": "x"}, "tool_calls"),
+        ({"tool_calls": [{"result": "no name"}]}, "tool"),
+        ({"erase_count": "2"}, "erase_count"),
+        ({"user_forgot": "yes"}, "user_forgot"),
+        ({"saved_ids": [1]}, "saved_ids"),
+    ],
+)
+def test_a_malformed_turn_is_refused_with_the_field(db, bad, word):
+    (reply,) = _exchange(("gaia/memory/extract", _turn(**bad)))
+    assert word in reply["error"]["message"]
+    assert _FakeSDK.prompts == []
+
+
+def test_an_unknown_token_is_refused(db):
+    (reply,) = _exchange(("gaia/memory/apply", {"token": "nope"}))
+    assert "nope" in reply["error"]["message"]
+
+
+def test_memory_switched_off_refuses_rather_than_saving(db, monkeypatch):
+    monkeypatch.setattr(memory_mod, "_memory_feature_on", lambda: False)
+    (reply,) = _exchange(("gaia/memory/extract", _turn()))
+    assert "Memory upkeep can't run" in reply["error"]["message"]
+    assert _FakeSDK.prompts == []

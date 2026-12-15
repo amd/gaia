@@ -242,6 +242,19 @@ public:
     /// Session id stamped on tool_history rows written during turns; empty disables logging
     /// (e.g. for temporary one-shot runs).
     void setMemorySessionId(std::string sessionId) { memorySessionId_ = std::move(sessionId); }
+    const std::string& memorySessionId() const { return memorySessionId_; }
+
+    /// What the last turn said and did, for memory upkeep (memory_upkeep.h).
+    struct TurnMemoryFacts {
+        json toolCalls = json::array();  // its non-memory tool calls, as upkeepToolCall() keeps them
+        bool forgot = false;             // a forget or forget_everything of the user's removed something
+        std::vector<std::string> savedIds;  // rows remember and update_memory wrote
+        std::string saidAt;
+        std::optional<std::int64_t> eraseCount;
+    };
+    TurnMemoryFacts turnMemoryFacts() const;
+    /// Whether memory may learn from this chat now: a store, memory on, not private, a session.
+    bool memoryUpkeepAllowed() const;
 
     /// The scopes learned skill changes are read from in memory: the Python
     /// flagship's own, so a correction it saved applies here too.
@@ -356,6 +369,7 @@ protected:
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void onTurnStart() override;
     void onToolCallRecorded(const ToolCallRecord& call) override;
+    void noteForMemoryUpkeep(const ToolCallRecord& call);
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
@@ -721,6 +735,8 @@ private:
     std::unique_ptr<MemoryStore> memory_;
     std::string memorySessionId_ = "gaiacpp";
     std::optional<std::int64_t> turnEraseCount_;
+    mutable std::mutex turnFactsMu_;
+    TurnMemoryFacts turnFacts_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
     mutable std::mutex workingFolderMu_;

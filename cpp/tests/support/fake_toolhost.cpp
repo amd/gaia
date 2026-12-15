@@ -5,7 +5,7 @@
 // `fake_toolhost -m gaia.toolhost --skill <dir> --root <label>`, it speaks MCP on
 // stdio like the real host. Its tools:
 //   show_recipe  a guide card envelope titled after the `title` argument
-//   where        echoes the call's _meta, its own argv and its pid
+//   where        echoes the call's _meta, its own argv, its pid and $FAKE_ECHO_ENV (as UTF-8)
 //   hang         never answers (a test presses Stop)
 //   crash        exits without answering
 //   skills_add   `/skills add`: previews, and on a confirm after a preview writes
@@ -35,6 +35,9 @@
 #include <nlohmann/json.hpp>
 
 #ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 #include <fcntl.h>
 #include <io.h>
 #include <process.h>
@@ -52,6 +55,25 @@ json tool(const std::string& name, json properties = json::object(), json requir
             {"description", "Fake " + name + "."},
             {"inputSchema", {{"type", "object"}, {"properties", properties}, {"required", required}}},
             {"annotations", {{"readOnlyHint", false}, {"gaia/asksFirst", name == "run_python"}}}};
+}
+
+// The variable as UTF-8, read as Windows keeps it (UTF-16), so a test sees what the parent set.
+std::string envUtf8(const char* name) {
+#ifdef _WIN32
+    std::wstring wname(name, name + std::char_traits<char>::length(name));
+    const DWORD n = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
+    if (n == 0) return {};
+    std::wstring value(n, L'\0');
+    value.resize(GetEnvironmentVariableW(wname.c_str(), &value[0], n));
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0,
+                                          nullptr, nullptr);
+    std::string out(static_cast<size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), &out[0], bytes, nullptr, nullptr);
+    return out;
+#else
+    const char* v = std::getenv(name);
+    return v ? v : "";
+#endif
 }
 
 json textResult(const json& value) {
@@ -184,7 +206,10 @@ int main(int argc, char** argv) {
                 reply["result"] = textResult({{"tool", name}, {"meta", params.value("_meta", json())}});
             } else if (name == "where") {
                 reply["result"] =
-                    textResult({{"meta", params.value("_meta", json())}, {"argv", args}, {"pid", getpid()}});
+                    textResult({{"meta", params.value("_meta", json())},
+                                {"argv", args},
+                                {"pid", getpid()},
+                                {"env", envUtf8("FAKE_ECHO_ENV")}});
             } else {
                 reply["result"] = {{"content", json::array({{{"type", "text"}, {"text", "no such tool"}}})},
                                    {"isError", true}};

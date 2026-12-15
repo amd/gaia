@@ -122,7 +122,8 @@ tools.
 Two rules keep it small:
 
 - A tool goes to the tool host **only** if it is skill-shipped Python or bound to a
-  Python library. Everything else is ported to C++.
+  Python library, or its checks are Python and a second copy would drift (`run_python`,
+  and memory upkeep in section 4.5). Everything else is ported to C++.
 - The tool host is the one Python program the installers still ship. It replaces the
   frozen agent; it is not a second one.
 
@@ -200,6 +201,46 @@ So a ported tool lands **on demand**: callable from the start, shown to the mode
 once `search_tools` finds it or it is called by name. A tool joins the always-shown
 list only when an eval shows the model needs to see it.
 
+### 4.5 Memory upkeep (batch N)
+
+gaiapy keeps memory current between turns: it saves facts from a finished turn, folds old
+chats into summaries, settles facts that contradict each other, recalls how a past task
+was done, writes lessons from tools that failed and then worked, and writes skills from
+work it has seen done several times. None of it is a tool, so no tool list shows the gap.
+
+It is about 3,000 lines, and most of them are guards, not plumbing: a fact must come from
+the user's own words and not from a tool result or the answer, a detail the user declined
+is never saved, a forgotten fact is never saved again, a private chat saves nothing. A C++
+copy of those guards would drift from the Python one, and a drift here saves something the
+user asked GAIA not to keep. So, as with `run_python`, **the policy stays one copy and the
+tool host runs it**:
+
+- **gaiacpp decides when.** After a finished turn it queues the turn's facts (the user's
+  words, the answer, the tool calls with their results, when it was said, the erase
+  counter, the chat's context and folder). It runs a job only when no chat has a turn
+  open, as its skill review already does, and a new turn stops the job, which goes back
+  to the front of the queue. A private chat, memory switched off and a chat under five
+  words queue nothing, as on gaiapy.
+- **The host decides what.** `python -m gaia.toolhost --builtin memory` runs gaiapy's own
+  functions on the shared `memory.db` (both programs already read and write the same file
+  and schema), with the chat's model and server and the PC's one embedder. A job is two
+  requests: `gaia/memory/extract` asks the model and stores nothing; a chat turn stops it
+  through a cancel file the host watches, so the host and its open memory stay up.
+  `gaia/memory/apply` then writes what it proposed. The host starts per Lemonade server,
+  with that server and gaiacpp's key for it in its environment, so the key goes nowhere
+  else; a cloud provider's own endpoint is never sent a turn.
+- **Without the host,** which only a bare gaiacpp outside a GAIA install lacks, nothing is
+  saved, and the log says why. It is never done halfway in C++.
+- **Done:** saving facts from a finished turn, in the Agent UI and the terminal app. The
+  terminal app saves its last turns before exit; the daemon stops the Agent UI's gaiacpp
+  outright, so a turn still waiting then is lost, as it is for gaiapy. **Still to come**, on the same host and schedule:
+  folding old chats into summaries and settling contradictions (`gaia/memory/tidy`),
+  how-to recall and its outcomes, lessons, and skill synthesis. A one-shot `gaia -p` run
+  saves no facts yet.
+- **Not ported:** inferred insights. It runs only when the user asks, from `gaia memory
+  bootstrap --infer` or the memory dashboard, never inside a turn, so it is the app's job
+  (`host` in the ledger) and stays where it is.
+
 ## 5. The parity ledger
 
 Everything gaiapy does gets exactly one outcome. The ledger is a file,
@@ -249,7 +290,7 @@ Ordered by how many people hit them and how small they are.
 | **K. Developer mode** | The eight engineering tools and `--developer-mode` | |
 | **L. Sandbox** | Done: workspace mode on `--stdio` (`--workspace`, the `workspace` control) and on the sidecar (`/sessions/{id}/workspace`, `/query`'s `workspace_folders`). Edits in the folders run unasked; a shell command that starts there runs unasked in the Python agent's bubblewrap sandbox, which the tool host builds and settles (section 4.3), so its rules stay one copy | Linux only, as on gaiapy. Without a tool host (the terminal app today) commands ask and the status says so (`no_toolhost`) |
 | **M. Run options** | Done: hybrid local and cloud routing, the same classifier, policies and `hybrid_*` settings, on the sidecar, `--stdio` and `-p` | `--attempts` is a loop in the `gaia` command around whole runs, not a harness feature |
-| **N. Memory upkeep** | Saving facts from a finished turn, folding old chats into summaries, settling contradictions, how-to recall, task lessons, inferred insights, skills written from repeated work | The largest behaviour gap: none of it is a tool, so no tool list shows it |
+| **N. Memory upkeep** | Saving facts from a finished turn, folding old chats into summaries, settling contradictions, how-to recall, task lessons, skills written from repeated work. Inferred insights stay with the app | Section 4.5: gaiacpp schedules, the tool host runs gaiapy's own code. Saving facts done |
 
 History compaction is already in gaiacpp.
 

@@ -34,6 +34,7 @@
 #include <gaia/visible_text.h>
 
 #include "hybrid_router.h"
+#include "memory_upkeep.h"
 #include "session_files.h"
 
 namespace gaia {
@@ -52,6 +53,8 @@ struct StdioOptions {
     std::vector<std::string> editRoots;  // empty = the working directory
     bool memory = true;                  // false = the memory dump says memory is off
     std::string memoryPath;              // empty = MemoryStore::defaultPath()
+    // Save facts from finished turns through the tool host (memory_upkeep.h), and drain them at exit.
+    bool memoryUpkeep = false;
     // What --native-tools asked for; a model switch falls back to it.
     NativeToolCalls nativeTools = NativeToolCalls::Auto;
     // Effort set explicitly at launch; empty means read config.json's thinking_levels per model.
@@ -139,6 +142,9 @@ private:
     /// Exactly one terminal event per query, whatever fails. `events`: a turn on
     /// the waiting events instead, or one status when none wait.
     void runQuery(const std::string& query, bool events = false);
+    void startMemoryUpkeep();
+    /// Keeps a finished turn for past-chat search and queues it for memory upkeep.
+    void keepForMemory(const std::string& query, const std::string& answer);
     /// post_event: hand the agent the event and write one status, queued or refused.
     void postEvent(const json& message);
     /// Tell the host that events wait with no turn to take them; after the terminal event while a query runs.
@@ -187,6 +193,9 @@ private:
     std::deque<Item> queue_;
 
     std::unique_ptr<HybridRouter> hybrid_;  // set while the session runs on "hybrid"
+    std::unique_ptr<MemoryUpkeep> upkeep_;  // set when memory is on and the tool host can run
+    std::mutex upkeepServerMu_;
+    MemoryUpkeep::Server upkeepServer_;     // the model server of the last kept turn
     std::unique_ptr<SessionTranscript> transcript_;
     std::unique_ptr<SessionIndex> index_;
     std::atomic<bool> listingFailing_{false};
