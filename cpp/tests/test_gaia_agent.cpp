@@ -2417,6 +2417,59 @@ TEST(GaiaAgentTest, ATinyModelRunsInLightModeWithoutTheAdvancedTools) {
     EXPECT_TRUE(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "create_automation"));
 }
 
+TEST(GaiaAgentTest, OrdinaryRequestsAreNotSentBackByTheNamedFileAndSaveChecks) {
+    auto all = [](const std::string&) { return true; };
+    auto none = [](const std::string&) { return false; };
+    const std::vector<GaiaAgent::CallSeen> noCalls;
+    // Asking about a script is not asking to run it.
+    for (const char* ask : {"explain what deploy.sh does", "how do I run deploy.sh?", "should I run deploy.sh?",
+                            "don't run deploy.sh, just tell me if it looks safe", "what's in deploy.sh?",
+                            "don\u2019t run deploy.sh", "review deploy.sh"}) {
+        const auto note = GaiaAgent::untouchedNamedFileNote(ask, "It deploys the app.", noCalls, all);
+        EXPECT_FALSE(note) << ask << ": " << *note;
+        const auto figures = GaiaAgent::untouchedNamedFileNote(ask, "It has 3 steps.", noCalls, all);
+        EXPECT_TRUE(!figures || figures->find("Run it") == std::string::npos) << ask << ": " << *figures;
+    }
+    // A renamed or deleted file is gone because the request was done.
+    const std::vector<GaiaAgent::CallSeen> moved = {{"bash_execute", {{"command", "mv a.txt b.txt"}}, ""}};
+    EXPECT_FALSE(GaiaAgent::untouchedNamedFileNote("rename a.txt to b.txt", "Renamed.", moved, none));
+    // Both names are the user's own, so neither stands in for the other.
+    const std::vector<GaiaAgent::CallSeen> readOne = {{"file_read", {{"path", "v1.md"}}, "x"}};
+    EXPECT_FALSE(GaiaAgent::untouchedNamedFileNote("turn v1.md into v2.md", "Not done yet.", readOne, none));
+
+    // Remembering to do something is an instruction for this task, not a fact to save.
+    for (const char* ask : {"remember to run the tests after you fix it", "don't forget to add a test",
+                            "note the bug in parse.py and fix it", "note that the build is broken. Explain why"}) {
+        EXPECT_FALSE(GaiaAgent::unbackedSaveNote(ask, "Here is what I found.", noCalls, true, true)) << ask;
+    }
+    const std::vector<GaiaAgent::CallSeen> wrote = {{"file_write", {{"path", "out.md"}}, "ok"}};
+    EXPECT_FALSE(GaiaAgent::unbackedSaveNote("remember that amounts are in USD and write out.md",
+                                             "I've saved it to out.md.", wrote, true, true));
+}
+
+TEST(GaiaAgentTest, ASiblingFolderIsNotTakenForATypoOfTheWorkingFolder) {
+    Workdir w;
+    const fs::path project1 = w.path / "project1", project2 = w.path / "project2", project3 = w.path / "project3";
+    fs::create_directories(project1);
+    fs::create_directories(project2);
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.workspaceRoots = {project1.u8string()};
+    GaiaAgent agent(cfgFor(mock), o);
+    std::vector<std::string> asked;
+    agent.setPathAccessPrompt([&asked](const std::string& path) {
+        asked.push_back(path);
+        return false;
+    });
+    for (const fs::path& other : {project2, project3}) {
+        asked.clear();
+        json r = agent.toolRegistry().executeTool(
+            "file_write", json{{"path", (other / "new.txt").generic_u8string()}, {"content", "x"}});
+        EXPECT_EQ(r.dump().find("typo of the working folder"), std::string::npos) << r.dump();
+        EXPECT_EQ(asked.size(), 1u) << other;
+    }
+}
+
 TEST(GaiaAgentTest, AMisspelledWorkingFolderIsCorrectedNotAskedAbout) {
     Workdir w;
     Workdir elsewhere;

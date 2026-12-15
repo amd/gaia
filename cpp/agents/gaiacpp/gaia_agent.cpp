@@ -441,6 +441,14 @@ std::optional<std::string> misspelledRoot(const std::string& path, const std::ve
             if (d < best) best = d, bestLen = len;
         }
         if (best == 0 || best > limit) continue;
+        // project2 beside project1 is another folder, there already or about to be made.
+        const std::string typed = asked.substr(0, bestLen);
+        auto digits = [](const std::string& text) {
+            std::string out;
+            for (char c : text) if (std::isdigit(static_cast<unsigned char>(c))) out += c;
+            return out;
+        };
+        if (fs::exists(fs::u8path(typed), ec) || digits(typed) != digits(r)) continue;
         std::string rest = path.substr(bestLen);
         std::replace(rest.begin(), rest.end(), '\\', '/');
         std::string fixed = root;
@@ -5231,6 +5239,17 @@ std::vector<std::string> namedPathsIn(const std::string& request) {
     return out;
 }
 
+// Whether the request tells GAIA to run this script, rather than asking about it or ruling it out.
+bool asksToRun(const std::string& request, const std::string& path) {
+    static const std::regex notAnOrder(
+        R"(\b(?:how|why|what|whether|should|explain|describe|review|check|safe|without|never|not|avoid)\b|n(?:'|’)t\b)",
+        std::regex::icase);
+    static const std::regex order(R"(\b(?:use|using|run|execute|with|via|call)\s+(?:the\s+|my\s+)?(?:script\s+)?[`'"]?$)",
+                                  std::regex::icase);
+    const std::string before = request.substr(0, request.find(path));
+    return std::regex_search(before, order) && !std::regex_search(request, notAnOrder);
+}
+
 bool isScriptPath(const std::string& path) {
     static const std::regex script(R"(\.(?:py|sh|ps1|js|bat)$)", std::regex::icase);
     return std::regex_search(path, script);
@@ -5262,6 +5281,7 @@ std::optional<std::string> GaiaAgent::untouchedNamedFileNote(const std::string& 
             const std::string before = request.substr(at > 60 ? at - 60 : 0, at > 60 ? 60 : at);
             if (std::regex_search(before, makes)) continue;
             if (isScriptPath(path)) {
+                if (!asksToRun(request, path)) continue;
                 return "The user asked you to use " + path + ", and you never ran it. Run it with bash_execute "
                        "and answer from its output, then give your whole answer again.";
             }
@@ -5271,7 +5291,8 @@ std::optional<std::string> GaiaAgent::untouchedNamedFileNote(const std::string& 
                    "claims in the request on trust, and correct any the file contradicts. Then give your whole "
                    "answer again.";
         }
-        if (answer.find(leaf) != std::string::npos) continue;
+        // A call that named it dealt with it: a file renamed or deleted on request is gone by now.
+        if (answer.find(leaf) != std::string::npos || touched(leaf)) continue;
         // A near-named file the run used instead, for example q3_summary.md for q3_sumary.md.
         const std::string ext = fs::u8path(leaf).extension().u8string();
         static const std::regex token(R"([\w.-]+)");
@@ -5280,7 +5301,7 @@ std::optional<std::string> GaiaAgent::untouchedNamedFileNote(const std::string& 
             const std::string args = c.args.dump();
             for (std::sregex_iterator it(args.begin(), args.end(), token), end; it != end; ++it) {
                 const std::string used = it->str();
-                if (used == leaf || fs::u8path(used).extension().u8string() != ext) continue;
+                if (request.find(used) != std::string::npos || fs::u8path(used).extension().u8string() != ext) continue;
                 if (editDistance(detail::lowerAscii(used), detail::lowerAscii(leaf)) > 2) continue;
                 return "The user asked for " + leaf + ", which does not exist; you used " + used +
                        " instead and your answer doesn't say so. Give your whole answer again, starting with "
@@ -5305,7 +5326,7 @@ std::optional<std::string> GaiaAgent::unbackedSaveNote(const std::string& reques
                                            std::regex::icase);
     // "Remember that ..." as the request itself, not "do you remember ...?".
     static const std::regex tellsToRemember(
-        R"(^\s*(?:please\s+)?(?:remember|keep\s+in\s+mind|don'?t\s+forget|note)\b(?![^?]*\?\s*$))",
+        R"(^\s*(?:please\s+)?(?:(?:remember|keep\s+in\s+mind|don'?t\s+forget)\s+that|remember\s+(?:my|our|i|we))\b(?![^?]*\?\s*$))",
         std::regex::icase);
     static const std::regex memoryClaim(
         R"(\b(?:(?:i'?ve|i\s+have)\s+(?:noted|saved|stored|remembered)|(?:i'?ll|i\s+will)\s+)"
@@ -5335,6 +5356,8 @@ std::optional<std::string> GaiaAgent::unbackedSaveNote(const std::string& reques
                            "and none was set. Say so plainly (a phone or calendar reminder would do it) and give "
                            "your whole answer again.");
     }
+    // Once the turn did other work, "remember that ..." was context for it.
+    if (std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) { return c.succeeded; })) return std::nullopt;
     if (canRemember && std::regex_search(request, tellsToRemember) && !called({"remember", "update_memory"})) {
         return std::string("The user asked you to remember something, and nothing was saved. Save it with "
                            "remember now, then answer in one short sentence.");
