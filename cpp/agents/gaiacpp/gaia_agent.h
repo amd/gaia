@@ -116,6 +116,15 @@ public:
         turnVisionUnavailable_ = std::move(unavailable);
     }
 
+    /// The chat's working folder, which the prompt names and relative paths start from. A host
+    /// running several chats in one process sets it, since only one can be the process's own.
+    void setWorkingFolder(std::string folder) {
+        std::lock_guard<std::mutex> lock(workingFolderMu_);
+        workingFolder_ = std::move(folder);
+    }
+    /// The folder setWorkingFolder() named, else the process's current one.
+    std::string workingFolder() const;
+
     /// The app this agent answers in, set between turns: "agent_ui", "tui", or "" for neither.
     /// app_help searches that app's guide, and only the Agent UI gets controls in the chat.
     void setAppSurface(std::string surface) { appSurface_ = std::move(surface); }
@@ -560,6 +569,8 @@ private:
     std::optional<std::int64_t> turnEraseCount_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
+    mutable std::mutex workingFolderMu_;
+    std::string workingFolder_;          // see setWorkingFolder
     std::string appSurface_;             // see setAppSurface
     std::string turnVisionModel_;        // see setVisionReader
     std::string turnVisionUnavailable_;

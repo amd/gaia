@@ -996,6 +996,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         }
     } npuRelease{*this};
 
+    // Held through the load and the reply: another chat on another model waits until it ends.
+    std::shared_ptr<void> modelHold;
+    if (modelGate_) {
+        modelHold = modelGate_(cfg.modelId, [this] { return cancelRequested(); });
+        if (!modelHold) throw std::runtime_error("Cancelled while waiting for the model");
+    }
+
     // Re-check before every request: another client can reload the model at a smaller ctx mid-turn.
     if (!cfg.modelId.empty()) {
         try {
@@ -2366,6 +2373,7 @@ void Agent::registerBuiltinTools() {
         "[evicted: ...] is saved, not lost: read it here when its key lines do not answer the "
         "question, before running the tool again.";
     info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
     info.parameters = {
         {"output_id", ToolParamType::INTEGER, true, "The id named in the clipped output."},
         {"offset", ToolParamType::INTEGER, false, "Character offset to start at (default 0)."},
@@ -2507,22 +2515,47 @@ json withinTimeLimit(const std::string& tool, const json& args,
 json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {
     // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
     const bool deepArgs = !jsonDepthWithin(rawToolArgs);
+    const ToolInfo* tool = nullptr;
+    std::string resolvedName;
+    if (tools_.offNotice(toolName).empty()) {
+        tool = tools_.findTool(toolName);
+        if (tool) {
+            resolvedName = tool->name;
+        } else {
+            resolvedName = tools_.resolveName(toolName);
+            if (!resolvedName.empty()) tool = tools_.findTool(resolvedName);
+        }
+    }
+    const std::string& recordedName = resolvedName.empty() ? toolName : resolvedName;
     const int limitSec = turnDeadline_ ? config().timeLimitSec : 0;
-    const std::string named = tools_.resolveName(toolName);
     json limited;
     if (!deepArgs) {
-        limited = withinTimeLimit(named.empty() ? toolName : named, rawToolArgs, turnDeadline_,
-                                  closingReserveSec(limitSec) + 5.0, turnClock());
+        limited = withinTimeLimit(recordedName, rawToolArgs, turnDeadline_, closingReserveSec(limitSec) + 5.0,
+                                  turnClock());
     }
     const json& toolArgs = deepArgs ? rawToolArgs : limited;
-    const auto started = std::chrono::steady_clock::now();
-    const auto startedOnDisk = std::filesystem::file_time_type::clock::now();
+
+    auto startedOnDisk = std::filesystem::file_time_type::clock::now();
+    double wall = 0.0;
     toolApprovalWait_ = 0.0;
     json result;
     // Whatever a tool or its checks throw is the tool's result, so the model
     // hears about it and the turn goes on.
     try {
-        result = tools_.executeTool(toolName, toolArgs);
+        const auto run = [&] {
+            // Start the clock once any host runner (e.g. working-folder lock wait) hands off to the tool.
+            const auto started = std::chrono::steady_clock::now();
+            startedOnDisk = std::filesystem::file_time_type::clock::now();
+            struct StopClock {
+                std::chrono::steady_clock::time_point start;
+                double& elapsed;
+                ~StopClock() {
+                    elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                }
+            } stopClock{started, wall};
+            return tools_.executeTool(toolName, toolArgs);
+        };
+        result = toolRunner_ ? toolRunner_(tool, run) : run();
     } catch (const std::exception& e) {
         result = json{{"status", "error"}, {"error", std::string("Tool '") + toolName + "' failed: " + e.what()}};
     }
@@ -2532,12 +2565,9 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
                                     std::to_string(kMaxWireJsonDepth) + " levels deep, which was not read."}};
     }
     if (result.is_object() && result.contains("cancelled") && result["cancelled"] == true) nameBudgetStop(result);
-    const double wall =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    const std::string resolved = tools_.resolveName(toolName);
     // Masked here, before the console, the step log and the model read it.
-    result = redactToolResult(resolved.empty() ? toolName : resolved, std::move(result));
-    onToolResult(resolved.empty() ? toolName : resolved, toolArgs, result);
+    result = redactToolResult(recordedName, std::move(result));
+    onToolResult(recordedName, toolArgs, result);
     stampFileSource(toolArgs, callId);
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
@@ -2562,7 +2592,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
         }
         return true;
     }();
-    turnToolCalls_.push_back({resolved.empty() ? toolName : resolved, deepArgs ? json::object() : toolArgs,
+    turnToolCalls_.push_back({recordedName, deepArgs ? json::object() : toolArgs,
                               !failure.has_value(), turnStep_, wall, startedOnDisk,
                               std::move(output), std::min(toolApprovalWait_, wall),
                               executed, failure.value_or("")});

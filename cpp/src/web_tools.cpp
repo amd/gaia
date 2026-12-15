@@ -1333,6 +1333,7 @@ ToolInfo WebTools::openUrl(UrlOpener opener, std::function<std::string()> userTe
             return !urlTypedIn(userText(), detail::trim(args.value("url", "")));
         };
     }
+    info.usesWorkingFolder = false;
     return info;
 }
 
@@ -1388,6 +1389,7 @@ ToolInfo WebTools::webSearch() {
     };
     info.callback = [](const json& args) { return doWebSearch(args); };
     info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
     return info;
 }
 
@@ -1742,6 +1744,7 @@ ToolInfo WebTools::webFetch(std::shared_ptr<WebPageCache> cache) {
         return args.contains("url") && args["url"].is_string() && !forwardedUrl(args["url"].get<std::string>()).empty();
     };
     info.allowAlways = false;
+    info.usesWorkingFolder = false;
     return info;
 }
 

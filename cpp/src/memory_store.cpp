@@ -2104,6 +2104,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         std::mutex mutex;
         std::vector<std::pair<std::string, std::string>> items;  // the turn's message, the refused text
     };
+    remember.usesWorkingFolder = false;
     const auto refusedSaves = std::make_shared<RefusedSaves>();
     const auto unasked = [said, material, refusedSaves](const std::string& fact, const std::string& prior) {
         static const std::regex yes(
@@ -2185,6 +2186,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         {"limit", ToolParamType::INTEGER, false, "Most entries to return (default 10)."},
     };
     recall.policy = ToolPolicy::ALLOW;
+    recall.usesWorkingFolder = false;
     recall.callback = [this, said, writesAllowed](const json& a) -> json {
         json items = json::array();
         const std::string query = a.value("query", ""), category = a.value("category", "");
@@ -2225,6 +2227,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     update.policy = ToolPolicy::CONFIRM;
     // The user's own request to change a memory is their consent; a change the model chose asks.
     if (userText) update.needsConfirm = [userText](const json&) { return !asksToChangeMemory(userText()); };
+    update.usesWorkingFolder = false;
     update.callback = [this, said, unasked](const json& a) -> json {
         try {
             const std::string id = a.value("id", ""), fact = a.value("fact", "");
@@ -2256,6 +2259,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     forget.parameters = {{"id", ToolParamType::STRING, true, "Memory id."}};
     forget.policy = ToolPolicy::CONFIRM;
     if (userText) forget.needsConfirm = [userText](const json&) { return !asksToForget(userText()); };
+    forget.usesWorkingFolder = false;
     forget.callback = [this](const json& a) -> json {
         try {
             const auto gone = this->forget(a.value("id", ""));
@@ -2318,6 +2322,7 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         {"time_to", ToolParamType::STRING, false, "ISO 8601 end."},
     };
     past.policy = ToolPolicy::ALLOW;
+    past.usesWorkingFolder = false;
     past.callback = [this](const json& a) -> json {
         const std::string query = a.value("query", "");
         const int days = a.value("days", 0);
