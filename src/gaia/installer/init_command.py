@@ -1493,9 +1493,13 @@ class _DownloadProgress:
 
 
 def _failure_kind(exc: BaseException) -> str:
-    """``transient`` when running setup again may get past *exc*, else ``other``."""
+    """``transient`` when running setup again may get past *exc*, ``no_release``
+    when this GAIA release has no gaiacpp to download, else ``other``."""
+    from gaia.daemon.sidecars.errors import KIND_NO_RELEASE
     from gaia.hub import prerelease
 
+    if getattr(exc, "kind", None) == KIND_NO_RELEASE:
+        return KIND_NO_RELEASE
     return "transient" if prerelease.is_transient_failure(exc) else "other"
 
 

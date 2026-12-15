@@ -177,7 +177,7 @@ Phase 6, for every confirmed finding, unless the user said report-only.
 4. **Start one fix session per issue, in parallel**, each in its own worktree
    (`start_session`, `use_worktree: true`). An issue filed with the `bug` label also
    starts the repo's auto-fix workflow (`gh pr list -R amd/gaia --head autofix/issue-<N>`):
-   leave that issue to its draft, or fix it here and say so on the draft, never both
+   leave that issue to its PR, or fix it here and say so on that PR, never both
    silently. The brief names the issue, the repro, the
    evidence path on this machine, and what done looks like. Done means: a test that fails
    before the fix, the fix, the repro passing, and a PR that says `Closes #N`. Sessions

@@ -1565,7 +1565,8 @@ json WebTools::doWebSearch(const json& args) {
                               " turned an earlier search away, so GAIA is not searching again for about " +
                               std::to_string(left) + " seconds; searching now would keep it blocked longer. "
                               "Do not call web_search again now, even with other words: use web_fetch on a URL "
-                              "you already know, or answer with what you have and say search was unavailable."}});
+                              "you already know, or say search was unavailable. Never give current figures (weather, prices, "
+                              "news) from memory instead."}});
     }
     const size_t firstPass = attempts.size();
     attempts.push_back(attempts.front());
@@ -1707,8 +1708,8 @@ json WebTools::doWebSearch(const json& args) {
                       ", so no results were read. It is rate-limiting automated searches." + asked +
                       " GAIA will not search again for about " + std::to_string(cooldown) + " seconds." +
                       " Do not call web_search again now, even with other words: use web_fetch on a URL you "
-                      "already know, or answer with what you have and say search was unavailable. Search can "
-                      "be tried again later."},
+                      "already know, or say search was unavailable; never give current figures (weather, prices, "
+                      "news) from memory instead. Search can be tried again later."},
     };
     if (lastBlockStatus > 0) err["http_status"] = lastBlockStatus;
     err["retry_after_seconds"] = cooldown;

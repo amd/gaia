@@ -2443,6 +2443,7 @@ const messages: Messages = {
     'setup.test.why.stuck': 'Es hat nicht mehr reagiert, bevor der Test fertig war.',
     'setup.test.why.missing': 'Der Assistent von GAIA ist nicht auf diesem PC. Teste erneut, um ihn zu installieren.',
     'setup.test.why.hub': 'GAIA konnte seinen Assistenten nicht herunterladen. Prüfe deine Internetverbindung und teste dann erneut, um ihn zu installieren.',
+    'setup.test.why.noRelease': 'Diese GAIA-Version enthält „Schnell und schlank“ nicht, daher konnte es nicht heruntergeladen werden. Schließe die Einrichtung mit „Voll ausgestattet“ ab oder aktualisiere GAIA.',
     'setup.test.why.agent': 'Der Assistent von GAIA hat auf eine Testnachricht nicht geantwortet.',
     'setup.test.why.agentNative': 'Der Testchat läuft mit „Schnell und schlank“, und der hat nicht geantwortet. Das Modell hat seinen eigenen Test bestanden.',
     'setup.test.agentSaid': '„Schnell und schlank“ meldete:',

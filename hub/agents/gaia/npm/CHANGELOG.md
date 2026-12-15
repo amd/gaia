@@ -39,6 +39,10 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 - **Clearing old tool results starts sooner on 16K windows.** gaiacpp now clears in
   batches of 15% of the window at every size, as gaiapy does, so a long turn with a
   small model's full tool list no longer overflows before the first batch forms.
+- **gaiacpp stops turning away commands that only glance at a small table.** It
+  still sends a script that works on a small CSV to `file_read` first, but no
+  longer refuses a command that prints the table beside other files, or one that
+  checks a table written earlier in the same turn.
 
 ### Fixed
 
