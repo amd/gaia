@@ -1540,9 +1540,10 @@ static std::string repeatedWorkingFolderReason(const std::string& path) {
         fs::path meant = cwd;
         for (size_t i = k; i < relParts.size(); ++i) meant /= relParts[i];
         return "Nothing was written: " + path + " repeats the end of the working folder's path (" +
-               cwd.u8string() + "), so it would land in " + landed.u8string() +
-               ", a folder that doesn't exist. You probably meant " +
-               meant.lexically_normal().u8string() + ". Write again with the full path you intend.";
+               cwd.u8string() + "), so it would create " + landed.parent_path().u8string() +
+               ", a folder that doesn't exist. If the file belongs in the working folder, write " +
+               meant.lexically_normal().u8string() + ". If you do want that new subfolder, write again " +
+               "with its absolute path.";
     }
     return "";
 }

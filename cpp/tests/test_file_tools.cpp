@@ -337,7 +337,15 @@ TEST_F(FileToolsTest, FileWrite_RefusesARelativePathThatRepeatsTheWorkingFolder)
         EXPECT_NE(error.find((fs::current_path() / "summary.md").u8string()), std::string::npos) << error;
         EXPECT_FALSE(fs::exists(work / "todo-3")) << path;
         EXPECT_FALSE(fs::exists(work / "work")) << path;
+        EXPECT_NE(error.find("absolute path"), std::string::npos) << "a wanted subfolder stays reachable: " << error;
     }
+
+    // A same-named subfolder the model does want (mysite/mysite/) is written by its absolute path.
+    json nested =
+        FileIOTools::fileWrite().callback({{"path", (work / "work" / "settings.py").u8string()}, {"content", "x"}});
+    ASSERT_FALSE(nested.contains("error")) << nested.dump();
+    EXPECT_TRUE(fs::exists(work / "work" / "settings.py"));
+    fs::remove_all(work / "work");
 
     json plain = FileIOTools::fileWrite().callback({{"path", "summary.md"}, {"content", "notes\n"}});
     ASSERT_FALSE(plain.contains("error")) << plain.dump();
