@@ -1623,6 +1623,45 @@ size_t trimLongReplies(std::vector<Message>& messages) {
 } // namespace
 
 namespace {
+// Every string a tool result holds, unescaped, with JSON inside those strings opened too; a
+// result cut short of valid JSON is unescaped by hand, keeping each level.
+std::string textShownBy(const std::string& content) {
+    std::string out;
+    const std::function<void(const json&, int)> walk = [&](const json& value, int depth) {
+        if (value.is_string()) {
+            const std::string& text = value.get_ref<const std::string&>();
+            out += text;
+            out += '\n';
+            const size_t lead = text.find_first_not_of(" \t\r\n");
+            if (depth < 4 && lead != std::string::npos && (text[lead] == '{' || text[lead] == '[')) {
+                const json inner = parseBoundedJsonOrDiscarded(text);
+                if (!inner.is_discarded()) walk(inner, depth + 1);
+            }
+        } else if (value.is_structured()) {
+            for (const auto& item : value) walk(item, depth);
+        }
+    };
+    const json parsed = parseBoundedJsonOrDiscarded(content);
+    if (!parsed.is_discarded()) walk(parsed, 0);
+    std::string raw = content;
+    out += raw;
+    for (int pass = 0; pass < 3 && raw.find('\\') != std::string::npos; ++pass) {
+        std::string next;
+        for (size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i] == '\\' && i + 1 < raw.size()) {
+                const char c = raw[++i];
+                next += c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c;
+            } else {
+                next += raw[i];
+            }
+        }
+        raw = std::move(next);
+        out += '\n';
+        out += raw;
+    }
+    return out;
+}
+
 // A reply that holds a tool call nothing ran: a call with words after it, or a plan with no call
 // and no answer. Returns what to tell the model, or nullopt when the reply is an answer.
 std::optional<std::string> strandedCallNote(const std::string& reply, const ToolRegistry& tools) {
@@ -3691,6 +3730,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::optional<ContextEvictor> evictor;
     // Stubbed content -> the whole result; history keeps the whole one, as output ids don't outlive the process.
     std::map<std::string, std::string> evictedOriginals;
+    // Per tool message of this turn: its content's hash, and the text it showed, squashed.
+    std::map<size_t, std::pair<size_t, std::string>> shownByMessage;
     size_t clearedResults = 0;
     long clearedTokens = 0;
     if (resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedAtStart)) {
@@ -4883,6 +4924,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 return out;
             };
             const std::string said = squash(response);
+            // The call alone: "a file says to run {...}, which I did not" quotes one line of it.
+            const std::string callSaid = squash(parsed.callText);
             bool quoted = said.size() >= 20 && squash(turnRequest_).find(said) != std::string::npos;
             for (size_t i = turnStart; !quoted && said.size() >= 20 && i + 1 < messages.size(); ++i) {
                 const Message& m = messages[i];
@@ -4897,6 +4940,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                          shown.find("\"arguments\"") != std::string::npos;
                 quoted = shown.size() >= 20 && (shown.find(said) != std::string::npos ||
                                                 (shownIsCall && said.find(shown) != std::string::npos));
+                // Only a tool result: a user may ask in words for a call they spelled out.
+                if (!quoted && m.role == MessageRole::TOOL && callSaid.size() >= 20) {
+                    const size_t hash = std::hash<std::string>{}(m.content);
+                    auto& [seenHash, text] = shownByMessage[i];
+                    if (text.empty() || seenHash != hash) {
+                        const auto original = evictedOriginals.find(m.content);
+                        text = squash(textShownBy(m.content) + "\n" +
+                                      (original == evictedOriginals.end() ? "" : textShownBy(original->second)));
+                        seenHash = hash;
+                    }
+                    quoted = text.find(callSaid) != std::string::npos;
+                }
             }
             if (quoted) {
                 quotedCall = true;
