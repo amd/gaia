@@ -22,6 +22,7 @@
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
+#include "gaia/workspace.h"
 #include "pdf_text.h"
 #include "text_util.h"
 #include "shell_quote.h"
@@ -1558,21 +1559,19 @@ struct PageDrawerMissing : std::runtime_error {
     PageDrawerMissing() : std::runtime_error("pdftoppm is not installed (it comes with poppler)") {}
 };
 
-// One page drawn as a PNG, its longer side 1600 px, the size the Python agent's vision path uses.
-Image renderPdfPage(const std::string& path, int page) {
+// One page drawn as a PNG in `folder`, its longer side 1600 px, the size the Python agent's vision
+// path uses. The file is gone when this returns, whether or not the page was drawn.
+Image renderPdfPage(const std::string& path, int page, const fs::path& folder) {
     const std::string pdftoppm = popplerCommand("pdftoppm");
 #ifdef _WIN32
     if (pdftoppm.empty()) throw PageDrawerMissing();
 #endif
     const ShellSafePath safe(path);
-    std::error_code ec;
-    const fs::path dir = fs::temp_directory_path(ec);
-    if (ec) throw std::runtime_error("no temporary folder to draw the page in (" + ec.message() + ")");
-    if (kShellExpandsPercent && dir.string().find('%') != std::string::npos) {
+    if (kShellExpandsPercent && folder.string().find('%') != std::string::npos) {
         throw std::runtime_error("the temporary folder's name contains %, which the shell would change");
     }
     std::mt19937_64 rng(std::random_device{}());
-    const fs::path prefix = dir / ("gaia-page-" + std::to_string(rng()));
+    const fs::path prefix = folder / ("gaia-page-" + std::to_string(rng()));
     const fs::path png = fs::path(prefix.string() + ".png");
     struct Remove {
         fs::path p;
@@ -1587,10 +1586,25 @@ Image renderPdfPage(const std::string& path, int page) {
                   detail::shellQuote(safe.str()) + " " + detail::shellQuote(prefix.string())),
         120000);
     if (r.exitCode == 127 || r.exitCode == 9009) throw PageDrawerMissing();
+    std::error_code ec;
     if (r.exitCode != 0 || !fs::is_regular_file(png, ec)) {
         throw std::runtime_error("pdftoppm could not draw the page: " + r.stderr_output.substr(0, 200));
     }
     return Image::fromFile(png.string());
+}
+
+// "Page 4", "Pages 51-300 (250 pages)", "Pages 2, 5-7 (4 pages)": every page named, runs as ranges.
+std::string pageList(const std::vector<int>& pages) {
+    if (pages.size() == 1) return "Page " + std::to_string(pages.front());
+    std::string out = "Pages ";
+    for (size_t i = 0; i < pages.size();) {
+        size_t j = i;
+        while (j + 1 < pages.size() && pages[j + 1] == pages[j] + 1) ++j;
+        out += (i == 0 ? "" : ", ") + std::to_string(pages[i]);
+        if (j > i) out += "-" + std::to_string(pages[j]);
+        i = j + 1;
+    }
+    return out + " (" + std::to_string(pages.size()) + " pages)";
 }
 
 }  // namespace
@@ -1828,6 +1842,22 @@ void DocumentIndex::removeFileLocked(const std::string& file) {
 
 void DocumentIndex::setPageImageReader(PageImageReader reader) { readPage_ = std::move(reader); }
 
+void DocumentIndex::setMaxImagePages(size_t pages) { maxImagePages_ = pages; }
+
+void DocumentIndex::setPageImageDrawer(PageImageDrawer drawer) { drawPage_ = std::move(drawer); }
+
+void DocumentIndex::setPageImageFolder(std::string folder) { pageImageFolder_ = std::move(folder); }
+
+std::string DocumentIndex::privatePageImageFolder() {
+    std::error_code ec;
+    const fs::path temp = fs::temp_directory_path(ec);
+    const std::string folder = ec ? "" : stableScratchDir(temp.u8string());
+    if (folder.empty()) {
+        throw std::runtime_error("no private temporary folder could be made to draw the page in");
+    }
+    return folder;
+}
+
 std::vector<std::pair<int, std::string>> DocumentIndex::extractPdfWithImages(const std::string& path,
                                                                              IndexReport& report) const {
     std::error_code ec;
@@ -1837,7 +1867,10 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPdfWithImages(con
     const std::optional<std::set<int>> withImages = pagesWithImages(path);
     std::vector<std::pair<int, std::string>> pages;
     bool canDraw = true;
-    std::vector<int> undrawn;  // blank pages that may be scans, on a PC that can't draw them
+    std::vector<int> undrawn;  // pages with no text at all, on a PC that can't draw them
+    std::vector<int> pastCap;  // pages that would be read from an image, past the per-document cap
+    size_t attempts = 0;
+    fs::path folder;
     for (size_t i = 0; i < texts.size(); ++i) {
         const int page = static_cast<int>(i) + 1;
         std::string text = texts[i];
@@ -1845,10 +1878,18 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPdfWithImages(con
         const size_t textLength = first == std::string::npos ? 0 : text.find_last_not_of(" \t\r\n") - first + 1;
         const bool maybeScan = textLength < kImagePageTextLimit && (!withImages || withImages->count(page));
         if (maybeScan && !canDraw) {
+            // A short page of text was read; only a page with no text is unread.
             if (blank(text)) undrawn.push_back(page);
+        } else if (maybeScan && attempts >= maxImagePages_) {
+            pastCap.push_back(page);
         } else if (maybeScan) {
             try {
-                const std::string seen = readPage_(renderPdfPage(path, page), page);
+                if (!drawPage_ && folder.empty()) {
+                    folder = fs::u8path(pageImageFolder_.empty() ? privatePageImageFolder() : pageImageFolder_);
+                }
+                ++attempts;  // a page that can't be drawn or read counts too
+                const Image image = drawPage_ ? drawPage_(path, page) : renderPdfPage(path, page, folder);
+                const std::string seen = readPage_(image, page);
                 if (!blank(seen)) {
                     text += (blank(text) ? "" : "\n\n") + std::string("[Page ") + std::to_string(page) +
                             " read from an image of the page; it may contain misreadings]\n" + seen;
@@ -1857,26 +1898,33 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPdfWithImages(con
             } catch (const PageReadStopped&) {
                 throw;
             } catch (const PageDrawerMissing&) {
-                // Asked once per file; a page with text of its own is not reported.
                 canDraw = false;
                 if (blank(text)) undrawn.push_back(page);
             } catch (const std::exception& e) {
                 // A page with some text keeps it; only a blank one is lost.
                 report.warnings.push_back("Page " + std::to_string(page) + " was not read from its image: " +
                                           e.what());
+                report.unreadPages.push_back(page);
             }
         }
         if (!blank(text)) pages.emplace_back(page, std::move(text));
     }
     if (!undrawn.empty()) {
-        const std::string which = undrawn.size() == 1
-                                      ? "Page " + std::to_string(undrawn.front()) + " has"
-                                      : std::to_string(undrawn.size()) + " pages (the first is page " +
-                                            std::to_string(undrawn.front()) + ") have";
         report.warnings.insert(report.warnings.begin(),
-                               which + " no text and may be scanned; reading a scanned page needs poppler: " +
+                               pageList(undrawn) + (undrawn.size() == 1 ? " has" : " have") +
+                                   " no text and may be scanned; reading a scanned page needs poppler: " +
                                    PageDrawerMissing().what());
+        report.unreadPages.insert(report.unreadPages.end(), undrawn.begin(), undrawn.end());
     }
+    if (!pastCap.empty()) {
+        report.warnings.push_back(pageList(pastCap) + (pastCap.size() == 1 ? " was" : " were") +
+                                  " not read from an image: only the first " + std::to_string(maxImagePages_) +
+                                  " scanned pages of a document are read through the vision model. To read the "
+                                  "rest, split the PDF into parts of at most " +
+                                  std::to_string(maxImagePages_) + " scanned pages and index each part.");
+        report.unreadPages.insert(report.unreadPages.end(), pastCap.begin(), pastCap.end());
+    }
+    std::sort(report.unreadPages.begin(), report.unreadPages.end());
     if (pages.empty()) {
         if (report.warnings.empty()) throw std::runtime_error(noTextLayer(path));
         throw std::runtime_error("PDF " + path +
@@ -2084,7 +2132,10 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 total += n;
                 json entry = {{"file", t}, {"chunks", n}};
                 if (!report.imagePages.empty()) entry["pages_read_from_images"] = report.imagePages;
-                if (!report.warnings.empty()) entry["unread_pages"] = report.warnings;
+                if (!report.warnings.empty()) {
+                    entry["unread_pages"] = report.warnings;
+                    entry["unread_page_count"] = report.unreadPages.size();
+                }
                 readFromImages = readFromImages || !report.imagePages.empty();
                 done.push_back(std::move(entry));
             } catch (const MissingDocumentReader& e) {
