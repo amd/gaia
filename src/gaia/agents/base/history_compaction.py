@@ -54,8 +54,8 @@ COMPACTION_MODES = ("on", "off")
 #: ``~/.gaia/config.json`` key; ``GAIA_HISTORY_COMPACTION`` overrides it.
 CONFIG_KEY = "history_compaction"
 
-#: Below this history budget (a window under about 8K) the summary and one or two
-#: turns already fill it, so a fold would recur every turn.
+#: Below this history budget the summary and one or two turns already fill it,
+#: so a fold would recur every turn.
 MIN_BUDGET = 4096
 #: A fold leaves the history at most this share of its budget.
 TARGET_FRACTION = 0.5

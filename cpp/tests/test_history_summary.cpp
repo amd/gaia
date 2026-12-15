@@ -41,6 +41,16 @@ struct NoticeConsole : SilentConsole {
     NoticeConsole(std::vector<std::string>* w, std::vector<std::string>* i) : warnings(w), infos(i) {}
     void printWarning(const std::string& m) override { warnings->push_back(m); }
     void printInfo(const std::string& m) override { infos->push_back(m); }
+    void printHistoryCut(const std::string& m, int turns, long tokens, bool lost) override {
+        if (cuts) cuts->push_back({turns, tokens, lost});
+        SilentConsole::printHistoryCut(m, turns, tokens, lost);
+    }
+    struct Cut {
+        int turns;
+        long tokens;
+        bool lost;
+    };
+    std::vector<Cut>* cuts = nullptr;
 };
 
 // A 16K window with a 4K reply limit leaves about 10K tokens of history.
@@ -312,7 +322,9 @@ TEST(HistoryFolding, FoldsAtTheThresholdAndQuotesTheUser) {
     ASSERT_EQ(summaryCalls(rig.mock), 1u) << "past 90% of the budget, older turns are folded";
     EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
     ASSERT_FALSE(rig.infos.empty());
-    EXPECT_NE(rig.infos.back().find("Summarizing 2 earlier turns"), std::string::npos) << rig.infos.back();
+    ASSERT_GE(rig.infos.size(), 2u) << "said while it runs, and once it is done";
+    EXPECT_EQ(rig.infos[rig.infos.size() - 2].rfind("Summarizing 2 earlier turns", 0), 0u);
+    EXPECT_EQ(rig.infos.back(), "Summarized 2 earlier turns so this conversation can keep going.");
     EXPECT_LE(rig.used(), 0.5 * rig.budget()) << "down to about half";
 
     const auto history = rig.agent->history();
@@ -555,6 +567,38 @@ TEST(HistoryFolding, AHostThatResendsTheWholeChatStillFitsAWindowTooSmallToSumma
     EXPECT_EQ(cutAt.rfind(hs::kHiddenTurnsNote, 0), 0u) << "the model is told turns are missing";
     EXPECT_LT(moved, 7u) << "the cut holds for a few turns, so the prompt cache does too";
     EXPECT_EQ(host.chat.size(), 34u) << "the host keeps every turn";
+}
+
+TEST(HistoryFolding, AUiIsToldHowManyTurnsLeftTheModelsViewAndWhetherTheyAreLost) {
+    std::vector<NoticeConsole::Cut> cuts;
+    const auto listen = [&cuts](Rig& rig) {
+        auto console = std::make_unique<NoticeConsole>(&rig.warnings, &rig.infos);
+        console->cuts = &cuts;
+        rig.agent->setOutputHandler(std::move(console));
+    };
+    Rig folds;
+    listen(folds);
+    folds.turn("My locker code is 4719.");
+    folds.turn(folds.sized(0.6));
+    folds.turn(folds.sized(0.95));
+    ASSERT_EQ(cuts.size(), 1u);
+    EXPECT_EQ(cuts[0].turns, 2);
+    EXPECT_GT(cuts[0].tokens, 1000);
+    EXPECT_FALSE(cuts[0].lost) << "the summary still says what they held";
+
+    cuts.clear();
+    Rig tiny([](AgentConfig& cfg) {
+        cfg.contextSize = 4096;
+        cfg.maxTokens = 1024;
+    });
+    loadedAt(tiny, 4096);
+    listen(tiny);
+    HostChat host{tiny};
+    for (int i = 1; i <= 8; ++i) host.turn(filler(i, 1500));
+    ASSERT_EQ(cuts.size(), 1u) << "said once per conversation";
+    EXPECT_GE(cuts[0].turns, 1);
+    EXPECT_GT(cuts[0].tokens, 0);
+    EXPECT_TRUE(cuts[0].lost);
 }
 
 TEST(HistoryFolding, ASummaryOutlivesTurnsDroppedAfterTheWindowShrinks) {

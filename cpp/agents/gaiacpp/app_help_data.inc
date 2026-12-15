@@ -1177,16 +1177,16 @@ constexpr SectionEntry kSections[] = {
      "Once a chat nears the model's history budget, GAIA folds its oldest turns into one\n"
          "summary instead of dropping them: your questions quoted in your own words, then a\n"
          "short account of what was found, decided and changed. The chat says \"Summarized N\n"
-         "earlier turns so this conversation can keep going; the full messages are still\n"
-         "saved.\" The summary stays the same until the next fold, many turns later, so the\n"
+         "earlier turns so this conversation can keep going\", and the full messages stay\n"
+         "saved. The summary stays the same until the next fold, many turns later, so the\n"
          "turns in between stay fast. If a summary can't be written, the summary the chat\n"
          "already has stays in view; only the turns after it that still don't fit drop out\n"
          "of view, and the chat says why.\n"
          "\n"
          "This is on by default. Turn it off under Settings \342\200\272 Memory (**Summarize long\n"
          "chats**). It runs in every mode, Light included, except when the history budget is\n"
-         "under 4K tokens (a context window under about 8K), where the oldest turns drop as\n"
-         "before.\n"
+         "under 4K tokens (a context window under about 28K, since GAIA's own instructions\n"
+         "take part of it), where the oldest turns drop as before.\n"
          "A smaller context window, including one you set, makes it fold sooner.",
      "",
      "settings.memory"},

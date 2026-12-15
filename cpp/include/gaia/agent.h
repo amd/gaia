@@ -722,7 +722,7 @@ private:
                                size_t rawOffset, double roomBytes, size_t& removed);
 
     /// Say, once per conversation, that the oldest turns no longer reach the model.
-    void tellHistoryDropped();
+    void tellHistoryDropped(int turns, long tokens);
 
     /// One summarizer call: the notes it wrote, cut to `notesCap` tokens.
     std::string writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap);

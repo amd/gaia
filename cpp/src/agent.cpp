@@ -2079,21 +2079,26 @@ void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnSt
         drop = keepFrom(messages, starts, left * 3 / 4, turnStart);
     }
     if (drop == 0 || drop >= messages.size()) return;
+    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
+    const long tokens = std::lround(static_cast<double>(bytesBetween(messages, 0, drop)) * perByte);
+    const int turns = static_cast<int>(
+        std::count_if(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop), startsTurn));
     messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
     turnStart -= drop;
     removed += drop;
     openWithHiddenTurnsNote(messages.front(), block);
     foldedPrefix_.reset();
     failedPrefix_ = FailedPrefix{rawOffset + drop, prefixHash(raw, rawOffset + drop), rawOffset + drop, block};
-    tellHistoryDropped();
+    tellHistoryDropped(turns, tokens);
 }
 
-void Agent::tellHistoryDropped() {
+void Agent::tellHistoryDropped(int turns, long tokens) {
     if (toldHistoryDropped_) return;
     toldHistoryDropped_ = true;
-    console_->printWarning(
+    console_->printHistoryCut(
         "This conversation has outgrown the model's context window, so the oldest turns are no longer "
-        "sent to the model. Start a new chat for a new topic, or repeat what it should still know.");
+        "sent to the model. Start a new chat for a new topic, or repeat what it should still know.",
+        turns, tokens, true);
 }
 
 bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
@@ -2132,6 +2137,7 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
                       << std::endl;
         }
         // Now and not only at the turn's end: a host that resends the whole chat undoes that cut.
+        // The newest turns may borrow up to an eighth of the window from the reply's quarter.
         dropTurnsThatDoNotFit(messages, turnStart, raw, rawOffset, (std::max)(budget, window / 8L) / perByte,
                               removed);
         return false;
@@ -2179,9 +2185,10 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         requests = previous->requests;
         notes = previous->notes;
     }
-    console_->printInfo("Summarizing " + std::to_string(foldedTurns) + " earlier " +
-                        (foldedTurns == 1 ? "turn" : "turns") +
-                        " so this conversation fits the model's context window.");
+    const std::string foldedCount = std::to_string(foldedTurns) + " earlier " + (foldedTurns == 1 ? "turn" : "turns");
+    const long foldedTokens = std::lround(static_cast<double>(bytesBetween(messages, 0, keep)) * perByte);
+    console_->printToolProgress("summarizing", "Summarizing " + foldedCount +
+                                                   " so this conversation fits the model's context window.");
     try {
         for (size_t i = 0; i < keep; ++i) {
             if (!startsTurn(messages[i])) continue;
@@ -2237,6 +2244,7 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         }
         int dropped = 0;
         for (size_t i = 0; i < drop; ++i) dropped += startsTurn(messages[i]) ? 1 : 0;
+        const long tokens = std::lround(static_cast<double>(bytesBetween(messages, 0, drop)) * perByte);
         // The summary of turns before these still holds; the note says some are missing after it.
         const std::string oldBlock = hs::blockOf(openingText(messages.front()));
         messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
@@ -2246,9 +2254,10 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         foldedPrefix_.reset();
         failed.drop = rawOffset + drop;
         failedPrefix_ = std::move(failed);
-        console_->printWarning("Couldn't summarize earlier messages (" + reason + "), so the oldest " +
-                               std::to_string(dropped) + (dropped == 1 ? " turn is" : " turns are") +
-                               " no longer sent to the model. Repeat what it should still know.");
+        console_->printHistoryCut("Couldn't summarize earlier messages (" + reason + "), so the oldest " +
+                                      std::to_string(dropped) + (dropped == 1 ? " turn is" : " turns are") +
+                                      " no longer sent to the model. Repeat what it should still know.",
+                                  dropped, tokens, true);
         return true;
     }
     summaryBackoff_ = false;
@@ -2260,6 +2269,8 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
     stripOpening(messages.front());
     openWith(messages.front(), block);
     foldedPrefix_ = FoldedPrefix{rawOffset + keep, prefixHash(raw, rawOffset + keep), block};
+    console_->printHistoryCut("Summarized " + foldedCount + " so this conversation can keep going.", foldedTurns,
+                              foldedTokens, false);
     return true;
 }
 
@@ -5394,6 +5405,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Prune to maxHistoryMessages
     int droppedTurns = 0;
+    long droppedTokens = 0;
     const size_t beforePrune = messages.size();
     if (cfg.maxHistoryMessages > 0 &&
         static_cast<int>(messages.size()) > cfg.maxHistoryMessages) {
@@ -5453,9 +5465,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 const size_t now = historyBytes(messages);
                 const size_t keep = static_cast<size_t>(static_cast<double>(now) * (room * 3 / 4) / tokens);
                 droppedTurns += dropOldestTurns(messages, keep);
+                const double gone = static_cast<double>(now - historyBytes(messages)) / (std::max<size_t>)(now, 1);
+                droppedTokens = std::lround(tokens * gone);
             }
         }
-        if (droppedTurns > 0) tellHistoryDropped();
+        if (droppedTurns > 0) tellHistoryDropped(droppedTurns, droppedTokens);
     }
     const bool cutFront = beforePrune > messages.size();
     removedFront += beforePrune - messages.size();
