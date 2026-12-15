@@ -254,6 +254,32 @@ void StdioServer::startMemoryUpkeep() {
         std::lock_guard<std::mutex> lock(upkeepServerMu_);
         return upkeepServer_;
     });
+    agent_.setProcedureRecall(
+        [this](const std::string& goal, const std::string& model, bool privateChat) -> std::optional<json> {
+            const std::optional<MemoryUpkeep::Server> server = chatServerForMemory();
+            if (!server) return std::nullopt;
+            return upkeep_->recall(*server, model, goal, privateChat);
+        });
+    // Memory opens now, so the first turn's recall needn't wait for it.
+    if (agent_.recallsProcedures()) {
+        if (const auto server = chatServerForMemory()) upkeep_->prepare(*server, agent_.config().modelId);
+    }
+}
+
+std::optional<MemoryUpkeep::Server> StdioServer::chatServerForMemory() {
+    const AgentConfig cfg = agent_.config();
+    // The key this chat's own calls send, so the host's model call and embedder are let in too.
+    std::string key;
+    try {
+        key = resolveApiKey(cfg);
+    } catch (const std::exception&) {
+        // A named key variable that is unset: the chat itself can't run either, and says so.
+        return std::nullopt;
+    }
+    MemoryUpkeep::Server server{cfg.baseUrl, key};
+    std::lock_guard<std::mutex> lock(upkeepServerMu_);
+    upkeepServer_ = server;
+    return server;
 }
 
 void StdioServer::keepForMemory(const std::string& query, const std::string& answer) {
@@ -267,18 +293,7 @@ void StdioServer::keepForMemory(const std::string& query, const std::string& ans
     }
     if (!upkeep_) return;
     const AgentConfig cfg = agent_.config();
-    {
-        // The key this chat's own calls send, so the host's model call and embedder are let in too.
-        std::string key;
-        try {
-            key = resolveApiKey(cfg);
-        } catch (const std::exception&) {
-            // A named key variable that is unset: the chat itself could not have run, so nothing is queued.
-            return;
-        }
-        std::lock_guard<std::mutex> lock(upkeepServerMu_);
-        upkeepServer_ = {cfg.baseUrl, key};
-    }
+    if (!chatServerForMemory()) return;  // the chat itself could not have run, so nothing is queued
     const GaiaAgent::TurnMemoryFacts facts = agent_.turnMemoryFacts();
     UpkeepTurn turn;
     turn.sessionId = agent_.memorySessionId();
@@ -289,6 +304,8 @@ void StdioServer::keepForMemory(const std::string& query, const std::string& ans
     turn.eraseCount = facts.eraseCount;
     turn.userForgot = facts.forgot;
     turn.savedIds = facts.savedIds;
+    turn.procedures = facts.procedures;
+    turn.decisions = facts.decisions;
     turn.folder = agent_.workingFolder();
     turn.modelId = cfg.modelId;
     turn.stillAllowed = [this] { return agent_.memoryUpkeepAllowed(); };
@@ -693,6 +710,10 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     // The library gives up the NPU for a tool's card; the folder prompt is this server's own.
     if (pathAccess) agent_.releaseNpu();
     const ToolConfirmResult result = ask();
+    // A person's yes or no (UNATTENDED is nobody's), counted on the turn's recalled procedures.
+    if (!pathAccess && result != ToolConfirmResult::UNATTENDED) {
+        agent_.notePersonDecision(tool, result != ToolConfirmResult::DENY);
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     --openCards_;
     if (result == ToolConfirmResult::ALLOW_ONCE && answered_ == "always" && !pathAccess) {

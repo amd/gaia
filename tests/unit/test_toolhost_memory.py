@@ -18,10 +18,12 @@ import time
 from typing import Any, Dict, List
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 from gaia.agents.base import memory as memory_mod
 from gaia.agents.base.memory import MemoryMixin
+from gaia.agents.base.memory_store import MemoryStore
 from gaia.chat import sdk as sdk_mod
 from gaia.toolhost import ToolHost
 from gaia.toolhost.server import serve
@@ -561,3 +563,134 @@ def test_a_call_list_that_is_not_one_is_refused(db, tmp_path):
     host, _ = _tidy_host()
     with pytest.raises(Exception, match="tool_calls must be a list"):
         host.handle("gaia/memory/tool_lessons", _calls_turn(tmp_path, {"tool": "x"}))
+
+
+# --- learned procedures: recalled into a turn, and counted after it ---------------
+
+
+def _unit(seed: int):
+    vec = np.zeros(memory_mod.EMBEDDING_DIM, dtype=np.float32)
+    vec[seed] = 1.0
+    return vec
+
+
+def _learned(path, name="count-csv-lines", seed=0, tools=("bash_execute",)) -> str:
+    """A procedure as gaiapy's synthesis stores it, its trigger embedded as *seed*."""
+    store = MemoryStore(db_path=path)
+    try:
+        return store.put_skill(
+            name=name,
+            when_to_use="Count the lines in each CSV file in a folder.",
+            markdown_body="1. List the CSV files.\n2. Count each one's lines.",
+            tools_required=list(tools),
+            success_count=3,
+            attempt_count=3,
+            provenance={"source": "synthesized", "from_sessions": ["s1", "s2", "s3"]},
+            embedding=memory_mod._embedding_to_blob(_unit(seed)),
+        )
+    finally:
+        store.close()
+
+
+@pytest.fixture
+def goals(db, monkeypatch):
+    """Goals embed by keyword: a CSV goal lands on seed 0, anything else on seed 5."""
+
+    def started(self):
+        # The embedder's startup step that matters here: indexing learned procedures.
+        self._rebuild_proc_vector_index()
+        return True
+
+    monkeypatch.setattr(MemoryMixin, "_start_memory_embedder", started)
+    monkeypatch.setattr(
+        MemoryMixin,
+        "_embed_text",
+        lambda self, text: _unit(0 if "csv" in text.lower() else 5),
+    )
+    return db
+
+
+def _recall(goal, **extra):
+    (reply,) = _exchange(("gaia/memory/recall", _turn(goal=goal, **extra)))
+    return reply["result"]
+
+
+def test_a_matching_goal_recalls_the_procedure_with_its_tools(goals):
+    sid = _learned(goals)
+    out = _recall("How many lines are in the CSV files here?")
+    assert "RECALLED PROCEDURES" in out["prompt"]
+    assert "## count-csv-lines" in out["prompt"]
+    assert out["procedures"] == [{"id": sid, "tools": ["bash_execute"]}]
+
+
+def test_an_unrelated_goal_recalls_nothing(goals):
+    _learned(goals)
+    assert _recall("What is the capital of France?") == {"prompt": "", "procedures": []}
+
+
+def test_a_private_chat_recalls_without_marking_the_procedure_used(goals):
+    sid = _learned(goals)
+    assert _recall("count the csv lines", private=True)["procedures"]
+    store = MemoryStore(db_path=goals)
+    try:
+        (row,) = store.search_skills(skill_id=sid)
+        assert not row.get("last_used_at")
+    finally:
+        store.close()
+    _recall("count the csv lines")
+    store = MemoryStore(db_path=goals)
+    try:
+        (row,) = store.search_skills(skill_id=sid)
+        assert row.get("last_used_at")
+    finally:
+        store.close()
+
+
+def _counts(path, sid):
+    store = MemoryStore(db_path=path)
+    try:
+        (row,) = store.search_skills(
+            skill_id=sid, enabled_only=False, include_superseded=True
+        )
+        return row["success_count"], row["attempt_count"], row["enabled"]
+    finally:
+        store.close()
+
+
+def _outcome(sid, decisions, tools=("bash_execute",)):
+    (reply,) = _exchange(
+        (
+            "gaia/memory/procedure_outcome",
+            _turn(procedures=[{"id": sid, "tools": list(tools)}], decisions=decisions),
+        )
+    )
+    return reply
+
+
+def test_an_approval_for_its_tool_counts_a_success(goals):
+    sid = _learned(goals)
+    assert _outcome(sid, [["bash_execute", True]])["result"] == {"counted": 1}
+    assert _counts(goals, sid)[:2] == (4, 4)
+
+
+def test_a_decline_counts_a_failure_and_another_tool_counts_nothing(goals):
+    sid = _learned(goals)
+    _outcome(sid, [["web_fetch", False]])
+    assert _counts(goals, sid)[:2] == (3, 3)
+    _outcome(sid, [["bash_execute", True], ["bash_execute", False]])
+    assert _counts(goals, sid)[:2] == (3, 4)
+
+
+def test_repeated_declines_retire_the_procedure(goals):
+    sid = _learned(goals)
+    for _ in range(6):
+        _outcome(sid, [["bash_execute", False]])
+    assert _counts(goals, sid)[2] in (0, False)
+    assert _recall("count the csv lines")["procedures"] == []
+
+
+def test_a_malformed_outcome_is_refused(goals):
+    sid = _learned(goals)
+    reply = _outcome(sid, [["bash_execute", "yes"]])
+    assert "error" in reply
+    assert _counts(goals, sid)[:2] == (3, 3)

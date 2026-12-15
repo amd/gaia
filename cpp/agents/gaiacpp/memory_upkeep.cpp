@@ -65,6 +65,7 @@ MemoryUpkeep::MemoryUpkeep(std::string python, std::function<bool()> busy)
 }
 
 void MemoryUpkeep::useServer(const Server& server) {
+    std::lock_guard<std::recursive_timed_mutex> hostLock(hostMu_);
     if (python_.empty() || (host_ && hostServer_ && *hostServer_ == server)) return;
     host_.reset();
     openFor_.clear();
@@ -101,7 +102,8 @@ bool MemoryUpkeep::enqueue(UpkeepTurn turn) {
     }
     // A short turn says no fact, but its tool calls can still teach one.
     const bool calls = turn.toolCalls.is_array() && !turn.toolCalls.empty();
-    if (!worthKeeping(turn.userInput) && !calls) return false;
+    const bool outcome = !turn.procedures.empty() && !turn.decisions.empty();
+    if (!worthKeeping(turn.userInput) && !calls && !outcome) return false;
     if (turn.toolCalls.is_array() && turn.toolCalls.size() > kMaxToolCalls) {
         turn.toolCalls.erase(turn.toolCalls.begin(), turn.toolCalls.end() - kMaxToolCalls);
     }
@@ -132,7 +134,13 @@ void MemoryUpkeep::signalCancel() {
     }
 }
 
+bool MemoryUpkeep::openFor(const Server& server, const std::string& model) const {
+    std::lock_guard<std::recursive_timed_mutex> hostLock(hostMu_);
+    return (python_.empty() || (host_ && hostServer_ && *hostServer_ == server)) && openFor_ == model;
+}
+
 void MemoryUpkeep::open(const Server& server, const std::string& model) {
+    std::lock_guard<std::recursive_timed_mutex> hostLock(hostMu_);
     useServer(server);
     if (openFor_ == model) return;
     opening_ = true;
@@ -145,6 +153,7 @@ void MemoryUpkeep::open(const Server& server, const std::string& model) {
 }
 
 void MemoryUpkeep::openOnce(const Server& server) {
+    std::lock_guard<std::recursive_timed_mutex> hostLock(hostMu_);
     if (openTried_) return;
     std::string model;
     {
@@ -162,7 +171,64 @@ void MemoryUpkeep::openOnce(const Server& server) {
     }
 }
 
+void MemoryUpkeep::prepare(const Server& server, const std::string& model) {
+    if (!serverAllowed(server.baseUrl)) return;
+    std::lock_guard<std::mutex> lock(mu_);
+    wantOpen_ = std::make_pair(server, model);
+}
+
+void MemoryUpkeep::openWanted() {
+    std::optional<std::pair<Server, std::string>> want;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        want.swap(wantOpen_);
+    }
+    if (!want) return;
+    try {
+        open(want->first, want->second);  // no model call: it may run while a chat is busy
+    } catch (const std::exception& e) {
+        std::cerr << "memory: could not open memory to recall learned procedures: " << e.what() << std::endl;
+    }
+}
+
+std::optional<json> MemoryUpkeep::recall(const Server& server, const std::string& model, const std::string& goal,
+                                         bool privateChat, std::chrono::milliseconds wait) {
+    // A cloud provider's own endpoint: the host is never given its key, so memory never runs there.
+    if (!serverAllowed(server.baseUrl)) return std::nullopt;
+    const auto deadline = std::chrono::steady_clock::now() + wait;
+    std::unique_lock<std::recursive_timed_mutex> hostLock(hostMu_, std::defer_lock);
+    while (true) {
+        if (!hostLock.try_lock_until(deadline)) {
+            std::cerr << "memory: learned procedures were not recalled for this turn: memory was busy" << std::endl;
+            return std::nullopt;
+        }
+        if (openFor(server, model)) break;
+        hostLock.unlock();
+        prepare(server, model);  // opened in the background: no turn waits on Python starting
+        if (std::chrono::steady_clock::now() >= deadline) {
+            std::cerr << "memory: learned procedures were not recalled for this turn: memory is still opening"
+                      << std::endl;
+            return std::nullopt;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    json params = {{"model", model}, {"base_url", server.baseUrl}, {"goal", goal}};
+    if (privateChat) params["private"] = true;
+    try {
+        json reply = request_("gaia/memory/recall", params);
+        if (!reply.is_object() || !reply.contains("prompt") || !reply["prompt"].is_string() ||
+            !reply.contains("procedures") || !reply["procedures"].is_array()) {
+            throw std::runtime_error("the memory host answered recall with " + reply.dump());
+        }
+        return reply;
+    } catch (const std::exception& e) {
+        std::cerr << "memory: learned procedures were not recalled for this turn: " << e.what() << std::endl;
+        return std::nullopt;
+    }
+}
+
 MemoryUpkeep::Outcome MemoryUpkeep::runNext(const Server& server, std::string* detail) {
+    std::lock_guard<std::recursive_timed_mutex> hostLock(hostMu_);
     UpkeepTurn turn;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -207,6 +273,21 @@ MemoryUpkeep::Outcome MemoryUpkeep::runNext(const Server& server, std::string* d
             std::cerr << "memory: what a finished turn's tool calls taught was not saved: " << e.what() << std::endl;
         }
         turn.lessonsDone = true;
+    }
+    if (!turn.outcomeDone && !turn.procedures.empty() && !turn.decisions.empty()) {
+        json p = {{"model", turn.modelId},
+                  {"base_url", server.baseUrl},
+                  {"procedures", turn.procedures},
+                  {"decisions", turn.decisions}};
+        if (turn.eraseCount) p["erase_count"] = *turn.eraseCount;
+        try {
+            const std::string counted = request_("gaia/memory/procedure_outcome", p).dump();
+            learned += (learned.empty() ? "" : "; ") + std::string("procedures: ") + counted;
+        } catch (const std::exception& e) {
+            std::cerr << "memory: a finished turn was not counted on the procedures it used: " << e.what()
+                      << std::endl;
+        }
+        turn.outcomeDone = true;
     }
     if (!worthKeeping(turn.userInput)) {
         if (detail) *detail = "tool calls: " + (learned.empty() ? std::string("not replayed") : learned);
@@ -289,6 +370,7 @@ bool MemoryUpkeep::tidyDue() const {
 }
 
 MemoryUpkeep::Outcome MemoryUpkeep::runTidy(const Server& server, std::string* detail) {
+    std::lock_guard<std::recursive_timed_mutex> hostLock(hostMu_);
     if (!tidyDue()) return Outcome::Idle;
     std::string model;
     {
@@ -334,6 +416,7 @@ void MemoryUpkeep::loop() {
     std::string serverProblem;
     while (!quit_.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        openWanted();
         if (queued() == 0 && !tidyDue()) continue;
         Server server;
         try {

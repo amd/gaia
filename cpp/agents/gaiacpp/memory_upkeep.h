@@ -13,6 +13,10 @@
 // server and gaiacpp's key for it in its environment, so the Python agent's
 // own rule sends the key there and nowhere else; another server gets a new
 // host.
+//
+// The same host recalls the procedures the Python agent learned when a turn
+// starts, as gaiapy does per turn: only memory's code knows which embedder
+// made their vectors.
 
 #pragma once
 
@@ -49,6 +53,11 @@ struct UpkeepTurn {
     std::string folder;   // the chat's folder: which workspace a project fact belongs to
     std::string modelId;  // the chat's model, which reads it
     bool lessonsDone = false;  // its tool calls were already replayed, so a resumed job skips them
+    // What recall() put in the turn ({id, tools}) and the person's answers to its approval prompts
+    // ([tool, approved]): counted on those procedures, as gaiapy counts them.
+    nlohmann::json procedures = nlohmann::json::array();
+    nlohmann::json decisions = nlohmann::json::array();
+    bool outcomeDone = false;
     // Asked again just before the job runs: false once the chat's memory was switched off or made private.
     std::function<bool()> stillAllowed;
 };
@@ -77,6 +86,7 @@ public:
     static constexpr std::size_t kMinWords = 5;    // gaiapy's MIN_EXTRACTION_WORDS
     static constexpr std::size_t kMaxToolCalls = 50;  // the host keeps fewer for extraction
     static constexpr int kIdleSeconds = 3;         // gaiapy's EXTRACTION_IDLE_S
+    static constexpr int kRecallWaitSeconds = 5;   // how long a turn waits for memory to be free or open
     static constexpr int kExitWaitSeconds = 15;    // gaiapy's EXTRACTION_EXIT_WAIT_S
     static constexpr int kHostTimeoutSeconds = 180;
 
@@ -113,6 +123,16 @@ public:
     /// were left unsaved.
     std::size_t drain(int seconds);
 
+    /// The learned procedures that match `goal`, for a turn about to start: {prompt, procedures}.
+    /// Waits up to `wait` for memory to be free and open on `server`; past it, or when memory
+    /// fails, says why on stderr and returns nothing, and the turn runs without them. A memory
+    /// not yet open is opened in the background, so the next turn has it.
+    std::optional<nlohmann::json> recall(const Server& server, const std::string& model, const std::string& goal,
+                                         bool privateChat,
+                                         std::chrono::milliseconds wait = std::chrono::seconds(kRecallWaitSeconds));
+    /// Opens memory on `server` in the background now, so a first turn's recall finds it open.
+    void prepare(const Server& server, const std::string& model);
+
     /// The file whose appearance stops a job's model call.
     const std::string& cancelPath() const { return cancelPath_; }
 
@@ -129,10 +149,14 @@ private:
     /// Sends one job request with the cancel file the host watches, dropped when interrupted().
     nlohmann::json requestStoppable(const std::string& method, nlohmann::json params);
     bool tidyDue() const;
+    bool openFor(const Server& server, const std::string& model) const;  // under hostMu_
+    void openWanted();  // the loop's: opens what prepare() or recall() asked for
 
     std::string python_;
     std::unique_ptr<ToolRegistry> registry_;
-    std::unique_ptr<SkillToolHost> host_;  // the upkeep thread's own, like hostServer_
+    // Held by whoever uses the host: the upkeep thread's jobs, and a turn's recall.
+    mutable std::recursive_timed_mutex hostMu_;
+    std::unique_ptr<SkillToolHost> host_;  // under hostMu_, like hostServer_ and openFor_
     std::optional<Server> hostServer_;
     Request request_;
     std::function<bool()> busy_;
@@ -149,6 +173,7 @@ private:
     bool tidyDone_ = false;
     std::string tidyHeldFor_;          // the cloud model the tidy last waited on
     std::string tidyModel_;            // under mu_: the last memory-on turn's model
+    std::optional<std::pair<Server, std::string>> wantOpen_;  // under mu_: a server and model to open
     std::atomic<bool> draining_{false};  // a drain runs even while a chat is busy, until its deadline
     std::atomic<std::chrono::steady_clock::rep> drainEnds_{0};
     std::thread thread_;

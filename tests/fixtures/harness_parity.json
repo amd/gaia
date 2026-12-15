@@ -879,8 +879,12 @@
       "note": "Runs first in the same pass as consolidation, with gaiapy's own reconcile code."
     },
     "memory: how-to recall of past tasks (procedural memory)": {
-      "outcome": "port",
-      "batch": "N"
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/memory_upkeep.cpp",
+        "text": "std::optional<json> MemoryUpkeep::recall("
+      },
+      "note": "The tool host runs gaiapy's own recall and outcome counting; gaiacpp puts the section in the turn's message and reports the person's approval answers. Not in a one-shot -p run yet."
     },
     "memory: errors to avoid and workspace lessons from tool calls": {
       "outcome": "ported",

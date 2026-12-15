@@ -529,3 +529,121 @@ TEST(MemoryUpkeep, AFailedReplayStillLetsTheTurnBeRead) {
     EXPECT_EQ(host.methods(), (std::vector<std::string>{"gaia/memory/tool_lessons", "gaia/memory/extract",
                                                         "gaia/memory/apply"}));
 }
+
+// ---- learned procedures: recalled when a turn starts, counted after it ----
+
+namespace {
+const json kRecalled = {{"prompt", "=== RECALLED PROCEDURES ===\n## count-csv-lines"},
+                        {"procedures", json::array({{{"id", "p1"}, {"tools", json::array({"bash_execute"})}}})}};
+
+MemoryUpkeep::Request recallingHost(FakeHost& host) {
+    auto inner = host.request();
+    return [&host, inner](const std::string& method, const json& params) -> json {
+        if (method == "gaia/memory/recall") {
+            std::lock_guard<std::mutex> lock(host.mu);
+            host.sent.push_back({method, params});
+            return kRecalled;
+        }
+        return inner(method, params);
+    };
+}
+}  // namespace
+
+TEST(MemoryUpkeep, ARecallOpensMemoryInTheBackgroundAndTheNextOneFindsIt) {
+    FakeHost host;
+    MemoryUpkeep upkeep(recallingHost(host), [] { return false; });
+    // Nothing has opened memory: the turn doesn't wait for Python to start.
+    EXPECT_FALSE(upkeep.recall({"http://x/api/v1"}, "Qwen4-35B-A3B-GGUF", "count csv lines", false,
+                               std::chrono::milliseconds(100)));
+    EXPECT_EQ(host.opens.load(), 0);
+    upkeep.start([] { return MemoryUpkeep::Server{"http://x/api/v1", ""}; });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (host.opens.load() == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ASSERT_EQ(host.opens.load(), 1);
+    const auto got = upkeep.recall({"http://x/api/v1"}, "Qwen4-35B-A3B-GGUF", "count csv lines", true);
+    ASSERT_TRUE(got);
+    EXPECT_EQ(*got, kRecalled);
+    const auto methods = host.methods();
+    ASSERT_EQ(methods.size(), 1u);
+    EXPECT_EQ(methods[0], "gaia/memory/recall");
+    EXPECT_EQ(host.sent[0].params["goal"], "count csv lines");
+    EXPECT_EQ(host.sent[0].params["private"], true);
+}
+
+TEST(MemoryUpkeep, PrepareOpensMemoryBeforeTheFirstTurn) {
+    FakeHost host;
+    MemoryUpkeep upkeep(recallingHost(host), [] { return true; });  // a chat is busy all along
+    upkeep.prepare({"http://x/api/v1"}, "Qwen4-35B-A3B-GGUF");
+    upkeep.start([] { return MemoryUpkeep::Server{"http://x/api/v1", ""}; });
+    // It waits up to its limit for the open the loop is doing, and finds it.
+    EXPECT_TRUE(upkeep.recall({"http://x/api/v1"}, "Qwen4-35B-A3B-GGUF", "count csv lines", false));
+    EXPECT_EQ(host.opens.load(), 1);
+}
+
+TEST(MemoryUpkeep, NoRecallOnACloudProvidersOwnEndpoint) {
+    FakeHost host;
+    MemoryUpkeep upkeep(recallingHost(host), [] { return false; });
+    upkeep.prepare({"https://api.fireworks.ai/inference/v1"}, "m");
+    EXPECT_FALSE(upkeep.recall({"https://api.fireworks.ai/inference/v1"}, "m", "goal", false,
+                               std::chrono::milliseconds(50)));
+    EXPECT_EQ(host.opens.load(), 0);
+    EXPECT_TRUE(host.methods().empty());
+}
+
+TEST(MemoryUpkeep, AMalformedRecallIsNotPutInTheTurn) {
+    FakeHost host;
+    auto inner = host.request();
+    MemoryUpkeep upkeep(
+        [inner](const std::string& method, const json& params) -> json {
+            if (method == "gaia/memory/recall") return {{"prompt", 3}};
+            return inner(method, params);
+        },
+        [] { return false; });
+    upkeep.prepare({"http://x/api/v1"}, "m");
+    upkeep.start([] { return MemoryUpkeep::Server{"http://x/api/v1", ""}; });
+    EXPECT_FALSE(upkeep.recall({"http://x/api/v1"}, "m", "goal", false));
+}
+
+TEST(MemoryUpkeep, APersonsAnswersAreCountedOnTheRecalledProceduresOnce) {
+    FakeHost host;
+    std::atomic<bool> busy{false};
+    host.waitForCancel = std::chrono::seconds(5);
+    host.during = [&](const std::string& method) {
+        if (method == "gaia/memory/extract") busy = true;
+    };
+    MemoryUpkeep upkeep(host.request(), [&] { return busy.load(); }, cancelFile());
+    UpkeepTurn t = turnSaying(kLong);
+    t.procedures = kRecalled["procedures"];
+    t.decisions = json::array({json::array({"bash_execute", false})});
+    t.eraseCount = 2;
+    upkeep.enqueue(t);
+    EXPECT_EQ(upkeep.runNext({"http://x/api/v1"}), MemoryUpkeep::Outcome::Interrupted);
+    busy = false;
+    host.during = nullptr;
+    host.waitForCancel = std::chrono::milliseconds(0);
+    EXPECT_EQ(upkeep.runNext({"http://x/api/v1"}), MemoryUpkeep::Outcome::Saved);
+    const auto methods = host.methods();
+    EXPECT_EQ(std::count(methods.begin(), methods.end(), "gaia/memory/procedure_outcome"), 1);
+    const json& p = host.sent[0].params;
+    EXPECT_EQ(host.sent[0].method, "gaia/memory/procedure_outcome");
+    EXPECT_EQ(p["procedures"], kRecalled["procedures"]);
+    EXPECT_EQ(p["decisions"], t.decisions);
+    EXPECT_EQ(p["erase_count"], 2);
+}
+
+TEST(MemoryUpkeep, AShortTurnWithAnAnswerOnARecalledProcedureIsStillCounted) {
+    FakeHost host;
+    MemoryUpkeep upkeep(host.request(), [] { return false; });
+    UpkeepTurn t = turnSaying("ok go");
+    t.procedures = kRecalled["procedures"];
+    t.decisions = json::array({json::array({"bash_execute", true})});
+    EXPECT_TRUE(upkeep.enqueue(t));
+    EXPECT_EQ(upkeep.runNext({"http://x/api/v1"}), MemoryUpkeep::Outcome::Saved);
+    EXPECT_EQ(host.methods(), (std::vector<std::string>{"gaia/memory/procedure_outcome"}));
+    // Recalled but nobody was asked: nothing to count, and too short to read.
+    UpkeepTurn quiet = turnSaying("ok go");
+    quiet.procedures = kRecalled["procedures"];
+    EXPECT_FALSE(upkeep.enqueue(quiet));
+}

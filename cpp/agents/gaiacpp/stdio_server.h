@@ -143,6 +143,9 @@ private:
     /// the waiting events instead, or one status when none wait.
     void runQuery(const std::string& query, bool events = false);
     void startMemoryUpkeep();
+    /// The chat's server and key for memory's host, kept as the upkeep's server; none while
+    /// the chat's key variable is unset.
+    std::optional<MemoryUpkeep::Server> chatServerForMemory();
     /// Keeps a finished turn for past-chat search and queues it for memory upkeep.
     void keepForMemory(const std::string& query, const std::string& answer);
     /// post_event: hand the agent the event and write one status, queued or refused.

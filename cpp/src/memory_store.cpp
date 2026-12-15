@@ -1681,6 +1681,14 @@ std::int64_t MemoryStore::eraseCount() {
     return eraseCountOf(*db_);
 }
 
+bool MemoryStore::hasRecallableProcedures() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_->tableExists("procedures")) return false;
+    auto s = db_->prepare(
+        "SELECT 1 FROM procedures WHERE enabled = 1 AND superseded_by IS NULL AND embedding IS NOT NULL LIMIT 1");
+    return s.step();
+}
+
 // Python's MemoryStore.clear_all, for the tables this store owns or shares.
 // The shared database may also hold synthesis_marks (the Python store's
 // table); its goals are the user's own first messages, so they are blanked

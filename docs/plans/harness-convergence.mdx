@@ -116,8 +116,8 @@ ones bound to a Python library (slide decks, office files, the live browser).
 
 **They run in a Python tool host.** It is a small program that loads those tools and
 serves them to gaiacpp over MCP, which gaiacpp already speaks. It has no agent loop, no
-prompt and no model client. gaiacpp starts it only when a turn first needs one of its
-tools.
+prompt, and no model client outside memory upkeep (section 4.5). gaiacpp starts it only
+when a turn first needs one of its tools.
 
 Two rules keep it small:
 
@@ -219,8 +219,9 @@ tool host runs it**:
   words, the answer, the tool calls with their results, when it was said, the erase
   counter, the chat's context and folder). It runs a job only when no chat has a turn
   open, as its skill review already does, and a new turn stops the job, which goes back
-  to the front of the queue. A private chat, memory switched off and a chat under five
-  words queue nothing, as on gaiapy.
+  to the front of the queue. A private chat and memory switched off queue nothing. A
+  message under five words is not read for facts, as on gaiapy, but its tool calls still
+  count.
 - **The host decides what.** `python -m gaia.toolhost --builtin memory` runs gaiapy's own
   functions on the shared `memory.db` (both programs already read and write the same file
   and schema), with the chat's model and server and the PC's one embedder. A job is two
@@ -242,11 +243,14 @@ tool host runs it**:
   (`gaia/memory/tool_lessons`, replayed after the turn through gaiapy's own per-call
   hooks: errors to avoid, retiring them once a call works, and workspace lessons from a
   failure the turn worked around), and the turn's own failure list on later failed results
-  (`task_lessons`, native in gaiacpp's loop). **Still to come**, on the same host:
-  recalling those procedures in a turn and counting their outcomes. Recall goes through the
-  host too, because the memory file doesn't record which embedder made its vectors, and
-  matching them with another model finds nothing. A one-shot `gaia -p` run
-  saves no facts yet.
+  (`task_lessons`, native in gaiacpp's loop). Also done: a turn recalls the learned
+  procedures that match its request (`gaia/memory/recall`), and a person's answers to its
+  approval prompts count for or against them (`gaia/memory/procedure_outcome`), so one
+  people keep declining is retired. Recall goes through the host because the embedder, the
+  match threshold and the vectors are gaiapy's. A turn waits at most five seconds for
+  memory to be free and open, then runs without it and the log says so. With nothing
+  learned yet, no host is started for it. **Still to come:** a one-shot `gaia -p` run
+  neither saves facts nor recalls procedures yet.
 - **Not ported:** inferred insights. It runs only when the user asks, from `gaia memory
   bootstrap --infer` or the memory dashboard, never inside a turn, so it is the app's job
   (`host` in the ledger) and stays where it is.
@@ -300,7 +304,7 @@ Ordered by how many people hit them and how small they are.
 | **K. Developer mode** | The eight engineering tools and `--developer-mode` | |
 | **L. Sandbox** | Done: workspace mode on `--stdio` (`--workspace`, the `workspace` control) and on the sidecar (`/sessions/{id}/workspace`, `/query`'s `workspace_folders`). Edits in the folders run unasked; a shell command that starts there runs unasked in the Python agent's bubblewrap sandbox, which the tool host builds and settles (section 4.3), so its rules stay one copy | Linux only, as on gaiapy. Without a tool host (the terminal app today) commands ask and the status says so (`no_toolhost`) |
 | **M. Run options** | Done: hybrid local and cloud routing, the same classifier, policies and `hybrid_*` settings, on the sidecar, `--stdio` and `-p` | `--attempts` is a loop in the `gaia` command around whole runs, not a harness feature |
-| **N. Memory upkeep** | Saving facts from a finished turn, folding old chats into summaries, settling contradictions, how-to recall, task lessons, skills written from repeated work. Inferred insights stay with the app | Section 4.5: gaiacpp schedules, the tool host runs gaiapy's own code. Saving facts done |
+| **N. Memory upkeep** | Saving facts from a finished turn, folding old chats into summaries, settling contradictions, how-to recall, task lessons, skills written from repeated work. Inferred insights stay with the app. All done except in a one-shot `-p` run | Section 4.5: gaiacpp schedules, the tool host runs gaiapy's own code |
 
 History compaction is already in gaiacpp.
 
@@ -354,6 +358,39 @@ Batches A to N, each a pull request with unit, contract, adversarial and real-mo
 tests on gaiacpp, and its ledger rows flipped. The apps stop gating a feature to gaiapy
 in the same change that ports it.
 
+**They land in pieces, oldest first.** The ports so far were written on one branch
+([#10563](https://github.com/amd/gaia/pull/10563)), which is too large to review or to
+keep current with `main`. It is the source the pull requests below are cut from, and is
+never merged itself. Each starts from `main` once the one it builds on has landed, and
+no new batch starts while three are waiting for review.
+
+| # | Pull request | Builds on |
+|---|---|---|
+| 1 | This plan, the ledger, the Python client and the small tools (batch A) | |
+| 2 | Wire events, asking the user, sessions on disk, the TUI's session list (batch B) | 1 |
+| 3 | Files, scratchpad tables, downloads and data analysis (batch C) | 1 |
+| 4 | Documents (batch D) | 1 |
+| 5 | Skills from a chat, and listing every item in a document (batch E) | 4 |
+| 6 | Speech, dictation and transcripts (batch F) | 1 |
+| 7 | The tool host, skill tools, `run_python`, undo and cards (batches I, J) | 2 |
+| 8 | The live browser and the desktop browser pane | 7 |
+| 9 | Workspace mode, and the tool host in installed apps (batch L) | 7 |
+| 10 | Hybrid routing (batch M) | 2 |
+| 11 | Memory upkeep (batch N) | 7 |
+
+**Open pull requests that port the same thing.** One copy lands, and which one is a
+maintainer's call. Until then the row below is not started again on this branch.
+
+| Feature | Also in | Difference that matters |
+|---|---|---|
+| Read aloud and dictation | [#10131](https://github.com/amd/gaia/pull/10131) | Adds the same files. This branch also has transcripts |
+| Scanned PDF pages | [#10122](https://github.com/amd/gaia/pull/10122) | The same rule for which pages are read |
+| Desktop browser pane | [#9571](https://github.com/amd/gaia/pull/9571) | Native C++; here the tool host runs gaiapy's tools |
+| Search by meaning | [#9295](https://github.com/amd/gaia/pull/9295) | Also covers memories, which must be embedded only on a local server |
+| Mail and calendar (batch H) | [#9221](https://github.com/amd/gaia/pull/9221), [#9280](https://github.com/amd/gaia/pull/9280), [#9282](https://github.com/amd/gaia/pull/9282) | Not built here; batch H is these three |
+| Undo, Python runs and the context meter | [#9305](https://github.com/amd/gaia/pull/9305) | Too far behind `main` to merge as it stands |
+| A Python package over gaiacpp | [#9050](https://github.com/amd/gaia/pull/9050), [#9051](https://github.com/amd/gaia/pull/9051) | For other programs, with no GAIA tools; section 4.2 |
+
 ### 6.4 Phase 3: converge
 
 - gaiacpp is the only row in the harness table. A saved `flagship_agent: gaiapy` loads,
@@ -396,7 +433,9 @@ in the same change that ports it.
 | Third-party code imports `gaiapy.agent.GaiaAgent` | The name raises an error naming the client call and the SDK base class. One release of notice first |
 | A port passes on a mock and fails on a real model | Every port runs on the real binary with a real model before its row flips |
 | Mail tokens reach somewhere they should not | Batch H does not start without the security review |
-| The tool host grows back into a second agent | Its two rules in 4.3; it never gets a model client |
+| The tool host grows back into a second agent | Its two rules in 4.3; only memory upkeep calls a model |
+| The port branch falls too far behind `main` to merge | It lands in the pieces in 6.3, and no new batch starts while three wait |
+| Two pull requests port the same feature | The table in 6.3; open pull requests are searched before a batch starts |
 
 ## 8. What this plan cannot do alone
 
@@ -408,6 +447,7 @@ These need a person or hardware this plan does not control. Each blocks the phas
 | gaiacpp builds for the three extra platforms, or a decision to drop them | Phase 3 |
 | A maintainer's yes on each retirement in 5.2 | Phase 3 |
 | A private security review of the mail and calendar token path | Batch H |
+| A maintainer's pick where two pull requests port the same feature (6.3) | That batch |
 | The document evals on gaiacpp with `--embedding-model auto`, before it becomes the default | Batch D |
 
 ## 9. Done means

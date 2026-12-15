@@ -1047,6 +1047,17 @@ private:
         agent->setToolConfirmCallback(
             [this, raw](const std::string& tool, const json& args) { return confirm(*raw, tool, args); });
         agent->setAskUser([this, raw](const UserQuestion& question) { return askUser(*raw, question); });
+        agent->setProcedureRecall(
+            [this](const std::string& goal, const std::string& model, bool privateChat) -> std::optional<json> {
+                if (!upkeep_) return std::nullopt;
+                const std::optional<MemoryUpkeep::Server> server = serverForMemory();
+                if (!server) return std::nullopt;
+                return upkeep_->recall(*server, model, goal, privateChat);
+            });
+        // Memory opens now, so the chat's first turn needn't wait for it to recall procedures.
+        if (upkeep_ && agent->recallsProcedures()) {
+            if (const auto server = serverForMemory()) upkeep_->prepare(*server, agent->config().modelId);
+        }
         if (opts_.preApproveTools) {
             agent->setPreApproval([raw] {
                 if (raw->bypass.load()) return false;
@@ -1276,6 +1287,10 @@ private:
             // Another chat may have moved the process; the shell keeps its own folder.
             std::error_code ec;
             if (!s.shellDir.empty()) fs::current_path(s.shellDir, ec);
+        }
+        // A person's yes or no, counted on the turn's recalled procedures; a timeout or a stop is nobody's.
+        if (!pathAccess && s.agent && (d == "allow" || d == "always" || d == "deny")) {
+            s.agent->notePersonDecision(tool, d != "deny");
         }
         if (d == "allow") return ToolConfirmResult::ALLOW_ONCE;
         if (d == "always") {
@@ -3036,6 +3051,17 @@ private:
         });
     }
 
+    // The server memory's host runs on, as the upkeep picks it; none, said why, while it can't be named.
+    std::optional<MemoryUpkeep::Server> serverForMemory() const {
+        try {
+            const ModelServer server = modelServer();
+            return MemoryUpkeep::Server{server.baseUrl, server.apiKey};
+        } catch (const std::exception& e) {
+            std::cerr << "memory: learned procedures were not recalled: " << e.what() << std::endl;
+            return std::nullopt;
+        }
+    }
+
     // Keeps a finished turn for memory upkeep: what the user said, the answer, and what its tools did.
     void queueForMemory(Session& s, const std::string& text, const std::string& answer, const std::string& modelId) {
         if (!upkeep_ || !s.agent || !s.agent->memoryUpkeepAllowed()) return;
@@ -3049,6 +3075,8 @@ private:
         turn.eraseCount = facts.eraseCount;
         turn.userForgot = facts.forgot;
         turn.savedIds = facts.savedIds;
+        turn.procedures = facts.procedures;
+        turn.decisions = facts.decisions;
         turn.folder = s.agent->workingFolder();
         turn.modelId = modelId;
         turn.stillAllowed = [off = s.memoryOff, kept = s.memoryPrivate] { return !off->load() && !kept->load(); };

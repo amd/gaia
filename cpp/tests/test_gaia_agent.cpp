@@ -6,6 +6,7 @@
 #include <cmath>
 #include <gtest/gtest.h>
 
+#include <gaia/database.h>
 #include <gaia/scratchpad.h>
 
 #include <algorithm>
@@ -20,6 +21,7 @@
 #include <regex>
 #include <set>
 #include <thread>
+#include <tuple>
 
 #include "../agents/gaiacpp/auto_approve.h"
 #include "../agents/gaiacpp/cli_setup.h"
@@ -7158,4 +7160,94 @@ TEST(GaiaAgentTest, ASkillThatFitsTheRequestIsNamedInTheTurnNotLoaded) {
         EXPECT_TRUE(mock.embeddedTexts().empty());
         EXPECT_EQ(latestUserMessage(mock.receivedBodies()[1]).find("Skill hint"), std::string::npos);
     }
+}
+
+namespace {
+// A procedure as the Python agent's synthesis stores it: only what deciding to recall reads.
+void learnProcedure(const fs::path& store, bool enabled = true) {
+    gaia::Database db(store.u8string());
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS procedures (id TEXT PRIMARY KEY, name TEXT NOT NULL, when_to_use TEXT NOT "
+        "NULL, markdown_body TEXT NOT NULL, tools_required TEXT, enabled INTEGER NOT NULL DEFAULT 1, embedding "
+        "BLOB, superseded_by TEXT, created_at TEXT NOT NULL)");
+    db.execute(std::string("INSERT INTO procedures (id, name, when_to_use, markdown_body, tools_required, enabled, "
+                           "embedding, created_at) VALUES ('p1', 'count-csv-lines', 'Count CSV lines', '1. ls', "
+                           "'[\"bash_execute\"]', ") +
+               (enabled ? "1" : "0") + ", x'00', '2026-12-15')");
+}
+}  // namespace
+
+TEST(GaiaAgentTest, ALearnedProcedureIsRecalledIntoTheTurnAndItsAnswersAreKept) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const fs::path store = w.path / "memory.db";
+    GaiaAgent::Options o = optionsFor(w);
+    o.memoryPath = store.u8string();
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.setMemorySessionId("chat-1");
+    std::vector<std::tuple<std::string, std::string, bool>> asked;
+    agent.setProcedureRecall([&](const std::string& goal, const std::string& model, bool priv) -> std::optional<json> {
+        asked.emplace_back(goal, model, priv);
+        return json{{"prompt", "=== RECALLED PROCEDURES ===\n## count-csv-lines"},
+                    {"procedures", json::array({{{"id", "p1"}, {"tools", json::array({"bash_execute"})}}})}};
+    });
+
+    // Nothing learned yet: no recall is asked for.
+    EXPECT_FALSE(agent.recallsProcedures());
+    mock.pushResponse(answer("ok"));
+    agent.processQuery("How many lines are in these CSV files?");
+    EXPECT_TRUE(asked.empty());
+    EXPECT_EQ(mock.receivedBodies().back().find("RECALLED PROCEDURES"), std::string::npos);
+
+    learnProcedure(store);
+    ASSERT_TRUE(agent.recallsProcedures());
+    mock.pushResponse(answer("ok"));
+    agent.processQuery("How many lines are in these CSV files?");
+    ASSERT_EQ(asked.size(), 1u);
+    EXPECT_EQ(std::get<0>(asked[0]), "How many lines are in these CSV files?");
+    EXPECT_EQ(std::get<1>(asked[0]), "Gemma-4-E4B-it-GGUF");
+    EXPECT_FALSE(std::get<2>(asked[0]));
+    const json body = json::parse(mock.receivedBodies().back());
+    const std::string user = body["messages"].back()["content"].dump();
+    EXPECT_NE(user.find("RECALLED PROCEDURES"), std::string::npos) << user;
+    EXPECT_EQ(body["messages"][0]["content"].dump().find("RECALLED PROCEDURES"), std::string::npos)
+        << "the system prompt stays the same from turn to turn";
+    agent.notePersonDecision("bash_execute", false);
+    const GaiaAgent::TurnMemoryFacts facts = agent.turnMemoryFacts();
+    EXPECT_EQ(facts.procedures, json::array({{{"id", "p1"}, {"tools", json::array({"bash_execute"})}}}));
+    EXPECT_EQ(facts.decisions, json::array({json::array({"bash_execute", false})}));
+}
+
+TEST(GaiaAgentTest, ARetiredProcedureAndMemoryOffAskForNoRecall) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const fs::path store = w.path / "memory.db";
+    GaiaAgent::Options o = optionsFor(w);
+    o.memoryPath = store.u8string();
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.setProcedureRecall([](const std::string&, const std::string&, bool) -> std::optional<json> {
+        ADD_FAILURE() << "nothing should be recalled";
+        return std::nullopt;
+    });
+    learnProcedure(store, /*enabled=*/false);
+    EXPECT_FALSE(agent.recallsProcedures());
+    mock.pushResponse(answer("ok"));
+    agent.processQuery("count the csv lines");
+    EXPECT_TRUE(agent.turnMemoryFacts().procedures.empty());
+
+    // An enabled one in a chat with memory switched off: memory is not read at all.
+    gaia::Database(store.u8string()).execute("UPDATE procedures SET enabled = 1");
+    auto off = std::make_shared<std::atomic<bool>>(true);
+    GaiaAgent::Options offOptions = o;
+    offOptions.memoryOff = off;
+    GaiaAgent quiet(cfgFor(mock), offOptions);
+    quiet.setProcedureRecall([](const std::string&, const std::string&, bool) -> std::optional<json> {
+        ADD_FAILURE() << "a memory-off chat recalls nothing";
+        return std::nullopt;
+    });
+    EXPECT_FALSE(quiet.recallsProcedures());
+    mock.pushResponse(answer("ok"));
+    quiet.processQuery("count the csv lines");
+    off->store(false);
+    EXPECT_TRUE(quiet.recallsProcedures());
 }

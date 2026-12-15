@@ -251,8 +251,21 @@ public:
         std::vector<std::string> savedIds;  // rows remember and update_memory wrote
         std::string saidAt;
         std::optional<std::int64_t> eraseCount;
+        json procedures = json::array();  // learned procedures recalled into it: {id, tools}
+        json decisions = json::array();   // a person's answers to its approval prompts: [tool, approved]
     };
     TurnMemoryFacts turnMemoryFacts() const;
+
+    /// Recalls the learned procedures for a turn's request: {prompt, procedures}, or nothing.
+    using ProcedureRecall =
+        std::function<std::optional<json>(const std::string& goal, const std::string& model, bool privateChat)>;
+    /// Each turn of a memory-on chat asks it once before the model's first call, when the Python
+    /// agent has learned a procedure; the section it returns goes into that turn's message.
+    void setProcedureRecall(ProcedureRecall recall) { procedureRecall_ = std::move(recall); }
+    /// Whether a turn would recall procedures now: a recall set, memory on, and one learned.
+    bool recallsProcedures() const;
+    /// A person answered an approval prompt for `tool` this turn: counted on its recalled procedures.
+    void notePersonDecision(const std::string& tool, bool approved);
     /// Whether memory may learn from this chat now: a store, memory on, not private, a session.
     bool memoryUpkeepAllowed() const;
 
@@ -370,6 +383,7 @@ protected:
     void onTurnStart() override;
     void onToolCallRecorded(const ToolCallRecord& call) override;
     void noteForMemoryUpkeep(const ToolCallRecord& call);
+    void recallProcedures();  // this turn's learned procedures, from procedureRecall_
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
@@ -737,6 +751,8 @@ private:
     std::optional<std::int64_t> turnEraseCount_;
     mutable std::mutex turnFactsMu_;
     TurnMemoryFacts turnFacts_;
+    ProcedureRecall procedureRecall_;
+    std::string turnProcedurePrompt_;  // guarded by turnListingMu_: this turn's recalled procedures
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
     mutable std::mutex workingFolderMu_;

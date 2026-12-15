@@ -2858,6 +2858,38 @@ GaiaAgent::TurnMemoryFacts GaiaAgent::turnMemoryFacts() const {
     return facts;
 }
 
+bool GaiaAgent::recallsProcedures() const {
+    if (!procedureRecall_ || !memory_ || memoryOff()) return false;
+    try {
+        return memory_->hasRecallableProcedures();
+    } catch (const std::exception& e) {
+        std::cerr << "gaiacpp: could not read learned procedures from memory: " << e.what() << std::endl;
+        return false;
+    }
+}
+
+void GaiaAgent::notePersonDecision(const std::string& tool, bool approved) {
+    std::lock_guard<std::mutex> lock(turnFactsMu_);
+    turnFacts_.decisions.push_back(json::array({tool, approved}));
+}
+
+void GaiaAgent::recallProcedures() {
+    std::string prompt;
+    json procedures = json::array();
+    if (recallsProcedures()) {
+        if (auto got = procedureRecall_(turnRequest(), config().modelId, memoryPrivate())) {
+            prompt = (*got)["prompt"].get<std::string>();
+            procedures = (*got)["procedures"];
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(turnFactsMu_);
+        turnFacts_.procedures = procedures;
+    }
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    turnProcedurePrompt_ = prompt;
+}
+
 bool GaiaAgent::memoryUpkeepAllowed() const {
     return memory_ && !memoryOff() && !memoryPrivate() && !memorySessionId_.empty();
 }
@@ -2963,6 +2995,7 @@ void GaiaAgent::onTurnStart() {
     }
     suggestSkills();
     offerExtraction();
+    recallProcedures();
     // The model can change between turns, so its tier is applied per turn.
     const bool compact = config().compactFeatures();
     // Memory tools also follow the chat's switch, so the model isn't offered a tool it would be refused.
@@ -3047,10 +3080,12 @@ std::string GaiaAgent::turnContext() const {
     std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
     std::string note;
     std::string skillHint;
+    std::string procedures;
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         note = turnFolderNote_;
         skillHint = turnSkillHint_;
+        procedures = turnProcedurePrompt_;
     }
     // The folder's files go here, not in the system prompt: a prompt that changed with every file
     // written would make the model read the whole conversation again.
@@ -3062,6 +3097,8 @@ std::string GaiaAgent::turnContext() const {
     }
     // In the user's message, not the system prompt, which has to stay the same from turn to turn.
     if (!skillHint.empty()) context += "\n" + skillHint;
+    // gaiapy puts these in the turn's message too, so the system prompt stays cacheable.
+    if (!procedures.empty()) context += "\n\n" + procedures;
     return context;
 }
 

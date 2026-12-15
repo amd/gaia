@@ -134,6 +134,9 @@ public:
 
     /// How many times the user has erased all of memory.
     std::int64_t eraseCount();
+    /// Whether the Python agent has learned a procedure a turn could recall: enabled, current,
+    /// and embedded. False before it learned any (its table isn't there yet).
+    bool hasRecallableProcedures();
     /// Whether the user deleted this chat.
     bool sessionDeleted(const std::string& sessionId);
 

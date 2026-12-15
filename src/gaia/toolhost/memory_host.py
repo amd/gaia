@@ -37,6 +37,7 @@ from gaia.agents.base.memory import (
     _is_lesson,
     tool_record_entry,
 )
+from gaia.agents.base.skill_synthesis import DistilledProcedure
 from gaia.agents.base.tool_outcome import (
     FAILED_STATUSES,
     tool_result_dict,
@@ -158,6 +159,12 @@ class _UpkeepAgent(MemoryMixin):
         self._turn_lessons: List[Dict] = []
         self._turn_failures: Dict[str, Dict] = {}
         self._turn_erase_count: Optional[int] = None
+        self._incognito = (
+            False  # set by init_memory; a private chat sets it for one recall
+        )
+        self._recalled_skills: List[DistilledProcedure] = []
+        self._recalled_skill_ids: List[str] = []
+        self._turn_person_decisions: Optional[List[Tuple[str, bool]]] = None
         self.init_memory(embedding_model=embedder)
         if self.memory_store is None:
             why = self.memory_unavailable_message() or "memory could not start"
@@ -335,6 +342,80 @@ class _UpkeepAgent(MemoryMixin):
             out["prune_error"] = f"{type(e).__name__}: {e}"
         return out
 
+    def recall(self, goal: str, private: bool) -> Dict[str, Any]:
+        """gaiapy's per-turn recall of learned procedures for *goal*.
+
+        Returns the section for the turn's message and the procedures in it, each
+        with the tools a person's answers are counted against. A private chat
+        recalls without marking them used, as gaiapy's does.
+        """
+        was = self._incognito
+        self._incognito = was or private
+        try:
+            self._refresh_recalled_skills(goal)
+        finally:
+            self._incognito = was
+        shown = set(self._recalled_skill_ids)
+        return {
+            "prompt": self._recalled_skill_prompt,
+            "procedures": [
+                {"id": s.skill_id, "tools": list(s.tools_required)}
+                for s in self._recalled_skills
+                if s.skill_id in shown
+            ],
+        }
+
+    def count_outcome(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Count a finished turn on the procedures recalled into it, as gaiapy does.
+
+        *procedures* is what ``recall`` returned for the turn; *decisions* the
+        person's answers to its approval prompts, ``[tool, approved]``. A
+        procedure whose record falls below the rate it was learned at is disabled.
+        """
+        procedures = params.get("procedures")
+        decisions = params.get("decisions")
+        if not isinstance(procedures, list) or not isinstance(decisions, list):
+            raise ValueError("procedures and decisions must be lists")
+        skills = []
+        for p in procedures:
+            if (
+                not isinstance(p, dict)
+                or not p.get("id")
+                or not isinstance(p.get("tools"), list)
+            ):
+                raise ValueError(
+                    f"a recalled procedure needs an id and its tools, got {p!r}"
+                )
+            skills.append(
+                DistilledProcedure(
+                    name="",
+                    when_to_use="",
+                    body="",
+                    tools_required=p["tools"],
+                    skill_id=p["id"],
+                )
+            )
+        answers = []
+        for d in decisions:
+            if not (
+                isinstance(d, list)
+                and len(d) == 2
+                and isinstance(d[0], str)
+                and isinstance(d[1], bool)
+            ):
+                raise ValueError(f"a decision is [tool, approved], got {d!r}")
+            answers.append((d[0], d[1]))
+        self._recalled_skills = skills
+        self._recalled_skill_ids = [s.skill_id for s in skills]
+        self._turn_person_decisions = answers
+        self._turn_erase_count = _optional_int(params, "erase_count")
+        try:
+            self._record_procedure_outcome()
+        finally:
+            self._recalled_skills, self._recalled_skill_ids = [], []
+            self._turn_erase_count = None
+        return {"counted": len(skills)}
+
     def _inference_location(self):
         """Where this host's model calls are answered, as the agent's own check reads it."""
         from gaia.llm.inference_location import resolve_inference_location
@@ -409,6 +490,8 @@ class MemoryHost:
             "gaia/memory/apply": self.apply,
             "gaia/memory/tidy": self.tidy,
             "gaia/memory/tool_lessons": self.tool_lessons,
+            "gaia/memory/recall": self.recall,
+            "gaia/memory/procedure_outcome": self.procedure_outcome,
         }
 
     def _agent_for(self, params: Dict[str, Any]) -> _UpkeepAgent:
@@ -469,6 +552,17 @@ class MemoryHost:
     def tool_lessons(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Keep what a finished turn's tool calls taught: errors to avoid, fixes that worked."""
         return self._agent_for(params).learn_from_calls(params)
+
+    def recall(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """The learned procedures that match a turn's request, before its first model call."""
+        private = params.get("private", False)
+        if not isinstance(private, bool):
+            raise ValueError("private must be true or false")
+        return self._agent_for(params).recall(_string(params, "goal"), private)
+
+    def procedure_outcome(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Count a finished turn on the procedures recalled into it."""
+        return self._agent_for(params).count_outcome(params)
 
     def apply(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Write what ``extract`` proposed, through gaiapy's guards."""
