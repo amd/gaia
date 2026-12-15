@@ -1901,7 +1901,7 @@ def test_a_download_asked_for_by_name_that_may_not_fit_is_warned_about(running):
 
 
 def test_catalog_carries_lemonades_vision_label_without_trusting_it(flm_box):
-    """A model Lemonade labels vision is described as such, never used for images."""
+    """A model Lemonade labels vision is not auto-trusted, but can be chosen."""
     fake = flm_box()
     listed = fake.list_models
 
@@ -1917,6 +1917,74 @@ def test_catalog_carries_lemonades_vision_label_without_trusting_it(flm_box):
     flm = _entry(plan, FLM)
     assert flm["vision_label"] is True and flm["reads_images"] is False
     assert _entry(plan, DEFAULT_EMBEDDING_MODEL)["vision_label"] is False
+
+
+def test_user_can_choose_untested_vision_labeled_model(running, config_file):
+    """A downloaded model Lemonade labels vision can be explicitly chosen for images."""
+    from gaia.llm.lemonade_client import resolve_default_vision_model, vision_reader
+
+    custom = "My-Custom-VLM-GGUF"
+    fake = running(BIG_GPU)
+    listed = fake.list_models
+
+    def with_custom(show_all=False):
+        data = listed(show_all)["data"]
+        data.append(
+            {
+                "id": custom,
+                "downloaded": True,
+                "recipe": "llamacpp",
+                "labels": ["chat", "vision"],
+                "size": 5.0,
+            }
+        )
+        return {"data": data}
+
+    fake.list_models = with_custom
+    plan = sp.build_plan()
+    entry = _entry(plan, custom)
+    assert entry["vision_label"] is True
+    assert entry["reads_images"] is False
+    assert plan["vision_model"] is None
+
+    # Choosing an untested vision-labeled model succeeds and saves vision_model.
+    sp.choose_vision_model(custom)
+    assert sp.build_plan()["vision_model"] == custom
+    assert resolve_default_vision_model(custom) == custom
+    assert vision_reader(custom, fake) == (custom, None)
+
+    # A model without reads_images, vision role, or vision_label is still rejected.
+    with pytest.raises(sp.UnknownModel):
+        sp.choose_vision_model(DEFAULT_EMBEDDING_MODEL)
+
+
+def test_npu_chat_honors_explicit_self_vision_model_only(flm_box, config_file):
+    """On NPU, an untested vision-labeled chat model works when explicitly chosen,
+    while a different second model still never loads beside the NPU chat model."""
+    from gaia.llm.lemonade_client import resolve_default_vision_model
+
+    fake = flm_box()
+    listed = fake.list_models
+
+    def with_vision_label(show_all=False):
+        data = listed(show_all)["data"]
+        for e in data:
+            if e["id"] == FLM:
+                e["labels"] = ["chat", "vision"]
+        return {"data": data}
+
+    fake.list_models = with_vision_label
+
+    # Default (nothing chosen): untested NPU model is not auto-trusted.
+    assert resolve_default_vision_model(FLM) is None
+
+    # Explicitly choosing the NPU chat model itself is honored.
+    sp.choose_vision_model(FLM)
+    assert resolve_default_vision_model(FLM) == FLM
+
+    # Explicitly choosing a different GPU model still does not load beside NPU chat.
+    sp.choose_vision_model(DEFAULT_MODEL_NAME)
+    assert resolve_default_vision_model(FLM) is None
 
 
 def test_a_downloaded_large_model_needs_no_free_disk(running):

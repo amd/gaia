@@ -38,15 +38,35 @@ describe('Reading images in Settings', () => {
         await waitFor(() => expect(mockedApi.chooseSetupVisionModel).toHaveBeenCalledWith(GEMMA.id));
     });
 
-    it('says a chat model Lemonade labels vision is untested for it, and offers no untested reader', async () => {
+    it('says a chat model Lemonade labels vision is untested by default, and lets the user pick it', async () => {
         const labelled = entry({ id: 'my-vision', name: 'My vision model', roles: ['chat'], planned: true, downloaded: true, vision_label: true, gaia_model: false });
-        mockedApi.getSetupPlan.mockResolvedValue(plan([labelled, GEMMA_ON_DISK, { ...GPT_OSS, downloaded: true }]));
+        const initial = plan([labelled, GEMMA_ON_DISK, { ...GPT_OSS, downloaded: true }]);
+        mockedApi.getSetupPlan.mockResolvedValue(initial);
+        mockedApi.chooseSetupVisionModel.mockResolvedValue({ ...initial, vision_model: labelled.id });
         render(<VisionSetting />);
-        await screen.findByLabelText('Reading images');
+        const select = await screen.findByLabelText('Reading images');
         expect(screen.getByText(/hasn't been tested for reading images/)).toBeInTheDocument();
+        expect(select).toHaveValue('');
         expect(screen.getByRole('option', { name: 'Chosen by GAIA' })).toBeInTheDocument();
-        expect(screen.queryByRole('option', { name: 'My vision model' })).not.toBeInTheDocument();
-        expect(screen.queryByRole('option', { name: 'gpt-oss 20B' })).not.toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'My vision model (Untested)' })).toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: /gpt-oss 20B/ })).not.toBeInTheDocument();
+
+        fireEvent.change(select, { target: { value: labelled.id } });
+        await waitFor(() => expect(mockedApi.chooseSetupVisionModel).toHaveBeenCalledWith(labelled.id));
+        await waitFor(() => expect(select).toHaveValue(labelled.id));
+    });
+
+    it('offers another downloaded vision-labeled model as untested', async () => {
+        const other = entry({ id: 'custom-vl', name: 'Custom VL', roles: ['chat'], downloaded: true, vision_label: true, gaia_model: false });
+        const p = plan([QWEN_CHAT, GEMMA_ON_DISK, other]);
+        mockedApi.getSetupPlan.mockResolvedValue(p);
+        mockedApi.chooseSetupVisionModel.mockResolvedValue({ ...p, vision_model: other.id });
+        render(<VisionSetting />);
+        const select = await screen.findByLabelText('Reading images');
+        expect(screen.getByRole('option', { name: 'Custom VL (Untested)' })).toBeInTheDocument();
+        fireEvent.change(select, { target: { value: other.id } });
+        await waitFor(() => expect(mockedApi.chooseSetupVisionModel).toHaveBeenCalledWith(other.id));
+        await waitFor(() => expect(select).toHaveValue(other.id));
     });
 
     it('shows why saving failed', async () => {

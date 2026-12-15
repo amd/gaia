@@ -359,6 +359,19 @@ describe('what is saved as vision_model', () => {
         const sel = pickVision(pickChat(initialSelection(p), p.catalog!, GPT_OSS.id), p.catalog!, VISION_NONE);
         expect(savedVision(p.catalog!, sel)).toBeNull();
     });
+
+    it('saves an untested vision-labeled model when picked, while keeping GAIA default unchanged', () => {
+        const customVl = entry({ id: 'my-vision', name: 'My vision model', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', planned: true, vision_label: true });
+        const p = plan([customVl, GEMMA_CHAT, EMBED], { chat_model: { id: customVl.id, user_set: true, size_gb: 0, downloaded: true } });
+        const init = initialSelection(p);
+        expect(resolveVision(p.catalog!, init)).toBe(GEMMA.id);
+        expect(savedVision(p.catalog!, init)).toBeNull();
+
+        const picked = pickVision(init, p.catalog!, customVl.id);
+        expect(resolveVision(p.catalog!, picked)).toBe(customVl.id);
+        expect(savedVision(p.catalog!, picked)).toBe(customVl.id);
+        expect(pendingDownloads(p.catalog!, picked).map((e) => e.id)).not.toContain(GEMMA.id);
+    });
 });
 
 describe('reading images while chat runs on the NPU', () => {
