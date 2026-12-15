@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 #
 # The only scheduler for the proactive Claude audits: ONE audit a night, in a fixed
-# rotation, so each runs every len(ROTATION) nights (every 3rd night with three).
+# rotation, so each runs every len(ROTATION) nights (every 4th night with four).
 #
 # Why one a night: running the code audit, security audit and doc walkthrough every
 # night spent the Claude subscription's WEEKLY cap mid-week. Both daily audits failed

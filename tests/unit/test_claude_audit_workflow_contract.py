@@ -37,12 +37,18 @@ WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 NIGHTLY_AUDIT = WORKFLOW_DIR / "claude-nightly-audit.yml"
 DOC_WALKTHROUGH = WORKFLOW_DIR / "claude-weekly-doc-walkthrough.yml"
 SECURITY_AUDIT = WORKFLOW_DIR / "claude-security-audit.yml"
+GUIDE_DRIFT = WORKFLOW_DIR / "claude-guide-drift.yml"
 
 ROTATION = WORKFLOW_DIR / "claude-audit-rotation.yml"
 INSTALLER_SCRIPTS = REPO_ROOT / "installer" / "scripts"
 
 #: Every scheduled Claude workflow that files or publishes findings.
 PROACTIVE_WORKFLOWS = (NIGHTLY_AUDIT, DOC_WALKTHROUGH, SECURITY_AUDIT)
+
+#: Every workflow the rotation dispatches. The guide-drift check opens a PR instead
+#: of filing findings, so the findings/synthesis/read-only tests skip it and its own
+#: tests below pin its write split.
+ROTATED_WORKFLOWS = PROACTIVE_WORKFLOWS + (GUIDE_DRIFT,)
 
 #: The read-only tool set; a step may grant less, never more.
 READ_ONLY_TOOLS = {"Read", "Grep", "Glob", "Bash"}
@@ -112,7 +118,7 @@ def security() -> dict:
 # ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("path", PROACTIVE_WORKFLOWS, ids=lambda p: p.name)
+@pytest.mark.parametrize("path", ROTATED_WORKFLOWS, ids=lambda p: p.name)
 def test_every_scheduled_claude_step_allows_the_bots_that_actor_it(path: Path):
     """Without this the run is rejected before Claude starts — and reports green.
 
@@ -143,7 +149,7 @@ def test_every_audit_runs_one_claude_code_action_pin():
     """The pinned action bundles the CLI that resolves `--model`; lenses on two pins
     can disagree about which models exist, and only some of them fail."""
     pins = {}
-    for path in PROACTIVE_WORKFLOWS:
+    for path in ROTATED_WORKFLOWS:
         for step in _claude_steps(_load(path)):
             ref = str(step["uses"]).split("@", 1)[1]
             pins.setdefault(ref, []).append(
@@ -254,7 +260,7 @@ def test_synthesis_runs_only_after_the_quota_gate_passed(path: Path):
     ), f"{path.name}: synthesize must require {gate} to have succeeded"
 
 
-@pytest.mark.parametrize("path", PROACTIVE_WORKFLOWS, ids=lambda p: p.name)
+@pytest.mark.parametrize("path", ROTATED_WORKFLOWS, ids=lambda p: p.name)
 def test_the_gate_hands_its_account_to_every_claude_job(path: Path):
     """One probe picks the account for the whole run, at run time. The repo
     variable it replaced needed a PAT nobody set to switch back, so the audits sat
@@ -431,7 +437,7 @@ def test_the_rotation_is_the_only_scheduler_and_runs_at_2_to_4am_pacific():
 
     10:00-11:00 UTC is the only hour inside 2-4am Pacific in both PDT and PST.
     """
-    for path in PROACTIVE_WORKFLOWS:
+    for path in ROTATED_WORKFLOWS:
         assert "schedule" not in _triggers(_load(path)), f"{path.name} has its own cron"
     crons = [entry["cron"] for entry in _triggers(_load(ROTATION))["schedule"]]
     assert len(crons) == 1, crons
@@ -447,7 +453,7 @@ def test_the_code_audit_keeps_its_filename_and_concurrency_group(nightly: dict):
     assert nightly["concurrency"]["group"] == "claude-nightly-audit"
 
 
-@pytest.mark.parametrize("path", PROACTIVE_WORKFLOWS, ids=lambda p: p.name)
+@pytest.mark.parametrize("path", ROTATED_WORKFLOWS, ids=lambda p: p.name)
 def test_claude_is_probed_before_any_lens_starts(path: Path):
     """On the usage limit the run stops once, before spending runner time.
 
@@ -474,7 +480,7 @@ def test_both_filing_jobs_share_one_concurrency_group():
     assert groups == {"claude-audit-issue-filing"}
 
 
-@pytest.mark.parametrize("path", PROACTIVE_WORKFLOWS, ids=lambda p: p.name)
+@pytest.mark.parametrize("path", ROTATED_WORKFLOWS, ids=lambda p: p.name)
 def test_no_run_script_carries_a_literal_backslash_n(path: Path):
     """`\\n` inside a `run:` block is not a line break: bash passes `n` as an
     argument. The walkthrough's dry-run watermark died on exactly that."""
@@ -524,6 +530,80 @@ def test_the_claude_jobs_stay_read_only(path: Path):
             f"{path.name} step {step.get('name', step.get('id'))!r} grants "
             f"{granted.group(1)} — an audit reports, it never edits or runs repo code"
         )
+
+
+# ----------------------------------------------------------------------
+# The guide-drift check writes, so its write split is pinned instead
+# ----------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def guide_drift() -> dict:
+    return _load(GUIDE_DRIFT)
+
+
+def test_guide_drift_claude_job_cannot_push(guide_drift: dict):
+    """The Claude job edits files but holds a read-only token, the auto-fix split:
+    only the job without Claude may push or open the PR."""
+    for name, job in guide_drift["jobs"].items():
+        perms = job.get("permissions") or {}
+        if _claude_steps({"jobs": {name: job}}):
+            assert perms.get("contents") == "read", name
+            assert (
+                "write" not in perms.values()
+            ), f"{name} runs Claude with a write token"
+            checkout = next(s for s in job["steps"] if "checkout" in str(s.get("uses")))
+            assert checkout["with"].get("persist-credentials") is False
+        elif "write" in perms.values():
+            assert name == "publish", f"{name} holds a write token"
+
+
+def test_guide_drift_publish_rechecks_the_bundle_before_pushing(guide_drift: dict):
+    """Model edits reach main's branch list only after guide_drift.py verify refuses
+    anything but an existing guide page."""
+    steps = guide_drift["jobs"]["publish"]["steps"]
+    runs = [str(s.get("run", "")) for s in steps]
+    verify = next(i for i, r in enumerate(runs) if "guide_drift.py verify" in r)
+    push = next(i for i, r in enumerate(runs) if "git push" in r)
+    assert verify < push
+    assert guide_drift["env"]["BRANCH"].startswith("guide-drift/")
+
+
+def test_guide_drift_rebuilds_catalogs_outside_the_write_job(guide_drift: dict):
+    """The generators import GAIA, so its packages are installed in a read-only job,
+    and publish copies in only the files the generators write."""
+    import util.build_app_guide as guide
+    import util.build_app_help as app_help
+
+    rebuild = guide_drift["jobs"]["rebuild"]
+    assert rebuild["permissions"] == {"contents": "read"}
+    runs = "\n".join(str(s.get("run", "")) for s in rebuild["steps"])
+    assert runs.index("guide_drift.py verify") < runs.index("pip install")
+    assert "build_app_help.py" in runs and "build_app_guide.py" in runs
+
+    publish = "\n".join(
+        str(s.get("run", "")) for s in guide_drift["jobs"]["publish"]["steps"]
+    )
+    assert "pip install" not in publish and "util/build_" not in publish
+
+    written = {app_help.CATALOG, app_help.CPP_CATALOG, app_help.CASES, guide.BUNDLE}
+    assert set(guide_drift["env"]["GENERATED"].split()) == {
+        p.relative_to(REPO_ROOT).as_posix() for p in written
+    }
+
+
+def test_guide_drift_opens_one_pr_and_files_no_issues():
+    """One PR for every gap, never an issue per gap; a second PR waits for the first."""
+    body = GUIDE_DRIFT.read_text(encoding="utf-8")
+    assert "gh issue create" not in body
+    assert "gh pr create" in body
+    assert (
+        body.count('startswith("guide-drift/")') == 2
+    ), "both the preflight and the push must check for an open guide-drift PR"
+    assert "--success-job publish" in body, (
+        "the window must move only when publish succeeded, so a held-back turn is "
+        "covered by the next"
+    )
 
 
 def test_the_security_audit_never_files_a_public_issue(security: dict):

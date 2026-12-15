@@ -74,6 +74,7 @@ export const enMessages = {
     'mobileAccess.installSteps': 'Once GAIA opens, add it to your home screen: in Safari, or Chrome on iPhone, tap Share, then Add to Home Screen. In Chrome on Android, open the ⋮ menu and tap Add to Home screen.',
     'mobileAccess.linkLifetime': 'This link stops working when mobile access stops. Each time you start it, scan the new code. If GAIA on your home screen no longer connects, open the new link and add it again.',
     'sidebar.settings': 'Settings',
+    'sidebar.guide': 'User guide',
 
     // The model pill at the bottom of the sidebar and its status popover
     'modelStatus.fallbackName': 'Model',
@@ -349,6 +350,7 @@ export const enMessages = {
     'shortcuts.sidebar': 'Show or hide the sidebar',
     'shortcuts.settings': 'Settings',
     'shortcuts.sheet': 'This list of shortcuts',
+    'shortcuts.guide': 'Open the user guide',
     'shortcuts.browserPane': 'Show or hide the browser pane',
     'shortcuts.send': 'Send the message',
     'shortcuts.newLine': 'New line in the message',
@@ -3635,6 +3637,12 @@ export const enMessages = {
     'settings.about.links': 'Links',
     'settings.about.whatsNew': 'What’s new',
     'settings.about.docs': 'Documentation',
+    'settings.about.guide': 'User guide',
+    'guide.title': 'User guide',
+    'guide.close': 'Close the user guide',
+    'guide.pages': 'Guide pages',
+    'guide.online': 'Open online',
+    'guide.englishOnly': 'The user guide is in English.',
     'settings.about.report': 'Report a problem',
     'settings.about.license': 'License',
     'settings.about.reportHint': 'To include what GAIA logged, save a troubleshooting report and attach it.',

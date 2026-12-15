@@ -1,0 +1,318 @@
+---
+title: "Permissions and cost"
+description: "What GAIA asks before it acts, the permission modes, workspace mode, full access, and what a session costs"
+icon: "shield-halved"
+---
+
+GAIA asks before it runs a command, runs Python or writes a file. You answer with one key, and `Shift+Tab` changes how much it may do without asking.
+
+## When the agent asks first
+
+The prompt shows what GAIA wants to run, where, and what it can do. `y` runs it once, `a` then `Enter` stops asking about that kind of command for the session, `n` or `Esc` says no.
+
+```
+ RUNS CODE  Run this command?
+ python -m pytest -q tests/ 2>&1
+ in ~/AppData/…/newuser/proj
+ Can run any code, with your permissions.
+ mode: ask · shift+tab to change · expires in 10 minutes
+ y once · a always: pytest (this session) · n/esc deny
+```
+
+| Label | Means |
+|---|---|
+| `READ` | Only looks: `ls`, `git status`, `gh issue list` |
+| `WRITE` | Creates or changes files or repository state: `mkdir`, `git commit`, a file edit |
+| `RUNS CODE` | Runs code GAIA can't see into: tests, scripts, a program it doesn't know |
+| `DESTRUCTIVE` | Deletes or discards, and may not be reversible: `rm`, `git reset --hard`, `git push --force`. The prompt adds a warning line |
+| `ACCESS` | Lets GAIA into a file or folder outside the chat's folders |
+
+<AccordionGroup>
+
+<Accordion title="Reading the prompt">
+
+Tools GAIA knows get a plain question (`Run this command?`, `Write this file?`,
+`Install this skill?`); any other tool reads `Allow <tool>?`. The prompt names the tool
+*and its arguments*, because the argument is usually the part that matters.
+
+Paths are shown relative to the folder you started GAIA in, a leading `cd` moves to its
+own `in …` line, and a long command keeps its start and its end with the middle marked
+as cut. The `in …` line also appears when an earlier `cd` left the session in another
+folder. A `WRITE` or `RUNS CODE` command gets one plain line saying what it can do.
+
+</Accordion>
+
+<Accordion title="The keys, and what a no does">
+
+| Key | What it does |
+|---|---|
+| `y` | Run it this once |
+| `a`, then `Enter` | Run it, and stop asking about that kind of command for the rest of the session. `a` highlights the choice and `Enter` confirms it; `Backspace` takes the highlight back |
+| `n` / `Esc` | Don't run it. The agent is told you said no |
+| `Tab`, then `Enter` | Move through the choices and confirm the highlighted one, without a letter |
+
+The prompt names exactly what `a` covers, and an "always" is scoped to that call:
+approving `gh issue list` once doesn't hand over your shell. `pytest (runs the test
+code it finds)` covers every spelling of a test run (`python -m pytest`,
+`cd proj && pytest 2>&1 | tail`), never a different program. A command that runs code
+it doesn't show says so: `make (runs the Makefile's commands)`, `pip install (runs the
+package's setup code)`, `python -m explore (runs that Python module)`. `python (any
+script)` and `Python snippets (run_python)` cover any Python code. Anything that runs
+code from the agent's own scratch folder never offers `a` (a script there, a shell
+command run there or naming a path there, or a script handed one): writing there never
+asks, so each run is answered on its own. Deletes never offer `a`.
+
+A command GAIA doesn't run unasked (`python script.py`, `git commit`, `npm test` with
+no skill loaded for it) gets this prompt rather than an error. `a` covers that one
+command family (`git commit`, `python (any script)`) for the session and nothing wider,
+until `/clear` starts the conversation over or `/sessions` reopens another one.
+
+Denying is a normal outcome, not an error. The agent is told you said no to that one
+action, must not do the same thing through another tool or script, carries on with the
+rest of the task by other means, and says what it couldn't do. A no covers the command
+on what it named (`pip install pandas`, not every `pip install`), and a declined
+script's own new output files can still be produced another way. The exact call you
+denied isn't asked about again in that chat, even one that changes nothing such as
+`echo`, until you ask for it again or `/clear` the conversation.
+
+</Accordion>
+
+<Accordion title="Commands GAIA's checks don't cover">
+
+`git push`, `git fetch`, Python passed with `-c`, a PowerShell command it can't read, a
+line with `$(…)`, a path outside the project, printing a credential (`gh auth token`),
+a `git` option that hides a script: these ask too, in `ask`, `accept edits` and
+`workspace`, with three differences. The prompt shows the exact line the shell will
+run, unshortened, and the full folder it runs in. A risk line says what it can do:
+"Sends your commits to the remote repository.", "Reads or changes files outside this
+project: …", or "Can run any code with your permissions — GAIA can't inspect this
+command." And only `y` and `n` are offered: approving runs that exact line once, and
+the next one asks again.
+
+```
+ WRITE  Run this command?
+ git push
+ in ~/work/proj
+ Sends your commits to the remote repository.
+ y once · n/esc deny
+```
+
+</Accordion>
+
+<Accordion title="What is refused with no prompt">
+
+- A PowerShell `-EncodedCommand`, or a line with invisible characters or a carriage
+  return (the prompt couldn't show what runs)
+- A command of several lines on Windows (the command prompt runs only the first)
+- A line whose quoting GAIA can't split the way the shell would
+- A line its checks don't cover that also deletes or discards work (`git push --force`,
+  `git reset --hard`, `git clean`, `rm` outside the project)
+- A granted CLI's actions that end someone else's work (`gh issue close`,
+  `gh pr merge`)
+- Folders no approval can open (credential folders, the system temp folder, a whole
+  drive or your home folder), and reading credential files (`.env`, private keys,
+  `.npmrc`)
+
+The agent says what it would have run, so you can run it yourself. Under full access
+none of these is refused: the shell runs any command.
+
+</Accordion>
+
+<Accordion title="Typing while a prompt is up, long prompts, and timeouts">
+
+The prompt never reads an answer out of a message you are typing. Anything typed while
+it is up stays in the message box. With text there, `y`, `a` and `n` are typed like
+any other letter, and `Tab` then `Enter` (or `Esc` to deny) answers. With the box
+empty, a `y` or `n` that starts a word is typed too; pressed on its own it answers a
+moment later, or at once with `Enter`. Send the message once you have answered.
+
+A prompt too long for the screen, such as a multi-line script, scrolls with
+`↑`/`↓`/`PgUp`/`PgDn`: it shows which lines are on screen and keeps the answer keys in
+view. For an email, `y` only works once its last line has been on screen, because you
+are approving exactly what goes out. `n` and `Esc` work throughout.
+
+A prompt nobody answers expires after 10 minutes. The agent is told it **timed out**,
+not that you refused, so it asks whether you still want it rather than giving up on
+something you never saw. When nobody can answer at all (a scheduled or background
+run), the command doesn't run.
+
+</Accordion>
+
+</AccordionGroup>
+
+## Permission modes
+
+`Shift+Tab` cycles the mode, and the status bar always shows which one is on.
+
+| Mode | What asks first |
+|---|---|
+| `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
+| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking |
+| `workspace` | Edits as in `accept edits`, and shell commands that start in that folder, run without asking, the commands in a sandbox; see [Workspace mode](#workspace-mode). Everything else asks as in `ask` |
+| `full access` | Nothing; see [Full access](#full-access). Deletes run only here: in the other modes they are refused, not asked |
+
+<Accordion title="What accept edits still asks about">
+
+Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and
+a file that would stand in for a real program on Windows (`git.bat`) still ask. So do
+`.py` files and pytest config files while a loaded skill lets GAIA run `python` or
+`pytest` unasked, unless your message names the file. Started from your home folder or
+a drive root, nothing is auto-accepted.
+
+</Accordion>
+
+## Workspace mode
+
+Workspace mode is the terminal's "trust this folder". Edits and commands in the folder you started GAIA in run without asking, the commands inside a sandbox with no network. `/workspace` turns it on for the session; `/workspace always` trusts the folder for every launch.
+
+<AccordionGroup>
+
+<Accordion title="What runs without asking, and what still asks">
+
+- **File edits** in the folder run without asking, with the same exceptions as
+  `accept edits`.
+- **Shell commands** that start there run without asking, inside a sandbox the
+  operating system enforces, with no network. They can write only that folder, the
+  agent's scratch folder and a private `/tmp`, and in that folder nothing that runs
+  code on its own: the same files an edit asks about, such as hidden files and folders
+  (`.envrc`, `.vscode`, `.husky`, `.github`), what git runs (`.git/hooks`,
+  `.git/config`) and folders on your `PATH`. What a command creates at such a path is
+  moved into `~/.gaia/workspace-set-aside` once it ends, and the agent is told to ask
+  you instead. Caches tools rebuild (`.pytest_cache`, `.next`) and `node_modules` stay
+  writable. GAIA's own data (`~/.gaia`), credential files and folders (`~/.ssh`,
+  `~/.aws`, `~/.npmrc`, browser profiles…) and the sockets that would start a program
+  outside the sandbox (`/run` is emptied, and the container and VM managers' sockets
+  are hidden) are hidden from them. A command that writes past the folder fails there,
+  and the agent is told where it may write.
+- **Everything else asks**, as in `ask`: a command that names a path outside the
+  folder, installs into the system, pushes to a remote or reaches your local network,
+  one that starts outside the folder, one that needs the internet (`pip install`,
+  `npm install`, `git fetch`, `curl`), Python runs, and every other gated tool. Deletes
+  stay refused. A prompt you decline, or one that times out, isn't put to you again in
+  that request, and the agent carries on with what it may do.
+
+</Accordion>
+
+<Accordion title="Turning it on and trusting a folder">
+
+`/workspace` (or `Shift+Tab`) turns it on for the session. `/workspace always` trusts
+the folder: every launch there starts in workspace mode (saved as `workspace_folders`
+in `~/.gaia/config.json`), and the chat says so when it opens. `/workspace never` stops
+trusting it; this session keeps the mode until `/workspace off`. Your home folder or a
+drive root is never a workspace, since it holds everything you own: `/workspace`
+refuses it and `Shift+Tab` steps past the mode there.
+
+</Accordion>
+
+<Accordion title="What it needs, and what it doesn't protect">
+
+The sandbox needs [bubblewrap](https://github.com/containers/bubblewrap) on Linux
+(`sudo apt install bubblewrap`). Without it, and on Windows and macOS for now, edits
+still run without asking but commands ask as in `ask`, and turning the mode on says
+why.
+
+A command can read files outside the folder (it has no network to send them
+anywhere), and it can change any other file in the folder, a build script,
+`node_modules` or a commit included, so look over what you later run or push from it
+yourself.
+
+When the app reaches the agent through the background service, workspace mode needs
+agent contract 2.35 (`gaia agent install gaia` updates an older one; the app says so).
+The folder goes with each message, so a reply's first command is already covered. That
+connection has no `accept edits` step, so `Shift+Tab` goes ask → workspace → full
+access. `gaiacpp`, the Fast and light agent, doesn't have workspace mode yet:
+`/workspace` names Full-featured instead.
+
+</Accordion>
+
+</AccordionGroup>
+
+## Full access
+
+Full access runs every tool without asking, and the shell and Python run whatever the agent gives them. It is off by default, and a banner says so on every frame while it is on.
+
+<Accordion title="Turning full access on and off">
+
+Full access is never switched on by a stray keypress. The first time `Shift+Tab`
+reaches it in a session, GAIA explains what it does and stays in `ask`; type
+`/full-access confirm` to turn it on. After that, or in a session launched with
+`--full-access` or with `full_access` saved in your config, `Shift+Tab` switches
+straight to it. Turning it off is never gated: `/full-access off` turns it off
+mid-session. `/full-access always` keeps it on for every future session, and
+`/full-access never` stops it coming back. Under full access the shell asks nothing
+and refuses nothing. See [Full access](/reference/cli#full-access).
+
+</Accordion>
+
+## What a session costs
+
+`/cost` answers "what has this conversation spent", the question behind deciding whether a task is worth running on a cloud model at all.
+
+```
+Session so far — 12 turns on fireworks.glm-5p3
+
+  active time   14m 22s
+  agent steps   84
+  tool calls    132
+
+  input tokens  1.2M   (969.7k served from cache, 77%)
+  output tokens 93.0k
+
+  cost          $1.4083 USD  (input $0.3921 + cached $0.2521 + output $0.4092)
+                published rates as of 2026-09-13
+```
+
+<AccordionGroup>
+
+<Accordion title="How the numbers are counted">
+
+- **Every number is measured, never estimated.** They are summed from what the backend
+  reported for each turn. A turn whose backend reported no token counts still counts as
+  a turn, adds nothing to the token totals, and the view says how many turns went
+  unmeasured rather than quietly averaging over them.
+- **`active time` is the sum of the turns, not the clock.** The minutes you spend
+  reading an answer aren't the agent working, so they aren't in it.
+
+While a **metered** model runs (a cloud provider you are billed by, or Claude), the
+running spend also rides the status bar, so it is in front of you when you decide
+whether to ask the expensive follow-up. A local model costs nothing to run again and a
+gateway your organisation already pays for isn't your bill, so neither shows it.
+
+</Accordion>
+
+<Accordion title="Rates, and setting your own">
+
+Rates for the models GAIA ships are built in, and every dollar figure is printed with
+the date they were read, so a stale rate is visible rather than silent. A model with no
+published rate shows tokens and no dollars: an absent figure sends you to look it up,
+where a guessed one would quietly misprice your month. `/cost help` says where the
+rates come from.
+
+To override one (a negotiated price, a tier that isn't listed, or a correction after a
+provider moves its prices), write `~/.gaia/model-prices.json`:
+
+```json
+{
+  "fireworks.glm-5p3": {
+    "input_per_mtok": 1.40,
+    "output_per_mtok": 4.40,
+    "cached_per_mtok": 0.26
+  }
+}
+```
+
+Dollars per million tokens; your file wins over the built-in rates, and the readout
+says which of the two it quoted. Keys match exactly first and then by longest prefix,
+so one entry can cover a whole family. Omitting `cached_per_mtok` bills cached input at
+the full input rate, and setting it to `0` means cached input is free; they are
+different offers, so they are written differently. `GAIA_MODEL_PRICES` overrides the
+path. If that file exists but can't be parsed, `/cost` says so and names the problem
+rather than reporting "no rate configured".
+
+</Accordion>
+
+</AccordionGroup>
+
+<Card title="Next: settings and troubleshooting" icon="sliders" href="/guides/tui/settings">
+  Colours, motion, read aloud, updates, and fixes for common problems
+</Card>

@@ -1,0 +1,189 @@
+---
+title: "What you can do"
+description: "Every feature of the GAIA terminal app: what it does, why it's useful, and something to try"
+icon: "wand-magic-sparkles"
+---
+
+Everything GAIA's terminal app does, in plain terms. Each entry says why you'd want it and gives you something to try.
+
+## Ask and get answers
+
+### Ask anything
+
+Type a question in plain language and press `Enter`. GAIA plans the steps, uses the tools it needs, and answers.
+
+**Try:** *"What fills up this folder?"* · [The chat screen](/guides/tui/chat#the-chat-screen)
+
+### Start from a suggestion
+
+The first screen offers up to four things to try, from the skills that need no setup. `Tab` picks one, `Enter` sends it.
+
+**Good for:** the first minute, when you're not sure what to ask. · [The suggestions](/guides/tui/chat#the-chat-screen)
+
+### Research a topic
+
+`/research` and a topic: GAIA searches the web, reads the sources and writes a report that cites each page it read. Bare `/research` researches every message until you turn it off.
+
+**Try:** `/research` *the best time of year to visit Iceland* · [Every command](/guides/tui/commands#chat-and-help)
+
+### Watch it work
+
+Each step is one line in plain words, a plan shows as a checklist, and `Ctrl+O` shows every command and its full output. `Esc` stops it.
+
+**Good for:** trusting an answer, and catching a wrong turn early. · [Reading a turn](/guides/tui/chat#reading-a-turn)
+
+### Keep typing while it works
+
+Thought of something else mid-answer? Press `Enter`. The running turn picks it up at its next step, so you don't wait for it to finish.
+
+**Good for:** long tasks, where waiting breaks your flow. · [Type while GAIA works](/guides/tui/chat#type-while-gaia-works)
+
+### Skills
+
+Ready-made instructions for tasks such as reports, PDFs and code. GAIA picks one up when a request needs it, or type `/` and a skill's name to use it yourself.
+
+**Try:** `/pdf` *turn notes.md into a report* · [Skills in the palette](/guides/tui/chat#the-command-palette)
+
+### Ask GAIA about the app
+
+Not sure how to do something here? Ask. GAIA looks the answer up in this guide and names the key or command.
+
+**Try:** *"How do I reopen a session?"* · [Asking GAIA about the terminal app](/guides/tui#asking-gaia-about-the-terminal-app)
+
+### Open this guide
+
+`/guide` opens this guide in your browser and puts its address in the chat, for when you're on SSH.
+
+**Try:** `/guide` · [Open this guide](/guides/tui/chat#open-this-guide)
+
+## Work with your files
+
+### Work in the folder you're in
+
+GAIA reads the folder you started it in without asking, and saves what it makes there. Files it creates are listed under the answer; `Ctrl+F` opens the newest.
+
+**Try:** *"Summarize the contracts in ./contracts into a spreadsheet."* · [The chat's folder](/guides/tui/chat#reading-a-turn)
+
+### Drop in a file or a screenshot
+
+Drag a file or folder onto the terminal and its path lands in the composer. `Ctrl+V` pastes a screenshot as a file GAIA can read.
+
+**Good for:** asking about something without typing its path. · [Keys](/guides/tui/commands#keys)
+
+### See every edit
+
+Writes and edits show as a compact diff with line numbers, so you see exactly what changed.
+
+**Good for:** letting GAIA fix code while you review it. · [Reading a turn](/guides/tui/chat#reading-a-turn)
+
+### Copy what you need
+
+`Ctrl+Y` copies the answer, `Ctrl+B` the last code block, `/copy` any message, `/copy all` the whole chat as markdown.
+
+**Good for:** pasting a result straight into your editor. · [Copy and the mouse](/guides/tui/chat#copy-and-the-mouse)
+
+### Pick up where you left off
+
+`/sessions` lists your past chats, the ones waiting on you first. Reopen one and the model remembers what was said.
+
+**Try:** `gaia-cli --resume` · [Reopening a session](/guides/tui/chat#reopening-a-session)
+
+## Stay in control
+
+### It asks first
+
+Before GAIA runs a command or changes a file, it shows what and where. `y` once, `a` always for this session, `n` no.
+
+**Good for:** letting GAIA work in your project while you keep the final say. · [When the agent asks first](/guides/tui/permissions#when-the-agent-asks-first)
+
+### Trust a folder
+
+Workspace mode lets edits and commands run without asking in one folder, the commands in a sandbox with no network (Linux, for now).
+
+**Try:** `/workspace always` · [Workspace mode](/guides/tui/permissions#workspace-mode)
+
+### Local or Cloud
+
+`/mode local` keeps chat on this PC; `/mode cloud` uses Fireworks AI or the AMD LLM Gateway. Each remembers its own model.
+
+**Good for:** private work locally, heavier work in the cloud. · [Local or cloud](/guides/tui/models#local-or-cloud)
+
+### Switch models
+
+`/model` lists what you can switch to, `/models` manages what's on this PC, and `/provider` connects a cloud provider.
+
+**Good for:** matching the model to the task. · [Switch models](/guides/tui/models#switch-models)
+
+### See what a session costs
+
+`/cost` shows time, steps, tokens and dollars, measured, never estimated. On a billed cloud model the spend rides the status bar.
+
+**Good for:** no surprise bills. · [What a session costs](/guides/tui/permissions#what-a-session-costs)
+
+### Watch the context
+
+The status bar shows how full the model's context is, and warns before old turns leave its view. `/context` shows what fills it.
+
+**Good for:** knowing when to start a fresh chat. · [How full the context is](/guides/tui/chat#how-full-the-context-is)
+
+### Choose how much of GAIA runs
+
+`/features light`, `balanced` or `full`, or `/features auto` to let GAIA choose for this PC. Lighter uses less memory.
+
+**Good for:** PCs with less memory. · [Choose how much of GAIA runs](/guides/tui/settings#choose-how-much-of-gaia-runs)
+
+### Fast and light, or Full-featured
+
+`/agent gaiacpp` runs the native agent: quick to start, light on memory. `/agent gaiapy` runs the Python agent, with every tool.
+
+**Good for:** a lighter footprint when you don't need every feature. · [Which agent program answers](/guides/tui/models#which-agent-program-answers)
+
+## Connect and extend
+
+### Connectors
+
+`/connectors` lists your connected apps (Gmail, Slack, GitHub…) and their accounts, and adds, removes or reconnects them.
+
+**Good for:** asking about your inbox without leaving the terminal. · [Every command](/guides/tui/commands#apps-and-automations)
+
+### Automations, Slack and Discord
+
+`/automations` lists the reminders and alerts GAIA runs on its own. `/slack` and `/discord` let you message GAIA from your phone.
+
+**Good for:** asking your PC a question from anywhere. · [Every command](/guides/tui/commands#apps-and-automations)
+
+### Read aloud and images
+
+`/read-aloud` reads the last reply in a voice on this PC (Windows and Linux). `/image` sets how GAIA creates pictures.
+
+**Good for:** listening while you do something else. · [Read aloud](/guides/tui/settings#read-aloud)
+
+## The app itself
+
+### Guided setup
+
+The first launch asks where chat should run, recommends models that fit, shows sizes before anything downloads, and tests it all.
+
+[First-time setup](/guides/tui/getting-started#first-time-setup)
+
+### A clear readiness check
+
+Every launch checks the agent, the model server and the models, and lands in chat when all is well. A problem says what to do, and `f` fixes it where it can.
+
+[Setup in detail](/guides/tui/getting-started#setup-in-detail)
+
+### Updates on your terms
+
+`/update` checks and installs; pin a version, go back to the last one, or turn on updates when you quit.
+
+[Updates](/guides/tui/settings#updates)
+
+### Works anywhere a terminal does
+
+Over SSH, in tmux, on a PC with no desktop. Colours adapt to your terminal, and motion turns off on request.
+
+[Settings](/guides/tui/settings)
+
+<Card title="Ready to try it?" icon="rocket" href="/guides/tui/getting-started">
+  Getting started takes a few minutes, plus the model download
+</Card>

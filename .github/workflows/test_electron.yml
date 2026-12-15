@@ -8,6 +8,8 @@ on:
     branches: ["main"]
     paths:
       - 'src/gaia/apps/webui/**'
+      # The in-app user guide bundles these.
+      - 'docs/images/agent-ui/**'
       # The coverage-by-area scripts and bot-PR workflow these lanes run.
       - 'util/coverage_areas.py'
       - 'util/coverage_ratchet.py'
@@ -35,6 +37,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'src/gaia/apps/webui/**'
+      # The in-app user guide bundles these.
+      - 'docs/images/agent-ui/**'
       # The coverage-by-area scripts and bot-PR workflow these lanes run.
       - 'util/coverage_areas.py'
       - 'util/coverage_ratchet.py'

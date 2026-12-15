@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy, ExternalLink } from 'lucide-react';
+import { BookOpen, Check, Copy, ExternalLink } from 'lucide-react';
 import { useChatStore } from '../../stores/chatStore';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/registry';
@@ -18,6 +18,8 @@ const LINKS: Array<{ label: MessageKey; href: string }> = [
 export function AboutSettings() {
     const t = useT();
     const openSettings = useChatStore((s) => s.openSettings);
+    const closeSettings = useChatStore((s) => s.closeSettings);
+    const openGuide = useChatStore((s) => s.openGuide);
     // A name and a number, the same in every language.
     const versionLabel = `GAIA v${__APP_VERSION__}`;
     const [copied, setCopied] = useState(false);
@@ -56,6 +58,11 @@ export function AboutSettings() {
             </section>
             <section className="settings-card" aria-label={t('settings.about.links')}>
                 <ul className="settings-about-links">
+                    <li>
+                        <button type="button" className="link-btn" onClick={() => { closeSettings(); openGuide(); }}>
+                            <BookOpen size={12} aria-hidden="true" /> {t('settings.about.guide')}
+                        </button>
+                    </li>
                     {LINKS.map((link) => (
                         <li key={link.href}>
                             <a href={link.href} target="_blank" rel="noopener noreferrer">

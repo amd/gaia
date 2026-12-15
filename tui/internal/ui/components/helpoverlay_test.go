@@ -183,6 +183,7 @@ func TestChatHelpNamesEveryChatBinding(t *testing.T) {
 	commandText := map[string]string{
 		"/provider":     "/provider",
 		"/help":         "/help",
+		"/guide":        "/guide",
 		"/clear":        "/clear",
 		"/memory":       "/memory",
 		"/setup":        "/setup",

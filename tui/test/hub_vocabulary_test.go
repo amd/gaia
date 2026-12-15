@@ -89,10 +89,15 @@ func TestNoDocTellsYouToBuildTheBinaryAsGaia(t *testing.T) {
 	repo := filepath.Dir(repoTUIDir(t))
 	docs := []string{
 		filepath.Join(repo, "tui", "README.md"),
-		filepath.Join(repo, "docs", "guides", "tui.mdx"),
 		filepath.Join(repo, "docs", "reference", "cli.mdx"),
 		filepath.Join(repo, "tui", "Makefile"),
 	}
+	guides, err := filepath.Glob(filepath.Join(repo, "docs", "guides", "tui", "*.mdx"))
+	if err != nil || len(guides) == 0 {
+		t.Fatalf("no terminal app guide pages under docs/guides/tui: %v", err)
+	}
+	docs = append(docs, filepath.Join(repo, "docs", "guides", "tui.mdx"))
+	docs = append(docs, guides...)
 	// `bin/gaia` NOT followed by another name-forming character: bin/gaia-cli,
 	// bin/gaia-agent and bin/gaia-cli-linux-amd64 are all fine.
 	bare := regexp.MustCompile(`bin/gaia(?:[^-\w]|$)`)

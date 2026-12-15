@@ -36,6 +36,14 @@ describe('AboutSettings', () => {
         expect(screen.getByRole('link', { name: /License/ })).toBeInTheDocument();
     });
 
+    it('opens the bundled user guide and closes Settings', () => {
+        useChatStore.getState().openSettings('about');
+        render(<AboutSettings />);
+        fireEvent.click(screen.getByRole('button', { name: 'User guide' }));
+        expect(useChatStore.getState().guide).toMatchObject({ page: '' });
+        expect(useChatStore.getState().settingsSection).toBeNull();
+    });
+
     it('sends the user to Privacy to save a troubleshooting report', () => {
         render(<AboutSettings />);
         fireEvent.click(screen.getByRole('button', { name: 'Save a report in Privacy' }));

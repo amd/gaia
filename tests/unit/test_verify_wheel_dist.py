@@ -179,6 +179,18 @@ def test_directory_mode_rejects_unexpected_extension(tmp_path, monkeypatch):
     assert any("unexpected file extension" in e for e in errors)
 
 
+def test_manifest_ships_every_allowed_extension():
+    """A type the verifier accepts but MANIFEST.in omits is dropped from the wheel."""
+    manifest = (_VERIFY_PATH.parents[1] / "MANIFEST.in").read_text(encoding="utf-8")
+    line = next(
+        row
+        for row in manifest.splitlines()
+        if row.startswith("recursive-include src/gaia/apps/webui/dist ")
+    )
+    shipped = {glob.removeprefix("*") for glob in line.split()[2:]}
+    assert shipped == verify.ALLOWED_EXTENSIONS
+
+
 # ---------------------------------------------------------------------------
 # Wheel mode
 # ---------------------------------------------------------------------------

@@ -4,7 +4,7 @@
 
 Three audits every night spent the Claude weekly cap mid-week. The rotation keys
 off days since the epoch, so it is identical on every runner and continuous over
-month and year ends, and appending an audit is the only change a fourth needs.
+month and year ends, and appending an audit is the only change another needs.
 """
 
 from __future__ import annotations
@@ -63,13 +63,13 @@ def test_the_pick_depends_only_on_the_date(rot):
     )
 
 
-def test_a_fourth_audit_only_needs_appending(rot, monkeypatch):
-    four = rot.ROTATION + (("claude-new-audit.yml", "new audit"),)
-    monkeypatch.setattr(rot, "ROTATION", four)
+def test_another_audit_only_needs_appending(rot, monkeypatch):
+    more = rot.ROTATION + (("claude-new-audit.yml", "new audit"),)
+    monkeypatch.setattr(rot, "ROTATION", more)
     picks = _run(rot, date(2026, 10, 1), 40)
-    assert {w for w in picks} == {w for w, _ in four}
+    assert {w for w in picks} == {w for w, _ in more}
     nights = [i for i, w in enumerate(picks) if w == "claude-new-audit.yml"]
-    assert {b - a for a, b in zip(nights, nights[1:])} == {4}
+    assert {b - a for a, b in zip(nights, nights[1:])} == {len(more)}
 
 
 def test_every_rotated_workflow_exists_and_accepts_the_dispatch(rot):

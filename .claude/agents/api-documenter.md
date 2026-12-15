@@ -100,4 +100,4 @@ icon: "brain"  # Lucide icon name
 - Agent UI backend: `src/gaia/ui/server.py`
 - Main CLI: `src/gaia/cli.py`
 
-A change desktop app users can see also updates the user guide in `docs/guides/agent-ui/`; follow the `maintaining-agent-ui-guide` skill.
+A change users can see also updates that app's user guide (`docs/guides/agent-ui/` for the desktop app, `docs/guides/tui/` for the terminal app); follow the `maintaining-app-guides` skill.

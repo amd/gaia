@@ -104,12 +104,12 @@
 #   own output write then failed to parse ("Unable to process file command 'output'")
 #   and a finished walk was reported as a crash; the script now uses Add-Content.
 #
-# CADENCE: every third night (claude-audit-rotation.yml), walking the 10 guides
+# CADENCE: every fourth night (claude-audit-rotation.yml), walking the 10 guides
 # walked least recently (scripts/audit/audit_history.py rotate). A full pass is ~30
 # guides x 16 min mean, 7-9 hours serial: it ran into the US workday on the shared
 # Strix Point pool (the 2026-10-12 run spent 57 hours queued) and spent ~$190 of the
 # weekly Claude budget in a single day. Ten a turn is ~2.5-3 hours, done by ~6am
-# Pacific, and reaches every guide about every 9 days. A guide counts as walked when
+# Pacific, and reaches every guide about every 12 days. A guide counts as walked when
 # its own matrix job passed and that run's synthesis filed its findings, so a turn that
 # stops on the usage limit leaves its guides first in line for the next, and one guide
 # that keeps failing never stops the others being recorded. After 3 failed turns in a
@@ -121,7 +121,7 @@ name: Claude Doc Walkthrough
 run-name: ${{ inputs.rotation_night && format('Claude Doc Walkthrough — rotation night {0}', inputs.rotation_night) || 'Claude Doc Walkthrough' }}
 
 on:
-  # No cron of its own: claude-audit-rotation.yml dispatches this every third night
+  # No cron of its own: claude-audit-rotation.yml dispatches this every fourth night
   # (one proactive audit a night, 10:13 UTC = 03:13 PDT / 02:13 PST). See CADENCE in
   # the header for why it walks a rotating subset of guides.
   workflow_dispatch:

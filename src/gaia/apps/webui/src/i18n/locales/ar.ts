@@ -73,6 +73,7 @@ const messages: Messages = {
     'mobileAccess.installSteps': 'بعد فتح GAIA، أضِفه إلى الشاشة الرئيسية: في Safari، أو Chrome على iPhone، اضغط على مشاركة ثم إضافة إلى الشاشة الرئيسية. في Chrome على Android، افتح القائمة ⋮ واضغط على إضافة إلى الشاشة الرئيسية.',
     'mobileAccess.linkLifetime': 'يتوقف هذا الرابط عن العمل عند إيقاف الوصول من الهاتف. في كل مرة تشغّله، امسح الرمز الجديد. إذا لم يعد GAIA على شاشتك الرئيسية يتصل، فافتح الرابط الجديد وأضِفه مرة أخرى.',
     'sidebar.settings': 'الإعدادات',
+    'sidebar.guide': 'دليل المستخدم',
 
     // The model pill at the bottom of the sidebar and its status popover
     'modelStatus.fallbackName': 'النموذج',
@@ -348,6 +349,7 @@ const messages: Messages = {
     'shortcuts.sidebar': 'إظهار الشريط الجانبي أو إخفاؤه',
     'shortcuts.settings': 'الإعدادات',
     'shortcuts.sheet': 'قائمة الاختصارات هذه',
+    'shortcuts.guide': 'فتح دليل المستخدم',
     'shortcuts.browserPane': 'إظهار لوحة المتصفح أو إخفاؤها',
     'shortcuts.send': 'إرسال الرسالة',
     'shortcuts.newLine': 'سطر جديد في الرسالة',
@@ -3632,6 +3634,12 @@ const messages: Messages = {
     'settings.about.links': 'روابط',
     'settings.about.whatsNew': 'ما الجديد',
     'settings.about.docs': 'التوثيق',
+    'settings.about.guide': 'دليل المستخدم',
+    'guide.title': 'دليل المستخدم',
+    'guide.close': 'إغلاق دليل المستخدم',
+    'guide.pages': 'صفحات الدليل',
+    'guide.online': 'فتح على الإنترنت',
+    'guide.englishOnly': 'دليل المستخدم باللغة الإنجليزية.',
     'settings.about.report': 'الإبلاغ عن مشكلة',
     'settings.about.license': 'الترخيص',
     'settings.about.reportHint': 'لتضمين ما سجّله GAIA، احفظ تقرير استكشاف الأخطاء وأرفقه.',

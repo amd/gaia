@@ -3,7 +3,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-    BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
+    BarChart3, Bell, BookOpen, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
     Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
@@ -351,6 +351,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const setShowMemoryDashboard = useChatStore((s) => s.setShowMemoryDashboard);
     const setShowUsageDashboard = useChatStore((s) => s.setShowUsageDashboard);
     const setShowSchedules = useChatStore((s) => s.setShowSchedules);
+    const openGuide = useChatStore((s) => s.openGuide);
+    const guideOpen = useChatStore((s) => s.guide !== null);
     const setShowDocLibrary = useChatStore((s) => s.setShowDocLibrary);
     const showMemory = useChatStore((s) => s.showMemoryDashboard);
     const showUsage = useChatStore((s) => s.showUsageDashboard);
@@ -698,6 +700,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         { key: 'connectors', label: t('settings.section.connectors'), icon: Plug, on: false, onClick: () => { openSettings('connectors'); closeOnMobile(); } },
         { key: 'documents', label: t('sidebar.documents'), icon: FileText, on: false, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
         { key: 'skills', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
+        { key: 'guide', label: t('sidebar.guide'), icon: BookOpen, on: guideOpen, onClick: () => { openGuide(); closeOnMobile(); } },
     ];
 
     return (

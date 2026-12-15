@@ -104,4 +104,4 @@ Electron integration tests live in `tests/electron/` (Jest, `.cjs`) — `npm tes
 - **Missing CORS during local dev** — add dev origins in `src/gaia/ui/server.py`
 - **Using `require()` in renderer** — blocked by context isolation; use the preload bridge
 
-A change desktop app users can see also updates the user guide in `docs/guides/agent-ui/`; follow the `maintaining-agent-ui-guide` skill.
+A change users can see also updates that app's user guide (`docs/guides/agent-ui/` for the desktop app, `docs/guides/tui/` for the terminal app); follow the `maintaining-app-guides` skill.

@@ -1,0 +1,145 @@
+---
+title: "Commands and keys"
+description: "Every key, mouse action and / command in the GAIA terminal app"
+icon: "keyboard"
+---
+
+You don't need to learn these: type `/` for the commands with a line on each, or `/help` for the keys. This page is the full list, for when you want it.
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| `Enter` | Send. Mid-answer it goes to the turn already running; see [Type while GAIA works](/guides/tui/chat#type-while-gaia-works) |
+| `Alt+Enter`, `Ctrl+J` | New line in the composer |
+| `Ctrl+Backspace`, `Alt+Backspace`, `Ctrl+W` | Delete the word before the cursor. A terminal that sends `^H` for plain Backspace (PuTTY's "Control-H" setting, `stty erase ^H`) deletes a word with Backspace too; set it to send `DEL` |
+| `Ctrl+Delete`, `Alt+Delete`, `Alt+D` | Delete the word after the cursor |
+| `Esc` | Idle: clear the composer. Answering: stop the turn; the agent keeps its session. Press again to stop at once; an agent the app runs itself is then restarted without its loaded skills or grants |
+| `Ctrl+C` | Quit |
+| `Shift+Tab` | Change the permission mode: ask → accept edits → workspace → full access. See [Permission modes](/guides/tui/permissions#permission-modes) |
+| `↑` / `↓`, `PgUp` / `PgDn` | Scroll the conversation one line / one page |
+| `Home` / `End` | Jump to the top / bottom, if the composer is empty |
+| Drag and drop a file or folder | Its path lands in the composer, quoted by your terminal if it has spaces |
+| `Ctrl+V` | Paste text, or a clipboard **image** (a screenshot), which is saved to a temp file and its path inserted |
+| `Ctrl+Y` | Copy the whole answer |
+| `Ctrl+B` | Copy the last code block in the answer |
+| `Ctrl+O` | Show every step in full (each call's command or code, its timing, its full outcome, the turn's metrics) or fold it back to one line per step |
+| `Ctrl+F` | Open the newest file a turn created: a document (spreadsheets, documents, decks, PDFs, text, images) or a generated image or audio file. Not over SSH; use the displayed path on the remote machine |
+| `Ctrl+G` | Show the newest generated image or audio file in its folder. Not over SSH |
+| `Ctrl+T` | Hand the mouse to GAIA, or give it back to your terminal; see below |
+
+## The mouse
+
+| Mouse | What it does |
+|---|---|
+| Wheel | Scrolls the conversation |
+| Drag | Selects text, for your terminal's own copy |
+| Drag, after `Ctrl+T` | Selects inside GAIA. Drag past the top or bottom edge and the conversation scrolls, extending the selection. Releasing copies it as plain text: no `▶ You:` label, padding, borders or timings, and a message selected end to end is copied as its original markdown, so code blocks come out exactly. `Enter` copies it again, `Esc` clears it |
+| `Shift`+click, after `Ctrl+T` | Extends the selection to the click and copies it, in terminals that pass `Shift`+click to the app. Some, Windows Terminal among them, keep it for their own selection |
+| Click / double-click, after `Ctrl+T` | A printed `http(s)` link opens in your browser; a double-click copies the whole message. Printed links are also real terminal hyperlinks, so terminals that support them (iTerm2, WezTerm, kitty, Windows Terminal, GNOME Terminal, foot, recent Alacritty) open them with their own gesture either way |
+| Hover / click, on a `/` palette row or a question's options | Hover (or click) selects the row; clicking the selected row runs or answers it, same as `Enter`. Click outside the palette to close it. The palette takes the mouse only while it is open |
+
+## Every command
+
+The commands an agent can't run drop out of `/help` and the palette on their own, so what you see is what works.
+
+<AccordionGroup>
+
+<Accordion title="Which commands each agent offers">
+
+- `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider`
+  and `/agent` are for the flagship GAIA agent only, and `/gpu` only on a PC with an
+  integrated GPU.
+- `/memory` needs an agent new enough to serve it (see the
+  [memory guide](/guides/memory#terminal-ui-memory)).
+- `/agents` and `/guide` are always available.
+- On `gaiacpp`, the native agent, `/sessions`, `/skills` and `/workspace`
+  aren't available yet. They drop out of `/help` and the palette too, and typing one
+  answers with a line that names the Python agent (`/agent gaiapy` switches to it).
+  Every other command works on both programs.
+- On `gaiacpp`, `/context` and the status-bar meter show only what Lemonade counted:
+  they fill after the first model call Lemonade counts, and stay empty on another
+  model server.
+
+</Accordion>
+
+</AccordionGroup>
+
+### Chat and help
+
+| Command | What it does |
+|---|---|
+| `/help` | Show the keys and commands panel (scrolls with `↑`/`↓`/`PgUp`/`PgDn` if it doesn't fit) |
+| `/guide` | Open this user guide in your browser, and show its address in the chat. Over SSH it only shows the address, to open on your own PC |
+| `/clear` | Clear the conversation, and forget every "always" you answered in it |
+| `/copy` | Pick any message with `↑` / `↓` and copy it with `Enter` (`Esc` cancels) |
+| `/copy all` | Copy the whole conversation as markdown |
+| `/research <topic>` | Research a topic: GAIA searches the web, reads the sources and writes a report that cites each page it read. `/research-report <topic>` does the same. Bare `/research` switches research mode on, so every message is researched until you type `/research` again or `/clear` (a `/<skill>` command for an installed skill still runs that skill); the header shows `research` while it is on. A message you type while GAIA is still answering steers that answer and isn't researched on its own. See [Deep research](/guides/gaia#deep-research) |
+| `/<skill-name>` | Run an installed skill: at the start, on the rest of the line (`/pdf turn notes.md into a report`), or named later in it (`turn notes.md into a report with /pdf`). The palette lists your skills after the commands. See [Skills](/guides/gaia#skills) |
+| `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first; `--allow-code` includes skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills` lists the skills the chat can run and can't add one yet: add it in the desktop app under **Settings › Skills**, then type `/skills` again |
+| `/memory` | See what the agent has stored about you; read-only, `Esc` to dismiss |
+| `/sessions` | Reopen a past session; see [Reopening a session](/guides/tui/chat#reopening-a-session) |
+| `/sessions all` | The same list with eval and scheduled runs included |
+| `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1–3650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the desktop app's **Settings › Privacy** and `gaia config set chat_retention_days` |
+| `/quit` | Quit, like `Ctrl+C`. `/exit` does the same |
+
+### Models and where chat runs
+
+| Command | What it does |
+|---|---|
+| `/mode` | Switch where chat runs: `/mode local` or `/mode cloud`. Bare `/mode` lists both and the model each uses. See [Local or cloud](/guides/tui/models#local-or-cloud) |
+| `/model` | Switch the flagship agent's live model with `/model <id>`. Bare `/model` lists what you can switch to; on Fast and light, and through the background service, it opens the provider picker, which shows only tested models |
+| `/provider` | Choose where chat runs (Local, Fireworks AI, or the AMD LLM Gateway) and set its key. Under Local, `Ctrl+A` adds a model from a Hugging Face link. With [Local only](/reference/cli#local-only) on, connecting a cloud provider is refused. See [AI providers](/guides/ai-providers) |
+| `/gateway` | Connect the AMD LLM Gateway and pick which of its models GAIA uses. See [LLM gateway](/guides/llm-gateway) |
+| `/models` | The models on this PC: tick one to download it, untick to stop using it, `x` removes one (it asks first), `c` picks the chat model, `a` applies. Downloads keep going when you close it, and the status line shows `downloading 38%` |
+| `/gpu` | Give the GPU more memory so bigger models fit. Offered only on a PC with an integrated GPU |
+| `/setup` | Re-run first-time setup for the flagship agent: choose the models, download them, then test them |
+| `/agent` | Show the two programs that can answer as GAIA and which one is running. `/agent gaiapy` or `/agent gaiacpp` saves that choice and switches, offering to download `gaiacpp` first when it isn't on this PC. See [Which agent program answers](/guides/tui/models#which-agent-program-answers) |
+| `/agents` | List agents installed on this PC and switch to one, without quitting |
+| `/features` | How much of GAIA runs; see [Choose how much of GAIA runs](/guides/tui/settings#choose-how-much-of-gaia-runs) |
+| `/cost` | What this session has spent: time, steps, tool calls, tokens, dollars. See [What a session costs](/guides/tui/permissions#what-a-session-costs) |
+| `/cost help` | Where the rates come from, and how to set your own |
+| `/context` | How full the model's context is, split into instructions, tool definitions, conversation, files and pages, and other tool calls and results |
+
+### Permissions
+
+| Command | What it does |
+|---|---|
+| `/full-access` | Explain full access; `/full-access confirm` then turns it on for this session (off by default) |
+| `/full-access off` | Turn full access off for this session |
+| `/full-access always` | Keep it on for every future session (writes `full_access` to `~/.gaia/config.json`) |
+| `/full-access never` | Stop it coming back on future launches |
+| `/workspace` | Turn [workspace mode](/guides/tui/permissions#workspace-mode) on for this session: edits and commands in the folder you started GAIA in run without asking, the commands in a sandbox |
+| `/workspace off` | Turn it off for this session |
+| `/workspace always` | Trust this folder: every launch here starts in workspace mode (saved as `workspace_folders` in `~/.gaia/config.json`). Also turns it on now |
+| `/workspace never` | Stop trusting this folder. This session keeps the mode until `/workspace off` |
+
+### Apps and automations
+
+| Command | What it does |
+|---|---|
+| `/connectors` | List your connected apps (Gmail, Slack, GitHub…). A connector with several accounts lists each, marking the default and any whose sign-in expired. Also a clickable entry in the status bar. See [Connectors](/connectors) |
+| `/connectors personalize <id>` | Optional: let GAIA read a connected app's recent activity, save what it learns to memory, and suggest automations. Told only to read; creates no schedules. GAIA keeps access to the app afterwards |
+| `/connectors revoke <id>` | Turn off GAIA's access to a tool-server connector (Slack, Notion…) or an MCP server you added yourself, such as the access Personalize leaves on. Google and Microsoft access comes with signing in, so use `/connectors remove` for those |
+| `/connectors allow <id>` | Let GAIA use a connected tool server that `/connectors` shows as off for GAIA. It takes effect with your next message |
+| `/connectors remove <id> [address]` | Sign a Google or Microsoft account out of GAIA. With several accounts connected, name the one to remove, or GAIA lists them |
+| `/connectors add <id>` | Sign another Google or Microsoft account in beside the ones already connected. Your browser opens the provider's account picker; GAIA waits up to 15 minutes |
+| `/connectors reconnect <id> <address>` | Sign an account in again after its sign-in expired. `/connectors` marks expired accounts |
+| `/connectors default <id> <address>` | Choose the account GAIA uses when you don't name one |
+| `/slack` | Connect this agent to Slack, or show the connection's status. See [Slack](/guides/slack) |
+| `/discord` | Message GAIA from a Discord DM: set it up, or show its status. See [Discord](/guides/discord) |
+| `/automations` | List the reminders, summaries, alerts and triggers GAIA runs on its own, numbered. `/automations pause 2`, `resume 2` or `remove 2` changes one; a name works too. See [Automations](/guides/automations) |
+
+### Images, voice and settings
+
+| Command | What it does |
+|---|---|
+| `/image` | Show the model, size and steps GAIA creates images with, and the image models this Lemonade has, each with its sizes. `/image model Z-Image-Turbo`, `/image size 1280x720` (or `auto`) and `/image steps 12` (or `auto`) change them; saved to `~/.gaia/config.json`, shared with the [desktop app](/guides/agent-ui/settings#settings). A created image prints as a link; `/image open` opens the latest in the PC's image viewer. Flagship only |
+| `/read-aloud` | Read the last reply aloud; see [Read aloud](/guides/tui/settings#read-aloud) |
+| `/voice` | Pick the read-aloud voice and speed, or read every reply; see [Read aloud](/guides/tui/settings#read-aloud) |
+| `/update` | Check for a newer GAIA; see [Updates](/guides/tui/settings#updates) |
+| `/developer` | Developer settings: turn developer mode on or off (space), read what it does, choose who does a fix (GAIA or Claude Code) and whether small models get every tool (↑↓ to move, space to change), and see whether this launch has diagnostics, a trace or the control API. Developer mode runs only on DeepSeek on Fireworks with `gaiapy`, and a change applies when GAIA is restarted. See [Improve GAIA while using it](/guides/harness-engineering) |
+
+<Card title="Next: models and agent program" icon="microchip" href="/guides/tui/models">
+  Local or cloud, switching models, and the two agent programs
+</Card>

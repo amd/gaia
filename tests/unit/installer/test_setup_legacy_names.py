@@ -21,7 +21,7 @@ NSI = NSIS_DIR / "gaia-setup.nsi"
 SMOKE = NSIS_DIR / "smoke-test.ps1"
 JOURNEY = REPO_ROOT / "installer" / "headless" / "windows-journey.ps1"
 GO_SETUP_DIR = REPO_ROOT / "tui" / "internal" / "update" / "setupdir_windows.go"
-TUI_GUIDE = REPO_ROOT / "docs" / "guides" / "tui.mdx"
+TUI_GUIDE = REPO_ROOT / "docs" / "guides" / "tui" / "getting-started.mdx"
 
 LEGACY_SETTINGS = r"Software\GAIA\TerminalHub"
 LEGACY_UNINST = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\GAIATerminalHub"

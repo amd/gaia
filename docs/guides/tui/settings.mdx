@@ -1,0 +1,173 @@
+---
+title: "Settings and troubleshooting"
+description: "Colours, motion, how much of GAIA runs, read aloud, updates, and fixes for common problems in the GAIA terminal app"
+icon: "sliders"
+---
+
+The terminal app keeps its settings in `~/.gaia/config.json`, shared with the desktop app. Each one is a `/` command; a few have an environment variable for one launch.
+
+## Colours
+
+Colours adapt to your terminal on their own. If the screen comes out hard to read, force light or dark.
+
+<Accordion title="Force light or dark">
+
+Some terminals never answer the colour query (SSH, tmux, a CI log). Force a mode:
+
+```bash
+GAIA_TUI_THEME=light gaia-cli    # or dark; unset or "auto" = detect
+```
+
+</Accordion>
+
+## Motion
+
+Only what is happening right now moves: the spinner, a soft highlight across the status line, a gentle pulse on a prompt waiting for you, and one sweep across the summary line when a turn finishes.
+
+<Accordion title="Turn motion off">
+
+```bash
+gaia config set reduced_motion true     # every launch
+GAIA_TUI_REDUCED_MOTION=1 gaia-cli      # this launch
+```
+
+Motion is also off when `NO_COLOR` is set or the output is not a terminal.
+
+</Accordion>
+
+## Choose how much of GAIA runs
+
+`/features` shows how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode; `/features auto` lets GAIA choose for this PC.
+
+<Accordion title="Modes, single parts, and what a change does">
+
+- `/features off web` (or `on`) switches one part; `/features reset` goes back to the
+  mode as shipped; `/features full` also repairs saved features that can't be read.
+- `/features auto` picks Light with 16 GB of memory or less, Balanced up to 32 GB and
+  Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below
+  Balanced while chat runs on a cloud model.
+- When an earlier launch ran Full and Automatic now picks Light or Balanced, the chat
+  shows a one-time notice and names what is off. A first launch on Light or Balanced
+  has no notice; `/features` shows which parts are off. Any `/features` change also
+  counts as seen.
+- With image reading off, a chat model that has a text-only build runs it (about 1 GB
+  less memory), including one you pick with `/model`; any other model keeps its build
+  and only stops reading images.
+- A change restarts the agent or, when the GAIA background service runs it, takes
+  effect after `gaia daemon restart`.
+
+Shared with the desktop app's **Settings › Features**; see [Features](/guides/features).
+
+</Accordion>
+
+## Read aloud
+
+`/read-aloud` reads the last reply aloud in a voice that runs on this PC; type it again, or `/read-aloud stop`, to stop. `/voice` picks the voice and speed.
+
+<Accordion title="Voices, speed, and reading every reply">
+
+The voice runs through Lemonade and plays on the PC's own player. It works while the
+agent is still answering. `/voice` shows the voice, speed and auto-read, and lists the
+voices (American or British English, female or male). `/voice bm_george` picks one,
+`/voice speed 125` sets the speed in percent (50–200), and `/voice auto on` reads each
+finished reply. These are saved to `~/.gaia/config.json`, shared with the
+[desktop app](/guides/agent-ui/chat#read-aloud).
+
+Read aloud isn't offered on macOS yet: `/read-aloud` says why instead of reading, and
+`/voice auto on` is refused there.
+
+To turn a whole document into an MP3, type its path and ask
+([Dictate a Document](/guides/dictation)); the audio card appears in the chat and
+`Ctrl+F` plays it.
+
+</Accordion>
+
+## Image creation
+
+`/image` shows the model, size and steps GAIA creates images with; `/image open` opens the latest image. Flagship only.
+
+<Accordion title="Change the image model, size and steps">
+
+`/image` also lists the image models this Lemonade has, each with its sizes.
+`/image model Z-Image-Turbo`, `/image size 1280x720` (or `auto`) and `/image steps 12`
+(or `auto`) change them. They are saved to `~/.gaia/config.json`, shared with the
+[desktop app](/guides/agent-ui/settings#settings). A created image prints as a link;
+`/image open` opens the latest in the PC's image viewer.
+
+</Accordion>
+
+## Updates
+
+`/update` checks for a newer GAIA, and `/update now` installs the newest.
+
+<Accordion title="Pin a version, go back, or update on its own">
+
+`/update v0.25.1` installs and pins that exact version, `/update back` returns to the
+version before the last update, `/update auto on` installs new releases when you quit
+(off by default), and `/update rc on` offers release candidates too. See
+[Updating GAIA](/guides/install#updating-gaia).
+
+</Accordion>
+
+## Troubleshooting
+
+Most problems show on the readiness check as a row marked `[!]`, with what to do under it. A few more:
+
+<AccordionGroup>
+
+<Accordion title="Not downloaded yet, though chat already works">
+
+The **Language model** row covers the embedding model too, and the embedder is what
+usually blocks a PC that can already chat. The row says "Several GB" because that is
+the common case; if chat works, the missing piece is the ~300 MB
+`user.embeddinggemma-300m-GGUF`. `gaia init --check` names the exact model id, and
+`f` fetches just what is missing.
+
+</Accordion>
+
+<Accordion title="The check says Lemonade is fine but chat fails">
+
+The Lemonade row checks that the server answers; it doesn't load a model. Check the
+server's own log: `~/.gaia/lemonade/lemond.log` for GAIA's own instance.
+
+</Accordion>
+
+<Accordion title="A turn is taking minutes">
+
+On a local model most of that is prompt processing rather than generation; the status
+line's `ttft` is the honest number. A cloud provider trades that for network latency
+and privacy.
+
+</Accordion>
+
+<Accordion title="It quit with no message">
+
+`gaia-cli status` shows the background service and what is installed.
+
+</Accordion>
+
+<Accordion title="Which backend is the model running on?">
+
+`gaia-cli status` prints a **Model server** line naming the backend, and `/provider`
+shows the same under **Local**. See
+[Which backend a model runs on](/guides/tui/models#switch-models).
+
+</Accordion>
+
+<Accordion title="Report a bug">
+
+Attach the output of `gaia diagnostics` to an issue at
+[github.com/amd/gaia/issues](https://github.com/amd/gaia/issues). `d` on the readiness
+check shows the raw answer each check got, which helps too.
+
+</Accordion>
+
+</AccordionGroup>
+
+## More
+
+- [CLI reference](/reference/cli#terminal-ui-gaia-cli): the non-interactive
+  subcommands (`run`, `chat`, `status`) and their exit codes.
+- [Driving the TUI programmatically](/guides/mcp/tui): the control API, for tests and
+  assistants. Not needed for normal use.
+- [Developer manual](/reference/tui-dev): how the app is built.

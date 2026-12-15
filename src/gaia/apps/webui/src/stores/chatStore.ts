@@ -358,6 +358,8 @@ interface ChatState {
     showMemoryDashboard: boolean;
     showUsageDashboard: boolean;
     showSchedules: boolean;
+    /** The open page of the in-app user guide, and the section to scroll to; null while it is closed. */
+    guide: { page: string; anchor?: string; seq: number } | null;
     /** Permission mode picked on the new-chat screen, applied when the chat is created. */
     draftPermissionMode: PermissionMode;
     /** The user picked the draft mode on the chip; the configured default no longer moves it. */
@@ -410,6 +412,9 @@ interface ChatState {
     setShowMemoryDashboard: (show: boolean) => void;
     setShowUsageDashboard: (show: boolean) => void;
     setShowSchedules: (show: boolean) => void;
+    /** Open the user guide on *page* ('' is its overview), at *anchor* when given. */
+    openGuide: (page?: string, anchor?: string) => void;
+    closeGuide: () => void;
     /** The user's pick on the new-chat chip. */
     setDraftPermissionMode: (mode: PermissionMode) => void;
     /** Adopt the configured default; an untouched draft follows it. */
@@ -771,6 +776,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     showMemoryDashboard: false,
     showUsageDashboard: false,
     showSchedules: false,
+    guide: null,
     draftPermissionMode: 'ask',
     draftPermissionModeChosen: false,
     defaultPermissionMode: 'ask',
@@ -857,6 +863,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set(show ? { ...NO_DESTINATION, showUsageDashboard: true } : { showUsageDashboard: false }),
     setShowSchedules: (show) =>
         set(show ? { ...NO_DESTINATION, showSchedules: true } : { showSchedules: false }),
+    // seq changes on every open, so a second click on the same link scrolls again.
+    openGuide: (page = '', anchor) => set((s) => ({ guide: { page, anchor, seq: (s.guide?.seq ?? 0) + 1 } })),
+    closeGuide: () => set({ guide: null }),
     setDraftPermissionMode: (mode) => set({ draftPermissionMode: mode, draftPermissionModeChosen: true }),
     setDefaultPermissionMode: (mode) =>
         set((state) => ({

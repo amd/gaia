@@ -60,6 +60,13 @@ GUIDES: Tuple[Tuple[str, str], ...] = (
     ("docs/guides/agent-ui/desktop.mdx", "agent_ui"),
     ("docs/guides/agent-ui/settings.mdx", "agent_ui"),
     ("docs/guides/tui.mdx", "tui"),
+    ("docs/guides/tui/getting-started.mdx", "tui"),
+    ("docs/guides/tui/features.mdx", "tui"),
+    ("docs/guides/tui/chat.mdx", "tui"),
+    ("docs/guides/tui/commands.mdx", "tui"),
+    ("docs/guides/tui/models.mdx", "tui"),
+    ("docs/guides/tui/permissions.mdx", "tui"),
+    ("docs/guides/tui/settings.mdx", "tui"),
 )
 
 #: Heading depth given to a titled tag, below any markdown heading.

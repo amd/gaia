@@ -286,7 +286,7 @@ func helpScrollIndicator(scroll, maxScroll int) string {
 // /cost has its own row because the Commands block is pinned to two lines
 // (see renderCommandsSection) and the eleven command names no longer fit
 // across them — its row documents the /cost help sub-form too.
-const chatHelpText = `  GAIA Chat
+const chatHelpText = `  GAIA Chat · user guide: /guide
   ──────────────────
   Enter       Send — mid-answer it reaches the turn
               already running, else queues for next
@@ -296,11 +296,11 @@ const chatHelpText = `  GAIA Chat
   Esc twice   Give up waiting on the cancel
   Ctrl+C      Quit (/quit and /exit too)
 
-  Commands    /help /clear /full-access /slack /discord
-              /setup /memory /models /provider /gateway
-              /agents /model /gpu /image /read-aloud
-              /voice /connectors /sessions /agent /mode
-              /developer /workspace
+  Commands    /help /clear /guide /full-access /slack
+              /discord /setup /memory /models /provider
+              /gateway /agents /model /gpu /image
+              /read-aloud /voice /connectors /sessions
+              /agent /mode /developer /workspace
   /cost       Spend · /cost help rates · /context fill
   /update     New GAIA release? · /update now
   /           Browse commands on an empty line: ↑/↓ or

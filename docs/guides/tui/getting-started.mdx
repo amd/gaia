@@ -1,0 +1,669 @@
+---
+title: "Getting started"
+description: "Install the GAIA terminal app, let setup pick a model, and ask your first question"
+icon: "rocket"
+---
+
+Three parts: install, let setup get everything ready, ask your first question. A few keypresses, plus one model download.
+
+## Install
+
+<Steps>
+  <Step title="Download the installer">
+    Get the installer for your platform from [amd-gaia.ai](https://amd-gaia.ai/#install); the page picks your platform. On Windows, tick **Terminal** on **Choose Components** (and the desktop app too, if you want both).
+  </Step>
+
+  <Step title="Run it">
+    Double-click the Windows setup or the macOS `.pkg`. On Linux, install the `.deb` or `.rpm` with your package manager. It puts `gaia-cli` (this app) and the GAIA agent on your PATH.
+  </Step>
+
+  <Step title="Open a new terminal">
+    An already-open terminal keeps the PATH it started with. In the new one, type:
+
+    ```bash
+    gaia-cli
+    ```
+
+    On Windows, the **GAIA Terminal UI** shortcut on the desktop and Start menu does the same.
+  </Step>
+</Steps>
+
+More on each platform, uninstalling and building from source: [Install in detail](#install-in-detail).
+
+## First-time setup
+
+Every launch opens on a short splash, then a readiness check. On a new PC that check turns into setup: numbered steps, and nothing downloads until you say so.
+
+<Steps>
+  <Step title="Choose where chat runs">
+    **Local** keeps everything on this PC and downloads a model. **Fireworks AI** or the **AMD LLM Gateway** run chat in the cloud and need a key. Move with `↑`/`↓` and press `Enter`.
+  </Step>
+
+  <Step title="Install the model server">
+    Press `Enter` and setup installs Lemonade, the program that runs models, privately for GAIA. It takes about a minute.
+  </Step>
+
+  <Step title="Choose your models">
+    Setup shows the models it recommends for this PC, their sizes and whether they fit, before anything downloads. Press `Enter` to take the recommendation.
+  </Step>
+
+  <Step title="Download and test">
+    GAIA downloads each model with its progress, then runs each one for real. When the tests pass, press `Enter` to start chatting.
+  </Step>
+</Steps>
+
+Something went wrong? A failing row is marked `[!]` and says what to do. See [Setup in detail](#setup-in-detail).
+
+## Your first chat
+
+<Steps>
+  <Step title="Ask a question">
+    Type a question and press `Enter`. Or press `Tab` to pick one of the suggestions on the first screen, then `Enter`.
+
+    > *"What fills up this folder?"*
+  </Step>
+
+  <Step title="Watch it work">
+    Each step GAIA takes is one line. `Ctrl+O` shows every step in full, and `Esc` stops the turn.
+  </Step>
+
+  <Step title="Answer when it asks">
+    Before GAIA runs a command or changes a file, it asks. Press `y` to allow it once, `n` to say no. See [Permissions](/guides/tui/permissions).
+  </Step>
+
+  <Step title="Find your way around">
+    Type `/` for every command, `/help` for the keys, and `/guide` to open this guide in your browser.
+  </Step>
+</Steps>
+
+Start GAIA in the folder you're working in: it reads files there without asking, and saves what it makes there.
+
+## Install in detail
+
+<AccordionGroup>
+
+<Accordion title="Installers for each platform">
+
+Every release publishes a native installer per platform at
+[amd-gaia.ai](https://amd-gaia.ai/#install). Each puts `gaia-cli` (this app) and
+`gaia-agent` (the Python GAIA agent) on disk and on your PATH, so there is nothing to
+unzip and nothing to `chmod`. On Windows x64, Linux x64 and Apple silicon it also puts
+`gaiacpp` there, the native GAIA agent. See
+[Which agent program answers](/guides/tui/models#which-agent-program-answers).
+
+| Platform | File | How to install | Installs to |
+| --- | --- | --- | --- |
+| Windows x64 | `gaia-<version>-win-x64-setup.exe` | double-click, tick **GAIA Terminal UI** | `%LOCALAPPDATA%\Programs\gaia-tui` |
+| macOS Apple silicon | `gaia-<version>-darwin-arm64.pkg` | double-click | `/usr/local/bin` |
+| macOS Intel | `gaia-<version>-darwin-x64.pkg` | double-click | `/usr/local/bin` |
+| Linux x64 (Debian/Ubuntu) | `gaia_<version>_amd64.deb` | `sudo dpkg -i gaia_<version>_amd64.deb` | `/usr/bin` |
+| Linux x64 (Fedora/RHEL) | `gaia-<version>.x86_64.rpm` | `sudo dnf install ./gaia-<version>.x86_64.rpm` | `/usr/bin` |
+
+On macOS and Linux the package carries only those binaries. The first time you open
+GAIA, setup installs the rest of GAIA (its Python part, the `gaia` command) into
+`~/.gaia`. That takes about two minutes and needs internet. The one-line installer
+(`curl -fsSL https://amd-gaia.ai/install.sh | sh`) installs it up front instead.
+
+On Windows this is the one GAIA installer. [Install GAIA](/guides/install) covers the
+component choice and silent installs (`/S /COMPONENTS=tui`).
+
+</Accordion>
+
+<Accordion title="Windows: no admin rights, and its own Windows Terminal look">
+
+The Windows setup is per-user: it needs no administrator rights and shows no UAC
+prompt. The install itself needs no network; GAIA sets up its own Lemonade Server and
+models the first time you open it. Start Menu and desktop shortcuts are created. Quit
+GAIA before upgrading: Windows can't replace a running program, and the setup says so
+rather than install over it half-way.
+
+The setup adds a **GAIA** profile to Windows Terminal (IBM Plex Mono, roomy spacing, a
+dark GAIA colour scheme) and installs IBM Plex Mono for your account only. When
+Windows Terminal is installed, the shortcuts open that profile. Without it, they run
+`gaia-cli` in the default console, and the install log says so. It writes:
+
+| What | Where |
+| --- | --- |
+| The GAIA profile and colour scheme | `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\GAIA\gaia.json` |
+| IBM Plex Mono Regular, Bold, Italic, Bold Italic | `%LOCALAPPDATA%\Microsoft\Windows\Fonts`, registered under `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts` |
+| The font's licence (SIL OFL 1.1) | `IBM-Plex-Mono-OFL.txt` in the install folder |
+
+Your Windows Terminal `settings.json` and default profile are never changed. To
+restyle the profile, use Windows Terminal's settings; a reinstall rewrites the
+fragment but keeps your overrides, because those live in `settings.json`. If IBM Plex
+Mono was already installed, the setup leaves your copy alone.
+
+</Accordion>
+
+<Accordion title="Windows on Arm and Linux on Arm">
+
+There is no installer for either. The flagship agent publishes no build for them, so
+an installer would set up the terminal app with no agent behind it. The raw `gaia-cli`
+binary is still published for all six targets if you want to run it against an agent
+you build yourself.
+
+</Accordion>
+
+<Accordion title="It used to be gaia-tui">
+
+Updating installs `gaia-cli` and removes the old binary. An install made with the
+one-line installer keeps `gaia-tui` as a link to `gaia-cli` (a copy on Windows), so
+shortcuts and scripts that use the old name still work. With the Windows setup and the
+macOS and Linux packages, type `gaia-cli`. Until that release `gaia-cli` was a second
+name for the Python `gaia` command; use `gaia` for that. `/update` can't take a
+Windows setup or macOS package install back to a release from before the rename:
+uninstall GAIA, then install that release.
+
+`gaia-cli` accepts a leading `tui` word and drops it, so `gaia-cli` and `gaia-cli tui`
+open the same session. See the [CLI reference](/reference/cli#terminal-ui-gaia-cli)
+for its non-interactive subcommands.
+
+</Accordion>
+
+<Accordion title="No agent browser">
+
+The app boots straight into the flagship GAIA agent. It doesn't install, uninstall,
+search or vote on agents; `gaia init` installs the flagship. An earlier version
+opened on an agent browser that did all of that, with the flagship listed as "Coming
+Soon". That screen, and the `list`, `install`, `uninstall` and `hub` subcommands that
+drove it, are gone for good. What came back, scoped down: `/agents` in chat lists the
+agents already installed on this PC and switches to one without quitting.
+
+</Accordion>
+
+<Accordion title="Uninstall">
+
+Uninstalling leaves `~/.gaia` (your chats, documents and memory) in place unless you
+say otherwise. On Windows, the terminal is its own **GAIA Terminal UI** entry in
+Installed apps, separate from the desktop app's, and its uninstaller offers to delete
+it; on Linux, `apt remove` and `rpm -e` keep it. GAIA's own Lemonade Server lives in
+`~/.gaia`, so it stays or goes with that folder. A system-wide Lemonade is never
+removed with GAIA, because other things may be using it; see
+`gaia uninstall --purge-lemonade`.
+
+On Windows, uninstalling removes the Windows Terminal fragment and only the font files
+the setup itself added. If Windows Terminal has a font open during uninstall, that
+face stays installed and the uninstall log says so. To remove it, close Windows
+Terminal, then go to **Settings → Personalization → Fonts**.
+
+A macOS `.pkg` ships no uninstaller (the platform convention), so remove the files and
+then forget both receipts. The tools and the licence ship as separate components,
+which is why there are two. `pkgutil --forget` drops only the receipt and deletes
+nothing, so the `rm` comes first:
+
+```bash
+sudo rm -f /usr/local/bin/gaia-cli /usr/local/bin/gaia-agent /usr/local/bin/gaiacpp
+sudo rm -rf /usr/local/share/doc/gaia-cli
+sudo pkgutil --forget ai.amd.gaia.terminal-hub
+sudo pkgutil --forget ai.amd.gaia.terminal-hub.docs
+```
+
+`~/.gaia` is untouched either way.
+
+</Accordion>
+
+<Accordion title="macOS says the package is from an unidentified developer">
+
+macOS packages are unsigned unless the release was built with Apple credentials.
+Unsigned, Gatekeeper warns about an unidentified developer, and as of macOS 15
+right-click → Open no longer gets past it. Dismiss the warning, then go to **System
+Settings → Privacy & Security** and click **Open Anyway** next to the blocked package.
+
+</Accordion>
+
+<Accordion title="Build from source">
+
+Contributors who want the binary from a checkout:
+
+```bash
+cd tui && make build     # -> tui/bin/gaia-cli (.exe on Windows)
+```
+
+This builds `gaia-cli` only. `gaia-agent` still has to come from an installer or a
+hub download; the readiness check says so on the first screen if it is missing.
+
+</Accordion>
+
+</AccordionGroup>
+
+## Setup in detail
+
+Every launch (`gaia-cli`, or `gaia-cli run gaia`) goes through the same screens: a splash, the readiness check, a short "Getting GAIA ready" stage on a local model, then chat.
+
+<AccordionGroup>
+
+<Accordion title="The splash">
+
+The first frame is GAIA's mascot over the wordmark and tagline, while the readiness
+check starts behind it, so a launch never opens on a blank terminal:
+
+```
+  [ GAIA mascot ]
+
+  G A I A    Your local AI agent — by AMD
+
+  starting GAIA…
+```
+
+On a terminal shorter than 32 rows or narrower than about 44 columns, the mascot is
+dropped and the frame is just the wordmark and tagline on one line.
+
+</Accordion>
+
+<Accordion title="What the readiness check looks at">
+
+Three things, in order, each depending on the one before: is `gaia-agent` on this
+PC, is the local model server (Lemonade) reachable, and do the models **load**. It
+stops at the first failure, since a missing model server makes "do the models load"
+meaningless.
+
+An all-green PC lands in chat without a keypress, naming the chat model on its way
+out. Because the last check loads the models, that takes a few seconds when they are
+already in memory and longer right after a reboot: time the first message would
+otherwise have spent.
+
+</Accordion>
+
+<Accordion title="Step 1: where should chat run?">
+
+On a new PC nothing is broken yet; Lemonade and the models just aren't there. The
+check shows that as numbered steps, and the first is a question, asked before any
+download because the answer decides what gets downloaded:
+
+```
+  Setting up GAIA                                                    step 1 of 3
+  ──────────────────────────────────────────────────────────────────────────────
+  Step 1 of 3 — where should chat run?
+  Change it any time: p on this screen, /provider in chat.
+
+  > 1. Local
+       Private and free: nothing leaves this PC. Speed depends on this PC.
+       Downloads ~6 GB of models. Setup picks the model that fits this PC's
+       memory.
+
+    2. Fireworks AI
+       Fast on any PC. Conversations are sent to Fireworks AI, and usage is
+       billed to your key.
+       Needs a Fireworks AI API key. Downloads under 1 GB.
+
+    3. AMD LLM Gateway
+       Fast on any PC. Conversations are sent to your organisation's AMD LLM
+       Gateway.
+       Needs your gateway key (and its URL). Downloads under 1 GB.
+
+  ──────────────────────────────────────────────────────────────────────────────
+  ↑/↓ move · p all providers · enter choose · esc back to the steps
+```
+
+Move with `↑`/`↓` (or press `1`–`3`) and press `Enter`. When Lemonade is already
+installed, Local names the model setup would download and whether it fits this PC's
+memory, by the same rule the provider panel uses. `esc` goes back to the list of
+steps, where `Enter` reopens the question. If you chose a model on an earlier launch,
+or started with `--model` or `--use-claude`, the question is skipped. When the AMD
+gateway can't be reached (no AMD network or VPN), its option is greyed out and says
+"No network available"; connect, then press `r`.
+
+</Accordion>
+
+<Accordion title="Step 2: the model server">
+
+Every choice installs Lemonade next: it runs local models, and for a cloud provider
+it routes the requests and computes the embeddings that document search and memory
+use.
+
+- **Local:** step 2 installs Lemonade, step 3 opens **Choose your models**, and
+  nothing downloads until you press `Enter` there.
+- **Fireworks AI** or **AMD LLM Gateway:** step 2 installs Lemonade. Step 3 opens that
+  provider's key form; paste the key, pick a model, and setup downloads only the
+  embedding model. No local chat model is downloaded.
+
+```
+  Setting up GAIA                                                    step 2 of 3
+  ──────────────────────────────────────────────────────────────────────────────
+    [ok]  GAIA agent          C:\Users\you\.gaia\bin\gaia-agent.exe
+  > [ ]   Lemonade            Step 2 of 3 — install the local model server (~1 min)
+          Lemonade runs AI models on this machine and routes chat to the
+          provider you pick. Setup installs it privately for GAIA — nothing
+          system-wide.
+          enter start step 2
+    [ ]   Language model      Step 3 of 3 — download the models (~6 GB)
+  ──────────────────────────────────────────────────────────────────────────────
+  enter start step 2 · p AI provider · r re-check · d details · esc back
+```
+
+Press `Enter` and the step runs right there; the line under the row says what is
+happening in words, never a log line. The Lemonade step installs Lemonade and
+downloads nothing, and so does every retry of it and the key on a Lemonade row that is
+installed but not running. `p` opens the full provider panel at any point on the
+flagship agent, to pick a specific model rather than the default.
+
+</Accordion>
+
+<Accordion title="Step 3: choose your models">
+
+`Enter` on the last step opens the plan before anything downloads. The models, the
+GPU memory, the download and the test are parts of that one step, so the header keeps
+the checklist's count. Models are grouped by job, and each row gives its size still to
+download, whether GAIA verified it, whether it fits this PC's memory, and which is
+recommended. The free space on the drive Lemonade stores models on is underneath.
+
+```
+  Choose your models                                 step 3 of 3 · part 1 of 3
+  ────────────────────────────────────────────────────────────────────────────
+  Chat
+  > (•) Qwen4 35B A3B          Verified 37.1 GB   * recommended
+        Answers your chats and reads images. Needs about 41.6 GB of memory;
+        this PC has 48.0 GB for models.
+    ( ) Gemma 4 E4B            Verified 6.0 GB
+    ( ) gpt-oss 20B            Untested 12.1 GB
+    ( ) gpt-oss 120B           Untested 63.4 GB   [!] won't fit
+  Reading images
+  Handled by Qwen4 35B A3B · Nothing more to download
+    Choose a different vision model
+  Documents and memory
+    [x] EmbeddingGemma 300M    Verified 330 MB    * recommended
+  Optional extras (off by default)
+    [ ] Speech to text                  1.6 GB
+    [ ] Text to speech                  330 MB
+    [ ] Creating images                 6.5 GB
+
+  Default chat: Qwen4 35B A3B
+  [ ] Keep trying if the connection drops (up to 2 minutes)  t
+  Download 37.4 GB · free on C: 200.0 GB · after 162.6 GB
+  Also downloads Model runtime, Python packages. Press v to see everything.
+  ────────────────────────────────────────────────────────────────────────────
+  a recommended · v everything · space choose · enter continue · esc back
+```
+
+**Verified** models passed GAIA's evaluations. **Untested** ones are at your own
+risk: they may run, but tools, documents or images might not work well.
+
+Picking a chat model updates the rest:
+
+- The model it replaces stops downloading, unless it is already on this PC.
+- A chat model that reads images needs no separate vision model. With any other chat
+  model, Gemma is picked for that job. **Choose a different vision model** opens the
+  others, and **Skip for now** leaves it off until you need it.
+- Gemma can't take image creation, so **Creating images** is unticked and stays off
+  with the reason on screen. Choose a larger chat model to use it.
+
+Optional extras are off by default. Tick one and setup downloads and tests it with the
+rest.
+
+| Key | What it does |
+|---|---|
+| `space` | Choose the model under the cursor for its job, or tick a box. On a model already in Lemonade, make it the chat model |
+| `v` | List everything coming to this PC, with its size and where it comes from, before anything starts |
+| `c` | Choose the chat model from the ones picked and the ones already in Lemonade (FLM/NPU models included) |
+| `l` | Show or hide the models already in Lemonade |
+| `a` | Back to the recommended set |
+| `t` | Keep trying for up to 2 minutes when the connection drops, instead of failing straight away (off until you turn it on) |
+| `d` | The raw facts behind the screen: memory, model drive, fit reasons |
+| `Enter` | Continue |
+| `Esc` | Back to the steps. Coming back finds the ticks and the chat model as you left them |
+
+</Accordion>
+
+<Accordion title="Warnings on the model list">
+
+Unticking never deletes a model. Every warning is a caveat with numbers, not a block:
+
+- **Won't fit:** `[!] Needs about 27.1 GB; this PC has 16.0 GB`. `Enter` asks
+  `Needs about 27.1 GB; this PC has 16.0 GB. y download anyway · n pick another`.
+- **Disk:** when the selection needs more than is free, the line says how much to
+  free and the one model to untick that would make it fit, and `Enter` becomes
+  `continue anyway`.
+- **Vision:** with a chat model that can't read images and no vision model, GAIA
+  can't read images or screenshots. It asks before downloading one.
+- **Fit unknown:** `[?] fit unknown` when GAIA can't judge the fit. If the PC's
+  memory is known but the model's need isn't, it says GAIA doesn't know how much
+  memory this model needs. If GAIA couldn't read the PC's memory, it says so. It
+  never shows a guessed number.
+
+The one thing that stops `Enter` is no chat model at all with chat on this PC: the
+screen says "Pick at least one chat model, or choose a cloud provider in step 1." A
+cloud provider downloads only the embedding model.
+
+</Accordion>
+
+<Accordion title="Give the GPU more memory">
+
+On a PC with an integrated GPU (Strix Halo class), where a bigger GPU share would let
+a model you ticked fit, or GAIA's default chat model for the PC (unticked at first
+because it doesn't fit yet), the next part is **Give the GPU more memory**: the split
+now, a target in GB of GPU memory (`←`/`→`), and what it unlocks. It needs
+administrator rights and a restart, and asks first (`n` is the default). Where GAIA
+can't change the setting itself (Windows), `Enter` shows the exact steps in AMD
+Software and the one value to enter there, as AMD Software shows it (`c` copies it),
+and "I've done this" re-reads the split instead of trusting it. `s` skips it. `/gpu`
+in chat opens the same screen later.
+
+</Accordion>
+
+<Accordion title="Downloading">
+
+One row per model, then everything else setup fetches, each with its size and where
+it comes from. Models show real progress. The other pieces report only their state:
+Waiting, In progress, Ready, Failed or Already here.
+
+```
+  Downloading models                                 step 3 of 3 · part 2 of 3
+  ────────────────────────────────────────────────────────────────────────────
+  > [..] ⣟ Qwen4 35B A3B        ██████▎░░░░░░░░░░░  2.1/37.1 GB  149 MB/s  4 min
+    [ ]    EmbeddingGemma 300M  queued · 330 MB · From huggingface.co/google/…
+  Overall █▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 6% · 2.1/37.4 GB · about 4 min left
+  [ok] GAIA's model server  Ready · 7 MB · From github.com/lemonade-sdk/lemon…
+  [..] Model runtime        In progress · 141 MB · From github.com/ggml-org/l…
+  [ ]  Python packages      Waiting · Size shown when it starts · From pypi.o…
+  [ok] GAIA agent           Already here · Size shown when it starts · From h…
+  [x] Keep trying if the connection drops (up to 2 minutes)  t
+  Leaving this screen cancels the download. Finished models stay.
+  ────────────────────────────────────────────────────────────────────────────
+  t keep trying · d details · c cancel · esc back
+```
+
+Each row names its state in words: queued, downloading, checking that it loads,
+ready, failed, cancelled, or downloaded but not checked yet (setup stopped before its
+load check; the model is kept, and `R` checks it). Speed and time left appear after 10
+seconds of data ("Estimating…" before), and a download with no data for 15 seconds
+says so.
+
+- `c` stops it, asking first once over 1 GB is in. Finished models and partial files
+  stay, and `r` on a stopped row (or `R` for all of them) resumes where it stopped.
+- A failed row says why: the download server couldn't be reached, the disk filled up
+  (with how much to free), or the model downloaded but didn't load. `r` retries it. A
+  model that didn't load is deleted and downloaded again only after you confirm.
+- `Esc` leaves, which cancels the download.
+
+Model names, sizes and these sentences read the same as in the desktop app.
+
+</Accordion>
+
+<Accordion title="Testing everything">
+
+A download isn't proof it works, so the last part runs each job for real: the model
+server answers, the chat model loads and answers, the vision model names a test
+image's colour, the embedder makes an embedding, each extra you ticked does its job,
+and GAIA answers one real chat on the model your chat will open on. Each test is a
+row, and setup is ready only when the ones it needs have passed.
+
+```
+  Testing everything                                 step 3 of 3 · part 3 of 3
+  ────────────────────────────────────────────────────────────────────────────
+  Tests done: 2 of 2 ██████████████████████████████ 100%
+  [ok] Model server answers                                   Passed, 3 s
+  [!]  Chat: loads and answers · Qwen4 35B A3B                Failed
+        Lemonade answered 500: llama-server exited while loading the model.
+
+  Something didn't work, so GAIA isn't ready yet. Your downloads are safe.
+  Press x to download Qwen4 35B A3B again.
+  ────────────────────────────────────────────────────────────────────────────
+  m choose another model · x download again · r test again · esc back
+```
+
+A failed test shows its real error and holds the step: `r` tests again, `m` goes back
+to choose another model, and `x` replaces a broken model after you confirm, then tests
+it. When the PC is short of free memory, the screen says so and offers no new copy,
+because one wouldn't help. An optional extra that fails doesn't hold setup; the
+summary says which one and why.
+
+Once the tests pass, a summary names the chat, vision and documents models and
+anything left out; `Enter` starts GAIA. When every model is already on the PC, `Enter`
+reads **test and start**: nothing downloads, and the tests still run before the
+summary ("Everything is already on this PC."). `m` on the summary reopens the choice.
+
+When setup finishes, the check loads the models once (the chat model, and the
+embedding model that document search and memory use) and only then says it is ready:
+
+```
+  Setup finished and the models load. Chat runs on Gemma-4-E4B-it-GGUF (5.6 GB,
+  on this machine). Press enter to start GAIA.
+```
+
+</Accordion>
+
+<Accordion title="Use a Lemonade you already run">
+
+If this PC already runs a Lemonade Server (v2026.44.1 or newer) on its default port,
+the Lemonade row offers it instead of step 1: press `f` to use it, or `g` to install
+GAIA's own (saved once GAIA's server is installed and running). Using yours keeps one
+server and one copy of each model on the PC. A server that needs an API key shows the
+`gaia lemonade connect` command that saves the key. The choice is remembered.
+
+GAIA never changes your server's setup: it doesn't register cloud providers or hand it
+keys, and `/provider` uses a provider only if your server already has it. Setup
+downloads only the models your server lacks. To switch back, run
+`gaia config set lemonade_mode gaia` (refused until GAIA's own server is installed;
+`gaia init --gaia-lemonade` does both). See
+[Use a Lemonade you already run](/guides/install#use-a-lemonade-you-already-run).
+
+</Accordion>
+
+<Accordion title="When something is actually broken">
+
+A real failure is marked `[!]` and says what to do. For example, a model that
+downloaded but won't load:
+
+```
+  > [!]   Language model      user.embeddinggemma-300m-GGUF will not load
+          It is downloaded, but the model server could not start it, so
+          document search and memory will not work. Chat still does.
+          Stop GAIA's model server, then press r — it starts again with
+          current settings. If it still fails, attach the output of
+          `gaia diagnostics` to a bug report.
+          run:    gaia lemonade embedded stop
+          look:   https://github.com/amd/gaia/issues
+```
+
+An embedding model that won't load doesn't stop the launch: `Enter` starts GAIA
+without document search and memory. A chat model that won't load does.
+
+If `gaia-agent` itself is missing, the check stops on the first row and sends you to
+the installer. The row has no `f`, because the app can't install its own agent:
+
+```
+  Setting up GAIA                                                   0 of 3 ready
+  ──────────────────────────────────────────────────────────────────────────────
+  > [!]   GAIA agent          not on this machine
+          gaia-agent is the program that does the thinking. Nothing runs without it.
+          Re-run the GAIA installer — it ships gaia-agent alongside gaia-cli.
+          run:   https://amd-gaia.ai/#install
+          look:  https://amd-gaia.ai/docs/guides/gaia
+    [ ]   Lemonade            —  checked once "GAIA agent" is fixed
+    [ ]   Language model      —  checked once "GAIA agent" is fixed
+  ──────────────────────────────────────────────────────────────────────────────
+  r re-check · d details · esc back
+```
+
+</Accordion>
+
+<Accordion title="An agent run by the background service">
+
+An agent the background service supervises goes through the same screens, with more
+rows: background service, sidecar, Lemonade, and model. The flagship is one of these
+once `gaia init` has installed it.
+
+If the background service doesn't list the agent at all, the sidecar row names
+`gaia daemon restart`. The service reads its agent list only when it starts, so one
+started by an older GAIA doesn't see an agent installed since; the remedy also names
+the install command (`gaia init` for the flagship) in case it is missing.
+
+When the service or the agent is simply not running (the usual state after a reboot),
+the check starts it and shows `starting…` on that row, so the launch needs no
+keypress. A start that fails keeps the row's error and remedy, and `f` tries again.
+Nothing starts on its own when the service's port answers as something else, or when
+`LEMONADE_BASE_URL` points at another machine; those rows wait for `f`.
+
+</Accordion>
+
+<Accordion title="Markers and keys on the readiness check">
+
+| Marker | Meaning |
+|---|---|
+| `[ok]` | Checked and working |
+| `[!]` | Checked and failed |
+| `[?]` | Tried, but couldn't establish an answer either way; not a pass |
+| `[ ]` | Not checked yet (waiting on the row above), or a first-run step setup hasn't done yet |
+| `[..]` | Checking now, or setup is working on this row |
+
+The marker and the words carry the state on their own, so the screen reads the same on
+a monochrome terminal or piped to a file.
+
+| Key | What it does |
+|---|---|
+| `f` | Apply the focused row's fix; shown only when that row has one (e.g. downloading the models) |
+| `r` | Re-check everything |
+| `d` | Toggle the raw answer the check got; paste this into a bug report |
+| `↑` / `↓` (or `k` / `j`) | Move between rows |
+| `Enter` | On a first-run step, start it. Otherwise continue anyway, offered only when nothing is outright broken |
+| `Esc` | **Quit.** There is no screen behind the check to go back to; the footer still shows this key as "back" |
+| `Ctrl+C` | Quit |
+
+`Enter` isn't offered while a row is failing outright. Press it anyway and the screen
+names the blocker rather than starting a chat that can't talk. It *is* offered when a
+row is merely unverified (`[?]`), since nothing there says anything is broken.
+
+</Accordion>
+
+<Accordion title="Getting GAIA ready">
+
+On a local model, the first answer used to pay for starting the agent, loading the
+model and reading its ~10K-token instructions while you watched a spinner. That now
+happens before the chat opens, with each step named:
+
+```
+  Getting GAIA ready
+
+  ✓ Starting the agent
+  ✓ Tidying memory
+  ✓ Indexing tools
+  ⣾ Loading Gemma-4-E4B-it-GGUF and reading its instructions  0:05
+
+  This happens once per session, so your first answer starts right away.
+  Type now — it's sent the moment GAIA is ready · Esc to show the chat
+```
+
+Anything you type meanwhile waits and is sent the moment GAIA is ready. `Esc` shows
+the chat without stopping the warm-up. A remote model (Fireworks, the AMD gateway,
+Claude) has nothing to load, so the stage ends as soon as the agent has started. A
+launch with `--query` skips it, because the question pays for the same work.
+
+</Accordion>
+
+<Accordion title="Starting with --use-claude">
+
+A session launched with `--use-claude` skips first-boot setup and doesn't start the
+local server: the flag exists to avoid the local backend, and an install would hold
+the first answer behind a multi-minute wait. The chat says the server was not started
+and names what still needs it: document search, memory and the code index embed
+through Lemonade, which has no Claude equivalent. Run `gaia init --skip-chat-model`,
+or `/setup` in the chat, when you want those. `gaiacpp` has no Claude provider; see
+[Models and agent program](/guides/tui/models#which-agent-program-answers).
+
+</Accordion>
+
+</AccordionGroup>
+
+<Card title="Next: what you can do" icon="wand-magic-sparkles" href="/guides/tui/features">
+  Every feature, with something to try
+</Card>

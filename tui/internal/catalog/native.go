@@ -245,7 +245,7 @@ var DaemonPythonNotice = "[!] You asked for " + HarnessLabel(PythonAgentChoice) 
 	PythonAgentBinary + " program instead, give its full path."
 
 // AgentChoiceDocsURL explains which agent program the terminal UI runs.
-const AgentChoiceDocsURL = "https://amd-gaia.ai/docs/guides/tui"
+const AgentChoiceDocsURL = "https://amd-gaia.ai/docs/guides/tui/models#which-agent-program-answers"
 
 // MissingProgramError is a named agent program that is not on this machine.
 type MissingProgramError struct {

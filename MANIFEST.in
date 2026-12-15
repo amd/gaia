@@ -9,7 +9,7 @@ include README.md
 # across versions, so we list the bundle here as the authoritative inclusion
 # rule. The CI publish pipeline runs `npm run build` before `python -m build`;
 # util/verify_wheel_dist.py asserts the wheel actually contains these files.
-recursive-include src/gaia/apps/webui/dist *.html *.js *.css *.svg *.png *.jpg *.jpeg *.webp *.ico *.webmanifest *.json *.woff *.woff2 *.ttf *.txt
+recursive-include src/gaia/apps/webui/dist *.html *.js *.css *.svg *.png *.jpg *.jpeg *.webp *.webm *.ico *.webmanifest *.json *.woff *.woff2 *.ttf *.txt
 
 # Backstop deny-list — these patterns must never reach a published wheel even
 # if a developer accidentally checks them in or `npm run build` emits them.
