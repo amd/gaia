@@ -1750,6 +1750,31 @@ TEST(DelegateTask, AFolderIsSharedOutFileByFileLeavingHiddenAndBinaryFilesOut) {
     EXPECT_TRUE(namedFolder) << "the helper was given the folder, not its files";
 }
 
+TEST(DelegateTask, TasksAlikeInBriefAndPathsAreRefusedBeforeAnyHelperStarts) {
+    Workdir w;
+    w.write("a.md", "alpha");
+    w.write("b.md", "beta");
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+
+    const json same = {{"task", "Extract every contract's fee"}};
+    const json r = delegate(agent, {{"tasks", json::array({same, same, same})}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump(2);
+    EXPECT_NE(r.value("error", "").find("Tasks 1 and 2 have the same brief and the same paths"), std::string::npos)
+        << r.dump(2);
+    EXPECT_TRUE(server.bodies().empty()) << "no helper started";
+
+    const json spaced = delegate(agent, {{"tasks", json::array({{{"task", "Sum  the fees"}, {"paths", json::array({w.str("a.md")})}},
+                                                                {{"task", "sum the fees"}, {"paths", json::array({w.str("a.md")})}}})}});
+    EXPECT_EQ(spaced.value("status", ""), "error") << "spacing and case make no other brief" << spaced.dump(2);
+
+    const json ownFiles = delegate(agent, {{"tasks", json::array({{{"task", "Sum the fees"}, {"paths", json::array({w.str("a.md")})}},
+                                                                  {{"task", "Sum the fees"}, {"paths", json::array({w.str("b.md")})}}})}});
+    EXPECT_EQ(ownFiles.value("status", ""), "success") << "the same brief over different files is fine" << ownFiles.dump(2);
+    const json ownBriefs = delegate(agent, {{"tasks", json::array({{{"task", "Find the owner"}}, {{"task", "Find the fee"}}})}});
+    EXPECT_EQ(ownBriefs.value("status", ""), "success") << ownBriefs.dump(2);
+}
+
 TEST(DelegateTask, FilesBesideSeveralNamedOnesThatNoTaskNamesAreReported) {
     Workdir w;
     fs::create_directories(w.path / "contracts" / "old");

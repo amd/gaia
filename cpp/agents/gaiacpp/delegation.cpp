@@ -931,6 +931,22 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
         if (detail::trim(t.text).empty()) return refusal(where + " has no text. Say what the helper should find.");
         tasks.push_back(std::move(t));
     }
+    // Two tasks alike in brief and files would each do the same whole job: a small model sends one
+    // brief eight times with no paths, and eight helpers read the same folder from the top.
+    {
+        std::vector<std::set<std::string>> pathsOf(tasks.size());
+        for (const Named& n : named) pathsOf[n.task].insert(n.full);
+        std::map<std::pair<std::string, std::set<std::string>>, size_t> seen;
+        for (size_t i = 0; i < tasks.size(); ++i) {
+            const auto key = std::make_pair(fold(tasks[i].text), pathsOf[i]);
+            const auto [it, fresh] = seen.emplace(key, i);
+            if (fresh) continue;
+            return refusal("Nothing ran. Tasks " + std::to_string(it->second + 1) + " and " + std::to_string(i + 1) +
+                           " have the same brief and the same paths, so each helper would do the same work. Give "
+                           "each task its own files in \"paths\" (one task listing every file is shared out among "
+                           "helpers for you), or give each its own brief.");
+        }
+    }
     // Asked only once every task is well formed: a place the chat can't reach yet is asked
     // about as the agent's own file tools ask; a helper never asks.
     for (const Named& n : named) {
@@ -1340,8 +1356,13 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
                          {"output_tokens", usage.completionTokens},
                          {"llm_retries", rec.value("llm_retries", 0)},
                          {"rate_limited", rec.value("rate_limited", 0)},
-                         {"task", utf8Clip(detail::trim(task.label()), 120)},
+                         {"task", utf8Clip(detail::trim(task.label()), 600)},
                          {"conclusion", utf8Clip(answer, 300)}};
+            // The files it was given, so a trace tells a task sent without paths from a helper that strayed.
+            json given = json::array();
+            for (size_t k = 0; k < task.paths.size() && k < 50; ++k) given.push_back(task.paths[k]);
+            if (task.paths.size() > 50) given.push_back("and " + std::to_string(task.paths.size() - 50) + " more");
+            line["paths"] = given;
             if (rec.contains("evidence")) line["evidence"] = rec["evidence"];
             logStep(line);
         } catch (...) {

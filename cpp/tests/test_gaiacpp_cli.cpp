@@ -1644,6 +1644,9 @@ TEST_F(GaiacppCli, AHelperRunShowsInTheJsonOutputAndTheStepLog) {
         if (step.value("kind", "") == "helper") {
             ++helperLines;
             EXPECT_EQ(step["status"], "ok");
+            ASSERT_TRUE(step.contains("paths")) << line;
+            ASSERT_EQ(step["paths"].size(), 1u) << line;
+            EXPECT_EQ(fs::u8path(step["paths"][0].get<std::string>()).filename(), "note.txt") << line;
         } else if (step.contains("helper")) {
             ++helperCalls;
         }
