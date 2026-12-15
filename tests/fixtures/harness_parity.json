@@ -891,8 +891,12 @@
       "reason": "Runs only when the user asks, from gaia memory bootstrap --infer or the memory dashboard, never inside a turn: the app's job, not the agent's."
     },
     "skills written from repeated work (skill synthesis)": {
-      "outcome": "port",
-      "batch": "N"
+      "outcome": "ported",
+      "evidence": {
+        "file": "src/gaia/toolhost/memory_host.py",
+        "text": "out[\"synthesized\"] = self._synthesize_skills()"
+      },
+      "note": "Runs in the same once-a-run pass as consolidation, with gaiapy's own synthesis over the tool calls gaiacpp logs. Recalling what it learns in a gaiacpp turn is the procedural-memory row, still to port."
     },
     "--attempts": {
       "outcome": "host",

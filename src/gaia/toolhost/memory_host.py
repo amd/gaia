@@ -212,7 +212,8 @@ class _UpkeepAgent(MemoryMixin):
             return self._propose(job)
 
     def tidy(self, cancel_file: str = "") -> Dict[str, Any]:
-        """gaiapy's start-of-session upkeep: settle contradictions, fold old chats, prune.
+        """gaiapy's start-of-session upkeep: settle contradictions, fold old chats,
+        learn procedures from repeated work, prune.
 
         Each model call stops once *cancel_file* exists; what a finished call
         decided is written, and the rest waits for the next run. Pruning runs
@@ -236,6 +237,14 @@ class _UpkeepAgent(MemoryMixin):
                     # As gaiapy's own run: reconciling failed, folding old chats still runs.
                     out["reconcile_error"] = f"{type(e).__name__}: {e}"
                 out["consolidated"] = self.consolidate_old_sessions(max_sessions=5)
+                if not stoppable.stopped:
+                    try:
+                        out["synthesized"] = self._synthesize_skills()
+                    except LLMCallCancelled:
+                        raise
+                    except Exception as e:  # pylint: disable=broad-except
+                        # gaiapy's pass logs and keeps its episodes for the next run too.
+                        out["synthesis_error"] = f"{type(e).__name__}: {e}"
         except LLMCallCancelled:
             return {"cancelled": True}
         finally:

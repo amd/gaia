@@ -427,3 +427,54 @@ def test_a_turn_mid_tidy_stops_its_model_call_and_nothing_is_folded(
     assert out["cancelled"] is True
     assert seen["cancel"] is not None
     assert _consolidated(store) == 0
+
+
+def test_tidy_learns_procedures_before_it_prunes(db, monkeypatch):
+    from gaia.toolhost import memory_host
+
+    order = []
+    monkeypatch.setattr(
+        memory_host._UpkeepAgent,
+        "_synthesize_skills",
+        lambda self: order.append("synthesis") or {"stored": 1},
+    )
+    host, store = _tidy_host()
+    monkeypatch.setattr(store, "prune", lambda *a, **k: order.append("prune") or {})
+    out = host.handle("gaia/memory/tidy", _turn())
+    assert order == ["synthesis", "prune"]
+    assert out["synthesized"] == {"stored": 1}
+
+
+def test_a_failed_synthesis_is_reported_and_pruning_still_runs(db, monkeypatch):
+    from gaia.toolhost import memory_host
+
+    def broken(self):
+        raise RuntimeError("embedder unreachable")
+
+    monkeypatch.setattr(memory_host._UpkeepAgent, "_synthesize_skills", broken)
+    host, store = _tidy_host()
+    out = host.handle("gaia/memory/tidy", _turn())
+    assert out["synthesis_error"] == "RuntimeError: embedder unreachable"
+    assert "pruned" in out
+
+
+def test_a_tidy_stopped_before_synthesis_does_not_start_it(db, tmp_path, monkeypatch):
+    from gaia.toolhost import memory_host
+
+    ran = []
+    monkeypatch.setattr(
+        memory_host._UpkeepAgent, "_synthesize_skills", lambda self: ran.append(1)
+    )
+    host, store = _tidy_host()
+    _old_session(store)
+    cancel_file = tmp_path / "cancel"
+
+    def stopped_reply(self, messages, **kwargs):
+        cancel_file.write_text("")
+        assert kwargs["cancel"].wait(5)
+        raise sdk_mod.LLMCallCancelled("stopped")
+
+    monkeypatch.setattr(_FakeSDK, "send_messages", stopped_reply)
+    out = host.handle("gaia/memory/tidy", _turn(cancel_file=str(cancel_file)))
+    assert out["cancelled"] is True
+    assert ran == []

@@ -235,10 +235,13 @@ tool host runs it**:
   terminal app saves its last turns before exit; the daemon stops the Agent UI's gaiacpp
   outright, so a turn still waiting then is lost, as it is for gaiapy. Also done: gaiapy's
   once-a-session upkeep (`gaia/memory/tidy`): settling contradictions, folding chats older
-  than two weeks into notes, then pruning. It runs once a run of gaiacpp, after the first
+  than two weeks into notes, learning procedures from work repeated across chats (skill
+  synthesis, over the tool calls gaiacpp logs), then pruning. It runs once a run of gaiacpp, after the first
   memory-on turn's saves, stops for a chat turn like a save, and waits while the chat model
-  runs in the cloud, as gaiapy's does. **Still to come**, on the same host and schedule:
-  how-to recall and its outcomes, lessons, and skill synthesis. A one-shot `gaia -p` run
+  runs in the cloud, as gaiapy's does. **Still to come**, on the same host: recalling those
+  procedures in a turn and counting their outcomes, and lessons. Recall goes through the
+  host too, because the memory file doesn't record which embedder made its vectors, and
+  matching them with another model finds nothing. A one-shot `gaia -p` run
   saves no facts yet.
 - **Not ported:** inferred insights. It runs only when the user asks, from `gaia memory
   bootstrap --infer` or the memory dashboard, never inside a turn, so it is the app's job
