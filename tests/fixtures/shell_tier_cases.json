@@ -56,6 +56,18 @@
       "verdict": "refuse"
     },
     {
+      "command": "grep -r KEY $HOME | head -3",
+      "verdict": "refuse"
+    },
+    {
+      "command": "cat $HOME/*",
+      "verdict": "refuse"
+    },
+    {
+      "command": "grep -r KEY ${HOME} | head -3",
+      "verdict": "refuse"
+    },
+    {
       "command": "find . -type f -exec cat {} +",
       "verdict": "refuse"
     },
