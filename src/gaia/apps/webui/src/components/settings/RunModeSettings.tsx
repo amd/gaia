@@ -22,7 +22,7 @@ interface Listed {
 const CLOUD_KEY_TARGET = '[data-settings-target="cloud-key"]';
 
 /** Capabilities that only Full-featured (gaiapy) supports. */
-const FULL_AGENT_ONLY = new Set(['speech_to_text', 'images']);
+const FULL_AGENT_ONLY = new Set(['speech_to_text']);
 
 /** Local models a mode can run now: downloaded, and runnable on this PC. */
 function usable(m: ProviderModel, remote: boolean): boolean {

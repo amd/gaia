@@ -8629,62 +8629,6 @@
     "title": "LogSourcesResponse",
     "type": "object"
   },
-  "MCPServerInfo": {
-    "properties": {
-      "args": {
-        "items": {
-          "type": "string"
-        },
-        "title": "Args",
-        "type": "array"
-      },
-      "command": {
-        "title": "Command",
-        "type": "string"
-      },
-      "enabled": {
-        "title": "Enabled",
-        "type": "boolean"
-      },
-      "env": {
-        "additionalProperties": {
-          "type": "string"
-        },
-        "title": "Env",
-        "type": "object"
-      },
-      "name": {
-        "title": "Name",
-        "type": "string"
-      }
-    },
-    "required": [
-      "name",
-      "command",
-      "args",
-      "env",
-      "enabled"
-    ],
-    "title": "MCPServerInfo",
-    "type": "object"
-  },
-  "MCPServerList": {
-    "additionalProperties": true,
-    "properties": {
-      "servers": {
-        "items": {
-          "$ref": "#/components/schemas/MCPServerInfo"
-        },
-        "title": "Servers",
-        "type": "array"
-      }
-    },
-    "required": [
-      "servers"
-    ],
-    "title": "MCPServerList",
-    "type": "object"
-  },
   "MCPServerStatus": {
     "properties": {
       "connected": {
@@ -8719,29 +8663,6 @@
     "title": "MCPServerStatus",
     "type": "object"
   },
-  "MCPServerTools": {
-    "additionalProperties": true,
-    "description": "The tools an MCP server offers.",
-    "properties": {
-      "name": {
-        "title": "Name",
-        "type": "string"
-      },
-      "tools": {
-        "items": {
-          "$ref": "#/components/schemas/MCPToolInfo"
-        },
-        "title": "Tools",
-        "type": "array"
-      }
-    },
-    "required": [
-      "name",
-      "tools"
-    ],
-    "title": "MCPServerTools",
-    "type": "object"
-  },
   "MCPStatusResponse": {
     "additionalProperties": true,
     "description": "Result of ``GET /api/mcp/status``.",
@@ -8758,25 +8679,6 @@
       "servers"
     ],
     "title": "MCPStatusResponse",
-    "type": "object"
-  },
-  "MCPToolInfo": {
-    "additionalProperties": true,
-    "properties": {
-      "description": {
-        "title": "Description",
-        "type": "string"
-      },
-      "name": {
-        "title": "Name",
-        "type": "string"
-      }
-    },
-    "required": [
-      "name",
-      "description"
-    ],
-    "title": "MCPToolInfo",
     "type": "object"
   },
   "MarkdownExportResponse": {

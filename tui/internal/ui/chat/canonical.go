@@ -606,7 +606,7 @@ func confirmationOutcomeText(msg components.ConfirmationDecidedMsg) (text string
 	case msg.Approved:
 		return "approved, but not sent — no approval channel", false
 	default:
-		return "denied", false
+		return "declined by you", false
 	}
 }
 

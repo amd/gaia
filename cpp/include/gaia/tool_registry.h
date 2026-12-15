@@ -240,6 +240,7 @@ private:
     std::vector<std::string> declinedTargets_;          // files this turn's declined calls named
     std::vector<std::string> declinedCommands_;         // program + arguments this turn's declined commands ran
     std::string lastDeclined_;                          // this turn's latest declined call, as shown
+    std::string lastDeclinedKey_;                       // its key in declinedCalls_
     std::set<std::string> approvedCalls_;               // calls the user approved in this chat
     std::string unattendedRemedy_;
 

@@ -495,6 +495,49 @@ TEST_F(SessionStoreTest, ListShowsAnUnreadableSessionInsteadOfHidingIt) {
     EXPECT_NE(sessions[1].preview.find("broken.json"), std::string::npos) << sessions[1].preview;
 }
 
+namespace {
+std::string loadError(const SessionStore& store, const std::string& id) {
+    try {
+        store.load(id);
+    } catch (const std::runtime_error& e) {
+        return e.what();
+    }
+    return "";
+}
+}  // namespace
+
+TEST_F(SessionStoreTest, ASessionSavedByThePythonAgentSaysSo) {
+    fs::create_directories(storeDir);
+    {
+        std::ofstream file(storeDir / "session_20261211_101500.json");
+        file << R"({"session_id": "session_20261211_101500", "created_at": "2026-12-11T10:15:00",
+                    "updated_at": "2026-12-11T10:16:00", "indexed_documents": [], "watched_directories": [],
+                    "chat_history": [{"role": "user", "content": "hi"}], "metadata": {}})";
+    }
+    const std::string error = loadError(*store, "session_20261211_101500");
+    EXPECT_NE(error.find("saved by the Python agent (gaiapy)"), std::string::npos) << error;
+    EXPECT_NE(error.find("Resume it with the Python agent"), std::string::npos) << error;
+    EXPECT_NE(error.find("session_20261211_101500.json"), std::string::npos) << error;
+    EXPECT_EQ(error.find("malformed"), std::string::npos) << error;
+}
+
+TEST_F(SessionStoreTest, AFileWithNoChatAtAllIsStillMalformed) {
+    fs::create_directories(storeDir);
+    {
+        std::ofstream file(storeDir / "empty.json");
+        file << R"({"id": "empty"})";
+    }
+    {
+        std::ofstream file(storeDir / "odd.json");
+        file << R"({"chat_history": "not a list"})";
+    }
+    for (const char* id : {"empty", "odd"}) {
+        const std::string error = loadError(*store, id);
+        EXPECT_NE(error.find("is malformed: missing 'messages' array"), std::string::npos) << error;
+        EXPECT_EQ(error.find("Python agent"), std::string::npos) << error;
+    }
+}
+
 TEST_F(SessionStoreTest, GenerateIdIsUniqueAcrossThreads) {
     std::vector<std::vector<std::string>> perThread(4);
     std::vector<std::thread> threads;

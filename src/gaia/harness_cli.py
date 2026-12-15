@@ -276,12 +276,14 @@ def saved_hybrid_setting(args) -> Optional[str]:
 
 def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:
     """``--vision-model`` naming the model GAIA reads pictures with, when that
-    isn't the chat model gaiacpp would send them to.
+    isn't the chat model gaiacpp would send them to, or ``--no-vision`` when no
+    model can read them.
 
     gaiacpp has no model rules of its own, so the pick is Python's
     (:func:`~gaia.llm.lemonade_client.vision_reader`), as the Agent UI and the
-    daemon send it per turn. Nothing is added when the run names its own
-    reader, or its server or settings file isn't GAIA's.
+    daemon send it per turn. With no reader the reason goes to stderr. Nothing
+    is added when the run names its own reader, or its server or settings file
+    isn't GAIA's.
     """
     if args.print_config or getattr(args, "print_other_server", False):
         return []
@@ -295,7 +297,10 @@ def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:
     )
 
     chat = args.print_model or os.environ.get("GAIA_MODEL_ID", "").strip() or None
-    reader, _why = vision_reader(chat, LemonadeClient(base_url=base_url, verbose=False))
+    reader, why = vision_reader(chat, LemonadeClient(base_url=base_url, verbose=False))
+    if reader is None:
+        print(f"gaia: image reading is off for this run. {why}", file=sys.stderr)
+        return ["--no-vision"]
     current = chat or GaiaConfig.load().last_model or resolve_default_chat_model()
     return ["--vision-model", reader] if reader and reader != current else []
 
@@ -472,6 +477,7 @@ def run_print(args, harness: str) -> int:
         PrintModeError,
         _emit_failure,
         _start_server,
+        failure_kind,
         read_prompt,
     )
 
@@ -488,9 +494,9 @@ def run_print(args, harness: str) -> int:
             vision = vision_reader_switch(args, reached or args.base_url)
         return run_program(print_argv(binary, args, vision))
     except KeyboardInterrupt:
-        return _emit_failure(output_format, "interrupted", code=130)
+        return _emit_failure(output_format, "interrupted", code=130, kind="cancelled")
     except (HarnessLaunchError, PrintModeError, ValueError) as e:
-        return _emit_failure(output_format, str(e))
+        return _emit_failure(output_format, str(e), kind=failure_kind(e))
 
 
 def run_interactive(args, harness: str) -> int:
