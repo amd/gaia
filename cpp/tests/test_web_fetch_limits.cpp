@@ -1580,6 +1580,21 @@ TEST(WebDownload, OnlyPublicAddressesAndOnlyWhatTheSiteServes) {
     EXPECT_EQ(folder.entries(), 0u) << "a refused or failed download saves nothing";
 }
 
+TEST(WebDownload, TheOptInOpensNoBlockedPortOrLinkLocalAddress) {
+    AllowPrivateFetch optIn;
+    LocalServer site;
+    site.srv.Get("/port", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("http://127.0.0.1:5432/"); });
+    site.srv.Get("/meta", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("http://169.254.169.254/"); });
+    site.start();
+    DownloadFolder folder;
+    Downloader d;
+    EXPECT_TRUE(has(d.get("http://127.0.0.1:22/key", folder).dump(), "Blocked port: 22"));
+    EXPECT_TRUE(has(d.get("http" + site.at("/port"), folder).dump(), "Blocked port: 5432")) << "on a redirect too";
+    EXPECT_TRUE(refused(d.get("http" + site.at("/meta"), folder))) << "link-local stays refused";
+    EXPECT_EQ(site.hits.load(), 2);
+    EXPECT_EQ(folder.entries(), 0u);
+}
+
 TEST(WebDownload, ADeclinedDownloadMakesNoRequest) {
     LocalServer site;
     site.srv.Get("/f.txt", [](const httplib::Request&, httplib::Response& res) { res.set_content("x", "text/plain"); });
