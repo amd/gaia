@@ -1289,7 +1289,7 @@ TEST_F(GaiacppStdio, DenyAndTimeoutLeaveTheToolUnrun) {
         EXPECT_FALSE(fs::exists(out)) << decision;
         const json result = waitFor("tool_result", queries_);
         // A timeout is nobody's no, and is worded as one.
-        EXPECT_NE(result["data"].dump().find(decision == "deny" ? "denied by user" : "nobody could give it"),
+        EXPECT_NE(result["data"].dump().find(decision == "deny" ? "declined by the user" : "nobody could give it"),
                   std::string::npos)
             << result.dump();
     }
@@ -1316,7 +1316,7 @@ TEST_F(GaiacppStdio, AnUnansweredApprovalIsRefusedWhenItsWaitRunsOut) {
     const json result = waitFor("tool_result");
     ASSERT_TRUE(result.is_object());
     EXPECT_NE(result["data"].dump().find("nobody could give it"), std::string::npos) << result.dump();
-    EXPECT_EQ(result["data"].dump().find("denied by user"), std::string::npos) << result.dump();
+    EXPECT_EQ(result["data"].dump().find("declined by the user"), std::string::npos) << result.dump();
     EXPECT_TRUE(logBuf_.contains("denied file_write: no answer to the approval request in 200 ms"));
 
     // A yes that comes after the wait ran out runs nothing.
