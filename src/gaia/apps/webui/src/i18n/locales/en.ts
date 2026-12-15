@@ -5218,7 +5218,6 @@ export const enMessages = {
     'mobileApp.goals.empty': 'No goals yet. Goals you create or accept in GAIA on your PC appear here.',
     'mobileApp.banner.openOnPc': 'Open GAIA on your PC to start the model server.',
     'mobileApp.banner.openChat': 'Open chat',
-    'mobileApp.resources.settingsHint': 'CPU, memory, GPU, NPU and network use on your PC, updated every second.',
     'mobileApp.about.links': 'Links',
     'mobileApp.about.whatsNew': 'What’s new',
     'mobileApp.about.docs': 'Documentation',

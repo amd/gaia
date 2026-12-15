@@ -5213,7 +5213,6 @@ const messages: Messages = {
     'mobileApp.goals.empty': 'لا توجد أهداف بعد. تظهر هنا الأهداف التي تنشئها أو تقبلها في GAIA على الكمبيوتر لديك.',
     'mobileApp.banner.openOnPc': 'افتح GAIA على جهاز الكمبيوتر لتشغيل خادم النماذج.',
     'mobileApp.banner.openChat': 'افتح المحادثة',
-    'mobileApp.resources.settingsHint': 'حمل المعالج والذاكرة وGPU وNPU والشبكة على الكمبيوتر لديك، يُحدَّث كل ثانية.',
     'mobileApp.about.links': 'الروابط',
     'mobileApp.about.whatsNew': 'ما الجديد',
     'mobileApp.about.docs': 'التوثيق',

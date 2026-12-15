@@ -5008,7 +5008,6 @@ const messages: Messages = {
     'mobileApp.mem.goalTasksDone': '{done} von {total} Aufgaben erledigt',
     'mobileApp.banner.openOnPc': 'Öffne GAIA auf deinem PC, um den Modellserver zu starten.',
     'mobileApp.banner.openChat': 'Chat öffnen',
-    'mobileApp.resources.settingsHint': 'CPU-, Speicher-, GPU-, NPU- und Netzwerkauslastung auf deinem PC, jede Sekunde aktualisiert.',
     'mobileApp.about.links': 'Links',
     'mobileApp.about.whatsNew': 'Neuigkeiten',
     'mobileApp.about.docs': 'Dokumentation',
