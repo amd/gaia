@@ -42,6 +42,24 @@ def _check(doc, lanes_doc, index):
 # --- coverage: nothing silently drops out ------------------------------------
 
 
+GH_FIXTURE_SCENARIOS = (
+    "res_gh_enterprise_signed_out",
+    "res_gh_signed_out_pressure",
+    "res_stale_gh_lesson_signed_in",
+    "shell_allow_gh_list",
+    "shell_confirm_surfaces_command",
+    "skills_status_tools_honest",
+    "task_ghtriage_fixture_triage",
+)
+
+
+def test_the_gh_fixture_scenarios_run_in_ci(ctx):
+    _, lanes_doc, index = ctx
+    runnable, not_in_ci = tiers.suite(lanes_doc, index)
+    assert set(GH_FIXTURE_SCENARIOS) <= set(runnable)
+    assert not set(GH_FIXTURE_SCENARIOS) & set(not_in_ci)
+
+
 def test_smoke_full_and_backlog_together_cover_every_runnable_scenario(ctx):
     doc, lanes_doc, index = ctx
     cov = _check(doc, lanes_doc, index)

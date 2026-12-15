@@ -685,6 +685,16 @@ func TestTheKeysAreProminentAndNothingIsRed(t *testing.T) {
 	}
 }
 
+// Saying no is the user's choice, and the modal says so in those words.
+func TestADeniedPromptSaysDeclinedByYou(t *testing.T) {
+	m := NewConfirmationModel("run-1", "run_shell_command", "docker ps", "").WithLiveChannel("cid", "")
+	m = pressKey(m, "n")
+	view := strings.Join(strings.Fields(stripANSI(m.View())), " ")
+	if !strings.Contains(view, "declined by you") {
+		t.Errorf("the outcome must say the user declined it:\n%s", view)
+	}
+}
+
 // Timing out is not the user saying no, and the modal must not say it was.
 func TestATimedOutPromptSaysTimedOutNotDenied(t *testing.T) {
 	m := NewConfirmationModel("run-1", "run_shell_command", "pytest", "").WithLiveChannel("cid", "")

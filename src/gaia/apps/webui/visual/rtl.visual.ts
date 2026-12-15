@@ -6314,11 +6314,12 @@ for (const locale of ['ar', 'en']) {
         expect(await audit(page)).toEqual([]);
     });
 
-    test(`settings automations: remove confirmation (${locale})`, async ({ page }) => {
+    test(`settings automations: remove offers Undo (${locale})`, async ({ page }) => {
         await open(page, '', locale, (p) => withAutomations(p, AUTOMATIONS));
         await openAutomations(page);
         await page.locator('.automation-card').first().locator('.btn-danger').click();
-        await expect(page.getByRole('alertdialog')).toBeVisible();
+        await expect(page.getByRole('alertdialog')).toHaveCount(0);
+        await expect(page.locator('.schedule-removed-notice')).toBeVisible();
         await shot(page, `automations-${locale}-remove`);
         expect(await audit(page)).toEqual([]);
     });
@@ -9582,6 +9583,30 @@ for (const locale of ['en', 'ar']) {
         await expect(page.locator('.context-meter:not(.spend-meter)')).toHaveCount(0);
         await shot(page, `context-meter-under-half-${locale}`);
         expect(await audit(page)).toEqual([]);
+    });
+}
+
+// Lemonade counted the request: the meter shows the server's load, thinking and formatting listed.
+for (const locale of ['en', 'ar'] as const) {
+    test(`the context meter shows the load Lemonade counted (${locale})`, async ({ page }) => {
+        const counted = {
+            ...MEASURED_CONTEXT, window: 1048576, history: 520000, thinking: 120000, other: 41000,
+            used: 700000, estimated_used: 659000, at_risk: [], at_risk_tokens: 0,
+            measured: { source: 'lemonade', model: 'Qwen4-35B-A3B-Loom', prompt_tokens: 698000, completion_tokens: 2000, window: 1048576 },
+        };
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) =>
+            p.route(`**/api/chat/context/${ANSWER_SESSION}`, (route) => route.fulfill({ json: counted })));
+        await page.locator('button.context-meter').click();
+        const panel = page.locator('.context-meter-panel');
+        await expect(panel.locator('.swatch.part-thinking')).toBeVisible();
+        await expect(panel.locator('.swatch.part-other')).toBeVisible();
+        await expect(page.locator('.context-meter-note:not(.is-setup)')).toContainText(
+            locale === 'ar' ? 'المجموع عدّه Lemonade' : 'Total counted by Lemonade',
+        );
+        expect(await audit(page)).toEqual([]);
+        expect(await forcedLeftToRight(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.context-meter-panel')).toEqual([]);
+        await shot(page, `context-meter-lemonade-${locale}`);
     });
 }
 

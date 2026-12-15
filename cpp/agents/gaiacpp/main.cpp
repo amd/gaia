@@ -1502,6 +1502,7 @@ int runStdio(const Cli& cli) {
         // Here --full-access turns approval prompts off; it does not widen the folders.
         options.fullAccess = false;
         gaia::GaiaAgent agent(cfg, options);
+        agent.setAppSurface("tui");  // --stdio is the terminal app's child
         pinConfig(agent, cfg);
         connectMcpServers(agent, settings);
         applyLaunchConfig(agent, cli, settings);

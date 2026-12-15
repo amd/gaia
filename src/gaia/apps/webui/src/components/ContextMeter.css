@@ -74,6 +74,8 @@ button.context-meter:hover {
 .part-documents { background: var(--accent-blue); }
 .part-history { background: var(--accent-green); }
 .part-query { background: var(--accent); }
+.part-thinking { background: var(--accent-cyan); }
+.part-other { background: var(--border); }
 
 .context-meter-rows {
     display: flex;
