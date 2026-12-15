@@ -1156,8 +1156,13 @@ json GaiaAgent::delegateTasks(const json& argsIn) {
                         }
                         r = std::move(merged);
                         if (answered) {
+                            json first = json::object();
+                            for (const char* k : {"unmatched", "unread", "unlooked_absence"}) {
+                                if (evidence.contains(k)) first[k] = evidence[k];
+                            }
                             evidence = checkHelperEvidence(detail::trim(stripReasoning(r.value("result", ""))),
                                                            task.paths, calls, run->cwd, brief);
+                            evidence["first"] = std::move(first);
                         }
                         evidence["asked_again"] = true;
                     }

@@ -576,6 +576,7 @@ TEST(DelegateTask, AHelperWhoseQuoteIsNotInItsFileIsAskedAgainOnce) {
     EXPECT_TRUE(rec["evidence"].value("asked_again", false));
     EXPECT_EQ(rec["evidence"]["matched"], 1) << rec.dump(2);
     EXPECT_FALSE(evidenceUnconfirmed(rec["evidence"])) << rec.dump(2);
+    EXPECT_EQ(rec["evidence"]["first"]["unmatched"], json::array({"Owner: Somebody Invented"})) << rec.dump(2);
     EXPECT_EQ(r["summary"].get<std::string>().find("unconfirmed"), std::string::npos);
 }
 
