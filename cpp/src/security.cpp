@@ -10,7 +10,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <mutex>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <iostream>
@@ -456,8 +458,14 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
         // cmd.exe reads some control and non-ASCII characters as blanks; only plain ASCII words are proven.
         const unsigned char u = static_cast<unsigned char>(c);
         if (!posixShell && (u >= 0x7f || (u < 0x20 && c != '\t'))) return false;
-        // bash removes a backslash everywhere but inside '...'; cmd.exe keeps it.
-        if (posixShell && c == '\\' && quote != '\'') return false;
+        // bash removes an unquoted backslash; inside "..." it removes one only before \\ or " ($, ` and
+        // newlines are refused above), and inside '...' never. cmd.exe keeps it.
+        if (posixShell && c == '\\' && quote != '\'') {
+            if (quote != '"') return false;
+            if (i + 1 < line.size() && (line[i + 1] == '\\' || line[i + 1] == '"')) ++i;
+            word += line[i];
+            continue;
+        }
         if (quote) {
             if (c == quote) quote = 0;
             else word += c;
@@ -496,17 +504,87 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
     return !segments.back().empty();
 }
 
-bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
-    if (command.find_first_not_of(" \t") == std::string::npos) return false;
+std::string dropQuietRedirects(const std::string& command, bool posixShell) {
     // Throwing away output or merging stderr writes nothing. Each shell has its
     // own null device; the other shell's name would be a real file.
     std::string cmd = " " + command + " ";
-    const std::vector<const char*> quiet = posixShell
-        ? std::vector<const char*>{" 2>/dev/null ", " >/dev/null ", " 2>&1 "}
-        : std::vector<const char*>{" 2>nul ", " >nul ", " 2>&1 "};
-    for (const char* q : quiet) {
-        for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");
+    const std::vector<std::string> quiet = posixShell
+        ? std::vector<std::string>{" 2>/dev/null", " >/dev/null", " 2>&1"}
+        : std::vector<std::string>{" 2>nul", " >nul", " 2>&1"};
+    for (const std::string& q : quiet) {
+        for (size_t at = 0; (at = cmd.find(q, at)) != std::string::npos;) {
+            // Only where the redirect ends there: a single & after it would still run the line in the background.
+            const size_t end = at + q.size();
+            const char next = end < cmd.size() ? cmd[end] : '\0';
+            const bool ends = next == ' ' || next == '\t' || next == ';' || next == '|' ||
+                              (next == '&' && end + 1 < cmd.size() && cmd[end + 1] == '&');
+            if (ends) cmd.replace(at, q.size(), " ");
+            else ++at;
+        }
     }
+    return cmd;
+}
+
+namespace {
+// GNU accepts any unambiguous start of a long option, so --out means --output.
+bool abbreviates(const std::string& arg, std::initializer_list<const char*> longOptions) {
+    if (arg.rfind("--", 0) != 0) return false;
+    const std::string name = arg.substr(2, arg.find('=') == std::string::npos ? std::string::npos : arg.find('=') - 2);
+    if (name.empty()) return false;
+    for (const char* full : longOptions) {
+        if (std::string(full).rfind(name, 0) == 0) return true;
+    }
+    return false;
+}
+
+// sort -o writes a file, -T puts temporary files in a folder, and --compress-program runs one.
+bool sortOnlyReads(const std::vector<std::string>& argv) {
+    for (size_t i = 1; i < argv.size(); ++i) {
+        const std::string& a = argv[i];
+        if (abbreviates(a, {"output", "compress-program", "temporary-directory"})) return false;
+        if (a.size() > 1 && a[0] == '-' && a[1] != '-' && a.find_first_of("oT") != std::string::npos) return false;
+    }
+    return true;
+}
+
+// uniq writes its output to a second file name.
+bool uniqOnlyReads(const std::vector<std::string>& argv) {
+    int files = 0;
+    bool optionsEnded = false;
+    for (size_t i = 1; i < argv.size(); ++i) {
+        const std::string& a = argv[i];
+        if (!optionsEnded && a == "--") {
+            optionsEnded = true;
+            continue;
+        }
+        if (optionsEnded || a == "-" || a.empty() || a[0] != '-') ++files;
+    }
+    return files <= 1;
+}
+
+// sed's w command, the w flag of s///, and GNU's e write files or run programs, so only
+// `sed -n` with line numbers to print passes.
+bool sedOnlyPrintsLines(const std::vector<std::string>& argv) {
+    static const std::regex lines("[0-9]+(,[0-9]+)?p(;[0-9]+(,[0-9]+)?p)*");
+    bool quiet = false;
+    bool script = false;
+    for (size_t i = 1; i < argv.size(); ++i) {
+        const std::string& a = argv[i];
+        if (a.size() > 1 && a[0] == '-') {
+            if (a != "-n" && a != "--quiet" && a != "--silent") return false;
+            quiet = true;
+        } else if (!script) {
+            if (!std::regex_match(a, lines)) return false;
+            script = true;
+        }
+    }
+    return quiet && script;
+}
+}  // namespace
+
+bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
+    if (command.find_first_not_of(" \t") == std::string::npos) return false;
+    const std::string cmd = dropQuietRedirects(command, posixShell);
     std::vector<std::vector<std::string>> segments;
     if (!splitShellCommand(cmd, posixShell, segments)) return false;
     // bash expands an unquoted * ? or [ into folder entries, so a file named
@@ -514,9 +592,11 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
     bool unquotedGlob = false;
     if (posixShell) {
         char q = 0;
-        for (const char c : cmd) {
+        for (size_t i = 0; i < cmd.size(); ++i) {
+            const char c = cmd[i];
             if (q) {
-                if (c == q) q = 0;
+                if (q == '"' && c == '\\') ++i;
+                else if (c == q) q = 0;
             } else if (c == '"' || c == '\'') {
                 q = c;
             } else if (c == '*' || c == '?' || c == '[') {
@@ -530,13 +610,17 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
     // the real find.
     static const std::set<std::string> posixReaders = {
         "ls", "dir", "cat", "head", "tail", "wc", "find", "grep", "pwd", "echo", "cd",
-        "which", "whoami", "hostname", "uname", "stat", "du", "df", "basename", "dirname", "realpath"};
+        "which", "whoami", "hostname", "uname", "stat", "du", "df", "basename", "dirname", "realpath",
+        "sort", "uniq", "sed"};
     static const std::set<std::string> cmdReaders = {"dir", "type", "cd", "echo"};
     const auto& readers = posixShell ? posixReaders : cmdReaders;
     for (const auto& argv : segments) {
         // cmd.exe ignores case; bash runs a different program for LS.
         const std::string program = posixShell ? argv[0] : lowerAscii(argv[0]);
         if (!readers.count(program)) return false;
+        if (program == "sort" && !sortOnlyReads(argv)) return false;
+        if (program == "uniq" && !uniqOnlyReads(argv)) return false;
+        if (program == "sed" && !sedOnlyPrintsLines(argv)) return false;
         for (size_t i = 1; i < argv.size(); ++i) {
             const std::string& a = argv[i];
             if (a.empty()) continue;

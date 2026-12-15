@@ -383,12 +383,43 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
                            "ls \\\"x", "dir C:\\Users\\x", "cat a\\ b",
                            // A quoted program name, another case, a share, a write.
                            "\"ls\" -la", "'cat' x", "LS", "ls //server/share", "cat \\\\server\\share\\x",
-                           "hostname newname", "ls 2>nul", "sort x", "awk 1 x", "sed -n p x",
+                           "hostname newname", "ls 2>nul", "awk 1 x", "sed -n p x",
                            // A `..` step can climb out of the chat's folders.
                            "cat ../../../home/u/.ssh/id_rsa", "grep -r key ..", "cd .. && ls", "ls src/../..",
                            "head 'a/../../b'", "cat ..\\x"}) {
         EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
     }
+}
+
+TEST(ReadOnlyShellCommandTest, PlainSearchesInBashRunUnasked) {
+    // Inside "..." bash keeps a backslash before anything but \ " $ ` and a newline.
+    for (const char* ok : {"grep -in \"launch code\\|launchcode\" long.txt", "grep -in \"a\\|b\" long.txt",
+                           "grep -n \"v1\\.2\" notes.txt", "grep -n \"say \\\"hi\\\"\" notes.txt",
+                           "grep -oE \" (INFO|WARN) \" long.txt | sort | uniq -c",
+                           "find . -type f 2>/dev/null; echo \"---\"; ls -la", "ls x 2>/dev/null| head",
+                           "ls x 2>/dev/null&& ls y", "ls x 2>&1| head", "sed -n \"1,5p\" long.txt",
+                           "sed -n '3p;10,12p' long.txt", "sort -rn counts.txt", "sort -k2 -t, a.csv | uniq",
+                           "uniq -c sorted.txt", "cat a | uniq -", "find . -name \"a\\.md\""}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok, true)) << ok;
+    }
+    for (const char* no : {"grep a\\|b long.txt", "rm long.txt", "ls x 2>/dev/null& rm y", "ls 2>/dev/null>out",
+                           // sort writes with -o, keeps temporary files with -T, runs --compress-program.
+                           "sort -o x in", "sort -rno x in", "sort --output=x in", "sort --out=x in",
+                           "sort -T /tmp in", "sort --compress-program=sh in", "sort --temp=/tmp in",
+                           // uniq writes to its second file name.
+                           "uniq a b", "uniq -c in.txt out.txt", "uniq - out", "uniq -- -x out",
+                           // sed only with -n and line numbers to print.
+                           "sed -n \"w x\" in", "sed -n \"1e id\" in", "sed -n '1w out' in", "sed -n 's/a/b/w out' in",
+                           "sed \"1,5p\" in", "sed -n -i 1p in", "sed -n --in-place 1p in", "sed -n -f s.sed in",
+                           "sed -n -e 1p in", "sed -n '/x/p' in", "sed -n p in",
+                           // A backslash that escapes \ or " can't close a quote early to reach a glob.
+                           "find \"\\\"\" *", "sort -n .env", "sed -n 1p id_rsa"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, true)) << no;
+    }
+    std::vector<std::vector<std::string>> s;
+    ASSERT_TRUE(splitShellCommand("grep \"a\\|b\\\\c\\\"d\" f", true, s));
+    ASSERT_EQ(s[0].size(), 3u);
+    EXPECT_EQ(s[0][1], "a\\|b\\c\"d") << "bash drops only the backslash before \\ and \"";
 }
 
 TEST(ReadOnlyShellCommandTest, FindAsksWhenBashWouldExpandAGlob) {

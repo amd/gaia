@@ -7,7 +7,6 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -50,14 +49,10 @@ void put(const fs::path& p, const std::string& text) {
 // The gate gaiacpp runs a shell command through before it skips the approval card, with a clean
 // shell environment. True means the command would run without asking.
 bool runsWithoutAsking(const std::string& command, const std::string& cwd, const Workspace& ws, bool posix = true) {
-    std::string padded = " " + command + " ";
-    if (!isReadOnlyShellCommand(padded, posix)) return false;
+    if (!isReadOnlyShellCommand(" " + command + " ", posix)) return false;
     if (posix && !judgeShellCommand(command, cwd, {}, &ws).inside()) return false;
-    for (const char* q : {" 2>/dev/null ", " >/dev/null ", " 2>nul ", " >nul ", " 2>&1 "}) {
-        for (size_t at; (at = padded.find(q)) != std::string::npos;) padded.replace(at, std::strlen(q), " ");
-    }
     std::vector<std::vector<std::string>> segments;
-    if (!splitShellCommand(padded, posix, segments)) return false;
+    if (!splitShellCommand(dropQuietRedirects(command, posix), posix, segments)) return false;
     return ws.readsStayInside(segments, cwd);
 }
 

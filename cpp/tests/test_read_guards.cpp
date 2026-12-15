@@ -7,7 +7,6 @@
 #include <gtest/gtest.h>
 
 #include <cctype>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -43,14 +42,10 @@ void put(const fs::path& p, const std::string& text) {
 // The gate gaiacpp runs a shell command through before it skips the approval card, with a clean
 // shell environment. True means the command would run without asking.
 bool runsWithoutAsking(const std::string& command, const std::string& cwd, const Workspace& ws, bool posix = true) {
-    std::string padded = " " + command + " ";
-    if (!isReadOnlyShellCommand(padded, posix)) return false;
+    if (!isReadOnlyShellCommand(" " + command + " ", posix)) return false;
     if (posix && !judgeShellCommand(command, cwd, {}, &ws).inside()) return false;
-    for (const char* q : {" 2>/dev/null ", " >/dev/null ", " 2>nul ", " >nul ", " 2>&1 "}) {
-        for (size_t at; (at = padded.find(q)) != std::string::npos;) padded.replace(at, std::strlen(q), " ");
-    }
     std::vector<std::vector<std::string>> segments;
-    if (!splitShellCommand(padded, posix, segments)) return false;
+    if (!splitShellCommand(dropQuietRedirects(command, posix), posix, segments)) return false;
     return ws.readsStayInside(segments, cwd, posix);
 }
 
@@ -156,7 +151,9 @@ TEST(ReadGuards, OrdinaryReadsStillRunWithoutAsking) {
         "cat src/main.cpp", "cat src/*", "cat docs/readme.md", "head -1 src/* docs/*", "cat notes.txt | head -2",
         "ls | grep notes", "grep -c hello notes.txt 2>/dev/null", "echo hello", "echo /api/v1", "pwd",
         "stat notes.txt", "du -sh .", "basename /zz-app/x.py", "dirname /zz-app/x.py", "cat notes.txt && ls src",
-        "cd src; cat main.cpp", "grep -rn main . | head -5",
+        "cd src; cat main.cpp", "grep -rn main . | head -5", "grep -in \"hello\\|world\" notes.txt",
+        "grep -oE \"(hello|x)\" notes.txt | sort | uniq -c", "find . -type f 2>/dev/null; echo \"---\"; ls -la",
+        "sed -n \"1,5p\" notes.txt", "sort -r notes.txt",
     };
     for (const std::string& cmd : commands) {
         EXPECT_TRUE(runsWithoutAsking(cmd, cwd, ws)) << cmd;

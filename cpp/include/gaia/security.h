@@ -55,9 +55,15 @@ GAIA_API std::string shellCommandScope(const std::string& command, bool posixShe
 GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
                                 std::vector<std::vector<std::string>>& segments);
 
+/// `command` padded with a space at each end, less each redirect that only
+/// discards output or merges stderr (2>/dev/null, >/dev/null, 2>&1; 2>nul and
+/// >nul when `posixShell` is false) where a blank, ; | or && follows it.
+GAIA_API std::string dropQuietRedirects(const std::string& command, bool posixShell = true);
+
 /// True for a command that only reads: programs from a short list that have
 /// no flag that writes or runs code (ls, cat, grep, find without
-/// -exec/-delete...), piped or chained, no expansion, no network share, and no
+/// -exec/-delete, sort without -o, uniq with one file, sed -n printing line
+/// numbers...), piped or chained, no expansion, no network share, and no
 /// redirection except discarding output to that shell's own null device.
 /// Under cmd.exe (`posixShell` false) only the built-ins dir, type, cd and
 /// echo. It says nothing about where the command reads; see
