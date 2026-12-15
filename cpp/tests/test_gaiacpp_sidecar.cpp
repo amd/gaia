@@ -2832,7 +2832,7 @@ TEST_F(GaiacppSidecar, AnUnansweredApprovalCardRefusesTheCallWhenItsWaitRunsOut)
         EXPECT_EQ(data.value("not_executed", false), true) << data.dump();
         EXPECT_NE(data.value("error", "").find("nobody could give it"), std::string::npos)
             << "a timeout is nobody's no, not the user's: " << data.dump();
-        EXPECT_EQ(data.dump().find("denied by user"), std::string::npos) << data.dump();
+        EXPECT_EQ(data.dump().find("declined by the user"), std::string::npos) << data.dump();
     }
     EXPECT_FALSE(fs::exists(target)) << "an unanswered card must not run the tool";
     auto late = decide("run-u1", "allow", confirmId);
