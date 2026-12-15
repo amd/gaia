@@ -621,6 +621,7 @@ export interface AgentStepResponse {
   detail?: string | null;
   fileList?: FileListResponse | null;
   id: number;
+  images?: string[] | null;
   kept?: boolean | null;
   key?: string | null;
   label: string;

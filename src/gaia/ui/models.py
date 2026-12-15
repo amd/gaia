@@ -820,6 +820,8 @@ class AgentStepResponse(BaseModel):
     mcpTool: Optional[str] = None
     mcpOutput: Optional[McpOutputResponse] = None
     latencyMs: Optional[float] = None
+    # Screenshots a step returned (/api/files/uploads/...), so a reloaded chat still shows them.
+    images: Optional[List[str]] = None
     # Render-map card persistence (#2109): populated ONLY when the source
     # tool_result event carried a ``render`` kind (e.g. "table") —
     # render-less tool results keep today's summary-only persistence, a

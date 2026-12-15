@@ -1142,11 +1142,18 @@
     overflow: hidden;
     border: 1px solid var(--border-light);
     background: var(--bg-secondary);
-    transition: border-color 0.15s ease;
+    padding: 0;
+    cursor: zoom-in;
+    transition: border-color var(--duration-fast) var(--ease);
 }
 
 .flow-step-thumb-link:hover {
     border-color: var(--accent);
+}
+
+.flow-step-thumb-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
 }
 
 .flow-step-thumb {
@@ -1157,7 +1164,8 @@
 }
 
 .flow-step-images-inline {
-    padding: 0 10px 8px 28px;
+    padding-block: 0 8px;
+    padding-inline: 28px 10px;
     margin-top: 2px;
 }
 

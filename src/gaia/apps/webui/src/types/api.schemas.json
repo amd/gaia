@@ -745,6 +745,20 @@
         "title": "Id",
         "type": "integer"
       },
+      "images": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Images"
+      },
       "kept": {
         "anyOf": [
           {
