@@ -3,8 +3,6 @@
 package root
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -268,21 +266,22 @@ func TestInteractivePromptsRestartTheLaunchClock(t *testing.T) {
 	})
 
 	t.Run("session picker stop and switch", func(t *testing.T) {
-		// A session store that cannot be read keeps the clock on the root
-		// model (a successful reopen hands it to the chat at once), so the
-		// restart stays observable here: deliberation before the answer is
-		// dropped before the reopen is even attempted.
-		m, _ := sessionChat(t)
-		notADir := filepath.Join(t.TempDir(), "not-a-dir")
-		if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		m = m.WithSessionsDir(notADir).WithLaunchTime(past)
-		s := sessionstore.Session{ID: "no-such-session"}
+		// The reopen hands the clock to the new chat at once, so the
+		// restart is asserted on what the chat received: deliberation
+		// before the answer must not reach it.
+		m, dir := sessionChat(t)
+		s := seedSession(t, dir, "abcdef99", "Other session", false, sessionstore.Turn{User: "q", Answer: "a"})
+		m = m.WithLaunchTime(past)
 		before := time.Now()
 		next, _ := m.Update(sessions.StopAndSwitchMsg{Session: s})
 		m = next.(FlagshipModel)
-		assertRestarted(t, m, before, time.Now())
+		if m.chat == nil {
+			t.Fatal("stop-and-switch did not reopen a chat")
+		}
+		if got := m.chat.LaunchTime(); got.Before(before) || got.After(time.Now()) {
+			t.Fatalf("chat launchTime = %v, want reset to answer time in [%v, %v] (was %v)",
+				got, before, time.Now(), past)
+		}
 	})
 
 	t.Run("session picker closed", func(t *testing.T) {
