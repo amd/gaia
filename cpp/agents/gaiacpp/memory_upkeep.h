@@ -40,7 +40,7 @@ struct UpkeepTurn {
     std::string sessionId;
     std::string userInput;  // the user's own words, without any context framed around them
     std::string answer;
-    nlohmann::json toolCalls = nlohmann::json::array();  // {tool, arguments, result | error}, non-memory tools
+    nlohmann::json toolCalls = nlohmann::json::array();  // {tool, arguments, result[, error]}, non-memory tools
     std::string saidAt;                                   // ISO 8601, when the turn began
     std::optional<std::int64_t> eraseCount;               // the store's erase counter as the turn began
     bool userForgot = false;                              // the user's own forget removed something this turn
@@ -48,6 +48,7 @@ struct UpkeepTurn {
     std::string context = "global";
     std::string folder;   // the chat's folder: which workspace a project fact belongs to
     std::string modelId;  // the chat's model, which reads it
+    bool lessonsDone = false;  // its tool calls were already replayed, so a resumed job skips them
     // Asked again just before the job runs: false once the chat's memory was switched off or made private.
     std::function<bool()> stillAllowed;
 };
@@ -74,7 +75,7 @@ public:
 
     static constexpr std::size_t kMaxQueued = 4;   // gaiapy's EXTRACTION_QUEUE_MAX
     static constexpr std::size_t kMinWords = 5;    // gaiapy's MIN_EXTRACTION_WORDS
-    static constexpr std::size_t kMaxToolCalls = 20;
+    static constexpr std::size_t kMaxToolCalls = 50;  // the host keeps fewer for extraction
     static constexpr int kIdleSeconds = 3;         // gaiapy's EXTRACTION_IDLE_S
     static constexpr int kExitWaitSeconds = 15;    // gaiapy's EXTRACTION_EXIT_WAIT_S
     static constexpr int kHostTimeoutSeconds = 180;

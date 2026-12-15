@@ -39,6 +39,7 @@
 #include "tool_registry.h"
 #include "types.h"
 #include "gaia/export.h"
+#include "gaia/task_lessons.h"
 
 namespace gaia {
 
@@ -924,6 +925,7 @@ private:
 
     std::vector<std::string> errorHistory_;
     std::vector<ToolCallRecord> turnToolCalls_;
+    TaskLessons taskLessons_;  // the turn's failed calls, shown with each later failure
     std::string turnRequest_;
     mutable std::mutex serverModelInfoMutex_;
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata

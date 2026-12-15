@@ -333,6 +333,7 @@ add_library(gaia_core
     src/replace_file.cpp
     src/media_tools.cpp
     src/render_cards.cpp
+    src/task_lessons.cpp
     src/skill_tool_host.cpp
     src/file_snapshots.cpp
     src/speech.cpp
@@ -749,6 +750,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_transcript.cpp
         tests/test_speech_to_text.cpp
         tests/test_render_cards.cpp
+        tests/test_task_lessons.cpp
         tests/test_skill_tool_host.cpp
         tests/test_file_snapshots.cpp
         tests/test_clipboard_tools.cpp

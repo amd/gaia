@@ -2900,6 +2900,9 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
         if (!call.succeeded) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
         stepLogger_(line);
     }
+    if (auto lessons = taskLessons_.record(recordedName, toolArgs, result)) {
+        result = withTaskLessons(std::move(result), *lessons);
+    }
     return result;
 }
 
@@ -3903,6 +3906,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // A cancel ends a shell command a tool is running, not only the next step.
     CommandCancelScope stopCommands([this] { return cancelRequested(); });
     turnToolCalls_.clear();
+    taskLessons_.beginTurn();
     turnStep_ = 0;
     turnLlmRetries_ = 0;
     turnRateLimited_ = 0;

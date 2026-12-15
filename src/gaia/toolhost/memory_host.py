@@ -37,6 +37,14 @@ from gaia.agents.base.memory import (
     _is_lesson,
     tool_record_entry,
 )
+from gaia.agents.base.tool_outcome import (
+    FAILED_STATUSES,
+    tool_result_dict,
+    tool_result_error_fields,
+    tool_result_failed,
+)
+from gaia.agents.base.verification import check_was_executed
+from gaia.agents.tools.workspace_paths import _workspace_default
 from gaia.chat.sdk import LLMCallCancelled
 
 #: How often extract looks for its cancel file.
@@ -145,11 +153,19 @@ class _UpkeepAgent(MemoryMixin):
         self._lesson_context_cache: Optional[str] = None
         self._memory_context = "global"  # each job sets its chat's
         self._memory_session_id = ""
+        self._confirmed_lessons: set = set()
+        self._session_lessons: List[Dict] = []
+        self._turn_lessons: List[Dict] = []
+        self._turn_failures: Dict[str, Dict] = {}
+        self._turn_erase_count: Optional[int] = None
         self.init_memory(embedding_model=embedder)
         if self.memory_store is None:
             why = self.memory_unavailable_message() or "memory could not start"
             raise RuntimeError(f"Memory upkeep can't run: {why}")
         self.base_url = base_url
+        self.model_id = (
+            model  # gaiapy files a stored tool error under the model that hit it
+        )
         self.chat = AgentSDK(AgentConfig(model=model, base_url=base_url))
 
     def use_model(self, model: str) -> None:
@@ -158,6 +174,68 @@ class _UpkeepAgent(MemoryMixin):
 
         if self.chat.config.model != model:
             self.chat = AgentSDK(AgentConfig(model=model, base_url=self.base_url))
+        self.model_id = model
+
+    def _lesson_workspace_root(self) -> str:
+        """The project above the chat's folder, else the folder itself.
+
+        gaiapy falls back to its own start folder; the host's says nothing about the chat.
+        """
+        from gaia.agents.base.project_map import resolve_project_root
+
+        folder = _workspace_default(self)
+        if not folder:
+            raise ValueError("a workspace lesson needs the chat's folder")
+        return resolve_project_root(None, start=folder) or folder
+
+    def learn_from_calls(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Replay a finished turn's tool calls through gaiapy's per-call memory hooks.
+
+        A failed call is kept as an error to avoid (unless it was refused, transient or a
+        check's findings), a call that works again retires those errors, and a failure the
+        turn then worked around becomes a lesson for the workspace. gaiapy runs these as each
+        call returns; their effect is on later sessions, so after the turn is the same.
+        """
+        calls = params.get("tool_calls") or []
+        if not isinstance(calls, list):
+            raise ValueError("tool_calls must be a list")
+        session = _string(params, "session_id")
+        if session != self._memory_session_id:
+            # A lesson's confidence rises once per session its fix works in.
+            self._confirmed_lessons = set()
+            self._session_lessons = []
+        self._memory_session_id = session
+        self._memory_context = _string(params, "context", required=False) or "global"
+        self.working_directory = _string(params, "folder", required=False) or None
+        self._lesson_context_cache = None
+        self._turn_erase_count = _optional_int(params, "erase_count")
+        self._turn_failures = {}
+        self._turn_lessons = []
+        if self._automatic_writes_off():
+            return {"replayed": 0, "skipped": "memory was erased after the turn"}
+        for call in calls:
+            if not isinstance(call, dict) or not isinstance(call.get("tool"), str):
+                raise ValueError("each tool call needs a 'tool' name")
+        replayed = 0
+        for call in calls:
+            name = call["tool"]
+            args = call.get("arguments")
+            args = args if isinstance(args, dict) else {}
+            raw = call.get("result", call.get("error", ""))
+            parsed = tool_result_dict(raw)
+            result = raw if parsed is None else parsed
+            if tool_result_failed(result, FAILED_STATUSES):
+                failed = tool_result_error_fields(result)
+                error = str(
+                    failed.get("error_brief") or failed.get("error") or "Unknown error"
+                )
+                self._auto_store_error(name, error, args, result)
+                self._note_failure(name, args, error, result)
+            elif check_was_executed(result):
+                self._forget_errors_for_operation(name, args)
+                self._learn_from_success(name, args)
+            replayed += 1
+        return {"replayed": replayed, "learned": len(self._turn_lessons)}
 
     def job(self, params: Dict[str, Any]) -> _ExtractionJob:
         """The turn gaiacpp sent, as gaiapy's after-turn hook would have queued it."""
@@ -330,6 +408,7 @@ class MemoryHost:
             "gaia/memory/extract": self.extract,
             "gaia/memory/apply": self.apply,
             "gaia/memory/tidy": self.tidy,
+            "gaia/memory/tool_lessons": self.tool_lessons,
         }
 
     def _agent_for(self, params: Dict[str, Any]) -> _UpkeepAgent:
@@ -386,6 +465,10 @@ class MemoryHost:
         """
         cancel_file = _string(params, "cancel_file", required=False)
         return self._agent_for(params).tidy(cancel_file)
+
+    def tool_lessons(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Keep what a finished turn's tool calls taught: errors to avoid, fixes that worked."""
+        return self._agent_for(params).learn_from_calls(params)
 
     def apply(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Write what ``extract`` proposed, through gaiapy's guards."""

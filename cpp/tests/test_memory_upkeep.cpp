@@ -124,8 +124,9 @@ TEST(MemoryUpkeep, AJobProposesThenWritesWithTheTurnsFacts) {
     ASSERT_TRUE(upkeep.enqueue(t));
     std::string detail;
     EXPECT_EQ(upkeep.runNext({"http://127.0.0.1:18631/api/v1"}, &detail), MemoryUpkeep::Outcome::Saved);
-    ASSERT_EQ(host.methods(), (std::vector<std::string>{"gaia/memory/extract", "gaia/memory/apply"}));
-    const json& p = host.sent[0].params;
+    ASSERT_EQ(host.methods(), (std::vector<std::string>{"gaia/memory/tool_lessons", "gaia/memory/extract",
+                                                        "gaia/memory/apply"}));
+    const json& p = host.sent[1].params;
     EXPECT_EQ(p["model"], "Qwen4-35B-A3B-GGUF");
     EXPECT_EQ(p["base_url"], "http://127.0.0.1:18631/api/v1");
     EXPECT_FALSE(p.contains("api_key"));  // the host resolves each server's key itself
@@ -139,7 +140,7 @@ TEST(MemoryUpkeep, AJobProposesThenWritesWithTheTurnsFacts) {
     EXPECT_EQ(p["said_at"], "2026-12-15T10:00:00.000000+00:00");
     EXPECT_EQ(p["tool_calls"][0]["tool"], "web_search");
     EXPECT_EQ(p["tool_calls"][0]["result"], "results");
-    EXPECT_EQ(host.sent[1].params, (json{{"token", "t1"}}));
+    EXPECT_EQ(host.sent[2].params, (json{{"token", "t1"}}));
     EXPECT_NE(detail.find("\"stored\":1"), std::string::npos);
     EXPECT_EQ(upkeep.queued(), 0u);
 }
@@ -163,23 +164,26 @@ TEST(MemoryUpkeep, ATurnOnACloudProvidersOwnEndpointIsNeverSent) {
     EXPECT_TRUE(MemoryUpkeep::serverAllowed("http://127.0.0.1:13305/api/v1"));
 }
 
-TEST(MemoryUpkeep, AToolCallKeepsItsErrorInsteadOfItsResult) {
-    const json call = gaia::upkeepToolCall("file_read", json(), "ignored", "No such file");
+TEST(MemoryUpkeep, AToolCallKeepsItsErrorBesideItsResult) {
+    const json call = gaia::upkeepToolCall("file_read", json(), "{}", "No such file");
     EXPECT_EQ(call["error"], "No such file");
-    EXPECT_FALSE(call.contains("result"));
+    EXPECT_EQ(call["result"], "{}");
     EXPECT_TRUE(call["arguments"].is_object());
 }
 
-TEST(MemoryUpkeep, OnlyTheLastTwentyToolCallsAreSent) {
+TEST(MemoryUpkeep, OnlyTheLastFiftyToolCallsAreSent) {
     FakeHost host;
     MemoryUpkeep upkeep(host.request(), [] { return false; });
     UpkeepTurn t = turnSaying(kLong);
-    for (int i = 0; i < 25; ++i) t.toolCalls.push_back(gaia::upkeepToolCall("t" + std::to_string(i), {}, "r", ""));
+    for (int i = 0; i < 55; ++i) t.toolCalls.push_back(gaia::upkeepToolCall("t" + std::to_string(i), {}, "r", ""));
     upkeep.enqueue(t);
     upkeep.runNext({"http://x/api/v1"});
-    const json& calls = host.sent[0].params["tool_calls"];
-    ASSERT_EQ(calls.size(), MemoryUpkeep::kMaxToolCalls);
-    EXPECT_EQ(calls[0]["tool"], "t5");
+    ASSERT_EQ(host.methods().size(), 3u);
+    for (int i : {0, 1}) {
+        const json& calls = host.sent[i].params["tool_calls"];
+        ASSERT_EQ(calls.size(), MemoryUpkeep::kMaxToolCalls);
+        EXPECT_EQ(calls[0]["tool"], "t5");
+    }
 }
 
 TEST(MemoryUpkeep, AChatThatWentPrivateIsNeverRead) {
@@ -458,4 +462,70 @@ TEST(MemoryUpkeep, TheBackgroundRunSavesTheTurnsBeforeItTidies) {
     upkeep.drain(1);
     std::error_code ec;
     std::filesystem::remove_all(home, ec);
+}
+
+namespace {
+UpkeepTurn withCalls(UpkeepTurn t) {
+    t.folder = "C:/work/project";
+    t.toolCalls = json::array({gaia::upkeepToolCall("run_shell_command", {{"command", "pytest -q"}},
+                                                    R"({"status":"error","error":"pytest not found"})",
+                                                    "pytest not found"),
+                               gaia::upkeepToolCall("run_shell_command", {{"command", "python -m pytest -q"}},
+                                                    R"({"status":"success","stdout":"3 passed"})", "")});
+    return t;
+}
+}  // namespace
+
+TEST(MemoryUpkeep, AFailedCallIsSentWithItsResultSoTheHostCanJudgeIt) {
+    const json call = gaia::upkeepToolCall("t", {{"a", 1}}, R"({"status":"error","error":"x"})", "x");
+    EXPECT_EQ(call["result"], R"({"status":"error","error":"x"})");
+    EXPECT_EQ(call["error"], "x");
+    EXPECT_FALSE(gaia::upkeepToolCall("t", json(), "ok", "").contains("error"));
+}
+
+TEST(MemoryUpkeep, AShortTurnWithToolCallsIsKeptForWhatTheyTaughtAndNotRead) {
+    FakeHost host;
+    MemoryUpkeep upkeep(host.request(), [] { return false; });
+    EXPECT_TRUE(upkeep.enqueue(withCalls(turnSaying("run the tests"))));
+    std::string detail;
+    EXPECT_EQ(upkeep.runNext({"http://x/api/v1"}, &detail), MemoryUpkeep::Outcome::Saved);
+    ASSERT_EQ(host.methods(), (std::vector<std::string>{"gaia/memory/tool_lessons"}));
+    const json& p = host.sent[0].params;
+    EXPECT_EQ(p["folder"], "C:/work/project");
+    EXPECT_EQ(p["session_id"], "chat-1");
+    EXPECT_EQ(p["tool_calls"].size(), 2u);
+    EXPECT_NE(detail.find("tool calls"), std::string::npos) << detail;
+}
+
+TEST(MemoryUpkeep, ToolCallsAreReplayedOnceEvenWhenReadingTheTurnIsPaused) {
+    FakeHost host;
+    std::atomic<bool> busy{false};
+    host.waitForCancel = std::chrono::seconds(5);
+    host.during = [&](const std::string& method) {
+        if (method == "gaia/memory/extract") busy = true;
+    };
+    MemoryUpkeep upkeep(host.request(), [&] { return busy.load(); }, cancelFile());
+    UpkeepTurn t = withCalls(turnSaying(kLong));
+    t.eraseCount = 7;
+    upkeep.enqueue(t);
+    EXPECT_EQ(upkeep.runNext({"http://x/api/v1"}), MemoryUpkeep::Outcome::Interrupted);
+    busy = false;
+    host.during = nullptr;
+    host.waitForCancel = std::chrono::milliseconds(0);
+    EXPECT_EQ(upkeep.runNext({"http://x/api/v1"}), MemoryUpkeep::Outcome::Saved);
+    EXPECT_EQ(host.methods(), (std::vector<std::string>{"gaia/memory/tool_lessons", "gaia/memory/extract",
+                                                        "gaia/memory/extract", "gaia/memory/apply"}));
+    EXPECT_EQ(host.sent[0].params["erase_count"], 7);
+}
+
+TEST(MemoryUpkeep, AFailedReplayStillLetsTheTurnBeRead) {
+    FakeHost host;
+    host.during = [](const std::string& method) {
+        if (method == "gaia/memory/tool_lessons") throw std::runtime_error("host broke");
+    };
+    MemoryUpkeep upkeep(host.request(), [] { return false; });
+    upkeep.enqueue(withCalls(turnSaying(kLong)));
+    EXPECT_EQ(upkeep.runNext({"http://x/api/v1"}), MemoryUpkeep::Outcome::Saved);
+    EXPECT_EQ(host.methods(), (std::vector<std::string>{"gaia/memory/tool_lessons", "gaia/memory/extract",
+                                                        "gaia/memory/apply"}));
 }

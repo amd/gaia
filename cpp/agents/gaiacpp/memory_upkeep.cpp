@@ -45,11 +45,9 @@ std::filesystem::path pathOf(const std::string& utf8) { return std::filesystem::
 
 json upkeepToolCall(const std::string& tool, const json& args, const std::string& result, const std::string& error) {
     json call = {{"tool", tool}, {"arguments", args.is_null() ? json::object() : args}};
-    if (!error.empty()) {
-        call["error"] = error;
-    } else {
-        call["result"] = result;
-    }
+    // The result too when it failed: the host judges each call by gaiapy's own rules.
+    call["result"] = result;
+    if (!error.empty()) call["error"] = error;
     return call;
 }
 
@@ -101,7 +99,9 @@ bool MemoryUpkeep::enqueue(UpkeepTurn turn) {
         std::lock_guard<std::mutex> lock(mu_);
         tidyModel_ = turn.modelId;
     }
-    if (!worthKeeping(turn.userInput)) return false;
+    // A short turn says no fact, but its tool calls can still teach one.
+    const bool calls = turn.toolCalls.is_array() && !turn.toolCalls.empty();
+    if (!worthKeeping(turn.userInput) && !calls) return false;
     if (turn.toolCalls.is_array() && turn.toolCalls.size() > kMaxToolCalls) {
         turn.toolCalls.erase(turn.toolCalls.begin(), turn.toolCalls.end() - kMaxToolCalls);
     }
@@ -195,6 +195,23 @@ MemoryUpkeep::Outcome MemoryUpkeep::runNext(const Server& server, std::string* d
         requeue();
         return Outcome::Interrupted;
     }
+    std::string learned;
+    if (!turn.lessonsDone && turn.toolCalls.is_array() && !turn.toolCalls.empty()) {
+        // No model call: errors to avoid and fixes that worked, from what the calls returned.
+        json p = {{"model", turn.modelId},     {"base_url", server.baseUrl}, {"session_id", turn.sessionId},
+                  {"context", turn.context},   {"folder", turn.folder},      {"tool_calls", turn.toolCalls}};
+        if (turn.eraseCount) p["erase_count"] = *turn.eraseCount;
+        try {
+            learned = request_("gaia/memory/tool_lessons", p).dump();
+        } catch (const std::exception& e) {
+            std::cerr << "memory: what a finished turn's tool calls taught was not saved: " << e.what() << std::endl;
+        }
+        turn.lessonsDone = true;
+    }
+    if (!worthKeeping(turn.userInput)) {
+        if (detail) *detail = "tool calls: " + (learned.empty() ? std::string("not replayed") : learned);
+        return Outcome::Saved;
+    }
     json params = {{"model", turn.modelId},
                    {"base_url", server.baseUrl},
                    {"session_id", turn.sessionId},
@@ -231,7 +248,7 @@ MemoryUpkeep::Outcome MemoryUpkeep::runNext(const Server& server, std::string* d
         if (detail) *detail = e.what();
         return Outcome::Failed;
     }
-    if (detail) *detail = counts.dump();
+    if (detail) *detail = counts.dump() + (learned.empty() ? "" : "; tool calls: " + learned);
     return Outcome::Saved;
 }
 

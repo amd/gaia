@@ -238,8 +238,12 @@ tool host runs it**:
   than two weeks into notes, learning procedures from work repeated across chats (skill
   synthesis, over the tool calls gaiacpp logs), then pruning. It runs once a run of gaiacpp, after the first
   memory-on turn's saves, stops for a chat turn like a save, and waits while the chat model
-  runs in the cloud, as gaiapy's does. **Still to come**, on the same host: recalling those
-  procedures in a turn and counting their outcomes, and lessons. Recall goes through the
+  runs in the cloud, as gaiapy's does. Also done: what a turn's tool calls taught
+  (`gaia/memory/tool_lessons`, replayed after the turn through gaiapy's own per-call
+  hooks: errors to avoid, retiring them once a call works, and workspace lessons from a
+  failure the turn worked around), and the turn's own failure list on later failed results
+  (`task_lessons`, native in gaiacpp's loop). **Still to come**, on the same host:
+  recalling those procedures in a turn and counting their outcomes. Recall goes through the
   host too, because the memory file doesn't record which embedder made its vectors, and
   matching them with another model finds nothing. A one-shot `gaia -p` run
   saves no facts yet.

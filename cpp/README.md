@@ -376,6 +376,7 @@ The public headers, and which ones are stable:
 | `gaia/speech.h` | Experimental | GAIA's local voice: Lemonade's Kokoro speech model, and the pieces that turn a reply from it into one WAV or MP3 file |
 | `gaia/speech_to_text.h` | Experimental | transcribe_media's engine: the port of gaiapy's gaia.audio.lemonade_asr |
 | `gaia/sse_parser.h` | Experimental | SSE (Server-Sent Events) parser for OpenAI-compatible streaming endpoints |
+| `gaia/task_lessons.h` | Experimental | A turn's failed tool calls, shown with each later failure: the port of gaiapy's TaskLessons |
 | `gaia/tool_draft.h` | Experimental | Live drafts of a tool call still being written by the model |
 | `gaia/tool_registry.h` | Stable | Tool registry for agent tools |
 | `gaia/transcript.h` | Experimental | A transcript's saved timings and the files written from them: the port of the timing and subtitle half of gaiapy's gaia.audio.transcript_analysis |

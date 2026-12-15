@@ -882,9 +882,21 @@
       "outcome": "port",
       "batch": "N"
     },
-    "memory: lessons from finished tasks (task_lessons)": {
-      "outcome": "port",
-      "batch": "N"
+    "memory: errors to avoid and workspace lessons from tool calls": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "src/gaia/toolhost/memory_host.py",
+        "text": "def learn_from_calls(self, params: Dict[str, Any]) -> Dict[str, Any]:"
+      },
+      "note": "gaiapy runs these as each call returns; gaiacpp queues the turn's calls (even a turn too short to read for facts) and the tool host replays them through gaiapy's own hooks after the turn. Their effect is on later sessions, so the timing doesn't change it. A lesson outside a project is keyed to the chat's folder, not the host's."
+    },
+    "a turn's failed calls shown with each later failure (task_lessons)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/src/task_lessons.cpp",
+        "text": "std::optional<std::vector<std::string>> TaskLessons::record("
+      },
+      "note": "Per turn, in the agent loop, not memory: each failed call is a lesson, and a later failed result carries the list as task_lessons, as gaiapy's does."
     },
     "memory: insights inferred across chats (inferred_insights)": {
       "outcome": "host",

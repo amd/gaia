@@ -478,3 +478,86 @@ def test_a_tidy_stopped_before_synthesis_does_not_start_it(db, tmp_path, monkeyp
     out = host.handle("gaia/memory/tidy", _turn(cancel_file=str(cancel_file)))
     assert out["cancelled"] is True
     assert ran == []
+
+
+def _rows(store, source):
+    return store._conn.execute(
+        "SELECT content, context FROM knowledge WHERE source = ?", (source,)
+    ).fetchall()
+
+
+def _calls_turn(folder, calls, **overrides):
+    return _turn(folder=str(folder), tool_calls=calls, **overrides)
+
+
+def _shell(command, result):
+    return {
+        "tool": "run_shell_command",
+        "arguments": {"command": command},
+        "result": json.dumps(result),
+    }
+
+
+_NO_PYTEST = {"status": "error", "error": "'pytest' is not recognized as a command"}
+_RAN = {"status": "success", "stdout": "3 passed", "return_code": 0}
+
+
+def test_a_failed_call_is_kept_as_an_error_and_retired_once_it_works(db, tmp_path):
+    host, store = _tidy_host()
+    turn = _calls_turn(tmp_path, [_shell("pytest -q", _NO_PYTEST)])
+    out = host.handle("gaia/memory/tool_lessons", turn)
+    assert out["replayed"] == 1
+    [(content, _)] = _rows(store, "error_auto")
+    assert content.startswith("run_shell_command: 'pytest' is not recognized")
+    host.handle(
+        "gaia/memory/tool_lessons",
+        _calls_turn(tmp_path, [_shell("pytest -q", _RAN)], session_id="chat-2"),
+    )
+    assert _rows(store, "error_auto") == []
+
+
+def test_a_failure_the_turn_worked_around_is_a_lesson_for_the_chats_folder(
+    db, tmp_path
+):
+    host, store = _tidy_host()
+    project = tmp_path / "project"
+    project.mkdir()
+    calls = [
+        _shell("pytest -q", _NO_PYTEST),
+        _shell("python -m pytest -q", _RAN),
+    ]
+    out = host.handle("gaia/memory/tool_lessons", _calls_turn(project, calls))
+    lessons = [r for r in _rows(store, memory_mod.LESSON_SOURCE)]
+    assert out["learned"] == 1
+    assert len(lessons) == 1
+    content, context = lessons[0]
+    assert "python -m pytest -q" in content
+    assert context == memory_mod.WORKSPACE_CONTEXT_PREFIX + str(project.resolve())
+
+
+def test_a_refused_call_teaches_nothing(db, tmp_path):
+    host, store = _tidy_host()
+    refused = {"status": "denied", "error": "The person declined.", "executed": False}
+    host.handle(
+        "gaia/memory/tool_lessons",
+        _calls_turn(tmp_path, [_shell("pytest -q", refused)]),
+    )
+    assert _rows(store, "error_auto") == []
+
+
+def test_calls_from_before_an_erase_are_not_kept(db, tmp_path):
+    host, store = _tidy_host()
+    before = store.erase_count()
+    store.clear_all()
+    out = host.handle(
+        "gaia/memory/tool_lessons",
+        _calls_turn(tmp_path, [_shell("pytest -q", _NO_PYTEST)], erase_count=before),
+    )
+    assert out["replayed"] == 0
+    assert _rows(store, "error_auto") == []
+
+
+def test_a_call_list_that_is_not_one_is_refused(db, tmp_path):
+    host, _ = _tidy_host()
+    with pytest.raises(Exception, match="tool_calls must be a list"):
+        host.handle("gaia/memory/tool_lessons", _calls_turn(tmp_path, {"tool": "x"}))
