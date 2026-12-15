@@ -4452,6 +4452,23 @@ TEST(RepeatedReads, AListingAfterACdToAnotherFolderRuns) {
     EXPECT_EQ(r["result"], "listed both");
 }
 
+// Polling a server or a growing log repeats a command on purpose.
+TEST(RepeatedReads, ACommandThatWaitsRunsEachTime) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("1", "bash_execute", R"({"command":"sleep 2 && ls"})"));
+    mock.pushResponse(call("2", "bash_execute", R"({"command":"sleep 2 && ls"})"));
+    mock.pushResponse(call("3", "bash_execute", R"({"command":"sleep 2 && ls"})"));
+    mock.pushResponse(answer("the file appeared"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 20;
+    RepeatAgent agent(cfg);
+    agent.initForTest();
+
+    json r = agent.processQuery("wait for the file");
+    EXPECT_EQ(refusals(mock), 0);
+    EXPECT_EQ(r["result"], "the file appeared");
+}
+
 TEST(RepeatedReads, AFailedReadMayBeTriedAgain) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("1", "file_read", R"({"path":"missing.txt"})"));

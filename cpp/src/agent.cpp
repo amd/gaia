@@ -3154,7 +3154,12 @@ bool repeatableRead(const ToolInfo* tool, const std::string& name, const json& a
         "transcribe_audio", "web_fetch", "web_search",
     };
     if (kStable.count(name)) return true;
-    return name == "bash_execute" && onlyReads(tool, name, args);
+    if (name != "bash_execute" || !onlyReads(tool, name, args)) return false;
+    // Waiting on something (a server coming up, a log growing) repeats on purpose.
+    static const std::regex waits(R"(\b(?:sleep|Start-Sleep|until|while|watch|curl|wget|ping|tail|timeout)\b)",
+                                  std::regex::icase);
+    const auto command = args.find("command");
+    return command == args.end() || !command->is_string() || !std::regex_search(command->get<std::string>(), waits);
 }
 
 std::string repeatedReadNote(const std::string& toolName) {
