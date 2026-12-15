@@ -584,7 +584,7 @@ describe('Permission mode', () => {
             );
             const group = await screen.findByRole('radiogroup', { name: /Permission/ });
             const buttons = within(group).getAllByRole('radio');
-            expect(buttons).toHaveLength(2);
+            expect(buttons).toHaveLength(3);
             for (const btn of buttons) {
                 expect(getComputedStyle(btn).whiteSpace).toBe('nowrap');
                 const gloss = btn.querySelector('.i18n-gloss');

@@ -25,10 +25,11 @@ from starlette.background import BackgroundTask
 
 from gaia.agents.base.tool_grants import grant_scope
 from gaia.browser.picked import page_elements_json, with_page_elements
+from gaia.ui.event_narration import grant_phrase
 
 from .. import answer_retry, followups
 from .. import permissions as session_permissions
-from .. import session_environment
+from .. import saved_grants, session_environment
 from .._chat_helpers import (
     _set_provisional_title,
     _spawn_background,
@@ -361,22 +362,26 @@ class ToolConfirmRequest(BaseModel):
     """Request body for the tool confirmation endpoint.
 
     ``always`` answers "allow" and grants this exact invocation for the rest of
-    the chat (see ``gaia.agents.base.tool_grants``). ``confirm_id`` echoes the
-    prompt being answered, so a late click cannot approve a newer prompt.
+    the chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the
+    grant is kept for every chat, across restarts, instead
+    (``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being
+    answered, so a late click cannot approve a newer prompt.
     """
 
     session_id: str
     approved: bool
     always: bool = False
+    everywhere: bool = False
     confirm_id: Optional[str] = None
 
 
 @router.post("/api/chat/confirm-tool")
-async def confirm_tool(request: ToolConfirmRequest):
+async def confirm_tool(request: ToolConfirmRequest, http_request: Request):
     """Answer the tool confirmation the agent is blocked on.
 
     The agent waits in ``SSEOutputHandler.confirm_tool_execution()`` until this
-    endpoint resolves it with allow once, always allow in this chat, or deny.
+    endpoint resolves it with allow once, always allow (in this chat, or in
+    every chat), or deny.
     """
     from .._chat_helpers import _active_sse_handlers
 
@@ -387,6 +392,9 @@ async def confirm_tool(request: ToolConfirmRequest):
         status_code=409,
         detail="That permission prompt is no longer waiting for an answer.",
     )
+    if request.everywhere and request.always and request.approved:
+        # A rule for every chat is kept on this PC, so it is made only here.
+        require_local_pc(http_request)
     if handler.relay_confirmation_pending():
         return await _confirm_relayed_tool(handler, request, stale)
     always = request.always and request.approved
@@ -394,10 +402,19 @@ async def confirm_tool(request: ToolConfirmRequest):
         live_id = handler._confirm_id
         pending_tool = handler._confirm_tool if always else None
         pending_args = (handler._confirm_args or {}) if always else {}
+        once_only = handler._confirm_once_only
     if always:
         # A late click must not grant whatever prompt replaced the one it answered.
         if request.confirm_id is not None and request.confirm_id != live_id:
             raise stale
+        if once_only:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "You declined this call before, so it can only be allowed "
+                    "once or denied."
+                ),
+            )
         if not pending_tool or grant_scope(pending_tool, pending_args) is None:
             raise HTTPException(
                 status_code=409,
@@ -406,21 +423,87 @@ async def confirm_tool(request: ToolConfirmRequest):
                     "answer it with allow once or deny."
                 ),
             )
+    everywhere = always and request.everywhere
+    undo_id = None
+    if everywhere:
+        scope = grant_scope(pending_tool, pending_args)
+        # Saved before the answer goes out: a save that fails leaves the prompt up.
+        undo_id = await asyncio.to_thread(
+            _save_everywhere,
+            pending_tool,
+            scope.label,
+            scope.phrase or grant_phrase(pending_tool, scope.subject) or scope.label,
+            scope.keys,
+        )
     delivered = handler.resolve_tool_confirmation(
         request.approved, always=always, confirm_id=request.confirm_id
     )
     if not delivered:
+        if undo_id is not None:
+            # A prompt that expired meanwhile must not leave a grant behind.
+            await asyncio.to_thread(_forget_saved, undo_id)
         raise stale
+    if everywhere:
+        # Other chats get it only once this answer is in.
+        session_permissions.saved_grants_changed(added=set(scope.keys))
     run = run_manager.get(request.session_id)
     if run is not None:
         run.resolve_permission(request.confirm_id or live_id, approved=request.approved)
     granted = None
-    if always:
+    if everywhere:
+        granted = scope.label
+    elif always:
         # Only now: a prompt that expired meanwhile must not leave a grant behind.
         granted = session_permissions.for_session(request.session_id).grant(
             pending_tool, pending_args
         )
-    return {"status": "ok", "approved": request.approved, "granted": granted}
+    result = {"status": "ok", "approved": request.approved, "granted": granted}
+    if everywhere:
+        result["everywhere"] = True
+    return result
+
+
+def _save_everywhere(tool: str, scope: str, label: str, keys=()) -> Optional[str]:
+    """Keep a grant for every chat, or raise 500.
+
+    Returns the id to undo with when the prompt turns out stale, or None when
+    it was saved already, so undoing never removes an earlier answer. Running
+    turns are told by the caller, once the answer is delivered.
+    """
+    from gaia.automations.files import StateFileError
+
+    try:
+        gid, created = saved_grants.save(tool, scope, label, keys)
+    except (StateFileError, OSError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Couldn't save this for every chat ({exc}), so nothing was "
+                "answered. Allow it for this chat or once instead, and check "
+                f"that {saved_grants.store_path()} can be written."
+            ),
+        ) from exc
+    return gid if created else None
+
+
+def _forget_saved(gid: str) -> None:
+    """Take back a grant saved for a prompt that closed first, or raise 500."""
+    from gaia.automations.files import StateFileError
+
+    try:
+        removed = saved_grants.remove(gid)
+    except (StateFileError, OSError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "That prompt closed before your answer reached it, and the rule "
+                f"saved for every chat couldn't be taken back ({exc}). Remove it "
+                "in Settings › Permissions."
+            ),
+        ) from exc
+    session_permissions.saved_grants_changed(
+        removed={k for row in removed for k in row["keys"]}
+    )
 
 
 async def _confirm_relayed_tool(
@@ -450,6 +533,16 @@ async def _confirm_relayed_tool(
         )
     proxy = handler.active_relay_proxy
     path_access = handler.relay_path_access(request.confirm_id)
+    everywhere = always and request.everywhere
+    undo_id = None
+    if everywhere:
+        call = handler.relay_saved_grant(request.confirm_id)
+        if call is None:
+            raise stale
+        # Saved here, not in the agent's session, so this chat answers once
+        # and every chat's later prompt for the same call is answered for it.
+        undo_id = await run_in_threadpool(_save_everywhere, *call)
+        always = False
     try:
         # Off the event loop: this is an HTTP round trip to the sidecar.
         delivered = await run_in_threadpool(
@@ -459,11 +552,20 @@ async def _confirm_relayed_tool(
             always,
         )
     except SidecarError as exc:
+        if undo_id is not None:
+            await run_in_threadpool(_forget_saved, undo_id)
         raise HTTPException(
             status_code=409, detail=f"Could not deliver the decision: {exc}"
         ) from exc
     if not delivered:
+        if undo_id is not None:
+            await run_in_threadpool(_forget_saved, undo_id)
         raise stale
+    if everywhere:
+        run = run_manager.get(request.session_id)
+        if run is not None:
+            run.resolve_permission(request.confirm_id, approved=True)
+        return {"status": "ok", "approved": True, "granted": scope, "everywhere": True}
     run = run_manager.get(request.session_id)
     if run is not None:
         run.resolve_permission(request.confirm_id, approved=request.approved)
@@ -489,7 +591,8 @@ async def _confirm_relayed_tool(
 
 
 class PermissionModeRequest(BaseModel):
-    """``ask`` prompts for every gated tool; ``full_access`` runs them unasked."""
+    """``ask`` prompts for every gated tool; ``auto`` lets GAIA decide which
+    need asking; ``full_access`` runs them all unasked."""
 
     mode: str
 
@@ -512,9 +615,12 @@ def _require_session(db: ChatDatabase, session_id: str) -> None:
 
 @router.get("/api/chat/permissions")
 async def list_permissions():
-    """Every chat with full access on or "always allow" grants, for Settings.
+    """Every chat not in ask, or with "always allow" grants, for Settings.
 
-    ``default_mode`` is the mode a new chat starts in (``full_access`` in config).
+    ``default_mode`` is the mode a new chat starts in (``full_access``, else
+    ``auto_mode``, in config).
+    ``saved`` lists the grants kept for every chat; an unreadable file is a 500
+    that names it, never an empty list.
     """
     return {
         "default_mode": session_permissions.default_mode(),
@@ -523,16 +629,56 @@ async def list_permissions():
             for sid, p in session_permissions.all_sessions().items()
             if p.grants() or p.mode != session_permissions.MODE_ASK
         ],
+        "saved": await asyncio.to_thread(_saved_view),
     }
+
+
+def _saved_view() -> list:
+    from gaia.automations.files import StateFileError
+
+    try:
+        rows = saved_grants.saved()
+    except StateFileError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return [{"key": r["key"], "label": r["label"], "at": r["at"]} for r in rows]
+
+
+@router.delete("/api/chat/permissions/saved")
+async def remove_saved_grants(key: Optional[str] = None):
+    """Remove one grant kept for every chat (``?key=``), or all of them.
+
+    Takes effect on the next gated call, in turns already running too.
+    """
+    from gaia.automations.files import StateFileError
+
+    try:
+        removed = await asyncio.to_thread(saved_grants.remove, key)
+    except (StateFileError, OSError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Couldn't remove it ({exc}), so it is still allowed. Check that "
+                f"{saved_grants.store_path()} can be written, or delete that file "
+                "to remove every one."
+            ),
+        ) from exc
+    if key is not None and not removed:
+        raise HTTPException(status_code=404, detail=f"Nothing saved as {key!r}.")
+    session_permissions.saved_grants_changed(
+        removed={k for row in removed for k in row["keys"]}
+    )
+    return {"saved": await asyncio.to_thread(_saved_view)}
 
 
 @router.put("/api/chat/permissions", dependencies=[Depends(require_local_pc)])
 async def set_default_permission_mode(body: PermissionModeRequest):
-    """Set the mode new chats start in: ``full_access`` in ``~/.gaia/config.json``.
+    """Set the mode new chats start in: ``full_access`` and ``auto_mode`` in
+    ``~/.gaia/config.json``.
 
-    The same key the TUI's ``/full-access always`` writes. Chats already open
-    keep the mode they have. A paired phone can't change it: it would apply
-    to every future chat on the PC, the TUI's included.
+    ``full_access`` is the key the TUI's ``/full-access always`` writes; the TUI
+    has no Auto and starts in ask. Chats already open keep the mode they have.
+    A paired phone can't change it: it would apply to every future chat on the
+    PC, the TUI's included.
     """
     if body.mode not in session_permissions.MODES:
         raise HTTPException(
@@ -542,9 +688,11 @@ async def set_default_permission_mode(body: PermissionModeRequest):
 
     try:
         await asyncio.to_thread(
-            GaiaConfig.save_key,
-            "full_access",
-            body.mode == session_permissions.MODE_FULL_ACCESS,
+            GaiaConfig.save_keys,
+            {
+                "full_access": body.mode == session_permissions.MODE_FULL_ACCESS,
+                "auto_mode": body.mode == session_permissions.MODE_AUTO,
+            },
         )
     except (GaiaConfigError, OSError) as exc:
         raise HTTPException(
@@ -565,25 +713,25 @@ async def get_permissions(session_id: str, db: ChatDatabase = Depends(get_db)):
 async def set_permission_mode(
     session_id: str, body: PermissionModeRequest, db: ChatDatabase = Depends(get_db)
 ):
-    """Switch between ask and full access; applies to the next gated tool."""
+    """Switch between ask, auto and full access; applies to the next gated tool."""
     _require_session(db, session_id)
     try:
         session_permissions.for_session(session_id).set_mode(body.mode)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    await _sync_relayed_mode(
-        session_id, body.mode == session_permissions.MODE_FULL_ACCESS
-    )
+    await _sync_relayed_mode(session_id, body.mode)
     return _permissions_view(session_id)
 
 
-async def _sync_relayed_mode(session_id: str, enabled: bool) -> None:
+async def _sync_relayed_mode(session_id: str, mode: str) -> None:
     """Carry a mode switch to the sidecar session of a relayed run in flight.
 
-    The next turn sets the mode before it starts either way. If this switch
-    can't reach the sidecar and was to Ask, the run is stopped: it can't be
-    left running with full access the user just turned off.
+    The sidecar only knows full access on or off: in Auto it asks, and the
+    relay decides. The next turn sets the mode before it starts either way. If
+    a switch away from full access can't reach the sidecar, the run is
+    stopped: it can't be left running with full access the user turned off.
     """
+    enabled = mode == session_permissions.MODE_FULL_ACCESS
     from starlette.concurrency import run_in_threadpool
 
     from gaia.daemon.sidecars.errors import SidecarError
@@ -604,7 +752,8 @@ async def _sync_relayed_mode(session_id: str, enabled: bool) -> None:
             raise HTTPException(
                 status_code=502,
                 detail=(
-                    f"Ask is saved, but the running agent couldn't be told ({exc}), "
+                    f"{'Auto' if mode == session_permissions.MODE_AUTO else 'Ask'} "
+                    f"is saved, but the running agent couldn't be told ({exc}), "
                     "so its turn was stopped. Send the message again."
                 ),
             ) from exc

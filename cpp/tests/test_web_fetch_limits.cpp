@@ -396,6 +396,42 @@ TEST(WebSearchRateLimit, ALongRetryAfterIsNotWaitedForOrRetried) {
     EXPECT_FALSE(has(r.value("error", ""), "short wait")) << r.dump();
 }
 
+TEST(WebSearchRateLimit, AfterASearchIsTurnedAwayTheProviderIsLeftAlone) {
+    WebTools::resetSearchCooldownsForTests();
+    RateLimitedSearch s(100, "0");
+    AllowPrivateFetch allow;
+    const std::string endpoint = "http" + s.at("/s");
+    const json first = search(endpoint);
+    ASSERT_EQ(first.value("search_unavailable", false), true) << first.dump();
+    EXPECT_EQ(first.value("retry_after_seconds", 0), 60) << first.dump();
+    EXPECT_TRUE(has(first.value("error", ""), "will not search again for about 60 seconds")) << first.dump();
+    const int sent = s.served.load();
+
+    const auto started = std::chrono::steady_clock::now();
+    const json again = search(endpoint);
+    EXPECT_LT(secondsSince(started), 0.5);
+    EXPECT_EQ(s.served.load(), sent) << "a search during the block must not reach the provider";
+    EXPECT_EQ(again.value("search_unavailable", false), true) << again.dump();
+    EXPECT_GT(again.value("retry_after_seconds", 0), 0) << again.dump();
+    EXPECT_TRUE(has(again.value("error", ""), "Do not call web_search again now")) << again.dump();
+
+    WebTools::resetSearchCooldownsForTests();
+    search(endpoint);
+    EXPECT_GT(s.served.load(), sent) << "once the wait is over the provider is asked again";
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchRateLimit, ABlockOnOneProviderLeavesAnotherAlone) {
+    WebTools::resetSearchCooldownsForTests();
+    RateLimitedSearch blocked(100, "0");
+    RateLimitedSearch fine(0, "");
+    AllowPrivateFetch allow;
+    search("http" + blocked.at("/s"));
+    const json r = search("http" + fine.at("/s"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    WebTools::resetSearchCooldownsForTests();
+}
+
 TEST(WebSearchRateLimit, StopDuringTheWaitEndsTheSearchPromptly) {
     RateLimitedSearch s(100, "5");
     AllowPrivateFetch allow;

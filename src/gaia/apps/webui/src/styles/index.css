@@ -91,6 +91,8 @@
     --accent-green-dim: rgba(41, 109, 50, 0.08);
     --accent-yellow: #845600;
     --accent-yellow-dim: rgba(132, 86, 0, 0.08);
+    --accent-orange: #A23F00;
+    --accent-orange-dim: rgba(162, 63, 0, 0.09);
     --accent-blue: #1A5DBA;
     --accent-blue-dim: rgba(26, 93, 186, 0.08);
     --accent-cyan: #0D677E;
@@ -242,6 +244,8 @@
     --accent-green-dim: rgba(92, 201, 110, 0.14);
     --accent-yellow: #E5B567;
     --accent-yellow-dim: rgba(229, 181, 103, 0.14);
+    --accent-orange: #F59A57;
+    --accent-orange-dim: rgba(245, 154, 87, 0.16);
     --accent-blue: #6FB4FF;
     --accent-blue-dim: rgba(111, 180, 255, 0.14);
     --accent-cyan: #45C8DE;

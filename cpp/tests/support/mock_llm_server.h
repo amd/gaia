@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -91,6 +92,12 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         QueuedResponse qr; qr.body = body; qr.status = status; responseQueue_.push_back(std::move(qr));
     }
+    /// Overload 2b: explicit status code and Retry-After header.
+    void pushResponse(const std::string& body, int status, const std::string& retryAfter) {
+        std::lock_guard<std::mutex> lk(mu_);
+        QueuedResponse qr; qr.body = body; qr.status = status; qr.retryAfter = retryAfter;
+        responseQueue_.push_back(std::move(qr));
+    }
 
     /// Overload 3: answer after `delayMs`, as a server does that worked on the reply first.
     void pushDelayedResponse(const std::string& body, int status, int delayMs) {
@@ -143,6 +150,12 @@ public:
         sseQueue_.push_back(kSseErrorTag + std::to_string(status) + "\n" + body);
     }
 
+    /// Answer each request the queue leaves unanswered with `fn(requestBody)`: a scripted model.
+    void setResponder(std::function<std::string(const std::string&)> fn) {
+        std::lock_guard<std::mutex> lk(mu_);
+        responder_ = std::move(fn);
+    }
+
     void clearQueue() {
         std::lock_guard<std::mutex> lk(mu_);
         responseQueue_.clear();
@@ -153,6 +166,8 @@ public:
     /// Number of POSTs to /api/v1/load seen so far.
     int loadRequestCount() const { return loadCount_.load(); }
 
+    /// Number of POSTs to /api/v1/unload seen so far.
+    int unloadRequestCount() const { return unloadCount_.load(); }
     /// Number of GETs to /test/slow that have reached the server so far.
     int slowRequestCount() const { return slowCount_.load(); }
 
@@ -229,6 +244,7 @@ private:
         std::string body;
         int status = 200;
         int delayMs = 0;  // how long the handler waits before answering
+        std::string retryAfter;              // Retry-After header when not empty
         std::shared_future<void> releaseHold; // when valid(), handler waits
     };
 
@@ -255,7 +271,16 @@ private:
             res.status = loadStatus_.load();
             std::lock_guard<std::mutex> lk(mu_);
             receivedLoadBodies_.push_back(req.body);
+            if (res.status == 200) reportModelLoaded_ = true;
             res.set_content(res.status == 200 ? kLoadOk : loadError_, "application/json");
+        });
+
+        server_->Post("/api/v1/unload", [this](const httplib::Request&, httplib::Response& res) {
+            ++unloadCount_;
+            std::lock_guard<std::mutex> lk(mu_);
+            reportModelLoaded_ = false;
+            health_.clear();
+            res.set_content(R"({"status":"ok"})", "application/json");
         });
 
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
@@ -325,6 +350,7 @@ private:
                           }
 
                           QueuedResponse qr;
+                          std::function<std::string(const std::string&)> responder;
                           {
                               std::lock_guard<std::mutex> lk(mu_);
                               if (!responseQueue_.empty()) {
@@ -333,8 +359,10 @@ private:
                               } else {
                                   qr.body = kDefaultAnswer;
                                   qr.status = 200;
+                                  responder = responder_;
                               }
                           }
+                          if (responder) qr.body = responder(req.body);
                           if (qr.releaseHold.valid()) {
                               qr.releaseHold.wait();
                           }
@@ -342,6 +370,7 @@ private:
                               std::this_thread::sleep_for(std::chrono::milliseconds(qr.delayMs));
                           }
                           res.status = qr.status;
+                          if (!qr.retryAfter.empty()) res.set_header("Retry-After", qr.retryAfter);
                           res.set_content(qr.body, "application/json");
                       });
 
@@ -477,6 +506,7 @@ private:
     mutable std::mutex mu_;
     std::deque<QueuedResponse> responseQueue_;
     std::deque<std::string> sseQueue_;
+    std::function<std::string(const std::string&)> responder_;
     std::vector<std::string> receivedLoadBodies_;
     std::vector<std::string> receivedBodies_;
     std::vector<std::string> receivedAuth_;
@@ -485,6 +515,7 @@ private:
     std::vector<std::string> receivedHealthAuth_;
     std::atomic<int> requestCount_{0};
     std::atomic<int> loadCount_{0};
+    std::atomic<int> unloadCount_{0};
     std::atomic<int> slowCount_{0};
     std::atomic<bool> sseStreaming_{false};
 };

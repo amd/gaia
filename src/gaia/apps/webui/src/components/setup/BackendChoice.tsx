@@ -16,6 +16,8 @@ import { cantRunHere, catalogOf, isNpu, pickChat, recommendedSelection, type Sel
 export async function applyTestedBackend(): Promise<void> {
     const server = await api.getModelServer();
     if (!server.reachable) return;
+    // A saved untested backend is the user's to keep even if Experimental backends is later turned off.
+    if (server.preferred_backend_tested === false) return;
     const vulkan = (server.available_backends ?? []).some((b) => b.name === 'vulkan');
     if (vulkan && (server.preferred_backend ?? server.default_backend) !== 'vulkan') {
         await api.setModelServerBackend('vulkan');

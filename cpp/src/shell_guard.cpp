@@ -907,8 +907,8 @@ private:
         const auto mine = env_.find(name);
         if (mine != env_.end()) return {{mine->second}, false};
         // Not set anywhere this check can see: the shell or the command may give it a value.
-        const char* inherited = std::getenv(name.c_str());
-        return inherited ? Value{{inherited}, false} : Value{{}, true};
+        std::string inherited;
+        return readEnvVar(name.c_str(), inherited) ? Value{{inherited}, false} : Value{{}, true};
     }
 
     // True when evaluating arithmetic text could run a command: a substitution in it, or in a variable it names.
@@ -926,7 +926,7 @@ private:
                 values = it->second.values;
             } else if (exported != env_.end()) {
                 values.push_back(exported->second);
-            } else if (const char* inherited = std::getenv(text.substr(i, end - i).c_str())) {
+            } else if (std::string inherited; readEnvVar(text.substr(i, end - i).c_str(), inherited)) {
                 values.push_back(inherited);
             }
             for (const auto& v : values) {
@@ -1273,7 +1273,9 @@ private:
         }
         const std::string target = operands[0].text();
         // Unset is the usual case, and then `cd name` means the folder here.
-        const bool cdPathSet = st.vars.count("CDPATH") || env_.count("CDPATH") || std::getenv("CDPATH") != nullptr;
+        std::string inheritedCdPath;
+        const bool cdPathSet =
+            st.vars.count("CDPATH") || env_.count("CDPATH") || readEnvVar("CDPATH", inheritedCdPath);
         const Value cdPath = cdPathSet ? lookup("CDPATH", st) : Value{{""}, false};
         const bool searched = cdPath.unknown || (!cdPath.values.empty() && !cdPath.values[0].empty());
         if (operands.size() > 1 || operands[0].unknown || target == "-" ||

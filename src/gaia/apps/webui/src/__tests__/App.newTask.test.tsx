@@ -18,7 +18,7 @@ import * as memoryApi from '../services/memoryApi';
 import * as scheduleApi from '../services/scheduleApi';
 import { NEW_CHAT_RESEARCH, researchOn, useChatStore } from '../stores/chatStore';
 import { useModelStore } from '../stores/modelStore';
-import type { Session, SetupCheck, StartCard } from '../types';
+import type { PermissionMode, Session, SetupCheck, StartCard } from '../types';
 import { AGENT_PROGRAMS } from '../test/setupApiMocks';
 
 const mocked = vi.mocked(api);
@@ -321,9 +321,9 @@ describe('a new chat', () => {
 });
 
 describe('the Settings default for new chats, without a reload', () => {
-    const TOGGLE = 'Start new chats in full access';
+    const CHOICE = { ask: 'Ask', auto: 'Auto', full_access: 'Full access' } as const;
 
-    function backendDefault(mode: 'ask' | 'full_access') {
+    function backendDefault(mode: PermissionMode) {
         mocked.listAllPermissions.mockResolvedValue({ default_mode: mode, sessions: [] });
     }
 
@@ -334,13 +334,13 @@ describe('the Settings default for new chats, without a reload', () => {
         });
     });
 
-    async function flipInSettings(confirm: boolean) {
+    async function chooseInSettings(mode: PermissionMode) {
         act(() => useChatStore.getState().openSettings('permissions'));
-        const toggle = await screen.findByRole('checkbox', { name: TOGGLE });
-        await waitFor(() => expect(toggle).toBeEnabled());
+        const choice = await screen.findByRole('radio', { name: CHOICE[mode] });
+        await waitFor(() => expect(choice).toBeEnabled());
         const before = mocked.listAllPermissions.mock.calls.length;
-        await userEvent.click(toggle);
-        if (confirm) await userEvent.click(screen.getByRole('button', { name: 'Turn on full access for new chats' }));
+        await userEvent.click(choice);
+        if (mode === 'full_access') await userEvent.click(screen.getByRole('button', { name: 'Turn on full access for new chats' }));
         await waitFor(() => expect(mocked.listAllPermissions.mock.calls.length).toBeGreaterThan(before));
         act(() => useChatStore.getState().closeSettings());
     }
@@ -350,18 +350,28 @@ describe('the Settings default for new chats, without a reload', () => {
         render(<App />);
         await waitFor(() => expect(useChatStore.getState().draftPermissionMode).toBe('full_access'));
 
-        await flipInSettings(false);
+        await chooseInSettings('ask');
         await sendFirstMessage('go');
 
         await waitFor(() => expect(mocked.setPermissionMode).toHaveBeenCalledWith('sess-new-0001', 'ask'));
         expect(mocked.setPermissionMode).not.toHaveBeenCalledWith('sess-new-0001', 'full_access');
     });
 
+    it('choosing Auto makes the next new chat start in auto', async () => {
+        render(<App />);
+        await waitFor(() => expect(useChatStore.getState().defaultPermissionModeKnown).toBe(true));
+
+        await chooseInSettings('auto');
+        await sendFirstMessage('go');
+
+        await waitFor(() => expect(mocked.setPermissionMode).toHaveBeenCalledWith('sess-new-0001', 'auto'));
+    });
+
     it('turning it on makes the next new chat start in full access', async () => {
         render(<App />);
         await waitFor(() => expect(useChatStore.getState().defaultPermissionModeKnown).toBe(true));
 
-        await flipInSettings(true);
+        await chooseInSettings('full_access');
         await sendFirstMessage('go');
 
         await waitFor(() => expect(mocked.setPermissionMode).toHaveBeenCalledWith('sess-new-0001', 'full_access'));
@@ -372,7 +382,7 @@ describe('the Settings default for new chats, without a reload', () => {
         await waitFor(() => expect(useChatStore.getState().defaultPermissionModeKnown).toBe(true));
         act(() => useChatStore.getState().setDraftPermissionMode('ask'));
 
-        await flipInSettings(true);
+        await chooseInSettings('full_access');
         await sendFirstMessage('go');
 
         await waitFor(() => expect(mocked.setPermissionMode).toHaveBeenCalledWith('sess-new-0001', 'ask'));

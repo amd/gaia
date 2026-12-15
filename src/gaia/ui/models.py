@@ -161,6 +161,8 @@ class BackendOption(BaseModel):
 
     name: str
     state: str  # installed | installable | update_required
+    # False for one GAIA hasn't tested, offered only with Experimental backends on.
+    tested: bool = True
 
 
 class ModelServerInfo(BaseModel):
@@ -184,6 +186,10 @@ class ModelServerInfo(BaseModel):
     available_backends: List[BackendOption] = Field(default_factory=list)
     # The saved choice; None means Auto (Lemonade decides).
     preferred_backend: Optional[str] = None
+    # False when the saved choice is a backend GAIA hasn't tested.
+    preferred_backend_tested: bool = True
+    # Offer backends GAIA hasn't tested, and their models.
+    experimental_backends: bool = False
     # Set when /system-info could not be read; backends then show as unknown.
     system_info_error: Optional[str] = None
 
@@ -243,6 +249,12 @@ class ModelServerBackendRequest(BaseModel):
     """Choose the llama.cpp backend for chat models: ``auto`` or a backend name."""
 
     backend: str
+
+
+class ExperimentalBackendsRequest(BaseModel):
+    """Turn the Experimental backends switch on or off."""
+
+    enabled: bool
 
 
 # ── Tasks ──────────────────────────────────────────────────────────────────

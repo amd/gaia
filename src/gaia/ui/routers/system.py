@@ -40,6 +40,7 @@ from ..database import ChatDatabase
 from ..dependencies import get_db
 from ..models import (
     DownloadProgress,
+    ExperimentalBackendsRequest,
     InitTaskInfo,
     ModelServerBackendRequest,
     ModelServerInfo,
@@ -1854,6 +1855,7 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     """
     from gaia.config import GaiaConfig
     from gaia.credential_shapes import redact_url_userinfo
+    from gaia.llm.backend_support import llamacpp_backend_untested
     from gaia.llm.lemonade_client import (
         LemonadeClient,
         LemonadeClientError,
@@ -1861,7 +1863,8 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     )
     from gaia.llm.model_server_info import describe_model_server, server_owner
 
-    preferred = GaiaConfig.load().llamacpp_backend
+    config = GaiaConfig.load()
+    preferred = config.llamacpp_backend
     client = LemonadeClient(verbose=False)
     base_url = client.base_url
     owner = server_owner(base_url, gaia_lemonade_port())
@@ -1876,6 +1879,8 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
             base_url=shown,
             owner=owner,
             preferred_backend=preferred,
+            preferred_backend_tested=not llamacpp_backend_untested(preferred),
+            experimental_backends=config.experimental_backends,
         )
     system_info = None
     system_info_error = None
@@ -1892,6 +1897,7 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
         preferred_backend=preferred,
         is_cloud_model=cloud_model_provider,
         chat_model_id=custom_model or _default_model_name(),
+        experimental=config.experimental_backends,
     )
     return ModelServerInfo(**info, system_info_error=system_info_error)
 
@@ -1919,7 +1925,8 @@ async def set_model_server_backend(
 ):
     """Save the llama.cpp backend for chat models; it applies on the next load.
 
-    Only a backend GAIA has tested and Lemonade can run on this machine is accepted.
+    Only a backend this panel offers is accepted: one Lemonade can run on this
+    machine, and GAIA has tested unless Experimental backends is on.
     """
     from gaia.config import GaiaConfig, GaiaConfigError
 
@@ -1936,13 +1943,32 @@ async def set_model_server_backend(
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        f"llama.cpp's '{choice}' backend isn't one GAIA offers here: "
-                        f"it offers only backends it has tested that this machine "
-                        f"can run ({offered})."
+                        f"llama.cpp's '{choice}' backend isn't one GAIA offers here "
+                        f"({offered}). GAIA offers only backends this machine can "
+                        "run, and only ones it has tested unless Experimental "
+                        "backends is on."
                     ),
                 )
         await asyncio.to_thread(GaiaConfig.save_key, "llamacpp_backend", choice)
         return await asyncio.to_thread(_read_model_server, custom_model)
+    except GaiaConfigError as exc:
+        raise _config_http_error(exc) from exc
+
+
+@router.put("/api/system/model-server/experimental", response_model=ModelServerInfo)
+async def set_experimental_backends(
+    body: ExperimentalBackendsRequest, db: ChatDatabase = Depends(get_db)
+):
+    """Turn Experimental backends on or off; a backend already chosen stays chosen."""
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    try:
+        await asyncio.to_thread(
+            GaiaConfig.save_key, "experimental_backends", body.enabled
+        )
+        return await asyncio.to_thread(
+            _read_model_server, db.get_setting("custom_model")
+        )
     except GaiaConfigError as exc:
         raise _config_http_error(exc) from exc
 

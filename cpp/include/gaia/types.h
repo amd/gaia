@@ -222,22 +222,16 @@ inline std::string paramTypeToString(ToolParamType t) {
     return "unknown";
 }
 
-// Cross-platform environment variable helper.
-// On MSVC uses _dupenv_s (safe); on GCC/Clang (including MinGW) uses std::getenv.
+/// Read an environment variable as UTF-8. Returns false when it is unset, so a
+/// caller can tell unset from set-but-empty. On Windows the value is read wide
+/// and converted, since the narrow CRT environment is in the ANSI code page;
+/// unpaired UTF-16 surrogates become U+FFFD.
+GAIA_API bool readEnvVar(const char* name, std::string& value);
+
+/// The variable as UTF-8, or @p defaultValue when it is unset.
 inline std::string getEnvVar(const char* name, const std::string& defaultValue = "") {
-#ifdef _MSC_VER
-    char* value = nullptr;
-    size_t len = 0;
-    if (_dupenv_s(&value, &len, name) == 0 && value) {
-        std::string result(value);
-        free(value);
-        return result;
-    }
-    return defaultValue;
-#else
-    const char* value = std::getenv(name);
-    return value ? std::string(value) : defaultValue;
-#endif
+    std::string value;
+    return readEnvVar(name, value) ? value : defaultValue;
 }
 
 struct ToolParameter {
@@ -457,6 +451,10 @@ struct AgentConfig {
     int maxPlanIterations = 3;
     int maxConsecutiveRepeats = 4;
     int maxHistoryMessages = 40; // Max messages kept between processQuery() calls (0 = unlimited)
+    /// Once the history nears the window, fold its oldest turns into one summary
+    /// (gaia/history_summary.h) instead of dropping them. Only for a caller that
+    /// hands the agent the whole chat each turn, or keeps its history.
+    bool historyCompaction = false;
     int contextSize = 16384;    // LLM context window size in tokens (n_ctx)
     int maxTokens = 4096;       // Max tokens in LLM response
     /// Size maxTokens each turn from the window the model is loaded with
@@ -465,6 +463,17 @@ struct AgentConfig {
     /// The window the model is really loaded with, when larger than contextSize (or any
     /// size on the user's own server); 0 = unknown.
     int loadedContextSize = 0;
+    /// Evict old tool results from the request once it passes half the loaded window:
+    /// "off", "on", or "auto" (on for a local model; for a hosted one only when its
+    /// cached-input price makes a cache break pay). GAIA_CONTEXT_EVICTION wins.
+    std::string contextEviction = "auto";
+    /// The latest step's results always stay whole; the ones before, back this many steps,
+    /// while they fit a quarter of the window. GAIA_EVICT_KEEP wins.
+    int evictKeepSteps = 3;
+    /// Absolute overrides in tokens; 0 = half the window / 15% of it.
+    /// GAIA_EVICT_THRESHOLD and GAIA_EVICT_MIN_BATCH win.
+    long evictThresholdTokens = 0;
+    long evictMinBatchTokens = 0;
     /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
     /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
     bool usersServer = false;

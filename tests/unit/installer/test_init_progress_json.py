@@ -475,6 +475,7 @@ def test_setup_lists_models_when_the_store_is_unreadable(monkeypatch, tmp_path):
         str(tmp_path),
         [],
         [],
+        experimental=False,
     )
     qwen = next(e for e in catalog if e["id"] == "Qwen4-35B-A3B-GGUF")
     assert qwen["size_gb"] == 21.7 and qwen["partial"] is False

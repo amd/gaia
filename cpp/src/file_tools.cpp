@@ -4,6 +4,7 @@
 #include "gaia/file_tools.h"
 
 #include "path_utils.h"
+#include "settings.h"
 #include "sha256.h"
 #include "windows_name.h"
 
@@ -1428,7 +1429,7 @@ std::string writeBlockOf(const fs::path& p) {
             return "'" + p.u8string() + "' is GAIA's own configuration or permissions";
         }
     }
-    const std::string settings = paths::trim(paths::envValue("GAIACPP_CONFIG"));
+    const std::string settings = paths::trim(setting(Setting::GaiacppConfig));
     if (!settings.empty() && pathKey(fs::u8path(settings)) == target) {
         return "'" + p.u8string() + "' is gaiacpp's settings file";
     }
@@ -1470,12 +1471,11 @@ bool landsWhereCodeRuns(const fs::path& resolved) {
 namespace {
 fs::path homeFolder() {
 #ifdef _WIN32
-    const wchar_t* home = _wgetenv(L"USERPROFILE");
-    return home && *home ? fs::path(home) : fs::path();
+    const std::string home = getEnvVar("USERPROFILE");
 #else
-    const char* home = std::getenv("HOME");
-    return home && *home ? fs::u8path(home) : fs::path();
+    const std::string home = getEnvVar("HOME");
 #endif
+    return home.empty() ? fs::path() : fs::u8path(home);
 }
 
 bool hiddenPart(const fs::path& p) {

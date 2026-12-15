@@ -23,6 +23,7 @@ import {
     Check,
     File,
     ShieldAlert,
+    ShieldHalf,
     Brain,
     MessageCircleQuestionMark,
     Circle,
@@ -675,29 +676,40 @@ function isWarning(row: ActivityRow): boolean {
     return row.type === 'status' && row.success === false && !autoApprovalMode(row);
 }
 
-const AUTO_APPROVAL = /^(Full access|Accept edits) is on, so GAIA didn't ask first\.\s*(.*)$/s;
+const AUTO_APPROVAL = /^(Full access|Accept edits|Auto mode) is on, so GAIA didn't ask first\.\s*(.*)$/s;
 
 /** Which permission mode ran this call without asking, for the status the server sends before each one. */
-export function autoApprovalMode(row: ActivityRow | AgentStep): 'full' | 'edits' | null {
+export function autoApprovalMode(row: ActivityRow | AgentStep): 'full' | 'edits' | 'auto' | null {
     if (row.type !== 'status') return null;
     const m = AUTO_APPROVAL.exec(row.label);
-    return m ? (m[1] === 'Full access' ? 'full' : 'edits') : null;
+    if (!m) return null;
+    return m[1] === 'Full access' ? 'full' : m[1] === 'Auto mode' ? 'auto' : 'edits';
 }
 
-/** One chip for a group's calls Full access ran without asking, instead of a line before each. */
+/** One chip for a group's calls Full access or Auto ran without asking, instead of a line before each. */
 function AutoApprovedNote({ rows }: { rows: ActivityRow[] }) {
+    return (
+        <>
+            <AutoApprovedChip rows={rows} mode="full" />
+            <AutoApprovedChip rows={rows} mode="auto" />
+        </>
+    );
+}
+
+function AutoApprovedChip({ rows, mode }: { rows: ActivityRow[]; mode: 'full' | 'auto' }) {
     const t = useT();
-    const auto = rows.filter((r) => autoApprovalMode(r) === 'full');
-    if (auto.length === 0) return null;
+    const ran = rows.filter((r) => autoApprovalMode(r) === mode);
+    if (ran.length === 0) return null;
+    const full = mode === 'full';
     return (
         <QuietNote
             className="flow-auto-approved"
-            icon={<ShieldAlert size={12} aria-hidden="true" />}
-            label={t.plural('activity.autoApproved', auto.length)}
-            text={t('live.fullAccessAuto', { action: '' }).trim()}
+            icon={full ? <ShieldAlert size={12} aria-hidden="true" /> : <ShieldHalf size={12} aria-hidden="true" />}
+            label={t.plural(full ? 'activity.autoApproved' : 'activity.autoModeApproved', ran.length)}
+            text={t(full ? 'live.fullAccessAuto' : 'live.autoModeAuto', { action: '' }).trim()}
         >
             <ul>
-                {auto.map((r) => <li key={r.id}>{localizeNarration(t, AUTO_APPROVAL.exec(r.label)?.[2] ?? '')}</li>)}
+                {ran.map((r) => <li key={r.id}>{localizeNarration(t, AUTO_APPROVAL.exec(r.label)?.[2] ?? '')}</li>)}
             </ul>
         </QuietNote>
     );

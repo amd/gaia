@@ -173,6 +173,91 @@ TEST(AgentResilience, TransientFailureIsRetried) {
     EXPECT_EQ(mock.requestCount(), 2);
 }
 
+TEST(AgentResilience, A429RetryAfterIsHonouredAndCounted) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"slow down"})", 429, "0");
+    mock.pushResponse(answer("recovered"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> steps;
+    agent.setStepLogger([&steps](const json& step) { steps.push_back(step); });
+
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "recovered");
+    EXPECT_EQ(r["status"], "success");
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(r["llm_retries"], 1);
+    EXPECT_EQ(r["rate_limited"], 1);
+    ASSERT_FALSE(steps.empty());
+    EXPECT_EQ(steps[0]["kind"], "llm");
+    EXPECT_EQ(steps[0]["llm_retries"], 1);
+    EXPECT_EQ(steps[0]["rate_limited"], 1);
+}
+
+TEST(AgentResilience, A503RetryAfterIsRetriedButNotCountedAsRateLimited) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"busy"})", 503, "0");
+    mock.pushResponse(answer("recovered"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "recovered");
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(r["llm_retries"], 1);
+    EXPECT_EQ(r["rate_limited"], 0);
+}
+
+TEST(AgentResilience, ClosingAnswerRetriesAreCountedToo) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a": 1, "b": 2})"));
+    mock.pushResponse(R"({"error":"slow down"})", 429, "0");  // closing call
+    mock.pushResponse(answer("done"));                        // its retry
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 1;
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> steps;
+    agent.setStepLogger([&steps](const json& step) { steps.push_back(step); });
+
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "done");
+    EXPECT_EQ(r["status"], "incomplete") << "the step limit ended the turn";
+    EXPECT_EQ(mock.requestCount(), 3);
+    EXPECT_EQ(r["llm_retries"], 1);
+    EXPECT_EQ(r["rate_limited"], 1);
+    ASSERT_FALSE(steps.empty());
+    EXPECT_EQ(steps.back()["kind"], "llm") << "the closing call is the last line";
+    EXPECT_EQ(steps.back()["llm_retries"], 1);
+    EXPECT_EQ(steps.back()["rate_limited"], 1);
+}
+
+TEST(AgentResilience, Every429IsCountedEvenWhenTheRetriesRunOut) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"slow down"})", 429, "0");
+    mock.pushResponse(R"({"error":"slow down"})", 429, "0");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> steps;
+    agent.setStepLogger([&steps](const json& step) { steps.push_back(step); });
+
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(r["llm_retries"], 1);
+    EXPECT_EQ(r["rate_limited"], 2) << "the final 429 counts too";
+    ASSERT_FALSE(steps.empty());
+    EXPECT_EQ(steps.back()["kind"], "llm_error");
+    EXPECT_EQ(steps.back()["rate_limited"], 2);
+}
+
 TEST(AgentResilience, AnUnreadable200IsRetriedLikeAServerError) {
     // A gateway's HTML page, an empty body and a reply with no choices, each with HTTP 200.
     for (const char* garbage : {"<html><body>502 from the proxy</body></html>", "", R"({"id":"x","choices":[]})"}) {
@@ -2370,6 +2455,7 @@ TEST(AgentReasoningBudget, AThinkPastTheBudgetIsStoppedAndTheModelAskedToAct) {
     const std::string nudge = lastUserText(mock.receivedBodies()[1]);
     EXPECT_NE(nudge.find("Your reasoning ran past 1000 tokens"), std::string::npos) << nudge;
     EXPECT_NE(nudge.find("one tool call"), std::string::npos) << nudge;
+    EXPECT_LT(nudge.size(), 250u) << "the ask rides along with every later step: " << nudge;
 }
 
 TEST(AgentReasoningBudget, AThinkUnderTheBudgetOrNoBudgetIsLeftAlone) {
@@ -2431,6 +2517,36 @@ TEST(AgentReasoningBudget, ElevenStopsInARowEndTheTurnNamingTheBudget) {
         << "a budget under the 8192 floor is never raised: " << result;
     EXPECT_NE(result.find("--reasoning-budget"), std::string::npos) << result;
     EXPECT_EQ(mock.requestCount(), 11) << "asked again ten times, then stopped";
+}
+
+// A model that does one small thing between runaway thinks is stopped too: 25 a turn, whatever
+// steps are left (with --max-steps 0 and no time limit nothing else would end it).
+TEST(AgentReasoningBudget, ATurnEndsAfterTwentyFiveStopsEvenWithToolsBetween) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    for (int i = 0; i < 40; ++i) {
+        // A different call each time, so no loop is seen.
+        const std::string args = json({{"a", i}}).dump();
+        mock.pushSseStream(reasoningThen(20 * 1024, "LEAKED"));
+        mock.pushSseStream("data: " +
+                           delta({{"tool_calls", json::array({{{"index", 0}, {"id", "c" + std::to_string(i)}, {"type", "function"},
+                                                              {"function", {{"name", "add"}, {"arguments", args}}}}})}},
+                                 "tool_calls").dump() +
+                           "\n\ndata: [DONE]\n\n");
+    }
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.maxSteps = 1000;
+    cfg.reasoningBudget = 1000;
+    cfg.stepBudgetNotices = false;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    const std::string result = r["result"];
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(result.find("26 times this turn"), std::string::npos) << result;
+    EXPECT_EQ(mock.requestCount(), 51) << "26 stops, 25 tool calls between them";
 }
 
 // From the second runaway think in a row the budget drops to a quarter, at least 4096 tokens.
@@ -2526,7 +2642,7 @@ TEST(AgentReasoningBudget, AStoppedThinkIsHandedOnAndOnlyTheLatestIsKept) {
     EXPECT_NE(first[0].find("FIRST_DRAFT"), std::string::npos) << "the latest part of the think, with the draft";
     EXPECT_LE(first[0].size(), 16100u) << "its last part only";
     EXPECT_NE(lastUserText(bodies[1]).find("its last part is above"), std::string::npos) << lastUserText(bodies[1]);
-    EXPECT_NE(lastUserText(bodies[1]).find("write it now"), std::string::npos);
+    EXPECT_NE(lastUserText(bodies[1]).find("a file you were drafting can be written unfinished"), std::string::npos);
     const auto second = handedOnNotes(bodies[2]);
     ASSERT_EQ(second.size(), 1u) << "the earlier note and its ask are replaced, not piled up";
     EXPECT_NE(second[0].find("SECOND_DRAFT"), std::string::npos);
@@ -2760,6 +2876,8 @@ TEST(AgentReasoningBudget, AStoppedReplysTokensCountTowardUsage) {
     agent.initForTest();
     json r = agent.processQuery("go");
     EXPECT_GE(r["usage"].value("completion_tokens", 0), 1000) << r.dump();
+    // Its prompt was read in full before the stop: it counts too.
+    EXPECT_GT(r["usage"].value("prompt_tokens", 0), 0) << r.dump();
 }
 
 // ---- Unattended: check before finishing, and the task's time limit -----------------------------
@@ -2845,6 +2963,58 @@ TEST(AgentHeadlessChecks, AnAnswerWithNoWorkBeforeItIsNotSentBack) {
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("2+2?")["result"], "4");
     EXPECT_EQ(mock.requestCount(), 1);
+}
+
+// Reading tools and read-only commands, beside the test agent's own.
+class ReadingAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+
+protected:
+    void registerTools() override {
+        ResilienceAgent::registerTools();
+        toolRegistry().registerTool(
+            "file_read", "Read a file", [](const json&) -> json { return json{{"content", "three notes"}}; },
+            {{"path", ToolParamType::STRING, true, "Path"}});
+        ToolInfo look;
+        look.name = "look";
+        look.description = "A gated tool whose call here asks nothing, as a read-only shell command";
+        look.callback = [](const json&) -> json { return json{{"output", "a b c"}}; };
+        look.policy = ToolPolicy::CONFIRM;
+        look.needsConfirm = [](const json&) { return false; };
+        toolRegistry().registerTool(std::move(look));
+    }
+};
+
+// A summary or a research run changes nothing: its answer is not sent back to be checked.
+TEST(AgentHeadlessChecks, AnAnswerAfterOnlyReadingIsNotSentBack) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "file_read", R"({"path":"README.md"})"));
+    mock.pushResponse(call("c2", "look", "{}"));
+    mock.pushResponse(answerReply("A summary of the notes."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ReadingAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("summarize README.md")["result"], "A summary of the notes.");
+    EXPECT_EQ(mock.requestCount(), 3);
+}
+
+// Reading first doesn't excuse a change after it: that answer is still checked.
+TEST(AgentHeadlessChecks, AChangeAfterReadingIsStillChecked) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "file_read", R"({"path":"README.md"})"));
+    mock.pushResponse(call("c2", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(answerReply("Done and checked."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ReadingAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Done and checked.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(bodies[3].find("[Check before finishing]"), std::string::npos);
 }
 
 TEST(AgentHeadlessChecks, TheCheckIsAskedOnceOnly) {
@@ -3035,6 +3205,55 @@ TEST(AgentHeadlessChecks, RetriesThatRunOutOfTimeStopForTimeNotAsAnError) {
     EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << "the closing answer is kept: " << r.dump();
     EXPECT_EQ(mock.requestCount(), 2) << "no retry past the step's time, then the closing request";
     EXPECT_LT(took, 6.0);
+}
+
+// A step's retry wait is counted to the step's cutoff, not the hard limit: the first retry (2 s)
+// is made, and when it fails with about 2 s left before the closing reserve (25 s of 100), no 4 s
+// wait is slept, as the retry after it could not be sent and the sleep would only eat the closing
+// answer's time.
+TEST(AgentHeadlessChecks, AStepsRetryNeverSleepsIntoTheClosingReserve) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(answerReply("Closing: the parser is written; its tests were not run."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 5;
+    cfg.timeLimitSec = 100;
+    JumpAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 71));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = agent.processQuery("write the parser");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+    EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << r.dump();
+    EXPECT_EQ(mock.requestCount(), 3) << "the failed step, its one retry, then the closing request";
+    EXPECT_LT(took, 4.5) << "the 2 s wait, but no 4 s wait slept past the step's cutoff";
+}
+
+// A retry's wait is cut to a quarter of the step's time left: with about 10 s left before the
+// closing reserve, the second retry waits 2 s, not the 4 s of the plain backoff.
+TEST(AgentHeadlessChecks, ARetryWaitIsCutToAQuarterOfTheStepsTimeLeft) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(answerReply("Done: the parser is written."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.finalCheck = false;
+    cfg.llmRetries = 5;
+    cfg.timeLimitSec = 100;
+    JumpAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 63));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = agent.processQuery("write the parser");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << r.dump();
+    EXPECT_EQ(mock.requestCount(), 3) << "two failures, then the answer";
+    EXPECT_LT(took, 5.4) << "2 s then a cut wait of 2 s, not 2 s then 4 s";
+    EXPECT_GT(took, 3.9) << "both waits are still made, the second of 2 s";
 }
 
 // A tool's own deadline is cut to the time left less the closing answer's room (25 s, a quarter of

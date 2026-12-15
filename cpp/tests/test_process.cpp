@@ -1192,7 +1192,8 @@ TEST(FindProgramOnPathTest, FindsSystemProgramsAndNeverTheWorkingFolder) {
 TEST(BashToolsTest, EnvInspectNeverRunsProgramsPlantedInTheWorkingFolder) {
     namespace tfs = std::filesystem;
     const auto dir = plantedFolder("gaia-planted-env-inspect");
-    for (const char* program : {"bash.bat", "sh.bat", "systeminfo.bat", "findstr.bat", "where.bat", "git.bat"}) {
+    for (const char* program :
+         {"bash.bat", "sh.bat", "systeminfo.bat", "findstr.bat", "where.bat", "git.bat", "python.bat", "py.bat"}) {
         std::ofstream(dir / program) << "@echo PLANTED_PROGRAM_RAN\r\n";
     }
     const tfs::path before = tfs::current_path();
@@ -1207,3 +1208,12 @@ TEST(BashToolsTest, EnvInspectNeverRunsProgramsPlantedInTheWorkingFolder) {
     EXPECT_NE(result.value("os", "").find("OS Name"), std::string::npos) << result.dump();
 }
 #endif
+
+// The Python libraries for documents are listed, so the model needn't try imports in the shell.
+TEST(BashToolsTest, EnvInspectListsThePythonLibrariesForDocuments) {
+    const nlohmann::json python = BashTools::envInspect().callback(nlohmann::json::object())["python"];
+    ASSERT_TRUE(python.is_object()) << python.dump();
+    if (!python.value("found", false)) GTEST_SKIP() << "no Python on PATH";
+    ASSERT_TRUE(python.contains("installed") && python.contains("missing")) << python.dump();
+    EXPECT_EQ(python["installed"].size() + python["missing"].size(), 8u) << python.dump();
+}

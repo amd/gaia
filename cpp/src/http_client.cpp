@@ -205,12 +205,13 @@ std::string redactUrlCredentials(const std::string& url) {
 }
 
 HttpError::HttpError(const std::string& message, std::string url, int status, std::string body,
-                     bool certificateRejected)
+                     bool certificateRejected, std::string retryAfter)
     : std::runtime_error(message),
       url_(std::move(url)),
       status_(status),
       body_(std::move(body)),
-      certificateRejected_(certificateRejected) {}
+      certificateRejected_(certificateRejected),
+      retryAfter_(std::move(retryAfter)) {}
 
 // ---------------------------------------------------------------------------
 // Impl
@@ -504,7 +505,8 @@ struct HttpClient::Impl {
                                 (response.body.empty()
                                      ? std::string(" with an empty body")
                                      : ": " + truncateForError(response.body)),
-                            t.url, response.status, response.body);
+                            t.url, response.status, response.body, false,
+                            response.header("Retry-After"));
         }
         return response;
     }
@@ -636,7 +638,8 @@ HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders&
             if (!capped.ok() && !(redirect && config.returnRedirects)) {
                 throw HttpError("GET " + t.url + " returned HTTP " + std::to_string(capped.status) + ": " +
                                     truncateForError(capped.body),
-                                t.url, capped.status, capped.body);
+                                t.url, capped.status, capped.body, false,
+                                capped.header("Retry-After"));
             }
             return capped;
         }
@@ -662,16 +665,15 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
     applyTimeouts(cli, connectSec, readSec);
     cli.set_follow_location(false); // only GET follows redirects
     const auto started = std::chrono::steady_clock::now();
-    const auto elapsed = [&started] {
+    const auto elapsedSec = [&] {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     };
     if (limits.totalTimeoutSec <= 0 && limits.maxBytes == 0) {
         httplib::Result result = cli.Post(t.path, hdrs, body, contentType);
-        return finish("POST", t, result, connectSec, readSec, elapsed());
+        return finish("POST", t, result, connectSec, readSec, elapsedSec());
     }
 
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(limits.totalTimeoutSec);
+    const auto deadline = started + std::chrono::seconds(limits.totalTimeoutSec);
     std::string received;
     bool late = false;
     bool over = false;
@@ -707,7 +709,7 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
                         t.url);
     }
     if (result) result->body = std::move(received);
-    return finish("POST", t, result, connectSec, readSec, elapsed());
+    return finish("POST", t, result, connectSec, readSec, elapsedSec());
 }
 
 HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
@@ -816,10 +818,14 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
     }
 
     if (status < 200 || status >= 300) {
+        std::string retryAfter;
+        if (const auto it = findHeader(responseHeaders, "Retry-After"); it != responseHeaders.end()) {
+            retryAfter = it->second;
+        }
         throw HttpError("POST " + t.url + " returned HTTP " + std::to_string(status) +
                             (errorBody.empty() ? std::string(" with an empty body")
                                                : ": " + truncateForError(errorBody)),
-                        t.url, status, errorBody);
+                        t.url, status, errorBody, false, retryAfter);
     }
 
     HttpResponse response;

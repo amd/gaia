@@ -400,8 +400,11 @@ shows a short list of what's new and what's fixed, with a link to the full relea
 notes. It waits until nothing is running and no other window is open, and shows once
 per version, even with two windows open. A release candidate, a fresh install and
 going back to an older version show nothing; updating from a release candidate to its
-final shows the final's list. The list is in English. GAIA remembers the last version
-it ran in `~/.gaia/whats_new.json`, so this works in the browser too.
+final shows the final's list. An update that skipped releases lists each of them,
+newest first, up to three, with a link to the rest. The list is in English. GAIA
+remembers the last version it ran in `~/.gaia/whats_new.json`, so this works in the
+browser too, and the terminal app shares that record: whichever app starts first after
+an update shows the list, and the other doesn't repeat it.
 
 **Pinning:** after installing a specific version, GAIA stays on it and offers no
 updates. The Updates section shows "Pinned to vX.Y.Z"; click **Unpin** to resume.

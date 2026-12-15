@@ -780,6 +780,35 @@ def _title_model_for(session_model: str) -> Optional[str]:
     return title_model
 
 
+def _auto_reviewer(
+    db: ChatDatabase, session_id: str, latest_msg: str, model_id: Optional[str]
+):
+    """What decides this turn's gated calls while the chat is in Auto.
+
+    It checks with the model that would title the chat: the chat's own, never a
+    cloud model standing in for a local one.
+    """
+    from gaia.ui import session_environment
+    from gaia.ui.auto_mode import AutoReviewer, model_asker, user_messages_of
+
+    folders = session_environment.load(db, session_id)["folders"] or [
+        str(default_working_dir())
+    ]
+    check_model = _title_model_for(model_id) if model_id else None
+    return AutoReviewer(
+        folders=folders,
+        user_messages=user_messages_of(
+            db.get_messages(session_id, limit=-1), latest_msg
+        ),
+        ask_model=model_asker(check_model) if check_model else None,
+        no_model_reason=(
+            "Auto mode has no model it may use for this chat's checks: its model "
+            "is a safety classifier, and a local chat is never sent to a cloud "
+            "model to check it."
+        ),
+    )
+
+
 def _echoes_title_instruction(title: str) -> bool:
     """True when *title* is the title prompt's own instruction, not a title."""
     words = _WORD_RE.findall(title.lower())
@@ -3634,7 +3663,10 @@ def _dispatch_sidecar_query(
         relayed_turns is not None
         and bool(session_id)
         and session_id_supported(profile, handle.api_version)
-        and complete_turns_supported(profile, handle.api_version)
+        and (
+            complete_turns_supported(profile, handle.api_version)
+            or proxy.capabilities().get("turns_complete") is True
+        )
         and compaction_enabled()
     )
     context: list = []
@@ -5498,6 +5530,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         device = session.get("device")
         model_id, device_ctx = resolve_session_model(
             session, agent_type, custom_model, registry
+        )
+        sse_handler.auto_reviewer = await asyncio.to_thread(
+            _auto_reviewer, db, session_id, request.message, model_id
         )
         # Stop before a cloud turn once this month's spending reached the limit.
         refusal = spending.limit_refusal(db, model_id)

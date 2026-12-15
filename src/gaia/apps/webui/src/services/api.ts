@@ -48,6 +48,11 @@ export async function setModelServerBackend(backend: string): Promise<ModelServe
     return apiFetch<ModelServerInfo>('PUT', '/system/model-server/backend', { backend });
 }
 
+/** Offer backends GAIA hasn't tested, and their models, or stop offering them. */
+export async function setExperimentalBackends(enabled: boolean): Promise<ModelServerInfo> {
+    return apiFetch<ModelServerInfo>('PUT', '/system/model-server/experimental', { enabled });
+}
+
 // -- Settings ------------------------------------------------------------------
 
 export async function getSettings(): Promise<Settings> {

@@ -1063,8 +1063,8 @@ std::string expandMcpEnvVars(const std::string& value, const std::string& contex
             throw std::invalid_argument(context + " has an empty '${}' reference. "
                                         "Write it as ${VAR_NAME}.");
         }
-        const char* resolved = std::getenv(var.c_str());  // NOLINT(concurrency-mt-unsafe)
-        if (resolved == nullptr) {
+        std::string resolved;
+        if (!readEnvVar(var.c_str(), resolved)) {
             throw std::invalid_argument(
                 context + " references the environment variable " + var +
                 ", which is not set. Set " + var +

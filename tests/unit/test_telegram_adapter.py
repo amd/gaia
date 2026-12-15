@@ -869,3 +869,54 @@ async def test_indexing_an_upload_runs_off_the_event_loop(monkeypatch, tmp_path)
 )
 def test_a_document_keeps_a_safe_extension_so_rag_can_read_its_type(file_name, suffix):
     assert telegram_module._upload_suffix(file_name) == suffix
+
+
+def _reasoning_session(chunks, finish_reason):
+    """A real AgentSDK whose model streams *chunks* as Lemonade does."""
+    from unittest.mock import MagicMock, patch
+
+    from gaia.chat.sdk import AgentConfig, AgentSDK
+
+    client = MagicMock()
+    client.generate.side_effect = lambda *_a, **_k: iter(chunks)
+    client.get_last_usage.return_value = None
+    client.get_last_finish_reason.return_value = finish_reason
+    client.get_last_reasoning.return_value = None
+    with patch("gaia.chat.sdk.create_client", return_value=client):
+        sdk = AgentSDK(AgentConfig(model="m", max_tokens=512))
+    sdk.get_stats = lambda: {}
+    return sdk
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunks, finish_reason, final",
+    [
+        (
+            ["<think>", "Reply with BANANA.\n", "</think>", "\n\nBAN", "ANA"],
+            "stop",
+            "BANANA",
+        ),
+        (["<think>", "Reply with BANANA.\n"], "length", None),
+    ],
+)
+async def test_the_chat_never_shows_the_models_reasoning(
+    monkeypatch, chunks, finish_reason, final
+):
+    adapter, reply, _reply_text, update = _streaming_adapter(monkeypatch)
+    session = _reasoning_session(chunks, finish_reason)
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.get_or_create_session", lambda user_id: session
+    )
+
+    await adapter._handle_message(update, None)
+
+    edits = [c.args[0] for c in reply.edit_text.await_args_list]
+    assert edits, "the reply was never edited"
+    assert all("think>" not in e and "Reply with" not in e for e in edits)
+    assert "" not in edits  # the placeholder stays while the model reasons
+    if final is not None:
+        assert edits[-1] == final
+    else:
+        assert edits[-1].startswith("Error: ")
+        assert "512-token budget" in edits[-1]

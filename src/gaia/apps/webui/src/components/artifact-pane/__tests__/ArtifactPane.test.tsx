@@ -231,6 +231,18 @@ describe('ArtifactPane', () => {
         act(() => { followDocumentEvent(CHAT, { type: 'tool_result', tool: 'write_file', success: false } as StreamEvent); });
         expect(await screen.findByText('Not finished')).toBeTruthy();
         expect(screen.getByText(/stopped before it finished this document/)).toBeTruthy();
+        expect(screen.getByText('Half')).toBeTruthy();
+    });
+
+    it('says a draft the user declined was declined, not stopped', async () => {
+        read.mockRejectedValue(refusal(404, 'not_in_chat'));
+        render(<ArtifactPane />);
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: '# Plan\n\nAll of it', target: PLAN } as StreamEvent); });
+        act(() => { followDocumentEvent(CHAT, { type: 'tool_result', tool: 'write_file', success: false, status: 'denied' } as StreamEvent); });
+        expect(await screen.findByText('Declined')).toBeTruthy();
+        expect(screen.getByText('You declined this write, so the file was not saved.')).toBeTruthy();
+        expect(screen.getByText('All of it')).toBeTruthy();
+        expect(screen.queryByText(/stopped before it finished/)).toBeNull();
     });
 
     it('closes for good in this chat when the user closes it', async () => {
@@ -421,5 +433,28 @@ describe('DocumentCards', () => {
         const card = screen.getByRole('button', { name: 'Open plan.md' }) as HTMLButtonElement;
         expect(card.textContent).toContain('Stopped before it finished');
         expect(card.disabled).toBe(true);
+    });
+
+    // gaiapy puts the outcome on the event; a relayed gaiacpp result may carry it only in its data.
+    it.each([
+        ['gaiapy', { type: 'tool_result', tool: 'write_file', success: false, status: 'denied', summary: 'Declined by user' }],
+        ['gaiacpp', { type: 'tool_result', tool: 'write_file', success: false, summary: 'Declined by user', data: { status: 'denied', summary: 'Declined by user' } }],
+    ])('says the user declined a write, never that it stopped (%s)', (_harness, declined) => {
+        render(<DocumentCards live />);
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: '# Plan', target: PLAN } as StreamEvent); });
+        act(() => { followDocumentEvent(CHAT, declined as StreamEvent); });
+        const card = screen.getByRole('button', { name: 'Open plan.md' }) as HTMLButtonElement;
+        expect(card.textContent).toContain('You declined this write');
+        expect(card.textContent).not.toContain('Stopped');
+        expect(card.disabled).toBe(true);
+        act(() => { settleDocumentTurn(CHAT); });
+        expect(useArtifactStore.getState().live[CHAT]).toMatchObject({ status: 'declined' });
+    });
+
+    it('still calls a write stopped when its prompt timed out, not declined', () => {
+        render(<DocumentCards live />);
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: '# Plan', target: PLAN } as StreamEvent); });
+        act(() => { followDocumentEvent(CHAT, { type: 'tool_result', tool: 'write_file', success: false, status: 'denied', timed_out: true } as StreamEvent); });
+        expect(screen.getByRole('button', { name: 'Open plan.md' }).textContent).toContain('Stopped before it finished');
     });
 });
