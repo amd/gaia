@@ -66,6 +66,17 @@ def _load_agent_corpus():
 agent_corpus = _load_agent_corpus()
 agent_corpus_dir = agent_corpus.corpus_dir
 
+
+def _load_provider_fault():
+    # By path, like the corpus loader: the proxy module is stdlib-only, and
+    # loading it directly keeps this script free of a gaia package import.
+    path = REPO_ROOT / "src" / "gaia" / "eval" / "provider_fault.py"
+    spec = importlib.util.spec_from_file_location("gaia_eval_provider_fault", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 LANES_FILE = REPO_ROOT / "eval" / "ci_lanes.json"
 BASELINE_META = (
     REPO_ROOT / "tests" / "fixtures" / "eval_baselines" / "gaia-flagship" / "meta.json"
@@ -246,6 +257,29 @@ def start_fixture_server(hub_dir: Path):
     return server
 
 
+def start_provider_fault_proxy(env: dict):
+    """Start the provider fault proxy and point *env* at it.
+
+    The proxy forwards to the Lemonade server *env* already names (or the
+    default port) until a scenario arms it, so pointing the backend at it
+    changes nothing for scenarios that do not fault the provider. Returns
+    the proxy, whose ``url`` the runner reads from ``GAIA_PROVIDER_FAULT_URL``.
+    """
+    module = _load_provider_fault()
+    upstream = env.get("LEMONADE_BASE_URL") or "http://127.0.0.1:13305"
+    proxy = module.ProviderFaultProxy(upstream)
+    proxy.start()
+    env[module.PROVIDER_FAULT_URL_ENV] = proxy.url
+    env["LEMONADE_BASE_URL"] = proxy.url
+    print(
+        f"provider fault proxy at {proxy.url} (upstream "
+        f"{proxy.upstream_origin}); gaia_resilience scenarios arm it per "
+        "scenario",
+        flush=True,
+    )
+    return proxy
+
+
 def stage_fixtures(stage_home: Path, staged_home: Path, env: dict) -> None:
     """Stage this run's fixtures, fake gh and hub under *stage_home*, from scratch.
 
@@ -403,6 +437,7 @@ def main() -> int:
         shutil.rmtree(homes)
     staged_home = homes / "_staged"
     server = None
+    fault_proxy = None
     try:
         stage_agent_corpus(agent_root)
         if p["fixtures"]:
@@ -415,6 +450,11 @@ def main() -> int:
                 f"http://127.0.0.1:{fixture_port}/",
                 flush=True,
             )
+        # The gaia_resilience provider fault scenarios arm this proxy per
+        # scenario; an externally started one (GAIA_PROVIDER_FAULT_URL set)
+        # is respected as-is.
+        if "gaia_resilience" in categories and not env.get("GAIA_PROVIDER_FAULT_URL"):
+            fault_proxy = start_provider_fault_proxy(env)
         failed = []
         for category in categories:
             cat_env = {
@@ -438,6 +478,8 @@ def main() -> int:
             return 1
         return 0
     finally:
+        if fault_proxy is not None:
+            fault_proxy.shutdown()
         if server is not None:
             server.shutdown()
             server.server_close()
