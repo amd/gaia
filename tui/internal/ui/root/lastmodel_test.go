@@ -3,6 +3,8 @@
 package root
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -261,6 +263,24 @@ func TestInteractivePromptsRestartTheLaunchClock(t *testing.T) {
 		s := sessionstore.Session{ID: m.SessionID()}
 		before := time.Now()
 		next, _ := m.Update(sessions.SelectedMsg{Session: s})
+		m = next.(FlagshipModel)
+		assertRestarted(t, m, before, time.Now())
+	})
+
+	t.Run("session picker stop and switch", func(t *testing.T) {
+		// A session store that cannot be read keeps the clock on the root
+		// model (a successful reopen hands it to the chat at once), so the
+		// restart stays observable here: deliberation before the answer is
+		// dropped before the reopen is even attempted.
+		m, _ := sessionChat(t)
+		notADir := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m = m.WithSessionsDir(notADir).WithLaunchTime(past)
+		s := sessionstore.Session{ID: "no-such-session"}
+		before := time.Now()
+		next, _ := m.Update(sessions.StopAndSwitchMsg{Session: s})
 		m = next.(FlagshipModel)
 		assertRestarted(t, m, before, time.Now())
 	})

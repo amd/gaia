@@ -533,6 +533,7 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.resumeSession(msg.Session)
 
 	case sessions.StopAndSwitchMsg:
+		m.restartLaunchClock()
 		return m.reopen(msg.Session)
 
 	case sessionClosedMsg:
