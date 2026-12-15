@@ -1129,10 +1129,9 @@ func TestAScrollingCardStillSaysWhatTheUserDeclined(t *testing.T) {
 		t.Errorf("the scrolling card hides that this was declined:\n%s", view)
 	}
 
-	calendar := NewConfirmationModel("run-2", "create_event", `{"calendar_account":"jane.work@example.com","notes":"`+long+`"}`, "").
+	calendar := NewConfirmationModel("run-2", "create_event", `{"calendar_account":"jane.work@example.com","notes":"`+strings.Repeat("a long note ", 200)+`"}`, "").
 		WithLiveChannel("cid-2", "")
 	calendar.SetMaxRows(20)
-	calendar.calendarAccount = "jane.work@example.com"
 	if view := stripANSI(calendar.View()); !strings.Contains(view, "Calendar: jane.work@example.com") {
 		t.Errorf("the scrolling card hides whose calendar it changes:\n%s", view)
 	}
