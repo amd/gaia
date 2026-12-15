@@ -915,7 +915,7 @@ TEST(MCPClientTest, ASchemaWithATypeListOrABooleanSchemaStillLoads) {
             EXPECT_EQ(p.description, "how many");
             EXPECT_FALSE(p.required);
         } else {
-            EXPECT_EQ(p.type, ToolParamType::STRING);
+            EXPECT_EQ(p.type, ToolParamType::UNKNOWN) << "`true` accepts anything";
         }
     }
     schema.inputSchema = json::parse(R"({"properties": ["not", "an", "object"]})");
@@ -1021,3 +1021,185 @@ TEST(MCPToolResultTest, StructuredContentIsKept) {
     EXPECT_EQ(r.value("content", ""), "22 C");
     EXPECT_EQ(r["structuredContent"]["celsius"], 22);
 }
+
+// ---- parameter schemas ----
+
+namespace {
+
+ToolInfo toolWithSchema(const std::string& inputSchema) {
+    MCPToolSchema schema;
+    schema.name = "search";
+    schema.inputSchema = json::parse(inputSchema);
+    ToolInfo info = schema.toToolInfo("srv");
+    info.policy = ToolPolicy::ALLOW;
+    info.callback = [](const json& args) { return json{{"status", "success"}, {"got", args}}; };
+    return info;
+}
+
+/// The `properties` the model is sent for the tool.
+json sentProperties(const ToolInfo& info) {
+    ToolRegistry registry;
+    registry.registerTool(info);
+    return registry.buildOpenAiToolSchemas()[0]["function"]["parameters"]["properties"];
+}
+
+ToolParamType typeOf(const ToolInfo& info, const std::string& name) {
+    for (const auto& p : info.parameters) {
+        if (p.name == name) return p.type;
+    }
+    ADD_FAILURE() << "no parameter " << name;
+    return ToolParamType::UNKNOWN;
+}
+
+}  // namespace
+
+TEST(MCPParameterSchemaTest, ChoicesItemsAndFieldsReachTheModel) {
+    const json sent = sentProperties(toolWithSchema(R"({"type": "object", "properties": {
+        "sort": {"type": "string", "enum": ["asc", "desc"], "description": "Order"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "range": {"type": "object", "properties": {"from": {"type": "integer"}}, "required": ["from"]},
+        "q": {"type": "string", "title": "Q", "description": "What to find"}}})"));
+    EXPECT_EQ(sent["sort"]["enum"], json::array({"asc", "desc"}));
+    EXPECT_EQ(sent["sort"]["description"], "Order");
+    EXPECT_EQ(sent["tags"]["items"]["type"], "string");
+    EXPECT_EQ(sent["range"]["properties"]["from"]["type"], "integer");
+    EXPECT_EQ(sent["range"]["required"], json::array({"from"}));
+    EXPECT_EQ(sent["q"], (json{{"type", "string"}, {"description", "What to find"}}));
+}
+
+TEST(MCPParameterSchemaTest, AParameterWithBranchesOrAReferenceTakesTheValueItDescribes) {
+    const ToolInfo info = toolWithSchema(R"({"type": "object",
+        "$defs": {"Filter": {"type": "object", "properties": {"field": {"$ref": "#/$defs/Field"}}},
+                  "Field": {"type": "string", "enum": ["name", "size"]}},
+        "properties": {
+            "limit": {"anyOf": [{"type": "integer"}, {"type": "null"}], "default": null},
+            "filter": {"$ref": "#/$defs/Filter", "description": "What to keep"},
+            "wrapped": {"allOf": [{"$ref": "#/$defs/Filter"}]},
+            "id": {"oneOf": [{"type": "string"}, {"type": "integer"}]},
+            "level": {"enum": [1, 2, 3]},
+            "elsewhere": {"$ref": "https://example.com/schema.json"}}})");
+    EXPECT_EQ(typeOf(info, "limit"), ToolParamType::INTEGER);
+    EXPECT_EQ(typeOf(info, "filter"), ToolParamType::OBJECT);
+    EXPECT_EQ(typeOf(info, "wrapped"), ToolParamType::OBJECT);
+    EXPECT_EQ(typeOf(info, "id"), ToolParamType::UNKNOWN);
+    EXPECT_EQ(typeOf(info, "elsewhere"), ToolParamType::UNKNOWN);
+    EXPECT_EQ(typeOf(info, "level"), ToolParamType::INTEGER);
+
+    const json sent = sentProperties(info);
+    EXPECT_EQ(sent.dump().find("$ref"), std::string::npos) << "the model is not sent $defs: " << sent.dump();
+    EXPECT_EQ(sent["filter"]["properties"]["field"]["enum"], json::array({"name", "size"}));
+    EXPECT_EQ(sent["filter"]["description"], "What to keep");
+    EXPECT_EQ(sent["elsewhere"]["type"], "string");
+
+    ToolRegistry registry;
+    registry.registerTool(info);
+    for (const json& args : {json{{"limit", 5}}, json{{"limit", nullptr}}, json{{"filter", {{"field", "name"}}}},
+                             json{{"id", 7}}, json{{"id", "x"}}, json{{"elsewhere", json::array({1})}}}) {
+        const json r = registry.executeTool("mcp_srv_search", args);
+        EXPECT_EQ(r.value("status", ""), "success") << args.dump() << ": " << r.dump();
+        EXPECT_EQ(r["got"], args);
+    }
+    EXPECT_EQ(registry.executeTool("mcp_srv_search", {{"limit", json::array()}}).value("status", ""), "error");
+}
+
+TEST(MCPParameterSchemaTest, ASchemaThatRefersToItselfEnds) {
+    const ToolInfo info = toolWithSchema(R"({"type": "object",
+        "$defs": {"Node": {"type": "object", "properties": {"name": {"type": "string"},
+                                                              "child": {"$ref": "#/$defs/Node"}}},
+                  "A": {"$ref": "#/$defs/B"}, "B": {"$ref": "#/$defs/A"}},
+        "properties": {"tree": {"$ref": "#/$defs/Node"}, "loop": {"$ref": "#/$defs/A"}}})");
+    EXPECT_EQ(typeOf(info, "tree"), ToolParamType::OBJECT);
+    EXPECT_EQ(typeOf(info, "loop"), ToolParamType::UNKNOWN);
+    const json sent = sentProperties(info);
+    EXPECT_EQ(sent["tree"]["properties"]["name"]["type"], "string");
+    EXPECT_EQ(sent["tree"]["properties"]["child"], (json{{"type", "object"}}));
+}
+
+TEST(MCPParameterSchemaTest, ASchemaThatDoublesAtEachReferenceIsSentAsItsTypeAlone) {
+    json defs;
+    for (int i = 0; i < 40; ++i) {
+        const json next = {{"$ref", "#/$defs/D" + std::to_string(i + 1)}};
+        defs["D" + std::to_string(i)] = {{"type", "object"}, {"properties", {{"a", next}, {"b", next}}}};
+    }
+    defs["D40"] = {{"type", "string"}};
+    const json schema = {{"type", "object"}, {"$defs", defs}, {"properties", {{"big", {{"$ref", "#/$defs/D0"}}}}}};
+    const ToolInfo info = toolWithSchema(schema.dump());
+    EXPECT_EQ(typeOf(info, "big"), ToolParamType::OBJECT);
+    EXPECT_EQ(sentProperties(info)["big"], (json{{"type", "object"}}));
+}
+
+TEST(MCPParameterSchemaTest, AnOpenPartInsideAParameterIsSentWithTypes) {
+    const json sent = sentProperties(toolWithSchema(R"({"type": "object", "properties": {
+        "values": {"type": "array", "items": {"description": "Any value"}},
+        "row": {"type": "object", "properties": {"cell": true}}}})"));
+    EXPECT_TRUE(sent["values"]["items"]["type"].is_array()) << sent.dump();
+    EXPECT_TRUE(sent["row"]["properties"]["cell"]["type"].is_array()) << sent.dump();
+}
+
+namespace {
+
+/// Answers tools/list a page at a time, two tools a page, for `pages` pages; 0 = it never ends.
+class PagedToolsTransport : public MCPTransport {
+public:
+    PagedToolsTransport(int pages, bool sameCursor, int* asked) : pages_(pages), sameCursor_(sameCursor), asked_(asked) {}
+    bool connect() override { return true; }
+    void disconnect() override {}
+    bool isConnected() const override { return true; }
+    json sendRequest(const std::string&, const json& params = json::object()) override {
+        const int page = (*asked_)++;
+        EXPECT_EQ(params.contains("cursor"), page > 0);
+        json tools = json::array();
+        for (int i = 0; i < 2; ++i) tools.push_back({{"name", "t" + std::to_string(page * 2 + i)}});
+        json result = {{"tools", tools}, {"nextCursor", nullptr}};
+        if (pages_ == 0 || page + 1 < pages_) result["nextCursor"] = sameCursor_ ? "p" : "p" + std::to_string(page + 1);
+        return {{"jsonrpc", "2.0"}, {"id", 1}, {"result", result}};
+    }
+
+private:
+    int pages_;
+    bool sameCursor_;
+    int* asked_;
+};
+
+}  // namespace
+
+TEST(MCPResourcesTest, ToolsOnLaterPagesAreListed) {
+    int asked = 0;
+    MCPClient client("s", std::make_unique<PagedToolsTransport>(3, false, &asked));
+    const auto tools = client.listTools();
+    ASSERT_EQ(tools.size(), 6u);
+    EXPECT_EQ(tools.back().name, "t5");
+    EXPECT_EQ(asked, 3);
+}
+
+TEST(MCPResourcesTest, AToolListThatNeverEndsIsCutOff) {
+    int asked = 0;
+    MCPClient endless("s", std::make_unique<PagedToolsTransport>(0, false, &asked));
+    EXPECT_EQ(endless.listTools().size(), 200u);
+    EXPECT_EQ(asked, 100);
+
+    asked = 0;
+    MCPClient stuck("s", std::make_unique<PagedToolsTransport>(0, true, &asked));
+    stuck.listTools();
+    EXPECT_EQ(asked, 2) << "the same cursor again leads nowhere new";
+}
+
+#ifndef _WIN32
+TEST(MCPClientTest, AServerProgramInAFolderWithASpaceStarts) {
+    namespace tfs = std::filesystem;
+    const tfs::path dir = tfs::temp_directory_path() / testsupport::perProcess("gaia mcp 'spaced' folder");
+    tfs::create_directories(dir);
+    const tfs::path server = dir / "server";
+    { std::ofstream(server) << "#!/bin/sh\nwhile read line; do echo '{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"arg\":\"'\"$1\"'\"}}'; done\n"; }
+    tfs::permissions(server, tfs::perms::owner_all);
+    for (const bool withArgument : {false, true}) {
+        StdioTransport transport(server.string(), withArgument ? std::vector<std::string>{"a b"} : std::vector<std::string>{},
+                                 10, false);
+        ASSERT_TRUE(transport.connect());
+        const json r = transport.sendRequest("ping", json::object());
+        EXPECT_EQ(r["result"]["arg"], withArgument ? "a b" : "") << r.dump();
+    }
+    std::error_code ec;
+    tfs::remove_all(dir, ec);
+}
+#endif
