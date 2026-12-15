@@ -1834,6 +1834,37 @@ TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
     EXPECT_FALSE(tools[0].value("error", "").empty()) << "a failed tool keeps what it said";
 }
 
+TEST(AgentResilience, StepLoggerKeepsAToolsOwnSummary) {
+    struct SummaryAgent : ResilienceAgent {
+        using ResilienceAgent::ResilienceAgent;
+        void registerTools() override {
+            ResilienceAgent::registerTools();
+            toolRegistry().registerTool(
+                "tally", "Return a result with a summary",
+                [](const json&) -> json {
+                    return json{{"status", "success"},
+                                {"summary", "2 of 2 helpers finished. 3 other .md files went to no helper."},
+                                {"helpers", json::array()}};
+                },
+                {});
+        }
+    };
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "tally", "{}"));
+    mock.pushResponse(call("c2", "add", json{{"a", 1}}.dump()));
+    mock.pushResponse(answer("ok"));
+    SummaryAgent agent(cfgFor(mock));
+    agent.initForTest();
+    std::vector<json> tools;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "tool") tools.push_back(step);
+    });
+    agent.processQuery("go");
+    ASSERT_EQ(tools.size(), 2u);
+    EXPECT_EQ(tools[0].value("summary", ""), "2 of 2 helpers finished. 3 other .md files went to no helper.");
+    EXPECT_FALSE(tools[1].contains("summary")) << "a result without a summary adds none";
+}
+
 TEST(AgentResilience, StepLoggerClipsLongArgumentsAndRecordsASendBack) {
     struct ReviewingAgent : ResilienceAgent {
         using ResilienceAgent::ResilienceAgent;

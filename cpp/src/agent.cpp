@@ -2646,6 +2646,11 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
                      {"ok", call.succeeded},
                      {"result_chars", call.output.size()}};
         if (!call.succeeded) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
+        // A tool's own one-line summary says what the step did without the whole result.
+        if (result.is_object() && result.contains("summary") && result["summary"].is_string()) {
+            const std::string& summary = result["summary"].get_ref<const std::string&>();
+            line["summary"] = summary.substr(0, utf8Boundary(summary, 600));
+        }
         stepLogger_(line);
     }
     return result;
