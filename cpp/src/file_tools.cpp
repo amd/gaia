@@ -1539,8 +1539,9 @@ static std::string repeatedWorkingFolderReason(const std::string& path) {
         if (!repeats) continue;
         fs::path meant = cwd;
         for (size_t i = k; i < relParts.size(); ++i) meant /= relParts[i];
-        return "Nothing was written: " + path + " repeats the end of the working folder's path (" + cwd.u8string() + "), so it would land in " +
-               landed.u8string() + ", a folder that doesn't exist. You probably meant " +
+        return "Nothing was written: " + path + " repeats the end of the working folder's path (" +
+               cwd.u8string() + "), so it would land in " + landed.u8string() +
+               ", a folder that doesn't exist. You probably meant " +
                meant.lexically_normal().u8string() + ". Write again with the full path you intend.";
     }
     return "";
