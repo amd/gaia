@@ -64,7 +64,7 @@ literal path prefix. Additional routers exist beyond the core set below
 | Module | Mount | Purpose |
 |---|---|---|
 | `agents.py` | `/agents` | List + inspect registered agents (from [`AgentRegistry`](/spec/plugin-registry)). |
-| `chat.py` | `/chat`, `/chat/stream` | Send messages, stream agent events via SSE. |
+| `chat.py` | `/chat/send` | Send messages, stream agent events via SSE. |
 | `sessions.py` | `/sessions` | Create/list/delete chat sessions. |
 | `documents.py` | `/documents` | Document library CRUD, metadata, per-session attachment. |
 | `files.py` | `/files` | Raw file uploads and attachments for chat. |
@@ -101,11 +101,12 @@ dependency helpers in `dependencies.py`. Database objects remain accessible via
 
 ### Streaming Implementation
 
-Chat streaming uses a thread-based producer/consumer pattern:
+A turn runs apart from the HTTP request that started it, so a closed tab doesn't
+stop it:
 
-1. A background thread calls `AgentSDK.send_stream()` synchronously
-2. Chunks are placed into a `queue.Queue`
-3. The async generator polls the queue and yields SSE events
+1. A background thread runs the agent's `process_query()`, or the turn is relayed to the agent's sidecar
+2. An in-process agent's events go through `SSEOutputHandler` (`sse_handler.py`) into a queue
+3. `run_manager.py` keeps the turn's events; `_stream_chat_response()` subscribes to them and yields them as SSE
 4. On completion, the full response is saved to the database
 
 ```python
@@ -117,14 +118,16 @@ data: {"type": "error", "content": "error description"}
 
 ### Helper Functions
 
+The first five are in `utils.py`, the rest in `_chat_helpers.py`.
+
 | Function | Description |
 |----------|-------------|
-| `_session_to_response(session)` | Convert DB dict to `SessionResponse` |
-| `_message_to_response(msg)` | Convert DB dict to `MessageResponse` (parses JSON `rag_sources`) |
-| `_doc_to_response(doc)` | Convert DB dict to `DocumentResponse` |
-| `_sanitize_static_path(base_dir, user_path)` | Validate URL paths for static file serving stay within base directory |
-| `_compute_file_hash(filepath)` | SHA-256 hash for document deduplication |
-| `_index_document(filepath)` | Index file via RAG SDK, returns chunk count |
+| `session_to_response(session)` | Convert DB dict to `SessionResponse` |
+| `message_to_response(msg)` | Convert DB dict to `MessageResponse` (parses JSON `rag_sources`) |
+| `doc_to_response(doc)` | Convert DB dict to `DocumentResponse` |
+| `sanitize_static_path(base_dir, user_path)` | Validate URL paths for static file serving stay within base directory |
+| `compute_file_hash(filepath)` | SHA-256 hash for document deduplication |
+| `_index_document(filepath, display_name=None, progress_key=None)` | Index file via RAG SDK, returns chunk count |
 | `_get_chat_response(db, session, request)` | Non-streaming LLM response |
 | `_stream_chat_response(db, session, request)` | SSE streaming generator |
 
@@ -245,7 +248,6 @@ All 14 Pydantic models:
 | Package | Purpose |
 |---------|---------|
 | `psutil` | Memory availability check in system status |
-| `gaia.chat.sdk` | LLM communication (AgentSDK) |
 | `gaia.rag.sdk` | Document indexing (RAGSDK) |
 
 ---
@@ -289,7 +291,7 @@ All 14 Pydantic models:
   - Path resolution to absolute canonical paths (eliminates `..` traversal)
   - File extension allowlist (only document/code file types accepted)
   - See the `upload-path` route in `routers/documents.py`, plus `ensure_document_path_allowed()` and `safe_open_document()` in `utils.py`
-- **Static file serving:** URL paths are validated to stay within the `dist/` directory via `_sanitize_static_path()`, preventing directory traversal
+- **Static file serving:** URL paths are validated to stay within the `dist/` directory via `sanitize_static_path()`, preventing directory traversal
 - **SQL injection:** Prevented by parameterized queries throughout
 - **No telemetry:** No data is sent externally
 

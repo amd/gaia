@@ -76,7 +76,7 @@ See `docs/sdk/sdks/agent-ui.mdx` for the full router map.
 ## IPC security (Electron)
 
 - `contextIsolation: true`, `nodeIntegration: false` — non-negotiable
-- Expose only a typed surface via `contextBridge.exposeInMainWorld(...)` — the Agent UI's bridges are `gaiaAPI`, `gaiaInstall`, and `gaiaUpdater` (see `preload.cjs`); don't add a fourth without a reason
+- Expose only a typed surface via `contextBridge.exposeInMainWorld(...)` — the Agent UI's bridges are `gaiaAPI`, `gaiaTerminal`, `gaiaWindow`, `gaiaBrowserPane`, `gaiaInstall` and `gaiaUpdater` (see `preload.cjs`); don't add another without a reason
 - Never pass raw `ipcRenderer` to the renderer
 
 ## Testing

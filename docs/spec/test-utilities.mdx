@@ -316,40 +316,42 @@ def temp_directory():
 #### assertions.py
 
 ```python
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Union
 import logging
+
+from gaia.testing.mocks import MockToolExecutor
 
 logger = logging.getLogger(__name__)
 
-def assert_tool_called(agent, tool_name: str, times: int = 1) -> None:
+def assert_tool_called(
+    executor: MockToolExecutor, tool_name: str, times: Optional[int] = None
+) -> None:
     """
-    Assert that a tool was called specific number of times.
+    Assert that a tool was called, or called a specific number of times.
 
     Args:
-        agent: Agent instance
+        executor: MockToolExecutor that received the calls
         tool_name: Name of the tool
-        times: Expected call count
+        times: Expected call count (None: at least once)
 
     Raises:
         AssertionError: If tool was not called expected times
 
     Usage:
-        agent = create_test_agent(MyAgent)
-        agent.process_query("Search for data")
+        executor = MockToolExecutor(results={"search_data": {"items": []}})
+        executor.execute("search_data", {"query": "test"})
 
-        assert_tool_called(agent, "search_data", times=1)
+        assert_tool_called(executor, "search_data", times=1)
     """
-    # Implementation depends on how agents track tool calls
-    # This is a placeholder showing the intended API
-    pass
+    ...  # See src/gaia/testing/assertions.py
 
-def assert_tool_result(result: Dict, expected_keys: List[str]) -> None:
+def assert_result_has_keys(result: Dict[str, Any], keys: List[str]) -> None:
     """
-    Assert that tool result has expected structure.
+    Assert that a result dictionary has the expected keys.
 
     Args:
-        result: Tool result dictionary
-        expected_keys: Keys that must be present
+        result: Tool or agent result dictionary
+        keys: Keys that must be present
 
     Raises:
         AssertionError: If keys missing or result invalid
@@ -359,19 +361,22 @@ def assert_tool_result(result: Dict, expected_keys: List[str]) -> None:
         # `execute_tool()`; see gaia.agents.base.tools._TOOL_REGISTRY
         from gaia.agents.base.tools import _TOOL_REGISTRY
         result = _TOOL_REGISTRY["search"]["function"](query="test")
-        assert_tool_result(result, ["results", "count"])
+        assert_result_has_keys(result, ["results", "count"])
     """
     assert isinstance(result, dict), f"Result must be dict, got {type(result)}"
 
-    for key in expected_keys:
+    for key in keys:
         assert key in result, f"Missing expected key: '{key}'"
 
-def assert_agent_completed(result: Dict) -> None:
+def assert_agent_completed(
+    result: Union[Dict[str, Any], str], has_answer: bool = True
+) -> None:
     """
     Assert that agent completed successfully.
 
     Args:
         result: Agent process_query result
+        has_answer: Also require an answer, response or result key
 
     Raises:
         AssertionError: If agent did not complete
@@ -724,7 +729,7 @@ dev = [
 
 ### Step 4: Implement Assertions
 - [ ] `assert_tool_called()`
-- [ ] `assert_tool_result()`
+- [ ] `assert_result_has_keys()`
 - [ ] `assert_agent_completed()`
 
 ### Step 5: Write Tests

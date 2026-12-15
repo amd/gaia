@@ -17,13 +17,13 @@ Currently, the following capabilities are available, more will be added in the n
 
 | Use-Case Example   | Function                                 | Description                                                     | Platform Support |
 | ------------------ | ---------------------------------------- | --------------------------------------------------------------- | ---------------- |
-| LLM Direct         | Direct LLM queries via CLI               | Direct model interaction using the new `gaia llm` command      | Windows, Linux   |
-| Chat Agent         | Interactive conversations with history   | Interactive chat sessions with conversation context and commands | Windows, Linux   |
-| Flagship GAIA Agent | Conversation, documents, data, web, skills | Coding, data analysis, and other per-task capability lives here as skills | Windows, Linux   |
-| Summarization      | Document and transcript summarization    | AI-powered summarization via the flagship agent's `summarize` skill | Windows, Linux   |
-| Evaluation Suite   | Model evaluation and benchmarking       | Scenario-based agent eval, throughput benchmarking, and reporting | Windows, Linux   |
-| Voice Interaction  | Speech-to-speech conversation           | Voice-based AI interaction with TTS and ASR                    | Windows, Linux   |
-| Web Dashboards     | Browser-based interfaces for agents      | JavaScript apps with simple configuration                       | Windows, Linux   |
+| LLM Direct         | Direct LLM queries via CLI               | Direct model interaction using the new `gaia llm` command      | Windows, Linux, macOS |
+| Chat Agent         | Interactive conversations with history   | Interactive chat sessions with conversation context and commands | Windows, Linux, macOS |
+| Flagship GAIA Agent | Conversation, documents, data, web, skills | Coding, data analysis, and other per-task capability lives here as skills | Windows, Linux, macOS |
+| Summarization      | Document and transcript summarization    | AI-powered summarization via the flagship agent's `summarize` skill | Windows, Linux, macOS |
+| Evaluation Suite   | Model evaluation and benchmarking       | Scenario-based agent eval, throughput benchmarking, and reporting | Windows, Linux, macOS |
+| Voice Interaction  | Speech-to-speech conversation           | Voice-based AI interaction with TTS and ASR                    | Windows, Linux; macOS with typed replies |
+| Web Dashboards     | Browser-based interfaces for agents      | JavaScript apps with simple configuration                       | Windows, Linux, macOS |
 
 ## LLM Direct Usage
 
@@ -42,7 +42,7 @@ gaia llm "Write a short poem" --no-stream
 
 **Requirements**: Requires lemonade-server to be running. Run `gaia init` to automatically install Lemonade Server and download models, or install manually from [lemonade-server.ai](https://lemonade-server.ai/). The command will provide helpful error messages if the server is not accessible.
 
-**Platform Availability**: Windows and Linux
+**Platform Availability**: Windows, Linux and macOS (Apple Silicon)
 
 ## Chat Agent
 
@@ -91,7 +91,7 @@ gaia chat --show-stats
 
 **Requirements:** Requires lemonade-server to be running. The chat agent uses the chat model `gaia init` picked for this PC (`default_model`; see [Choosing models](/reference/cli#choosing-models)), else `Gemma-4-E4B-it-GGUF`.
 
-**Platform Availability**: Windows and Linux
+**Platform Availability**: Windows, Linux and macOS (Apple Silicon)
 
 ## Summarization
 
@@ -126,7 +126,7 @@ gaia perf-vis ./logs/llama-server.log --show
 - **Report Generation**: Markdown/JSON/JUnit output for CI integration
 - **Performance Visualization**: Plot llama.cpp server metrics from log files
 
-**Platform Availability**: Windows and Linux
+**Platform Availability**: Windows, Linux and macOS (Apple Silicon)
 
 ## Voice Interaction (Talk)
 
@@ -157,7 +157,7 @@ gaia talk --audio-device-index 1 --whisper-model-size medium --index doc.pdf
 - **Device Selection**: Configure audio input devices
 - **Model Flexibility**: Choose ASR model sizes
 
-**Platform Availability**: Windows and Linux
+**Platform Availability**: Windows and Linux. On macOS (Apple Silicon), run `gaia talk --no-tts`: GAIA doesn't offer its voice there yet, so replies are typed
 
 ## Desktop Applications
 
@@ -165,7 +165,7 @@ GAIA provides desktop applications with graphical interfaces for interacting wit
 
 For available applications and setup instructions, see the [Desktop UI](/deployment/ui) documentation.
 
-**Platform Availability**: Windows and Linux
+**Platform Availability**: Windows, Linux and macOS (Apple Silicon)
 
 ## Supported LLMs
 
@@ -175,6 +175,7 @@ The models GAIA agents use by default (pulled by `gaia init --profile <profile>`
 
 | Model | Format / Backend | Used by |
 | ----- | ---------------- | ------- |
+| `Qwen4-35B-A3B-GGUF` | GGUF (llama.cpp) | Default chat and vision model on a 64 GB+ Strix Halo or a 48 GB GPU |
 | `Gemma-4-E4B-it-GGUF` | GGUF (llama.cpp) | Default chat and vision model on PCs with 24 GB+ of RAM or a 10–24 GB GPU, and the vision model where the default chat model can't read images. Sharing one model id means switching agents never evicts and cold-reloads it. |
 | `Qwen3.5-2B-GGUF` / `Qwen3.5-4B-GGUF` | GGUF (llama.cpp) | Default chat and vision model on PCs with 16 GB of RAM or less (2B) and on 8 GB GPUs (4B) |
 | `Qwen3-VL-4B-Instruct-GGUF` | GGUF (llama.cpp) | Alternate vision model |

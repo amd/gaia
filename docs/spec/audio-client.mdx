@@ -255,12 +255,12 @@ class KokoroTTS:
         """
         pass
 
-    def set_voice(self, voice_id: str):
+    def set_voice(self, voice_name: str) -> None:
         """
-        Set the TTS voice.
+        Set the TTS voice. Raises ValueError for an unknown one.
 
         Args:
-            voice_id: Voice identifier (e.g., "af_bella", "am_michael")
+            voice_name: Voice identifier (e.g., "af_bella", "am_michael")
         """
         pass
 ```

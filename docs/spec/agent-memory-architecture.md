@@ -521,7 +521,7 @@ def _classify_query_complexity(query: str) -> int:
 
 Embedding is not optional. If the Lemonade embedding service is unavailable:
 - `init_memory()` logs a WARNING and **disables memory for that session** (`memory_store` is `None`). It does *not* raise -- an agent must still start on a machine where Lemonade is not installed yet, on a cloud backend, or under `GAIA_MEMORY_DISABLED=1` in CI. Every caller that needs a live store checks `memory_store is None` and fails with an actionable message (see `MemoryMixin.run_bootstrap_conversation()`).
-- `search_hybrid()` raises `RuntimeError` rather than silently returning BM25-only results.
+- `_hybrid_search()` raises `RuntimeError` rather than silently returning BM25-only results.
 
 This is a deliberate design choice. Silent degradation to keyword-only *search* produces inconsistent result quality, masks configuration problems, and makes performance benchmarking unreliable. The user should always know when the system is not fully operational -- which is why memory switches off loudly rather than running at half strength.
 
@@ -538,15 +538,7 @@ This is a deliberate design choice. Silent degradation to keyword-only *search* 
 
 ```python
 store_embedding(knowledge_id: str, embedding: bytes) -> bool
-search_hybrid(query_embedding: np.ndarray, query_text: str,
-              category=None, context=None, entity=None,
-              include_sensitive=False, top_k=5,
-              time_from=None, time_to=None) -> List[Dict]
-    # time_from/time_to: ISO 8601 strings for temporal filtering
-    # Filters on created_at (when the knowledge was first stored)
-    # The LLM converts "last week" to concrete dates using current time from dynamic context
-_rebuild_vector_index() -> None
-_get_items_without_embeddings(limit=100) -> List[Dict]
+get_items_without_embeddings(limit=100) -> List[Dict]
 ```
 
 ### New MemoryMixin Methods (Hybrid Search)
@@ -555,6 +547,16 @@ _get_items_without_embeddings(limit=100) -> List[Dict]
 _get_embedder() -> Any              # Lazy init, cached LemonadeProvider. Raises RuntimeError if unavailable.
 _embed_text(text: str) -> np.ndarray  # Single text -> vector. Required, not optional.
 _backfill_embeddings() -> int       # Embed items missing embeddings. Called on startup before system is operational.
+_rebuild_vector_index() -> None
+_hybrid_search(query: str,
+               category=None, context=None, entity=None,
+               include_sensitive=False, top_k=5,
+               time_from=None, time_to=None,
+               count_as_use=True) -> List[Dict]
+    # Embeds the query, then fuses vector hits with MemoryStore.search() by RRF
+    # time_from/time_to: ISO 8601 strings for temporal filtering
+    # Filters on created_at (when the knowledge was first stored)
+    # The LLM converts "last week" to concrete dates using current time from dynamic context
 ```
 
 ---
@@ -568,7 +570,7 @@ Knowledge extraction uses a Mem0-inspired pipeline where the LLM sees both the n
 ```
 _after_process_query()
         |
-[Fetch top-10 relevant existing items via search_hybrid(conversation_text)]
+[Fetch top-10 relevant existing items via _hybrid_search(conversation_text)]
         |
 [Single LLM call: conversation + existing memory -> operations]
         |
@@ -636,11 +638,11 @@ Assistant: {assistant_response}
 # In _after_process_query(), after storing conversation turns:
 if len(user_input.split()) >= 20:  # Skip trivial turns
     # 1. Fetch relevant existing memory for context
-    existing = self._memory_store.search_hybrid(
-        query_embedding=self._embed_text(user_input),
-        query_text=user_input,
+    existing = self._hybrid_search(
+        user_input,
         context=self._memory_context,
         top_k=10,
+        count_as_use=False,
     )
     
     # 2. LLM decides operations against existing memory
@@ -688,7 +690,7 @@ id="new-456", content="User prefers Rust", superseded_by=NULL
 id="old-123", content="User prefers Python", superseded_by="new-456"
 ```
 
-Active queries (`search_hybrid`, `get_by_category`, session-context injection) filter on `WHERE superseded_by IS NULL` to return only current facts. Historical queries can traverse the `superseded_by` chain to answer "what did I used to prefer?" or "when did this change?"
+Active queries (`_hybrid_search`, `get_by_category`, session-context injection) filter on `WHERE superseded_by IS NULL` to return only current facts. Historical queries can traverse the `superseded_by` chain to answer "what did I used to prefer?" or "when did this change?"
 
 ### Error Handling
 
@@ -1075,7 +1077,7 @@ def _after_process_query(self, user_input: str, assistant_response: str) -> None
        synchronously; it is a local write and the turn's own record
     2. Queue Mem0-style LLM extraction (for turns >= MIN_EXTRACTION_WORDS) and
        return. On the background thread, one job at a time:
-       - Fetch top-10 relevant existing items via search_hybrid()
+       - Fetch top-10 relevant existing items via _hybrid_search()
        - Call _extract_via_llm() with conversation + existing memory
        - LLM returns operations: ADD, UPDATE, DELETE, or NOOP
        - Execute operations (store new, supersede old, delete contradicted)
@@ -1204,7 +1206,7 @@ The LLM knows the current time from the dynamic context. When the user asks "wha
 2. Calls `recall(query="discussed", time_from="2026-03-25T00:00:00-07:00", time_to="2026-03-31T23:59:59-07:00")`
 3. Or calls `search_past_conversations(query="...", days=7)`
 
-The `time_from` / `time_to` parameters on `search_hybrid()` add a SQL WHERE clause on `created_at`:
+The `time_from` / `time_to` parameters on `_hybrid_search()` add a SQL WHERE clause on `created_at`:
 ```sql
 AND created_at >= ?  -- time_from
 AND created_at <= ?  -- time_to
@@ -1231,7 +1233,7 @@ The dynamic suffix (per-turn injection) surfaces upcoming/overdue items. The LLM
 The wake-up mechanism requires zero memory schema changes. Three integration paths:
 
 1. **Electron tray:** polls `GET /api/memory/upcoming?days=0` every 60 seconds
-2. **cron job:** `gaia memory reminders --check --notify`
+2. **Automations:** reminders set with `gaia automation`
 3. **FastAPI background task:** asyncio loop in `ui/server.py` lifespan
 
 On due items found:
@@ -2067,8 +2069,8 @@ class MemoryStore:
                time_from: str = None,
                time_to: str = None) -> List[Dict]
         """FTS5 BM25 keyword search (the lexical component of hybrid search).
-        MemoryMixin orchestrates hybrid search by calling both search() and
-        search_hybrid() then fusing results via RRF.
+        MemoryMixin._hybrid_search() fuses these results with its vector
+        search via RRF.
         Bumps confidence +0.02 and increments use_count on recalled items.
         Filters on superseded_by IS NULL (active items only).
         Filters by context/entity if provided. Excludes sensitive by default.
@@ -2101,12 +2103,7 @@ class MemoryStore:
 
     # --- Embeddings ---
     def store_embedding(self, knowledge_id: str, embedding: bytes) -> bool
-    def search_hybrid(self, query_embedding: np.ndarray, query_text: str,
-                      category=None, context=None, entity=None,
-                      include_sensitive=False, top_k=5,
-                      time_from: str = None, time_to: str = None) -> List[Dict]
-    def _rebuild_vector_index(self) -> None
-    def _get_items_without_embeddings(self, limit=100) -> List[Dict]
+    def get_items_without_embeddings(self, limit: int = 100) -> List[Dict]
 
     # --- Consolidation ---
     def get_unconsolidated_sessions(self, older_than_days=14, min_turns=5,

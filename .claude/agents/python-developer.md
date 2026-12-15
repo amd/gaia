@@ -87,12 +87,19 @@ See `src/gaia/agents/base/agent.py` for the base. Inherit from `Agent`, implemen
 from gaia.agents.base.tools import tool
 
 @tool
-def search_file(file_pattern: str, search_all_drives: bool = True) -> dict:
+def search_file(
+    file_pattern: str,
+    directory: str = None,
+    deep_search: bool = False,
+    file_types: str = None,
+) -> dict:
     """Search filesystem for files.
 
     Args:
         file_pattern: Glob (e.g. "*.pdf").
-        search_all_drives: If True, search all mounted drives.
+        directory: Folder to look in; omit it to search the workspace.
+        deep_search: Also search common folders and entire drives.
+        file_types: Comma-separated extensions, e.g. "go,md".
 
     Returns:
         {"status": "success", "files": [...], "count": N}

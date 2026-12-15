@@ -71,15 +71,22 @@ The docstring becomes the LLM's tool spec. Bad docstring → wrong tool calls.
 
 ```python
 @tool
-def search_file(file_pattern: str, search_all_drives: bool = True) -> dict:
-    """Search the filesystem for files matching a glob pattern.
+def search_file(
+    file_pattern: str,
+    directory: str = None,
+    deep_search: bool = False,
+    file_types: str = None,
+) -> dict:
+    """Find files by name or pattern.
 
     Use when the user references a file by name but not path.
     Prefer narrow patterns (e.g. "*.pdf") — wildcards like "*" will be slow.
 
     Args:
         file_pattern: Glob pattern, e.g. "report_*.pdf"
-        search_all_drives: If True (default), search every mounted drive; False = cwd only.
+        directory: Where to look. Pass it whenever the user names a folder.
+        deep_search: Also search common folders and entire drives. Slow; only when asked.
+        file_types: Comma-separated extensions to restrict to, e.g. "go,md".
 
     Returns:
         {"status": "success", "files": [...], "count": N} or

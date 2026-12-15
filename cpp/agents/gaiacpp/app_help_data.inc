@@ -847,6 +847,9 @@ constexpr SectionEntry kSections[] = {
          "  Send turns into Stop while GAIA is working. In a chat, the folder chip beside it names the\n"
          "  folder GAIA works in; click it to see and manage the chat's folders in the\n"
          "  session panel.\n"
+         "- **Long pastes:** paste 30 lines or more and GAIA offers to move the text\n"
+         "  into an attachment with **Attach as a text file**; **Keep in message** leaves\n"
+         "  it in the box.\n"
          "- **Fast and light:** shown beside the run-mode chip while the Fast and\n"
          "  light agent (`gaiacpp`) answers, so you know which agent you're talking to.\n"
          "  Click it to open **Settings \342\200\272 Agent & model**. Full-featured shows no chip.\n"
@@ -1136,19 +1139,20 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Long chats",
-     "In a long chat, older turns can leave the model's view while they stay saved; ask GAIA to recall anything from before. Once the context window is more than half full, a meter beside the run-mode chip shows how full it is.",
+     "In a long chat, GAIA folds its oldest turns into a short summary, so the model still knows what they said. Every message stays saved; ask GAIA to recall anything from before. Once the context window is more than half full, a meter beside the run-mode chip shows how full it is.",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Long chats \342\200\272 What GAIA keeps in view",
-     "GAIA keeps file reads and tool results for later questions and drops the oldest complete turns only when its history budget fills. The chat shows a quiet line when that happens, and the turns stay saved.",
+     "GAIA keeps file reads and tool results for later questions. When its history budget fills, the oldest complete turns are summarized, or dropped from the model's view if **Summarize long chats** is off. The chat shows a quiet line when that happens, and the turns stay saved.",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Long chats \342\200\272 What GAIA keeps in view \342\200\272 What stays in view and what is shortened",
      "In-process chat agents retain file reads, tool calls and tool results for later\n"
          "questions, including after the server restarts. Complete older turns leave the\n"
-         "model's context only when its estimated history budget fills; the transcript and\n"
+         "model's context only when its estimated history budget fills, with a summary in\n"
+         "their place unless **Summarize long chats** is off; the transcript and\n"
          "stored evidence remain on your machine. A single turn too big for that budget\n"
          "stays in view shortened: long tool results become a one-line note naming the\n"
          "tool, and its longest messages are cut with a note saying how much. When more older turns leave the model's\n"

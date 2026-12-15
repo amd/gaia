@@ -44,7 +44,7 @@ icon: "circle-question"
   </Accordion>
 
   <Accordion title="What happens on the first launch?" icon="hourglass">
-    The app ships its backend, so the first launch installs nothing before its window is ready. The setup screen that opens asks whether chat runs in the cloud or on this PC, and only a local choice downloads a chat model (about 6 GB, or about 44 GB for Qwen4), with its progress shown. See the [installation guide](/guides/install#first-launch-setup).
+    The app ships its backend, so the first launch installs nothing before its window is ready. The setup screen that opens asks whether chat runs in the cloud or on this PC, and only a local choice downloads a chat model (about 6 GB, or about 44 GB for Qwen4), with its progress shown. See the [installation guide](/guides/install#first-launch-setup-desktop-app).
   </Accordion>
 
   <Accordion title="Does GAIA send my data anywhere?" icon="shield">
@@ -54,11 +54,11 @@ icon: "circle-question"
 
     When a model call fails, GAIA saves a problem report in `~/.gaia/failures/` on your PC, with keys and your home folder taken out. It stays there unless you choose to share it; see [problem reports](/reference/troubleshooting#a-model-call-failed-the-problem-report-it-names).
 
-    **Caveat:** If you explicitly configure an external LLM provider (Claude API or OpenAI) via the provider settings, prompts and responses for those sessions are sent to the provider you selected. Local-first is the default; cloud is opt-in.
+    **Caveat:** If you explicitly choose a cloud provider (Fireworks AI, the AMD LLM Gateway or Claude), prompts and responses for those sessions are sent to the provider you selected. Local-first is the default; cloud is opt-in.
   </Accordion>
 
   <Accordion title="How do I install GAIA on a machine without internet?" icon="wifi">
-    The first-launch install requires internet to download Python and the GAIA backend. For offline installation, you would need to pre-download the Python wheels and models — this is not currently supported as a one-click flow.
+    The desktop app ships its backend, but its first setup needs internet to download Lemonade Server, the GAIA agent and the models. There is no one-click offline install yet. Once setup is done, GAIA runs offline with a local model.
 
     [Open an issue](https://github.com/amd/gaia/issues/new) if you need this capability; we're tracking demand for an offline bundle.
   </Accordion>
@@ -98,7 +98,7 @@ icon: "circle-question"
     | **OS** | Windows 10/11, macOS 14+ (Apple Silicon), or Linux with glibc 2.38+ (e.g. Ubuntu 24.04+) |
 
     On a 16GB PC, close other large apps before starting GAIA: the default model
-    needs about 8GB free to load, and about 11GB for its full context window.
+    there, Qwen3.5-2B, needs about 4GB free to load.
     GAIA shrinks the window or refuses with a message rather than running out of
     memory. See [Not enough free memory](/reference/troubleshooting#not-enough-free-memory).
 
@@ -135,7 +135,7 @@ Discover the capabilities of Ryzen AI with GAIA - an innovative generative AI ap
 
 <AccordionGroup>
   <Accordion title="What is GAIA, and how does it integrate with Ryzen AI?" icon="microchip">
-    GAIA is AMD's generative AI application that runs local, private LLMs on Ryzen AI's NPU hardware. It leverages the power of the NPU for faster, more efficient processing, allowing users to keep their data local without relying on cloud infrastructure.
+    GAIA is AMD's generative AI application that runs local, private LLMs on Ryzen AI PCs, so users can keep their data local without relying on cloud infrastructure. Models run on the GPU by default, which answers fastest; on an XDNA2 NPU they run on less power and leave the GPU free.
 
     GAIA uses the [Lemonade Server](https://lemonade-server.ai/) to load and run LLM inference optimally on AMD hardware.
 
@@ -166,20 +166,19 @@ Discover the capabilities of Ryzen AI with GAIA - an innovative generative AI ap
     - **embeddinggemma-300m-GGUF** — embeddings for RAG/document Q&A
     - **NPU (FLM):** `gemma4-it-e4b-FLM`, with documents and memory embedded on the GPU (via `gaia init --profile npu`)
 
-    Download them per use case with `gaia init --profile <profile>` (e.g. `minimal`, `chat`, `code`, `vlm`, `npu`).
+    Download them per use case with `gaia init --profile <profile>` (e.g. `minimal`, `chat`, `vlm`, `npu`).
 
     [→ Full Model List](/reference/features#supported-llms)
   </Accordion>
 
-  <Accordion title="How does the NPU enhance LLM performance?" icon="gauge-high">
+  <Accordion title="What does the NPU do for LLMs?" icon="gauge-high">
     The NPU (Neural Processing Unit) in Ryzen AI is specialized for AI workloads, specifically the matrix multiplications (GEMMs) in the model:
 
     **Benefits:**
-    - **Faster Inference:** Optimized hardware acceleration
-    - **Lower Power:** More efficient than CPU/iGPU
-    - **System Offload:** Reduces load on main processor
+    - **Lower Power:** More efficient than the CPU or GPU
+    - **System Offload:** Leaves the GPU and CPU free for other work
 
-    This results in significant performance gains for local AI processing.
+    It trades speed for power: the same model answers faster on the GPU. See the [NPU guide](/guides/npu).
   </Accordion>
 
   <Accordion title="Can this scale to larger LLMs or enterprise applications?" icon="chart-line">
@@ -201,8 +200,8 @@ Discover the capabilities of Ryzen AI with GAIA - an innovative generative AI ap
       refuse every cloud AI model — see [Local only](/reference/cli#local-only)
 
     **Performance:**
-    - Reduced latency (no cloud communication)
-    - Faster response times with NPU acceleration
+    - No network round trip to a cloud service
+    - The GPU stays free for other work (a model on the GPU answers faster)
 
     **Cost:**
     - No ongoing cloud API costs
@@ -211,18 +210,18 @@ Discover the capabilities of Ryzen AI with GAIA - an innovative generative AI ap
 
   <Accordion title="NPU vs iGPU: What's the difference?" icon="scale-balanced">
     **NPU (Neural Processing Unit):**
-    - Optimized specifically for AI inference
+    - Built specifically for AI inference
     - Lower power consumption
-    - Faster for LLM workloads
-    - AI-focused architecture
+    - Slower answers than the GPU
+    - Leaves the GPU free
 
     **iGPU (Integrated GPU):**
     - General-purpose graphics/compute
     - Higher power consumption for AI
-    - Slower inference for LLMs
-    - Graphics-focused architecture
+    - Faster answers, and GAIA's default
+    - Runs larger models
 
-    The NPU provides better efficiency and speed for generative AI tasks.
+    Choose the GPU for speed and the NPU to save power.
   </Accordion>
 </AccordionGroup>
 
@@ -243,7 +242,7 @@ Powered by the Ryzen AI platform through Lemonade Server:
 - **NPU/iGPU Acceleration:** Leverages Ryzen AI hardware
 - **Multiple Models:** Supports various LLMs including Qwen4-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF, and Qwen3.5-4B-GGUF and Qwen3.5-2B-GGUF for PCs with 16 GB of RAM or less
 - **Agent System:** Specialized tasks and workflows
-- **WebSocket Streaming:** Real-time response delivery
+- **Streaming:** Real-time response delivery over server-sent events
 - **Dual Interfaces:** Both CLI and GUI available
 
 **2. Agent Interface**
@@ -333,13 +332,13 @@ Works with the [Lemonade SDK](https://github.com/lemonade-sdk/lemonade):
 
     **Software:**
     - [Lemonade Server](https://lemonade-server.ai/) for managing LLMs
-    - GAIA framework (available on Windows and Linux)
+    - GAIA framework (available on Windows, Linux and macOS on Apple Silicon)
 
     **Interfaces:**
     - Command-line interface (CLI) for scripting and automation
     - Graphical user interface (GUI) for interactive use
 
-    Both Windows and Linux platforms are fully supported.
+    Windows, Linux and macOS (Apple Silicon) are supported.
   </Accordion>
 </AccordionGroup>
 

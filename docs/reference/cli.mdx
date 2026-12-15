@@ -413,7 +413,7 @@ actionable error rather than run silently. For an unattended run you trust, set
 ```bash
 # CI / batch use only — the model can then run shell commands and other gated
 # tools without asking. Every approval is logged with the tool name.
-GAIA_AUTO_APPROVE_TOOLS=1 gaia chat --cli
+GAIA_AUTO_APPROVE_TOOLS=1 gaia -p "Summarize README.md"
 ```
 
 A `.env` file cannot set this variable; it must come from the real process
@@ -509,6 +509,7 @@ gaia init [OPTIONS]
 | `--skip-models` | flag | false | Skip model downloads (only set up Lemonade Server) |
 | `--agent-only` | flag | false | Only install or update the GAIA agent (and `gaiacpp`, when it is the agent program and missing or from another release), with no Lemonade or model steps. The desktop app runs this after an update. Exits `5` when the download server could not be reached and the installed agent was kept |
 | `--skip-webui-build` | flag | false | Skip building the Agent UI frontend (dev/source installs only; same effect as setting `GAIA_SKIP_WEBUI_BUILD`) |
+| `--skip-pip-extras` | flag | false | Install no Python packages (the desktop app ships its own) |
 | `--force-reinstall` | flag | false | Reinstall GAIA's own Lemonade Server |
 | `--force-models` | flag | false | Force re-download models (deletes then re-downloads each model) |
 | `--yes, -y` | flag | false | Skip confirmation prompts (non-interactive) |
@@ -1396,7 +1397,7 @@ gaia talk [OPTIONS]
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `--model` | string | `Gemma-4-E4B-it-GGUF` | Model for the conversation (also what the Lemonade pre-flight loads) |
+| `--model` | string | This PC's default chat model | Model for the conversation (also what the Lemonade pre-flight loads) |
 | `--max-tokens` | integer | 512 | Maximum tokens per reply |
 | `--use-claude` | flag | false | Use the Claude API instead of local Lemonade (needs `ANTHROPIC_API_KEY`) |
 | `--use-chatgpt` | flag | false | **Removed.** Passing it exits with migration guidance — configure the model in Lemonade and use `--base-url` |
@@ -1991,7 +1992,7 @@ registration or loopback redirect URI). Which authority a Microsoft connector
 signs in against is fixed by the connector itself (`microsoft` → `consumers`,
 `microsoft_work` → `organizations`) — to restrict `microsoft_work` to one
 Entra tenant, set its optional Directory (tenant) ID setup field instead of an
-environment variable; see [the Microsoft connector guide](/connectors/microsoft#migrating-from-gaia-microsoft-tenant).
+environment variable; see [the Microsoft connector guide](/connectors/microsoft).
 
 [→ Connectors Guide](/connectors) · [→ Connectors SDK](/sdk/infrastructure/connectors)
 
@@ -2087,6 +2088,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `thinking_levels` | _(empty)_ | How hard a local model thinks before it answers, per model, set in the Agent UI under **Settings → Agent & model** (`gaia config set` refuses it). Offered only for models that take a level; a model not listed thinks as it does by default |
 | `custom_models` | _(empty)_ | Local models you added from a Hugging Face link, managed with [`gaia model`](#model-command), the Agent UI or the TUI (`gaia config set` refuses it) |
 | `developer_mode` | `false` | Let GAIA work on its own source: the flagship loads its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks, on `gaiapy`. Also the **Developer mode** switch in the Agent UI and `/developer` in the terminal UI. `GAIA_DEVELOPER_MODE` (`1` or `0`) overrides it |
+| `developer_coder_model` | _(unset = recommended)_ | Model GAIA fixes on when it is the coder in developer mode: one of those [Harness engineering](/guides/harness-engineering) supports. An empty value clears it |
 | `dynamic_tools` | `true` | Start each flagship session on its most-used tools in short form and add the few each request needs, which cuts the first reply and keeps the choice easy for small models. `GAIA_TOOL_LIST=jump` instead moves a session to every tool at most once. Applies to new sessions. `GAIA_DYNAMIC_TOOLS` overrides it |
 | `history_compaction` | `true` | Summarize a chat's oldest turns once it outgrows the model's context window, instead of dropping them from the model's view, in every harness mode. Also **Summarize long chats** under Settings › Memory in the Agent UI. `GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides it |
 | `profile` | `chat` | Last `gaia init` profile |
@@ -2115,6 +2117,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `hidden_idle_unload_minutes` | `15` | Unload every model from GAIA's own Lemonade Server once the desktop app has sat in the tray or minimised, with no request served, for this many minutes. The next message loads the model again. A window that is on screen, GAIA in a browser tab, `gaia-cli` and a running `gaia` command each keep the models. `0` keeps them loaded for as long as an app is open |
 | `lemonade_mode` | _(unset)_ | `gaia` runs GAIA's own Lemonade Server; `external` uses yours at `lemonade_base_url` and never starts one. Unset means not chosen yet, which runs GAIA's own. Setting `external` checks the server first; either change tells a running daemon. See [Use a Lemonade you already run](#use-a-lemonade-you-already-run) |
 | `lemonade_base_url` | _(unset)_ | Your Lemonade Server's address, for `lemonade_mode external` |
+| `lemonade_models_dir` | _(unset = Lemonade's default)_ | Folder GAIA's own Lemonade Server keeps models in. Chosen in setup; see [Use models already on this PC](/guides/install#use-models-already-on-this-pc) |
 | `lemonade_api_key_stored` | `false` | Set by `gaia lemonade connect` when your server's API key is in the OS credential store. The key is never written to this file |
 | `lemonade_env_url_ignored` | _(unset)_ | The `LEMONADE_BASE_URL` value GAIA's own server was chosen over in the Agent UI's setup. GAIA ignores that variable (and `LEMONADE_API_KEY`) while it still holds this value. `gaia config set lemonade_env_url_ignored ""` lets it apply again |
 | `undo_retention_days` | `7` | Days to keep the copies that let a turn's file changes be undone — see [Undo a turn](/guides/agent-ui/documents#undo-a-turn) |
@@ -2127,6 +2130,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `read_aloud_voice` | _(unset = `af_bella`)_ | The Kokoro voice the Agent UI and the TUI read replies in, such as `bm_george`; any other value is refused — see [Read aloud](/guides/agent-ui/chat#read-aloud) |
 | `read_aloud_speed` | `100` | Read-aloud speed, as a percentage of normal (50–200) |
 | `read_aloud_auto` | `false` | Read each finished reply aloud without being asked |
+| `reduced_motion` | `false` | Turn off the terminal UI's animations; `GAIA_TUI_REDUCED_MOTION=1` does it for one launch. See [Motion](/guides/tui#motion) |
 | `network_policy` | `cloud_allowed` | `local_ai_only` makes GAIA refuse every cloud AI model — see [Local only](#local-only). Stored in `~/.gaia/policy.json`, not in `config.json` |
 
 ### Local only
