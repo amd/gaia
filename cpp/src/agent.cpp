@@ -30,6 +30,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <random>
 #include <regex>
@@ -3142,6 +3143,23 @@ std::string budgetNotice(int level, int used, int total, int left) {
            "last step no tool can be called and anything not already written is lost.";
 }
 
+// Reads whose answer changes with no call in between, so asking again is not a repeat.
+bool readChangesByItself(const std::string& name) {
+    static const std::set<std::string> kChanging = {"get_index_status", "get_shell_state", "get_system_info",
+                                                    "take_screenshot"};
+    return kChanging.count(name) > 0;
+}
+
+std::string repeatedReadNote(const std::string& toolName) {
+    return json{{"status", "error"},
+                {"error", "Not run: you already called " + toolName +
+                              " with these same arguments in this request, and nothing has changed "
+                              "since, so it would return the same result. Use that earlier result, take "
+                              "a different step, or give your final answer. Calling it again ends the "
+                              "task unfinished."}}
+        .dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
 std::string loopNudge(const std::string& toolName, int repeats, int period) {
     if (period > 1) {
         return json{{"status", "error"},
@@ -3794,6 +3812,32 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             loopWarned = false;
         }
     };
+    // Reads that worked since the last call that may have changed something, keyed by name and
+    // arguments (keys sorted), with how often an identical call was refused since.
+    std::map<std::string, int> readsSeen;
+    std::string lastCwd;  // a read-only `cd` changes what the next read sees
+    auto readKey = [&](const std::string& name, const json& args) -> std::string {
+        std::string named = name;
+        const ToolInfo* tool = tools_.findTool(name);
+        if (!tool) {
+            if (std::string resolved = tools_.resolveName(name); !resolved.empty()) {
+                named = std::move(resolved);
+                tool = tools_.findTool(named);
+            }
+        }
+        if (!onlyReads(tool, named, args) || readChangesByItself(named)) return "";
+        return named + '\n' + args.dump(-1, ' ', false, json::error_handler_t::replace);
+    };
+    auto noteCallRan = [&](const std::string& key, const json& result, bool failed) {
+        std::string cwd;
+        if (result.is_object() && result.contains("cwd") && result["cwd"].is_string()) {
+            cwd = result["cwd"].get<std::string>();
+        }
+        const bool moved = !cwd.empty() && !lastCwd.empty() && cwd != lastCwd;
+        if (!cwd.empty()) lastCwd = cwd;
+        if (key.empty() || moved) readsSeen.clear();
+        if (!key.empty() && !failed) readsSeen.emplace(key, 0);
+    };
     std::string cutOffReport;   // how the server reported that cut-off, when not as "length"
     std::string endedBy;        // budget | limit | empty: the kind of reply that ended the turn
     bool emptyReasoned = false;  // an empty reply whose text all went to reasoning
@@ -4192,8 +4236,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // Drain queued follow-ups after the cancel check so a cancelled turn
         // never consumes input it cannot answer; close intake on the last step.
+        const size_t beforeDrain = messages.size();
         if (drainFollowups(messages) > 0) firstReplyDone = false;
         drainEvents(messages, eventTurn.taken);
+        if (messages.size() != beforeDrain) readsSeen.clear();  // a new message may report a change
         if (stepsTaken + 1 >= stepsLimit) {
             std::lock_guard<std::mutex> lock(followupMutex_);
             acceptingFollowups_ = false;
@@ -4533,6 +4579,24 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
                 const json& toolArgs = decodedArgs[i];
 
+                const std::string key = readKey(tc.name, toolArgs);
+                if (auto seen = readsSeen.find(key); !key.empty() && seen != readsSeen.end()) {
+                    if (++seen->second > 1) {
+                        console_->printWarning("The model kept repeating the same read. Stopping.");
+                        loopDetected = true;
+                        stopReason = "loop";
+                        break;
+                    }
+                    console_->printWarning("Repeated read; telling the model it already has the result.");
+                    Message reply;
+                    reply.role = MessageRole::TOOL;
+                    reply.name = tc.name;
+                    reply.toolCallId = tc.id;
+                    reply.content = repeatedReadNote(tc.name);
+                    messages.push_back(reply);
+                    continue;
+                }
+
                 if (const int period = loopPeriod(toolCallHistory, tc.name, toolArgs,
                                                   cfg.maxConsecutiveRepeats, loopCycleCap)) {
                     if (loopWarned) {
@@ -4566,6 +4630,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->prettyPrintJson(toolResult, "Tool Result");
 
                 recordToolCall(toolCallHistory, tc.name, toolArgs, cfg.maxConsecutiveRepeats, loopCycleCap);
+                noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
                 announcePushes = 0;  // narration that is followed by the work is progress
 
                 Message toolMsg;
@@ -4803,6 +4868,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
             if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
                 firstReplyDone = false;
+                readsSeen.clear();
                 continue;
             }
             if (!autoStages.empty() && !modelUpdatedPlan && autoStageIdx < autoStages.size() &&
@@ -4843,6 +4909,22 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (parsed.toolArgsAreText) toolArgs = typeTextArgs(tools_, toolName, std::move(toolArgs));
             malformedStreak = 0;
 
+            const std::string key = readKey(toolName, toolArgs);
+            if (auto seen = readsSeen.find(key); !key.empty() && seen != readsSeen.end()) {
+                if (++seen->second > 1) {
+                    console_->printWarning("The model kept repeating the same read. Stopping.");
+                    stopReason = "loop";
+                    break;
+                }
+                console_->printWarning("Repeated read; telling the model it already has the result.");
+                Message reply;
+                reply.role = MessageRole::TOOL;
+                reply.name = toolName;
+                reply.content = repeatedReadNote(toolName);
+                messages.push_back(reply);
+                continue;
+            }
+
             // Loop detection — a call, or a short cycle of calls, repeated maxConsecutiveRepeats times
             if (const int period = loopPeriod(toolCallHistory, toolName, toolArgs,
                                               cfg.maxConsecutiveRepeats)) {
@@ -4875,6 +4957,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             console_->prettyPrintJson(toolResult, "Tool Result");
 
             recordToolCall(toolCallHistory, toolName, toolArgs, cfg.maxConsecutiveRepeats);
+            noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
             announcePushes = 0;  // narration that is followed by the work is progress
 
             // Add tool result to messages
@@ -4915,6 +4998,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
             if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
                 firstReplyDone = false;
+                readsSeen.clear();
                 continue;
             }
             finalAnswer = withUnresolved(response);
@@ -5002,7 +5086,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (checkedAnswerStands) finalAnswer = withUnresolved(answerBeforeCheck);
         if (finalAnswer.empty()) {
             finalAnswer = stopReason == "loop"
-                              ? "Task stopped due to repeated tool call loop."
+                              ? "Task stopped before it was finished: the model kept repeating the same tool call."
                           : stopReason == "tool_call_format"
                               ? malformedReport
                           : stopReason == "error"
