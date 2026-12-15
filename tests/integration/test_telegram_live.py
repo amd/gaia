@@ -95,7 +95,7 @@ def bot_api():
     word = secrets.token_hex(4)
     while not any(c.isalpha() for c in word):
         word = secrets.token_hex(4)
-    fake = FakeBotAPI(f"Reply with only this code word in capital letters: {word}")
+    fake = FakeBotAPI(f"Reply with only this code word: {word}")
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
@@ -136,7 +136,7 @@ async def _serve_until_answered(adapter, fake: FakeBotAPI, word: str) -> list:
             # The adapter edits a failed turn's reply to "Error: ..." and stops.
             # Reasoning that repeats the word is not the answer: wait past it.
             if any(
-                word.upper() in strip_reasoning(t) or t.startswith("Error")
+                word in strip_reasoning(t).lower() or t.startswith("Error")
                 for t in shown
             ):
                 # Let the stream's last edit land before reading the chat.
@@ -171,7 +171,8 @@ def test_a_telegram_message_is_answered_by_a_real_model(bot_api, monkeypatch):
     assert shown, "the adapter never replied in the chat"
     final = shown[-1]
     assert "think>" not in final, f"the model's reasoning reached the chat: {final!r}"
-    assert word.upper() in final and not final.startswith("Error"), (
+    # The case is up to the model; what is under test is that its answer arrives.
+    assert word in final.lower() and not final.startswith("Error"), (
         f"the chat was left showing {final!r}, not the model's answer "
-        f"{word.upper()}; every message: {shown}"
+        f"{word}; every message: {shown}"
     )
