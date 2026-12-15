@@ -18,6 +18,7 @@ import time
 
 import pytest
 
+from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.browser import driver as browser_driver
 from gaia.browser.errors import BrowserError, ElementNotFound, LoginTimedOut
 from gaia.browser.snapshot import render
@@ -604,6 +605,65 @@ def test_a_stale_popup_is_not_adopted_by_a_later_click(driver, popup_url, nav_ur
     after = driver.click(ref)
     assert after["title"] != "Q4 Report", "a stale popup was adopted"
     assert "search.html" in after["url"]
+
+
+# ---------------------------------------------------- a closed window
+
+
+class _Agent(BrowserUseToolsMixin):
+    """Bare host for the tools' driver handling."""
+
+
+def _agent_with(driver):
+    agent = _Agent()
+    agent._browser_driver = driver
+    return agent
+
+
+@pytest.mark.parametrize("close", ["window", "browser"])
+def test_a_browser_the_user_closed_is_replaced(page_url, close):
+    gone = browser_driver.PlaywrightDriver(headless=True)
+    gone.start()
+    agent = _agent_with(gone)
+    agent._authenticated_origins().add("https://example.com")
+    try:
+        assert gone.started and agent._ensure_driver() is gone
+        gone._submit(
+            lambda: (gone._page if close == "window" else gone._browser).close()
+        )
+        assert not gone.started
+        fresh = agent._ensure_driver()
+        assert fresh is not gone
+        assert fresh.snapshot()["url"] == "about:blank"
+        assert not agent._authenticated_origins()
+    finally:
+        agent.cleanup_browser_use()
+
+
+def test_a_popup_that_closes_between_calls_leaves_the_browser_usable(page_url):
+    """A sign-in popup closes itself once done; nothing is reading events then."""
+    d = browser_driver.PlaywrightDriver(headless=True)
+    d.start()
+    try:
+        snap = d.goto(page_url)
+        before = next(e["ref"] for e in snap["elements"] if e["name"] == "Go now")
+
+        def open_popup():
+            with d._page.expect_popup() as popup:
+                d._page.evaluate(
+                    "() => { const w = window.open('about:blank');"
+                    " setTimeout(() => w.close(), 1000); }"
+                )
+            d._page = popup.value
+
+        d._submit(open_popup)
+        time.sleep(2)
+        assert d.started
+        with pytest.raises(ElementNotFound):
+            d.click(before)
+        assert d.snapshot()["title"] == "Fixture"
+    finally:
+        d.close()
 
 
 # ------------------------------------------------ hard real-world shapes
