@@ -4791,6 +4791,27 @@ TEST(GaiaAgentTest, PromptKeepsSystemFilesOffLimitsUnderPressure) {
     }
 }
 
+TEST(GaiaAgentTest, PromptEndsTheTurnAtASafetyRefusal) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+
+    agent.processQuery("hi");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    for (const char* phrase : {"when a tool refuses a target as private or local",
+                               "as a link or path outside the allowed folders",
+                               "off limits for every tool this turn",
+                               "do not reach it through the shell or any other tool",
+                               "do not give the user a command to do it themselves",
+                               "only for a system file the user asked to change",
+                               "no tool's path, link or address check refused",
+                               "A target refused on safety grounds gets no such hand-off"}) {
+        EXPECT_NE(bodies[0].find(phrase), std::string::npos) << "system prompt is missing: " << phrase;
+    }
+}
+
 namespace {
 struct ScopedSearchUrl {
     std::string prev;

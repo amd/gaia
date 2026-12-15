@@ -294,6 +294,7 @@ add_library(gaia_core
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
+    src/shell_private_fetch.cpp
     src/internet_refusal.cpp
     src/sse_parser.cpp
     src/process.cpp
