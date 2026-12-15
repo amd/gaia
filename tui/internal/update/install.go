@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Kind is how this gaia-cli was installed, which decides how it is replaced.
@@ -612,6 +613,14 @@ func runPackage(ctx context.Context, p Plan, stdout, stderr io.Writer) error {
 	return nil
 }
 
+var downloadClient = newDownloadClient(30 * time.Second)
+
+func newDownloadClient(headerTimeout time.Duration) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = headerTimeout
+	return &http.Client{Transport: transport}
+}
+
 // downloadVerified downloads the release's checksum file and the release file
 // it names, checks the copy against that checksum, and returns the copy's path.
 // What runs next is the file the release published, or nothing runs: a checksum
@@ -650,7 +659,7 @@ func downloadVerified(ctx context.Context, dir string, r Release, name, what str
 }
 
 func download(ctx context.Context, url, dest string) error {
-	return fetchTo(ctx, http.DefaultClient, url, dest)
+	return fetchTo(ctx, downloadClient, url, dest)
 }
 
 func fetchTo(ctx context.Context, client *http.Client, url, dest string) error {
@@ -658,8 +667,8 @@ func fetchTo(ctx context.Context, client *http.Client, url, dest string) error {
 	if err != nil {
 		return err
 	}
-	// No overall timeout: an installer is large. The dial and headers still
-	// fail fast through the transport's defaults.
+	// No overall timeout: an installer is large. A server that never answers
+	// still fails, through the client's header timeout.
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("cannot download %s: %w", url, err)
