@@ -180,10 +180,10 @@ class ToolHost:
     """Serve the tools of the skill in *skill_dir* (found under root *root*).
 
     With *builtin* instead, serve one of GAIA's own Python tools: ``python``
-    serves ``run_python``.
+    serves ``run_python`` and ``app_help`` serves ``app_help``.
     """
 
-    BUILTINS = ("python",)
+    BUILTINS = ("python", "app_help")
 
     def __init__(
         self,
@@ -198,7 +198,7 @@ class ToolHost:
         self._skill_dir = Path(skill_dir) if skill_dir is not None else None
         self._root = root
         self._builtin = builtin
-        self._python: Any = None
+        self._builtin_host: Any = None
         self._skill: Any = None
         self._agent: Optional[_HostAgent] = None
         self._tools: Dict[str, Dict[str, Any]] = {}
@@ -206,17 +206,22 @@ class ToolHost:
 
     @property
     def _loaded(self) -> bool:
-        return self._skill is not None or self._python is not None
+        return self._skill is not None or self._builtin_host is not None
 
     # -- loading ---------------------------------------------------------
 
     def _load(self) -> None:
-        if self._builtin == "python":
-            from gaia.toolhost.python_host import PythonHost
+        if self._builtin is not None:
+            if self._builtin == "python":
+                from gaia.toolhost.python_host import PythonHost
 
-            host = PythonHost(self._validator)
+                host: Any = PythonHost(self._validator)
+            else:
+                from gaia.toolhost.app_help_host import AppHelpHost
+
+                host = AppHelpHost()
             host.load()
-            self._python = host
+            self._builtin_host = host
             self._tools = host.tools
             return
         from gaia.skills.capture import code_is_deferred
@@ -284,9 +289,12 @@ class ToolHost:
             "description": entry.get("description") or "",
             "inputSchema": _input_schema(entry),
             "annotations": {
-                "readOnlyHint": False,
-                _ASKS_FIRST_KEY: self._python is not None
-                or name in TOOLS_REQUIRING_CONFIRMATION,
+                "readOnlyHint": bool(getattr(self._builtin_host, "READ_ONLY", False)),
+                _ASKS_FIRST_KEY: (
+                    self._builtin_host.ASKS_FIRST
+                    if self._builtin_host is not None
+                    else name in TOOLS_REQUIRING_CONFIRMATION
+                ),
             },
         }
 
@@ -345,9 +353,9 @@ class ToolHost:
                 is_error=True,
             )
         meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
-        if self._python is not None:
+        if self._builtin_host is not None:
             try:
-                self._python.prepare(meta)
+                self._builtin_host.prepare(meta)
             except Exception as exc:  # answered, never a dead host
                 return _call_result(
                     {"status": "error", "error": str(exc)}, is_error=True
@@ -496,14 +504,15 @@ def _protocol_stdout() -> TextIO:
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m gaia.toolhost",
-        description="Serve one skill's Python tools, or run_python, to gaiacpp over MCP on stdio.",
+        description="Serve one skill's Python tools, or one of GAIA's own, to gaiacpp over MCP on stdio.",
     )
     served = parser.add_mutually_exclusive_group(required=True)
     served.add_argument("--skill", help="The skill's folder (holding SKILL.md).")
     served.add_argument(
         "--builtin",
         choices=ToolHost.BUILTINS,
-        help="One of GAIA's own Python tools instead: python serves run_python.",
+        help="One of GAIA's own Python tools instead: python serves run_python, "
+        "app_help serves app_help.",
     )
     parser.add_argument(
         "--root",

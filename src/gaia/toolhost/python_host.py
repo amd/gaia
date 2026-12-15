@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from gaia.agents.tools.python_tools import PythonToolsMixin
 
@@ -55,6 +55,8 @@ class _RunAgent(PythonToolsMixin):
 
 class PythonHost:
     """Serve ``run_python`` with the checks the Python agent runs it with."""
+
+    ASKS_FIRST = True
 
     def __init__(self, validator_for) -> None:
         self._validator_for = validator_for
@@ -126,9 +128,3 @@ class PythonHost:
             ensure_scratch_dir(agent._scratch_held)
         agent.path_validator.set_scratch_dir(str(agent._scratch_held))
         agent.scratch_dir = agent.path_validator.scratch_dir
-
-    def describe(self) -> List[Dict[str, Any]]:
-        return [
-            {"name": name, "entry": entry, "asks_first": True}
-            for name, entry in self._tools.items()
-        ]
