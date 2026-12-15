@@ -1914,6 +1914,22 @@ TEST(AgentResilience, ACallCutOffWhilePastingRowsGetsAScriptExample) {
     EXPECT_NE(mock.receivedBodies()[1].find("pd.read_csv"), std::string::npos);
 }
 
+TEST(AgentResilience, AFileWriteCutOffIsToldToWriteInParts) {
+    bench::MockLlmServer mock;
+    const json fn = {{"name", "file_write"}, {"arguments", "{\"path\": \"tests/test_big.py\", \"content\": \"import pytest\n"}};
+    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+    const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+    const json cut = {{"choices", json::array({{{"message", msg}, {"finish_reason", "length"}}})}};
+    mock.pushResponse(cut.dump());
+    mock.pushResponse(answer("ok"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.processQuery("write the tests");
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_NE(mock.receivedBodies()[1].find("append set to true"), std::string::npos);
+    EXPECT_EQ(mock.receivedBodies()[1].find("pasting rows of data"), std::string::npos);
+}
+
 namespace {
 class LongErrorAgent : public ResilienceAgent {
 public:
