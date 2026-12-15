@@ -153,12 +153,12 @@ describe('PermissionModeChip in workspace mode', () => {
         expect(screen.getByRole('button', { name: 'Permission mode: ask before acting' })).toBeInTheDocument();
     });
 
-    it('is not offered on Fast and light, which would refuse it', async () => {
+    it('is offered on Fast and light, which runs it too', async () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<PermissionModeChip sessionId="chat-1" />);
         await waitFor(() => expect(mockedApi.getPermissions).toHaveBeenCalled());
         const menu = openMenu();
-        expect(within(menu).queryByRole('button', { name: /Workspace/ })).not.toBeInTheDocument();
+        expect(within(menu).getByRole('button', { name: /Workspace/ })).toBeInTheDocument();
         expect(within(menu).getByRole('button', { name: /Ask before acting/ })).toBeInTheDocument();
         expect(within(menu).getByRole('button', { name: /Full access/ })).toBeInTheDocument();
     });

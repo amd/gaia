@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <gaia/console.h>
+#include <gaia/context_load.h>
 #include <gaia/file_tools.h>
 #include <gaia/history_summary.h>
 #include <gaia/http_client.h>
@@ -842,6 +843,10 @@ void StdioServer::runQuery(const std::string& query, bool events) {
     json terminal;
     std::optional<json> turn;  // an agent turn's result: the library writes its terminal event
     try {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            lastMeasured_ = nullptr;  // a count from an earlier turn describes another load
+        }
         if (events) {
             declinedPaths_.clear();
             const size_t before = agent_.history().size();
@@ -912,7 +917,13 @@ void StdioServer::runQuery(const std::string& query, bool events) {
     if (turn && turn->value("status", "success") != "error") {
         // What the next message will find in the window, before the turn's last event. A meter never fails a turn.
         try {
-            json usage = agent_.contextUsage();
+            json measured;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                measured = lastMeasured_;
+            }
+            // The turn's last count Lemonade made stands as the load; the forecast is this estimate's.
+            json usage = withServerLoad(agent_.contextUsage(), measured);
             usage["type"] = "context_usage";
             write(usage);
         } catch (const std::exception& e) {
@@ -954,6 +965,10 @@ int StdioServer::run() {
         agent_.setOutputHandler(std::move(events));
         // After every model call Lemonade counted: the terminal UI's context meter.
         agent_.setContextCallback([this](const json& context) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                lastMeasured_ = context.value("measured", json());
+            }
             json event = context;
             event["type"] = "context_usage";
             write(event);

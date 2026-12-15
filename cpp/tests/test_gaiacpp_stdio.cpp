@@ -618,7 +618,8 @@ TEST_F(GaiacppStdio, EachCallLemonadeCountedMovesTheContextMeter) {
             EXPECT_TRUE(e.contains(f.get<std::string>())) << f;
         }
     }
-    EXPECT_EQ(used, (std::vector<int>{1207, 1507}));
+    // Each call, then the turn's closing estimate with the last count as its load.
+    EXPECT_EQ(used, (std::vector<int>{1207, 1507, 1507}));
 }
 
 // The terminal app's context meter: sent after each turn, just before its last event.

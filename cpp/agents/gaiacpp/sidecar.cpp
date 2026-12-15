@@ -2434,7 +2434,7 @@ private:
                 if (hasTurns) {
                     // Before the answer, so the app's meter fills during a long turn. A meter never fails a turn.
                     try {
-                        json live = s->agent->contextUsage(text);
+                        json live = withServerLoad(s->agent->contextUsage(text), nullptr);
                         live["type"] = "context_usage";
                         run->push(live);
                     } catch (const std::exception& e) {
@@ -2653,8 +2653,18 @@ private:
             if (started && s->agent && !run->cancelled && terminal.value("type", "") == "final" &&
                 !terminal.value("failed", false)) {
                 try {
-                    terminal["context"] = s->agent->contextUsage();
+                    json measured;
+                    {
+                        std::lock_guard<std::mutex> lock(run->mu);
+                        if (run->lastContext.is_object()) measured = run->lastContext.value("measured", json());
+                    }
+                    // The next message's estimate, with the turn's last count Lemonade made as its load.
+                    json usage = withServerLoad(s->agent->contextUsage(), measured);
+                    usage["categories"] = contextCategories(usage);
+                    terminal["context"] = std::move(usage);
+                    terminal.erase("context_error");
                 } catch (const std::exception& e) {
+                    terminal.erase("context");
                     terminal["context_error"] = std::string("GAIA couldn't measure this chat's context: ") + e.what();
                 }
             }

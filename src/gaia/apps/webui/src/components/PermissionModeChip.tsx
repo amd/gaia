@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, FolderLock, ShieldAlert, ShieldCheck, ShieldHalf } from 'lucide-react';
 import { Popover } from './Popover';
 import * as api from '../services/api';
-import { useActiveAgentStore } from '../stores/activeAgentStore';
 import { useChatStore } from '../stores/chatStore';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
 import type { CommandsAskReason, PermissionMode, SessionPermissions } from '../types';
@@ -41,12 +40,6 @@ export function commandsAskNote(p: Pick<SessionPermissions, 'mode' | 'commands_a
     return p.mode === 'workspace' && p.commands_ask ? COMMANDS_ASK[p.commands_ask] ?? null : null;
 }
 
-/** The modes to offer. Fast and light has no Workspace mode, so it is listed only for a chat already on it. */
-export function useOfferedModes(current: PermissionMode | null) {
-    const fastAgent = useActiveAgentStore((s) => s.current) === 'gaiacpp';
-    return fastAgent && current !== 'workspace' ? MODES.filter((m) => m.mode !== 'workspace') : MODES;
-}
-
 /**
  * This chat's permission mode: ask, auto (GAIA decides what to ask about), workspace
  * (the chat's folders without asking) or full access. With no chat yet
@@ -64,7 +57,6 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
     const [commandsAsk, setCommandsAsk] = useState<MessageKey | null>(null);
     const anchor = useRef<HTMLButtonElement>(null);
     const promptWaiting = useNotificationStore((s) => sessionId !== null && selectSessionPermissionPrompt(sessionId)(s) !== null);
-    const offered = useOfferedModes(mode);
 
     // With no chat yet the chip shows the held choice.
     useEffect(() => {
@@ -155,7 +147,7 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                 <ChevronDown size={12} aria-hidden="true" />
             </button>
             <Popover open={open} onClose={() => setOpen(false)} anchor={anchor} label={t('env.permission')}>
-                {offered.map((m) => (
+                {MODES.map((m) => (
                     <button
                         key={m.mode}
                         type="button"

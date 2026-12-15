@@ -173,6 +173,7 @@ private:
     std::thread sandboxProbe_;  // asks the tool host why workspace commands still ask, off the first line
 
     std::mutex mutex_;
+    json lastMeasured_;  // guarded by mutex_; this turn's latest count Lemonade made, else null
     std::condition_variable queueCv_;
     std::deque<Item> queue_;
 

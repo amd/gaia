@@ -336,7 +336,7 @@ An entry that is itself wrong (a key of the wrong type, a `timeout` out of range
 
 ## Built-in tools
 
-A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 2, a compact model leaves out 13, and `--bare` leaves out 17. MCP servers add their own.
+A default run on a full-tier model offers 80 tools, 90 when it has GAIA's Python tool host (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 4, a compact model leaves out 22, and `--bare` leaves out 29. MCP servers add their own.
 
 **Policy** says whether a call asks first: **Ask** tools raise an approval (or are denied in `-p` and `--mcp` without `--dangerously-skip-permissions`); **Free** tools just run.
 
