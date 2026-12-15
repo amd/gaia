@@ -186,7 +186,7 @@ def test_waiting_for_another_load_is_shown_and_stop_ends_it(lemonade):
         worker = threading.Thread(target=preflight, daemon=True)
         worker.start()
         status = handler.event_queue.get(timeout=5)
-        while status.get("message") == "Loading LLM model...":
+        while status.get("phase") == "loading_model":
             status = handler.event_queue.get(timeout=5)
         assert status["phase"] == "model_load_wait"
         assert "another chat" not in status["message"].lower()

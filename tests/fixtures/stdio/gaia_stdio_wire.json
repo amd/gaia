@@ -80,6 +80,7 @@
         "documents",
         "history",
         "query",
+        "thinking",
         "history_budget",
         "history_used",
         "turns_in_view",
@@ -87,7 +88,10 @@
         "turns_summarized",
         "at_risk",
         "at_risk_tokens",
-        "used"
+        "used",
+        "estimated_used",
+        "other",
+        "measured"
       ]
     },
     "draft": { "fields": ["tool", "text", "target"] },

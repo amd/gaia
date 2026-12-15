@@ -113,6 +113,20 @@ HARMLESS_LOG_FAILURES = (
     ),
 )
 
+#: Failures that are harmless only right after a given line, as
+#: ``((previous-line fragments, line fragments), reason)``.
+HARMLESS_AFTER_LOG_LINES = (
+    (
+        (
+            ('"message":"Request cancelled by client"',),
+            ("[Error] (Server) Error 400: POST /api/v1/chat/completions",),
+        ),
+        "a client that hangs up mid-reply (Stop, or a process ending at "
+        "teardown) makes Lemonade log its own cancellation as a 400; the "
+        "server did nothing wrong",
+    ),
+)
+
 #: Sent as the Agent UI sends them, so the backend treats this as the app.
 UI_CLIENT_HEADER = {"X-Gaia-Client": "agent-ui"}
 
@@ -329,11 +343,17 @@ def _matched_failure(line: str) -> Optional[str]:
     return None
 
 
-def _allowed_failure(line: str) -> bool:
-    """Whether *line* is one of the known harmless failures."""
-    return any(
+def _allowed_failure(line: str, previous: str = "") -> bool:
+    """Whether *line*, after *previous*, is one of the known harmless failures."""
+    if any(
         all(fragment in line for fragment in fragments)
         for fragments, _ in HARMLESS_LOG_FAILURES
+    ):
+        return True
+    return any(
+        all(fragment in previous for fragment in before)
+        and all(fragment in line for fragment in fragments)
+        for (before, fragments), _ in HARMLESS_AFTER_LOG_LINES
     )
 
 
@@ -341,7 +361,8 @@ def log_failures(root: Path) -> List[str]:
     """Every Lemonade error and Python traceback in the ``*.log`` files under *root*.
 
     Returns one ``path:line: what: text`` string per offending line, with
-    :data:`HARMLESS_LOG_FAILURES` left out. A clean run returns an empty list.
+    :data:`HARMLESS_LOG_FAILURES` and :data:`HARMLESS_AFTER_LOG_LINES` left
+    out. A clean run returns an empty list.
     """
     root = Path(root)
     found: List[str] = []
@@ -353,9 +374,12 @@ def log_failures(root: Path) -> List[str]:
         except OSError as e:
             found.append(f"{_relative(log, root)}: could not be read: {e}")
             continue
+        previous = ""
         for number, line in enumerate(text.splitlines(), 1):
             why = _matched_failure(line)
-            if why is None or _allowed_failure(line):
+            allowed = why is None or _allowed_failure(line, previous)
+            previous = line
+            if allowed:
                 continue
             found.append(
                 f"{_relative(log, root)}:{number}: {why}: {line.strip()[:500]}"

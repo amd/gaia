@@ -338,7 +338,20 @@ export interface TurnRoute {
     notice?: string;
 }
 
-/** Estimated tokens the next model call holds, by kind (GET /api/chat/context). */
+/** The model server's own count of the chat's latest request (Lemonade's `x_lemonade_context`). */
+export interface ContextMeasured {
+    source: 'lemonade';
+    model?: string | null;
+    prompt_tokens: number;
+    /** What the request wrote back, thinking included. */
+    completion_tokens: number;
+    /** The window one request gets on the server, when it reports it. */
+    window?: number;
+    cached_tokens?: number;
+    slot?: number;
+}
+
+/** Tokens a model call holds, by kind (GET /api/chat/context, and streamed after every call). */
 export interface ContextUsage {
     window: number;
     reply_reserve: number;
@@ -347,7 +360,16 @@ export interface ContextUsage {
     documents: number;
     history: number;
     query: number;
+    /** With `measured`, the server's count of the latest request; else the estimate. */
     used: number;
+    /** Reasoning sent back to the model. */
+    thinking?: number;
+    /** Counted by the server but not itemized: chat formatting and the like. */
+    other?: number;
+    /** The sum of the itemized estimates, before fitting them to `measured`. */
+    estimated_used?: number;
+    /** Absent or null: every number is an estimate. */
+    measured?: ContextMeasured | null;
     history_budget: number;
     history_used: number;
     turns_in_view: number;
@@ -364,7 +386,7 @@ export interface ContextUsage {
     tool_definitions?: number;
     /** Between turns only: whether the counts came from the model's own tokenizer. */
     tokenizer?: { exact: true; model: string } | { exact: false; reason: string };
-    /** Between turns only: the panel's categories; their tokens add up to `used`. */
+    /** The panel's categories; their tokens add up to `used`. Streamed reports carry them too. */
     categories?: Array<{ key: string; label: string; tokens: number }>;
     tool_loading?: { loaded: string[]; on_demand: string[] };
     model?: string | null;

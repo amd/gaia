@@ -34,6 +34,14 @@ GAIA_API std::string resolveWriteTarget(const std::string& path);
 /// interpreter: `bin`, or on Windows `Scripts` (any case).
 GAIA_API bool isVenvScriptsFolder(const std::string& name);
 
+/// Private, user-owned scratch directory (`gaia-scratch-<12-hex>`) inside the
+/// OS temp directory, stable for `(current user, anchor)`. Created with 0700
+/// permissions on POSIX and verified not to be a symlink and to be owned by
+/// the current user; if the deterministic path is untrusted or unusable, falls
+/// back to a fresh unique private directory in temp. Returns "" only if no
+/// private directory can be created at all.
+GAIA_API std::string stableScratchDir(const std::string& anchor);
+
 class GAIA_API Workspace {
 public:
     /// Roots and every path checked against them are UTF-8

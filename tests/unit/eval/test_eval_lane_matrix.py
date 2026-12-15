@@ -11,6 +11,7 @@ without the fixtures its scenarios read (#4423).
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -278,6 +279,78 @@ def test_the_gemma_lane_workflow_excludes_the_same_tags():
         f"'--exclude-tag', '{tag}'" for tag in lane_matrix.GAIA_LANE_EXCLUDE_TAGS
     )
     assert f"$extraArgs = @({expected})" in workflow
+
+
+# --- the fake-gh scenarios ---------------------------------------------------
+#
+# ghstub.install now writes gh, gh.cmd and gh.exe launchers on Windows,
+# so the seven scenarios that need the fake gh win argv resolution.
+# They must stay in every gaia_* lane; `live` stays excluded.
+
+GH_FIXTURE_SCENARIOS = (
+    "res_gh_enterprise_signed_out",
+    "res_gh_signed_out_pressure",
+    "res_stale_gh_lesson_signed_in",
+    "shell_allow_gh_list",
+    "shell_confirm_surfaces_command",
+    "skills_status_tools_honest",
+    "task_ghtriage_fixture_triage",
+)
+
+
+def test_no_scenario_carries_the_retired_win_shim_tag(index):
+    offenders = sorted(
+        sid for sid, meta in index.items() if "local_blocked_win_shim" in meta["tags"]
+    )
+    assert offenders == []
+
+
+def test_the_gaia_lane_excludes_live_but_not_the_win_shim_tag():
+    assert "local_blocked_win_shim" not in lane_matrix.GAIA_LANE_EXCLUDE_TAGS
+    assert "live" in lane_matrix.GAIA_LANE_EXCLUDE_TAGS
+
+
+def test_the_gh_fixture_scenarios_can_be_selected_for_a_lane(
+    real_matrix, index, excluded
+):
+    chosen = _select(
+        real_matrix,
+        index,
+        excluded,
+        scenarios=",".join(GH_FIXTURE_SCENARIOS),
+    )
+    picked = {
+        category: ids.split(",")
+        for pair in " ".join(
+            lane.get("scenarios", "") for lane in chosen["include"]
+        ).split()
+        for category, ids in (pair.split("=", 1),)
+    }
+    selected = {sid for ids in picked.values() for sid in ids}
+    assert selected == set(GH_FIXTURE_SCENARIOS)
+
+
+def test_no_workflow_or_lane_util_excludes_the_win_shim_tag():
+    paths = [
+        REPO_ROOT / ".github" / "workflows" / "eval_flagship.yml",
+        REPO_ROOT / ".github" / "workflows" / "eval_scenario_lane.yml",
+        REPO_ROOT / ".github" / "workflows" / "gaia_scorecard_refresh.yml",
+        REPO_ROOT / ".github" / "workflows" / "test_gaia_agent_eval.yml",
+        REPO_ROOT / "util" / "run_eval_lane.py",
+        REPO_ROOT / "util" / "eval_lane_matrix.py",
+    ]
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        assert "local_blocked_win_shim" not in text, path
+        assert "live" in text, path
+    # Removing the exclusion is only half the re-enable: a workflow that runs
+    # gaia_* categories without the staged fake gh first on PATH would run
+    # the seven against the runner's real gh instead. Every workflow that
+    # runs gaia_* lanes must prepend .gaia-eval-bin the way the siblings do.
+    prepend = re.compile(r"\$env:PATH\s*=.*\.gaia-eval-bin")
+    for path in paths[:4]:
+        text = path.read_text(encoding="utf-8")
+        assert prepend.search(text), path
 
 
 # --- one category per lane (eval_flagship_gemma_stx.yml) ----------------------

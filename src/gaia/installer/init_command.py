@@ -3965,20 +3965,14 @@ class InitCommand:
                 from gaia.llm.lemonade_client import (
                     fit_ctx_to_free_memory,
                     resolve_ctx_size,
-                    runs_on_npu,
                 )
                 from gaia.llm.lemonade_manager import LemonadeManager
 
-                # The window the chat model gets in the memory free right now.
+                # The window the chat model gets in the memory free right now:
+                # its own, as the apps size it, or they would keep a smaller load.
                 min_ctx = fit_ctx_to_free_memory(
                     self._chat_model(client),
-                    # An NPU model's window is its own (64K for the twins, 32K
-                    # for other FLM builds), not one profile-wide number.
-                    (
-                        resolve_ctx_size(self._chat_model(client))
-                        if runs_on_npu(self._chat_model(client))
-                        else resolve_ctx_size(device="gpu")
-                    ),
+                    resolve_ctx_size(self._chat_model(client)),
                     client.base_url,
                 )
 

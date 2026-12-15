@@ -20,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <set>
@@ -307,6 +308,45 @@ std::string nearNamedFile(const std::string& path) {
         }
     }
     return best;
+}
+
+// For a file that does not exist: what its folder holds instead, so a model that guessed a name
+// reads a real one rather than the same guess again.
+std::string whatTheFolderHolds(const std::string& path) {
+    constexpr size_t kListed = 10;
+    std::error_code ec;
+    const fs::path asked = fs::u8path(path);
+    if (fs::exists(asked, ec)) return "";
+    const fs::path dir = asked.has_parent_path() ? asked.parent_path() : fs::path(".");
+    if (!fs::is_directory(dir, ec)) {
+        return " It does not exist, and neither does its folder " + dir.u8string() + ".";
+    }
+    const std::string ext = gaia::detail::lowerAscii(asked.extension().u8string());
+    std::vector<std::string> alike;
+    size_t files = 0, seen = 0;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (++seen > 2000) break;
+        std::error_code fe;
+        if (!it->is_regular_file(fe)) continue;
+        const std::string name = it->path().filename().u8string();
+        if (name.empty() || name[0] == '.') continue;
+        ++files;
+        if (!ext.empty() && gaia::detail::lowerAscii(it->path().extension().u8string()) == ext) alike.push_back(name);
+    }
+    std::string out = " It does not exist.";
+    if (alike.empty()) {
+        out += files == 0 ? " Its folder holds no files."
+                          : " Its folder holds " + std::to_string(files) + (files == 1 ? " file" : " files") +
+                                (ext.empty() ? "" : ", none of them " + ext) + ".";
+    } else {
+        std::sort(alike.begin(), alike.end());
+        out += " Its folder holds " + std::to_string(alike.size()) + " " + ext + (alike.size() == 1 ? " file: " : " files: ");
+        for (size_t i = 0; i < alike.size() && i < kListed; ++i) out += (i ? ", " : "") + alike[i];
+        if (alike.size() > kListed) out += ", and " + std::to_string(alike.size() - kListed) + " more";
+        out += ".";
+    }
+    return out + " Read a file that is there, or find the right name with file_search; reading this name again "
+                 "will fail the same way.";
 }
 
 } // namespace
@@ -641,12 +681,65 @@ std::string utf16ToUtf8(const std::string& raw) {
     return out;
 }
 
+/// Windows-1252 bytes 0x80-0x9F as code points; 0x81, 0x8D, 0x8F, 0x90 and 0x9D are undefined.
+static const std::uint16_t kHigh[32] = {0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+                                        0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+                                        0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+                                        0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
+
+static void appendWindows1252(std::string& out, unsigned char c) {
+    const std::uint32_t cp = c < 0xA0 ? kHigh[c - 0x80] : c;
+    if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+    } else {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+    }
+    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+}
+
+/// Whether legacy bytes read as Western Windows-1252 text: no undefined byte, and most non-ASCII
+/// bytes are an accent inside an ASCII word or a currency sign by a digit. Cyrillic and Greek
+/// letters run together instead, and would decode to gibberish.
+static bool looksLikeWindows1252(const std::string& sample) {
+    const auto byte = [&sample](size_t i) { return static_cast<unsigned char>(sample[i]); };
+    const auto asciiLetter = [](unsigned char c) { return c < 0x80 && std::isalpha(c); };
+    const auto digit = [](unsigned char c) { return c >= '0' && c <= '9'; };
+    size_t high = 0, glued = 0;
+    for (size_t i = 0; i < sample.size(); ++i) {
+        const unsigned char c = byte(i);
+        if (c < 0x80) continue;
+        if (c == 0x81 || c == 0x8D || c == 0x8F || c == 0x90 || c == 0x9D) return false;
+        ++high;
+        const unsigned char before = i > 0 ? byte(i - 1) : ' ';
+        const unsigned char after = i + 1 < sample.size() ? byte(i + 1) : ' ';
+        const bool currency = c == 0x80 || c == 0xA2 || c == 0xA3 || c == 0xA4 || c == 0xA5;
+        if (asciiLetter(before) || asciiLetter(after) || (currency && (digit(before) || digit(after)))) ++glued;
+    }
+    return glued > 0 && glued * 2 >= high;
+}
+
+static std::string windows1252ToUtf8(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + text.size() / 4);
+    for (const char ch : text) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x80) out.push_back(ch);
+        else appendWindows1252(out, c);
+    }
+    return out;
+}
+
+std::string decodeLegacyText(const std::string& raw) {
+    const std::string head = raw.substr(0, 8192);
+    const TextKind kind = textKind(head);
+    if (kind == TextKind::Utf16) return utf16ToUtf8(raw);
+    if (kind == TextKind::LegacyEncoding && looksLikeWindows1252(head)) return windows1252ToUtf8(raw);
+    return raw;
+}
+
 /// Rewrites bytes that are not UTF-8 as the Windows-1252 characters they most likely are.
 static size_t repairLegacyBytes(std::string& text) {
-    static const std::uint16_t kHigh[32] = {0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
-                                            0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
-                                            0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
-                                            0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
     std::string out;
     size_t repaired = 0;
     for (size_t i = 0; i < text.size();) {
@@ -661,14 +754,7 @@ static size_t repairLegacyBytes(std::string& text) {
             i += len;
             continue;
         }
-        const std::uint32_t cp = c < 0xA0 ? kHigh[c - 0x80] : c;
-        if (cp < 0x800) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-        } else {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        }
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        appendWindows1252(out, c);
         ++repaired;
         ++i;
     }
@@ -879,7 +965,7 @@ json FileIOTools::doFileRead(const json& args) {
                                       "same name. If you read that one, tell the user the name they gave does not "
                                       "exist and which file you used instead."}};
             }
-            return json{{"error", "Cannot open file: " + path}};
+            return json{{"error", "Cannot open file: " + path + "." + whatTheFolderHolds(path)}};
         }
 
         const int startLine = args.value("start_line", 0);
@@ -994,7 +1080,9 @@ json FileIOTools::doFileRead(const json& args) {
             if (truncated) content += "\n... [output truncated at 32 KB]";
             decodedUtf16 = true;
         }
-        if (kind == TextKind::LegacyEncoding) {
+        const bool decodedWindows1252 = kind == TextKind::LegacyEncoding && looksLikeWindows1252(head);
+        if (decodedWindows1252) content = windows1252ToUtf8(content);
+        if (kind == TextKind::LegacyEncoding && !decodedWindows1252) {
             return json{{"error", path + " is text in a legacy encoding, not UTF-8 (for example Windows-1252, "
                                       "CP1251 or Shift-JIS). Read it with a program that names the encoding, for "
                                       "example Python's open(path, encoding='cp1252')."},
@@ -1046,7 +1134,7 @@ json FileIOTools::doFileRead(const json& args) {
         }
 
         // Read to the end, so a character cut by the size limit is not taken for a stray byte.
-        const size_t legacyBytes = truncated ? 0 : repairLegacyBytes(content);
+        const size_t legacyBytes = truncated || decodedWindows1252 ? 0 : repairLegacyBytes(content);
         json out{
             {"content", content},
             {"lines", totalLines},
@@ -1055,6 +1143,11 @@ json FileIOTools::doFileRead(const json& args) {
             {"content_hash", shortHash(hash)},
         };
         if (crlfFile && !decodedUtf16) out["line_endings"] = "crlf";
+        if (decodedWindows1252) {
+            out["note"] = "This file is Windows-1252 text; the content shown is decoded. A program that opens it "
+                          "must name the encoding (Python: encoding='cp1252'), and file_edit can change only its "
+                          "ASCII text.";
+        }
         if (decodedUtf16) {
             out["note"] = "This file is UTF-16; the content shown is decoded. A program that opens it must name "
                           "the encoding (Python: encoding='utf-16'), and file_edit cannot change it.";
@@ -1350,12 +1443,56 @@ const std::vector<std::vector<std::string>>& startupFolderMarkers() {
     return markers;
 }
 
-// What sits directly in GAIA's home and decides what GAIA runs or may do.
-const std::set<std::string>& gaiaSettingsEntries() {
-    static const std::set<std::string> entries = {
-        "config.json", "policy.json", "mcp_servers.json", "project_trust.json", "gateway.json", "security",
-        "skills", "connectors", "agents", "mcp", "host", "daemon", "automations", "lemonade", "bin", "hooks"};
-    return entries;
+// gaiapy's GAIA_STATE_USER_CONTENT_SUBDIRS: the user's files inside GAIA's home; all else there is GAIA's own.
+const std::set<std::string>& gaiaContentFolders() {
+    static const std::set<std::string> folders = {"documents", "chat", "screenshots", "eval"};
+    return folders;
+}
+
+// gaiapy's _get_blocked_directories: system and key folders no write may land in.
+std::vector<std::string> systemFolders() {
+    std::vector<std::string> folders;
+    const std::string home = paths::homeDir();
+    const auto inHome = [&](std::initializer_list<const char*> parts) {
+        if (home.empty()) return;
+        fs::path p = fs::u8path(home);
+        for (const char* part : parts) p /= part;
+        folders.push_back(p.u8string());
+    };
+#ifdef _WIN32
+    const std::string windir = paths::trim(getEnvVar("WINDIR"));
+    folders = {windir.empty() ? "C:\\Windows" : windir, "C:\\Program Files", "C:\\Program Files (x86)",
+               "C:\\ProgramData\\Microsoft"};
+    inHome({".ssh"});
+    inHome({"AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"});
+#else
+    folders = {"/bin",  "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/local/bin", "/usr/local/sbin",
+               "/etc",  "/boot", "/sys",     "/proc",     "/dev",     "/var/run",       "/var/log",
+               "/var/lib", "/var/spool", "/opt", "/Library/LaunchDaemons", "/Library/LaunchAgents"};
+    inHome({".ssh"});
+    inHome({".gnupg"});
+    inHome({"Library", "LaunchAgents"});
+#endif
+    return folders;
+}
+
+// pathKey, case-folded where the filesystem opens .SSH as .ssh.
+std::string foldedKey(const fs::path& p) {
+    std::string key = pathKey(p);
+#ifdef __APPLE__
+    key = gaia::detail::lowerAscii(key);
+#endif
+    return key;
+}
+
+// The part of `target` below `root`, "" when it is not below it; `same` when it is `root` itself.
+std::string partBelow(const std::string& target, const std::string& root, bool& same) {
+    same = target == root;
+    const bool rootEndsInSlash = !root.empty() && root.back() == '/';
+    const size_t skip = rootEndsInSlash ? root.size() : root.size() + 1;
+    if (target.size() <= skip || target.compare(0, root.size(), root) != 0) return "";
+    if (!rootEndsInSlash && target[root.size()] != '/') return "";
+    return target.substr(skip);
 }
 
 std::vector<std::string> lowerParts(const fs::path& p) {
@@ -1366,6 +1503,33 @@ std::vector<std::string> lowerParts(const fs::path& p) {
         parts.push_back(gaia::detail::lowerAscii(s));
     }
     return parts;
+}
+
+// The GAIA or system folder `p` lies in, "" for neither. `gaias` says which.
+std::string guardedFolderOf(const fs::path& p, bool& gaias) {
+    const std::string target = foldedKey(p);
+    bool same = false;
+    for (const std::string& home : {paths::gaiaHome(), paths::defaultGaiaHome(),
+                                    paths::normalize(paths::envValue("GAIA_CONFIG_DIR"))}) {
+        if (home.empty()) continue;
+        const std::string rest = partBelow(target, foldedKey(fs::u8path(home)), same);
+        if (rest.empty() && !same) continue;
+        if (gaiaContentFolders().count(gaia::detail::lowerAscii(rest.substr(0, rest.find('/'))))) continue;
+        gaias = true;
+        return home;
+    }
+    for (const std::string& folder : systemFolders()) {
+        const std::string rest = partBelow(target, foldedKey(fs::u8path(folder)), same);
+        if (rest.empty() && !same) continue;
+        gaias = false;
+        return folder;
+    }
+    return "";
+}
+
+std::string guardedFolder(const fs::path& p) {
+    bool gaias = false;
+    return guardedFolderOf(p, gaias);
 }
 
 std::string writeBlockOf(const fs::path& p) {
@@ -1385,38 +1549,39 @@ std::string writeBlockOf(const fs::path& p) {
             }
         }
     }
-    std::vector<std::string> homes = {paths::gaiaHome(), paths::defaultGaiaHome(),
-                                      paths::normalize(paths::envValue("GAIA_CONFIG_DIR"))};
-    const std::string target = pathKey(p);
-    for (const auto& home : homes) {
-        if (home.empty()) continue;
-        const std::string root = pathKey(fs::u8path(home));
-        if (target.size() <= root.size() + 1 || target.compare(0, root.size(), root) != 0 || target[root.size()] != '/') {
-            continue;
-        }
-        const std::string rest = target.substr(root.size() + 1);
-        if (gaiaSettingsEntries().count(gaia::detail::lowerAscii(rest.substr(0, rest.find('/'))))) {
-            return "'" + p.u8string() + "' is GAIA's own configuration or permissions";
-        }
+    bool gaias = false;
+    const std::string folder = guardedFolderOf(p, gaias);
+    if (gaias) {
+        return "'" + p.u8string() + "' is inside GAIA's own folder '" + folder +
+               "', which holds its settings, permissions, memory and sessions";
     }
+    if (!folder.empty()) return "'" + p.u8string() + "' is inside protected directory '" + folder + "'";
     const std::string settings = paths::trim(setting(Setting::GaiacppConfig));
-    if (!settings.empty() && pathKey(fs::u8path(settings)) == target) {
+    if (!settings.empty() && foldedKey(fs::u8path(settings)) == foldedKey(p)) {
         return "'" + p.u8string() + "' is gaiacpp's settings file";
     }
     return "";
 }
-}  // namespace
 
-std::string protectedWriteReason(const std::string& path) {
+// `judge` on the path as written, then on where its links lead.
+std::string judgedAsWrittenAndReal(const std::string& path, std::string (*judge)(const fs::path&)) {
     if (path.empty()) return "";
     std::error_code ec;
     const fs::path given = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
     if (ec) return "";
-    std::string why = writeBlockOf(given);
-    if (why.empty()) {
+    std::string found = judge(given);
+    if (found.empty()) {
         const fs::path real = fs::weakly_canonical(given, ec);
-        if (!ec && real != given) why = writeBlockOf(real);
+        if (!ec && real != given) found = judge(real);
     }
+    return found;
+}
+}  // namespace
+
+std::string protectedFolderOf(const std::string& path) { return judgedAsWrittenAndReal(path, guardedFolder); }
+
+std::string protectedWriteReason(const std::string& path) {
+    const std::string why = judgedAsWrittenAndReal(path, writeBlockOf);
     if (why.empty()) return "";
     return "Not written: " + why + ". A write there would make what the agent writes run, or change what GAIA may "
            "do, without anyone asking, so no approval allows it. Tell the user what to change, and they can edit it "
@@ -1502,6 +1667,52 @@ std::string FileIOTools::changeScope(const std::string& path) {
 // fileWrite
 // ---------------------------------------------------------------------------
 
+// Small models copy the working folder's last names into a relative path
+// (todo-3/work/x.md inside …/todo-3/work), which would land a folder too deep.
+static std::string repeatedWorkingFolderReason(const std::string& path) {
+    const fs::path rel = fs::u8path(path);
+    if (rel.is_absolute() || rel.has_root_name() || rel.has_root_directory()) return "";
+    std::error_code ec;
+    const fs::path cwd = fs::current_path(ec);
+    if (ec) return "";
+    const fs::path landed = (cwd / rel).lexically_normal();
+    if (fs::exists(landed.parent_path(), ec) || ec) return "";
+
+    const auto segment = [](const fs::path& p) {
+#ifdef _WIN32
+        return gaia::detail::lowerAscii(p.u8string());
+#else
+        return p.u8string();
+#endif
+    };
+    std::vector<fs::path> relParts;
+    for (const auto& part : rel.lexically_normal()) {
+        if (part.empty() || part == "." || part == "..") return "";
+        relParts.push_back(part);
+    }
+    std::vector<fs::path> cwdParts;
+    for (const auto& part : cwd.relative_path()) {
+        if (!part.empty()) cwdParts.push_back(part);
+    }
+    if (relParts.size() < 2) return "";
+    const size_t most = std::min(relParts.size() - 1, cwdParts.size());
+    for (size_t k = most; k >= 1; --k) {
+        bool repeats = true;
+        for (size_t i = 0; i < k && repeats; ++i) {
+            repeats = segment(relParts[i]) == segment(cwdParts[cwdParts.size() - k + i]);
+        }
+        if (!repeats) continue;
+        fs::path meant = cwd;
+        for (size_t i = k; i < relParts.size(); ++i) meant /= relParts[i];
+        return "Nothing was written: " + path + " repeats the end of the working folder's path (" +
+               cwd.u8string() + "), so it would create " + landed.parent_path().u8string() +
+               ", a folder that doesn't exist. If the file belongs in the working folder, write " +
+               meant.lexically_normal().u8string() + ". If you do want that new subfolder, write again " +
+               "with its absolute path.";
+    }
+    return "";
+}
+
 ToolInfo FileIOTools::fileWrite() {
     ToolInfo info;
     info.name = "file_write";
@@ -1546,6 +1757,8 @@ json FileIOTools::doFileWrite(const json& args) {
         if (!credential.empty()) return json{{"error", credential}};
         const std::string protectedWrite = protectedWriteReason(path);
         if (!protectedWrite.empty()) return json{{"error", protectedWrite}};
+        const std::string repeated = repeatedWorkingFolderReason(path);
+        if (!repeated.empty()) return json{{"error", repeated}};
 
         FileStateTracker& tracker = FileStateTracker::instance();
         bool recreated = false;
@@ -1668,6 +1881,14 @@ json FileIOTools::doFileEdit(const json& args) {
         std::string content;
         if (!readWholeFile(path, content)) {
             return json{{"error", "Cannot open file: " + path}};
+        }
+        // Non-ASCII text would land as UTF-8 inside a legacy-encoded file, leaving it in two encodings.
+        const bool nonAsciiEdit = std::any_of(newStr.begin(), newStr.end(), [](char c) { return c & 0x80; });
+        std::string probe = nonAsciiEdit ? content : std::string();
+        if (nonAsciiEdit && repairLegacyBytes(probe) > 0) {
+            return json{{"error", path + " is text in a legacy encoding (for example Windows-1252), not UTF-8, so "
+                                      "file_edit can't add non-ASCII text to it. Edit it with a program that names "
+                                      "the encoding, for example Python's open(path, encoding='cp1252')."}};
         }
 
         const LineBreaks breaks = lineBreaksOf(content);

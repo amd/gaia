@@ -197,8 +197,13 @@ class Denial(NamedTuple):
 
 
 def user_denial_message(tool_name: str) -> str:
-    """Denial text for a human who was asked and said no."""
-    return f"Tool '{tool_name}' was denied by the user."
+    """Denial text for a human who was asked and said no.
+
+    Worded as the person's own choice, never as something that failed or
+    was refused: the model relays this wording, and "denied" taught it to
+    report a user's no as an error.
+    """
+    return f"Tool '{tool_name}' was declined by the user, so it did not run."
 
 
 def timeout_denial_message(tool_name: str, waited: str) -> str:
@@ -601,6 +606,9 @@ class OutputHandler(ABC):
 
     def report_speed(self, tokens: int, ms: int) -> None:
         """How fast the model is writing: *tokens* after its first, *ms* since it. Optional."""
+
+    def report_context(self, usage: Dict[str, Any]) -> None:
+        """What a model call held, in the ``context_usage`` shape, after each call. Optional."""
 
     def restart_answer(self, message: str) -> None:
         """The reply streamed so far was cut off and the step starts over.

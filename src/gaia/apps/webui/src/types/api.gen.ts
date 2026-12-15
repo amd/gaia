@@ -193,12 +193,8 @@ export interface ApiSchemas {
   LogReadResponse: LogReadResponse;
   LogSourceInfo: LogSourceInfo;
   LogSourcesResponse: LogSourcesResponse;
-  MCPServerInfo: MCPServerInfo;
-  MCPServerList: MCPServerList;
   MCPServerStatus: MCPServerStatus;
-  MCPServerTools: MCPServerTools;
   MCPStatusResponse: MCPStatusResponse;
-  MCPToolInfo: MCPToolInfo;
   MarkdownExportResponse: MarkdownExportResponse;
   McpOutputResponse: McpOutputResponse;
   MemoryActivityDay: MemoryActivityDay;
@@ -2493,37 +2489,11 @@ export interface LogSourceInfo {
 export interface LogSourcesResponse {
   sources: LogSourceInfo[];
 }
-export interface MCPServerInfo {
-  args: string[];
-  command: string;
-  enabled: boolean;
-  env: {
-    [k: string]: string | undefined;
-  };
-  name: string;
-}
-export interface MCPServerList {
-  servers: MCPServerInfo[];
-  [k: string]: unknown | undefined;
-}
 export interface MCPServerStatus {
   connected: boolean;
   error?: string | null;
   name: string;
   tool_count: number;
-}
-/**
- * The tools an MCP server offers.
- */
-export interface MCPServerTools {
-  name: string;
-  tools: MCPToolInfo[];
-  [k: string]: unknown | undefined;
-}
-export interface MCPToolInfo {
-  description: string;
-  name: string;
-  [k: string]: unknown | undefined;
 }
 /**
  * Result of ``GET /api/mcp/status``.

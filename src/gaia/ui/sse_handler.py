@@ -33,6 +33,7 @@ from gaia.agents.base.console import (
     OutputHandler,
     timeout_denial_message,
     unattended_denial_message,
+    user_denial_message,
 )
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
 from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
@@ -903,6 +904,11 @@ class SSEOutputHandler(OutputHandler):
             # was cut off; either way it is not commentary.
             self._text_since_tool = ""
             self._shown_fence, self._shown_line_start = None, True
+        if etype == "context_usage":
+            # Streamed reports carry the panel's rows too, so it can follow them.
+            from gaia.ui.turn_insights import with_categories
+
+            event = with_categories(event)
         self.event_queue.put(event)
 
     def _fence_at(self, unshown: str) -> "tuple[Optional[str], bool]":
@@ -1428,6 +1434,9 @@ class SSEOutputHandler(OutputHandler):
 
     def report_speed(self, tokens: int, ms: int):
         self._emit({"type": "speed", "tokens": tokens, "ms": ms})
+
+    def report_context(self, usage: Dict[str, Any]):
+        self._emit({"type": "context_usage", **usage})
 
     # === Structured-render map (#2109) ===
 
@@ -2404,13 +2413,11 @@ class SSEOutputHandler(OutputHandler):
                     "type": "tool_confirm_denied",
                     "tool": tool_name,
                     "reason": "scripted_user",
-                    "message": f"Tool '{tool_name}' was denied by the user.",
+                    "message": user_denial_message(tool_name),
                 }
             )
             logger.info("Scripted eval user declined '%s'", tool_name)
-            return self.deny_tool_execution(
-                tool_name, f"Tool '{tool_name}' was denied by the user."
-            )
+            return self.deny_tool_execution(tool_name, user_denial_message(tool_name))
 
         # Full access and prior "always" grants are checked before anything is
         # emitted: neither has a question to ask, so putting a modal up would be
@@ -2628,7 +2635,7 @@ class SSEOutputHandler(OutputHandler):
         elif not result:
             self._last_denial = Denial(
                 tool_name,
-                f"Tool '{tool_name}' was denied by the user.",
+                user_denial_message(tool_name),
             )
         return result
 

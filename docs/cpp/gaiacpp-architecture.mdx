@@ -49,7 +49,7 @@ A **turn** is one request and everything done to answer it; a **step** is one mo
 1. **Start.** `processQuery()` refuses empty input and a second turn on the same agent, clears the last Stop, takes a snapshot of the settings, resets the run budget, and decides once whether tools go to the model natively or as text.
 2. **Each step.** Check whether to stop. Add any follow-up the user typed and any event a host posted. Rebuild the system prompt. Add a notice when steps run low. Call the model, retrying a failure that may pass.
 3. **The reply** is tool calls or text. All of a reply's tool calls (at most 24) are decoded before any runs.
-4. **Loop guard.** The fourth identical call in a row, or the call that closes a cycle of two or three calls (or of a whole batch sent at once, up to 16) for the fourth time, is not run; the model is told to change course. A second trip ends the turn with `stop_reason: "loop"`.
+4. **Loop guard.** The fourth identical call in a row, or the call that closes a cycle of two or three calls (or of a whole batch sent at once, up to 16) for the fourth time, is not run; the model is told to change course. A second trip ends the turn with `stop_reason: "loop"`. A read (`file_read`, a search, a read-only shell command) repeated with the same arguments, with nothing that may change something run since, is not run either: the model is told it already has the result, and a third try ends the turn the same way.
 5. **Each tool call** goes through the [registry's checks](#tools-and-approvals), runs, and has secrets masked from its result before the model, the console or a log sees it.
 6. **The end.** Plain text is the answer. At the step limit, one call with tools switched off asks the model to sum up. The conversation is fitted to the window and the result returned with its [status and `stop_reason`](/spec/gaiacpp-wire-protocol#how-a-turn-ends).
 
@@ -115,7 +115,7 @@ gaiacpp's own text (`GaiaAgent::getSystemPrompt`) is these parts, in order:
 | Automations and reminders | When the automation tools are on |
 | The environment: working folder and a two-level listing of it (60 names at most; none for the home folder or a drive root), how much text it holds, the date and time zone, the allowed folders, indexed documents (20 at most), what is switched off, the OS, shell and Python command | Always; each line when it applies |
 | The research brief | On a `/research` turn |
-| Installed skills (descriptions cut to 240 characters) and the full text of each loaded skill, including a [configured skill set](/cpp/gaiacpp-reference#giving-the-agent-a-role) | The catalog with skills on; a configured set always |
+| Installed skills (descriptions cut to 480 characters) and the full text of each loaded skill, including a [configured skill set](/cpp/gaiacpp-reference#giving-the-agent-a-role) | The catalog with skills on; a configured set always |
 | Up to 10 profile facts and 10 preferences, or a pointer to `recall` | With memory on |
 
 **What is kept out of it.** A local model server skips re-reading the part of a request that matches the last one, so anything that changes every turn stays out of the system prompt: the current time is put in front of the user's message, and follow-ups and host events are added as new messages, never by rewriting earlier ones. The prompt still changes when the folder listing, the indexed documents, the skills or the remembered facts change.

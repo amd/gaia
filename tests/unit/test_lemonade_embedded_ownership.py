@@ -36,6 +36,12 @@ PORT = 50123
 PID = 4321
 
 
+@pytest.fixture(autouse=True)
+def _own_spawn_registry(monkeypatch):
+    """Fake servers started here must not stay registered for later tests."""
+    monkeypatch.setattr(embedded_mod, "_SPAWNED", {})
+
+
 @pytest.fixture
 def manager(tmp_path):
     return EmbeddedLemonade(home=tmp_path)

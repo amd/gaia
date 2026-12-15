@@ -575,6 +575,12 @@ const Names& changingPrograms() {
     return names;
 }
 
+// Make, move or delete every file their words name.
+const Names& alteringPrograms() {
+    static const Names names = {"rm", "rmdir", "unlink", "mv", "mkdir", "touch", "ln", "link"};
+    return names;
+}
+
 // Programs that only ever read the files they name, whatever their flags: the only ones a
 // read-only folder (a loaded skill's) is opened to. find qualifies without its actions.
 const Names& pureReaders() {
@@ -882,6 +888,15 @@ struct Field {
     bool wildcard = false;
     std::string text() const { return unescaped(pattern); }
 };
+
+// True for a certutil invocation hashing a file, by bare name or by path: the caller passes the
+// basename as it computed it (lowercased, .exe set aside).
+bool isCertutilHashfile(const std::string& baseName, const std::vector<Field>& fields, size_t from) {
+    return baseName == "certutil" &&
+           std::any_of(fields.begin() + static_cast<long>(from) + 1, fields.end(), [](const Field& f) {
+               return !f.unknown && gaia::detail::lowerAscii(f.text()) == "-hashfile";
+           });
+}
 
 class Judge {
 public:
@@ -1253,6 +1268,20 @@ private:
         if (write && !field.unknown && !field.wildcard && out_.written.size() < 64) {
             for (const auto& base : st.folders) out_.written.push_back(joined(base, field.text()));
         }
+        if ((write || alters_) && !field.unknown) {
+            std::string target = field.text();
+            if (field.wildcard) {
+                const std::string fixed = field.pattern.substr(0, field.pattern.find_first_of("*?["));
+                const size_t slash = fixed.rfind('/');
+                target = slash == std::string::npos ? std::string(".") : unescaped(fixed.substr(0, slash + 1));
+            }
+            for (const auto& base : st.folders) {
+                const std::string place = joined(base, target);
+                // /dev/null and the standard streams are not files in a folder.
+                if (place.rfind("/dev/", 0) == 0 && !Workspace::isGitBashDevicePath(place)) continue;
+                out_.changed.push_back(place);
+            }
+        }
         if (!ws_) return;
         if (field.unknown) {
             opaque("a file name in it is worked out while the command runs");
@@ -1520,14 +1549,29 @@ private:
                                             [&](const std::string& d) { return name.rfind(d, 0) == 0; }) &&
                                 name.find("..") == std::string::npos;
             if (!system) {
+                // A certutil by path hashes a file just the same: name the checked equivalent.
+                const size_t slashAt = name.find_last_of("/\\");
+                std::string baseName = gaia::detail::lowerAscii(slashAt == std::string::npos ? name : name.substr(slashAt + 1));
+                if (baseName.size() > 4 && baseName.compare(baseName.size() - 4, 4, ".exe") == 0) baseName.resize(baseName.size() - 4);
+                const bool certutilHash = isCertutilHashfile(baseName, fields, from);
                 if (!venvPython(name, st)) {
                     // A virtual environment outside the folders is asked about as itself, not
                     // as the interpreter its python links to somewhere else.
                     const std::string root = venvRoot(name, st);
                     if (!root.empty()) place(root, "", name, true, false);
-                    else pathIfLikely(name, st);
+                    else {
+                        pathIfLikely(name, st);
+                        // The same program by its bare name is one GAIA has a rule for: say so.
+                        if (out_.outsideWord == name && out_.outsideWhy.empty() && certutilHash) {
+                            out_.outsideWhy = "For hashing a file, sha256sum (in Git Bash) is the checked equivalent GAIA allows.";
+                        } else if (out_.outsideWord == name && out_.outsideWhy.empty() &&
+                                   (pathPrograms().count(baseName) > 0 || inertPrograms().count(baseName) > 0)) {
+                            out_.outsideWhy = "Run `" + baseName + "` by name instead. GAIA can check it that way.";
+                        }
+                    }
                 }
-                opaque("it runs the program file " + named(name) + ", which GAIA can't inspect");
+                opaque("it runs the program file " + named(name) + ", which GAIA can't inspect" +
+                       std::string(certutilHash ? "; for hashing a file, sha256sum (in Git Bash) is the checked equivalent GAIA allows" : ""));
                 noteScript("file", first, st);
                 looseOperands(fields, from + 1, st);
                 return;
@@ -1843,7 +1887,11 @@ private:
             bounded(fields, from, st, name);
             return;
         }
-        opaque("GAIA has no rule for what " + named(name) + " reads or writes");
+        std::string why = "GAIA has no rule for what " + named(name) + " reads or writes";
+        if (isCertutilHashfile(name, fields, from)) {
+            why += "; for hashing a file, sha256sum (in Git Bash) is the checked equivalent GAIA allows";
+        }
+        opaque(why);
         looseOperands(fields, from + 1, st);
     }
 
@@ -2149,6 +2197,7 @@ private:
     void bounded(const std::vector<Field>& fields, size_t from, const State& st, const std::string& name) {
         const auto text = [&](size_t i) { return fields[i].unknown ? std::string() : fields[i].text(); };
         changing_ = changingPrograms().count(name) > 0;
+        alters_ = alteringPrograms().count(name) > 0;
         std::string shortFlags;
         bool dereference = false, expression = false, scriptFile = false;
         for (size_t i = from + 1; i < fields.size(); ++i) {
@@ -2284,7 +2333,19 @@ private:
                 unpacking();
             }
         } else if (name == "unzip" || name == "gunzip" || name == "bunzip2" || name == "unxz") {
-            if (name == "unzip") unpacking();
+            if (name == "unzip") {
+                // -l, -t, -v, -Z and -p only list, test or print. Any extraction flag present
+                // (-o, -x, -d, -j, -q and their kin, in any short cluster) makes it an unpack.
+                const bool listed = shortFlags.find_first_of("ltvZp") != std::string::npos;
+                bool extracts = shortFlags.find_first_of("confuxdjq") != std::string::npos;
+                for (size_t i = from + 1; i < fields.size() && !extracts; ++i) {
+                    if (fields[i].unknown) continue;
+                    const std::string t = text(i);
+                    if (t == "--") break;
+                    if (t.rfind("--", 0) == 0) extracts = true;
+                }
+                if (!listed || extracts) unpacking();
+            }
         } else if (name == "ln") {
             link(fields, from, st, flag('s'));
             return;
@@ -2405,7 +2466,11 @@ private:
                 continue;
             }
             if (t[i].kind == Token::Op) {
-                if (t[i].text != "\n") out_.compound = true;
+                // The && after a leading cd into an allowed folder is not a second command.
+                if (!(t[i].text == "&&" && leadingCd_)) {
+                    leadingCd_ = false;
+                    if (t[i].text != "\n") out_.compound = true;
+                }
                 before = t[i].text;
                 if (before != "&&") {
                     st.folders = merged(std::move(st.folders), fallback);
@@ -2553,8 +2618,11 @@ private:
 
     void simple(const std::vector<std::pair<std::string, Word>>& assigns, const std::vector<Word>& words,
                 const std::vector<const Token*>& redirs, const std::vector<Word>& targets, State& st, bool pipedIn) {
-        if (++commands_ > 1) out_.compound = true;
-        changing_ = false;
+        // The command after a leading cd into an allowed folder counts as the first one.
+        const bool afterLeadingCd = leadingCd_;
+        leadingCd_ = false;
+        if (++commands_ > 1 && !afterLeadingCd) out_.compound = true;
+        changing_ = alters_ = false;
         // This command, for a refusal to quote; a substitution judged inside it restores it.
         std::string mine;
         for (const auto& [name, word] : assigns) mine += (mine.empty() ? "" : " ") + name + "=" + written(word);
@@ -2672,6 +2740,16 @@ private:
             }
         }
         run(fields, st, call, 0);
+        // A first-command cd that certainly landed in a folder the agent may use (and may
+        // change) is set aside for the && and the one command after it: they are judged as
+        // that command alone would be. Anything else about the line keeps counting.
+        if (!afterLeadingCd && commands_ == 1 && depth_ == 0 && !control_ && ws_ && !fields[0].unknown &&
+            fields[0].text() == "cd" && out_.outsideWord.empty() && out_.opaque.empty() && out_.hidden.empty() &&
+            !st.folderUnknown && st.movedSurely && !st.folders.empty() &&
+            std::all_of(st.folders.begin(), st.folders.end(),
+                        [&](const std::string& folder) { return ws_->locate(folder, "").allowed && !ws_->readOnlyAt(folder); })) {
+            leadingCd_ = true;
+        }
     }
 
     const Workspace* ws_;
@@ -2682,8 +2760,10 @@ private:
     size_t words_ = 0;
     size_t entriesSeen_ = 0;
     bool multi_ = false;
+    bool leadingCd_ = false;  // a leading cd into an allowed folder, set aside for one && command
     bool control_ = false;  // an if, a loop or a group was seen: a command may be skipped or repeated
     bool changing_ = false;  // the program being judged makes or changes the files it names
+    bool alters_ = false;    // ...and every file it names is made, moved or deleted
     bool reader_ = true;     // the program being judged only reads (pureReaders()), so may read a read-only folder
     std::vector<std::string> searchPath_;
     std::optional<std::string> outText_, pipeText_;
@@ -2740,7 +2820,7 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
     judge.script(command, st, 0);
     // A link that appears part-way through a line can't be followed by a check made before the line runs.
     if (out.compound && (judge.unpacks_ || judge.movesLinks_) && out.opaque.empty()) {
-        out.opaque = judge.unpacks_ ? "it unpacks an archive and then runs more commands, and the archive may hold links"
+        out.opaque = judge.unpacks_ ? "it unpacks an archive, and the archive may hold links: run the unpack as its own command"
                                     : "it moves a link and then runs more commands";
         out.opaqueAt = judge.unpacks_ ? judge.unpackAt_ : judge.linkAt_;
     }

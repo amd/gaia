@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from gaia.agents.tools import app_help
 from gaia.agents.tools.app_help_tools import AppHelpToolsMixin
 from gaia.ui.sse_handler import SSEOutputHandler
@@ -35,7 +37,19 @@ def _sidecar_wire(topic: str):
     return wire
 
 
-def test_a_relayed_card_is_streamed_and_saved_with_its_step(tmp_path, monkeypatch):
+def _gaiacpp_wire(topic: str):
+    """What gaiacpp's sidecar sends: the tool's raw result, card inside, no render."""
+    return [
+        {"type": "tool_call", "tool": "app_help", "args": {"topic": topic}},
+        {"type": "tool_result", "tool": "app_help", "data": _Agent()._app_help(topic)},
+        {"type": "final", "answer": "It is in Settings › Memory."},
+    ]
+
+
+@pytest.mark.parametrize("wire_of", [_sidecar_wire, _gaiacpp_wire])
+def test_a_relayed_card_is_streamed_and_saved_with_its_step(
+    wire_of, tmp_path, monkeypatch
+):
     import gaia.ui._chat_helpers as chat_helpers_module
     import gaia.ui.sidecar.daemon_client as daemon_client_module
     import gaia.ui.sidecar.relay as relay_module
@@ -51,7 +65,7 @@ def test_a_relayed_card_is_streamed_and_saved_with_its_step(tmp_path, monkeypatc
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
 
-    wire = _sidecar_wire("turn off memory")
+    wire = wire_of("turn off memory")
 
     def _fake_relay_query(handler, proxy, **kw):
         for event in wire:
@@ -105,3 +119,28 @@ def test_a_relayed_card_is_streamed_and_saved_with_its_step(tmp_path, monkeypatc
     steps = message_to_response(persisted[0]).agent_steps
     cards = [(s.render, s.data) for s in steps if s.render]
     assert cards == [(app_help.APP_HELP_CARD_KIND, result["data"])]
+
+
+def test_a_gaiacpp_result_from_another_tool_never_becomes_the_card():
+    import gaia.ui.sidecar.relay as relay_module
+
+    class _Handler:
+        def __init__(self):
+            self.events = []
+
+        def _emit(self, event):
+            self.events.append(event)
+
+        def set_relay_question(self, request_id):
+            pass
+
+        def record_tool_result(self, data, success):
+            return None
+
+    handler = _Handler()
+    data = _Agent()._app_help("turn off memory")
+    relay_module._dispatch_one(
+        handler, {"type": "tool_result", "tool": "file_read", "data": data}
+    )
+    (result,) = handler.events
+    assert "render" not in result
