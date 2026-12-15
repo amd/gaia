@@ -15,7 +15,10 @@ import threading
 
 sys.path.insert(0, os.path.abspath("src"))
 
+from gaia import ports as gaia_ports  # noqa: E402
+from gaia.api import app as api_app  # noqa: E402
 from gaia.cli import build_parser  # noqa: E402
+from gaia.mcp import agent_mcp_server  # noqa: E402
 from gaia.mcp import mcp_bridge  # noqa: E402
 from gaia.mcp import ports  # noqa: E402
 from gaia.mcp.servers import agent_ui_mcp, tui_mcp  # noqa: E402
@@ -42,6 +45,20 @@ def test_agent_ui_mcp_module_default_matches_cli():
 
 def test_tui_mcp_module_default_matches_cli():
     assert tui_mcp.MCP_DEFAULT_PORT == ports.TUI_MCP_PORT == 8767
+
+
+def test_api_server_port_follows_the_map():
+    assert gaia_ports.API_SERVER_PORT == 8080
+    assert (
+        build_parser().parse_args(["api", "start"]).port == gaia_ports.API_SERVER_PORT
+    )
+    assert api_app.check_status.__defaults__[1] == gaia_ports.API_SERVER_PORT
+    assert api_app.stop_server.__defaults__[0] == gaia_ports.API_SERVER_PORT
+
+
+def test_agent_mcp_server_keeps_its_sdk_default():
+    """Public SDK behaviour: it shares 8080 with ``gaia api`` and stays there."""
+    assert agent_mcp_server.MCP_DEFAULT_PORT == gaia_ports.AGENT_MCP_SERVER_PORT == 8080
 
 
 def test_cli_mcp_parser_defaults_follow_port_map():

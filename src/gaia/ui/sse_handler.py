@@ -33,6 +33,7 @@ from gaia.agents.base.console import (
     OutputHandler,
     timeout_denial_message,
     unattended_denial_message,
+    user_denial_message,
 )
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
 from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
@@ -65,6 +66,7 @@ from gaia.ui import scripted_user
 from gaia.ui.event_narration import (
     DEBUG_CHANNEL,
     derive_narration,
+    forget_result_narration,
     format_count,
     grant_phrase,
     is_private_memory_write,
@@ -719,6 +721,10 @@ class SSEOutputHandler(OutputHandler):
     #: permission mode; ``None`` when no relayed run is doing so.
     active_relay_mode_session: Optional[str] = None
 
+    #: The sidecar session a relayed run keeps in step with the chat's
+    #: Workspace mode and folders; ``None`` when no relayed run is doing so.
+    active_relay_workspace_session: Optional[str] = None
+
     #: Set by a transport that knows no person can answer a confirmation on
     #: this run (an unattended sidecar query), so nothing offers to ask one.
     nobody_answers: bool = False
@@ -898,6 +904,11 @@ class SSEOutputHandler(OutputHandler):
             # was cut off; either way it is not commentary.
             self._text_since_tool = ""
             self._shown_fence, self._shown_line_start = None, True
+        if etype == "context_usage":
+            # Streamed reports carry the panel's rows too, so it can follow them.
+            from gaia.ui.turn_insights import with_categories
+
+            event = with_categories(event)
         self.event_queue.put(event)
 
     def _fence_at(self, unshown: str) -> "tuple[Optional[str], bool]":
@@ -1128,6 +1139,10 @@ class SSEOutputHandler(OutputHandler):
             "summary": summary,
             "success": success,
         }
+        # The row names the memory forget removed, which its arguments only identify.
+        finished = forget_result_narration(self._last_tool_name, data)
+        if finished:
+            event["narration"] = finished
         # A relayed result is reduced to this event, and a "skipped" save
         # must not reach the chat's Outputs as made.
         if isinstance(data, dict) and isinstance(data.get("status"), str):
@@ -1338,14 +1353,17 @@ class SSEOutputHandler(OutputHandler):
             event["recoverable"] = True
         self._emit(event)
 
-    def print_warning(self, warning_message: str):
-        self._emit(
-            {
-                "type": "status",
-                "status": "warning",
-                "message": warning_message,
-            }
-        )
+    def print_warning(self, warning_message: str, key=None, params=None):
+        event: Dict[str, Any] = {
+            "type": "status",
+            "status": "warning",
+            "message": warning_message,
+        }
+        if key:
+            event["key"] = key
+            if params:
+                event["params"] = params
+        self._emit(event)
 
     def print_info(self, message: str):
         self._emit(
@@ -1416,6 +1434,9 @@ class SSEOutputHandler(OutputHandler):
 
     def report_speed(self, tokens: int, ms: int):
         self._emit({"type": "speed", "tokens": tokens, "ms": ms})
+
+    def report_context(self, usage: Dict[str, Any]):
+        self._emit({"type": "context_usage", **usage})
 
     # === Structured-render map (#2109) ===
 
@@ -1575,6 +1596,7 @@ class SSEOutputHandler(OutputHandler):
         tok_per_s: Optional[float] = None,
         input_tokens: Optional[int] = None,
         cached_tokens: Optional[int] = None,
+        steps_taken: Optional[int] = None,
     ):
         if answer:
             # A native tool-call envelope is a control frame, never the
@@ -1599,6 +1621,14 @@ class SSEOutputHandler(OutputHandler):
             answer = answer.strip()
             if answer and scope_line:
                 answer = f"{answer}\n\n{scope_line}"
+        # The header count drops a closing call made past the last header;
+        # the agent's own count includes it, so the footer never goes below it.
+        if (
+            isinstance(steps_taken, int)
+            and not isinstance(steps_taken, bool)
+            and steps_taken > self._step_count
+        ):
+            self._step_count = steps_taken
         event: Dict[str, Any] = {
             "type": "answer",
             "content": _fix_double_escaped(answer) if answer else answer,
@@ -1668,25 +1698,6 @@ class SSEOutputHandler(OutputHandler):
                 "elapsed": self._elapsed(),
             }
         )
-
-    def print_step_paused(self, description: str):
-        pass  # Not relevant for web UI
-
-    def print_command_executing(self, command: str):
-        self._emit(
-            {
-                "type": "tool_start",
-                "tool": "run_shell_command",
-                "detail": command,
-                "narration": derive_narration(
-                    "run_shell_command", {"command": command}
-                ),
-            }
-        )
-
-    def print_agent_created(self, agent_id: str) -> None:
-        """Notify the frontend that a new agent is available in the registry."""
-        self._emit({"type": "agent_created", "agent_id": agent_id})
 
     # === Optional Methods (with SSE-friendly implementations) ===
 
@@ -1787,7 +1798,10 @@ class SSEOutputHandler(OutputHandler):
                     content = envelope.get("content")
                     answer = content if isinstance(content, str) else None
             if isinstance(answer, str) and answer.strip():
-                self._emit({"type": "answer", "content": answer})
+                # Mid-turn text, not the printed answer: streamed so the
+                # canonical translator folds it to a token instead of ending
+                # the turn here without the printed answer's usage.
+                self._emit({"type": "answer", "content": answer, "streamed": True})
             logger.debug("Filtered response envelope: %s", self._stream_buffer[:100])
             rest = self._stream_buffer[consumed:].lstrip()
             self._stream_buffer = ""
@@ -2399,13 +2413,11 @@ class SSEOutputHandler(OutputHandler):
                     "type": "tool_confirm_denied",
                     "tool": tool_name,
                     "reason": "scripted_user",
-                    "message": f"Tool '{tool_name}' was denied by the user.",
+                    "message": user_denial_message(tool_name),
                 }
             )
             logger.info("Scripted eval user declined '%s'", tool_name)
-            return self.deny_tool_execution(
-                tool_name, f"Tool '{tool_name}' was denied by the user."
-            )
+            return self.deny_tool_execution(tool_name, user_denial_message(tool_name))
 
         # Full access and prior "always" grants are checked before anything is
         # emitted: neither has a question to ask, so putting a modal up would be
@@ -2433,13 +2445,14 @@ class SSEOutputHandler(OutputHandler):
 
         if self.edit_is_auto_accepted(tool_name, tool_args):
             self._last_denial = None
-            logger.info("Accept-edits mode ran '%s' inside the workspace", tool_name)
+            mode = "Accept edits" if self.accept_edits else "Workspace access"
+            logger.info("%s ran '%s' inside the workspace", mode, tool_name)
             self._emit(
                 {
                     "type": "status",
                     "status": "info",
                     "message": (
-                        "Accept edits is on, so GAIA didn't ask first. "
+                        f"{mode} is on, so GAIA didn't ask first. "
                         f"{derive_narration(tool_name, tool_args)}"
                     ),
                 }
@@ -2622,7 +2635,7 @@ class SSEOutputHandler(OutputHandler):
         elif not result:
             self._last_denial = Denial(
                 tool_name,
-                f"Tool '{tool_name}' was denied by the user.",
+                user_denial_message(tool_name),
             )
         return result
 

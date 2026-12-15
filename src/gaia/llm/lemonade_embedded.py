@@ -2438,11 +2438,13 @@ class EmbeddedLemonade:
         except EmbeddedLemonadeError:
             self._write_state(state)
             raise
-        _SPAWNED.pop(pid, None)
+        spawned = _SPAWNED.pop(pid, None)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             gone = self._health(port, api_key, timeout=1.0) is None
-            if gone and self._identify(pid, port, api_key) != OWN:
+            # Reap our own child, or a zombie keeps its pid alive until we exit.
+            reaped = spawned is None or spawned.poll() is not None
+            if gone and reaped and self._identify(pid, port, api_key) != OWN:
                 self._clear_state()
                 log.info("Embedded Lemonade stopped")
                 return True

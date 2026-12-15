@@ -68,6 +68,22 @@ describe('SetupSettings', () => {
         }
     });
 
+    it('offers a way to pick a model next to the restore failure', async () => {
+        const restore = {
+            status: 'failed' as const,
+            message: 'Your last model was not restored: config.json is not valid JSON. Pick a model.',
+            reason: 'config.json is not valid JSON',
+            reason_code: 'config_error',
+            model_id: CLOUD.model!,
+        };
+        useModelStore.setState({ active: { ...CLOUD, restore } });
+        render(<SetupSettings />);
+        expect(await screen.findByText("Your chat model can't be used yet")).toBeTruthy();
+        expect(screen.getByText(/Your last model was not restored: config\.json is not valid JSON\. Pick a model\./)).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Pick a model' }));
+        expect(useChatStore.getState().settingsSection).toBe('model');
+    });
+
     it('keeps saying Ready when the failed restore is about a different model than the one in use', async () => {
         const message = "Couldn't restore your last model old-model: it is not downloaded.";
         useModelStore.setState({ active: { ...LOCAL, restore: { status: 'failed', message, model_id: 'Deleted-Model-GGUF' } } });
@@ -120,7 +136,7 @@ describe('SetupSettings', () => {
         mockedApi.getSetupPlan.mockResolvedValue({ ...plan, capacity_gb: 103.1, system: { physical_memory: '128.0 GB' } } as unknown as SetupPlan);
         mockedApi.getOnboardingPreflight.mockResolvedValue({ gpu_name: 'Radeon', npu_detected: false, ram_gb: 68.3 } as never);
         render(<SetupSettings />);
-        expect(await screen.findByText(/103\.1 GB of 137\.4 GB for models/)).toBeTruthy();
+        expect(await screen.findByText(/96\.0 GB of 128\.0 GB for models/)).toBeTruthy();
         expect(screen.queryByText(/68\.3/)).toBeNull();
     });
 
@@ -137,7 +153,7 @@ describe('SetupSettings', () => {
 
     it('reports what was detected without sending it to the Model server setting', async () => {
         render(<SetupSettings />);
-        const detected = await screen.findByText('Radeon · 64.0 GB');
+        const detected = await screen.findByText('Radeon · 59.6 GB');
         expect(detected.closest('button')).toBeNull();
         expect(screen.getAllByRole('button', { name: /Model server/ })).toHaveLength(1);
     });

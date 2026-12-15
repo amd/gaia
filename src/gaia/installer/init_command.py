@@ -1493,9 +1493,13 @@ class _DownloadProgress:
 
 
 def _failure_kind(exc: BaseException) -> str:
-    """``transient`` when running setup again may get past *exc*, else ``other``."""
+    """``transient`` when running setup again may get past *exc*, ``no_release``
+    when this GAIA release has no gaiacpp to download, else ``other``."""
+    from gaia.daemon.sidecars.errors import KIND_NO_RELEASE
     from gaia.hub import prerelease
 
+    if getattr(exc, "kind", None) == KIND_NO_RELEASE:
+        return KIND_NO_RELEASE
     return "transient" if prerelease.is_transient_failure(exc) else "other"
 
 
@@ -2851,22 +2855,39 @@ class InitCommand:
         """
         from gaia.config import GaiaConfig
         from gaia.llm.lemonade_client import LemonadeClient
-        from gaia.llm.model_server_info import available_llamacpp_backends
+        from gaia.llm.model_server_info import (
+            available_llamacpp_backends,
+            llamacpp_recipe,
+        )
 
         if self.skip_models or self._on_users_server():
             return True
         client = LemonadeClient(verbose=self.verbose)
-        cfg = GaiaConfig.load()
+        system_info = client.get_system_info()
+        saved = GaiaConfig.load().llamacpp_backend
         # Keep a backend the user already chose (e.g. ROCm or CPU) instead of
         # overwriting it back to Vulkan.
-        if cfg.llamacpp_backend:
-            return self._install_backend(f"llamacpp:{cfg.llamacpp_backend}", "llamacpp")
+        if saved:
+            # A server that reports no backend list can't say the saved one won't run.
+            reported = llamacpp_recipe(system_info).get("backends")
+            runnable = {
+                b["name"].lower()
+                for b in available_llamacpp_backends(system_info, experimental=True)
+            }
+            if reported and saved not in runnable:
+                self._print_error(
+                    f"llama.cpp's '{saved}' backend, saved as llamacpp_backend in "
+                    "~/.gaia/config.json, isn't one Lemonade can run on this PC. Run "
+                    "`gaia config set llamacpp_backend auto` to let Lemonade pick, or "
+                    "choose another in Settings → Advanced → Model server, then run "
+                    "`gaia init` again."
+                )
+                return False
+            return self._install_backend(f"llamacpp:{saved}", "llamacpp")
         # Vulkan is the GPU backend GAIA has tested: fetch it, and make it GAIA's choice.
         tested = [
             b["name"]
-            for b in available_llamacpp_backends(
-                client.get_system_info(), experimental=False
-            )
+            for b in available_llamacpp_backends(system_info, experimental=False)
         ]
         if tested:
             backend = tested[0]
@@ -3944,20 +3965,14 @@ class InitCommand:
                 from gaia.llm.lemonade_client import (
                     fit_ctx_to_free_memory,
                     resolve_ctx_size,
-                    runs_on_npu,
                 )
                 from gaia.llm.lemonade_manager import LemonadeManager
 
-                # The window the chat model gets in the memory free right now.
+                # The window the chat model gets in the memory free right now:
+                # its own, as the apps size it, or they would keep a smaller load.
                 min_ctx = fit_ctx_to_free_memory(
                     self._chat_model(client),
-                    # An NPU model's window is its own (64K for the twins, 32K
-                    # for other FLM builds), not one profile-wide number.
-                    (
-                        resolve_ctx_size(self._chat_model(client))
-                        if runs_on_npu(self._chat_model(client))
-                        else resolve_ctx_size(device="gpu")
-                    ),
+                    resolve_ctx_size(self._chat_model(client)),
                     client.base_url,
                 )
 

@@ -386,6 +386,7 @@ class SessionResponse(BaseModel):
     title: str
     created_at: str
     updated_at: str
+    # The chat model: what this chat is set to use, not what answered
     model: str
     # The model a turn runs: custom override, agent preference, device config
     effective_model: Optional[str] = None
@@ -480,6 +481,62 @@ class DocumentUploadRequest(BaseModel):
 class AttachDocumentRequest(BaseModel):
     """POST /api/sessions/{session_id}/documents"""
     document_id: str
+```
+
+### Paired devices
+
+```python
+class DevicePairingOffer(BaseModel):
+    """POST /api/devices/pairing: what the PC's QR code carries, as compact JSON."""
+    v: int              # format version, 1
+    name: str           # the PC's name, to show on the device
+    pc_id: str          # stays the same for this PC, across resets
+    origins: List[str]  # https://<home-network IPv4>:<port>, one per address
+    pin: str            # SHA-256 of the listener's certificate (DER), hex
+    invite: str         # the single-use invitation
+    exp: int            # when the invitation dies, Unix seconds
+
+class DevicePairRequest(BaseModel):
+    """POST /api/devices/pair"""
+    invitation: str
+    device_name: str    # control and bidi characters removed, 64 at most
+    platform: Literal["ios", "ipados", "android"]
+
+class DevicePairResponse(BaseModel):
+    device_id: str
+    token: str          # returned here only; GAIA keeps its SHA-256
+    pc_name: str
+    pc_id: str
+    status: Literal["pending", "allowed"]
+    expires_at: str     # when a pending device stops working
+
+class PairedDevice(BaseModel):
+    id: str
+    name: str
+    platform: Literal["ios", "ipados", "android"]
+    status: Literal["pending", "allowed"]
+    created_at: str
+    last_seen_at: Optional[str] = None
+    expires_at: Optional[str] = None  # while pending
+
+class PairedDeviceList(BaseModel):
+    devices: List[PairedDevice]
+
+class FailedRedemption(BaseModel):
+    at: str
+    address: str        # the device's home-network IPv4 address
+    reason: Literal["expired", "used", "wrong", "closed", "rate_limited"]
+
+class DeviceAccessStatus(BaseModel):
+    listening: bool
+    port: int
+    error_code: Optional[Literal["port_in_use", "unsafe_folder", "certificate", "start_failed"]] = None
+    error_detail: Optional[str] = None
+    pairing_open: bool
+    pairing_expires_at: Optional[str] = None
+    idle_expiry_days: int
+    pending_expiry_minutes: int
+    failed_redemptions: List[FailedRedemption]  # the last 20
 ```
 
 ---
@@ -593,7 +650,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   <Accordion title="GET /api/system/resources">
     This PC's CPU, memory, GPU, NPU and network use for the chat's resource strip, with about a minute of history (oldest first, one sample per `interval_ms`). Needs the `X-Gaia-UI: 1` header. Sampling starts on the first request and stops on its own about 15 seconds after the last one. `ready` is `false` until the first sample is in. `503` when CPU or memory can't be read, with the reason in `detail`; a GPU or network failure alone is reported in `devices_error` or `networks_error` instead. On Linux an AMD NPU is read through its `amdxdna` driver, which reports usage on Linux 7.1 and later with the AMD PMF driver loaded; an NPU that can't be read is reported in `npus_error`. `power` (`watts`, and a `source` of `chip`, `graphics`, `battery` or `system` saying what the figure covers) and `temperature` (`celsius`, or on macOS a `level` of `normal`, `fair`, `serious` or `critical`; `throttled` when the PC is slowing down to cool off, and `speed_percent` where Windows reports it) are `null` where this PC has no reading; neither is ever estimated, and neither needs admin rights. Their `history` arrays hold `null` where a sample had no reading. `on_battery` is `null` on a PC without a battery. A power or temperature sensor that fails several reads in a row stops being read until sampling restarts, with the reason in `power_error` or `temperature_error`.
 
-    On Windows the figures come from the counters Task Manager reads: CPU is `% Processor Utility`, a GPU or NPU (a compute-only adapter) is its busiest engine, and `networks` lists the connected hardware adapters (no Hyper-V, WSL or VPN interfaces). On Linux, AMD GPUs are read from sysfs, NVIDIA GPUs from `nvidia-smi` (only while awake, so a sleeping laptop GPU isn't woken; left out when `nvidia-smi` isn't installed), Intel GPUs are not listed (their load needs admin rights), and networks are interfaces with a `device` link; macOS reports CPU, memory, its Apple GPU (from `ioreg`) and its `en` interfaces.
+    On Windows the figures come from the counters Task Manager reads: CPU is `% Processor Utility`, a GPU or NPU (a compute-only adapter) is its busiest engine, and `networks` lists the connected hardware adapters (no Hyper-V, WSL or VPN interfaces). On Linux, AMD GPUs are read from sysfs, NVIDIA GPUs from `nvidia-smi` (only while awake, so a sleeping laptop GPU isn't woken; left out when `nvidia-smi` isn't installed), Intel GPUs are not listed (their load needs admin rights), and networks are interfaces with a `device` link; macOS reports CPU, memory, its Apple GPU (from `ioreg`) and its `en` interfaces. The strip shows memory figures in binary GB (1024^3 bytes per GB, labelled GB as Task Manager shows them), so a 128 GiB PC reads 128 GB; download and file sizes elsewhere remain decimal GB (10^9 bytes per GB).
 
     **Response:**
     ```json
@@ -958,6 +1015,12 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     the chat runs on now (the `custom_model` setting wins over the session's
     stored `model`). The JSON `session` object carries that current model as
     `effective_model`, and each message keeps its own `inference_stats`.
+
+    A session's `model` (the `sessions.model` column in `gaia_chat.db`) is the
+    chat model: the one the chat is set to use. A Settings override or a
+    hybrid pick can answer a turn with another model and leaves it unchanged.
+    The model that answered each turn is in `usage_turns.model`, and in the
+    answer's `inference_stats.model`.
 
     **Query params:** `format` ("markdown" or "json", default "markdown")
   </Accordion>
@@ -1443,11 +1506,21 @@ Deleting a chat deletes its copies.
     `{"exact": true, "model"}`. Otherwise (a cloud model, another model
     loaded, or the model server not answering) they are estimates and
     `tokenizer` is `{"exact": false, "reason"}`. Asking never loads or swaps a
-    model. `{"available": false, "reason", "reason_code"?}` until an agent has
-    answered in the chat. `reason_code` (`not_answered_yet`,
+    model. `{"available": false, "reason", "reason_code"?, "reason_detail"?}`
+    until an agent has answered in the chat. `reason_code` (`not_answered_yet`,
     `remeasure_next_turn`, `agent_too_old`) is set when GAIA wrote the reason,
-    so the UI can translate it; an agent's own error has none. A streaming
-    turn sends estimates of the same numbers as a `context_usage` event.
+    so the UI can translate it. An agent's own failed measurement is coded
+    `measurement_failed`, with the agent's words in `reason_detail` (absent
+    when the agent never reports a measurement, coded `not_reported`); an
+    older UI shows `reason` as sent. A streaming
+    turn sends estimates of the same numbers as a `context_usage` event, and
+    one more after every model call. When Lemonade counted the chat's latest
+    request (`x_lemonade_context`), `measured` carries its count and `used` is
+    that total, prompt plus reply with any thinking sent back, against the
+    `window` one request gets on the server; the parts are estimates fitted to
+    it, with `thinking` and `other` (what the estimate cannot itemize) beside
+    them. It stays until the next request, or until the chat's model or window
+    changes.
   </Accordion>
 
   <Accordion title="GET /api/chat/context-fit/{session_id}">
@@ -2032,6 +2105,129 @@ Used to reach the UI from a phone.
   </Accordion>
 </AccordionGroup>
 
+### Paired devices
+
+A phone or tablet can pair with the PC once and then reach GAIA's API on the
+home network, over TLS with GAIA's own certificate, which the device pins. It is
+still in development: every route here answers **403** while `device_pairing`
+is off in `~/.gaia/config.json`, and nothing listens until the PC turns the
+listener on. No response is cached (`Cache-Control: no-store`). The invitation
+appears only in the response that opens a pairing window, and a token only in
+the response that pairs a device; neither the device list nor the status ever
+carries one.
+
+How a device pairs:
+
+1. The PC turns the listener on and opens a pairing window. It shows the
+   window's `DevicePairingOffer` as a QR code, in compact JSON. The window
+   closes after 10 minutes, or at the first pairing.
+2. The device connects to one of `origins` and, during the TLS handshake and
+   before it sends anything, checks that the SHA-256 of the certificate it was
+   served equals `pin`. Nothing else is checked: no CA, hostname or date. A
+   mismatch fails hard, and redirects are refused.
+3. The device redeems `invite` with `POST /api/devices/pair` and keeps the
+   token in the Keychain (a `…ThisDeviceOnly` item) or the Android Keystore,
+   out of backups.
+4. The device is pending: every request is a **403** (`code: device_pending`)
+   until someone allows it on the PC. One not allowed within 10 minutes stops
+   working, and an allowed device unused for 90 days is unpaired.
+
+On the listener a device sends `Authorization: Bearer <token>` with every
+request and `X-Gaia-UI: 1` with every write. Nothing else authenticates there:
+not a cookie, a query parameter or the mobile access token. Only home-network
+IPv4 addresses are answered, paths outside `/api/` and `/v1/` are a **404**, a
+request body over 8 MB is a **413** (uploads keep their own limits), an unknown
+or unpaired token is a **401** (`code: device_unknown`), and a device token sent
+over plain http to the main server is a **401** too. What a device may call is
+in [What a paired device may call](#what-a-paired-device-may-call).
+
+These events reach the PC's own windows on `GET /api/sessions/events`, and no
+one else's:
+
+- `{"type": "device_paired", "device": PairedDevice, "actions": ["review", "deny"]}`
+  when a device pairs. Review opens the device in the list; Deny unpairs it.
+  Allowing happens only in the list.
+- `{"type": "security_alert", "kind": "pairing_locked_out", "address", "at"}`
+  when an address fails to pair 5 times in a minute and is locked out for 5
+  minutes.
+- `{"type": "device_granted", "device_id", "session_id", "title", "folders", "documents"}`
+  when a device starts a chat with folders or documents (`documents` is a count).
+
+<AccordionGroup>
+  <Accordion title="GET /api/devices/status">
+    `DeviceAccessStatus`: whether GAIA is listening and on which port, why it
+    isn't when it failed (`error_code` `port_in_use`, `unsafe_folder`,
+    `certificate` or `start_failed`, with `error_detail`), whether a pairing
+    window is open and when it closes, the expiry settings, and the last 20
+    failed redemptions with their `reason`: `expired` (the code timed out),
+    `used` (it was already redeemed, or the window closed after the first
+    pairing), `wrong` (it matches no open window), `closed` (no window is
+    open) or `rate_limited`. PC-only.
+  </Accordion>
+
+  <Accordion title="GET /api/devices">
+    `PairedDeviceList`: every paired device, pending ones with `expires_at`.
+    PC-only.
+  </Accordion>
+
+  <Accordion title="POST /api/devices/listener">
+    Start listening for devices, making the key and certificate the first time.
+    GAIA listens on IPv4 on port 4243 unless `GAIA_DEVICE_PORT` names another,
+    and starts listening again after a restart until the PC turns it off.
+    Returns the status. **409** with `detail` `{"code", "message"}` when it
+    can't: `port_in_use` (on macOS also when another program holds the port on
+    just one of the PC's addresses), `unsafe_folder` (someone else can reach
+    `~/.gaia/devices`; use Reset pairing), `certificate` or `start_failed`.
+    PC-only.
+  </Accordion>
+
+  <Accordion title="DELETE /api/devices/listener">
+    Stop listening, and stay off after a restart. Pairing closes. PC-only.
+  </Accordion>
+
+  <Accordion title="POST /api/devices/pairing">
+    Open the pairing window: a `DevicePairingOffer` with a new invitation,
+    replacing any open one. **409** with `code` `listener_off` while the
+    listener is off, or `no_home_network` when the PC has no home-network
+    address. PC-only.
+  </Accordion>
+
+  <Accordion title="DELETE /api/devices/pairing">
+    Close the pairing window; its invitation stops working. Returns the status.
+    PC-only.
+  </Accordion>
+
+  <Accordion title="POST /api/devices/pairing/reset">
+    Reset pairing: a new key and so a new pin, and every device unpaired, which
+    must pair again. The PC keeps its `pc_id`. It works when the listener
+    refuses an unsafe folder, since it is the remedy, and leaves the listener on
+    or off as it was. PC-only.
+  </Accordion>
+
+  <Accordion title="POST /api/devices/pair">
+    Redeem an invitation: `DevicePairRequest` in, `DevicePairResponse` out, with
+    the device pending. Served only on the device listener (**404** anywhere
+    else) and the one route there without a token. Every bad invitation gets
+    the same **403**; only the PC sees why. **429** with `Retry-After` while the
+    address is locked out; **422** for a name with nothing printable left.
+  </Accordion>
+
+  <Accordion title="DELETE /api/devices/me">
+    A device unpairs itself with its own token, pending or allowed: **204**.
+  </Accordion>
+
+  <Accordion title="POST /api/devices/{device_id}/allow">
+    Let a pending device in; returns its `PairedDevice` and records who allowed
+    it in the audit log. **404** for an unknown id, or a pending device whose 10
+    minutes ran out. PC-only.
+  </Accordion>
+
+  <Accordion title="DELETE /api/devices/{device_id}">
+    Unpair a device: **204**. Its next request is a **401** and its open
+    streams end. **404** for an unknown id. PC-only.
+  </Accordion>
+</AccordionGroup>
+
 ### Chat (advanced)
 
 <AccordionGroup>
@@ -2084,8 +2280,9 @@ Used to reach the UI from a phone.
   </Accordion>
 
   <Accordion title="GET /api/chat/permissions">
-    Every chat in this backend run that is in `auto` or `full_access`, or has
-    at least one "always allow" grant, for the Settings → Permissions pane.
+    Every chat in this backend run that is in `auto`, `workspace` or
+    `full_access`, or has at least one "always allow" grant, for the Settings →
+    Permissions pane.
 
     **Response:** `{"default_mode", "sessions": [{"session_id", "mode", "grants": [{"key", "label"}]}], "saved": [{"key", "label", "at"}]}`
     — `default_mode` is the mode a new chat starts in: `full_access` when it is
@@ -2110,14 +2307,19 @@ Used to reach the UI from a phone.
     starts in `ask`. Chats already open keep their mode.
 
     **Request:** `{"mode": "ask"}`, `{"mode": "auto"}` or `{"mode": "full_access"}` — any other
-    value is a **422**. **Response:** `{"default_mode"}`. A config file that
+    value is a **422**, `workspace` included: it covers one chat's folders, so
+    it is set per chat. **Response:** `{"default_mode"}`. A config file that
     can't be written is a **500** naming the cause. A request that didn't
     come from this PC (a non-loopback peer, or any `X-Forwarded-*` header, as
     mobile access adds) is a **403** before anything is written.
   </Accordion>
 
   <Accordion title="GET /api/chat/permissions/{session_id}">
-    One chat's permission mode (`ask`, `auto` or `full_access`) and its grants.
+    One chat's permission mode (`ask`, `auto`, `workspace` or `full_access`) and
+    its grants. In `workspace` the view adds `workspace_folders`, the folders it
+    covers, and `commands_ask`: `unsupported_os`, `not_installed` (no
+    bubblewrap) or `blocked` when shell commands still ask because this PC has
+    no sandbox for them, else `null`.
     A chat created in this backend run starts in the default above; a chat from
     an earlier run reopens in `ask`.
     Permission state lives in memory: it ends when the chat is deleted or the
@@ -2131,10 +2333,18 @@ Used to reach the UI from a phone.
     `permission_request` carries `auto_reason`, and a call it ran sends a
     status "Auto mode is on, so GAIA didn't ask first.") and `full_access`
     (gated tools run unasked and the shell runs any command, as the TUI's
-    `/full-access`). Takes effect on the next gated tool, including mid-turn.
+    `/full-access`), or `workspace`: file edits in the chat's folders, and shell
+    commands that start there, run unasked, the commands inside an OS sandbox
+    (bubblewrap, Linux) that can write only those folders; everything else asks
+    as in `ask`, and a call it ran sends a status "Workspace access is on, so
+    GAIA didn't ask first." Takes effect on the next gated tool, including
+    mid-turn.
 
-    **Request:** `{"mode": "auto"}` — any value other than `ask`, `auto` or
-    `full_access` is a **422**.
+    **Request:** `{"mode": "auto"}` — any value other than `ask`, `auto`,
+    `workspace` or `full_access` is a **422**. `workspace` is a **409** for a
+    chat with no folders, or one whose relayed agent can't take it (an agent
+    below contract 2.35, or the native C++ agent); the detail says how to get
+    it. Returns the chat's permission view.
   </Accordion>
 
   <Accordion title="DELETE /api/chat/permissions/{session_id}/grants">
@@ -2379,7 +2589,7 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
   </Accordion>
 
   <Accordion title="DELETE /api/memory/knowledge/{knowledge_id}">
-    Delete a knowledge entry. An entry about the user is recorded as forgotten, and current copies of it (the same fact about the same subject, however it was worded or tagged, in any context) are forgotten with it; the response then lists every erased id as `knowledge_ids`.
+    Delete a knowledge entry. An entry about the user is recorded as forgotten, and current copies of it (the rows of its fact group, and the same fact about the same subject however it was worded or tagged, in any context; never a row that only contains the fact or shares its figure) are forgotten with it; the response then lists every erased id as `knowledge_ids`, and `sensitive` says whether any erased row was sensitive. When none was, `copies` holds the other erased rows (`content`, `category`, `domain`, `context`, `entity`, `due_at`) so **Undo** can restore all of them. The Memory page drops every listed row, says how many went when more than one did, and offers no **Undo** after a sensitive forget.
   </Accordion>
 
   <Accordion title="GET /api/memory/upcoming">
@@ -2700,6 +2910,12 @@ OAuth and MCP-server connections for the Settings page and per-agent grants
   <Accordion title="POST /api/connectors/{connector_id}/configure">
     Store credentials for a connector — for an `mcp_server` connector this
     also writes `~/.gaia/mcp_servers.json`.
+  </Accordion>
+
+  <Accordion title="POST /api/connectors/{connector_id}/generate">
+    Create a credential for a connector that can mint its own, store it, and
+    return it once for the user to copy. 400 when the connector can't generate
+    one (paste it instead), 409 when one is already stored.
   </Accordion>
 
   <Accordion title="POST /api/connectors/{connector_id}/test">
@@ -3454,6 +3670,12 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     `X-Gaia-UI: 1` (**403** without it).
   </Accordion>
 
+  <Accordion title="GET /api/providers/list">
+    Every provider and whether it is set up, with no key or address: a summary
+    a client can show without seeing secrets. `lemonade_error` is set when
+    Lemonade could not be reached. Requires `X-Gaia-UI: 1` (**403** without it).
+  </Accordion>
+
   <Accordion title="GET /api/providers/active">
     The model new turns run — the one a new chat starts on: the picked model,
     else `default_model` from `~/.gaia/config.json`, else Gemma. Carries
@@ -4050,14 +4272,47 @@ reverse-proxied or named-host deployment in; neither is populated by
 default. An origin listed in `GAIA_UI_ALLOWED_ORIGINS` is also granted CORS,
 with credentials, so list only origins you control.
 
+### What a paired device may call
+
+Each request is from one of three callers, decided by the listener it reached:
+
+- **`pc`**: on the main listener, a loopback peer with no `X-Forwarded-*` header.
+- **`device:<id>`**: on the listener paired devices reach, the device its token names.
+- **`tunnel`**: any other caller.
+
+The device listener refuses every route it doesn't list, so a new route stays on
+the PC until it is opened to devices on purpose. The list is `DEVICE_ROUTES` in
+`gaia/ui/devices/routes.py`, and every route's class is pinned by
+`tests/unit/chat/ui/test_route_access.py`:
+
+| Class | A paired device | Routes |
+|---|---|---|
+| Allowed | Allowed | `GET /api/health`, `GET /api/system/status`; `GET`/`POST /api/sessions`, `GET /api/sessions/events`, `GET /api/sessions/{session_id}` and its `/messages`; `POST /api/chat/send`, `GET /api/chat/active`, `GET /api/chat/attach`, `POST /api/chat/cancel`, `POST /api/chat/confirm-tool`, `POST /api/chat/user-input`; `GET /api/schedules`, `GET /api/schedules/{name}` and its `/results`; `GET /api/goals`, `GET /api/goals/{goal_id}` |
+| Pairing | Only with no token | `POST /api/devices/pair` |
+| Unpairing itself | Pending or allowed | `DELETE /api/devices/me` |
+| PC-only | Refused | Routes that answer only the PC, including every [paired devices](#paired-devices) route that manages devices |
+| Stays on the PC | Refused | Everything else: settings, providers and keys, mobile access, connectors, memory, documents and files, skills and agents, logs, changes and the rest |
+
+A request that matches a listed route and also an unlisted one that would
+serve a device, such as `GET /api/sessions/search` next to
+`GET /api/sessions/{session_id}`, is refused. A refused request is a **403** with `code: pc_only` that says to do it
+on the PC.
+
+A device may give a new chat folders and documents (`folders` and
+`document_ids` on `POST /api/sessions`), as the PC can and within the same
+limits: a folder too broad for the PC is a **400** from a device too. Each grant
+goes to the audit log under the device's id, and the PC's windows get a
+`device_granted` event. Unpairing a device stops it starting new work; a turn it
+already started finishes, and the chats, grants and approvals it made stay.
+
 ### Flagship only
 
 The Agent UI frontend sends `X-Gaia-Client: agent-ui` and runs the GAIA agent
-only. With that header, `POST /api/sessions` and `POST /api/chat/send` reject
-any other `agent_type` (**422**), an omitted one becomes `gaia`, and sending
-into a chat stored under another agent is a **409**. Requests without the
-header — the eval harness, the MCP bridge — may still pick any registered
-agent.
+only. With that header, and from every paired device, `POST /api/sessions`
+and `POST /api/chat/send` reject any other `agent_type` (**422**), an omitted
+one becomes `gaia`, and sending into a chat stored under another agent is a
+**409**. Requests on the PC without the header — the eval harness, the MCP
+bridge — may still pick any registered agent.
 
 ---
 
@@ -4130,7 +4385,8 @@ CREATE TABLE unfinished_turns (
     started_at TEXT NOT NULL,
     partial_content TEXT NOT NULL DEFAULT '',  -- cleaned reply so far, saved every 0.5 s
     tools_run TEXT NOT NULL DEFAULT '[]',      -- tools the turn had started
-    updated_at TEXT
+    updated_at TEXT,
+    steps TEXT                                 -- steps the turn had shown, saved as each starts or ends
 );
 ```
 

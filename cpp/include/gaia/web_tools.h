@@ -38,6 +38,7 @@ public:
         std::string url;          // after redirects
         std::string contentType;
         std::string text;
+        bool cut = false;         // the download stopped at the size cap
     };
 
     std::optional<Page> get(const std::string& url) const;
@@ -156,6 +157,18 @@ public:
     /// With `allowLoopback`, 127.0.0.0/8 and ::1 pass; every other local address is still blocked.
     static HostCheck checkHost(const std::string& host, const std::function<bool()>& giveUp = {},
                                bool allowLoopback = false);
+
+    /// The address `host` names when it is written as an IP literal (IPv6, or
+    /// IPv4 in decimal, octal, hex or short form) and that address is local or
+    /// private, or "" when it is public, a name, or malformed. No name is
+    /// looked up. Honors the same settings as the web tools: with
+    /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1 nothing is blocked, and a loopback
+    /// literal passes when GAIA_WEB_ALLOWED_HOSTS names `host` exactly.
+    static std::string blockedLiteralAddress(const std::string& host);
+
+    /// True when GAIA_WEB_ALLOWED_HOSTS names `host` exactly, as the web
+    /// tools read it for a loopback host.
+    static bool loopbackAllowed(const std::string& host);
 
     /// Tests: called with each host name handed to the system resolver.
     static void setLookupObserverForTests(std::function<void(const std::string& host)> observer);

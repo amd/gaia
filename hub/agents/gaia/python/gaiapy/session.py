@@ -25,6 +25,15 @@ class SessionCorruptError(RuntimeError):
     """A session file exists but cannot be parsed into a ChatSession."""
 
 
+def _saved_by_gaiacpp(data: Any) -> bool:
+    """Whether *data* is gaiacpp's session shape: a ``messages`` list, no ``chat_history``."""
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("messages"), list)
+        and "chat_history" not in data
+    )
+
+
 def validate_session_id(session_id: Any) -> None:
     """Raise ValueError unless ``session_id`` is safe to use as a file name."""
     if (
@@ -190,11 +199,18 @@ class SessionManager:
             logger.warning(f"Session not found: {session_id}")
             return None
 
+        data = None
         try:
             with open(session_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
             session = ChatSession.from_dict(data)
         except (OSError, ValueError, TypeError, AttributeError) as e:
+            if _saved_by_gaiacpp(data):
+                raise SessionCorruptError(
+                    f"Session file {session_file} was saved by the native agent "
+                    "(gaiacpp), which this agent cannot resume. Resume it in the "
+                    "native agent; it was left untouched."
+                ) from e
             raise SessionCorruptError(
                 f"Session file {session_file} is unreadable or corrupt ({e}). "
                 "Move or delete it to start a fresh session with this id; it "
