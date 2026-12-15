@@ -16,6 +16,7 @@
 
 #include "support/mock_llm_server.h"
 #include "support/mock_mcp_tools_server.h"
+#include "support/recording_console.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -1036,8 +1037,15 @@ public:
 protected:
     std::string getSystemPrompt() const override { return "You are a test agent."; }
     void registerTools() override {
-        toolRegistry().registerTool("local_ping", "Local ping tool",
-                                    [](const json&) -> json { return {{"ok", true}}; });
+        ToolInfo ping;
+        ping.name = "local_ping";
+        ping.description = "Local ping tool";
+        ping.parameters = {
+            {"target", ToolParamType::STRING, true, "Target host"},
+            {"verbose", ToolParamType::BOOLEAN, false, "Verbose output"},
+        };
+        ping.callback = [](const json&) -> json { return {{"ok", true}}; };
+        toolRegistry().registerTool(std::move(ping));
     }
 };
 
@@ -1093,7 +1101,7 @@ TEST(AgentMcpPromptTest, NativeToolsSkipMcpProseAndForwardInstructions) {
     const std::string prompt = firstSystemMessage(body);
 
     EXPECT_NE(prompt.find("==== AVAILABLE TOOLS ===="), std::string::npos);
-    EXPECT_NE(prompt.find("- local_ping: Local ping tool"), std::string::npos);
+    EXPECT_NE(prompt.find("- local_ping(target: string, verbose?: boolean): Local ping tool"), std::string::npos);
     EXPECT_EQ(prompt.find("mcp_gh_get_issue"), std::string::npos);
     EXPECT_EQ(prompt.find("mcp_gh_delete_repo"), std::string::npos);
     EXPECT_NE(prompt.find("==== MCP SERVER INSTRUCTIONS ====\n[gh]\nAlways cite issue numbers."), std::string::npos);
@@ -1169,4 +1177,52 @@ TEST(AgentMcpToolsAllowlistTest, FiltersToolsByGlobAndRegistersAllWhenOmitted) {
     ASSERT_TRUE(agent.connectMcpServer("all", unfiltered.config()));
     EXPECT_TRUE(agent.toolRegistry().hasTool("mcp_all_alpha"));
     EXPECT_TRUE(agent.toolRegistry().hasTool("mcp_all_beta"));
+}
+
+TEST(AgentMcpToolsAllowlistTest, RejectsNonArrayEmptyArrayAndBadEntriesBeforeConnect) {
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    McpPromptTestAgent agent(cfg);
+    agent.initForTest();
+
+    const std::vector<std::pair<json, std::string>> bad = {
+        {"foo", "must be an array"},
+        {json::object(), "must be an array"},
+        {json::array(), "must name at least one tool"},
+        {json::array({123}), "tools\"[0] must be a tool name"},
+        {json::array({"get_*", 123}), "tools\"[1] must be a tool name"},
+        {json::array({""}), "tools\"[0] is empty"},
+        {json::array({std::string(300, 'x')}), "characters long"},
+    };
+    for (const auto& [value, want] : bad) {
+        // Port 9 is unreachable: had validation waited for connect(), this would return false.
+        const json serverCfg = {{"type", "http"}, {"url", "http://127.0.0.1:9/mcp"}, {"tools", value}};
+        try {
+            agent.connectMcpServer("my-server", serverCfg);
+            ADD_FAILURE() << "accepted " << value.dump().substr(0, 80);
+        } catch (const std::invalid_argument& e) {
+            const std::string msg = e.what();
+            EXPECT_NE(msg.find("MCP server 'my-server'"), std::string::npos) << msg;
+            EXPECT_NE(msg.find("\"tools\""), std::string::npos) << msg;
+            EXPECT_NE(msg.find(want), std::string::npos) << msg;
+        }
+    }
+}
+
+TEST(AgentMcpToolsAllowlistTest, WarnsWhenAllowlistPatternMatchesNoTool) {
+    bench::MockMcpToolsServer server({"get_issue", "delete_repo"});
+
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    McpPromptTestAgent agent(cfg);
+    agent.initForTest();
+    bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
+
+    ASSERT_TRUE(agent.connectMcpServer(
+        "gh", server.config({{"tools", json::array({"get_*", "nonexistent_*"})}})));
+    EXPECT_TRUE(agent.toolRegistry().hasTool("mcp_gh_get_issue"));
+    EXPECT_FALSE(agent.toolRegistry().hasTool("mcp_gh_delete_repo"));
+    ASSERT_EQ(console->warnings().size(), 1u);
+    EXPECT_NE(console->warnings()[0].find("\"tools\""), std::string::npos) << console->warnings()[0];
+    EXPECT_NE(console->warnings()[0].find("nonexistent_*"), std::string::npos) << console->warnings()[0];
 }

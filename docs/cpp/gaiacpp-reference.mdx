@@ -319,11 +319,13 @@ A flag beats the variable. The library's `Agent` constructor applies `GAIA_BASE_
 | `url`, `headers` | string, object | An HTTP server and the headers sent to it. `${VAR}` in a header value is replaced; an unset variable is an error |
 | `timeout` | seconds, above 0, at most 600 (30) | How long one call may take. On a stdio server each progress report starts it again, up to ten times this in all, at most an hour |
 | `alwaysAllow` | array of names or globs | That server's own tool names (`file_search`, not `mcp_files_file_search`) that run without asking. See [Pre-approving a server's tools](/cpp/security#pre-approving-tools-with-alwaysallow) |
-| `tools` | array of names or globs | Optional allowlist of the server's own tool names or glob patterns (`get_*`, `list_issues`); when set, only matching tools are registered |
+| `tools` | non-empty array of names or globs | Optional allowlist of the server's own tool names or glob patterns (`get_*`, `list_issues`); when set, only matching tools are registered (an empty array `[]` is a config error, and unmatched patterns log a warning; omit `tools` to register all tools) |
 | `disabled` | boolean | `true` skips the entry |
 | `optional` | boolean | `true` starts the agent without this server when it can't connect, and says so on stderr. Otherwise a server that fails stops the agent |
 
 An `env` or `headers` value can also be `{"$keyring": "gaia.connections:<connector>:<KEY>"}`: the secret is read from the OS keyring and kept in memory only.
+
+If a connected server returns `instructions` in its `initialize` response, GAIA forwards them into the system prompt (capped at 4,000 bytes per server).
 
 An entry that is itself wrong (a key of the wrong type, a `timeout` out of range) stops start-up with the server, the key and the file named, even when the entry says `"optional": true`: `optional` covers a server that can't be reached, not a mistake in the file.
 

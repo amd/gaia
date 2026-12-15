@@ -740,12 +740,7 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     if (!willSendTools) {
         toolsDesc = tools_.formatForPrompt();
     } else if (!cfg.compactFeatures()) {
-        std::ostringstream builtinDesc;
-        for (const auto& [name, tool] : tools_.allTools()) {
-            if (!tool.enabled || tool.mcpServer.has_value()) continue;
-            builtinDesc << "- " << name << ": " << tool.description << "\n";
-        }
-        toolsDesc = builtinDesc.str();
+        toolsDesc = tools_.formatForPrompt(/*includeMcp=*/false);
     }
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
@@ -2716,14 +2711,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
                                     name + "\") first, or connect this one under another name.");
     }
     const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
-    std::vector<std::string> allowedTools;
-    if (config.contains("tools") && config["tools"].is_array()) {
-        for (const auto& entry : config["tools"]) {
-            if (entry.is_string() && !entry.get<std::string>().empty()) {
-                allowedTools.push_back(entry.get<std::string>());
-            }
-        }
-    }
+    const std::vector<std::string> allowedTools = mcpToolAllowlist(name, config);
     // A connection lost under this name leaves its tools and their pre-approval behind.
     dropMcpServerTools(name);
     bool debugMode;
@@ -2757,6 +2745,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         // List tools and register them
         auto mcpTools = client->listTools();
         std::set<std::string> allowUsed;
+        std::set<std::string> toolAllowUsed;
         size_t registered = 0;
         std::string withheld;
         for (const auto& mcpTool : mcpTools) {
@@ -2765,7 +2754,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
                 for (const auto& pattern : allowedTools) {
                     if (globMatch(pattern, mcpTool.name)) {
                         matched = true;
-                        break;
+                        toolAllowUsed.insert(pattern);
                     }
                 }
                 if (!matched) continue;
@@ -2810,6 +2799,11 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
             if (allowUsed.count(pattern)) continue;
             console_->printWarning("MCP server '" + name + "': \"alwaysAllow\" entry '" + pattern +
                                    "' matches none of its tools, so it approves nothing.");
+        }
+        for (const auto& pattern : allowedTools) {
+            if (toolAllowUsed.count(pattern)) continue;
+            console_->printWarning("MCP server '" + name + "': \"tools\" entry '" + pattern +
+                                   "' matches none of its tools, so it registers nothing.");
         }
 
         if (!withheld.empty()) {
@@ -2911,6 +2905,11 @@ bool Agent::reconnectMcpServer(const std::string& name) {
         debugMode = config_.debug;
     }
 
+    std::string oldInstructions;
+    if (auto it = mcpClients_.find(name); it != mcpClients_.end() && it->second) {
+        oldInstructions = it->second->instructions();
+    }
+
     // Drop the old (dead) client
     mcpClients_.erase(name);
 
@@ -2919,16 +2918,20 @@ bool Agent::reconnectMcpServer(const std::string& name) {
             MCPClient::fromConfig(name, cfgIt->second, 30, debugMode));
         if (!client->connect()) {
             console_->printError("MCP reconnect failed for '" + name + "': " + client->lastError());
+            if (!oldInstructions.empty()) rebuildSystemPrompt();
             return false;
         }
         client->setCancelCheck([this] { return cancelRequested(); });
         client->setProgressLineCallback(
             [this](const std::string& line) { console_->printToolProgress("mcp", line); });
+        const std::string newInstructions = client->instructions();
         mcpClients_.emplace(name, std::move(client));
+        if (newInstructions != oldInstructions) rebuildSystemPrompt();
         console_->printInfo("Reconnected to MCP server '" + name + "'");
         return true;
     } catch (const std::exception& e) {
         console_->printError("MCP reconnect exception for '" + name + "': " + e.what());
+        if (!oldInstructions.empty()) rebuildSystemPrompt();
         return false;
     }
 }
