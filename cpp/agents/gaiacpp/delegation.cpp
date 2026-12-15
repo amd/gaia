@@ -315,8 +315,8 @@ json checkHelperEvidence(const std::string& answer, const std::vector<std::strin
             in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
             raw.resize(static_cast<size_t>(in.gcount()));
         }
-        // file_read shows UTF-16 decoded, so a helper quotes the decoded text.
-        if (textKind(raw.substr(0, 4096)) == TextKind::Utf16) raw = utf16ToUtf8(raw);
+        // file_read shows UTF-16 and Windows-1252 decoded, so a helper quotes the decoded text.
+        raw = decodeLegacyText(raw);
         std::string text = fold(raw);
         // A helper may quote a web page as it reads, without its tags and entities.
         if (isHtmlPath(path)) text += "\x1f" + fold(WebTools::htmlToText(raw));
