@@ -731,6 +731,39 @@ TEST_F(FileToolsTest, FileSearch_MaxResults) {
     EXPECT_EQ(result["matches"].size(), 3u);
 }
 
+TEST_F(FileToolsTest, FileSearch_StopReturnsWhatItFoundAsIncomplete) {
+    for (int i = 0; i < 10; ++i) writeFile("file" + std::to_string(i) + ".txt", "content");
+
+    int checks = 0;
+    ToolInfo tool = FileIOTools::fileSearch([&checks] { return ++checks > 3; });
+    json result = tool.callback({{"pattern", "*.txt"}, {"path", tempDir_.string()}});
+
+    EXPECT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
+    EXPECT_NE(result.value("note", "").find("stopped"), std::string::npos) << result.dump();
+    EXPECT_LT(result["total"].get<int>(), 10);
+    EXPECT_EQ(checks, 4) << "the walk ends at the first check that says stop";
+}
+
+TEST_F(FileToolsTest, FileSearch_TimeLimitReturnsIncomplete) {
+    writeFile("a.txt", "content");
+    ToolInfo tool = FileIOTools::fileSearch({}, std::chrono::milliseconds(0));
+    json result = tool.callback({{"pattern", "*.txt"}, {"path", tempDir_.string()}});
+
+    EXPECT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
+    EXPECT_NE(result.value("note", "").find("time limit"), std::string::npos) << result.dump();
+}
+
+TEST_F(FileToolsTest, FileSearch_FinishedSearchIsNotMarkedIncomplete) {
+    writeFile("a.txt", "content");
+    ToolInfo tool = FileIOTools::fileSearch([] { return false; });
+    json result = tool.callback({{"pattern", "*.txt"}, {"path", tempDir_.string()}});
+
+    EXPECT_EQ(result["total"], 1);
+    EXPECT_FALSE(result.contains("incomplete")) << result.dump();
+}
+
 // ---------------------------------------------------------------------------
 // registerAll
 // ---------------------------------------------------------------------------

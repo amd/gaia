@@ -7,8 +7,10 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 
 #include "gaia/export.h"
@@ -171,8 +173,8 @@ private:
 /// both agree on which files are part of the project).
 class GAIA_API FileIOTools {
 public:
-    /// Register all file I/O tools with the given registry.
-    static void registerAll(ToolRegistry& registry);
+    /// Register all file I/O tools with the given registry. `cancelled` is handed to file_search.
+    static void registerAll(ToolRegistry& registry, std::function<bool()> cancelled = {});
 
     /// file_read: Read file contents with optional line range.
     /// Args: {"path": string, "start_line"?: int, "end_line"?: int}
@@ -212,8 +214,14 @@ public:
     /// Paths excluded by `.gitignore` (and `.git/` itself) are skipped and
     /// counted in ignored_skipped, so a thin result set is explained rather
     /// than mysterious.
+    /// The walk ends early when `cancelled` returns true or after `timeLimit`; the result then
+    /// carries what was found so far with "incomplete": true and a "note" saying why.
     /// On error: {"error": string}
-    static ToolInfo fileSearch();
+    static ToolInfo fileSearch(std::function<bool()> cancelled = {},
+                               std::chrono::milliseconds timeLimit = kFileSearchTimeLimit);
+
+    /// How long one file_search may walk before it returns what it has found.
+    static constexpr std::chrono::milliseconds kFileSearchTimeLimit{30000};
 
     /// The grant family file_write and file_edit share: "always" on one covers the other.
     static constexpr const char* kFileChangeFamily = "file_change";
@@ -229,7 +237,8 @@ private:
     static json doFileRead(const json& args);
     static json doFileWrite(const json& args);
     static json doFileEdit(const json& args);
-    static json doFileSearch(const json& args);
+    static json doFileSearch(const json& args, const std::function<bool()>& cancelled,
+                             std::chrono::milliseconds timeLimit);
 };
 
 } // namespace gaia

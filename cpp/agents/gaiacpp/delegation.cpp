@@ -429,10 +429,11 @@ void HelperAgent::registerTools() {
     auto& reg = toolRegistry();
     if (workspace_) {
         reg.registerTool(Workspace::confine(FileIOTools::fileRead(), workspace_, {"path"}));
-        reg.registerTool(Workspace::confine(FileIOTools::fileSearch(), workspace_, {"path"}));
+        reg.registerTool(
+            Workspace::confine(FileIOTools::fileSearch([this] { return isCancelled(); }), workspace_, {"path"}));
     } else {
         reg.registerTool(FileIOTools::fileRead());
-        reg.registerTool(FileIOTools::fileSearch());
+        reg.registerTool(FileIOTools::fileSearch([this] { return isCancelled(); }));
     }
 }
 

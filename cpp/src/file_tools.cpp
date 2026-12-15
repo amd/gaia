@@ -618,11 +618,11 @@ json excerptAround(const std::string& content, int centerLine) {
 // registerAll
 // ---------------------------------------------------------------------------
 
-void FileIOTools::registerAll(ToolRegistry& registry) {
+void FileIOTools::registerAll(ToolRegistry& registry, std::function<bool()> cancelled) {
     registry.registerTool(fileRead());
     registry.registerTool(fileWrite());
     registry.registerTool(fileEdit());
-    registry.registerTool(fileSearch());
+    registry.registerTool(fileSearch(std::move(cancelled)));
 }
 
 // ---------------------------------------------------------------------------
@@ -2012,7 +2012,7 @@ json FileIOTools::doFileEdit(const json& args) {
 // fileSearch
 // ---------------------------------------------------------------------------
 
-ToolInfo FileIOTools::fileSearch() {
+ToolInfo FileIOTools::fileSearch(std::function<bool()> cancelled, std::chrono::milliseconds timeLimit) {
     ToolInfo info;
     info.name = "file_search";
     info.description =
@@ -2034,11 +2034,14 @@ ToolInfo FileIOTools::fileSearch() {
         {"max_results", ToolParamType::INTEGER, /*required=*/false,
          "Maximum number of results to return (default: 50)"},
     };
-    info.callback = doFileSearch;
+    info.callback = [cancelled = std::move(cancelled), timeLimit](const json& args) {
+        return doFileSearch(args, cancelled, timeLimit);
+    };
     return info;
 }
 
-json FileIOTools::doFileSearch(const json& args) {
+json FileIOTools::doFileSearch(const json& args, const std::function<bool()>& cancelled,
+                               std::chrono::milliseconds timeLimit) {
     try {
         static constexpr size_t kMaxPatternBytes = 512;
 
@@ -2103,9 +2106,23 @@ json FileIOTools::doFileSearch(const json& args) {
         // getline reads a file with no line breaks into one string.
         constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
 
+        // The tool can hold the sidecar's folder lock, so a long walk must yield to Stop and a deadline.
+        const auto deadline = std::chrono::steady_clock::now() + timeLimit;
+        std::string stoppedBy;
+        const auto shouldStop = [&] {
+            if (!stoppedBy.empty()) return true;
+            if (cancelled && cancelled()) {
+                stoppedBy = "stopped";
+            } else if (std::chrono::steady_clock::now() >= deadline) {
+                stoppedBy = "time_limit";
+            }
+            return !stoppedBy.empty();
+        };
+
         std::error_code ec;
         for (auto it = fs::recursive_directory_iterator(searchDir, fs::directory_options::skip_permission_denied, ec);
              it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (shouldStop()) break;
             if (ec) {
                 ec.clear();
                 continue;
@@ -2187,6 +2204,7 @@ json FileIOTools::doFileSearch(const json& args) {
                 int lineNum = 0;
                 while (std::getline(file, line)) {
                     ++lineNum;
+                    if (lineNum % 4096 == 0 && shouldStop()) break;
                     if (line.find(contentPattern) != std::string::npos) {
                         ++total;
                         if (static_cast<int>(matches.size()) < maxResults) {
@@ -2221,6 +2239,16 @@ json FileIOTools::doFileSearch(const json& args) {
         };
         if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
         if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
+        if (!stoppedBy.empty()) {
+            result["incomplete"] = true;
+            result["note"] =
+                stoppedBy == "stopped"
+                    ? std::string("The search was stopped before it finished; these are the matches found so far.")
+                    : "The search hit its " +
+                          std::to_string(std::chrono::duration_cast<std::chrono::seconds>(timeLimit).count()) +
+                          "s time limit before it finished; these are the matches found so far, and total "
+                          "counts only them. Search a smaller folder or a narrower pattern for the rest.";
+        }
         return result;
     } catch (const std::exception& e) {
         return json{{"error", std::string("file_search failed: ") + e.what()}};

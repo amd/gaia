@@ -517,7 +517,7 @@ void GaiaAgent::registerTools() {
     std::function<std::shared_ptr<const Workspace>(const std::string&, bool strict)> shellScope;
     ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
     if (options_.fullAccess) {
-        FileIOTools::registerAll(toolRegistry());
+        FileIOTools::registerAll(toolRegistry(), [this] { return isCancelled(); });
         GitTools::registerAll(toolRegistry());
         shellTool = BashTools::bashExecute(options_.shell);
         toolRegistry().registerTool(shellTool);
@@ -552,7 +552,8 @@ void GaiaAgent::registerTools() {
         reg.registerTool(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}));
-        reg.registerTool(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}));
+        reg.registerTool(
+            Workspace::confineRead(FileIOTools::fileSearch([this] { return isCancelled(); }), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitStatus(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitDiff(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitLog(), ws, {"path"}));
