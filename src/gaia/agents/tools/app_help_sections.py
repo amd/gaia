@@ -878,7 +878,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Choose where GAIA runs › How switching behaves",
-        "- **Each mode remembers its own chat model.** Open a mode in the menu (the arrow beside it) to pick from its models; picking one under the other mode switches to that mode too.\n- **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key; Local needs its model downloaded. The menu says which, and what to do.\n- **GAIA never changes mode on its own.** If a cloud reply fails, it says so; it doesn't answer from a local model instead.\n- While GAIA is answering, a switch waits for your next message, and the chip shows what comes next.",
+        "- **Each mode remembers its own chat model.** Open a mode in the menu (the arrow beside it) to pick from its models; picking one under the other mode switches to that mode too. Click the refresh icon beside a connected cloud provider (or **Refresh** under **Settings → Agent & model**) to pull newly released models without restarting GAIA.\n- **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key; Local needs its model downloaded. The menu says which, and what to do.\n- **GAIA never changes mode on its own.** If a cloud reply fails, it says so; it doesn't answer from a local model instead.\n- While GAIA is answering, a switch waits for your next message, and the chip shows what comes next.",
     ),
     (
         "agent_ui",

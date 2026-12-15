@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { AlertCircle, ArrowRight, Check, ChevronDown, ChevronRight, Cloud, Cpu, Download, HelpCircle, KeyRound, Loader2, SlidersHorizontal } from 'lucide-react';
+import { AlertCircle, ArrowRight, Check, ChevronDown, ChevronRight, Cloud, Cpu, Download, HelpCircle, KeyRound, Loader2, RotateCw, SlidersHorizontal } from 'lucide-react';
 import { Popover } from './Popover';
 import './ModelPicker.css';
 import './setup/setup.css';
 import * as api from '../services/api';
+import * as providersApi from '../services/providersApi';
 import { requestErrorText } from '../utils/requestErrors';
 import { useChatStore } from '../stores/chatStore';
 import {
@@ -153,6 +154,7 @@ export function RunModeChip() {
     const [pendingDownload, setPendingDownload] = useState<{ model: string; provider: ProviderInfo; pick: boolean } | null>(null);
     const [switching, setSwitching] = useState<string | null>(null);
     const [downloading, setDownloading] = useState<string | null>(null);
+    const [refreshingProvider, setRefreshingProvider] = useState<string | null>(null);
     // A model picked from the list before it was downloaded: switch to it once it is.
     const [pickAfterDownload, setPickAfterDownload] = useState<{ model: string; provider: ProviderInfo } | null>(null);
     // Download requests still waiting on an answer; until then a row still reads "not downloaded".
@@ -217,6 +219,27 @@ export function RunModeChip() {
         }
         await load(true);
     }, [load]);
+
+    const refreshProvider = useCallback(async (providerId: string) => {
+        setRefreshingProvider(providerId);
+        try {
+            const response = await providersApi.refreshProviderModels(providerId);
+            rememberNames(response.models);
+            const visible = response.models.filter((m) => m.available !== false);
+            setGroups((prev) => prev && prev.map((g) => (
+                g.provider.id === providerId
+                    ? { ...g, models: visible, error: undefined }
+                    : g
+            )));
+        } catch (err) {
+            const message = requestErrorText(err);
+            setGroups((prev) => prev && prev.map((g) => (
+                g.provider.id === providerId ? { ...g, error: message } : g
+            )));
+        } finally {
+            setRefreshingProvider(null);
+        }
+    }, [rememberNames, t]);
 
     useEffect(() => {
         if (open) {
@@ -636,7 +659,24 @@ export function RunModeChip() {
                     </div>
                     {expanded[mode] && groupsIn(mode).map(({ provider, models, error: groupError }) => (
                     <div key={provider.id} role="group" aria-label={providerName(t, provider)} className="run-mode-models">
-                        {provider.remote && <div className="popover-heading">{providerName(t, provider)}</div>}
+                        {provider.remote && (
+                            <div className="popover-heading popover-heading-row">
+                                <span>{providerName(t, provider)}</span>
+                                {provider.models_discovered && (
+                                    <button
+                                        type="button"
+                                        className="popover-heading-action"
+                                        onClick={() => void refreshProvider(provider.id)}
+                                        disabled={refreshingProvider !== null}
+                                        aria-label={t('modelMenu.refreshProvider', { provider: providerName(t, provider) })}
+                                        title={t('modelMenu.refreshProvider', { provider: providerName(t, provider) })}
+                                        tabIndex={0}
+                                    >
+                                        <RotateCw size={12} className={refreshingProvider === provider.id ? 'spin' : undefined} aria-hidden="true" />
+                                    </button>
+                                )}
+                            </div>
+                        )}
                         {groupError && <div className="popover-message is-error">{groupError}</div>}
                         {provider.key_state === KEY_WAITING ? (
                             <div className="popover-message" role="status">

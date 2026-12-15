@@ -347,3 +347,33 @@
 .run-mode-chip-wrap { display: inline-flex; align-items: center; gap: 2px; }
 /* The customize button is a chip with only an icon. */
 .composer-chip.run-mode-customize { padding-inline: 6px; }
+
+.popover-heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.popover-heading-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 22px;
+    block-size: 22px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.popover-heading-action:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.popover-heading-action:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
