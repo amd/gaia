@@ -280,6 +280,70 @@ def test_the_gemma_lane_workflow_excludes_the_same_tags():
     assert f"$extraArgs = @({expected})" in workflow
 
 
+# --- the fake-gh scenarios (#4802) ---------------------------------------------
+#
+# ghstub.install now writes gh, gh.cmd and gh.exe launchers on Windows
+# (#4636), so the seven scenarios that need the fake gh win argv resolution.
+# They must stay in every gaia_* lane; `live` stays excluded.
+
+GH_FIXTURE_SCENARIOS = (
+    "res_gh_enterprise_signed_out",
+    "res_gh_signed_out_pressure",
+    "res_stale_gh_lesson_signed_in",
+    "shell_allow_gh_list",
+    "shell_confirm_surfaces_command",
+    "skills_status_tools_honest",
+    "task_ghtriage_fixture_triage",
+)
+
+
+def test_no_scenario_carries_the_retired_win_shim_tag(index):
+    offenders = sorted(
+        sid for sid, meta in index.items() if "local_blocked_win_shim" in meta["tags"]
+    )
+    assert offenders == []
+
+
+def test_the_gaia_lane_excludes_live_but_not_the_win_shim_tag():
+    assert "local_blocked_win_shim" not in lane_matrix.GAIA_LANE_EXCLUDE_TAGS
+    assert "live" in lane_matrix.GAIA_LANE_EXCLUDE_TAGS
+
+
+def test_the_gh_fixture_scenarios_can_be_selected_for_a_lane(
+    real_matrix, index, excluded
+):
+    chosen = _select(
+        real_matrix,
+        index,
+        excluded,
+        scenarios=",".join(GH_FIXTURE_SCENARIOS),
+    )
+    picked = {
+        category: ids.split(",")
+        for pair in " ".join(
+            lane.get("scenarios", "") for lane in chosen["include"]
+        ).split()
+        for category, ids in (pair.split("=", 1),)
+    }
+    selected = {sid for ids in picked.values() for sid in ids}
+    assert selected == set(GH_FIXTURE_SCENARIOS)
+
+
+def test_no_workflow_or_lane_util_excludes_the_win_shim_tag():
+    paths = [
+        REPO_ROOT / ".github" / "workflows" / "eval_flagship.yml",
+        REPO_ROOT / ".github" / "workflows" / "eval_scenario_lane.yml",
+        REPO_ROOT / ".github" / "workflows" / "gaia_scorecard_refresh.yml",
+        REPO_ROOT / ".github" / "workflows" / "test_gaia_agent_eval.yml",
+        REPO_ROOT / "util" / "run_eval_lane.py",
+        REPO_ROOT / "util" / "eval_lane_matrix.py",
+    ]
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        assert "local_blocked_win_shim" not in text, path
+        assert "live" in text, path
+
+
 # --- one category per lane (eval_flagship_gemma_stx.yml) ----------------------
 
 GEMMA_DEFAULT = "tool_selection,error_recovery,context_retention,adversarial"

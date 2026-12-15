@@ -375,7 +375,7 @@ jobs:
               $global:LASTEXITCODE = 0
               & $env:VENV_GAIA eval agent --agent-type gaia --category $category `
                 --backend "$env:BACKEND_URL" --model "$env:EVAL_MODEL" --budget 5.00 `
-                --exclude-tag live --exclude-tag local_blocked_win_shim 2>&1 |
+                --exclude-tag live 2>&1 |
                 ForEach-Object { Write-Host "$_"; "$_" } |
                 Out-File -FilePath "eval-out\$category.log" -Encoding utf8
               $code = $LASTEXITCODE

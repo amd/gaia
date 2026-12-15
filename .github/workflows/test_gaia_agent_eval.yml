@@ -48,16 +48,10 @@
 # refresh disabled memory for exactly that failure; here it would silently
 # hollow out gaia_memory instead, which is worse).
 #
-# TWO TAGS ARE ALWAYS EXCLUDED on this runner:
+# ONE TAG IS ALWAYS EXCLUDED on this runner:
 #   - `live`: real-service canaries stay off CI until the starter skills are
-#     published to the real hub (eval plan phase 5) — a red weekly caused by
+#     published to the real hub (eval plan phase 5). A red weekly caused by
 #     unpublished skills would be harness noise, not signal.
-#   - `local_blocked_win_shim`: the fake-gh fixture is a .cmd shim, and the
-#     hardened argv path (shell=False) cannot resolve .cmd on Windows
-#     (CreateProcess ignores PATHEXT). This pool is Windows, so those
-#     scenarios cannot produce a measurement here; they need a Linux eval
-#     runner (tracked in the validation report, finding #4). Excluding them
-#     is what keeps the unconditional integrity gate meaningful for the rest.
 #
 # Self-hosted: needs a running Lemonade Server on AMD hardware + the Agent UI
 # backend, so it runs on the ephemeral devlab-dispatch Strix Halo pool. THIS
@@ -560,7 +554,7 @@ jobs:
               $evalArgs = @('eval','agent','--agent-type','gaia','--category',$category,
                             '--backend',"$env:BACKEND_URL",'--model',"$env:EVAL_MODEL",
                             '--budget','5.00','--iterations',"$env:EVAL_ITERATIONS",
-                            '--exclude-tag','live','--exclude-tag','local_blocked_win_shim') + $run.extra
+                            '--exclude-tag','live') + $run.extra
               & $env:VENV_GAIA @evalArgs 2>&1 |
                 ForEach-Object { Write-Host "$_"; "$_" } |
                 Out-File -FilePath "eval-out\$category.log" -Encoding utf8
