@@ -483,7 +483,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › While GAIA works › The timeline, step by step",
-        '- **While GAIA works** the reply builds up as a timeline. Short notes GAIA\n  writes before a tool call ("I\'ll check the forecast first") appear in full,\n  each step shows as one line with its own timer, and live reasoning scrolls\n  by under **Thinking**. A line at the end says what the model is doing between\n  steps. Picking up a skill gets its own highlighted line.\n- **Once the answer is in**, the steps between two notes fold into one line\n  ("Read web page, read file") you can open for the detail, and reasoning\n  folds to "Thought for 8s".',
+        '- **While GAIA works** the reply builds up as a timeline. Short notes GAIA\n  writes before a tool call ("I\'ll check the forecast first") appear in full,\n  each step shows as one line with its own timer, and live reasoning scrolls\n  by under **Thinking**. A line at the end says what the model is doing between\n  steps. Picking up a skill gets its own highlighted line.\n- **Once the answer is in**, the steps between two notes fold into one line\n  ("Read web page, read file") you can open for the detail, and reasoning\n  folds to "Thought for 8s". When a tool returns a screenshot or image (for\n  example from a browser or vision tool), its step shows a clickable thumbnail\n  you can open full size.',
     ),
     (
         "agent_ui",

@@ -648,7 +648,8 @@ def _dispatch_one(
             tool = called[1]
         else:
             tool, _ = as_flagship_call(sent_tool, None)
-        data = normalize_native_result(sent_tool, event.get("data"))
+        raw_data = event.get("data")
+        data = normalize_native_result(sent_tool, raw_data)
         was_sensitive = getattr(handler, "relay_sensitive_memory", False)
         handler.relay_sensitive_memory = False
         if was_sensitive:
@@ -671,6 +672,25 @@ def _dispatch_one(
             out["latency_ms"] = latency_ms
         if isinstance(data, dict) and isinstance(data.get("mcp_output"), dict):
             out["mcp_output"] = data["mcp_output"]
+        raw_urls = None
+        if isinstance(raw_data, dict) and isinstance(
+            raw_data.get("chat_image_urls"), list
+        ):
+            raw_urls = raw_data["chat_image_urls"]
+        elif isinstance(data, dict) and isinstance(data.get("chat_image_urls"), list):
+            raw_urls = data["chat_image_urls"]
+        if raw_urls:
+            imgs = [
+                u
+                for u in raw_urls
+                if isinstance(u, str)
+                and u.startswith("/api/files/uploads/")
+                and "/../" not in u
+                and "\\" not in u
+                and not u.endswith("/..")
+            ]
+            if imgs:
+                out["images"] = imgs
         # The step's detail and summary are cut short; this is the whole command and output.
         command_output = native_command_output(
             sent_tool, getattr(handler, "relay_command", None), data

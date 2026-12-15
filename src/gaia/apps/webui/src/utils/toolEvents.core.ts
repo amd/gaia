@@ -146,6 +146,7 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
         };
     }
     if (event.mcp_output?.text) updates.mcpOutput = event.mcp_output;
+    if (Array.isArray(event.images) && event.images.length > 0) updates.images = event.images;
     // Pass through retrieval chunks if available
     if (event.result_data?.chunks && event.result_data.chunks.length > 0) {
         updates.retrievalChunks = event.result_data.chunks.map((c) => ({

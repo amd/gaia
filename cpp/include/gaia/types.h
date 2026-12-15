@@ -190,6 +190,11 @@ struct Message {
     /// The field the server sent `reasoning` in ("reasoning_content" or "reasoning"), echoed back.
     std::string reasoningField = "reasoning_content";
 
+    /// Internal marker for synthetic user messages carrying MCP tool-returned
+    /// images so only prior tool-image messages are stripped on later steps,
+    /// leaving the user's own attached images intact. Not serialized.
+    bool isToolImage = false;
+
     /// Serialize to OpenAI-compatible chat message JSON.
     /// Defined out-of-line in types.cpp to avoid ODR hazards for consumers
     /// linked against a prebuilt gaia_core.
@@ -502,6 +507,10 @@ struct AgentConfig {
     /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
     /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
     bool usersServer = false;
+    /// Whether the chat model can accept inline image_url content parts (e.g. from MCP
+    /// tool ImageContent results). False drops inline image payloads from LLM messages
+    /// while still saving thumbnails for the UI. Set by the host, not JSON.
+    bool visionEnabled = true;
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1

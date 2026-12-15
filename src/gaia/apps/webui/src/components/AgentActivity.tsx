@@ -66,6 +66,7 @@ import { MoodHostContext, StepGlyph } from './StepGlyph';
 import { eyesPhase, type EyesGlyph } from '../utils/gaiaEyes';
 import { serverMessageText } from '../utils/failedTurn';
 import { visibleName, markStrayDirection } from './CalendarApproval';
+import { ImageViewer, type ViewerImage } from './ImageViewer';
 
 // ── Tool metadata: friendly names, icons, colors ──────────────────────────
 
@@ -674,6 +675,39 @@ function RowLine({ text }: { text: string }) {
     );
 }
 
+/** A step's screenshots as tiles that open in the app's own viewer: the browser has no Agent UI token. */
+function StepImages({ urls, compact = false }: { urls: readonly string[]; compact?: boolean }) {
+    const t = useT();
+    const [open, setOpen] = useState<number | null>(null);
+    const images = useMemo<ViewerImage[]>(
+        () =>
+            urls.flatMap((raw) => {
+                const src = safeUrlTransform(raw, 'src');
+                return src ? [{ src, name: raw.split('/').pop() || raw }] : [];
+            }),
+        [urls],
+    );
+    const close = useCallback(() => setOpen(null), []);
+    if (images.length === 0) return null;
+    return (
+        <div className={`flow-step-images${compact ? ' flow-step-images-inline' : ''}`}>
+            {images.map((image, i) => (
+                <button
+                    key={`${image.src}-${i}`}
+                    type="button"
+                    className="flow-step-thumb-link"
+                    onClick={() => setOpen(i)}
+                    aria-label={t('msg.imageOpen', { name: image.name })}
+                    title={image.name}
+                >
+                    <img src={image.src} alt="" className={`flow-step-thumb${compact ? ' is-compact' : ''}`} loading="lazy" />
+                </button>
+            ))}
+            {open !== null && <ImageViewer images={images} index={open} onIndex={setOpen} onClose={close} />}
+        </div>
+    );
+}
+
 function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, status = null, thoughtMs, host = false }: FlowToolCardProps) {
     const t = useT();
     const Icon = getToolMeta(step.tool, step).icon;
@@ -736,6 +770,8 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                 </div>
             </button>
 
+            {!isExpanded && step.images && step.images.length > 0 && <StepImages urls={step.images} compact />}
+
             {step.needsModel === 'vision' && !step.active && <VisionOffer />}
 
             {isExpanded && (
@@ -787,6 +823,7 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                             <StepResult text={step.result} renderShort={(text) => linkifyPaths(text, t)} />
                         </div>
                     )}
+                    {step.images && step.images.length > 0 && <StepImages urls={step.images} />}
                     {/* Retrieved document chunks */}
                     {step.retrievalChunks && step.retrievalChunks.length > 0 && (
                         <ChunksView chunks={step.retrievalChunks} />

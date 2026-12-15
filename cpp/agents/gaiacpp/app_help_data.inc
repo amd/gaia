@@ -883,7 +883,9 @@ constexpr SectionEntry kSections[] = {
          "  steps. Picking up a skill gets its own highlighted line.\n"
          "- **Once the answer is in**, the steps between two notes fold into one line\n"
          "  (\"Read web page, read file\") you can open for the detail, and reasoning\n"
-         "  folds to \"Thought for 8s\".",
+         "  folds to \"Thought for 8s\". When a tool returns a screenshot or image (for\n"
+         "  example from a browser or vision tool), its step shows a clickable thumbnail\n"
+         "  you can open full size.",
      "",
      ""},
     {"agent_ui",

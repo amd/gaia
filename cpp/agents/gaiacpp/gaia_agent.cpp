@@ -2405,7 +2405,37 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                 std::lock_guard<std::mutex> lock(visionOffMu_);
                 if (visionStateModel_ == model) ++visionSuccesses_;
             }
-            return {{"status", "success"}, {"model", model}, {"answer", text}};
+            json out = {{"status", "success"}, {"model", model}, {"answer", text}};
+            const std::string home = MCPRegistry::configDir();
+            if (!home.empty() && !path.empty()) {
+                std::error_code ec;
+                const auto src = fs::u8path(path);
+                if (fs::is_regular_file(src, ec)) {
+                    const auto dir = fs::u8path(home) / "chat" / "uploads";
+                    std::error_code canonEc;
+                    const auto canonSrc = fs::weakly_canonical(src, canonEc);
+                    const auto canonDir = fs::weakly_canonical(dir, canonEc);
+                    std::string fname;
+                    if (!canonEc && canonSrc.parent_path() == canonDir) {
+                        fname = src.filename().u8string();
+                    } else {
+                        static std::atomic<uint64_t> visSeq{0};
+                        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::system_clock::now().time_since_epoch())
+                                            .count();
+                        std::string ext = src.extension().u8string();
+                        if (ext.empty() || ext.size() > 8) ext = ".png";
+                        fname = "tool-" + std::to_string(ms) + "-" + std::to_string(++visSeq) + ext;
+                        fs::create_directories(dir, ec);
+                        fs::copy_file(src, dir / fname, fs::copy_options::overwrite_existing, ec);
+                    }
+                    if (!ec && !fname.empty()) {
+                        const std::string url = "/api/files/uploads/" + fname;
+                        out["chat_image_urls"] = json::array({url});
+                    }
+                }
+            }
+            return out;
         } catch (const HttpError& e) {
             return classify(e.status(), e.body(), e.what());
         } catch (const std::exception& e) {

@@ -156,3 +156,9 @@ def test_a_saved_step_keeps_the_connector_name_and_output():
     saved = step.model_dump()
     assert saved["mcpServerLabel"] == "Git"
     assert saved["mcpOutput"]["text"] == LOG
+
+
+def test_a_saved_step_keeps_its_screenshots():
+    shot = "/api/files/uploads/tool-1797365693524-1.png"
+    stored = {"id": 1, "type": "tool", "label": "Using tool", "images": [shot]}
+    assert AgentStepResponse.model_validate(stored).model_dump()["images"] == [shot]

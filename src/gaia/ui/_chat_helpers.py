@@ -6525,6 +6525,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             tool_step["commandOutput"] = event["command_output"]
                         if event.get("mcp_output"):
                             tool_step["mcpOutput"] = event["mcp_output"]
+                        if event.get("images"):
+                            tool_step["images"] = event["images"]
                         # Persist file list for rich file list rendering
                         result_data = event.get("result_data", {})
                         if result_data.get("type") == "file_list":

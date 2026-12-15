@@ -53,3 +53,21 @@ it('keeps the old label for a saved MCP step that has no connector name', () => 
 
     expect(screen.getByText('MCP tool')).toBeInTheDocument();
 });
+
+it('renders compact thumbnails when collapsed and full thumbnails when expanded', () => {
+    const withImage = gitLog({
+        images: ['/api/files/uploads/tool-1-1.png', 'javascript:alert(1)'],
+    });
+    const { container } = render(<AgentActivity steps={[withImage]} isActive={false} />);
+
+    const collapsedImgs = container.querySelectorAll('img.flow-step-thumb.is-compact');
+    expect(collapsedImgs).toHaveLength(1);
+    expect(collapsedImgs[0].getAttribute('src')).toBe('/api/files/uploads/tool-1-1.png');
+
+    fireEvent.click(screen.getByRole('button', { name: /Used Git: git_log/ }));
+
+    expect(container.querySelectorAll('img.flow-step-thumb.is-compact')).toHaveLength(0);
+    const expandedImgs = container.querySelectorAll('img.flow-step-thumb');
+    expect(expandedImgs).toHaveLength(1);
+    expect(expandedImgs[0].getAttribute('src')).toBe('/api/files/uploads/tool-1-1.png');
+});

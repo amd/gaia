@@ -15,6 +15,7 @@
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
 #include "gaia/utf8.h"
+#include "path_utils.h"
 #include "retry_after.h"
 #include "settings.h"
 #include "sha256.h"
@@ -28,6 +29,8 @@
 #include <ctime>
 #include <thread>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -75,6 +78,48 @@ std::string keyIfSet(const AgentConfig& config) {
     } catch (const std::invalid_argument&) {
         return "";
     }
+}
+
+// Decode a standard base64 payload, skipping ASCII whitespace and rejecting any
+// invalid characters or malformed padding so corrupted payloads are never written.
+std::optional<std::string> decodeBase64Payload(const std::string& b64) {
+    static const int kDec[256] = {
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
+        -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
+        -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    };
+    std::string raw;
+    raw.reserve((b64.size() * 3) / 4);
+    int val = 0;
+    int valb = -8;
+    size_t dataChars = 0;
+    int padChars = 0;
+    for (unsigned char c : b64) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (c == '=') {
+            ++padChars;
+            if (padChars > 2) return std::nullopt;
+            continue;
+        }
+        if (padChars > 0) return std::nullopt;
+        const int d = kDec[c];
+        if (d < 0) return std::nullopt;
+        ++dataChars;
+        val = (val << 6) + d;
+        valb += 6;
+        if (valb >= 0) {
+            raw.push_back(static_cast<char>((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+    if (dataChars == 0 || (dataChars % 4) == 1) return std::nullopt;
+    if (padChars > 0 && ((dataChars + static_cast<size_t>(padChars)) % 4) != 0) return std::nullopt;
+    return raw;
 }
 
 }  // namespace
@@ -2604,6 +2649,14 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
                                     std::to_string(kMaxWireJsonDepth) + " levels deep, which was not read."}};
     }
     if (result.is_object() && result.contains("cancelled") && result["cancelled"] == true) nameBudgetStop(result);
+    // Detach binary MCP image payloads across redaction, onToolResult, and
+    // turnToolCalls_ recording so raw base64 is neither corrupted by secret
+    // regexes nor stored in toolMaterial_ / turnToolCalls_[].output.
+    json mcpImages;
+    if (result.is_object() && result.contains("_mcp_images")) {
+        mcpImages = std::move(result["_mcp_images"]);
+        result.erase("_mcp_images");
+    }
     // Masked here, before the console, the step log and the model read it.
     result = redactToolResult(recordedName, std::move(result));
     onToolResult(recordedName, toolArgs, result);
@@ -2647,6 +2700,9 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
                      {"result_chars", call.output.size()}};
         if (!call.succeeded) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
         stepLogger_(line);
+    }
+    if (!mcpImages.is_null() && result.is_object()) {
+        result["_mcp_images"] = std::move(mcpImages);
     }
     return result;
 }
@@ -4697,6 +4753,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
             bool loopDetected = false;
             bool batchHadRealToolSuccess = false;
+            std::vector<std::pair<std::string, std::string>> batchImages;
             loopCycleCap = std::max(loopCycleCap, std::min(static_cast<int>(llmResult.toolCalls.size()),
                                                            kMaxBatchLoopPeriod));
             for (size_t i = 0; i < llmResult.toolCalls.size(); ++i) {
@@ -4750,6 +4807,54 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->startProgress("Executing " + tc.name);
 
                 json toolResult = executeTool(tc.name, toolArgs, tc.id);
+                if (toolResult.is_object() && toolResult.contains("_mcp_images")) {
+                    const bool canSeeImages = acceptsInlineImages();
+                    json savedUrls = json::array();
+                    if (toolResult["_mcp_images"].is_array()) {
+                        for (const auto& uri : toolResult["_mcp_images"]) {
+                            if (!uri.is_string() || uri.get<std::string>().empty()) continue;
+                            const std::string dataUri = uri.get<std::string>();
+                            if (canSeeImages) {
+                                batchImages.emplace_back(tc.name, dataUri);
+                            }
+                            // Save a copy into <GAIA_HOME>/chat/uploads so the UI can show a
+                            // clickable thumbnail on the tool step.
+                            const size_t comma = dataUri.find(";base64,");
+                            const std::string home = paths::gaiaHome();
+                            if (comma != std::string::npos && !home.empty()) {
+                                const std::string header = dataUri.substr(0, comma);
+                                std::string ext = ".png";
+                                if (header.find("jpeg") != std::string::npos || header.find("jpg") != std::string::npos) ext = ".jpg";
+                                else if (header.find("webp") != std::string::npos) ext = ".webp";
+                                else if (header.find("gif") != std::string::npos) ext = ".gif";
+                                const auto decoded = decodeBase64Payload(dataUri.substr(comma + 8));
+                                if (decoded.has_value() && !decoded->empty()) {
+                                    static std::atomic<uint64_t> imgSeq{0};
+                                    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                        std::chrono::system_clock::now().time_since_epoch())
+                                                        .count();
+                                    const std::string fname =
+                                        "tool-" + std::to_string(ms) + "-" + std::to_string(++imgSeq) + ext;
+                                    std::error_code ec;
+                                    const auto dir = std::filesystem::u8path(home) / "chat" / "uploads";
+                                    std::filesystem::create_directories(dir, ec);
+                                    std::ofstream out(dir / fname, std::ios::binary);
+                                    if (out.is_open()) {
+                                        out.write(decoded->data(), static_cast<std::streamsize>(decoded->size()));
+                                        out.close();
+                                        if (out.good()) {
+                                            savedUrls.push_back("/api/files/uploads/" + fname);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    toolResult.erase("_mcp_images");
+                    if (!savedUrls.empty()) {
+                        toolResult["chat_image_urls"] = savedUrls;
+                    }
+                }
 
                 console_->stopProgress();
                 console_->printToolComplete();
@@ -4807,6 +4912,24 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
 
             if (loopDetected) break;
+            if (!batchImages.empty()) {
+                for (auto& msg : messages) {
+                    if (msg.isToolImage && msg.parts.has_value()) {
+                        msg = stripImageParts(std::move(msg));
+                    }
+                }
+                Message imgMsg;
+                imgMsg.role = MessageRole::USER;
+                imgMsg.isToolImage = true;
+                std::vector<ContentPart> parts;
+                parts.push_back(ContentPart::makeText(
+                    "Screenshot/image returned by " + batchImages.front().first + ":"));
+                for (const auto& pair : batchImages) {
+                    parts.push_back(ContentPart::makeImageUrl(pair.second));
+                }
+                imgMsg.parts = std::move(parts);
+                messages.push_back(std::move(imgMsg));
+            }
             if (!batchNote.empty()) {
                 Message note;
                 note.role = MessageRole::USER;

@@ -268,6 +268,20 @@ protected:
     /// Keeps the result for remember's source check and flags instructions planted in it.
     void onToolResult(const std::string& name, const json& args, json& result) override;
 
+    bool acceptsInlineImages() const override {
+        if (!Agent::acceptsInlineImages()) return false;
+        if (options_.visionOff || !options_.vision) return false;
+        if (!turnVisionUnavailable_.empty()) return false;
+        const std::string chatModel = config().modelId;
+        if (!turnVisionModel_.empty() && turnVisionModel_ != chatModel) return false;
+        if (!options_.visionModel.empty() && options_.visionModel != chatModel) return false;
+        {
+            std::lock_guard<std::mutex> lock(visionOffMu_);
+            if (visionStateModel_ == chatModel && !visionOffWhy_.empty()) return false;
+        }
+        return true;
+    }
+
     UsageStats sideUsage() const override;
 
 public:
@@ -597,7 +611,7 @@ private:
     // analyze_image off for the rest of the run, and why: the model can't take images, or every
     // try so far failed. Later calls answer at once instead of spending another request.
     // All of it is for one vision model: another model (a /model switch, --vision-model) starts over.
-    std::mutex visionOffMu_;
+    mutable std::mutex visionOffMu_;
     std::string visionStateModel_;
     std::string visionOffWhy_;
     int visionFailures_ = 0;   // the model's own failures (no description), not the server's

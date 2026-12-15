@@ -142,6 +142,7 @@ SUMMARY_VIEW_KEYS = (
     "command_output",
     "latency_ms",
     "mcp_output",
+    "images",
     # What the tool wrote (``RESULT_PATH_KEYS`` in ``gaia.ui.sse_handler``).
     "file_path",
     "image_path",
