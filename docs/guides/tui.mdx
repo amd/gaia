@@ -186,11 +186,12 @@ is dropped and the frame is just the wordmark and tagline on one line.
 
 For the flagship, three things are checked, in order, each depending on the one
 before it: is `gaia-agent` on this machine, is the local model server (Lemonade)
-reachable, and do the models **load**. The gate stops at the first failure — a
-missing model server makes "do the models load" meaningless.
+reachable, and do the models **load**. (With `gaiacpp`, the last check only asks
+whether the chat model is there; it loads right after the gate.) The gate stops at
+the first failure — a missing model server makes "do the models load" meaningless.
 
 An all-green machine lands in chat without a keypress, naming the chat model on
-its way out. Because the last check loads the models, that takes a few seconds
+its way out. With `gaiapy` the last check loads the models, so that takes a few seconds
 when they are already in memory and longer right after a reboot — time the first
 message would otherwise have spent.
 
@@ -803,6 +804,7 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/provider` | Choose where chat runs — Local, Fireworks AI, or the AMD LLM Gateway — and set its key. Under Local, **Ctrl+A** adds a model from a Hugging Face link. With [Local only](/reference/cli#local-only) on, connecting a cloud provider is refused. See [AI providers](/guides/ai-providers) |
 | `/gateway` | Connect the AMD LLM Gateway and pick which of its models GAIA uses. See [LLM gateway](/guides/llm-gateway) |
 | `/slack` | Connect this agent to Slack, or show the connection's status. See [Slack](/guides/slack) |
+| `/discord` | Message GAIA from a Discord DM: set it up, or show its status. See [Discord](/guides/discord) |
 | `/automations` | List the reminders, summaries, alerts and triggers GAIA runs on its own, numbered. `/automations pause 2`, `resume 2` or `remove 2` changes one; a name works too. See [Automations](/guides/automations) |
 | `/connectors` | List your connected apps (Gmail, Slack, GitHub…). A connector with several accounts lists each one, marking the default and any whose sign-in expired. Also a clickable entry in the status bar. See [Connectors](/connectors) |
 | `/connectors personalize <id>` | Optional: let GAIA read a connected app's recent activity, save what it learns to memory, and suggest automations. Told only to read; creates no schedules. GAIA keeps access to the app afterwards |
@@ -843,7 +845,7 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 
 Local models see a limited window, so the status bar shows how full it is after
 each answer: `ctx 41%`. The figure counts what the model sees before older turns
-leave its view, so 100% is the point where they start to drop. Past 80% it reads
+leave its view, so 100% is the point where they are summarized or dropped. Past 80% it reads
 `ctx 86% nearly full` and stays visible ahead of the scroll hints; on a narrow
 terminal it is the first thing to give way. `/context` prints the breakdown.
 The meter needs an agent the TUI launches itself, such as the flagship; an agent
@@ -860,16 +862,23 @@ first. It is said again only when that list grows:
   recall it if you ask.
 ```
 
-Nothing is summarised or compacted. Turns that leave the view stay in the
-session's saved history, and GAIA's memory and document search are how it finds
-them again.
+As a chat nears its limit, GAIA folds the oldest turns into one summary: what you
+asked, in your own words, and a short account of what was found and decided. The
+chat says so, for example "Summarized 6 earlier turns so this conversation can keep
+going; the full messages are still saved."
+
+Turns drop out of the model's view without a summary only when summaries are turned
+off (**Summarize long chats** in the Agent UI under Settings › Memory, or
+`history_compaction` in `~/.gaia/config.json`), when the model's window is very
+small, or when a summary can't be written. They stay in the session's saved history,
+and GAIA's memory and document search can still find them.
 
 Commands the current agent can't run drop out of `/help` and the `/` palette on
 their own — `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`
 needs a peer new enough to serve it (see the [memory guide](/guides/memory#terminal-ui-memory)).
 `/agents` is always available.
 
-On `gaiacpp`, the native agent, `/sessions` and `/skills`
+On `gaiacpp`, the native agent, `/sessions`, `/skills` and `/workspace`
 are not available yet. They drop out of `/help` and the palette
 too, and typing one answers with a line that names the Python agent
 (`/agent gaiapy` switches to it). Every other command works on both programs.
@@ -1418,8 +1427,10 @@ is the common case; if chat works, the missing piece is the ~300 MB
 `user.embeddinggemma-300m-GGUF`. `gaia init --check` names the exact model id,
 and **f** fetches just what is missing.
 
-**The gate says Lemonade is fine but chat fails.** The gate checks that the
-server answers; it does not load a model. Check the server's own log —
+**The gate says Lemonade is fine but chat fails.** With `gaiacpp`, the gate checks
+that the server answers and the chat model is there; the model loads afterwards,
+so one that can't load fails once the gate has passed. With `gaiapy` the gate has already
+loaded it. Either way, check the server's own log —
 `~/.gaia/lemonade/lemond.log` for the embedded instance.
 
 **A turn is taking minutes.** On a local model most of that is prompt

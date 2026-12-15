@@ -1789,12 +1789,12 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 Export a chat",
-     "Use **Export chat** to save a chat as a Markdown file.",
+     "Use **Export chat** in an open chat to save it as a Markdown file.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 Export a chat \342\200\272 Sessions and the command line",
-     "Sessions let you organize conversations by topic. They sync between the CLI (`gaia chat`) and the Agent UI \342\200\224 start in one, pick up in the other. Export any session as Markdown or JSON from the session menu.",
+     "Chats in the Agent UI and in `gaia chat` are saved separately: one started in the app doesn't appear in the terminal, or the other way round.",
      "",
      ""},
     {"agent_ui",
@@ -3949,11 +3949,12 @@ constexpr SectionEntry kSections[] = {
      "Terminal UI \342\200\272 The boot sequence \342\200\272 2. The readiness gate",
      "For the flagship, three things are checked, in order, each depending on the one\n"
          "before it: is `gaia-agent` on this machine, is the local model server (Lemonade)\n"
-         "reachable, and do the models **load**. The gate stops at the first failure \342\200\224 a\n"
-         "missing model server makes \"do the models load\" meaningless.\n"
+         "reachable, and do the models **load**. (With `gaiacpp`, the last check only asks\n"
+         "whether the chat model is there; it loads right after the gate.) The gate stops at\n"
+         "the first failure \342\200\224 a missing model server makes \"do the models load\" meaningless.\n"
          "\n"
          "An all-green machine lands in chat without a keypress, naming the chat model on\n"
-         "its way out. Because the last check loads the models, that takes a few seconds\n"
+         "its way out. With `gaiapy` the last check loads the models, so that takes a few seconds\n"
          "when they are already in memory and longer right after a reboot \342\200\224 time the first\n"
          "message would otherwise have spent.",
      "",
@@ -4650,19 +4651,20 @@ constexpr SectionEntry kSections[] = {
      "settings.skills"},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
-     "| `/automations` | List the reminders, summaries, alerts and triggers GAIA runs on its own, numbered. `/automations pause 2`, `resume 2` or `remove 2` changes one; a name works too. See Automations |\n"
+     "| `/discord` | Message GAIA from a Discord DM: set it up, or show its status. See Discord |\n"
+         "| `/automations` | List the reminders, summaries, alerts and triggers GAIA runs on its own, numbered. `/automations pause 2`, `resume 2` or `remove 2` changes one; a name works too. See Automations |\n"
          "| `/connectors` | List your connected apps (Gmail, Slack, GitHub\342\200\246). A connector with several accounts lists each one, marking the default and any whose sign-in expired. Also a clickable entry in the status bar. See Connectors |\n"
          "| `/connectors personalize <id>` | Optional: let GAIA read a connected app's recent activity, save what it learns to memory, and suggest automations. Told only to read; creates no schedules. GAIA keeps access to the app afterwards |\n"
          "| `/connectors revoke <id>` | Turn off GAIA's access to a tool-server connector (Slack, Notion\342\200\246) or an MCP server you added yourself, such as the access Personalize leaves on. Google and Microsoft access comes with signing in, so use `/connectors remove` for those |\n"
          "| `/connectors allow <id>` | Let GAIA use a connected tool server that `/connectors` shows as off for GAIA. It takes effect with your next message |\n"
          "| `/connectors remove <id> [address]` | Sign a Google or Microsoft account out of GAIA. With several accounts connected, name the one to remove, or GAIA lists them |\n"
-         "| `/connectors add <id>` | Sign another Google or Microsoft account in beside the ones already connected. Your browser opens the provider's account picker; GAIA waits up to 15 minutes |\n"
-         "| `/connectors reconnect <id> <address>` | Sign an account in again after its sign-in expired. `/connectors` marks expired accounts |",
+         "| `/connectors add <id>` | Sign another Google or Microsoft account in beside the ones already connected. Your browser opens the provider's account picker; GAIA waits up to 15 minutes |",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
-     "| `/connectors default <id> <address>` | Choose the account GAIA uses when you don't name one |\n"
+     "| `/connectors reconnect <id> <address>` | Sign an account in again after its sign-in expired. `/connectors` marks expired accounts |\n"
+         "| `/connectors default <id> <address>` | Choose the account GAIA uses when you don't name one |\n"
          "| `/full-access` | Explain full access; `/full-access confirm` then turns it on for this session (off by default) |\n"
          "| `/full-access off` | Turn full access off for this session |\n"
          "| `/full-access always` | Keep it on for every future session (writes `full_access` to `~/.gaia/config.json`) |\n"
@@ -4707,7 +4709,7 @@ constexpr SectionEntry kSections[] = {
      "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
      "Local models see a limited window, so the status bar shows how full it is after\n"
          "each answer: `ctx 41%`. The figure counts what the model sees before older turns\n"
-         "leave its view, so 100% is the point where they start to drop. Past 80% it reads\n"
+         "leave its view, so 100% is the point where they are summarized or dropped. Past 80% it reads\n"
          "`ctx 86% nearly full` and stays visible ahead of the scroll hints; on a narrow\n"
          "terminal it is the first thing to give way. `/context` prints the breakdown.\n"
          "The meter needs an agent the TUI launches itself, such as the flagship; an agent\n"
@@ -4724,27 +4726,37 @@ constexpr SectionEntry kSections[] = {
          "  recall it if you ask.\n"
          "```\n"
          "\n"
-         "Nothing is summarised or compacted. Turns that leave the view stay in the\n"
-         "session's saved history, and GAIA's memory and document search are how it finds\n"
-         "them again.\n"
-         "\n"
-         "Commands the current agent can't run drop out of `/help` and the `/` palette on\n"
-         "their own \342\200\224 `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`\n"
-         "needs a peer new enough to serve it (see the memory guide).\n"
-         "`/agents` is always available.",
+         "As a chat nears its limit, GAIA folds the oldest turns into one summary: what you\n"
+         "asked, in your own words, and a short account of what was found and decided. The\n"
+         "chat says so, for example \"Summarized 6 earlier turns so this conversation can keep\n"
+         "going; the full messages are still saved.\"",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
-     "On `gaiacpp`, the native agent, `/sessions` and `/skills`\n"
+     "Turns drop out of the model's view without a summary only when summaries are turned\n"
+         "off (**Summarize long chats** in the Agent UI under Settings \342\200\272 Memory, or\n"
+         "`history_compaction` in `~/.gaia/config.json`), when the model's window is very\n"
+         "small, or when a summary can't be written. They stay in the session's saved history,\n"
+         "and GAIA's memory and document search can still find them.\n"
+         "\n"
+         "Commands the current agent can't run drop out of `/help` and the `/` palette on\n"
+         "their own \342\200\224 `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`\n"
+         "needs a peer new enough to serve it (see the memory guide).\n"
+         "`/agents` is always available.\n"
+         "\n"
+         "On `gaiacpp`, the native agent, `/sessions`, `/skills` and `/workspace`\n"
          "are not available yet. They drop out of `/help` and the palette\n"
          "too, and typing one answers with a line that names the Python agent\n"
          "(`/agent gaiapy` switches to it). Every other command works on both programs.\n"
          "On `gaiacpp`, `/context` and the status-bar meter show only what Lemonade\n"
          "counted: they fill after the first model call Lemonade counts, and stay empty on\n"
-         "another model server.\n"
-         "\n"
-         "With the GAIA agent, a line that starts with `/` and one word is read as a command and is\n"
+         "another model server.",
+     "",
+     "settings.memory"},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
+     "With the GAIA agent, a line that starts with `/` and one word is read as a command and is\n"
          "never sent to the model. If it is not a command or an installed skill, the answer\n"
          "is `Unknown command /name; /help lists commands`. The word may hold letters,\n"
          "digits, `-` and `_`, in any case, so `/Help` runs `/help`. A path such as\n"
@@ -4760,12 +4772,9 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Typing `/` as the first character of an empty composer opens a palette listing every\n"
          "command above with a one-line description, so there's no need to already know them or\n"
-         "open `/help` first:",
-     "",
-     ""},
-    {"tui",
-     "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
-     "```\n"
+         "open `/help` first:\n"
+         "\n"
+         "```\n"
          "         \342\225\255\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\225\256\n"
          "         \342\224\202  Slash Commands                                            \342\224\202\n"
          "         \342\224\202  \342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200  \342\224\202\n"
@@ -4773,9 +4782,12 @@ constexpr SectionEntry kSections[] = {
          "         \342\224\202                                                            \342\224\202\n"
          "         \342\224\202  \342\226\270 /model   Switch the model this session runs on (gaia \342\200\246  \342\224\202\n"
          "         \342\225\260\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\225\257\n"
-         "```\n"
-         "\n"
-         "Installed skills follow the commands, one `/<skill-name>` row each; when the list is\n"
+         "```",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
+     "Installed skills follow the commands, one `/<skill-name>` row each; when the list is\n"
          "taller than the window it scrolls to keep the selection in view. Picking a skill row\n"
          "runs it with no request, and the agent asks what it needs; to give the request up\n"
          "front, type the name, a space, then the request. The rows are the skills the agent\n"
@@ -4791,12 +4803,9 @@ constexpr SectionEntry kSections[] = {
          "clicking the row that is already selected runs it \342\200\224 the common case, since hovering\n"
          "already selects before you click. Clicking outside the box closes the palette, same\n"
          "as `Esc`. None of this needs a mouse: every path above is reachable from the keyboard\n"
-         "alone.",
-     "",
-     ""},
-    {"tui",
-     "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
-     "When an agent asks a follow-up question mid-turn \342\200\224 \"Gmail or Outlook\?\", say \342\200\224 its\n"
+         "alone.\n"
+         "\n"
+         "When an agent asks a follow-up question mid-turn \342\200\224 \"Gmail or Outlook\?\", say \342\200\224 its\n"
          "options are the same: `\342\206\221`/`\342\206\223` (or `Tab`) to move between them, a number key to pick\n"
          "one directly, `Enter` to answer, and the mouse works identically to the palette above.\n"
          "`Esc` cancels the turn rather than the question, since abandoning it is the only way\n"
@@ -5343,8 +5352,10 @@ constexpr SectionEntry kSections[] = {
          "`user.embeddinggemma-300m-GGUF`. `gaia init --check` names the exact model id,\n"
          "and **f** fetches just what is missing.\n"
          "\n"
-         "**The gate says Lemonade is fine but chat fails.** The gate checks that the\n"
-         "server answers; it does not load a model. Check the server's own log \342\200\224\n"
+         "**The gate says Lemonade is fine but chat fails.** With `gaiacpp`, the gate checks\n"
+         "that the server answers and the chat model is there; the model loads afterwards,\n"
+         "so one that can't load fails once the gate has passed. With `gaiapy` the gate has already\n"
+         "loaded it. Either way, check the server's own log \342\200\224\n"
          "`~/.gaia/lemonade/lemond.log` for the embedded instance.\n"
          "\n"
          "**A turn is taking minutes.** On a local model most of that is prompt\n"
