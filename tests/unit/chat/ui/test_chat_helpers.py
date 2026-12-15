@@ -781,6 +781,37 @@ class TestTurnProgramPersistence:
         assert _turn_program("gaia") == fetch.NATIVE_FLAGSHIP
         assert _failed_turn_program("gaia", "boom") == fetch.NATIVE_FLAGSHIP
 
+    @pytest.mark.parametrize(
+        "saved, pin, relays",
+        [
+            ("gaiapy", "gaiacpp", True),
+            ("gaiacpp", "gaiapy", False),
+            ("gaiapy", None, False),
+            ("gaiacpp", None, True),
+        ],
+    )
+    def test_a_turn_runs_where_it_is_labelled(self, monkeypatch, saved, pin, relays):
+        """Routing and the turn's label read the same pin, so they never disagree."""
+        from gaia.daemon.sidecars import fetch
+        from gaia.ui._chat_helpers import _native_flagship_chosen, _turn_program
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: saved)
+        monkeypatch.setattr(fetch, "pinned_flagship", lambda: pin)
+        assert _native_flagship_chosen() is relays
+        assert (_turn_program("gaia") == fetch.NATIVE_FLAGSHIP) is relays
+
+    def test_an_unreadable_pin_relays_so_the_daemon_reports_it(self, monkeypatch):
+        from gaia.daemon.sidecars import fetch
+        from gaia.daemon.sidecars.errors import SidecarError
+        from gaia.ui._chat_helpers import _native_flagship_chosen
+
+        def bad_pin():
+            raise SidecarError("flagship_program.json does not name a program")
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: fetch.PYTHON_FLAGSHIP)
+        monkeypatch.setattr(fetch, "pinned_flagship", bad_pin)
+        assert _native_flagship_chosen() is True
+
     def test_an_unreadable_pin_leaves_the_turn_unlabelled_not_failed(
         self, monkeypatch, caplog
     ):

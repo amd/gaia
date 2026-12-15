@@ -250,14 +250,20 @@ def refuse_unstreamed_sidecar_chat(agent_type: str) -> None:
 
 
 def _native_flagship_chosen() -> bool:
-    """Whether the saved harness is anything but the Python one.
+    """Whether the agent starts off the Python one: a terminal's pin, else the saved choice.
 
-    A harness this version can't run still relays, so the daemon's spawn reports
-    why instead of the Python agent quietly answering in its place.
+    A harness this version can't run, or an unreadable pin, still relays, so the
+    daemon's spawn reports why instead of the Python agent quietly answering in
+    its place.
     """
     from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import SidecarError
 
-    return fetch.saved_flagship() != fetch.PYTHON_FLAGSHIP
+    try:
+        program = fetch.pinned_flagship() or fetch.saved_flagship()
+    except SidecarError:
+        return True
+    return program != fetch.PYTHON_FLAGSHIP
 
 
 def _should_relay_to_sidecar(agent_type: str, registry) -> bool:
