@@ -21,6 +21,7 @@
 #include <gaia/web_tools.h>
 
 #include "gaia_agent.h"
+#include "path_utils.h"
 #include "text_util.h"
 
 namespace gaia {
@@ -250,7 +251,7 @@ std::vector<std::string> piecesOf(const std::string& quote) {
 std::string fullPath(const std::string& path, const std::string& cwd) {
     if (path.empty()) return {};
     std::error_code ec;
-    fs::path p = fs::u8path(path);
+    fs::path p = fs::u8path(paths::expandUser(path));
     if (p.is_relative() && !cwd.empty()) p = fs::u8path(cwd) / p;
     const fs::path canon = fs::weakly_canonical(p, ec);
     return (ec ? p.lexically_normal() : canon).u8string();

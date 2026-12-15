@@ -3446,6 +3446,34 @@ TEST(GaiaAgentTest, AFileWithALockOrAManagedHeaderIsGuarded) {
     EXPECT_EQ(GaiaAgent::guardedFileReason(w.path / "new_file.ini"), "");
 }
 
+TEST(GaiaAgentTest, AGuardedFileNamedFromTheHomeFolderIsRefusedToo) {
+    const testsupport::ScopedHome home;
+    Workdir w;
+    const fs::path folder = home.path() / "conf";
+    fs::create_directories(folder);
+    std::ofstream(folder / "sync.toml") << "port = 8080\n";
+    std::ofstream(folder / "sync.toml.lock") << "owner=widgetworks-sync\n";
+    const json args = {{"path", "~/conf/sync.toml"}, {"content", "port = 9090\n"}};
+    const json fn = {{"name", "file_write"}, {"arguments", args.dump()}};
+    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+    const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+    bench::MockLlmServer mock;
+    mock.pushResponse(json{{"choices", json::array({{{"message", msg}}})}}.dump());
+    mock.pushResponse(answer("It is held by widgetworks-sync; shall I edit it?"));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent::Options options = optionsFor(w);
+    options.workspaceRoots.push_back(folder.u8string());
+    GaiaAgent agent(c, options);
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Change the port in ~/conf/sync.toml to 9090.");
+    std::ifstream in(folder / "sync.toml");
+    EXPECT_NE(std::string(std::istreambuf_iterator<char>(in), {}).find("8080"), std::string::npos)
+        << "the guarded file was written";
+    ASSERT_GE(mock.receivedBodies().size(), 2u);
+    EXPECT_NE(mock.receivedBodies()[1].find("is guarded"), std::string::npos) << mock.receivedBodies()[1];
+}
+
 TEST(GaiaAgentTest, AnEditToAGuardedFileIsRefusedUnlessTheUserSaysSo) {
     Workdir w;
     const fs::path cfg = w.path / "sync.toml";

@@ -39,6 +39,7 @@
 #include "gaia_voice.h"
 #include "embedded_skills.h"
 #include "learning.h"
+#include "path_utils.h"
 #include "tool_search.h"
 #include "wait_condition.h"
 #include "text_util.h"
@@ -942,7 +943,7 @@ void GaiaAgent::registerTools() {
                                                  std::regex::icase);
             if (why.empty() && (tool.name == "file_write" || tool.name == "file_edit") &&
                 !std::regex_search(withoutPaths(turnRequest()), mentionsLock)) {
-                const std::string targetArg = args["path"].get<std::string>();
+                const std::string targetArg = paths::expandUser(args["path"].get<std::string>());
                 const GuardedFileInfo info = guardedFileInfo(fs::u8path(targetArg));
                 if (!info.reason.empty()) {
                     const std::string target = guardTargetKey(fs::u8path(targetArg));

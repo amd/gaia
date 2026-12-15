@@ -5,6 +5,7 @@
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "path_utils.h"
 #include "sha256.h"
 #include "text_util.h"
 
@@ -130,17 +131,8 @@ const std::vector<std::string>& systemDirs() {
     return dirs;
 }
 
-std::string expandHome(const std::string& p) {
-    if (p.size() >= 1 && p[0] == '~' && (p.size() == 1 || p[1] == '/')) {
-#ifdef _WIN32
-        const std::string home = getEnvVar("USERPROFILE");
-#else
-        const std::string home = getEnvVar("HOME");
-#endif
-        if (!home.empty()) return home + p.substr(1);
-    }
-    return p;
-}
+// The file tools expand ~ with the same function, so what is judged is what is opened.
+std::string expandHome(const std::string& p) { return paths::expandUser(p); }
 
 // Git Bash spells C:\Users as /c/Users or /cygdrive/c/Users.
 std::string fromShellPath(std::string p) {
@@ -152,6 +144,12 @@ std::string fromShellPath(std::string p) {
     }
 #endif
     return p;
+}
+
+// expandHome for a word of a command. To a shell, ~\x is a name and not a place in the home folder.
+std::string homeInShell(const std::string& word) {
+    const std::string named = fromShellPath(word);
+    return named.rfind("~\\", 0) == 0 ? named : expandHome(named);
 }
 
 #ifdef _WIN32
@@ -717,7 +715,7 @@ std::string Workspace::outsideRefusal(const std::string& word, const std::string
 
 Workspace::Place Workspace::locate(const std::string& path, const std::string& cwd) const {
     const std::vector<std::string> roots = this->roots();
-    const std::string expanded = expandHome(fromShellPath(path));
+    const std::string expanded = homeInShell(path);
     if (outsideNetworkPath(expanded, roots)) return {};
     fs::path p = fs::u8path(expanded);
     const bool absolute = p.has_root_directory();
@@ -992,7 +990,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         // Not files: no folder check can place them, and they reach the clipboard and the registry.
         if (posixShell && isGitBashDevicePath(token)) return refused(refusal(token));
 #endif
-        std::string expanded = expandHome(fromShellPath(token));
+        std::string expanded = homeInShell(token);
 #ifdef _WIN32
         if (cmdRelativeAt.count(tokenAt)) {
             // A lone \ is the root only as a whole argument, and echo only prints it.
@@ -1534,7 +1532,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
             for (size_t i = 1; i < words.size(); ++i) {
                 if (words[i].empty() || words[i][0] == '-') continue;
                 for (const auto& folder : folders) {
-                    const fs::path p = fs::u8path(expandHome(fromShellPath(words[i])));
+                    const fs::path p = fs::u8path(homeInShell(words[i]));
                     const fs::path dir = p.is_absolute() ? p : fs::u8path(folder.path) / p;
                     std::error_code ec;
                     if (!fs::is_directory(dir, ec)) continue;
@@ -1572,7 +1570,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                 const size_t end = w.find_first_of("/\\", at);
                 if (w.substr(at, end - at).find_first_of("*?[") != std::string::npos) return false;
             }
-            const fs::path p = fs::u8path(expandHome(fromShellPath(w)));
+            const fs::path p = fs::u8path(homeInShell(w));
             const bool relative = !p.has_root_directory() && !p.has_root_name();
             if (wildcard) {
                 for (const auto& folder : folders) {

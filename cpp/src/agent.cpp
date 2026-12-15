@@ -15,6 +15,7 @@
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
 #include "gaia/utf8.h"
+#include "path_utils.h"
 #include "retry_after.h"
 #include "settings.h"
 #include "sha256.h"
@@ -2289,7 +2290,7 @@ std::string pathArgument(const json& args) {
 
 void Agent::stampFileSource(const json& toolArgs, const std::string& callId) {
     if (callId.empty()) return;
-    const std::string path = pathArgument(toolArgs);
+    const std::string path = paths::expandUser(pathArgument(toolArgs));
     if (path.empty()) return;
     std::error_code ec;
     const auto p = std::filesystem::u8path(path);

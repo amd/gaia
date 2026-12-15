@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "gaia/ignore.h"
+#include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "text_util.h"
 #include "utf8_encode.h"
@@ -944,7 +945,7 @@ json FileIOTools::doFileRead(const json& args) {
     static constexpr size_t kChunkBytes = 64 * 1024;
 
     try {
-        std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
             return json{{"error", "path is required"}};
         }
@@ -1633,7 +1634,7 @@ bool programFile(const fs::path& target) {
 std::string FileIOTools::changeScope(const std::string& path) {
     if (path.empty()) return "";
     std::error_code ec;
-    const fs::path target = fs::absolute(fs::u8path(path), ec).lexically_normal();
+    const fs::path target = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
     if (ec || !target.has_filename()) return "";
     const fs::path parent = target.parent_path();
     if (parent.empty() || parent == parent.root_path()) return "";
@@ -1732,7 +1733,7 @@ ToolInfo FileIOTools::fileWrite() {
     info.grantFamily = kFileChangeFamily;
     info.draftArgument = "content";
     info.draftTarget = [](const json& written) {
-        const std::string path = written.value("path", "");
+        const std::string path = paths::expandUser(written.value("path", ""));
         return path.empty() ? path : absoluteResultPath(path);
     };
     return info;
@@ -1740,7 +1741,7 @@ ToolInfo FileIOTools::fileWrite() {
 
 json FileIOTools::doFileWrite(const json& args) {
     try {
-        std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
             return json{{"error", "path is required"}};
         }
@@ -1858,7 +1859,7 @@ ToolInfo FileIOTools::fileEdit() {
 
 json FileIOTools::doFileEdit(const json& args) {
     try {
-        std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
             return json{{"error", "path is required"}};
         }
@@ -2057,7 +2058,7 @@ json FileIOTools::doFileSearch(const json& args) {
                              "pass content_pattern for a substring search."}};
         }
 
-        std::string searchPath = args.value("path", ".");
+        const std::string searchPath = paths::expandUser(args.value("path", "."));
         std::string contentPattern = args.value("content_pattern", "");
         int maxResults = args.value("max_results", 50);
         if (maxResults <= 0) maxResults = 50;
@@ -2100,12 +2101,17 @@ json FileIOTools::doFileSearch(const json& args) {
         int ignoredSkipped = 0;
         int credentialSkipped = 0;
         int tooLargeSkipped = 0;
+        bool stopped = false;
         // getline reads a file with no line breaks into one string.
         constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
 
         std::error_code ec;
         for (auto it = fs::recursive_directory_iterator(searchDir, fs::directory_options::skip_permission_denied, ec);
              it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (stopped || CommandCancelScope::requested()) {
+                stopped = true;
+                break;
+            }
             if (ec) {
                 ec.clear();
                 continue;
@@ -2187,6 +2193,10 @@ json FileIOTools::doFileSearch(const json& args) {
                 int lineNum = 0;
                 while (std::getline(file, line)) {
                     ++lineNum;
+                    if (lineNum % 4096 == 0 && CommandCancelScope::requested()) {
+                        stopped = true;
+                        break;
+                    }
                     if (line.find(contentPattern) != std::string::npos) {
                         ++total;
                         if (static_cast<int>(matches.size()) < maxResults) {
@@ -2221,6 +2231,10 @@ json FileIOTools::doFileSearch(const json& args) {
         };
         if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
         if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
+        if (stopped) {
+            result["incomplete"] = true;
+            result["note"] = "The search was stopped before it finished, so there may be more matches.";
+        }
         return result;
     } catch (const std::exception& e) {
         return json{{"error", std::string("file_search failed: ") + e.what()}};
