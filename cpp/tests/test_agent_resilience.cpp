@@ -499,6 +499,30 @@ TEST(AgentResilience, ContextOverflowElidesOldOutputAndRetries) {
     EXPECT_EQ(stubs, 1) << "all but the two newest outputs are elided";
 }
 
+TEST(AgentResilience, LlamaServersFullSharedWindowIsShortenedNotSentAgainAsIs) {
+    // llama-server's own wording when the slots of a --kv-unified window have used it up.
+    const std::string full =
+        R"({"error":{"code":500,"details":{"backend":"llama-server","response":{"error":{"code":500,)"
+        R"("message":"Context size has been exceeded.","type":"server_error"}}},)"
+        R"("message":"Context size has been exceeded.","type":"server_error"}})";
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "big", "{}"));
+    mock.pushResponse(call("c2", "big", "{}"));
+    mock.pushResponse(call("c3", "big", "{}"));
+    mock.pushResponse(full, 500);
+    mock.pushResponse(answer("fits now"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxToolResultChars = 3000;
+    cfg.llmRetries = 3;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "fits now");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u) << "one shortened retry, not the same request three more times";
+    EXPECT_NE(bodies[4].find("removed to fit the context window"), std::string::npos);
+}
+
 TEST(AgentResilience, ARequestTooLargeForTheWindowDoesNotStayInTheChat) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":{"message":"request exceeds the available context size"}})", 400);
