@@ -309,6 +309,45 @@ std::string nearNamedFile(const std::string& path) {
     return best;
 }
 
+// For a file that does not exist: what its folder holds instead, so a model that guessed a name
+// reads a real one rather than the same guess again.
+std::string whatTheFolderHolds(const std::string& path) {
+    constexpr size_t kListed = 10;
+    std::error_code ec;
+    const fs::path asked = fs::u8path(path);
+    if (fs::exists(asked, ec)) return "";
+    const fs::path dir = asked.has_parent_path() ? asked.parent_path() : fs::path(".");
+    if (!fs::is_directory(dir, ec)) {
+        return " It does not exist, and neither does its folder " + dir.u8string() + ".";
+    }
+    const std::string ext = gaia::detail::lowerAscii(asked.extension().u8string());
+    std::vector<std::string> alike;
+    size_t files = 0, seen = 0;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (++seen > 2000) break;
+        std::error_code fe;
+        if (!it->is_regular_file(fe)) continue;
+        const std::string name = it->path().filename().u8string();
+        if (name.empty() || name[0] == '.') continue;
+        ++files;
+        if (!ext.empty() && gaia::detail::lowerAscii(it->path().extension().u8string()) == ext) alike.push_back(name);
+    }
+    std::string out = " It does not exist.";
+    if (alike.empty()) {
+        out += files == 0 ? " Its folder holds no files."
+                          : " Its folder holds " + std::to_string(files) + (files == 1 ? " file" : " files") +
+                                (ext.empty() ? "" : ", none of them " + ext) + ".";
+    } else {
+        std::sort(alike.begin(), alike.end());
+        out += " Its folder holds " + std::to_string(alike.size()) + " " + ext + (alike.size() == 1 ? " file: " : " files: ");
+        for (size_t i = 0; i < alike.size() && i < kListed; ++i) out += (i ? ", " : "") + alike[i];
+        if (alike.size() > kListed) out += ", and " + std::to_string(alike.size() - kListed) + " more";
+        out += ".";
+    }
+    return out + " Read a file that is there, or find the right name with file_search; reading this name again "
+                 "will fail the same way.";
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -925,7 +964,7 @@ json FileIOTools::doFileRead(const json& args) {
                                       "same name. If you read that one, tell the user the name they gave does not "
                                       "exist and which file you used instead."}};
             }
-            return json{{"error", "Cannot open file: " + path}};
+            return json{{"error", "Cannot open file: " + path + "." + whatTheFolderHolds(path)}};
         }
 
         const int startLine = args.value("start_line", 0);
