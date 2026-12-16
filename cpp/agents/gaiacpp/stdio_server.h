@@ -28,6 +28,8 @@
 #include <thread>
 #include <vector>
 
+#include "gaia_setup.h"
+
 #include <gaia/json_event_handler.h>
 #include <gaia/security.h>
 #include <gaia/types.h>
@@ -173,6 +175,7 @@ private:
     std::atomic<bool> cancelled_{false};
     int openCards_ = 0;     // approvals this server let through to a card, for the log
     std::string answered_;  // the last decision a card took, for the log
+    TerminalChatCache chatCache_;
     std::set<std::string> declinedPaths_;  // folder prompts answered no in this turn
 };
 

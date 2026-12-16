@@ -281,6 +281,7 @@ export interface ApiSchemas {
   RetryWithResponse: RetryWithResponse;
   RunningAnswer: RunningAnswer;
   RunningIndexJob: RunningIndexJob;
+  SavedChatsSettings: SavedChatsSettings;
   SavedGrantResponse: SavedGrantResponse;
   ScheduleDeleteResponse: ScheduleDeleteResponse;
   ScheduleDescription: ScheduleDescription;
@@ -3531,6 +3532,13 @@ export interface RunningAnswer {
 export interface RunningIndexJob {
   document_id: string;
   filename?: string | null;
+}
+/**
+ * Whether chats are saved, and the disk space their files may take together.
+ */
+export interface SavedChatsSettings {
+  enabled: boolean;
+  max_gb: number;
 }
 /**
  * Confirmation that a schedule was deleted.

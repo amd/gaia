@@ -57,7 +57,7 @@ import asyncio
 import json
 import threading
 import weakref
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 # Module-level on purpose (matches sidecars/routes.py): this module is itself
 # imported lazily from create_app, and the endpoint annotations below must be
@@ -67,7 +67,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from gaia.config import gaia_agents_dir
+from gaia.config import GaiaConfigError, gaia_agents_dir
+from gaia.daemon.chat_caches import reported_chat_tokens
 from gaia.daemon.sidecars.errors import (
     SidecarError,
     SidecarNotRunningError,
@@ -75,6 +76,7 @@ from gaia.daemon.sidecars.errors import (
     UnknownAgentError,
 )
 from gaia.daemon.timeouts import agent_read_timeout
+from gaia.llm.lemonade_choice import LemonadeChoiceError
 from gaia.logger import get_logger
 from gaia.utils.background_tasks import spawn_background
 
@@ -294,7 +296,6 @@ async def _with_turn_window(
     wants_reader = wants_reader and capabilities.get("vision_model") is True
     if not (wants_window or wants_reader):
         return body
-    from gaia.config import GaiaConfigError
     from gaia.llm.lemonade_client import (
         LemonadeClient,
         LemonadeClientError,
@@ -370,6 +371,8 @@ class _SSEWatcher:
         # have passed unseen — terminal classification is unknown from then on.
         self.degraded = False
         self.terminal_seen = False
+        #: See :func:`gaia.daemon.chat_caches.reported_chat_tokens`.
+        self.chat_tokens: Optional[int] = None
         self.run_id = run_id
 
     @property
@@ -431,13 +434,66 @@ class _SSEWatcher:
                 self.run_id = rid
             if event.get("type") in TERMINAL_TYPES:
                 self.terminal_seen = True
+                self.chat_tokens = reported_chat_tokens(event)
 
 
-def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None):
+async def _with_chat_cache(
+    caches,
+    agent_id: str,
+    path: str,
+    method: str,
+    body: bytes,
+    base_url: str,
+    bearer: str,
+    tokens: Callable[[], Optional[int]],
+) -> Tuple[bytes, Callable[[], None]]:
+    """*body* with the ``chat_cache`` its model slot needs, and what to call once
+    the turn ends. Unchanged for a turn :class:`ChatCaches` doesn't manage.
+    *tokens* says what the agent reported its last request left in the slot."""
+
+    def _nothing() -> None:
+        return None
+
+    if caches is None or method != "POST" or path != "query":
+        return body, _nothing
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return body, _nothing
+    if not isinstance(payload, dict) or "chat_cache" in payload:
+        return body, _nothing
+    model = payload.get("model")
+    if not isinstance(model, str) or not _turn_model_is_local(model):
+        return body, _nothing
+    capabilities = await _sidecar_capabilities(agent_id, base_url, bearer)
+    if capabilities.get("chat_cache") is not True:
+        return body, _nothing
+    session_id = payload.get("session_id")
+    if payload.get("memory") == "private" or not isinstance(session_id, str):
+        session_id = None
+    try:
+        turn_id, chat_cache = await run_in_threadpool(
+            caches.begin_turn, model, session_id
+        )
+    except (GaiaConfigError, LemonadeChoiceError, OSError) as e:
+        logger.error("daemon relay: a turn runs without its saved chat: %s", e)
+        return body, _nothing
+    if turn_id is None:
+        return body, _nothing
+    if chat_cache is not None:
+        payload["chat_cache"] = chat_cache
+        body = json.dumps(payload).encode("utf-8")
+    return body, lambda: caches.end_turn(turn_id, tokens(), wait=False)
+
+
+def build_relay_router(
+    token: str, registry, turns: Optional[RelayTurns] = None, chat_caches=None
+):
     """Token-guarded APIRouter relaying ``ANY /v1/{agent_id}/*`` to the
     agent's running sidecar (same guard as the ``/daemon/v1/*`` control
     plane — ``build_require_token`` — so the 401 contract never forks).
-    *turns* counts the event streams open through it."""
+    *turns* counts the event streams open through it; *chat_caches* keeps what
+    a local model has read of each chat."""
     from gaia.daemon.app import build_require_token
 
     require_token = build_require_token(token)
@@ -476,17 +532,32 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
             except SidecarNotRunningError as e:
                 raise HTTPException(status_code=503, detail=str(e)) from e
             end_turn = held[0]
+        # Each is called once, however often the turn is said to have ended.
+        ends = [end_turn]
+
+        def end_turn_once() -> None:
+            while True:
+                try:
+                    end = ends.pop()
+                except IndexError:
+                    return
+                end()
+
         streaming = False
         try:
-            response = await _relay(agent_id, path, request, end_turn)
+            response = await _relay(agent_id, path, request, end_turn_once, ends)
             streaming = isinstance(response, StreamingResponse)
             return response
         finally:
             if not streaming:
-                end_turn()
+                end_turn_once()
 
     async def _relay(
-        agent_id: str, path: str, request: Request, end_turn: Callable[[], None]
+        agent_id: str,
+        path: str,
+        request: Request,
+        end_turn: Callable[[], None],
+        ends: list,
     ):
         body = await request.body()
         try:
@@ -518,6 +589,18 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
             content = await _with_turn_window(
                 agent_id, path, request.method, body, base_url, bearer
             )
+            watcher = _SSEWatcher(run_id=_run_id_from_body(body))
+            content, end_cache = await _with_chat_cache(
+                chat_caches,
+                agent_id,
+                path,
+                request.method,
+                content,
+                base_url,
+                bearer,
+                lambda: watcher.chat_tokens,
+            )
+            ends.append(end_cache)
             upstream_headers = {
                 k: v
                 for k, v in request.headers.items()
@@ -549,6 +632,7 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
                     and isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
                     and await _restart_if_crashed(agent_id, e)
                 ):
+                    end_cache()  # sent again as a new turn
                     restarted = True
                     continue
                 raise HTTPException(
@@ -577,8 +661,6 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
                 status_code=upstream.status_code,
                 headers=response_headers,
             )
-
-        watcher = _SSEWatcher(run_id=_run_id_from_body(body))
 
         async def _finalize(reason: str) -> None:
             """Propagate cancel upstream if the run never terminated, then

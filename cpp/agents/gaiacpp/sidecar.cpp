@@ -1600,7 +1600,7 @@ private:
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
                                          {"reasoning_effort", true}, {"ctx_size", true},
-                                         {"turns_complete", true}}; }
+                                         {"turns_complete", true}, {"chat_cache", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -1853,6 +1853,26 @@ private:
             }
             ctxSize = c.get<int>();
         }
+        // Which llama.cpp slot holds this chat's prompt cache, and a saved cache to read into it first.
+        std::optional<Agent::ChatCache> chatCache;
+        if (body.contains("chat_cache") && !body["chat_cache"].is_null()) {
+            const json& c = body["chat_cache"];
+            if (!c.is_object() || !c.contains("slot") || !c["slot"].is_number_integer() || c["slot"] < 0 ||
+                c["slot"] > 255) {
+                throw BadRequest(422, "chat_cache must be an object whose slot is a whole number, 0 to 255");
+            }
+            chatCache.emplace();
+            chatCache->slot = c["slot"].get<int>();
+            if (c.contains("restore") && !c["restore"].is_null()) {
+                const std::string file = c["restore"].is_string() ? c["restore"].get<std::string>() : "";
+                if (file.empty() || file.size() > 128 || file.front() == '.' ||
+                    file.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") !=
+                        std::string::npos) {
+                    throw BadRequest(422, "chat_cache.restore must be a plain file name");
+                }
+                chatCache->restoreFile = file;
+            }
+        }
         int maxSteps = 0;
         if (body.contains("max_steps") && !body["max_steps"].is_null()) {
             const json& m = body["max_steps"];
@@ -2012,7 +2032,7 @@ private:
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
-                     reasoning, undoRequested, hasTurns, turnsComplete, workdir]() mutable {
+                     reasoning, undoRequested, hasTurns, turnsComplete, workdir, chatCache]() mutable {
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             const auto t0 = std::chrono::steady_clock::now();
@@ -2155,6 +2175,7 @@ private:
                 // Only the whole chat can be summarized; a fitted one was already cut by the app.
                 cfg.historyCompaction = turnsComplete && historyCompactionEnabled();
                 s->agent->setConfig(cfg);
+                s->agent->setChatCache(chatCache);
                 // A file inside a folder still attached, or let in at a card, stays readable.
                 auto under = [](const std::string& p, const std::set<std::string>& roots) {
                     return std::any_of(roots.begin(), roots.end(),
@@ -2369,6 +2390,9 @@ private:
                                      {"notice", ""}};
             }
             if (!withheld.empty() && terminal.value("type", "") == "final") terminal["withheld_tools"] = withheld;
+            if (s->agent && s->agent->chatCacheTokens() > 0 && terminal.value("type", "") == "final") {
+                terminal["chat_cache"] = {{"tokens", s->agent->chatCacheTokens()}};
+            }
             {
                 std::string outcome = "answered";
                 std::string why;

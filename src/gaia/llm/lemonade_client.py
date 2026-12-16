@@ -6582,6 +6582,10 @@ class LemonadeClient:
                 return model.get("recipe")
         return None
 
+    def model_recipe(self, model_name: str) -> Optional[str]:
+        """The engine the catalog runs *model_name* on, or None if it lists no such model."""
+        return self._model_recipe(model_name)
+
     def _users_llamacpp_args(self, model_name: str) -> Optional[str]:
         """The llama.cpp args the user saved for *model_name*, read fresh.
 

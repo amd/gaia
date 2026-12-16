@@ -12943,6 +12943,27 @@
     "title": "RunningIndexJob",
     "type": "object"
   },
+  "SavedChatsSettings": {
+    "description": "Whether chats are saved, and the disk space their files may take together.",
+    "properties": {
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      },
+      "max_gb": {
+        "maximum": 1000.0,
+        "minimum": 1.0,
+        "title": "Max Gb",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "enabled",
+      "max_gb"
+    ],
+    "title": "SavedChatsSettings",
+    "type": "object"
+  },
   "SavedGrantResponse": {
     "additionalProperties": true,
     "description": "A grant kept for every chat.",

@@ -27,6 +27,7 @@ whoever started it.
 import os
 import threading
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Callable, Optional, Tuple
 
 from gaia.logger import get_logger
@@ -36,6 +37,10 @@ logger = get_logger(__name__)
 
 #: How long shutdown waits for a start already in flight before leaving it be.
 STOP_LOCK_TIMEOUT = 5.0
+
+#: How long ``before_unload`` may take. Shorter at a stop: shutdown waits on it.
+UNLOAD_HOOK_TIMEOUT = 20.0
+STOP_HOOK_TIMEOUT = 8.0
 
 #: The ``Retry-After`` sent with a server that is up but not answering yet.
 LEMONADE_RETRY_AFTER_SECONDS = 2
@@ -190,6 +195,8 @@ class EmbeddedLemonadeOwner:
         owner_alive: Optional[Callable[[int, Optional[float]], bool]] = None,
         restore_keys: Callable[[], None] = lambda: None,
     ):
+        #: Called right before the models go away, while they still answer.
+        self.before_unload: Callable[[float], None] = lambda _timeout: None
         self._factory = factory
         self._restore_keys = restore_keys
         self._lock = threading.Lock()
@@ -474,7 +481,22 @@ class EmbeddedLemonadeOwner:
         """
         if self.configured_url() or not still_wanted():
             return False
+        self.before_unload(UNLOAD_HOOK_TIMEOUT)
+        # Asked again: that can take seconds, and a message may have come in.
+        if not still_wanted():
+            return False
         return self._factory().unload_models()
+
+    def health(self) -> Optional[dict]:
+        """GAIA's own server's ``/health``; None when it is not running or
+        answering, or the user runs their own."""
+        if self.configured_url():
+            return None
+        return self._factory().recorded_health()[1]
+
+    def cache_dir(self) -> Path:
+        """The folder GAIA's Lemonade keeps llama-server and saved chats in."""
+        return self._factory().cache_dir
 
     def stop(
         self,
@@ -515,6 +537,10 @@ class EmbeddedLemonadeOwner:
             # Last, right before the signal, so a request that just landed wins.
             if not still_wanted():
                 return False
+            if current.running:
+                self.before_unload(STOP_HOOK_TIMEOUT)
+                if not still_wanted():
+                    return False
             logger.info(
                 "daemon: stopping embedded Lemonade (pid %s) because %s",
                 current.pid or current.unresponsive_pid,

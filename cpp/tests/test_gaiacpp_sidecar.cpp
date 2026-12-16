@@ -3953,7 +3953,47 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
         EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
         EXPECT_EQ(v["capabilities"]["turns_complete"], true) << path;
+        EXPECT_EQ(v["capabilities"]["chat_cache"], true) << path;
     }
+}
+
+// ---- chat_cache: the slot a turn's model calls name, and a saved cache to restore first ----
+
+TEST_F(GaiacppSidecar, ATurnNamesItsSlotOnlyWhenTheAppGaveOne) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    mock().pushResponse(answerReply("One."));
+    Turn pinned(port_, queryBody("run-slot", "hello", {{"session_id", "chat-slot"}, {"chat_cache", {{"slot", 0}}}}));
+    ASSERT_TRUE(pinned.waitDone()) << pinned.describe();
+    EXPECT_EQ(json::parse(mock().receivedBodies().back()).value("id_slot", -1), 0);
+
+    // The choice is the turn's own: the next turn in the same chat, without one, is free again.
+    mock().pushResponse(answerReply("Two."));
+    Turn open(port_, queryBody("run-open", "hello", {{"session_id", "chat-slot"}}));
+    ASSERT_TRUE(open.waitDone()) << open.describe();
+    EXPECT_FALSE(json::parse(mock().receivedBodies().back()).contains("id_slot"));
+}
+
+TEST_F(GaiacppSidecar, ACacheThatCannotBeRestoredStillAnswersTheTurn) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    mock().pushResponse(answerReply("Read again."));
+    Turn t(port_, queryBody("run-cold", "hello",
+                            {{"session_id", "chat-cold"}, {"chat_cache", {{"slot", 0}, {"restore", "chat-a.kv"}}}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(t.events().back()["answer"], "Read again.") << t.describe();
+    EXPECT_NE(readFile(root_ / "sidecar.stderr").find("could not restore chat-a.kv"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, AChatCacheThatNamesNoSlotOrAPathIsRefused) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    int n = 0;
+    for (const json& bad : {json("0"), json::object(), json{{"slot", -1}}, json{{"slot", "0"}},
+                            json{{"slot", 0}, {"restore", "../chat.kv"}}, json{{"slot", 0}, {"restore", "a/b"}},
+                            json{{"slot", 0}, {"restore", ".hidden"}}, json{{"slot", 0}, {"restore", ""}}}) {
+        Turn t(port_, queryBody("run-bad-" + std::to_string(n++), "hello", {{"chat_cache", bad}}));
+        ASSERT_TRUE(t.waitDone()) << bad.dump();
+        EXPECT_EQ(t.status(), 422) << bad.dump();
+    }
+    EXPECT_EQ(mock().requestCount(), 0);
 }
 
 // ---- turns_complete: the whole chat, with older turns folded into a summary ----

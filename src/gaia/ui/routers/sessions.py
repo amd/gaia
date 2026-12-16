@@ -22,13 +22,14 @@ from pydantic import Field
 from gaia.agents.base import file_snapshots
 from gaia.agents.base.history_compaction import forget_chat
 from gaia.config import GaiaConfigError, gaia_agents_dir
+from gaia.daemon.errors import DaemonError
 from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
 
 from .. import answer_retry, followups
 from .. import permissions as session_permissions
-from .. import session_environment
+from .. import saved_chat, session_environment
 from .._chat_helpers import (
     _agent_type_unknown,
     evict_session_agent,
@@ -658,6 +659,7 @@ async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
     except OSError as e:
         # The chat is gone; its summary file expires with the retention limit.
         logger.error("Could not delete the chat summary of %s: %s", session_id, e)
+    await _forget_chat_cache(session_id)
     try:
         await asyncio.to_thread(file_snapshots.delete_session, session_id)
     except OSError as e:
@@ -711,6 +713,8 @@ async def toggle_session_privacy(
         raise HTTPException(status_code=404, detail="Session not found")
     current = bool(session.get("private", 0))
     updated = db.update_session(session_id, private=not current)
+    if not current:
+        await _forget_chat_cache(session_id)
     return await _session_response(db, updated)
 
 
@@ -766,6 +770,14 @@ def _stored_time(stamp: str) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+async def _forget_chat_cache(session_id: str) -> None:
+    """Delete what a local model saved of this chat: it holds the chat's text."""
+    try:
+        await asyncio.to_thread(saved_chat.forget, session_id)
+    except (DaemonError, OSError) as e:
+        logger.error("A saved copy of chat %s is not deleted yet: %s", session_id, e)
+
+
 async def _forget_deleted_turns(
     db: ChatDatabase, session_id: str, message_id: int, and_below: bool
 ) -> None:
@@ -817,6 +829,7 @@ async def delete_message(
     await _forget_deleted_turns(db, session_id, message_id, and_below=False)
     if not db.delete_message(session_id, message_id):
         raise HTTPException(status_code=404, detail="Message not found")
+    await _forget_chat_cache(session_id)
     return {"deleted": True}
 
 
@@ -841,6 +854,7 @@ async def delete_messages_from(
     count = db.delete_messages_from(session_id, message_id)
     if count == 0:
         raise HTTPException(status_code=404, detail="Message not found")
+    await _forget_chat_cache(session_id)
     return {"deleted": True, "count": count}
 
 

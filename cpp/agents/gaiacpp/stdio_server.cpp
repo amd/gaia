@@ -200,7 +200,11 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       options_(std::move(options)),
       grants_(std::make_shared<AllowedToolsStore>("")),
       fullAccess_(options_.fullAccess),
-      acceptEdits_(options_.acceptEdits) {
+      acceptEdits_(options_.acceptEdits),
+      chatCache_([this](const std::string& line) {
+          std::lock_guard<std::mutex> lock(logMutex_);
+          log() << "[gaiacpp] " << line << std::endl;
+      }) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
     if (options_.confirmTimeout.count() <= 0) {
         throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
@@ -745,6 +749,7 @@ json StdioServer::memoryDump() {
 // A fresh conversation starts with nothing pre-approved: the "always" answers went with the old one.
 void StdioServer::clearConversation() {
     agent_.clearHistory();
+    chatCache_.forget();
     grants_->clearAll();
 }
 
@@ -790,6 +795,11 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                     agent_.setConfig(cfg);
                 }
                 const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
+                chatCache_.begin(agent_);
+                struct EndOfTurn {
+                    StdioServer& server;
+                    ~EndOfTurn() { server.chatCache_.end(server.agent_); }
+                } endOfTurn{*this};
                 turn = agent_.processQuery(query);
             }
         }
@@ -917,6 +927,7 @@ int StdioServer::run() {
             }
         }
     }
+    chatCache_.forget();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         finished_ = true;

@@ -1174,6 +1174,34 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
     loadModel(effectiveModel, effectiveCtx);
 }
 
+int LemonadeClient::restoreSlot(const std::string& modelId, int slot, const std::string& filename) {
+    const LemonadeHealth h = healthCheck();
+    const json* entry = h.running ? loadedModel(h.raw, modelId) : nullptr;
+    if (!entry) throw std::runtime_error(modelId + " is not loaded");
+    if (const std::string recipe = entry->value("recipe", ""); recipe != "llamacpp") {
+        throw std::runtime_error(modelId + " runs on " + (recipe.empty() ? "an unnamed engine" : recipe) +
+                                 ", which can't restore a saved chat");
+    }
+    std::string address = entry->value("backend_url", "");
+    if (const size_t v1 = address.rfind("/v1"); v1 != std::string::npos && v1 + 3 == address.size()) {
+        address.erase(v1);
+    }
+    if (address.empty() || !isLocalServerUrl(address)) {
+        throw std::runtime_error("the model server gave no address on this PC for " + modelId);
+    }
+    HttpClient backend(address);
+    if (abortCheck_) backend.setCancelCheck(abortCheck_);
+    const std::string body = backend
+                                 .post("/slots/" + std::to_string(slot) + "?action=restore",
+                                       json{{"filename", filename}}.dump(), {}, 60)
+                                 .body;
+    const json reply = json::parse(body, nullptr, false);
+    if (!reply.is_object() || !reply.contains("n_restored") || !reply["n_restored"].is_number_integer()) {
+        throw std::runtime_error("the model server's answer did not say what it restored: " + body.substr(0, 200));
+    }
+    return reply["n_restored"].get<int>();
+}
+
 std::pair<bool, std::string> LemonadeClient::validateContextSize(int tokens) {
     try {
         LemonadeHealth h = healthCheck();

@@ -237,6 +237,8 @@ def unsafe_gaia_home_reason(resolved: Path, user_home: Path) -> Optional[str]:
 #: Config keys naming a model for the ``hybrid`` router (see gaia.llm.hybrid).
 #: The longest chat retention a person can choose: about ten years.
 CHAT_RETENTION_MAX_DAYS = 3650
+#: The most disk space a person can give saved chats (chat_caches_max_gb).
+CHAT_CACHES_MAX_GB = 1000
 
 HYBRID_MODEL_KEYS = (
     "hybrid_cheap_model",
@@ -308,6 +310,12 @@ class GaiaConfig:
             many minutes, so a GAIA left in the tray gives its memory back.
             The next message loads the model again. 0 keeps models loaded for
             as long as an app is open.
+        save_chat_caches: Keep what a local model has read of each chat on disk,
+            so going back to a chat, or sending a message after the model was
+            unloaded, doesn't read the whole chat again. See
+            :mod:`gaia.daemon.chat_caches`.
+        chat_caches_max_gb: Disk space those files may take together; the least
+            recently used go first.
         llamacpp_backend: The llama.cpp backend GAIA asks Lemonade for when it
             loads a local chat model. Only ``TESTED_LLAMACPP_BACKENDS``
             (``vulkan``) can be set, or any backend while
@@ -442,6 +450,8 @@ class GaiaConfig:
     lemonade_env_url_ignored: Optional[str] = None
     lemonade_idle_timeout_minutes: int = 15
     hidden_idle_unload_minutes: int = 15
+    save_chat_caches: bool = True
+    chat_caches_max_gb: int = 10
     llamacpp_backend: Optional[str] = None
     experimental_backends: bool = False
     cloud_reasoning_effort: str = "off"
@@ -1239,6 +1249,15 @@ class GaiaConfig:
                         "under Settings › Features, or with /features in the TUI."
                     ) from e
             setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
+            return
+        if key == "chat_caches_max_gb":
+            size = self._whole_number(key, value)
+            if not 1 <= size <= CHAT_CACHES_MAX_GB:
+                raise GaiaConfigError(
+                    f"gaia config: chat_caches_max_gb takes 1-{CHAT_CACHES_MAX_GB}, "
+                    f"not {size}. To save no chats, set save_chat_caches to false."
+                )
+            setattr(self, key, size)
             return
         if key == "chat_retention_days":
             days = self._whole_number(key, value)

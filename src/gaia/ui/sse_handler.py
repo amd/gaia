@@ -841,6 +841,8 @@ class SSEOutputHandler(OutputHandler):
         # Turns this relay left out to fit; the sidecar never sees them.
         self.relay_hidden_turns = 0
         self.relay_context_error: Optional[str] = None
+        #: What a relayed turn's last request left in the model's slot.
+        self.relay_chat_tokens: Optional[int] = None
         self.relay_performance: Optional[Dict[str, Any]] = None
         # The route a relayed hybrid turn took, from the sidecar's ``final``.
         self.relayed_route: Optional[Dict[str, Any]] = None

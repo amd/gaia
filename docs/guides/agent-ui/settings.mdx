@@ -34,7 +34,7 @@ The tabs are listed here in the app's order. Each links to the page that explain
 | **Memory** | Turn memory on or off, and **Summarize long chats** | [Memory](/guides/agent-ui/extend#memory) |
 | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | [Notifications](/guides/agent-ui/control#notifications) |
 | **Read aloud** | The voice, the speed, and whether every reply is read | [Read aloud](/guides/agent-ui/chat#read-aloud) |
-| **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | [Privacy](/guides/agent-ui/control#privacy) |
+| **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Quick return to long chats**, **Delete all chats** and **Delete chats older than** | [Privacy](/guides/agent-ui/control#privacy) |
 | **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | [The model server](#the-model-server), [Logs](#logs) |
 | **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | [Improve GAIA while using it](/guides/harness-engineering) |
 | **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |
@@ -282,8 +282,27 @@ window counts as on screen, and so does GAIA open in a browser tab or in
 `gaia-cli`: those keep their models for as long as they run. A scheduled run or
 a phone on mobile access counts as a request, so it restarts the wait.
 
+Coming back to a long chat is quick even after the model was unloaded, or after
+you used another chat in between. Before either happens, GAIA saves what the
+model has read of the chat to disk, and reads that back instead of the whole
+chat. It does this for models on the GPU or CPU with the fast and light agent
+(`gaiacpp`); NPU and cloud models have nothing to save. A saved chat takes up to
+a few hundred megabytes, more for a very long one. On a PC with 32 GB of memory
+or less, GAIA saves after each reply instead of when you leave the chat.
+
+The files are in `lemonade/cache` in GAIA's folder and hold the text of the
+chat, like the chat itself. They go when you delete the chat, delete messages
+from it, or make it private, and [private chats](/guides/agent-ui/chat#private-chat)
+are never saved. What a chat in the terminal app leaves goes when you close it.
+Files are deleted, not overwritten, so a recovery tool may still find them.
+
+**Settings → Privacy → Quick return to long chats** turns saving off, sets the
+space the files may take together (10 GB at first; the chats you haven't used for
+longest go first), and clears them. Your chats stay.
+
 None of this applies to a Lemonade Server you run yourself and point GAIA at
-with `LEMONADE_BASE_URL`: GAIA never unloads its models or stops it.
+with `LEMONADE_BASE_URL`: GAIA never unloads its models or stops it, and saves
+no chats from it.
 
 </Accordion>
 

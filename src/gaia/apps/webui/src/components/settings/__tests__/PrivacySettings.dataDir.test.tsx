@@ -16,6 +16,7 @@ vi.mock('../../../services/api', async (importActual) => ({
 }));
 vi.mock('../UndoHistorySettings', () => ({ UndoHistorySettings: () => null }));
 vi.mock('../ChatRetentionSettings', () => ({ ChatRetentionSettings: () => null }));
+vi.mock('../SavedChatsSettings', () => ({ SavedChatsSettings: () => null }));
 
 describe('PrivacySettings data folder', () => {
     it('shows the folder the backend reports, not a guessed default', () => {

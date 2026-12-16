@@ -25,6 +25,7 @@
 #include <iostream>
 #include <limits>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 
@@ -522,28 +523,40 @@ int apiMinor(const std::string& version) {
     }
 }
 
-// Asks GAIA's running daemon to start GAIA's stopped server, as the TUI and
-// gaiapy do. False when no daemon runs; throws when one runs and can't start it.
-bool daemonStartedServer() {
+struct DaemonAddress {
+    std::string url, token, version;
+    HttpHeaders auth() const { return {{"Authorization", "Bearer " + token}}; }
+};
+
+std::optional<DaemonAddress> runningDaemon() {
     const fs::path host = daemonHostDir();
     std::error_code ec;
-    if (host.empty() || !fs::is_regular_file(host / "instance.json", ec)) return false;
+    if (host.empty() || !fs::is_regular_file(host / "instance.json", ec)) return std::nullopt;
     std::ifstream in(host / "instance.json", std::ios::binary);
     const json inst = parseBoundedJsonOrDiscarded(in);
     const int port = portSetting(inst);
     if (!port || !inst.contains("pid") || !inst["pid"].is_number_integer() ||
         !pidAlive(inst["pid"].get<long long>()) || !inst.contains("token") || !inst["token"].is_string()) {
-        return false;  // a daemon that crashed leaves its record behind
+        return std::nullopt;  // a daemon that crashed leaves its record behind
     }
-    const std::string log = (host / "daemon.log").u8string();
-    const std::string version = inst.value("api_version", std::string());
+    const std::string addr = inst.contains("host") && inst["host"].is_string() ? inst["host"].get<std::string>()
+                                                                               : std::string("127.0.0.1");
+    return DaemonAddress{"http://" + addr + ":" + std::to_string(port), inst["token"].get<std::string>(),
+                         inst.value("api_version", std::string())};
+}
+
+// Asks GAIA's running daemon to start GAIA's stopped server, as the TUI and
+// gaiapy do. False when no daemon runs; throws when one runs and can't start it.
+bool daemonStartedServer() {
+    const auto daemon = runningDaemon();
+    if (!daemon) return false;
+    const std::string log = (daemonHostDir() / "daemon.log").u8string();
+    const std::string& version = daemon->version;
     if (apiMinor(version) < 2) {
         throw GaiaServerStartFailed("GAIA's model server isn't running, and the GAIA daemon (host API v" + version +
                                  ") is too old to start it. Run `gaia daemon restart`, then try again.");
     }
-    const std::string addr = inst.contains("host") && inst["host"].is_string() ? inst["host"].get<std::string>()
-                                                                               : std::string("127.0.0.1");
-    const std::string url = "http://" + addr + ":" + std::to_string(port);
+    const std::string& url = daemon->url;
     const auto detail = [](const HttpError& e) {
         try {
             const json body = json::parse(e.body());
@@ -558,7 +571,7 @@ bool daemonStartedServer() {
     try {
         HttpClient http(url);
         // Starting Lemonade can take a minute; the daemon answers once it is healthy.
-        http.post("/daemon/v1/lemonade/ensure", "", {{"Authorization", "Bearer " + inst["token"].get<std::string>()}},
+        http.post("/daemon/v1/lemonade/ensure", "", daemon->auth(),
                   80, 5);
     } catch (const HttpError& e) {
         if (e.status() != 0) {
@@ -578,7 +591,85 @@ bool daemonStartedServer() {
     return true;
 }
 
+// The host API that added /daemon/v1/lemonade/chats.
+constexpr int kChatsMinor = 6;
+
+std::string newChatId() {
+    std::random_device rd;
+    std::ostringstream out;
+    out << "terminal-" << std::hex << std::setfill('0');
+    for (int i = 0; i < 4; ++i) out << std::setw(8) << rd();
+    return out.str();
+}
+
+long long thisProcess() {
+#ifdef _WIN32
+    return static_cast<long long>(GetCurrentProcessId());
+#else
+    return static_cast<long long>(getpid());
+#endif
+}
+
 }  // namespace
+
+TerminalChatCache::TerminalChatCache(std::function<void(const std::string&)> log)
+    : log_(std::move(log)), chat_(newChatId()) {}
+
+json TerminalChatCache::ask(const std::string& path, const json& body, int timeoutSec) {
+    const auto daemon = runningDaemon();
+    if (!daemon || apiMinor(daemon->version) < kChatsMinor) return nullptr;
+    HttpHeaders headers = daemon->auth();
+    headers["Content-Type"] = "application/json";
+    return parseBoundedJson(
+        HttpClient(daemon->url).post("/daemon/v1/lemonade/chats" + path, body.dump(), headers, timeoutSec, 2).body);
+}
+
+void TerminalChatCache::begin(Agent& agent) {
+    turn_.clear();
+    agent.setChatCache(std::nullopt);
+    try {
+        const AgentConfig cfg = agent.config();
+        // The daemon looks after GAIA's own server only, which no one stops while a terminal is open.
+        if (cfg.modelId.empty() || embeddedKeyFor(runningGaiaServer(), cfg.baseUrl).empty()) return;
+        const json reply = ask("/turns", {{"model", cfg.modelId}, {"session_id", chat_}, {"pid", thisProcess()},
+                                          {"temporary", true}}, 45);
+        if (!reply.is_object() || !reply.value("turn_id", json()).is_string()) return;
+        turn_ = reply["turn_id"].get<std::string>();
+        used_ = true;
+        const json cache = reply.value("chat_cache", json());
+        if (!cache.is_object() || !cache.value("slot", json()).is_number_integer()) return;
+        Agent::ChatCache where;
+        where.slot = cache["slot"].get<int>();
+        if (cache.value("restore", json()).is_string()) where.restoreFile = cache["restore"].get<std::string>();
+        agent.setChatCache(where);
+    } catch (const std::exception& e) {
+        log_(std::string("this turn runs without its saved chat: ") + e.what());
+    }
+}
+
+void TerminalChatCache::end(Agent& agent) {
+    const std::string turn = std::exchange(turn_, {});
+    const int tokens = agent.chatCacheTokens();
+    agent.setChatCache(std::nullopt);
+    if (turn.empty()) return;
+    try {
+        ask("/turns/" + turn + "/end", {{"tokens", tokens > 0 ? json(tokens) : json()}}, 45);
+    } catch (const std::exception& e) {
+        log_(std::string("this turn's chat will not be saved: ") + e.what());
+    }
+}
+
+void TerminalChatCache::forget() {
+    if (std::exchange(used_, false)) {
+        try {
+            ask("/forget", {{"session_id", chat_}}, 10);
+        } catch (const std::exception& e) {
+            log_(std::string("the saved copy of this chat is not deleted yet; GAIA deletes it once this program has "
+                             "ended: ") + e.what());
+        }
+    }
+    chat_ = newChatId();
+}
 
 GaiaServer resolveGaiaServer() {
     GaiaServer s = runningGaiaServer();

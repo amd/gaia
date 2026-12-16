@@ -97,6 +97,7 @@ def create_app(
     lemonade_owner=None,
     lemonade_clients=None,
     relay_turns=None,
+    chat_caches=None,
 ):
     """Build the FastAPI app bound to this daemon's identity.
 
@@ -317,6 +318,11 @@ def create_app(
                 build_clients_router(token, lemonade_clients, lemonade_owner)
             )
 
+    if chat_caches is not None:
+        from gaia.daemon.lemonade_routes import build_chats_router
+
+        app.include_router(build_chats_router(token, chat_caches))
+
     # The Go TUI cannot reach the Python credential store, and the two keyring
     # libraries do not interoperate, so it persists a gateway token through
     # here instead of losing it on every Lemonade restart.
@@ -345,7 +351,9 @@ def create_app(
         registry.relayed_turns = relay_turns.count_for
         # Data plane (#2150): ANY /v1/<agent>/* relays to the agent's sidecar
         # behind the SAME client-token guard as the control plane above.
-        app.include_router(build_relay_router(token, registry, relay_turns))
+        app.include_router(
+            build_relay_router(token, registry, relay_turns, chat_caches)
+        )
 
         if forwarder is not None:
             # OAuth forward-out plane (#2154): forwards granted connector access

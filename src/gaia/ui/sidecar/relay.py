@@ -48,6 +48,7 @@ from gaia.agents.base.tool_grants import (
     SITE_ARG,
 )
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
+from gaia.daemon.chat_caches import reported_chat_tokens
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
 from gaia.ui import saved_grants
@@ -742,6 +743,7 @@ def _dispatch_one(
         handler._emit({"type": "context_usage", **payload})
 
     elif etype == "final":
+        handler.relay_chat_tokens = reported_chat_tokens(event)
         answer = str(event.get("answer", "") or "")
         cleaned = _strip_balanced_json_blobs(answer, _kind_re()).strip()
         out = {"type": "answer", "content": cleaned}
@@ -983,6 +985,7 @@ def relay_query(
     vision_unavailable: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
     ctx_size: Optional[int] = None,
+    chat_cache: Optional[Dict[str, Any]] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
@@ -1145,6 +1148,8 @@ def relay_query(
         body["reasoning_effort"] = reasoning_effort
     if ctx_size is not None:
         body["ctx_size"] = ctx_size
+    if chat_cache is not None:
+        body["chat_cache"] = chat_cache
 
     syncs_mode = full_access is not None and bool(session_id)
     enable_after_start = False

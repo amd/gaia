@@ -5053,6 +5053,22 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+for (const locale of ['ar', 'en', 'de']) {
+    test(`quick return to long chats (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withSettingsPanes);
+        await page.getByRole('button', { name: /Settings|Einstellungen/ }).first().click();
+        await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+        const section = page.locator('[data-settings-target="saved-chats"]');
+        await section.locator('summary').click();
+        await section.locator('#saved-chats-gb').scrollIntoViewIfNeeded();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `saved-chats-${locale}`);
+        await section.locator('#saved-chats-gb').fill('0');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `saved-chats-${locale}-invalid`);
+    });
+}
+
 for (const locale of ['ar', 'en']) {
     test(`Local only privacy control (${locale})`, async ({ page }) => {
         await open(page, '', locale, (p) => withSettingsPanes(p, {

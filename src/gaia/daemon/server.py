@@ -392,6 +392,12 @@ def run(host: str = HOST) -> None:
         owner_pid=pid, restore_keys=restore_cloud_keys
     )
 
+    # What its models have read of each chat, saved before another chat or an
+    # unload takes its place.
+    from gaia.daemon.chat_caches import for_owner
+
+    chat_caches = for_owner(lemonade_owner)
+
     # The front ends using it: unload its models when the last app closes, and
     # stop it after the configured idle time with nobody connected.
     from gaia.daemon.lemonade_clients import LemonadeClients
@@ -520,6 +526,7 @@ def run(host: str = HOST) -> None:
         lemonade_owner=lemonade_owner,
         lemonade_clients=lemonade_clients,
         relay_turns=relay_turns,
+        chat_caches=chat_caches,
     )
 
     config = uvicorn.Config(

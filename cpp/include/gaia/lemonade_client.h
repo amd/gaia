@@ -285,6 +285,15 @@ public:
     /// @throws std::runtime_error if load fails
     void ensureModelLoaded(const std::string& modelName = "", int ctxSize = -1);
 
+    /// Read a saved prompt cache back into `slot` of the llama.cpp server running modelId.
+    /// Asks that server directly (its address is in /health): Lemonade's own slots route
+    /// names no model and acts on whichever was used last.
+    /// @param filename  A file in the folder the server was started with (--slot-save-path)
+    /// @return Tokens restored
+    /// @throws HttpError when the server refuses the file, std::runtime_error when the model
+    ///         is not loaded on a llama.cpp server on this PC
+    int restoreSlot(const std::string& modelId, int slot, const std::string& filename);
+
     /// Validate that the server context window is large enough for the given token count.
     /// Returns {true, ""} on success or when server is unreachable (non-blocking).
     /// Mirrors Python validate_context_size().
