@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "bash_tools.h"
+#include "path_utils.h"
 
 namespace gaia {
 
@@ -53,7 +54,7 @@ bool intArg(const json& args, const char* key, int fallback, int* out) {
 std::string waitCommandAsRun(const json& args) {
     const std::string command = args.value("command", "");
     const auto dir = args.find("working_directory");
-    const std::string directory = dir != args.end() && dir->is_string() ? dir->get<std::string>() : "";
+    const std::string directory = dir != args.end() && dir->is_string() ? paths::expandUser(dir->get<std::string>()) : "";
     return directory.empty() ? command : "cd " + singleQuoted(directory) + " && " + command;
 }
 
@@ -105,7 +106,7 @@ ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cance
                            ". The floor keeps a wait from hammering the machine with probes.");
         }
         std::string wrapped = command;
-        const std::string directory = args.value("working_directory", "");
+        const std::string directory = paths::expandUser(args.value("working_directory", ""));
         if (!directory.empty()) {
             if (BashTools::detectShell().empty()) {
                 return refusal("working_directory needs bash, and this PC runs commands in cmd.exe. Put a cd in "

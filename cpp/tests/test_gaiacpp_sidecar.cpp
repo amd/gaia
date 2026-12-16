@@ -69,6 +69,11 @@ std::string reply(const std::string& content) {
 std::string toolReply(const std::string& tool, const json& args) {
     return reply(json{{"tool", tool}, {"tool_args", args}}.dump());
 }
+std::string nativeToolReply(const std::string& tool, const json& args) {
+    const json call = {{"id", "c1"}, {"type", "function"}, {"function", {{"name", tool}, {"arguments", args.dump()}}}};
+    const json message = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+    return json{{"choices", json::array({{{"message", message}, {"finish_reason", "tool_calls"}}})}}.dump();
+}
 std::string answerReply(const std::string& text) {
     return reply(json{{"thought", "done"}, {"answer", text}}.dump());
 }
@@ -4324,6 +4329,36 @@ TEST_F(GaiacppSidecar, FullAccessIsRefusedWhileAllowedPathsNarrowsTheScope) {
     EXPECT_EQ(mock().requestCount(), 0) << "a refused request never reaches the model";
 }
 
+// GAIA_ALLOWED_PATHS can leave a chat no folder at all. Its commands are refused with the reason, and
+// the same process goes on to serve the next chat.
+TEST_F(GaiacppSidecar, AChatLeftWithNoFolderIsToldWhyAndTheNextChatWorks) {
+    const fs::path open = root_ / "open";
+    fs::create_directories(open);
+    std::ofstream(open / "here.txt") << "x";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_ALLOWED_PATHS", open.string()}}));
+    for (const char* command : {"ls", "pwd", "cat notes.txt | head -1"}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", command}}));
+        mock().pushResponse(answerReply("I have no folder to work in."));
+        Turn t(port_, queryBody(std::string("run-nofolder-") + command[0], "list the files",
+                                {{"session_id", "chat-closed"}, {"working_directory", work_.string()},
+                                 {"allowed_paths", json::array({work_.string()})}}));
+        ASSERT_TRUE(t.waitDone(seconds(30))) << command << ": " << t.describe();
+        ASSERT_TRUE(t.waitType("final")) << command << ": " << t.describe();
+        EXPECT_EQ(indexOf(t.events(), "needs_confirmation"), -1) << "nothing to approve: " << t.describe();
+        EXPECT_NE(t.raw().find("no folder is open to GAIA"), std::string::npos) << t.describe();
+    }
+    mock().pushResponse(toolReply("bash_execute", {{"command", "ls"}}));
+    mock().pushResponse(answerReply("One file: here.txt."));
+    Turn next(port_, queryBody("run-open", "list the files",
+                               {{"session_id", "chat-open"}, {"working_directory", open.string()},
+                                {"allowed_paths", json::array({open.string()})}}));
+    ASSERT_TRUE(next.waitDone(seconds(30))) << next.describe();
+    const auto final = next.waitType("final");
+    ASSERT_TRUE(final) << next.describe();
+    EXPECT_EQ((*final)["answer"], "One file: here.txt.");
+    EXPECT_EQ(next.raw().find("no folder is open"), std::string::npos) << next.describe();
+}
+
 TEST_F(GaiacppSidecar, SkipPermissionsRunsAGatedToolUnaskedForThatRunOnly) {
     const fs::path target = work_ / "haiku.md";
     mock().pushResponse(toolReply("file_write", writeArgs(target, "old pond")));
@@ -5244,6 +5279,82 @@ TEST_F(GaiacppSidecar, DetachingADocumentDropsItsDirectReadsFromEarlierTurns) {
     const std::string request = bodies[sent];
     EXPECT_EQ(request.find("HP-2291"), std::string::npos) << "removed plan.txt must not reach the model";
     EXPECT_NE(request.find("No longer attached to this chat: plan.txt"), std::string::npos) << request;
+}
+
+// One file named another way: from the home folder, or through a link or other letter case.
+TEST_F(GaiacppSidecar, DetachingADocumentDropsItHoweverEarlierTurnsNamedIt) {
+    const fs::path folder = root_ / "home" / "documents";
+    fs::create_directories(folder);
+    const fs::path plan = folder / "plan.txt", policy = folder / "policy.txt";
+    std::ofstream(plan) << "Hiring plan code HP-2291: we will hire 7 engineers in Q3.\n";
+    std::ofstream(policy) << "Refund contact code RF-5521.\n";
+#ifdef _WIN32
+    const std::string other = "~/Documents/PLAN.txt";
+    const fs::path alias = root_ / "home" / "Documents" / "PLAN.txt";
+#else
+    fs::create_directory_symlink(folder, root_ / "home" / "papers");
+    const std::string other = "~/papers/plan.txt";
+    const fs::path alias = root_ / "home" / "papers" / "plan.txt";
+#endif
+    // Gemma is a native tool caller.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}));
+    struct Case {
+        const char* chat;
+        std::string tool;
+        json args;
+        bool native = true;
+    };
+    for (const Case& c : {Case{"chat-text", "file_read", {{"path", other}}, false},
+                          Case{"chat-home", "file_read", {{"path", "~/documents/plan.txt"}}},
+                          Case{"chat-other", "file_read", {{"path", other}}},
+                          Case{"chat-kept", "file_read", {{"path", "~/documents/policy.txt"}}},
+                          Case{"chat-alias", "file_read", {{"path", "~/documents/plan.txt"}}},
+                          Case{"chat-index", "index_document", {{"path", other}}}}) {
+        const std::string chat = c.chat;
+        const bool aliased = chat == "chat-alias";  // plan.txt stays attached under its other name
+        json after = json::array({policy.u8string()});
+        if (aliased) after.push_back(alias.u8string());
+        json before = after;
+        before.push_back(plan.u8string());
+        mock().pushResponse(c.native ? nativeToolReply(c.tool, c.args) : toolReply(c.tool, c.args));
+        if (c.tool == "index_document") mock().pushResponse(toolReply("query_documents", {{"query", "hiring code"}}));
+        mock().pushResponse(answerReply("Read it."));
+        json firstTurn;
+        {
+            Turn t(port_, queryBody("run-1-" + chat, "read my file",
+                                    {{"session_id", chat},
+                                     {"turns", json::array()},
+                                     {"allowed_paths", before},
+                                     {"documents", before}}));
+            ASSERT_TRUE(t.waitDone()) << t.describe();
+            const auto events = t.events();
+            ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+            firstTurn = events.back()["model_messages"];
+        }
+        const bool kept = aliased || chat == "chat-kept";
+        const std::string text = chat == "chat-kept" ? "RF-5521" : "HP-2291";
+        ASSERT_NE(firstTurn.dump().find(text), std::string::npos) << chat << ": " << firstTurn.dump();
+
+        mock().pushResponse(toolReply("list_indexed_documents", json::object()));
+        mock().pushResponse(answerReply("Done."));
+        const size_t sent = mock().receivedBodies().size();
+        {
+            Turn t(port_, queryBody("run-2-" + chat, "what did it say?",
+                                    {{"session_id", chat},
+                                     {"turns", json::array({firstTurn})},
+                                     {"allowed_paths", after},
+                                     {"documents", after}}));
+            ASSERT_TRUE(t.waitDone()) << t.describe();
+            ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+        }
+        const auto bodies = mock().receivedBodies();
+        ASSERT_GT(bodies.size(), sent + 1);
+        const std::string listed = json::parse(bodies[sent + 1])["messages"].back()["content"].dump();
+        EXPECT_NE(listed.find("policy.txt"), std::string::npos) << chat << ": " << listed;
+        EXPECT_EQ(gaia::detail::lowerAscii(listed).find("plan.txt") != std::string::npos, aliased) << chat << ": " << listed;
+        EXPECT_EQ(bodies[sent].find(text) != std::string::npos, kept) << chat << ": " << bodies[sent];
+        EXPECT_EQ(bodies[sent].find("No longer attached to this chat") == std::string::npos, kept) << chat;
+    }
 }
 
 TEST_F(GaiacppSidecar, SearchingAfterTheOnlyDocumentIsDetachedNeverSaysToIndexIt) {

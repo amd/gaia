@@ -34,6 +34,7 @@ from urllib.parse import urlparse
 
 from gaia.browser.errors import SessionStoreError
 from gaia.logger import get_logger
+from gaia.utils.file_lock import replace_retrying
 
 logger = get_logger(__name__)
 
@@ -164,7 +165,7 @@ def _write_private(path: Path, data: bytes) -> None:
             fh.write(data)
         if os.name != "nt":
             os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)

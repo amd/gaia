@@ -92,6 +92,7 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "Narrows every folder the tools may use to these absolute paths (`;`-separated "
         "on Windows, `:` elsewhere). A path outside is refused without an approval card. "
+        "When it leaves a chat no folder, every shell command is refused and the reply says why. "
         "Set but empty, a relative or missing entry, or full access beside it "
         '(`--full-access`, `--yolo`, `"yolo": true`) stops gaiacpp at start; a '
         "sidecar run asking for `full_access` gets a 422. `--stdio`'s full access, "

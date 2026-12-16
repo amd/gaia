@@ -1,9 +1,11 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/file_tools.h>
+#include <gaia/process.h>
 #include <gaia/tool_registry.h>
 
 #include <cstdlib>
@@ -695,6 +697,49 @@ TEST_F(FileToolsTest, FileSearch_WithContentPattern) {
         std::string ctx = m["context"].get<std::string>();
         EXPECT_TRUE(ctx.find("hello") != std::string::npos);
     }
+}
+
+TEST_F(FileToolsTest, FileSearch_StopsWhenTheTurnIsStopped) {
+    for (int i = 0; i < 50; ++i) writeFile("f" + std::to_string(i) + ".txt", "hello\n");
+    int checks = 0;
+    CommandCancelScope stop([&checks] { return ++checks > 5; });
+    const json result = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", tempDir_.string()}});
+    EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
+    EXPECT_GT(result.value("total", 0), 0) << "what was found so far is returned";
+    EXPECT_LT(result.value("total", 0), 50);
+}
+
+TEST_F(FileToolsTest, FileSearch_StopsInsideALongFile) {
+    std::string lines;
+    for (int i = 0; i < 100000; ++i) lines += "hello\n";
+    writeFile("long.txt", lines);
+    int checks = 0;
+    CommandCancelScope stop([&checks] { return ++checks > 3; });
+    const json result = FileIOTools::fileSearch().callback(
+        {{"pattern", "*.txt"}, {"path", tempDir_.string()}, {"content_pattern", "hello"}});
+    EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
+    EXPECT_LT(result.value("total", 0), 100000);
+}
+
+TEST_F(FileToolsTest, ATildePathIsTheHomeFolderInEveryFileTool) {
+    const testsupport::ScopedHome home;
+    const fs::path before = fs::current_path();
+    fs::current_path(tempDir_);
+    const json wrote = FileIOTools::fileWrite().callback({{"path", "~/notes/a.txt"}, {"content", "one"}});
+    const json read = FileIOTools::fileRead().callback({{"path", "~/notes/a.txt"}});
+    const json edited = FileIOTools::fileEdit().callback(
+        {{"path", "~/notes/a.txt"}, {"old_string", "one"}, {"new_string", "two"}});
+    const json found = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", "~/notes"}});
+    const std::string target = FileIOTools::fileWrite().draftTarget({{"path", "~/notes/a.txt"}});
+    const bool literal = fs::exists(tempDir_ / "~");
+    fs::current_path(before);
+    EXPECT_FALSE(wrote.contains("error")) << wrote.dump();
+    EXPECT_FALSE(read.contains("error")) << read.dump();
+    EXPECT_FALSE(edited.contains("error")) << edited.dump();
+    EXPECT_EQ(found.value("total", 0), 1) << found.dump();
+    EXPECT_EQ(readFile((home.path() / "notes" / "a.txt").string()), "two");
+    EXPECT_TRUE(fs::equivalent(fs::u8path(target), home.path() / "notes" / "a.txt")) << target;
+    EXPECT_FALSE(literal) << "a folder named ~ was made in the working folder";
 }
 
 TEST_F(FileToolsTest, FileSearch_NonexistentPath) {
