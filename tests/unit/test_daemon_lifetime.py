@@ -729,6 +729,7 @@ def test_startup_keeps_the_daemon_for_work_after_apps_close(
         "gaia.daemon.retired_agents.clean_up_retired_agents",
         "gaia.daemon.custody.store.CustodyStore",
         "gaia.daemon.lemonade.EmbeddedLemonadeOwner",
+        "gaia.daemon.chat_caches.for_owner",
         "gaia.daemon.server.LemonadeSupervisor",
         "gaia.daemon.server.install_supervisor",
         "uvicorn.Server.run",

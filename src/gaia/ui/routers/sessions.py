@@ -22,7 +22,6 @@ from pydantic import Field
 from gaia.agents.base import file_snapshots
 from gaia.agents.base.history_compaction import forget_chat
 from gaia.config import GaiaConfigError, gaia_agents_dir
-from gaia.daemon.client import forget_saved_chat
 from gaia.daemon.errors import DaemonError
 from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
@@ -30,7 +29,7 @@ from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
 
 from .. import answer_retry, followups
 from .. import permissions as session_permissions
-from .. import session_environment
+from .. import saved_chat, session_environment
 from .._chat_helpers import (
     _agent_type_unknown,
     evict_session_agent,
@@ -774,7 +773,7 @@ def _stored_time(stamp: str) -> datetime:
 async def _forget_chat_cache(session_id: str) -> None:
     """Delete what a local model saved of this chat: it holds the chat's text."""
     try:
-        await asyncio.to_thread(forget_saved_chat, session_id)
+        await asyncio.to_thread(saved_chat.forget, session_id)
     except (DaemonError, OSError) as e:
         logger.error("A saved copy of chat %s is not deleted yet: %s", session_id, e)
 

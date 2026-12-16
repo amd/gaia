@@ -90,6 +90,8 @@ class _Resident:
     pid: Optional[int] = None
     task: Optional[int] = None
     saved: bool = False
+    # How many tokens the slot held then: a late restore changes no task.
+    size: Optional[int] = None
     # The app the chat ends with, when it is kept nowhere else.
     until_exit: Optional[int] = None
 
@@ -115,6 +117,16 @@ def _pid_alive(pid: int) -> bool:
     import psutil
 
     return psutil.pid_exists(pid)
+
+
+def _pid_born(pid: int) -> Optional[float]:
+    """When process *pid* started, or None when that can't be read."""
+    import psutil
+
+    try:
+        return psutil.Process(pid).create_time()
+    except psutil.Error:
+        return None
 
 
 def _same_model(a: str, b: str) -> bool:
@@ -287,6 +299,7 @@ class ChatCaches:
         recipe_of: The engine the catalog runs a model on, asked only while the
             model is not loaded.
         alive: Whether a process still runs; tests stage a crashed app.
+        born: When a process started, for telling a reused pid.
         clock: Seconds, for telling a turn nobody ended.
     """
 
@@ -298,6 +311,7 @@ class ChatCaches:
         limit_bytes: Callable[[], int],
         recipe_of: Callable[[str], Optional[str]],
         alive: Callable[[int], bool] = _pid_alive,
+        born: Callable[[int], Optional[float]] = _pid_born,
         clock: Callable[[], float] = time.monotonic,
     ):
         self._health = health
@@ -306,6 +320,7 @@ class ChatCaches:
         self._limit_bytes = limit_bytes
         self._recipe_of = recipe_of
         self._alive = alive
+        self._born = born
         self._clock = clock
         self._lock = threading.RLock()
         self._resident: Optional[_Resident] = None
@@ -419,9 +434,12 @@ class ChatCaches:
     def _settle(self) -> None:
         with self._lock:
             self._finish_forgetting()
-            for turn in [t for t in self._turns.values() if t.ended]:
+            ended = [t for t in self._turns.values() if t.ended]
+            for turn in ended:
                 del self._turns[turn.id]
                 self._settle_turn(turn)
+            if ended:
+                self._delete_leftovers()
 
     def _settle_turn(self, turn: _Turn) -> None:
         if turn.slot != CONVERSATION_SLOT:
@@ -447,6 +465,7 @@ class ChatCaches:
             turn.session_id,
             turn.model,
             *now,
+            size=slot.get("n_prompt_tokens"),
             until_exit=turn.pid if turn.temporary else None,
         )
         if _slots(entry) == 1:
@@ -527,6 +546,9 @@ class ChatCaches:
             held = self._resident
             if held and _digest(held.session_id, 32) == chat:
                 self._resident = None
+            for turn in self._turns.values():
+                if turn.session_id and _digest(turn.session_id, 32) == chat:
+                    turn.session_id = None
             if not _forget_stem(self._directory(), chat)[1]:
                 note.unlink(missing_ok=True)
 
@@ -539,9 +561,15 @@ class ChatCaches:
                 pid = owner.get("until_exit")
             except (OSError, ValueError, AttributeError):
                 continue  # no usable note: _restorable deletes it
-            if isinstance(pid, int) and not self._alive(pid):
+            if isinstance(pid, int) and not self._still_runs(pid, owner.get("born")):
                 gone.append(path)
         _delete(_partials(self._directory()) + gone)
+
+    def _still_runs(self, pid: int, born: Optional[float]) -> bool:
+        if not self._alive(pid):
+            return False
+        now = self._born(pid)
+        return now is None or born is None or abs(now - born) < 1
 
     def _idle_for_long(self, turn: _Turn, entry: Optional[dict]) -> bool:
         if turn.slot is None or self._clock() - turn.started < STALE_TURN_S:
@@ -590,7 +618,7 @@ class ChatCaches:
     def _save_resident(self, timeout: float = SLOT_TIMEOUT_S) -> None:
         """Write the chat in the slot to disk, if it changed since the last save."""
         held = self._resident
-        if held is None or held.saved:
+        if held is None or held.saved or not self._enabled():
             return
         try:
             if timeout <= 0:
@@ -608,7 +636,7 @@ class ChatCaches:
         if entry is None or entry.get("pid") != held.pid:
             return  # reloaded since: the slot is empty
         slot = self._slot(entry, timeout=timeout)
-        if slot.get("id_task") != held.task:
+        if not self._untouched(slot, held):
             return  # another prompt took the slot
         if (slot.get("n_prompt_tokens") or 0) < MIN_TOKENS:
             return
@@ -635,7 +663,7 @@ class ChatCaches:
                 raise ChatCacheError(
                     f"the file is incomplete: {size} bytes on disk, reply {reply}"
                 )
-            if self._slot(entry).get("id_task") != held.task:
+            if not self._untouched(self._slot(entry), held):
                 raise ChatCacheError("another prompt took the slot during the save")
             partial.chmod(0o600)
             # No note while the file changes: one without a note is never restored.
@@ -643,7 +671,12 @@ class ChatCaches:
             os.replace(partial, path)
             _note(path).write_text(
                 json.dumps(
-                    {"model": held.model, "until_exit": held.until_exit, **made_by}
+                    {
+                        "model": held.model,
+                        "until_exit": held.until_exit,
+                        "born": held.until_exit and self._born(held.until_exit),
+                        **made_by,
+                    }
                 ),
                 encoding="utf-8",
             )
@@ -657,6 +690,13 @@ class ChatCaches:
             time.perf_counter() - started,
         )
         self._enforce_limit(keep=path)
+
+    @staticmethod
+    def _untouched(slot: dict, held: _Resident) -> bool:
+        return (slot.get("id_task"), slot.get("n_prompt_tokens")) == (
+            held.task,
+            held.size,
+        )
 
     def _restorable(
         self, session_id: str, model: str, entry: Optional[dict]
@@ -740,5 +780,9 @@ def for_owner(owner) -> ChatCaches:
         recipe_of=_recipe_of,
     )
     owner.before_unload = caches.save_open_chat
-    caches.tidy()
+    try:
+        caches.tidy()
+    except OSError as e:
+        # The daemon starts without it; every turn tries again.
+        logger.error("chat cache: could not tidy the saved chats: %s", e)
     return caches

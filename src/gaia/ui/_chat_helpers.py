@@ -63,6 +63,7 @@ from gaia.stream_timeout import (
     STREAM_TIMEOUT_ENV,
     stream_timeout_from_env,
 )
+from gaia.ui import saved_chat
 from gaia.ui.memory_settings import memory_enabled
 from gaia.ui.security import FLAGSHIP_AGENT_ID
 from gaia.ui.sidecar.profiles import (
@@ -3514,13 +3515,21 @@ def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | Non
 
 
 def _begin_chat_cache(
-    proxy, agent_type: str, model_id: str | None, session_id: str | None, memory: str
+    proxy,
+    agent_type: str,
+    model_id: str | None,
+    session_id: str | None,
+    memory: str,
+    savable: Callable[[], bool] | None = None,
 ) -> tuple[str | None, dict | None]:
     """Have the daemon make the model's slot ready for this chat.
 
     Returns the turn to end and the ``chat_cache`` field, both None for a turn
     with nothing to manage. Only a speed-up: a failure is logged and the turn
     reads its history again.
+
+    *savable* says whether the chat may still be saved: the user can delete it
+    or make it private while the model loads.
     """
     import requests
 
@@ -3536,12 +3545,19 @@ def _begin_chat_cache(
     try:
         if proxy.capabilities().get("chat_cache") is not True:
             return None, None
-        return daemon.begin_chat_turn(
-            model_id, None if memory == "private" else session_id
-        )
+        if memory == "private" or (savable is not None and not savable()):
+            session_id = None
+        begun = daemon.begin_chat_turn(model_id, session_id)
     except (DaemonError, SidecarError, requests.exceptions.RequestException) as e:
         logger.warning("This turn runs without its saved chat: %s", e)
         return None, None
+    if session_id and savable is not None and not savable():
+        # Deleted or made private as the turn began.
+        try:
+            daemon.forget_saved_chat(session_id)
+        except (DaemonError, OSError) as e:
+            logger.error("A saved copy of this chat is not deleted yet: %s", e)
+    return begun
 
 
 def _end_chat_cache(turn_id: str | None, tokens: int | None) -> None:
@@ -3575,6 +3591,7 @@ def _dispatch_sidecar_query(
     recording: TurnRecording | None = None,
     max_steps: int | None = None,
     turns: list | None = None,
+    savable: Callable[[], bool] | None = None,
 ) -> None:
     """Relay one chat turn to *agent_type*'s daemon sidecar (#2109, #4161).
 
@@ -4028,7 +4045,7 @@ def _dispatch_sidecar_query(
                     return
                 sse_handler.relay_ignores_internet = True
         cache_turn, chat_cache = _begin_chat_cache(
-            proxy, agent_type, model_id, session_id, memory
+            proxy, agent_type, model_id, session_id, memory, savable
         )
         relay_query(
             sse_handler,
@@ -5712,6 +5729,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
     from gaia.ui.sse_handler import SSEOutputHandler
 
     session_id = request.session_id
+    savable = saved_chat.Savable(db, session_id)
     turn_started = _time.monotonic()
     sse_handler = None
     producer = None
@@ -6027,6 +6045,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         ),
                         recording=recording,
                         turns=relay_turns,
+                        savable=savable,
                     )
                     result_holder["model_messages"] = getattr(
                         sse_handler, "relayed_model_messages", None

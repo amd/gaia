@@ -16,10 +16,10 @@ The daemon owns the saved chats (`src/gaia/daemon/chat_caches.py`). It does GAIA
 - **A slot is saved only if it holds exactly what the chat's last request left.** gaiacpp reports how many tokens that request read and wrote, and llama-server says how many the slot holds. Any other number, such as another program's prompt or a turn that was stopped, drops the save. The slot is checked again after the save, so one chat's text never lands in another's file.
 - **The file's note names the weights file and the llama-server program** (path, size, date). The window size need not match, and llama.cpp itself refuses a different KV cache type.
 - **A deletion is never lost.** If a file is in use or the daemon is down, a note beside it says it must go, and the daemon deletes it before anything else.
-- **A terminal chat's file goes with the terminal.** The terminal app keeps nothing to come back to, so its file is deleted on `/clear`, on exit, and when its process is gone.
+- **A terminal chat's file goes with the terminal.** The terminal app keeps nothing to come back to, so its file is deleted on `/clear` and on exit. If the process was killed, the next local turn deletes it, or GAIA's next start.
 - **Nothing is saved** for private chats, turns with no chat id, chats under 2,048 tokens, a disk with under 10 GB free, or a Lemonade the user runs.
 
-Pictures in a chat are saved and restored too. There is no "restored" line in the apps: a restore takes about a second, and the reply starting is the sign. Still to do: gaiapy, and moving the date out of gaiacpp's system prompt.
+Pictures in a chat are saved and restored too. There is no "restored" line in the apps: a restore takes about a second, and the reply starting is the sign. The date moved out of gaiacpp's system prompt in its own change. gaiapy does not save chats.
 
 ## Verdict
 

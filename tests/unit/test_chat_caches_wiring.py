@@ -376,11 +376,11 @@ def app_chat(monkeypatch):
     """The Agent UI's API, one chat with two messages, and what it forgot."""
     from fastapi.testclient import TestClient
 
-    import gaia.ui.routers.sessions as sessions
+    import gaia.ui.saved_chat as saved_chat
     from gaia.ui.server import create_app
 
     forgotten = []
-    monkeypatch.setattr(sessions, "forget_saved_chat", forgotten.append)
+    monkeypatch.setattr(saved_chat, "forget_saved_chat", forgotten.append)
     app = create_app(db_path=":memory:")
     client = TestClient(app, headers={"X-Gaia-UI": "1"})
     chat = client.post("/api/sessions", json={"title": "t"}).json()["id"]
@@ -405,11 +405,11 @@ def test_deleting_messages_deletes_the_saved_text_too(app_chat, below):
 
 
 def test_a_chat_is_deleted_even_when_its_saved_text_is_in_use(app_chat, monkeypatch):
-    import gaia.ui.routers.sessions as sessions
+    import gaia.ui.saved_chat as saved_chat
 
     client, chat, _, _ = app_chat
     monkeypatch.setattr(
-        sessions, "forget_saved_chat", mock.Mock(side_effect=OSError("in use"))
+        saved_chat, "forget_saved_chat", mock.Mock(side_effect=OSError("in use"))
     )
     assert client.delete(f"/api/sessions/{chat}").status_code == 200
     assert client.get(f"/api/sessions/{chat}").status_code == 404
@@ -434,3 +434,67 @@ def test_settings_reads_saves_and_clears(app_chat, through_client, monkeypatch):
     caches.clear = mock.Mock(side_effect=OSError("1 file is in use"))
     refused = client.delete(url)
     assert refused.status_code == 500 and "in use" in refused.json()["detail"]
+
+
+@pytest.mark.parametrize("change", ["private", "message", "chat"])
+@pytest.mark.parametrize("when", ["model loading", "turn beginning"])
+def test_a_change_while_a_turn_starts_keeps_the_chat_off_the_disk(
+    app_chat, ui, monkeypatch, change, when
+):
+    from gaia.ui import saved_chat
+
+    client, chat, ids, _ = app_chat
+    savable = saved_chat.Savable(client.app.state.db, chat)
+
+    def user_acts():
+        reply = {
+            "private": lambda: client.patch(f"/api/sessions/{chat}/private"),
+            "message": lambda: client.delete(f"/api/sessions/{chat}/messages/{ids[0]}"),
+            "chat": lambda: client.delete(f"/api/sessions/{chat}"),
+        }[change]()
+        assert reply.status_code == 200
+
+    named, forgotten = [], []
+
+    def begin(_model, session_id):
+        named.append(session_id)
+        if when == "turn beginning":
+            user_acts()
+        return "t1", {"slot": 0}
+
+    monkeypatch.setattr(daemon_client, "begin_chat_turn", begin)
+    monkeypatch.setattr(daemon_client, "forget_saved_chat", forgotten.append)
+    if when == "model loading":
+        user_acts()
+    got = ui._begin_chat_cache(_proxy(), "gaia", MODEL, chat, "on", savable)
+    assert got == ("t1", {"slot": 0})
+    if when == "model loading":
+        assert (named, forgotten) == ([None], [])
+    else:
+        assert (named, forgotten) == ([chat], [chat])
+
+
+def test_a_chat_nobody_touched_stays_savable(app_chat, ui, monkeypatch):
+    from gaia.ui import saved_chat
+
+    client, chat, _, _ = app_chat
+    begun = mock.Mock(return_value=("t1", None))
+    monkeypatch.setattr(daemon_client, "begin_chat_turn", begun)
+    monkeypatch.setattr(daemon_client, "forget_saved_chat", mock.Mock())
+    savable = saved_chat.Savable(client.app.state.db, chat)
+    ui._begin_chat_cache(_proxy(), "gaia", MODEL, chat, "on", savable)
+    begun.assert_called_once_with(MODEL, chat)
+    daemon_client.forget_saved_chat.assert_not_called()
+
+
+def test_a_copy_in_use_does_not_stop_the_turn(app_chat, ui, monkeypatch, caplog):
+    client, _, _, _ = app_chat
+    monkeypatch.setattr(daemon_client, "begin_chat_turn", lambda *_a: ("t1", None))
+    monkeypatch.setattr(
+        daemon_client, "forget_saved_chat", mock.Mock(side_effect=OSError("in use"))
+    )
+    answers = iter([True, False])
+    got = ui._begin_chat_cache(
+        _proxy(), "gaia", MODEL, "c", "on", lambda: next(answers)
+    )
+    assert got == ("t1", None) and "not deleted yet" in caplog.text

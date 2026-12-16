@@ -138,7 +138,8 @@ class FakeServer:
 
 
 @pytest.fixture
-def server(tmp_path):
+def server(tmp_path, monkeypatch):
+    monkeypatch.setattr(chat_caches, "MIN_FREE_BYTES", 0)
     fake = FakeServer(tmp_path)
     yield fake
     fake.close()
@@ -156,8 +157,7 @@ def make(server, **over):
 
 
 @pytest.fixture
-def caches(server, monkeypatch):
-    monkeypatch.setattr(chat_caches, "MIN_FREE_BYTES", 0)
+def caches(server):
     return make(server)
 
 
@@ -714,3 +714,62 @@ def test_settings_that_cannot_be_read_do_not_lose_the_next_turns(server, caplog)
     turn(caches, server, "b")
     caches.save_open_chat()
     assert server.saves == ["b"]
+
+
+def test_a_deletion_left_as_a_note_covers_the_turn_still_running(server, caches):
+    turn_id, _ = caches.begin_turn(MODEL, "a")
+    server.prompt("a")
+    chat_caches.ask_to_forget(server.folder, "a")
+    caches.end_turn(turn_id, reported())
+    turn(caches, server, "b")
+    assert server.saves == [] and files(server) == []
+
+
+def test_turning_saving_off_mid_turn_saves_nothing_with_one_slot(server):
+    on = [True]
+    server.slots = 1
+    caches = make(server, enabled=lambda: on[0])
+    turn_id, _ = caches.begin_turn(MODEL, "a")
+    server.prompt("a")
+    on[0] = False
+    caches.clear()
+    caches.end_turn(turn_id, reported())
+    assert server.saves == [] and files(server) == []
+
+
+@pytest.mark.parametrize("reused", [False, True], ids=["killed", "pid reused"])
+def test_a_killed_terminals_chat_goes_with_the_next_turn(server, reused):
+    running, born = {7}, {7: 1000.0}
+    caches = make(server, alive=lambda pid: pid in running, born=born.get)
+    turn_id, _ = caches.begin_turn(MODEL, "terminal", pid=7, temporary=True)
+    server.prompt("terminal")
+    caches.end_turn(turn_id, reported())
+    caches.save_open_chat()
+    turn(caches, server, "short", tokens=10)
+    assert caches._path("terminal", MODEL).exists()
+    if reused:
+        born[7] = 2000.0
+    else:
+        running.discard(7)
+    turn(caches, server, "short", tokens=10)
+    assert files(server) == []
+
+
+def test_a_late_restore_into_the_slot_is_not_saved_as_the_chat_there(server, caches):
+    turn(caches, server, "a")
+    server.owner, server.tokens = "late", LONG + 50  # no new task
+    caches.save_open_chat()
+    assert files(server) == []
+
+
+def test_a_locked_file_does_not_stop_the_daemon_from_starting(
+    server, monkeypatch, caplog
+):
+    from unittest import mock
+
+    monkeypatch.setattr(
+        ChatCaches, "tidy", mock.Mock(side_effect=PermissionError("in use"))
+    )
+    owner = mock.Mock(health=server.health, cache_dir=lambda: server.folder)
+    assert isinstance(chat_caches.for_owner(owner), ChatCaches)
+    assert "could not tidy" in caplog.text
