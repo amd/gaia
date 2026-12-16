@@ -118,7 +118,9 @@ export function setVariantPrefix(prefix: string | null): void {
  */
 function missingMessage(locale: Locale, key: string): string {
     const problem = `No UI message "${key}" in ${locale.meta.code} or English. Add it to src/i18n/locales/en.ts and every other locale.`;
-    if (import.meta.env?.MODE === 'test') throw new Error(problem);
+    // The phone app compiles this file too, so no Vite-only import.meta here.
+    const env = (globalThis as { process?: { env?: { NODE_ENV?: string } } }).process?.env?.NODE_ENV;
+    if (env === 'test') throw new Error(problem);
     console.error(problem);
     return key ?? '';
 }

@@ -17,21 +17,21 @@ describe('a message key with no message', () => {
     });
 
     it('shows the key and logs, instead of throwing, in a running app', () => {
-        vi.stubEnv('MODE', 'production');
+        vi.stubEnv('NODE_ENV', 'production');
         const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
         expect(translate('de', 'runMode.nope' as MessageKey)).toContain('runMode.nope');
         expect(logged).toHaveBeenCalledWith(expect.stringContaining('runMode.nope'));
     });
 
     it('renders nothing for a key looked up from a table that lacks the code', () => {
-        vi.stubEnv('MODE', 'production');
+        vi.stubEnv('NODE_ENV', 'production');
         vi.spyOn(console, 'error').mockImplementation(() => {});
         const table: Record<string, MessageKey> = {};
         expect(translate('en', table.unknown_code)).toBe('');
     });
 
     it('still throws for an object where text belongs, so the error boundary shows broken data', () => {
-        vi.stubEnv('MODE', 'production');
+        vi.stubEnv('NODE_ENV', 'production');
         expect(() => translate('en', 'model.restore.failed', { model: { not: 'text' } as never, reason: 'x' })).toThrow(/not a message reference/);
     });
 });

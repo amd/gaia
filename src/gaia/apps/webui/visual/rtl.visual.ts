@@ -8536,7 +8536,7 @@ test.describe('labels once left in English are in Arabic', () => {
         expect(aria.split('Engineering workflows').length - 1).toBeLessThanOrEqual(1);
     });
 
-    test("the AMD gateway's offline tooltip", async ({ page }) => {
+    test("the AMD gateway is left out of Settings off the network", async ({ page }) => {
         await open(page, '', 'ar', async (p) => {
             await withModelPage(p, MODEL_LIST, SETUP_PLAN);
             await p.route(/\/api\/providers(\?|$)/, (route) => route.fulfill({ json: { providers: [
@@ -8546,7 +8546,8 @@ test.describe('labels once left in English are in Arabic', () => {
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await page.getByRole('dialog').locator('[data-section="model"]').click();
-        await expect(page.getByRole('radio', { name: /AMD/ })).toHaveAttribute('title', arabicText);
+        await expect(page.getByRole('radio').first()).toBeVisible();
+        await expect(page.getByRole('radio', { name: /AMD/ })).toHaveCount(0);
     });
 
     test("a memory's context and source in the Advanced table", async ({ page }) => {

@@ -332,8 +332,7 @@ constexpr SectionEntry kSections[] = {
          "Fireworks AI, any provider you already added, Venice, and **Another\n"
          "OpenAI-compatible API**, which takes a name, the API address and the key (the\n"
          "key header waits under **Key header**). The gateway appears only on AMD's network\n"
-         "or VPN, or when it is the model you already use; elsewhere it stays under\n"
-         "Settings.\n"
+         "or VPN, or when it is the model you already use.\n"
          "\n"
          "**Test and connect** shows each stage as it runs: testing the key, reading the\n"
          "models, choosing the model. **Cancel** stops it and leaves the form as it was.\n"
@@ -2019,19 +2018,19 @@ constexpr SectionEntry kSections[] = {
          "  which asks the OS once more.\n"
          "  Connecting a provider, picking a cloud model, or connecting or testing a\n"
          "  connector also asks again.\n"
-         "- In **Settings \342\206\222 Model provider**, the AMD LLM Gateway is greyed out when its host\n"
-         "  can't be reached from this network. It reads \"No network\n"
-         "  available \342\200\224 can't reach llm-api.amd.com (needs AMD's network or VPN)\". Connect",
+         "- The AMD LLM Gateway is offered only where this PC reaches it. Off AMD's\n"
+         "  network or VPN it is left out of first-run setup, the mode menu, the model\n"
+         "  menus and **Settings \342\206\222 Model provider**, even if you connected it before.",
      "",
      "settings.privacy|settings.model"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 Cloud providers and keys \342\200\272 Cloud providers and keys, in full",
-     "  to AMD's network or VPN, then press **Check again**. First-run setup leaves\n"
-         "  the gateway off its list instead, unless you chose it before; open setup\n"
-         "  again once you are on AMD's network to see it. When Lemonade runs on\n"
-         "  another machine, or a proxy carries this PC's traffic, the check is skipped and\n"
-         "  the gateway stays choosable. On a network that reaches it, the gateway is\n"
-         "  listed in the model menu too, ready to connect.\n"
+     "  Connect to AMD's network or VPN and open the menu or Settings again to see it.\n"
+         "  While chat already runs on the gateway it stays listed, and its page reads\n"
+         "  \"No network available \342\200\224 can't reach llm-api.amd.com (needs AMD's network or\n"
+         "  VPN)\" with **Check again**. When Lemonade runs on another machine, or a proxy\n"
+         "  carries this PC's traffic, GAIA cannot check the network, so a gateway you\n"
+         "  already connected stays listed.\n"
          "- In **Settings \342\206\222 Model provider**, a provider's recommended models appear first. Choose\n"
          "  **Show all models** to reveal the rest; searching also finds unranked models.\n"
          "  Each recommendation includes the benchmark result behind the pick.\n"

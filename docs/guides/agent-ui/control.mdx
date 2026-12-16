@@ -160,15 +160,15 @@ Add a provider's key in **Settings → Model provider** and its models join the 
   which asks the OS once more.
   Connecting a provider, picking a cloud model, or connecting or testing a
   connector also asks again.
-- In **Settings → Model provider**, the AMD LLM Gateway is greyed out when its host
-  can't be reached from this network. It reads "No network
-  available — can't reach llm-api.amd.com (needs AMD's network or VPN)". Connect
-  to AMD's network or VPN, then press **Check again**. First-run setup leaves
-  the gateway off its list instead, unless you chose it before; open setup
-  again once you are on AMD's network to see it. When Lemonade runs on
-  another machine, or a proxy carries this PC's traffic, the check is skipped and
-  the gateway stays choosable. On a network that reaches it, the gateway is
-  listed in the model menu too, ready to connect.
+- The AMD LLM Gateway is offered only where this PC reaches it. Off AMD's
+  network or VPN it is left out of first-run setup, the mode menu, the model
+  menus and **Settings → Model provider**, even if you connected it before.
+  Connect to AMD's network or VPN and open the menu or Settings again to see it.
+  While chat already runs on the gateway it stays listed, and its page reads
+  "No network available — can't reach llm-api.amd.com (needs AMD's network or
+  VPN)" with **Check again**. When Lemonade runs on another machine, or a proxy
+  carries this PC's traffic, GAIA cannot check the network, so a gateway you
+  already connected stays listed.
 - In **Settings → Model provider**, a provider's recommended models appear first. Choose
   **Show all models** to reveal the rest; searching also finds unranked models.
   Each recommendation includes the benchmark result behind the pick.

@@ -84,6 +84,8 @@ export function ModelSettings() {
     const provider = providers?.find((p) => p.id === chosen) ?? null;
     const offline = (p: ProviderInfo | null) => p?.network?.reachable === false;
     const blocked = (p: ProviderInfo | null) => !!p?.blocked;
+    // Off AMD's network the gateway is not offered, unless chat runs on it or its page is open.
+    const hiddenOffNetwork = (p: ProviderInfo) => p.id === 'amd' && offline(p) && chosen !== p.id && active?.provider !== p.id;
     const connected = !!provider && !blocked(provider) && (!provider.remote || !!provider.models_discovered);
 
     const loadProviders = useCallback(async () => {
@@ -330,7 +332,7 @@ export function ModelSettings() {
             <RunModeSettings />
 
             <RadioGroup className="provider-tabs" aria-label={t('settings.model.whereRuns')}>
-                {(providers ?? [{ id: 'local', name: 'Local', remote: false } as ProviderInfo]).map((p) => (
+                {(providers ?? [{ id: 'local', name: 'Local', remote: false } as ProviderInfo]).filter((p) => !hiddenOffNetwork(p)).map((p) => (
                     <button
                         key={p.id}
                         type="button"

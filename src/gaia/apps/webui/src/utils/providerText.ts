@@ -37,12 +37,13 @@ export function providerNotice(
 
 /**
  * Whether the model menus list *p*: local and connected providers, Fireworks
- * (to ask for its key), any provider Lemonade has registered, and the AMD
- * LLM Gateway whenever its host answers from this network.
+ * (to ask for its key) and any provider Lemonade has registered. The AMD LLM
+ * Gateway follows the network: listed where its host answers, never where it
+ * does not, and by its connection only where the network could not be checked.
  */
 export function shownInModelMenus(p: ProviderInfo): boolean {
-    return !p.remote || !!p.models_discovered || p.id === 'fireworks' || !!p.registered
-        || (p.id === 'amd' && p.network?.reachable === true);
+    if (p.id === 'amd' && p.network?.reachable != null) return p.network.reachable;
+    return !p.remote || !!p.models_discovered || p.id === 'fireworks' || !!p.registered;
 }
 
 /** The AMD LLM Gateway's provider id: its own run mode, never part of Cloud. */

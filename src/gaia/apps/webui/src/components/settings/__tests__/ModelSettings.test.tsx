@@ -532,13 +532,21 @@ describe('ModelSettings: an unreachable AMD gateway (#5604)', () => {
         };
     }
 
-    it('greys out the gateway tab and says there is no network', async () => {
-        mockedApi.listProviders.mockResolvedValue({ providers: [LOCAL, fireworks(), amd()], active: LOCAL_ACTIVE, lemonade_error: null });
+    it('leaves the gateway out off the network, even one that was connected before', async () => {
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, fireworks(), amd({ models_discovered: true, key_source: 'stored' })], active: LOCAL_ACTIVE, lemonade_error: null,
+        });
         render(<ModelSettings />);
-        const tab = await screen.findByRole('radio', { name: /AMD LLM Gateway/ });
-        expect(tab).toBeDisabled();
-        expect(tab).toHaveAttribute('title', "Unavailable: needs AMD's network or VPN.");
-        expect(screen.getByRole('radio', { name: /Fireworks AI/ })).toBeEnabled();
+        expect(await screen.findByRole('radio', { name: /Fireworks AI/ })).toBeEnabled();
+        expect(screen.queryByRole('radio', { name: /AMD LLM Gateway/ })).not.toBeInTheDocument();
+    });
+
+    it('lists the gateway once the network reaches it', async () => {
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, fireworks(), amd({ network: { reachable: true, detail: null } })], active: LOCAL_ACTIVE, lemonade_error: null,
+        });
+        render(<ModelSettings />);
+        expect(await screen.findByRole('radio', { name: /AMD LLM Gateway/ })).toBeEnabled();
     });
 
     it('on the gateway, shows no key form until the network is back, and checks again', async () => {

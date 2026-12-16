@@ -339,7 +339,7 @@
               "Settings › Privacy",
               "Settings › Model provider"
             ],
-            "text_bytes": 1589
+            "text_bytes": 1590
           }
         ],
         "app_card": {
@@ -412,7 +412,7 @@
               "Settings › Privacy",
               "Settings › Model provider"
             ],
-            "text_bytes": 1589
+            "text_bytes": 1590
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -443,11 +443,11 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "Models, control and privacy › Choose a model › Cloud providers and keys › Cloud providers and keys, in full",
+            "title": "Models, control and privacy › Choose a model › Cloud providers and keys",
             "where": [
               "Settings › Model provider"
             ],
-            "text_bytes": 901
+            "text_bytes": 187
           }
         ],
         "app_card": {
@@ -518,7 +518,7 @@
             "where": [
               "Settings › Model provider"
             ],
-            "text_bytes": 903
+            "text_bytes": 900
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
