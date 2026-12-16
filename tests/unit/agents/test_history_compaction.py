@@ -1385,3 +1385,18 @@ def test_a_cleared_chat_can_be_summarized_again(twelve):
     view = hc.compact_turns(agent, twelve, BUDGET)
     assert opens_with_summary(view)
     assert hc.SummaryStore("session:abc").path.exists()
+
+
+def test_notes_of_the_length_asked_for_keep_their_newest_line(monkeypatch):
+    """Where a token is three bytes, the count used when the tokenizer is missing."""
+    monkeypatch.setattr(
+        turn_metrics,
+        "_TOKENIZER",
+        SimpleNamespace(name="test:bytes", count=lambda t: (len(t.encode()) + 2) // 3),
+    )
+    agent = make_agent()
+    _, notes = hc._summarize(agent, None, chat(2, size=50), 512)
+    prompt = agent.chat.calls[0]["messages"][0]["content"]
+    words = int(re.search(r"at most (\d+) words", prompt).group(1))
+    written = "\n".join(["meadow"] * (words - 1) + ["B-14"])
+    assert hc._fit_notes(written, 512 - int(512 * hc.REQUESTS_SHARE)) == written

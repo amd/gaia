@@ -1959,10 +1959,14 @@ namespace {
 namespace hs = history_summary;
 
 // Below this history budget a summary and a turn or two fill it.
-constexpr long kMinSummaryBudget = 4096;
+constexpr long kMinSummaryBudget = 2048;
+// What history may not borrow from the reply.
+constexpr long kMinReplyRoom = 1024;
 constexpr double kFoldFraction = 0.9;
 constexpr double kTargetFraction = 0.5;
 constexpr double kRequestsShare = 0.4;
+// Words asked for per token of notes: notes over the cap lose their newest lines.
+constexpr double kNotesWordsShare = 0.4;
 // Until the server has counted this chat: text can cost a third of a token per byte, while GAIA's own
 // English instructions and tool schemas cost a quarter.
 constexpr double kGuessedTokensPerByte = 1.0 / 3;
@@ -2063,7 +2067,11 @@ size_t keepFrom(const std::vector<Message>& messages, const std::vector<size_t>&
 
 long Agent::historyBudget(const AgentConfig& cfg, int window, size_t overheadBytes) const {
     const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedOverheadPerByte;
-    return historyRoom(window, cfg.maxTokens) - static_cast<long>(static_cast<double>(overheadBytes) * perByte);
+    const long overhead = static_cast<long>(static_cast<double>(overheadBytes) * perByte);
+    // Long instructions leave a small window little or nothing: up to an eighth of it then comes out of the
+    // reply's quarter, but never more than is free, or the request can't fit and every later turn fails.
+    const long borrowed = (std::min)(window / 8L, window - overhead - kMinReplyRoom);
+    return (std::max)({historyRoom(window, cfg.maxTokens) - overhead, borrowed, 0L});
 }
 
 std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap) {
@@ -2178,9 +2186,7 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
                       << std::endl;
         }
         // Now and not only at the turn's end: a host that resends the whole chat undoes that cut.
-        // The newest turns may borrow up to an eighth of the window from the reply's quarter.
-        dropTurnsThatDoNotFit(messages, turnStart, raw, rawOffset, (std::max)(budget, window / 8L) / perByte,
-                              removed);
+        dropTurnsThatDoNotFit(messages, turnStart, raw, rawOffset, static_cast<double>(budget) / perByte, removed);
         return false;
     }
     if (used <= budget * kFoldFraction) return true;
@@ -2263,8 +2269,8 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
                     break;
                 }
             }
-            notes = writeSummaryNotes(hs::summaryPrompt(notes, transcript, static_cast<int>(notesCap * 0.7)), cfg,
-                                      notesCap);
+            const int words = static_cast<int>(notesCap * kNotesWordsShare);
+            notes = writeSummaryNotes(hs::summaryPrompt(notes, transcript, words), cfg, notesCap);
             from = to;
         }
     } catch (const std::exception& e) {

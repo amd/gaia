@@ -215,6 +215,14 @@ MIRRORS = [
         ),
     ),
     Mirror(
+        "chat summary: words asked for per token of notes",
+        "cpp/src/agent.cpp",
+        r"kNotesWordsShare = ([\d.]+);",
+        numbers,
+        "history_compaction.NOTES_WORDS_SHARE",
+        lambda: (history_compaction.NOTES_WORDS_SHARE,),
+    ),
+    Mirror(
         "chat summary: size bounds",
         "cpp/src/history_summary.cpp",
         r"int summaryCap\(long budgetTokens\)[^;]*budgetTokens / 8, (\d+, \d+)\)",

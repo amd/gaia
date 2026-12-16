@@ -68,6 +68,8 @@ SUMMARY_MIN_TOKENS = 512
 SUMMARY_MAX_TOKENS = 2048
 #: Share of the summary cap the quoted requests may take.
 REQUESTS_SHARE = 0.4
+#: Words asked for per token of notes: notes over the cap lose their newest lines.
+NOTES_WORDS_SHARE = 0.4
 #: Characters of one user request quoted in the summary.
 REQUEST_CHARS = 300
 #: A request quoted when the list runs short of room; a fact the user states fits.
@@ -751,7 +753,7 @@ def _write_notes(
         transcript = _transcript(chunk, excerpt)
         if count_tokens(transcript) > room:
             transcript = _clip_middle(transcript, room * 3)
-        prompt = _summary_prompt(notes, transcript, int(notes_cap * 0.7))
+        prompt = _summary_prompt(notes, transcript, int(notes_cap * NOTES_WORDS_SHARE))
         try:
             # The chat's own slot: the fold re-reads the whole prompt anyway.
             response = chat.send_messages(
