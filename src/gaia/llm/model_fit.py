@@ -657,6 +657,8 @@ class OsMemory:
     gpus: Tuple[GpuMemoryUse, ...] = ()
     #: Windows: (GPU name, GB of its own memory in use by every program).
     windows_gpu_used: Tuple[Tuple[str, float], ...] = ()
+    #: Windows: what it can still hand out, graphics memory included; None elsewhere.
+    commit_room_gb: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -720,6 +722,36 @@ def _windows_gpu_used() -> Tuple[Tuple[str, float], ...]:
         return ()
 
 
+def _windows_commit_room() -> Optional[float]:
+    """GB Windows can still hand out; None elsewhere."""
+    if sys.platform != "win32":
+        return None
+    from gaia.llm.windows_commit import WindowsCommitError, commit_room_gb
+
+    try:
+        return commit_room_gb()
+    except (WindowsCommitError, OSError) as e:
+        logger.warning(
+            "Cannot read how much memory Windows can still hand out (%s); judging "
+            "models by free RAM and GPU memory alone.",
+            e,
+        )
+        return None
+
+
+def _within_commit(free: FreeMemory, os_memory: OsMemory) -> FreeMemory:
+    """*free*, with windows sized to what Windows can hand out less
+    ``APP_RESERVE_MIN_GB`` for other apps, which fail too once it runs out.
+
+    ``limit_gb`` stays: how far the paging file really grows is Windows' call,
+    so this makes a window smaller and never refuses a model.
+    """
+    if os_memory.commit_room_gb is None:
+        return free
+    room = max(0.0, os_memory.commit_room_gb - APP_RESERVE_MIN_GB)
+    return replace(free, free_gb=min(free.free_gb, room))
+
+
 def _windows_carve_out_used(os_memory: OsMemory, name: Any) -> float:
     """GB in use on the GPU called *name*; 0 when no reading is surely its own."""
     used = [gb for gpu, gb in os_memory.windows_gpu_used if not name or gpu == name]
@@ -737,6 +769,7 @@ def read_os_memory() -> OsMemory:
         swap_free_gb=psutil.swap_memory().free / 1e9,
         gpus=_amdgpu_cards(),
         windows_gpu_used=_windows_gpu_used(),
+        commit_room_gb=_windows_commit_room(),
     )
 
 
@@ -774,7 +807,7 @@ def npu_free_memory(info: Dict[str, Any], os_memory: OsMemory) -> FreeMemory:
     if not isinstance(info, dict):
         raise ModelFitError("Lemonade /system-info did not return an object")
     ram = os_memory.ram_available_gb
-    return FreeMemory(ram, ram + os_memory.swap_free_gb)
+    return _within_commit(FreeMemory(ram, ram + os_memory.swap_free_gb), os_memory)
 
 
 def free_memory(info: Dict[str, Any], os_memory: OsMemory) -> Optional[FreeMemory]:
@@ -785,6 +818,14 @@ def free_memory(info: Dict[str, Any], os_memory: OsMemory) -> Optional[FreeMemor
     records. Running out of VRAM there fails the load in Lemonade, not the app.
     Raises :class:`ModelFitError` when ``/system-info`` is unusable.
     """
+    free = _pool_free_memory(info, os_memory)
+    return None if free is None else _within_commit(free, os_memory)
+
+
+def _pool_free_memory(
+    info: Dict[str, Any], os_memory: OsMemory
+) -> Optional[FreeMemory]:
+    """:func:`free_memory` before Windows' overall limit."""
     if not isinstance(info, dict):
         raise ModelFitError("Lemonade /system-info did not return an object")
     ram = os_memory.ram_available_gb

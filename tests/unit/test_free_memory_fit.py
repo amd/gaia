@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from gaia.llm import lemonade_client as lc
-from gaia.llm import model_fit, windows_gpu
+from gaia.llm import model_fit, windows_commit, windows_gpu
 from gaia.llm.model_fit import FreeMemory, GpuMemoryUse, OsMemory
 from gaia.version import LEMONADE_VERSION
 
@@ -483,6 +483,11 @@ class TestStrixHaloUnchanged:
         qwen = lc.resolve_ctx_size(QWEN, base_url=URL)
         assert model_fit.MIN_CONTEXT_TOKENS <= qwen < 1048576
 
+    def test_a_full_windows_memory_limit_shrinks_the_window(self, machine):
+        machine(STRIX_HALO_128, replace(_ram(64, 40), commit_room_gb=62.0))
+        window = lc.resolve_ctx_size(QWEN, base_url=URL)
+        assert model_fit.MIN_CONTEXT_TOKENS < window < 1048576
+
     def test_windows_strix_halo_128(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20))
         assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
@@ -846,6 +851,67 @@ class TestFreeMemory:
         ]
         in_use = windows_gpu.dedicated_in_use(adapters, readings)
         assert in_use == ((self.GPU, pytest.approx(3.0)),)
+
+    def test_windows_overall_limit_caps_the_window_but_not_the_refusal(self):
+        """Graphics memory counts against it, so free graphics memory alone lies."""
+        free = model_fit.free_memory(
+            STRIX_HALO_128, replace(_ram(64, 40, swap=8), commit_room_gb=50.0)
+        )
+        assert free == FreeMemory(50.0 - 10, 96 + 48)
+
+    def test_windows_overall_limit_caps_an_npu_model_too(self):
+        free = model_fit.npu_free_memory({}, replace(_ram(32, 20), commit_room_gb=19.0))
+        assert free == FreeMemory(19.0 - 10, 20.0)
+
+    def test_room_to_spare_changes_nothing(self):
+        roomy = replace(_ram(64, 40), commit_room_gb=500.0)
+        assert model_fit.free_memory(STRIX_HALO_128, roomy).free_gb == 136
+
+    @pytest.mark.parametrize(
+        "max_gb, drive_gb, free_gb, expected",
+        [
+            (None, 2000, 500, 10 + 192 - 8),  # grows to 3x RAM
+            (None, 400, 300, 10 + 50 - 8),  # but not past an eighth of the drive
+            (None, 2000, 30, 10 + 20),  # nor into the disk's last 10 GB
+            (None, 2000, 1, 10),  # a full disk: no growth
+            (8, 2000, 500, 10),  # a fixed size stays where it is
+        ],
+    )
+    def test_room_counts_how_far_the_paging_file_can_grow(
+        self, max_gb, drive_gb, free_gb, expected
+    ):
+        gib = 1024**3
+        file = windows_commit.PagingFile(
+            None if max_gb is None else max_gb * gib, drive_gb * gib, free_gb * gib
+        )
+        room = windows_commit.room_left(
+            ram_bytes=64 * gib,
+            limit_bytes=72 * gib,
+            used_bytes=62 * gib,
+            paging_files=[file],
+        )
+        assert room == expected * gib
+
+    def test_with_no_paging_file_ram_is_the_limit(self):
+        room = windows_commit.room_left(
+            ram_bytes=64, limit_bytes=64, used_bytes=60, paging_files=[]
+        )
+        assert room == 4
+
+    @pytest.mark.parametrize(
+        "setting, expected",
+        [
+            (r"?:\pagefile.sys", None),
+            (r"c:\pagefile.sys 0 0", None),
+            (r"c:\pagefile.sys 1024 4096", 4096 * 1024**2),
+        ],
+    )
+    def test_the_configured_maximum_is_read(self, setting, expected):
+        assert windows_commit.configured_maximum(setting) == expected
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows memory limit")
+    def test_this_pcs_overall_limit_reads(self):
+        assert windows_commit.commit_room_gb() > 0
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows counters")
     def test_this_pcs_gpu_memory_reads(self):
