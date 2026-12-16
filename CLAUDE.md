@@ -421,9 +421,12 @@ skill: run `npm run test:rtl`, then open the screenshots and read them.
 - **Check every screen you touched in English, in its real states:** empty, running,
   failed, long content, and with a modal open. English is the primary language: it
   gets the screenshots and the closest look.
-- **Arabic comes second.** `npm run test:rtl` checks right-to-left layout in CI, so a
-  fix doesn't need its own Arabic screenshots. Look at Arabic by hand only when the
-  change is about translation or layout direction; release testing covers the rest.
+- **The other languages come second, all at the same priority.** The UI also ships
+  German, Spanish, Brazilian Portuguese and Arabic (`src/i18n/locales/`). Arabic is
+  not special beyond being the one right-to-left language, which `npm run test:rtl`
+  checks in CI. A fix needs no screenshots in any of them; look by hand only when the
+  change is about translation or layout direction, and then pick the language the
+  change risks: German for long strings that overflow, Arabic for direction.
 - **Shell work needs the packaged app.** The browser preview has no window controls,
   tray or installer. Say which one you tested.
 - **A bug a person finds is a gap in the checks.** Add a rule to

@@ -1402,9 +1402,8 @@ def build_parser():
         default=None,
         metavar="SECONDS",
         help="With -p: wall-clock seconds the turn may take (default: no limit). "
-        "The Python agent is told when time is running short and wraps up "
-        "before the limit, so an answer is still printed; gaiacpp stops the "
-        "turn at the limit with status incomplete",
+        "The agent is told when time is running short and wraps up before "
+        "the limit, so an answer is still printed",
     )
     parser.add_argument(
         "--attempts",
@@ -5375,14 +5374,8 @@ def main(argv=None):
             if args.print_attempts > MAX_ATTEMPTS:
                 parser.error(f"--attempts takes 1 to {MAX_ATTEMPTS}.")
         if harness != "gaiapy":
-            from gaia.harness_cli import (
-                conflicting_print_flags,
-                names_other_model_server,
-            )
+            from gaia.harness_cli import names_other_model_server
 
-            conflict = conflicting_print_flags(args)
-            if conflict:
-                parser.error(conflict)
             args.print_other_server = names_other_model_server(args)
         # Hardware, health and embedder clients read the server from the environment.
         if args.base_url:

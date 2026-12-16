@@ -682,6 +682,7 @@ class TestTuiDrift:
         )
         assert doc["fit"]["app_reserve_min_gb"] == model_fit.APP_RESERVE_MIN_GB
         assert doc["fit"]["app_reserve_fraction"] == model_fit.APP_RESERVE_FRACTION
+        assert doc["fit"]["loom_runtime_fraction"] == model_fit.LOOM_RUNTIME_FRACTION
 
     def test_custom_registrations_match_the_python_registry(self, doc):
         custom = [m for m in doc["models"] if m.get("register_as")]
