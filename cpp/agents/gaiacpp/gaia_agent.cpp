@@ -5796,6 +5796,19 @@ size_t cargoTestAt(const std::string& s) {
 
 }  // namespace
 
+// True when `text` is one word of 6 or more characters with a digit in it, blanks around it aside:
+// a hash, an id, a version. Scanned by hand: std::regex recurses once per character of a saved file.
+static bool isBareValue(const std::string& text) {
+    static const char* const blanks = " \t\r\n\f\v";
+    const size_t begin = text.find_first_not_of(blanks);
+    if (begin == std::string::npos) return false;
+    const size_t end = text.find_last_not_of(blanks) + 1;
+    const bool word = std::all_of(text.begin() + begin, text.begin() + end, [](unsigned char c) {
+        return std::isalnum(c) || c == '_' || c == '.' || c == '-';
+    });
+    return word && end - begin >= 6 && text.find_first_of("0123456789", begin) != std::string::npos;
+}
+
 std::optional<std::string> GaiaAgent::unsavedFiguresNote(const std::string& answer, const std::string& request,
                                                          const std::string& saved) {
     // Figures the answer says it took out of a file are rightly absent from it.
@@ -5809,8 +5822,7 @@ std::optional<std::string> GaiaAgent::unsavedFiguresNote(const std::string& answ
         std::regex::icase);
     if (std::regex_search(answer, leftOut)) return std::nullopt;
     // A file holding one bare value (a hash, an id, a version) was never a report of figures.
-    static const std::regex bareValue(R"(^\s*(?=[\w.-]*\d)[\w.-]{6,}\s*$)");
-    if (std::regex_match(saved, bareValue)) return std::nullopt;
+    if (isBareValue(saved)) return std::nullopt;
     const std::set<std::string> given = figuresIn(request, false);
     const std::set<std::string> held = figuresIn(saved, false, true);
     std::vector<std::string> absent;

@@ -88,13 +88,16 @@ std::string textForChecks(const std::string& text, size_t maxBytes, size_t maxRu
     out.reserve((std::min)(text.size(), maxBytes) + 16);
     // One pass over [from, to): a run is cut at maxRun and the rest of it skipped.
     const auto append = [&](size_t from, size_t to) {
-        size_t run = 0;
+        size_t run = 0, spaces = 0;
         for (size_t i = from; i < to; ++i) {
             const char c = text[i];
             if (isSpace(c)) {
                 run = 0;
-                out += c;
-            } else if (run >= maxRun && !continues(i)) {
+                if (++spaces <= maxRun) out += c;
+                continue;
+            }
+            spaces = 0;
+            if (run >= maxRun && !continues(i)) {
                 out += ' ';
                 while (i + 1 < to && !isSpace(text[i + 1])) ++i;
                 run = 0;
