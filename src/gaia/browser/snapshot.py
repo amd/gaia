@@ -394,6 +394,13 @@ def render(snap: Dict[str, Any], include_text: bool = True) -> str:
             "asks the user before reading them."
         )
 
+    if snap.get("elements"):
+        # Outside the fence: the model is told not to follow what is inside it.
+        notes.append(
+            "To act on an element below, pass its ref to browser_click or "
+            "browser_type."
+        )
+
     if snap.get("dialog"):
         lines.insert(
             2,
