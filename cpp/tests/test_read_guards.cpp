@@ -343,7 +343,7 @@ TEST(ReadGuards, AShortenedLongOptionStillHasItsFileChecked) {
     const Workspace ws(std::vector<std::string>{dir.u8string()});
     const std::string cwd = dir.u8string();
 #ifdef _WIN32
-    const std::string elsewhere = "C:/zz-app/y";
+    const std::string elsewhere = "C:/Users/zz-app/y";
 #else
     const std::string elsewhere = "/home/zz-app/y";
 #endif
