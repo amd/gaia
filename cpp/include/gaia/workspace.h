@@ -114,6 +114,9 @@ public:
     /// The refusal for a place a shell command names, with `why` added. Public for the shell guard.
     std::string outsideRefusal(const std::string& word, const std::string& why = "") const;
 
+    /// Why nothing can run here, when GAIA_ALLOWED_PATHS left this workspace no folder; "" when it has one.
+    std::string noFolderRefusal() const;
+
     /// "" when the path is allowed, else the refusal the model should read.
     std::string checkPath(const std::string& path) const;
 

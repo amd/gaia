@@ -31,6 +31,7 @@ from gaia.llm.providers.fireworks import (
     check_model_list,
 )
 from gaia.logger import get_logger
+from gaia.utils.file_lock import replace_retrying
 
 log = get_logger(__name__)
 
@@ -88,7 +89,7 @@ def _write(config_dir: Path, models: Dict[str, object]) -> None:
     try:
         config_dir.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(models, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        replace_retrying(tmp, path)
     except OSError as e:
         raise KnownModelsError(f"Could not write {path}: {e}") from e
 

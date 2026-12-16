@@ -22,6 +22,7 @@ from gaia.llm.lemonade_launcher import describe_client_hint, describe_start_hint
 from gaia.logger import get_logger
 from gaia.security import PathValidator, is_credential_file_name
 from gaia.tool_cancellation import raise_if_cancelled
+from gaia.utils.file_lock import replace_retrying
 from gaia.utils.hashing import sha256_file as _file_sha256
 from gaia.utils.vector_index import METRIC_L2, FlatIndex, read_faiss_flat_index
 
@@ -1074,12 +1075,8 @@ class CodeIndexSDK:
             tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
             # Metadata first: a crash between the renames leaves new metadata
             # whose index_sha256 the old index fails, never an unchecked pair.
-            # Path.replace (not .rename) — on Windows, rename() raises
-            # FileExistsError when the destination already exists, so every
-            # re-index after the first would crash here. replace() atomically
-            # overwrites on both Windows and POSIX.
-            tmp_meta.replace(self._meta_path)
-            tmp_index.replace(self._index_path)
+            replace_retrying(tmp_meta, self._meta_path)
+            replace_retrying(tmp_index, self._index_path)
             self.log.debug(f"Index saved to {self._cache_dir}")
         except Exception as e:
             self.log.error(f"Failed to save index: {e}")
