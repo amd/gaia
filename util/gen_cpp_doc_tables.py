@@ -264,8 +264,9 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_WEB_FETCH_ALLOW_PRIVATE": EnvVar(
         "-",
-        "`1` lets the web tools reach this PC and private network ranges; "
-        "link-local addresses stay refused",
+        "`1` lets the web tools, and fetchers such as `curl` in shell commands, reach this PC "
+        "and private network ranges; link-local addresses stay refused by the web tools, and a "
+        "shell fetch of one still asks",
     ),
     "GAIA_WEB_SEARCH_URL": EnvVar(
         "DuckDuckGo", "Comma-separated search endpoints `web_search` uses instead"

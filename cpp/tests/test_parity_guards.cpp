@@ -759,7 +759,13 @@ TEST(ShellPrivateFetchTest, NotesFetchersToLocalAndPrivateAddresses) {
                             "timeout 5 curl http://localhost/",
                             "powershell -Command \"Invoke-WebRequest -Uri http://127.0.0.1:8765/x\"",
                             "powershell -Command \"irm http://169.254.169.254/\"",
-                            "curl -s http://[fe80::1%25eth0]/", "curl -s http://[fd00::1]/"}) {
+                            "curl -s http://[fe80::1%25eth0]/", "curl -s http://[fd00::1]/",
+                            "curl http://127.0.0.1.nip.io:8123/x", "curl http://169.254.169.254.nip.io/",
+                            "curl http://10.0.0.5.sslip.io/", "curl http://127-0-0-1.nip.io/",
+                            "curl http://app.127.0.0.1.nip.io/", "curl http://app-10-0-0-5.sslip.io/",
+                            "curl http://7f000001.nip.io/", "curl http://app.c0a80101.sslip.io/",
+                            "curl http://--1.sslip.io/", "curl http://fd00--1.sslip.io/",
+                            "curl --prox=10.0.0.5:3128 https://example.com/"}) {
         const std::string why = shellPrivateFetchNote(cmd);
         EXPECT_NE(why, "") << cmd;
         EXPECT_NE(why.find("a local or private address"), std::string::npos) << cmd << ": " << why;
@@ -774,6 +780,8 @@ TEST(ShellPrivateFetchTest, PublicAndNonDestinationWordsStayAllowed) {
                             "echo http://127.0.0.1:8000", "curl 3", "curl file://localhost/etc/hosts",
                             "curl -s http://127.0.0.1@example.com/", "curl -s https://example.com:8123/x",
                             "git status", "curl -s 8.8.8.8.nip.io/x", "curl --version",
+                            "curl https://app.nip.io/", "curl https://sslip.io/", "curl https://999.0.0.1.nip.io/",
+                            "curl https://08080808.nip.io/", "curl https://my-app.sslip.io/",
                             "wget --tries 3 --timeout 10 https://example.com/file.zip"}) {
         EXPECT_EQ(shellPrivateFetchNote(cmd), "") << cmd;
     }
@@ -803,7 +811,14 @@ TEST(ShellPrivateFetchTest, TheWebFetchSettingsOpenTheSameHosts) {
     testsupport::EnvGuard allowPrivate("GAIA_WEB_FETCH_ALLOW_PRIVATE");
     allowPrivate.set("1");
     EXPECT_EQ(shellPrivateFetchNote("curl http://localhost:8000/x"), "");
-    EXPECT_EQ(shellPrivateFetchNote("curl http://169.254.169.254/"), "");
+    EXPECT_EQ(shellPrivateFetchNote("curl http://192.168.1.20/x"), "");
+    EXPECT_EQ(shellPrivateFetchNote("curl http://10.0.0.5.nip.io/x"), "");
+    EXPECT_EQ(shellPrivateFetchNote("curl http://router.lan/"), "");
+    // As for web_fetch, the setting opens this PC and private networks, not link-local addresses.
+    EXPECT_NE(shellPrivateFetchNote("curl http://169.254.169.254/"), "");
+    EXPECT_NE(shellPrivateFetchNote("curl http://169.254.169.254.nip.io/"), "");
+    EXPECT_NE(shellPrivateFetchNote("curl http://[fe80::1]/"), "");
+    EXPECT_NE(shellPrivateFetchNote("curl http://metadata.google.internal/"), "");
     allowPrivate.clear();
     testsupport::EnvGuard allowedHosts("GAIA_WEB_ALLOWED_HOSTS");
     allowedHosts.set("127.0.0.1");
