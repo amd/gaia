@@ -3,7 +3,7 @@
 
 import { isMessageKey } from '../i18n/registry';
 import { tEn, type Translate } from '../i18n/translator';
-import type { ProviderInfo } from '../types';
+import type { ProviderInfo, RunModeId } from '../types';
 
 /**
  * Providers are keyed under `providers.<id>`. Text with no key (a brand name) or whose
@@ -43,4 +43,19 @@ export function providerNotice(
 export function shownInModelMenus(p: ProviderInfo): boolean {
     return !p.remote || !!p.models_discovered || p.id === 'fireworks' || !!p.registered
         || (p.id === 'amd' && p.network?.reachable === true);
+}
+
+/** The AMD LLM Gateway's provider id: its own run mode, never part of Cloud. */
+export const GATEWAY_PROVIDER = 'amd';
+
+/** The run mode a provider's models belong to: Local, AMD LLM Gateway or Cloud (third parties). */
+export function runModeOfProvider(p: Pick<ProviderInfo, 'id' | 'remote'>): RunModeId {
+    if (!p.remote) return 'local';
+    return p.id === GATEWAY_PROVIDER ? 'gateway' : 'cloud';
+}
+
+/** The run mode a model id names by its prefix, or null when the id alone can't say. */
+export function runModeOfModelId(model: string): RunModeId | null {
+    if (model.startsWith(`${GATEWAY_PROVIDER}.`)) return 'gateway';
+    return /^fireworks\./.test(model) ? 'cloud' : null;
 }

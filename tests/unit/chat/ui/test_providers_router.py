@@ -1588,9 +1588,7 @@ def test_connect_environment_key_wins_409(client, lemonade, keys):
     assert "LEMONADE_FIREWORKS_API_KEY" in resp.json()["detail"]
 
 
-def test_connect_tags_the_os_prompt_409_so_only_it_is_retried(
-    client, lemonade, keys
-):
+def test_connect_tags_the_os_prompt_409_so_only_it_is_retried(client, lemonade, keys):
     lemonade.cloud["fireworks"] = {"name": "fireworks"}
     keys["ensure_result"] = credential_wait.CredentialStoreWaiting(
         "macOS is asking GAIA for keychain access."
@@ -1637,7 +1635,7 @@ def test_connect_unregistered_provider_names_settings_not_a_command(
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
     assert "no cloud provider registered" in detail
-    assert "Settings > Agent & model" in detail
+    assert "Settings > Model provider" in detail
     assert "connect it again" in detail
     assert "older than" not in detail
     assert "gaia gateway install" not in detail

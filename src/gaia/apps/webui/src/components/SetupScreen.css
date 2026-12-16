@@ -294,7 +294,7 @@ button.setup-rail-step:hover {
 
 .setup-card-chevron {
     flex-shrink: 0;
-    transition: transform 0.15s ease;
+    transition: transform var(--duration-fast) var(--ease);
 }
 
 .setup-card-more[open] > summary .setup-card-chevron {
@@ -489,15 +489,6 @@ button.setup-rail-step:hover {
     display: flex;
     flex-direction: column;
     gap: 12px;
-}
-
-.setup-key-steps {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding-inline-start: 20px;
-    color: var(--text-primary);
-    font-size: 14px;
 }
 
 .setup-ok {

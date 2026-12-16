@@ -8,6 +8,7 @@ import { INITIAL_STATE as INITIAL_UPDATE_STATE } from '../../hooks/useUpdateStat
 import { SetupScreen } from '../SetupScreen';
 import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
+import * as providersApi from '../../services/providersApi';
 import type { AgentDownload, LemonadeFound, LemonadeTarget, PreflightReport, SetupPlan, SetupRunStatus, SetupStep, SetupTest, StartScreen } from '../../types';
 import {
     COLD_BIG, COMPONENTS, EMBED, FLM, GEMMA, GEMMA_CHAT, QWEN, QWEN_READS, WHISPER, gpuStatus, plan, progress, runStatus,
@@ -21,7 +22,10 @@ vi.mock('../../services/api', async (importOriginal) => {
     return { ...mocked, ApiError: real.ApiError, setupConfirmFrom: real.setupConfirmFrom };
 });
 
+vi.mock('../../services/providersApi', () => ({ addProvider: vi.fn(), removeProvider: vi.fn() }));
+
 const mockedApi = vi.mocked(api);
+const addProvider = vi.mocked(providersApi.addProvider);
 
 function steps(server: SetupStep['status'], models: SetupStep['status']): SetupStep[] {
     return [
@@ -478,7 +482,6 @@ describe('SetupScreen: the recommendation', () => {
         mockedApi.getOnboardingPreflight.mockResolvedValue(HARDWARE);
         await open();
         const hero = within(await planScreen());
-        expect(hero.getByText(/You can cancel the download at any time/)).toBeInTheDocument();
         expect(hero.getByText('Recommended for this PC')).toBeInTheDocument();
         expect(hero.getByText('Run Qwen3.6-35B-A3B on this PC')).toBeInTheDocument();
         expect(hero.getByText('29.6 GB')).toBeInTheDocument();
@@ -591,14 +594,16 @@ describe('SetupScreen: the recommendation', () => {
     it('says models are on this PC when the only ones downloaded are outside the plan', async () => {
         mockedApi.getSetupPlan.mockResolvedValue(plan([QWEN, GEMMA, EMBED, FLM]));
         renderSetup();
-        expect(await screen.findByText(/Some models are already on this PC, but none of them are in your plan yet\./)).toBeInTheDocument();
+        expect(await screen.findByText(/Some models are on this PC, but none are in your plan yet\./)).toBeInTheDocument();
         expect(screen.queryByText(/No models have downloaded yet/)).not.toBeInTheDocument();
     });
 
-    it('says no models have downloaded when nothing is on this PC', async () => {
+    it('shows no on-this-PC lede when nothing is on this PC', async () => {
         mockedApi.getSetupPlan.mockResolvedValue(plan([QWEN, GEMMA, EMBED]));
         renderSetup();
-        expect(await screen.findByText(/No models have downloaded yet\./)).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked)$/ })).toBeInTheDocument();
+        expect(screen.queryByText(/No models have downloaded yet/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/already on this PC/)).not.toBeInTheDocument();
     });
 
     it('offers Test and start when there is nothing to download', async () => {
@@ -727,7 +732,6 @@ describe('SetupScreen: first run, local', () => {
         expect(screen.queryByText(/GAIA is ready\./)).toBeNull();
         const summary = await screen.findByText('Reading images');
         expect(summary.closest('dl')).toHaveTextContent('ChatQwen3.6-35B-A3BReading imagesGemma-4-E4B-itDocuments and memoryembeddinggemma-300m');
-        expect(await screen.findByText('Start with one of these, or just start chatting.')).toBeInTheDocument();
         // Nothing to pick up on a first run.
         expect(screen.queryByRole('button', { name: /Check in/ })).toBeNull();
         fireEvent.click(await screen.findByRole('button', { name: /Research a topic/ }));
@@ -1125,6 +1129,9 @@ describe('SetupScreen: agent', () => {
         await screen.findByRole('heading', { name: 'Connect a cloud provider' });
         fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'k' } });
         fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+        await screen.findByText('Connected to Fireworks AI · using m1');
+        expect(mockedApi.startSetup).not.toHaveBeenCalled();
+        clickContinue();
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
         expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' });
         expect(order(mockedApi.updateSettings)).toBeLessThan(order(mockedApi.startSetup));
@@ -1402,7 +1409,7 @@ describe('SetupScreen: downloading', () => {
         mockedApi.downloadSetupModel.mockResolvedValue(failed);
         await startLocal();
         const qwen = (await screen.findByText('Qwen3.6-35B-A3B', { selector: '.dl-name bdi' })).closest('li')!;
-        expect(within(qwen).getByText('Downloaded and kept. GAIA checks that it loads when you finish setup.')).toBeInTheDocument();
+        expect(within(qwen).getByText('Downloaded', { selector: '.dl-detail bdi' })).toBeInTheDocument();
         expect(within(qwen).queryByRole('button')).not.toBeInTheDocument();
         expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
         fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -1712,7 +1719,7 @@ describe('SetupScreen: testing', () => {
 });
 
 describe('SetupScreen: cloud', () => {
-    function connects(provider: 'fireworks' | 'amd') {
+    function connects(provider: string) {
         mockedApi.connectProviderWaitingForOs.mockResolvedValue({} as Awaited<ReturnType<typeof api.connectProviderWaitingForOs>>);
         mockedApi.listProviderModels.mockResolvedValue({
             provider,
@@ -1721,17 +1728,43 @@ describe('SetupScreen: cloud', () => {
                 { id: `${provider}.m1`, context_length: null, downloaded: true, labels: [], rank: 1, note: null, evidence: null },
             ],
         });
-        mockedApi.selectModel.mockResolvedValue({ provider, model: `${provider}.m1`, label: 'm1', remote: true, is_default: false });
+        mockedApi.selectModel.mockImplementation(async (model: string) => ({ provider, model, label: model, remote: true, is_default: false }));
         mockedApi.listSessions.mockResolvedValue({ sessions: [], total: 0 });
+    }
+    const providers = (list: unknown[]) => mockedApi.listProviders.mockResolvedValue({ providers: list, active: null, lemonade_error: null } as never);
+    const GATEWAY_UP = { id: 'amd', name: 'AMD LLM Gateway', remote: true, privacy_notice: '', network: { reachable: true, detail: null } };
+    const USERS_SERVER = () => mockedApi.getLemonadeTarget.mockResolvedValue({
+        ...TARGET, mode: 'external', saved_mode: 'external', source: 'config',
+        base_url: FOUND.url, saved_base_url: FOUND.url, offer: false,
+    });
+
+    async function toGateway() {
+        fireEvent.click(await screen.findByRole('radio', { name: 'Use the AMD LLM Gateway' }));
+        clickContinue();
+        await screen.findByRole('heading', { name: 'Connect the AMD LLM Gateway' });
     }
 
     it('shows how to get a Fireworks key, with the key hidden as it is typed', async () => {
         await open();
         await toKey();
         expect(screen.getByRole('radio', { name: /Fireworks AI/ })).toHaveAttribute('aria-checked', 'true');
-        expect(screen.getByRole('link', { name: /Open Fireworks API keys/ })).toHaveAttribute('href', 'https://app.fireworks.ai/settings/users/api-keys');
-        expect(screen.getByText('Create a new API key and copy it.')).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: /Get a Fireworks AI key/ })).toHaveAttribute('href', 'https://app.fireworks.ai/settings/users/api-keys');
         expect(screen.getByLabelText('Fireworks AI API key')).toHaveAttribute('type', 'password');
+    });
+
+    it('lists Fireworks, the providers added before, Venice and any other API, and never the gateway', async () => {
+        providers([
+            GATEWAY_UP,
+            { id: 'fireworks', name: 'Fireworks AI', remote: true, privacy_notice: '' },
+            { id: 'together', name: 'Together AI', remote: true, privacy_notice: '', custom: true },
+        ]);
+        await open();
+        await toKey();
+        const list = within(await screen.findByRole('radiogroup', { name: 'Cloud provider' }));
+        await waitFor(() => expect(list.getAllByRole('radio').map((r) => r.textContent)).toEqual(
+            ['Fireworks AI', 'Together AI', 'Venice', 'Another OpenAI-compatible API'],
+        ));
+        expect(list.queryByRole('radio', { name: /AMD LLM Gateway/ })).toBeNull();
     });
 
     it('labels the key field, mentions a saved key only when there is one, and can show the key', async () => {
@@ -1748,17 +1781,13 @@ describe('SetupScreen: cloud', () => {
     });
 
     it('offers to leave the key blank only when one is saved', async () => {
-        mockedApi.listProviders.mockResolvedValue({
-            providers: [{ id: 'fireworks', name: 'Fireworks AI', remote: true, privacy_notice: '', key_source: 'stored', key_hint: '1234' }],
-            active: null,
-            lemonade_error: null,
-        } as unknown as Awaited<ReturnType<typeof api.listProviders>>);
+        providers([{ id: 'fireworks', name: 'Fireworks AI', remote: true, privacy_notice: '', key_source: 'stored', key_hint: '1234' }]);
         await open();
         await toKey();
         await waitFor(() => expect(screen.getByLabelText('Fireworks AI API key')).toHaveAttribute('placeholder', 'Paste your API key (leave blank to use one you saved before)'));
     });
 
-    it('lists the models as a choice with the default picked, and connects the one picked', async () => {
+    it('lists the models as a choice with the default picked, connects the one picked, and waits for Continue', async () => {
         connects('fireworks');
         mockedApi.getCloudPrices.mockResolvedValue({
             provider: 'fireworks', source: 'Fireworks AI list price', note: null,
@@ -1778,8 +1807,24 @@ describe('SetupScreen: cloud', () => {
         fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'fw-key' } });
         fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
         await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith('fireworks.m2'));
-        // Moving on says the key worked and which model answers.
-        expect(await screen.findByText('Key accepted. Answers will come from m2.')).toBeInTheDocument();
+        expect(await screen.findByText('Connected to Fireworks AI · using m2')).toBeInTheDocument();
+        // Nothing starts on its own: only Continue starts the run.
+        expect(mockedApi.startSetup).not.toHaveBeenCalled();
+        expect(screen.getByRole('button', { name: 'Back' })).toBeEnabled();
+        clickContinue();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
+    });
+
+    it('switches the model after connecting, from a plain list', async () => {
+        connects('fireworks');
+        await open();
+        await toKey();
+        fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'fw-key' } });
+        fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+        await screen.findByText('Connected to Fireworks AI · using m1');
+        fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'fireworks.m2' } });
+        await waitFor(() => expect(mockedApi.selectModel).toHaveBeenLastCalledWith('fireworks.m2'));
+        expect(await screen.findByText('Connected to Fireworks AI · using m2')).toBeInTheDocument();
     });
 
     it('fails loudly when the picked model is not offered to the key', async () => {
@@ -1837,37 +1882,34 @@ describe('SetupScreen: cloud', () => {
         await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith('fireworks.m2'));
     });
 
-    it('blocks cloud setup choices under Local only without loading their prices', async () => {
-        mockedApi.listProviders.mockResolvedValue({
-            providers: [
-                { id: 'fireworks', name: 'Fireworks AI', remote: true, privacy_notice: '', blocked: true },
-                { id: 'amd', name: 'AMD LLM Gateway', remote: true, privacy_notice: '', blocked: true },
-            ],
-            active: null,
-            lemonade_error: null,
-        } as never);
+    it('blocks the cloud choices under Local only without loading their prices', async () => {
+        providers([
+            { id: 'fireworks', name: 'Fireworks AI', remote: true, privacy_notice: '', blocked: true },
+            { ...GATEWAY_UP, blocked: true },
+            { id: 'together', name: 'Together AI', remote: true, privacy_notice: '', custom: true, blocked: true },
+        ]);
         await open();
-        await toKey();
-
-        const fireworks = await screen.findByRole('radio', { name: /Fireworks AI/ });
-        const gateway = screen.getByRole('radio', { name: /AMD LLM Gateway/ });
-        expect(fireworks).toBeDisabled();
-        expect(gateway).toBeDisabled();
-        expect(fireworks).toHaveTextContent('Blocked by Local only. Turn it off in Settings to use cloud models.');
-        expect(screen.getByRole('alert')).toHaveTextContent('Blocked by Local only. Turn it off in Settings to use cloud models.');
-        expect(screen.getByRole('button', { name: /Test and connect/ })).toBeDisabled();
+        await waitFor(() => expect(screen.getByRole('radio', { name: 'Use a cloud model' })).toBeDisabled());
+        expect(screen.getByRole('region', { name: 'Cloud model' })).toHaveTextContent('Blocked by Local only. Turn it off in Settings to use cloud models.');
+        expect(screen.queryByRole('radio', { name: 'Use the AMD LLM Gateway' })).toBeNull();
         expect(mockedApi.getCloudPrices).not.toHaveBeenCalled();
     });
 
+    it('keeps the cloud card open while one added provider is still allowed', async () => {
+        providers([
+            { id: 'fireworks', name: 'Fireworks AI', remote: true, privacy_notice: '', blocked: true },
+            { id: 'together', name: 'Together AI', remote: true, privacy_notice: '', custom: true },
+        ]);
+        await open();
+        await act(async () => {});
+        expect(screen.getByRole('radio', { name: 'Use a cloud model' })).toBeEnabled();
+    });
+
     it('says a key was found in the environment, by its last characters only', async () => {
-        mockedApi.listProviders.mockResolvedValue({
-            providers: [{
-                id: 'fireworks', name: 'Fireworks AI', remote: true, privacy_notice: '',
-                key_source: 'environment', key_hint: '0000', env_var: 'FIREWORKS_API_KEY',
-            }],
-            active: null,
-            lemonade_error: null,
-        } as unknown as Awaited<ReturnType<typeof api.listProviders>>);
+        providers([{
+            id: 'fireworks', name: 'Fireworks AI', remote: true, privacy_notice: '',
+            key_source: 'environment', key_hint: '0000', env_var: 'FIREWORKS_API_KEY',
+        }]);
         await open();
         await toKey();
         expect(await screen.findByText(
@@ -1883,12 +1925,19 @@ describe('SetupScreen: cloud', () => {
         expect(screen.queryByText(/in your environment/)).not.toBeInTheDocument();
     });
 
-    it('swaps the steps for a guide link on the AMD gateway', async () => {
+    it('opens its own screen for the AMD gateway: no provider list, a guide link and its model', async () => {
+        providers([GATEWAY_UP]);
+        connects('amd');
         await open();
-        await toKey();
-        fireEvent.click(screen.getByRole('radio', { name: /AMD LLM Gateway/ }));
+        await toGateway();
+        expect(screen.queryByRole('radiogroup', { name: 'Cloud provider' })).toBeNull();
         expect(screen.getByRole('link', { name: 'How to get an AMD LLM Gateway key' })).toHaveAttribute('href', 'https://amd-gaia.ai/docs/guides/llm-gateway');
         expect(screen.queryByText('Get a key in about a minute')).not.toBeInTheDocument();
+        expect(screen.queryByText(/[Pp]rice/)).toBeNull();
+        fireEvent.change(screen.getByLabelText('AMD LLM Gateway API key'), { target: { value: 'gw' } });
+        fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+        expect(await screen.findByText('Connected to AMD LLM Gateway · using m1')).toBeInTheDocument();
+        expect(mockedApi.selectModel).toHaveBeenCalledWith('amd.m1');
     });
 
     it('connects the key, then downloads only the embedding model and finishes', async () => {
@@ -1897,10 +1946,12 @@ describe('SetupScreen: cloud', () => {
         await toKey();
         expect(railLabels()).toEqual(['Check this PC', 'Your setup', 'Download', 'Test', 'Ready']);
         fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'fw-key' } });
-        expect(mockedApi.startSetup).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
         await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith('fireworks.m1'));
-        expect(mockedApi.connectProviderWaitingForOs).toHaveBeenCalledWith('fireworks', { api_key: 'fw-key' }, expect.any(Function), expect.any(Function));
+        expect(mockedApi.connectProviderWaitingForOs).toHaveBeenCalledWith('fireworks', { api_key: 'fw-key' }, expect.any(Function), expect.any(Function), expect.any(AbortSignal));
+        expect(mockedApi.listProviderModels).toHaveBeenCalledWith('fireworks', expect.any(AbortSignal));
+        expect(mockedApi.startSetup).not.toHaveBeenCalled();
+        clickContinue();
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledWith(true, false, expect.objectContaining({ extraModels: [] })));
         expect(mockedApi.chooseSetupChatModel).not.toHaveBeenCalled();
         expect(mockedApi.skipSetupModel).not.toHaveBeenCalled();
@@ -1909,12 +1960,35 @@ describe('SetupScreen: cloud', () => {
         expect(localStorage.getItem('gaia-setup-choice')).toBe('fireworks');
     });
 
+    it('shows each stage while connecting, and Cancel puts the form back with no error', async () => {
+        let seen: AbortSignal | undefined;
+        mockedApi.connectProviderWaitingForOs.mockImplementation((_p, _b, _w, _s, signal) => {
+            seen = signal;
+            return new Promise(() => {});
+        });
+        await open();
+        await toKey();
+        fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'fw-key' } });
+        fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+        expect(await screen.findByText('Testing your key…')).toHaveAttribute('role', 'status');
+        expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+        expect(screen.getByRole('radio', { name: /Venice/ })).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(seen?.aborted).toBe(true);
+        expect(await screen.findByRole('button', { name: 'Back' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: /Test and connect/ })).toBeEnabled();
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.queryByText('Testing your key…')).toBeNull();
+        expect(mockedApi.startSetup).not.toHaveBeenCalled();
+    });
+
     it('shows why the key failed and downloads nothing', async () => {
         mockedApi.connectProviderWaitingForOs.mockRejectedValue(new Error('Fireworks rejected this key.'));
         await open();
         await toKey();
         fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
         expect(await screen.findByRole('alert')).toHaveTextContent('Fireworks rejected this key.');
+        expect(screen.getByRole('button', { name: 'Back' })).toBeEnabled();
         expect(mockedApi.startSetup).not.toHaveBeenCalled();
     });
 
@@ -1947,56 +2021,131 @@ describe('SetupScreen: cloud', () => {
         fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
         expect(await screen.findByText(/Look for a system dialog/)).toHaveAttribute('role', 'status');
         expect(screen.getByRole('button', { name: /Test and connect/ })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
     });
 
-    it("on the user's own Lemonade, connects with no key and says their server is left alone", async () => {
-        mockedApi.getLemonadeTarget.mockResolvedValue({
-            ...TARGET, mode: 'external', saved_mode: 'external', source: 'config',
-            base_url: FOUND.url, saved_base_url: FOUND.url, offer: false,
-        });
-        connects('amd');
+    it('adds Venice from the list with its key, then connects it', async () => {
+        connects('venice');
+        addProvider.mockResolvedValue({ id: 'venice', name: 'Venice', remote: true, privacy_notice: '', custom: true } as never);
         await open();
         await toKey();
-        fireEvent.click(screen.getByRole('radio', { name: /AMD LLM Gateway/ }));
-        expect(await screen.findByText(/asks before adding it/)).toBeInTheDocument();
-        expect(screen.queryByLabelText(/API key/)).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('radio', { name: /Venice/ }));
+        expect(screen.queryByRole('radiogroup', { name: 'The model GAIA uses' })).toBeNull();
+        fireEvent.change(screen.getByLabelText('Venice API key'), { target: { value: 'v-key' } });
         fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
-        await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith('amd.m1'));
-        expect(mockedApi.connectProviderWaitingForOs).toHaveBeenCalledWith('amd', { api_key: undefined }, expect.any(Function), expect.any(Function));
+        expect(await screen.findByText('Connected to Venice · using venice.m1')).toBeInTheDocument();
+        expect(addProvider).toHaveBeenCalledWith(
+            expect.objectContaining({ name: 'Venice', base_url: 'https://api.venice.ai/api/v1', api_key: 'v-key' }),
+            expect.any(AbortSignal),
+        );
+        expect(addProvider.mock.calls[0][0]).not.toHaveProperty('allow_server_change', true);
+        expect(mockedApi.connectProviderWaitingForOs).not.toHaveBeenCalled();
     });
 
-    it("on the user's own Lemonade without the provider, asks before adding it, then sends the key", async () => {
-        mockedApi.getLemonadeTarget.mockResolvedValue({
-            ...TARGET, mode: 'external', saved_mode: 'external', source: 'config',
-            base_url: FOUND.url, saved_base_url: FOUND.url, offer: false,
-        });
+    it('adds another OpenAI-compatible API by name and address', async () => {
+        connects('openrouter');
+        addProvider.mockResolvedValue({ id: 'openrouter', name: 'OpenRouter', remote: true, privacy_notice: '', custom: true } as never);
+        await open();
+        await toKey();
+        fireEvent.click(screen.getByRole('radio', { name: 'Another OpenAI-compatible API' }));
+        const connect = screen.getByRole('button', { name: /Test and connect/ });
+        expect(connect).toBeDisabled();
+        fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'OpenRouter' } });
+        fireEvent.change(screen.getByLabelText('API address'), { target: { value: 'https://openrouter.ai/api/v1' } });
+        fireEvent.change(screen.getByLabelText('OpenRouter API key'), { target: { value: 'or-key' } });
+        expect(connect).toBeEnabled();
+        fireEvent.click(connect);
+        expect(await screen.findByText('Connected to OpenRouter · using openrouter.m1')).toBeInTheDocument();
+        expect(addProvider).toHaveBeenCalledWith(
+            expect.objectContaining({ name: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', api_key: 'or-key' }),
+            expect.any(AbortSignal),
+        );
+    });
+
+    it("on the user's own Lemonade, asks before adding a provider there, then adds it with the yes", async () => {
+        USERS_SERVER();
+        connects('venice');
+        const ask = "Your Lemonade Server at http://localhost:13305/api/v1 doesn't have Venice set up.";
+        addProvider
+            .mockRejectedValueOnce(new api.ApiError(ask, 409, ask, 'users_server_ask', [], { status: 'users_server_ask', message: ask }))
+            .mockResolvedValue({ id: 'venice', name: 'Venice', remote: true, privacy_notice: '', custom: true } as never);
+        await open();
+        await toKey();
+        fireEvent.click(screen.getByRole('radio', { name: /Venice/ }));
+        fireEvent.change(screen.getByLabelText('Venice API key'), { target: { value: 'v-key' } });
+        fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+        expect(await screen.findByText("Your Lemonade Server doesn't have Venice yet. Add it there?")).toBeInTheDocument();
+        expect(screen.queryByRole('alert')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Add to my server' }));
+        expect(await screen.findByText('Connected to Venice · using venice.m1')).toBeInTheDocument();
+        expect(addProvider).toHaveBeenLastCalledWith(
+            expect.objectContaining({ name: 'Venice', api_key: 'v-key', allow_server_change: true }),
+            expect.any(AbortSignal),
+        );
+    });
+
+    it("on the user's own Lemonade that has the gateway, connects with no key", async () => {
+        USERS_SERVER();
+        providers([{ ...GATEWAY_UP, registered: true, models_discovered: true, key_source: 'lemonade' }]);
+        connects('amd');
+        await open();
+        await toGateway();
+        expect(await screen.findByText('AMD LLM Gateway is already set up on your Lemonade Server.')).toBeInTheDocument();
+        expect(screen.queryByLabelText(/API key/)).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /^ ?Connect$/ }));
+        await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith('amd.m1'));
+        expect(mockedApi.connectProviderWaitingForOs).toHaveBeenCalledWith('amd', { api_key: undefined }, expect.any(Function), expect.any(Function), expect.any(AbortSignal));
+    });
+
+    it("on the user's own Lemonade without the gateway, asks before adding it, then sends the key", async () => {
+        USERS_SERVER();
+        providers([GATEWAY_UP]);
         connects('amd');
         const ask = "Your Lemonade Server at http://localhost:13305/api/v1 doesn't have AMD LLM Gateway set up.";
         mockedApi.connectProviderWaitingForOs.mockRejectedValueOnce(
             new api.ApiError(ask, 409, ask, 'users_server_ask', [], { status: 'users_server_ask', message: ask }),
         );
         await open();
-        await toKey();
-        fireEvent.click(screen.getByRole('radio', { name: /AMD LLM Gateway/ }));
-        fireEvent.click(await screen.findByRole('button', { name: /Test and connect/ }));
-        expect(await screen.findByText(/doesn't have AMD LLM Gateway set up/)).toBeInTheDocument();
-        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        await toGateway();
         fireEvent.change(screen.getByLabelText(/API key/), { target: { value: 'gw-secret' } });
+        fireEvent.click(await screen.findByRole('button', { name: /Test and connect/ }));
+        expect(await screen.findByText("Your Lemonade Server doesn't have AMD LLM Gateway yet. Add it there?")).toBeInTheDocument();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        // The server's own words wait behind Details.
+        expect(screen.getByText(/doesn't have AMD LLM Gateway set up/).closest('details')).not.toHaveAttribute('open');
         fireEvent.click(screen.getByRole('button', { name: /Add to my server/ }));
         await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith('amd.m1'));
         expect(mockedApi.connectProviderWaitingForOs).toHaveBeenLastCalledWith(
-            'amd', { api_key: 'gw-secret', allow_server_change: true }, expect.any(Function), expect.any(Function),
+            'amd', { api_key: 'gw-secret', allow_server_change: true }, expect.any(Function), expect.any(Function), expect.any(AbortSignal),
         );
     });
 
-    it('keeps the gateway choice after a reload and lets the user switch provider', async () => {
-        localStorage.setItem('gaia-setup-choice', 'amd');
+    it('keeps an added provider picked after a reload', async () => {
+        localStorage.setItem('gaia-setup-choice', 'venice');
+        providers([
+            { id: 'fireworks', name: 'Fireworks AI', remote: true, privacy_notice: '' },
+            { id: 'venice', name: 'Venice', remote: true, privacy_notice: '', custom: true, key_source: 'stored' },
+        ]);
         await open();
         await toKey();
-        expect(screen.getByRole('radio', { name: /AMD LLM Gateway/ })).toHaveAttribute('aria-checked', 'true');
+        await waitFor(() => expect(screen.getByRole('radio', { name: /Venice/ })).toHaveAttribute('aria-checked', 'true'));
         fireEvent.click(screen.getByRole('radio', { name: /Fireworks AI/ }));
-        expect(screen.getByRole('radio', { name: /Fireworks AI/ })).toHaveAttribute('aria-checked', 'true');
         expect(localStorage.getItem('gaia-setup-choice')).toBe('fireworks');
+    });
+
+    it('goes from the checks straight to the connect screen of an added provider already in use', async () => {
+        providers([{ id: 'venice', name: 'Venice', remote: true, privacy_notice: '', custom: true, key_source: 'stored' }]);
+        const active = { provider: 'venice', model: 'venice.m1', label: 'm1', remote: true, is_default: false };
+        mockedApi.getActiveModel.mockResolvedValue(active as never);
+        useModelStore.setState({ active: active as never });
+        renderSetup();
+        await waitFor(() => {
+            if (screen.queryByRole('heading', { name: 'Connect a cloud provider' })) return;
+            const go = screen.queryByRole('button', { name: 'Continue' });
+            if (go) fireEvent.click(go);
+            throw new Error('not on the connect screen yet');
+        }, { timeout: 4000 });
+        await waitFor(() => expect(screen.getByRole('radio', { name: /Venice/ })).toHaveAttribute('aria-checked', 'true'));
     });
 
     // Product bug: the connected key lives in component state, so a reload mid-run strands the user on Download.
@@ -2288,95 +2437,99 @@ describe("SetupScreen: the user's server isn't answering", () => {
 });
 
 describe('SetupScreen: an unreachable AMD gateway (#5604)', () => {
-    const gateway = (reachable: boolean) => ({
+    const gateway = (reachable: boolean | null, extra: Record<string, unknown> = {}) => ({
         providers: [{
-            id: 'amd' as const, name: 'AMD LLM Gateway', remote: true, privacy_notice: '',
-            network: { reachable, detail: reachable ? null : "Can't reach llm-api.amd.com. It needs AMD's network or VPN" },
+            id: 'amd' as const, name: 'AMD LLM Gateway', remote: true, privacy_notice: '', ...extra,
+            ...(reachable === null ? {} : { network: { reachable, detail: reachable ? null : "Can't reach llm-api.amd.com. It needs AMD's network or VPN" } }),
         }],
         active: { provider: 'local' as const, model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma', remote: false, is_default: true },
         lemonade_error: null,
-    });
-    const amd = () => screen.getByRole('radio', { name: /AMD LLM Gateway/ });
+    }) as never;
+    const inUse = () => useModelStore.setState({ active: { provider: 'amd', model: 'amd.m1', label: 'm1', remote: true, is_default: false } as never });
+    const gatewayCard = () => screen.queryByRole('radio', { name: 'Use the AMD LLM Gateway' });
 
-    it("hides the gateway from a PC that can't reach it, so only AMD's network sees it", async () => {
-        mockedApi.listProviders.mockResolvedValue(gateway(false));
-        await open();
-        await toKey();
-        await waitFor(() => expect(screen.queryByRole('radio', { name: /AMD LLM Gateway/ })).toBeNull());
-        expect(screen.queryByRole('button', { name: 'Check the AMD gateway again' })).toBeNull();
-        expect(screen.getByRole('radio', { name: /Fireworks AI/ })).toBeEnabled();
-    });
+    /** The checks hand over to the gateway's screen when chat already runs on it. */
+    const toGatewayScreen = () => waitFor(() => {
+        if (screen.queryByRole('heading', { name: 'Connect the AMD LLM Gateway' })) return;
+        const go = screen.queryByRole('button', { name: 'Continue' });
+        if (go) fireEvent.click(go);
+        throw new Error('not on the gateway screen yet');
+    }, { timeout: 4000 });
 
-    it("greys out a gateway the user chose before and says it needs AMD's network", async () => {
+    it.each([[false], [null]])("leaves the gateway out of setup when it isn't known to answer (reachable: %s)", async (reachable) => {
         localStorage.setItem('gaia-setup-choice', 'amd');
-        mockedApi.listProviders.mockResolvedValue(gateway(false));
-        await open();
-        await toKey();
-        await waitFor(() => expect(amd()).toBeDisabled());
-        expect(amd()).toHaveTextContent("Unavailable: needs AMD's network or VPN.");
-    });
-
-    it('enables the gateway after Check again, once it answers', async () => {
-        localStorage.setItem('gaia-setup-choice', 'amd');
-        mockedApi.listProviders.mockResolvedValue(gateway(false));
-        await open();
-        await toKey();
-        await waitFor(() => expect(amd()).toBeDisabled());
-        mockedApi.listProviders.mockResolvedValue(gateway(true));
-        fireEvent.click(screen.getByRole('button', { name: 'Check the AMD gateway again' }));
-        await waitFor(() => expect(amd()).toBeEnabled());
-        expect(amd()).not.toHaveTextContent('Unavailable');
-        expect(screen.queryByRole('button', { name: 'Check the AMD gateway again' })).not.toBeInTheDocument();
-    });
-
-    it('refuses to connect on a saved gateway choice while there is no network, then allows it', async () => {
-        localStorage.setItem('gaia-setup-choice', 'amd');
-        mockedApi.listProviders.mockResolvedValue(gateway(false));
-        await open();
-        await toKey();
-        const connect = screen.getByRole('button', { name: /Test and connect/ });
-        await waitFor(() => expect(connect).toBeDisabled());
-        mockedApi.listProviders.mockResolvedValue(gateway(true));
-        fireEvent.click(screen.getByRole('button', { name: 'Check the AMD gateway again' }));
-        await waitFor(() => expect(connect).toBeEnabled());
-    });
-
-    it("offers the gateway as its own choice on AMD's network, and Continue picks it", async () => {
-        mockedApi.listProviders.mockResolvedValue(gateway(true));
-        await open();
-        const card = await screen.findByRole('radio', { name: 'Use the AMD LLM Gateway' });
-        fireEvent.click(card);
-        clickContinue();
-        await screen.findByRole('heading', { name: 'Connect a cloud provider' });
-        expect(amd()).toBeChecked();
-    });
-
-    it("leaves the gateway out of the plan step off AMD's network, and Cloud means a third party", async () => {
-        localStorage.setItem('gaia-setup-choice', 'amd');
-        mockedApi.listProviders.mockResolvedValue(gateway(false));
+        mockedApi.listProviders.mockResolvedValue(gateway(reachable));
         await open();
         await act(async () => {});
-        expect(screen.queryByRole('radio', { name: 'Use the AMD LLM Gateway' })).toBeNull();
-        expect(screen.getByRole('radio', { name: 'Use a cloud model' })).toBeInTheDocument();
+        expect(gatewayCard()).toBeNull();
+        await toKey();
+        expect(screen.queryByRole('radio', { name: /AMD LLM Gateway/ })).toBeNull();
+        expect(screen.getByRole('radio', { name: /Fireworks AI/ })).toHaveAttribute('aria-checked', 'true');
     });
 
-    it('keeps the cloud choice for third-party providers when the gateway has its own card', async () => {
+    it("offers the gateway as its own choice on AMD's network, and Continue opens its screen", async () => {
+        mockedApi.listProviders.mockResolvedValue(gateway(true));
+        await open();
+        fireEvent.click(await screen.findByRole('radio', { name: 'Use the AMD LLM Gateway' }));
+        clickContinue();
+        expect(await screen.findByRole('heading', { name: 'Connect the AMD LLM Gateway' })).toBeInTheDocument();
+        expect(screen.queryByRole('radiogroup', { name: 'Cloud provider' })).toBeNull();
+    });
+
+    it('keeps the cloud card for third-party providers when the gateway has its own', async () => {
         localStorage.setItem('gaia-setup-choice', 'amd');
         mockedApi.listProviders.mockResolvedValue(gateway(true));
         await open();
         await screen.findByRole('radio', { name: 'Use the AMD LLM Gateway' });
         await toKey();
-        expect(amd()).not.toBeChecked();
+        expect(screen.queryByRole('radio', { name: /AMD LLM Gateway/ })).toBeNull();
+    });
+
+    it("says a gateway in use needs AMD's network, and refuses to connect until Check again finds it", async () => {
+        inUse();
+        mockedApi.listProviders.mockResolvedValue(gateway(false));
+        renderSetup();
+        await toGatewayScreen();
+        expect(await screen.findByText(/Unavailable: needs AMD's network or VPN\./)).toBeInTheDocument();
+        const connect = screen.getByRole('button', { name: /Test and connect/ });
+        expect(connect).toBeDisabled();
+        mockedApi.listProviders.mockResolvedValue(gateway(true));
+        fireEvent.click(screen.getByRole('button', { name: 'Check the AMD gateway again' }));
+        await waitFor(() => expect(connect).toBeEnabled());
+        expect(screen.queryByText(/Unavailable/)).toBeNull();
     });
 
     it('keeps the gateway unavailable when Check again still finds no network', async () => {
-        localStorage.setItem('gaia-setup-choice', 'amd');
+        inUse();
         mockedApi.listProviders.mockResolvedValue(gateway(false));
-        await open();
-        await toKey();
-        await waitFor(() => expect(amd()).toBeDisabled());
+        renderSetup();
+        await toGatewayScreen();
+        await screen.findByText(/Unavailable/);
+        const calls = mockedApi.listProviders.mock.calls.length;
         fireEvent.click(screen.getByRole('button', { name: 'Check the AMD gateway again' }));
-        await waitFor(() => expect(mockedApi.listProviders).toHaveBeenCalledTimes(2));
-        expect(amd()).toBeDisabled();
+        await waitFor(() => expect(mockedApi.listProviders.mock.calls.length).toBeGreaterThan(calls));
+        expect(screen.getByRole('button', { name: /Test and connect/ })).toBeDisabled();
+    });
+
+    it.each([
+        [{}, 'Needs your gateway key.'],
+        [{ key_source: 'stored' }, 'Uses your saved key.'],
+    ])('says on the gateway card what it needs (%o)', async (extra, line) => {
+        mockedApi.listProviders.mockResolvedValue(gateway(true, extra));
+        await open();
+        const card = (await screen.findByRole('radio', { name: 'Use the AMD LLM Gateway' })).closest('section') as HTMLElement;
+        expect(card).toHaveTextContent(line);
+    });
+
+    it("says the gateway card is set up already on the user's own Lemonade that has it", async () => {
+        mockedApi.getLemonadeTarget.mockResolvedValue({
+            ...TARGET, mode: 'external', saved_mode: 'external', source: 'config',
+            base_url: FOUND.url, saved_base_url: FOUND.url, offer: false,
+        });
+        mockedApi.listProviders.mockResolvedValue(gateway(true, { registered: true, models_discovered: true, key_source: 'lemonade' }));
+        await open();
+        const card = (await screen.findByRole('radio', { name: 'Use the AMD LLM Gateway' })).closest('section') as HTMLElement;
+        await waitFor(() => expect(card).toHaveTextContent('Already set up on your Lemonade Server.'));
+        expect(card).not.toHaveTextContent('Needs your gateway key.');
     });
 });

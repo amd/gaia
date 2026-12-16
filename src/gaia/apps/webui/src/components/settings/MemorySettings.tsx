@@ -56,8 +56,8 @@ export function MemorySettings() {
             {isFastAgent && (
                 <div className="settings-notice" role="status">
                     <p>{t('settings.memory.fastAgentNotice')}</p>
-                    <button type="button" className="btn-secondary" onClick={() => openSettings('model')}>
-                        {t.compose((say) => say('mem.store.change', { tab: say('settings.section.model') }))}
+                    <button type="button" className="btn-secondary" onClick={() => openSettings('agent')}>
+                        {t.compose((say) => say('mem.store.change', { tab: say('settings.section.agent') }))}
                     </button>
                 </div>
             )}

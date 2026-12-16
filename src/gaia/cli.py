@@ -7277,10 +7277,10 @@ def handle_config_command(args):
         _set_run_mode(args.value, config_file)
         return
 
-    if action == "set" and args.key == "run_profiles":
+    if action == "set" and args.key in ("run_profiles", "remote_profiles"):
         print(
-            "❌ run_profiles holds each run mode's chat model. Change it in the "
-            "Agent UI under Settings › Run mode, or edit config.json by hand.",
+            f"❌ {args.key} holds each run mode's chat model. Change it in the "
+            "Agent UI under Settings › Model provider, or edit config.json by hand.",
             file=sys.stderr,
         )
         sys.exit(1)

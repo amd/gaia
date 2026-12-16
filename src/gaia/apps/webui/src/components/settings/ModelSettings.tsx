@@ -16,9 +16,8 @@ import { AddCloudProvider } from './AddCloudProvider';
 import { AddCustomModel } from './AddCustomModel';
 import { ErrorNotice, isServerDown } from './ErrorNotice';
 import { LocalModelsSections } from './LocalModelsSections';
-import { ModelInUse } from './ModelInUse';
 import { ModelRow } from './ModelRow';
-import { AgentChoice } from '../setup/AgentChoice';
+import { RunModeSettings } from './RunModeSettings';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { isDownloading } from '../modelMeta';
@@ -71,7 +70,6 @@ export function ModelSettings() {
     const carriedNotice = useRef<{ ok: boolean; text: string } | null>(null);
     const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
     const [justAdded, setJustAdded] = useState(false);
-    const [inUseRow, setInUseRow] = useState<ProviderModel | null>(null);
     const [downloadsSlot, setDownloadsSlot] = useState<HTMLDivElement | null>(null);
 
     // A connect waiting on an OS prompt stops once the user picks another provider or leaves.
@@ -300,26 +298,15 @@ export function ModelSettings() {
         return setVisibleInterval(() => { void loadModels('local', true); }, DOWNLOAD_POLL_MS);
     }, [anyDownloading, chosen, loadModels]);
 
-    // Keeps the in-use model's device and size on screen while another provider's tab is open.
-    const activeModel = active?.model;
-    const listedInUse = models?.find((m) => sameModelId(activeModel, m.id));
-    useEffect(() => {
-        if (listedInUse) setInUseRow(listedInUse);
-    }, [listedInUse]);
-
     const { filtered, visibleRunnable, onThisPc, toDownload, unavailable, collapsed: fireworksCollapsed, hiddenCount } = useMemo(
         () => groupModels(models, { query, provider: chosen, showAll: showAllFireworksModels, activeModel: active?.model }),
         [models, query, chosen, showAllFireworksModels, active?.model],
     );
-    const inCollapsedView = (m: ProviderModel) => m.rank !== null || m.id === active?.model;
     const labels = distinctModelLabels(models ?? []);
     const searching = !!query.trim();
     const isCurrent = (m: ProviderModel) => sameModelId(active?.model, m.id);
     const local = provider?.id === 'local';
-    const readyModels = (models ?? []).filter((m) => m.available !== false && m.downloaded);
-    const ranked = readyModels.filter(inCollapsedView);
     const removing = confirmRemove ? (models ?? []).find((m) => m.id === confirmRemove) ?? null : null;
-    const switchChoices = chosen === 'fireworks' && ranked.some((m) => m.rank !== null) ? ranked : readyModels;
 
     const renderRow = (m: ProviderModel) => (
         <ModelRow
@@ -340,16 +327,7 @@ export function ModelSettings() {
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.model')}</h2>
 
-            <AgentChoice inSettings />
-
-            <ModelInUse
-                row={listedInUse ?? (sameModelId(inUseRow?.id, active?.model) ? inUseRow : null)}
-                providerName={active?.provider_name ?? null}
-                choices={connected ? switchChoices : []}
-                labels={labels}
-                disabled={busy !== null}
-                onSwitch={(model) => void use(model)}
-            />
+            <RunModeSettings />
 
             <RadioGroup className="provider-tabs" aria-label={t('settings.model.whereRuns')}>
                 {(providers ?? [{ id: 'local', name: 'Local', remote: false } as ProviderInfo]).map((p) => (
@@ -620,7 +598,7 @@ export function ModelSettings() {
                                     {t('settings.model.showAll')}
                                 </button>
                             )}
-                            {chosen === 'fireworks' && showAllFireworksModels && !searching && (
+                            {!local && showAllFireworksModels && !searching && (models ?? []).some((m) => m.rank !== null) && (
                                 <button
                                     type="button"
                                     className="btn-secondary"
@@ -645,7 +623,7 @@ export function ModelSettings() {
 
                     {local && connected && <LocalModelsSections downloadsSlot={downloadsSlot} />}
 
-                    {provider.remote && <SpendingLimit />}
+                    {provider.remote && provider.id !== 'amd' && <SpendingLimit />}
                 </section>
             )}
             {removing && (

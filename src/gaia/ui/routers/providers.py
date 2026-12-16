@@ -249,7 +249,7 @@ def _cloud_error(
         if not install and isinstance(message, str) and "is not installed" in message:
             return ProviderError(
                 f"Lemonade has no cloud provider registered for {name}, so it "
-                "cannot accept a key yet. Open Settings > Agent & model and connect it "
+                "cannot accept a key yet. Open Settings > Model provider and connect it "
                 "again, then try again.",
                 409,
             )
@@ -1745,8 +1745,6 @@ def connect_provider(
         )
     # A new key gets its own settle window.
     _key_settle_started.pop(provider, None)
-    from gaia.llm.cloud_keys import CloudKeyError, ensure_authenticated, remember_key
-
     _known(provider)
     if provider == LOCAL:
         raise HTTPException(status_code=422, detail="Local models need no connection.")
@@ -1782,10 +1780,23 @@ def connect_provider(
             ) from e
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e)) from e
+    granted = False
     if _uses_users_server():
-        settled = _connect_on_users_server(provider, body.allow_server_change)
+        settled, granted = _connect_on_users_server(provider, body.allow_server_change)
         if settled is not None:
             return settled
+    try:
+        return _connect_here(provider, body, key)
+    except Exception:  # pylint: disable=broad-exception-caught  # re-raised below
+        # A yes counts only once the provider works on their server.
+        _forget_consent(provider, granted)
+        raise
+
+
+def _connect_here(provider: str, body: ConnectRequest, key: str) -> Dict[str, Any]:
+    """Register *provider* on the Lemonade GAIA may set up, hand it the key, and check it."""
+    from gaia.llm.cloud_keys import CloudKeyError, ensure_authenticated, remember_key
+
     try:
         _require_loopback(_base_url())
         if key and _known_models_active(provider):
@@ -1963,40 +1974,55 @@ USERS_SERVER_ASK = "users_server_ask"
 
 def _connect_on_users_server(
     provider: str, allow_change: bool
-) -> Optional[Dict[str, Any]]:
-    """Connect on the user's own server; None means set it up as on GAIA's own.
+) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """Connect on the user's own server.
 
-    Without the user's yes, the provider is used as their server has it and a
-    typed key goes nowhere; a missing provider gets a question, not a change.
+    Returns ``(view, granted)``: a view when their server already serves the
+    provider, else None to set it up as on GAIA's own; ``granted`` is True when
+    this call saved the user's yes, which the caller takes back if the connect
+    fails. Without the yes, a missing provider gets a question, not a change.
     """
     from gaia.llm.cloud_keys import provider_usable, users_server_ask_message
-    from gaia.llm.lemonade_choice import (
-        allow_provider_on_users_server,
-        provider_allowed_on_users_server,
-    )
+    from gaia.llm.lemonade_choice import provider_allowed_on_users_server
 
     if provider_allowed_on_users_server(provider):
-        return None
+        return None, False
     try:
         entry = _cloud_entry(provider)
     except ProviderError as e:
         _raise(e)
-    if not provider_usable(entry):
-        if allow_change:
-            allow_provider_on_users_server(provider)
-            return None
+    if provider_usable(entry):
+        return (
+            {
+                **_provider_view(provider, entry),
+                "remembered": False,
+                "remember_error": None,
+            },
+            False,
+        )
+    return None, _ask_or_allow(
+        provider, allow_change, users_server_ask_message(_base_url(), provider)
+    )
+
+
+def _ask_or_allow(provider: str, allow_change: bool, question: str) -> bool:
+    """Ask before changing the user's server; on their yes, save it and return True.
+
+    A server GAIA can't hand a key to (another PC) is refused before the question.
+    """
+    from gaia.llm.lemonade_choice import allow_provider_on_users_server
+
+    try:
+        _require_loopback(_base_url())
+    except ProviderError as e:
+        _raise(e)
+    if not allow_change:
         raise HTTPException(
             status_code=409,
-            detail={
-                "status": USERS_SERVER_ASK,
-                "message": users_server_ask_message(_base_url(), provider),
-            },
+            detail={"status": USERS_SERVER_ASK, "message": question},
         )
-    return {
-        **_provider_view(provider, entry),
-        "remembered": False,
-        "remember_error": None,
-    }
+    allow_provider_on_users_server(provider)
+    return True
 
 
 @router.delete(
@@ -2039,6 +2065,8 @@ class AddProviderRequest(BaseModel):
     api_key: str
     auth_header_name: Optional[str] = None
     auth_header_prefix: Optional[str] = None
+    # The user said yes to setting the provider up on their own Lemonade Server.
+    allow_server_change: bool = False
 
 
 @router.post("/api/providers", dependencies=[Depends(require_ui_header)])
@@ -2081,26 +2109,19 @@ def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
                 "another name, or remove that one first."
             ),
         )
-    if _uses_users_server():
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"GAIA is using your own Lemonade Server at {_base_url()}, and does "
-                "not change its setup, so it can't add providers to it. Add "
-                f"{entry['name']} on that server yourself, or switch GAIA back to "
-                "its own model server under Settings > Agent & model."
-            ),
-        )
+    consented = _consent_to_add_on_users_server(entry, body.allow_server_change)
     try:
         cloud_providers.save(entry)
     except cloud_providers.CloudProviderError as e:
+        _forget_consent(entry["id"], consented)
         raise HTTPException(status_code=409, detail=str(e)) from e
     except GaiaConfigError as e:
+        _forget_consent(entry["id"], consented)
         raise HTTPException(status_code=500, detail=str(e)) from e
     try:
         return connect_provider(entry["id"], ConnectRequest(api_key=key), request)
     except HTTPException as e:
-        left = _undo_add(entry["id"])
+        left = _undo_add(entry["id"], consented)
         if left:
             raise HTTPException(
                 status_code=e.status_code, detail=f"{e.detail} {left}"
@@ -2108,11 +2129,32 @@ def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
         raise
     except Exception:  # pylint: disable=broad-exception-caught  # re-raised below
         # Not an answer the route words itself: take the provider back, then let it surface.
-        _undo_add(entry["id"])
+        _undo_add(entry["id"], consented)
         raise
 
 
-def _undo_add(provider: str) -> Optional[str]:
+def _consent_to_add_on_users_server(entry: Dict[str, Any], allow_change: bool) -> bool:
+    """On the user's own server, ask before adding; True when this add saved their yes."""
+    from gaia.llm.cloud_keys import users_server_ask_message
+    from gaia.llm.lemonade_choice import provider_allowed_on_users_server
+
+    if not _uses_users_server() or provider_allowed_on_users_server(entry["id"]):
+        return False
+    return _ask_or_allow(
+        entry["id"],
+        allow_change,
+        users_server_ask_message(_base_url(), entry["id"], entry["name"]),
+    )
+
+
+def _forget_consent(provider: str, consented: bool) -> None:
+    from gaia.llm.lemonade_choice import forget_provider_on_users_server
+
+    if consented:
+        forget_provider_on_users_server(provider)
+
+
+def _undo_add(provider: str, consented: bool = False) -> Optional[str]:
     """Take back a provider whose connection failed.
 
     Each step runs on its own, so one failure doesn't leave the rest behind.
@@ -2137,6 +2179,11 @@ def _undo_add(provider: str) -> Optional[str]:
         ("its registration in Lemonade", lambda: _unregister(provider)),
         ("its saved key", lambda: _forget_saved_key(provider)),
         ("its entry in config.json", lambda: forget(provider)),
+        # Last: the registration above needs this yes to reach the user's server.
+        (
+            "your permission to set it up on your Lemonade Server",
+            lambda: _forget_consent(provider, consented),
+        ),
     ):
         try:
             step()
@@ -2147,13 +2194,18 @@ def _undo_add(provider: str) -> Optional[str]:
         return None
     return (
         f"GAIA could not remove {', '.join(left)}; remove the provider under "
-        "Settings > Agent & model."
+        "Settings > Model provider."
     )
 
 
 def _unregister(provider: str) -> None:
-    """Drop *provider* and its key from GAIA's own Lemonade; the user's server is left alone."""
-    if _uses_users_server():
+    """Drop *provider* and its key from Lemonade.
+
+    The user's own server is left alone unless they let GAIA set *provider* up there.
+    """
+    from gaia.llm.lemonade_choice import provider_allowed_on_users_server
+
+    if _uses_users_server() and not provider_allowed_on_users_server(provider):
         return
     status, body = _lemonade("DELETE", f"cloud/auth/{provider}")
     if status >= 400 and status != 404:
@@ -2185,6 +2237,7 @@ def remove_provider(
     from gaia.config import GaiaConfigError
     from gaia.connectors.errors import ConnectorsError
     from gaia.llm import cloud_providers
+    from gaia.llm.lemonade_choice import provider_allowed_on_users_server
 
     _known(provider)
     if not cloud_providers.is_added(provider):
@@ -2197,6 +2250,8 @@ def remove_provider(
         _unregister(provider)
         _forget_saved_key(provider)
         cleared = cloud_providers.forget(provider)
+        # A provider added again later asks again before touching the user's server.
+        _forget_consent(provider, provider_allowed_on_users_server(provider))
     except ProviderError as e:
         _raise(e)
     except ConnectorsError as e:

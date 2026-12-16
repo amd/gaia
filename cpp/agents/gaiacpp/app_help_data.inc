@@ -13,8 +13,8 @@
 constexpr SettingsTab kSettingsTabs[] = {
     {"general", "General"},
     {"setup", "Setup"},
-    {"mode", "Run mode"},
-    {"model", "Agent & model"},
+    {"agent", "Agent"},
+    {"model", "Model provider"},
     {"features", "Features"},
     {"images", "Image creation"},
     {"permissions", "Permissions"},
@@ -35,14 +35,14 @@ constexpr SettingsTab kSettingsTabs[] = {
 constexpr PlaceEntry kPlaces[] = {
     {"settings.permissions.full_access", "Settings \342\200\272 Permissions \342\200\272 Start new chats in full access", "full access|permission mode|ask mode|ask before|auto approve|always allow"},
     {"settings.privacy.local_only", "Settings \342\200\272 Privacy \342\200\272 Local only", "local only|internet access|internet|offline|block cloud|stay on this pc"},
-    {"settings.model.cloud_keys", "Settings \342\200\272 Agent & model \342\200\272 Cloud keys", "api key|cloud provider|fireworks|gateway|cloud model"},
-    {"settings.model.models", "Settings \342\200\272 Agent & model \342\200\272 Models on this PC", "download model|switch model|change model|another model|local model"},
+    {"settings.model.cloud_keys", "Settings \342\200\272 Model provider \342\200\272 Cloud keys", "api key|cloud provider|fireworks|gateway|cloud model"},
+    {"settings.model.models", "Settings \342\200\272 Model provider \342\200\272 Models on this PC", "download model|switch model|change model|another model|local model"},
     {"settings.advanced.custom_model", "Settings \342\200\272 Advanced \342\200\272 Custom model ID", "custom model|hugging face"},
     {"settings.advanced.model_server", "Settings \342\200\272 Advanced \342\200\272 Model server settings", "model server|lemonade|backend|vulkan"},
     {"settings.general", "Settings \342\200\272 General", "shortcut|color|palette|tray"},
     {"settings.setup", "Settings \342\200\272 Setup", "setup again|run setup"},
-    {"settings.mode", "Settings \342\200\272 Run mode", "run mode|where gaia runs|switch to cloud|switch to local|local or cloud"},
-    {"settings.model", "Settings \342\200\272 Agent & model", "model|context size|gaiacpp|agent program"},
+    {"settings.agent", "Settings \342\200\272 Agent", "context size|thinking level|gaiacpp|agent program"},
+    {"settings.model", "Settings \342\200\272 Model provider", "model provider|run mode|where gaia runs|switch to cloud|switch to local|local or cloud|gateway|model"},
     {"settings.features", "Settings \342\200\272 Features", "features|light mode|lightweight|use less memory"},
     {"settings.images", "Settings \342\200\272 Image creation", "image creation|image size|picture"},
     {"settings.permissions", "Settings \342\200\272 Permissions", "permission"},
@@ -189,11 +189,13 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "- **On this PC**, marked **Recommended for this PC** and already picked. Private, and works offline.\n"
          "- **Use a cloud model**. No big download, but you need an API key (a password from the provider, who charges for use), and each message goes to the provider.\n"
-         "- **Use the AMD LLM Gateway**, shown only on AMD's network or VPN. Models AMD hosts for its employees; you need your gateway key, and messages go to AMD's gateway, not a third party.\n"
+         "- **Use the AMD LLM Gateway**, shown only on AMD's network or VPN. Models AMD hosts for its employees; messages go to AMD's gateway, not a third party.\n"
          "\n"
          "Each card shows the essentials; **More about this** opens the rest.\n"
          "\n"
-         "Not sure\? Keep the model on this PC; you can change it later. Then press **Download and start**. **Customize** lets you pick the models yourself.",
+         "Not sure\? Keep the model on this PC; you can change it later. Then press **Download and start**. **Customize** lets you pick the models yourself.\n"
+         "\n"
+         "With a cloud or gateway card picked, **Continue** opens its connect screen: paste the key, press **Test and connect**, check the model it names, then press **Continue** to start setup. See Connect a cloud model.",
      "",
      ""},
     {"agent_ui",
@@ -314,8 +316,36 @@ constexpr SectionEntry kSections[] = {
          "downloaded, it also names the agent, and **Change** opens Customize at the\n"
          "agent choice), and **Use a cloud model**, which downloads no chat model, needs an API key and sends each message to the provider.\n"
          "**Download and start** takes the local setup; with the cloud or gateway card picked,\n"
-         "**Continue** opens the provider's key, with the gateway already chosen for the gateway card. Each step's main action is at the\n"
+         "**Continue** opens that card's connect screen. Each step's main action is at the\n"
          "bottom right, and the language can be changed from the first screen.",
+     "",
+     ""},
+    {"agent_ui",
+     "Getting started \342\200\272 Setup in detail \342\200\272 Connect a cloud model",
+     "The cloud and gateway cards each open their own connect screen. Nothing downloads until you press **Continue** there.",
+     "",
+     ""},
+    {"agent_ui",
+     "Getting started \342\200\272 Setup in detail \342\200\272 Connect a cloud model \342\200\272 The connect screens, in full",
+     "**Connect the AMD LLM Gateway** asks only for your gateway key, with a link to\n"
+         "how to get one. **Connect a cloud provider** lists the providers GAIA can set up:\n"
+         "Fireworks AI, any provider you already added, Venice, and **Another\n"
+         "OpenAI-compatible API**, which takes a name, the API address and the key (the\n"
+         "key header waits under **Key header**). The gateway appears only on AMD's network\n"
+         "or VPN, or when it is the model you already use; elsewhere it stays under\n"
+         "Settings.\n"
+         "\n"
+         "**Test and connect** shows each stage as it runs: testing the key, reading the\n"
+         "models, choosing the model. **Cancel** stops it and leaves the form as it was.\n"
+         "Once connected, the screen says **Connected to** the provider and the model it\n"
+         "uses, with a list to pick another model. Setup starts only when you press\n"
+         "**Continue**. For Fireworks AI the price list is the model choice, before you\n"
+         "connect.\n"
+         "\n"
+         "**Your own Lemonade Server:** when it already has the provider set up, the screen\n"
+         "says so and asks for no key. When it doesn't, GAIA asks before adding it there,\n"
+         "and adds nothing else. A yes counts for that server only; pointing GAIA at\n"
+         "another server asks again.",
      "",
      ""},
     {"agent_ui",
@@ -341,15 +371,18 @@ constexpr SectionEntry kSections[] = {
          "memory, but has fewer tools so far; **Full-featured** (`gaiapy`) has every tool\n"
          "and feature, but uses more memory and starts more slowly. On a PC with no\n"
          "gaiacpp build (an Intel Mac, Windows or Linux on ARM), Full-featured is the default.\n"
-         "**Compare the two** under the choice lists what changes on Fast and light: its\n"
-         "file changes can't be undone from the\n"
-         "chat, document search matches words and not meaning, it can't\n"
-         "transcribe audio or turn a document into speech, and the context meter shows",
+         "A custom build of GAIA, run from source, has no Fast and light to download: its\n"
+         "row says so, and Full-featured is the default until you build gaiacpp from the\n"
+         "checkout's `cpp/`, which GAIA then uses and tags **Built from this checkout**.\n"
+         "**Compare the two** under the choice lists what changes on Fast and light: its",
      "",
      ""},
     {"agent_ui",
      "Getting started \342\200\272 Setup in detail \342\200\272 Customize \342\200\272 Every choice on Customize",
-     "how full the conversation is only on a Lemonade Server that counts each request. Your pick is saved when you press **Continue**, before\n"
+     "file changes can't be undone from the\n"
+         "chat, document search matches words and not meaning, it can't\n"
+         "transcribe audio or turn a document into speech, and the context meter shows\n"
+         "how full the conversation is only on a Lemonade Server that counts each request. Your pick is saved when you press **Continue**, before\n"
          "setup's test chat, so that chat talks to the agent you chose. If gaiacpp isn't\n"
          "on the PC, the **Download** step gets it first, with its own progress bar,\n"
          "while the models wait; then it becomes the agent and the models download, and\n"
@@ -361,10 +394,10 @@ constexpr SectionEntry kSections[] = {
          "to try again or carry on with gaiapy. Where this release offers no gaiacpp, its row says\n"
          "**Not installed** and the reason is shown under it. A gaiacpp left by another\n"
          "GAIA release is tagged **Out of date**, with an **Update** button that\n"
-         "downloads this release's copy. You can switch later in Settings \342\200\272 Agent & model. The models are grouped by job, and picking\n"
+         "downloads this release's copy. You can switch later in Settings \342\200\272 Agent. The models are grouped by job, and picking\n"
          "a chat model updates the jobs that depend on it:",
      "",
-     "settings.model"},
+     "settings.agent"},
     {"agent_ui",
      "Getting started \342\200\272 Setup in detail \342\200\272 Customize \342\200\272 Every choice on Customize",
      "| Job | What you choose |\n"
@@ -430,9 +463,9 @@ constexpr SectionEntry kSections[] = {
          "names Fast and light instead of the model, shows what the agent said went wrong,\n"
          "and offers **Finish setup on Full-featured** beside **Test again**. That button saves\n"
          "gaiapy as your agent and runs the tests again on it; setup is ready only when\n"
-         "they pass. You can switch back in Settings \342\200\272 Agent & model.",
+         "they pass. You can switch back in Settings \342\200\272 Agent.",
      "",
-     "settings.model"},
+     "settings.agent"},
     {"agent_ui",
      "Getting started \342\200\272 Setup in detail \342\200\272 Test \342\200\272 What is tested, and what a failure offers",
      "If the message fails because Fast and light's file is missing or fails its\n"
@@ -477,7 +510,7 @@ constexpr SectionEntry kSections[] = {
          "you change it, and **Run setup again** goes through it once more. Your\n"
          "models, keys and chats stay.\n"
          "\n"
-         "Every choice can be changed later in **Settings \342\206\222 Agent & model**: the default chat\n"
+         "Every choice can be changed later in **Settings \342\206\222 Model provider**: the default chat\n"
          "model and the models on this PC under **Manage downloads and disk space**\n"
          "(tick a skipped model and **Apply** to download it; **Remove** deletes one\n"
          "only after you confirm), **GPU memory** on integrated-GPU PCs, and the\n"
@@ -852,7 +885,7 @@ constexpr SectionEntry kSections[] = {
          "  session panel.\n"
          "- **Fast and light:** shown beside the run-mode chip while the Fast and\n"
          "  light agent (`gaiacpp`) answers, so you know which agent you're talking to.\n"
-         "  Click it to open **Settings \342\200\272 Agent & model**. Full-featured shows no chip.\n"
+         "  Click it to open **Settings \342\200\272 Agent**. Full-featured shows no chip.\n"
          "- **Research:** the telescope chip next to the message box. While it is on,\n"
          "  each message in that chat is researched: GAIA searches the web, reads the\n"
          "  sources and writes a report that cites each page it read. Turned on before a\n"
@@ -861,7 +894,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
      "",
-     "settings.model"},
+     "settings.agent"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box \342\200\272 Run a skill with /name",
      "Type `/` at the start of the box or after a space, anywhere in your message,\n"
@@ -1202,7 +1235,7 @@ constexpr SectionEntry kSections[] = {
      "Chatting with GAIA \342\200\272 Long chats \342\200\272 Change the context size from the chat \342\200\272 The sizes, and what happens when the history doesn't fit",
      "**Context size** sits at the top of the session panel's **Context &\n"
          "performance** section, and the meter's breakdown links to it with **Change\n"
-         "context size**. It lists the same sizes as Settings \342\200\272 Agent & model:\n"
+         "context size**. It lists the same sizes as Settings \342\200\272 Agent:\n"
          "**Automatic** and every size up to the largest that fits this PC, 1M tokens\n"
          "included where it fits. Under it, the panel says how many tokens this chat's\n"
          "history takes and how much of it the model keeps in view at the current size.\n"
@@ -1223,14 +1256,11 @@ constexpr SectionEntry kSections[] = {
          "  saved in the chat either way.\n"
          "- The Fast and light agent summarizes older turns itself when the next message\n"
          "  needs the room, so the panel says so and **Switch anyway** changes the size\n"
-         "  without hiding any.",
+         "  without hiding any.\n"
+         "\n"
+         "A cloud model's window is its provider's, so the section shows no size to pick.",
      "",
-     "settings.model"},
-    {"agent_ui",
-     "Chatting with GAIA \342\200\272 Long chats \342\200\272 Change the context size from the chat \342\200\272 The sizes, and what happens when the history doesn't fit",
-     "A cloud model's window is its provider's, so the section shows no size to pick.",
-     "",
-     ""},
+     "settings.agent"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Long chats \342\200\272 See how full the context is",
      "Click the meter for a breakdown of what fills the window. For more, choose **Details: context & performance** in the breakdown.",
@@ -1839,7 +1869,11 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose where GAIA runs",
-     "Pick **Local** to keep chat on this PC, or **Cloud** to send chat to a provider such as Fireworks AI. The chip beside Send in the message box shows the current choice; click it to switch.",
+     "The chip beside Send in the message box shows where chat runs; click it to switch. The menu has up to three choices:\n"
+         "\n"
+         "- **Local**: on this PC.\n"
+         "- **AMD LLM Gateway**: AMD's network. Listed only when this PC reaches the gateway, or while chat runs on it.\n"
+         "- **Cloud**: third-party providers, such as Fireworks AI, Venice or one you added.",
      "",
      ""},
     {"agent_ui",
@@ -1847,29 +1881,30 @@ constexpr SectionEntry kSections[] = {
      "| Mode | Chat | Everything else |\n"
          "|---|---|---|\n"
          "| **Local** | A model on this PC | On this PC |\n"
-         "| **Cloud** | Fireworks AI, or another provider you connected | On this PC |\n"
+         "| **AMD LLM Gateway** | A model AMD hosts on its own network | On this PC |\n"
+         "| **Cloud** | Fireworks AI, or another third-party provider you connected | On this PC |\n"
          "\n"
-         "Cloud moves chat only. Reading images, transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in both modes: Fireworks AI doesn't offer speech or image creation, and GAIA hasn't tested the rest there yet.",
+         "The gateway and Cloud move chat only. Reading images, transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in every mode: the providers don't offer speech or image creation, and GAIA hasn't tested the rest there yet.",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose where GAIA runs \342\200\272 How switching behaves",
-     "- **Each mode remembers its own chat model.** Open a mode in the menu (the arrow beside it) to pick from its models; picking one under the other mode switches to that mode too.\n"
-         "- **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key; Local needs its model downloaded. The menu says which, and what to do.\n"
+     "- **Each mode remembers its own chat model**, the gateway and Cloud included: going from one to the other and back reopens each on its model. Open a mode in the menu (the arrow beside it) to pick from its models; picking one under another mode switches to that mode too.\n"
+         "- **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key, the gateway needs connecting, and Local needs its model downloaded. The menu says which, and what to do.\n"
          "- **GAIA never changes mode on its own.** If a cloud reply fails, it says so; it doesn't answer from a local model instead.\n"
          "- While GAIA is answering, a switch waits for your next message, and the chip shows what comes next.",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose where GAIA runs \342\200\272 Run mode settings and the terminal UI",
-     "**Settings \342\206\222 Run mode** (the sliders button beside the chip, or **Customize\342\200\246** in the menu) shows both modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC and Cloud back on GAIA's first recommended Fireworks model.\n"
+     "The top of **Settings \342\206\222 Model provider** (the sliders button beside the chip, or **Customize\342\200\246** in the menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.\n"
          "\n"
-         "The mode follows the model. If you pick a cloud model under **Settings \342\206\222 Agent & model** or in the terminal UI, the chip says Cloud the next time you look. The terminal UI switches modes with `/mode local` and `/mode cloud` and saves the same choice; see the TUI guide. Local only blocks Cloud entirely.",
+         "The mode follows the model. If you pick a gateway or cloud model under **Settings \342\206\222 Model provider** or in the terminal UI, the chip names it the next time you look. The terminal UI has two modes, `/mode local` and `/mode cloud`, and counts the gateway as cloud; see the TUI guide. Local only blocks the gateway and Cloud entirely.",
      "",
-     "settings.mode|settings.model"},
+     "settings.model"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model",
-     "Open **Settings \342\206\222 Agent & model** to pick the model and provider. Local models run on your graphics chip (GPU) or, on a Ryzen AI PC, on the AI chip (NPU); GAIA picks the right one for each model.\n"
+     "Open **Settings \342\206\222 Model provider** to pick the model and provider. Local models run on your graphics chip (GPU) or, on a Ryzen AI PC, on the AI chip (NPU); GAIA picks the right one for each model.\n"
          "\n"
          "| Provider | What it needs | Where your chat goes |\n"
          "|---|---|---|\n"
@@ -1885,14 +1920,14 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 The model in use",
-     "**Settings \342\206\222 Agent & model** opens on the model in use: what it runs on, **Switch model**, and **Context size**.",
+     "**Settings \342\206\222 Agent** shows the model in use: what it runs on, and **Context size**. Pick another model in the composer's menu or under **Settings \342\206\222 Model provider**.",
      "",
-     "settings.model"},
+     "settings.agent|settings.model"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 The model in use \342\200\272 The model in use, in full",
-     "**Settings \342\206\222 Agent & model** opens on the **Model in use** card: the model, what it runs\n"
-         "on, **Switch model** for the models ready to use, and **Context size**. Below\n"
-         "it, models sit in groups you can open and close: **Downloaded**, **Available to\n"
+     "**Settings \342\206\222 Agent** has the **Model in use** card: the model, what it runs\n"
+         "on, and **Context size**. Under **Settings \342\206\222 Model provider**, a provider's\n"
+         "models sit in groups you can open and close: **Downloaded**, **Available to\n"
          "download** and **Not available on this PC**, with the reason. A search opens\n"
          "every group it matches. Models GAIA has verified come first, in the order\n"
          "setup lists them.\n"
@@ -1910,7 +1945,7 @@ constexpr SectionEntry kSections[] = {
          "chat's session panel, where a smaller size checks the chat's history first; see\n"
          "Change the context size from the chat.",
      "",
-     "settings.model"},
+     "settings.agent|settings.model"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 The model in use \342\200\272 The model in use, in full",
      "**Context cap** sets the largest window GAIA gives any model, local or cloud. It is\n"
@@ -1930,13 +1965,13 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 Switching models",
-     "Pick another model from the run-mode chip or **Switch model**. On most PCs a local model starts loading right away, and you can type while it loads.",
+     "Pick another model from the run-mode chip or **Settings \342\206\222 Model provider**. On most PCs a local model starts loading right away, and you can type while it loads.",
      "",
-     ""},
+     "settings.model"},
     {"agent_ui",
-     "Models, control and privacy \342\200\272 Choose a model \342\200\272 Switching models \342\200\272 Switching models, loading and the model pill",
-     "The run-mode chip in the composer lists the same models under **Local** and\n"
-         "**Cloud**, with setup's **Verified** or **Untested** tag on each local model and\n"
+     "Models, control and privacy \342\200\272 Choose a model \342\200\272 Switching models \342\200\272 Switching models and providers, loading and the model pill",
+     "The run-mode chip in the composer lists the same models under **Local**,\n"
+         "**AMD LLM Gateway** and **Cloud**, with setup's **Verified** or **Untested** tag on each local model and\n"
          "the verified ones first among those to download. It fits the window and scrolls\n"
          "inside. While GAIA is answering, a mode or model you pick there applies to your\n"
          "next message. On most PCs, a local\n"
@@ -1954,7 +1989,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 Cloud providers and keys",
-     "Add a provider's key in **Settings \342\206\222 Agent & model** and its models join the list. Keys are masked and kept in your PC's credential store. Choose an AI provider explains the providers.",
+     "Add a provider's key in **Settings \342\206\222 Model provider** and its models join the list. Keys are masked and kept in your PC's credential store. Choose an AI provider explains the providers.",
      "",
      "settings.model"},
     {"agent_ui",
@@ -1980,11 +2015,11 @@ constexpr SectionEntry kSections[] = {
          "  the list fills in on its own.\n"
          "- If you close the OS key store's unlock or \"new keyring\" prompt without\n"
          "  unlocking it, GAIA doesn't ask again for five minutes. The model list and\n"
-         "  **Settings \342\206\222 Agent & model** say the key store is locked and offer **Try again**,\n"
+         "  **Settings \342\206\222 Model provider** say the key store is locked and offer **Try again**,\n"
          "  which asks the OS once more.\n"
          "  Connecting a provider, picking a cloud model, or connecting or testing a\n"
          "  connector also asks again.\n"
-         "- In **Settings \342\206\222 Agent & model**, the AMD LLM Gateway is greyed out when its host\n"
+         "- In **Settings \342\206\222 Model provider**, the AMD LLM Gateway is greyed out when its host\n"
          "  can't be reached from this network. It reads \"No network\n"
          "  available \342\200\224 can't reach llm-api.amd.com (needs AMD's network or VPN)\". Connect",
      "",
@@ -1997,7 +2032,7 @@ constexpr SectionEntry kSections[] = {
          "  another machine, or a proxy carries this PC's traffic, the check is skipped and\n"
          "  the gateway stays choosable. On a network that reaches it, the gateway is\n"
          "  listed in the model menu too, ready to connect.\n"
-         "- In **Settings \342\206\222 Agent & model**, recommended Fireworks models appear by default. Choose\n"
+         "- In **Settings \342\206\222 Model provider**, a provider's recommended models appear first. Choose\n"
          "  **Show all models** to reveal the rest; searching also finds unranked models.\n"
          "  Each recommendation includes the benchmark result behind the pick.\n"
          "- The model you choose is remembered across restarts (shared with the TUI). If\n"
@@ -2008,7 +2043,7 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 Cloud providers and keys \342\200\272 No local model server yet",
      "If you chose a cloud provider during setup and this PC has no model server yet,\n"
-         "the banner, **Settings \342\206\222 Agent & model** and **Settings \342\206\222 Advanced** offer **Set up local\n"
+         "the banner, **Settings \342\206\222 Model provider** and **Settings \342\206\222 Advanced** offer **Set up local\n"
          "models**. It reopens setup on **On this PC**, and **Back to GAIA** leaves it with\n"
          "nothing changed. Finishing it switches GAIA to the model it installed.",
      "",
@@ -2040,18 +2075,18 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Cloud cost and limits",
-     "Cloud models show their price before you pick them, and **Settings \342\206\222 Agent & model** shows this month's cost. Set a **Monthly limit ($)** there: once it is reached, the app stops sending chats to the cloud and tells you how to go on.",
+     "Cloud models show their price before you pick them, and **Settings \342\206\222 Model provider** shows this month's cost. Set a **Monthly limit ($)** there: once it is reached, the app stops sending chats to the cloud and tells you how to go on.",
      "",
      "settings.model"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Cloud cost and limits \342\200\272 Prices, the monthly total and the limit",
-     "Before you pick a cloud model, setup and **Settings \342\206\222 Agent & model** show what it\n"
+     "Before you pick a cloud model, setup and **Settings \342\206\222 Model provider** show what it\n"
          "costs per million tokens at the provider's list price; a model with no\n"
-         "published price says \"price unknown\". In setup the listed models are a\n"
+         "published price shows none (the gateway's prices are set by whoever runs it). In setup the listed models are a\n"
          "choice: the provider's top pick is marked **Default** and picked, and the\n"
          "model you pick is the one chat uses. Once the key works, setup says so and\n"
          "names that model. The AMD LLM Gateway is listed only on a network that can\n"
-         "reach it, unless you picked it before. **Settings \342\206\222 Agent & model** also shows what\n"
+         "reach it, unless you picked it before. **Settings \342\206\222 Model provider** also shows what\n"
          "this month's cloud chats (background goal runs included) have cost and lets\n"
          "you set a monthly limit; once it is reached, goals wait instead of running. GAIA warns\n"
          "when you're close, and once you reach it, it stops before sending a chat to the\n"
@@ -2312,14 +2347,14 @@ constexpr SectionEntry kSections[] = {
          "you as you add or remove them.\n"
          "\n"
          "Workspace needs the **Full-featured** agent. With **Fast and light** in use it\n"
-         "isn't listed; switch agents in **Settings \342\206\222 Agent & model** to use it.\n"
+         "isn't listed; switch agents in **Settings \342\206\222 Agent** to use it.\n"
          "\n"
          "Workspace and Auto stop different questions. Auto asks the chat's model about\n"
          "each action, wherever it reaches, and stops before risky ones. Workspace asks\n"
          "no model: inside the chat's folders the sandbox, not a check, keeps commands\n"
          "from writing anywhere else, and everything outside them asks as in Ask.",
      "",
-     "settings.model"},
+     "settings.agent"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Workspace \342\200\272 What Workspace allows, blocks and needs",
      "- **File edits** in those folders run without asking, as under Accept edits in\n"
@@ -2368,10 +2403,9 @@ constexpr SectionEntry kSections[] = {
          "first command of a reply is already covered, and a folder you add while a\n"
          "reply is running reaches it from its next tool. An older agent, and the native\n"
          "(C++) agent, don't have Workspace yet: the shield refuses it and says how to\n"
-         "get it (update GAIA, or switch to the Python agent in **Settings \342\206\222 Agent &\n"
-         "model**).",
+         "get it (update GAIA, or switch to the Python agent in **Settings \342\206\222 Agent**).",
      "",
-     ""},
+     "settings.agent"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Settings and saved choices",
      "**Settings \342\206\222 Permissions** lists every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.",
@@ -3203,8 +3237,8 @@ constexpr SectionEntry kSections[] = {
          "|---|---|---|\n"
          "| **General** | Language, appearance, colors, resource stats, shortcuts; in the desktop app the tray switches and updates | The tray, updates |\n"
          "| **Setup** | What setup chose, and **Run setup again** | Setup in detail |\n"
-         "| **Run mode** | Local and Cloud side by side, with the chat model each uses | Choose where GAIA runs |\n"
-         "| **Agent & model** | The agent, the model in use, context size, models on this PC, cloud providers and keys, this month's cloud spend | Choose a model |\n"
+         "| **Agent** | The agent program, the model in use, context size and thinking level | The model in use |\n"
+         "| **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | Choose where GAIA runs, Choose a model |\n"
          "| **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | Features |\n"
          "| **Image creation** | The model, size and steps GAIA uses to make pictures | Below |\n"
          "| **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | Permissions |\n"
@@ -3264,33 +3298,35 @@ constexpr SectionEntry kSections[] = {
      "settings.setup",
      "settings.setup"},
     {"agent_ui",
-     "Settings and troubleshooting \342\200\272 Settings \342\200\272 Run mode",
-     "Choose where GAIA runs. Each mode remembers its own chat model. **Use Local** or **Use Cloud** switches the mode, and **Reset to defaults** puts the mode back on its recommended model. Each card also lists what serves every other capability, with **Change** where you can pick another model. See Choose where GAIA runs.",
-     "settings.mode",
-     "settings.mode"},
-    {"agent_ui",
-     "Settings and troubleshooting \342\200\272 Settings \342\200\272 Agent & model",
-     "The model in use, context size, the models on this PC, cloud providers and keys, and this month's cloud spend. See Choose a model.\n"
+     "Settings and troubleshooting \342\200\272 Settings \342\200\272 Model provider",
+     "Where chat runs, the models on this PC, cloud providers and keys, and this month's cloud spend. See Choose a model.\n"
          "\n"
-         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio or turn a document into speech, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
+         "At the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD's network; shown only when this PC reaches it, or while chat runs on it) and **Cloud** (third-party providers). Each mode remembers its own chat model. **Use Local**, **Use AMD LLM Gateway** or **Use Cloud** switches the mode, and **Reset to defaults** puts the mode back on its recommended model. Each card also lists what serves every other capability, with **Change** where you can pick another model. Each card's **Chat** picker sets that mode's chat model; the run-mode chip in the composer switches it too. See Choose where GAIA runs and Switching models.",
      "settings.model",
      "settings.model"},
     {"agent_ui",
-     "Settings and troubleshooting \342\200\272 Settings \342\200\272 Agent & model",
+     "Settings and troubleshooting \342\200\272 Settings \342\200\272 Agent",
+     "The agent program, the model in use, its context size and thinking level. Pick the model itself under **Model provider**.\n"
+         "\n"
+         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio or turn a document into speech, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
+     "settings.agent",
+     "settings.agent"},
+    {"agent_ui",
+     "Settings and troubleshooting \342\200\272 Settings \342\200\272 Agent",
      "A gaiacpp from another GAIA release than this one, such as a copy an older installer left on the PC, is tagged **Out of date**, with both versions under its row and an **Update** button that downloads this release's copy into `~/.gaia/bin`. It still runs and can still be picked; updating never switches the agent in use. A development build of GAIA has no release to compare with, so it flags nothing, and a build named by `GAIA_GAIACPP_PATH` is never flagged.\n"
          "\n"
          "The terminal UI shares the agent with the Agent UI, and a terminal session on Full-featured restarts it on gaiapy. When the program running differs from the one picked here, the card says which one is answering; picking your choice again switches back. A switch never cuts off an answer: while the terminal is answering, it is refused with a note saying so, and you can switch once that answer finishes.\n"
          "\n"
          "While gaiacpp is the agent, the message box shows a **Fast and light** chip beside the run-mode chip; click it to come back here. Full-featured shows no chip. Once a chat has answered, its panel's **Agent info** names the agent that answered: **Runs on Full-featured (gaiapy)**, or **Runs on Fast and light (gaiacpp)**.",
-     "settings.model",
-     "settings.model"},
+     "settings.agent",
+     "settings.agent"},
     {"agent_ui",
-     "Settings and troubleshooting \342\200\272 Settings \342\200\272 Agent & model",
+     "Settings and troubleshooting \342\200\272 Settings \342\200\272 Agent",
      "Setup and each GAIA update download gaiacpp when it is the agent, so it is normally already here. If gaiacpp is the agent (chosen, or the default you never changed) and can't start, because its file is missing or fails its check, the new-chat screen says so and offers two buttons: **Download gaiacpp again**, with the same progress bar, and **Use Full-featured**, which saves gaiapy as your choice. GAIA never switches agents by itself, and a message you had typed stays in the box. In a chat you already have open, the same two buttons appear under the reply that failed, and once either one works GAIA sends that message again, as **Try again** does. Where this release has no gaiacpp to download, the screen gives that reason in place of the download button.\n"
          "\n"
-         "When the Fast and light agent itself fails (it can't start, it crashes, or its connection closes without a final answer), with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light and offers **Use Full-featured** and **Open Settings \342\200\272 Agent & model**. A failure the agent didn't cause, such as a model that won't load, a model server that's down or a missing key, keeps its own fix and gets no note. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.",
-     "settings.model",
-     "settings.model"},
+         "When the Fast and light agent itself fails (it can't start, it crashes, or its connection closes without a final answer), with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light and offers **Use Full-featured** and **Open Settings \342\200\272 Agent**. A failure the agent didn't cause, such as a model that won't load, a model server that's down or a missing key, keeps its own fix and gets no note. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.",
+     "settings.agent",
+     "settings.agent"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Features",
      "How much of GAIA runs: **Automatic** (the default; GAIA picks for this PC and\n"
@@ -3316,7 +3352,7 @@ constexpr SectionEntry kSections[] = {
          "**Download now**, showing the progress; if the download fails it shows why and\n"
          "offers **Download again**.\n"
          "On a chat model too small to be offered image creation (Gemma 4 E4B), the\n"
-         "section says so and links to **Settings \342\206\222 Agent & model**. A created image shows in the\n"
+         "section says so and links to **Settings \342\206\222 Model provider**. A created image shows in the\n"
          "chat, and the activity line reads \"Created an image\". The\n"
          "terminal app uses the same settings.",
      "settings.images",
@@ -3513,7 +3549,7 @@ constexpr SectionEntry kSections[] = {
          "gaia config set experimental_backends true  # then rocm, metal and cpu are accepted too\n"
          "```\n"
          "\n"
-         "**Change model** opens Settings \342\206\222 Agent & model. To use a different server, enter its\n"
+         "**Change model** opens Settings \342\206\222 Model provider. To use a different server, enter its\n"
          "address under **Settings \342\206\222 Advanced \342\206\222 Model server** (see Use a Lemonade you already run).\n"
          "\n"
          "**Settings \342\206\222 Advanced \342\206\222 Model server** switches between GAIA's own Lemonade\n"
@@ -3618,7 +3654,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 No model loaded",
-     "When you send a message and no chat model is on this PC, GAIA shows **Chatting needs a model**. Press **Download and continue**: your message waits and is sent when the download finishes. To pick a different model first, open **Settings \342\206\222 Agent & model**.\n"
+     "When you send a message and no chat model is on this PC, GAIA shows **Chatting needs a model**. Press **Download and continue**: your message waits and is sent when the download finishes. To pick a different model first, open **Settings \342\206\222 Model provider**.\n"
          "\n"
          "If you also use a terminal:\n"
          "\n"
@@ -5213,7 +5249,7 @@ constexpr SectionEntry kSections[] = {
          "cancels it), is checked against the release's checksums, and is installed in\n"
          "`~/.gaia/bin` only if it passes. Then the switch carries on as above. It is the\n"
          "same download the Agent UI does in Settings \342\200\272\n"
-         "Agent & model.\n"
+         "Agent.\n"
          "\n"
          "When this GAIA release has no `gaiacpp` for your PC, or the release can't be\n"
          "reached, `/agent gaiacpp` says which and changes nothing. A `gaiacpp` that fails\n"
@@ -5223,7 +5259,7 @@ constexpr SectionEntry kSections[] = {
          "reopened with `--resume` or `/sessions`, since `gaiacpp` has no Claude provider\n"
          "and keeps no sessions the terminal UI can reopen.",
      "",
-     "settings.model"},
+     "settings.agent"},
     {"tui",
      "Terminal UI \342\200\272 Which agent program answers \342\200\272 When the saved gaiacpp can't start",
      "If `gaiacpp` is your agent (saved, or the default you never changed) and it is\n"

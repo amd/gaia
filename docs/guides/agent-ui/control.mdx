@@ -9,7 +9,11 @@ You choose which model answers, the app tells you where each chat goes, and GAIA
 
 ## Choose where GAIA runs
 
-Pick **Local** to keep chat on this PC, or **Cloud** to send chat to a provider such as Fireworks AI. The chip beside Send in the message box shows the current choice; click it to switch.
+The chip beside Send in the message box shows where chat runs; click it to switch. The menu has up to three choices:
+
+- **Local**: on this PC.
+- **AMD LLM Gateway**: AMD's network. Listed only when this PC reaches the gateway, or while chat runs on it.
+- **Cloud**: third-party providers, such as Fireworks AI, Venice or one you added.
 
 <AccordionGroup>
 
@@ -18,16 +22,17 @@ Pick **Local** to keep chat on this PC, or **Cloud** to send chat to a provider 
 | Mode | Chat | Everything else |
 |---|---|---|
 | **Local** | A model on this PC | On this PC |
-| **Cloud** | Fireworks AI, or another provider you connected | On this PC |
+| **AMD LLM Gateway** | A model AMD hosts on its own network | On this PC |
+| **Cloud** | Fireworks AI, or another third-party provider you connected | On this PC |
 
-Cloud moves chat only. Reading images, transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in both modes: Fireworks AI doesn't offer speech or image creation, and GAIA hasn't tested the rest there yet.
+The gateway and Cloud move chat only. Reading images, transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in every mode: the providers don't offer speech or image creation, and GAIA hasn't tested the rest there yet.
 
 </Accordion>
 
 <Accordion title="How switching behaves">
 
-- **Each mode remembers its own chat model.** Open a mode in the menu (the arrow beside it) to pick from its models; picking one under the other mode switches to that mode too.
-- **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key; Local needs its model downloaded. The menu says which, and what to do.
+- **Each mode remembers its own chat model**, the gateway and Cloud included: going from one to the other and back reopens each on its model. Open a mode in the menu (the arrow beside it) to pick from its models; picking one under another mode switches to that mode too.
+- **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key, the gateway needs connecting, and Local needs its model downloaded. The menu says which, and what to do.
 - **GAIA never changes mode on its own.** If a cloud reply fails, it says so; it doesn't answer from a local model instead.
 - While GAIA is answering, a switch waits for your next message, and the chip shows what comes next.
 
@@ -35,9 +40,9 @@ Cloud moves chat only. Reading images, transcribing audio, reading aloud, creati
 
 <Accordion title="Run mode settings and the terminal UI">
 
-**Settings → Run mode** (the sliders button beside the chip, or **Customize…** in the menu) shows both modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC and Cloud back on GAIA's first recommended Fireworks model.
+The top of **Settings → Model provider** (the sliders button beside the chip, or **Customize…** in the menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.
 
-The mode follows the model. If you pick a cloud model under **Settings → Agent & model** or in the terminal UI, the chip says Cloud the next time you look. The terminal UI switches modes with `/mode local` and `/mode cloud` and saves the same choice; see [the TUI guide](/guides/tui). [Local only](#privacy) blocks Cloud entirely.
+The mode follows the model. If you pick a gateway or cloud model under **Settings → Model provider** or in the terminal UI, the chip names it the next time you look. The terminal UI has two modes, `/mode local` and `/mode cloud`, and counts the gateway as cloud; see [the TUI guide](/guides/tui). [Local only](#privacy) blocks the gateway and Cloud entirely.
 
 </Accordion>
 
@@ -45,7 +50,7 @@ The mode follows the model. If you pick a cloud model under **Settings → Agent
 
 ## Choose a model
 
-Open **Settings → Agent & model** to pick the model and provider. Local models run on your graphics chip (GPU) or, on a Ryzen AI PC, on the AI chip (NPU); GAIA picks the right one for each model.
+Open **Settings → Model provider** to pick the model and provider. Local models run on your graphics chip (GPU) or, on a Ryzen AI PC, on the AI chip (NPU); GAIA picks the right one for each model.
 
 | Provider | What it needs | Where your chat goes |
 |---|---|---|
@@ -61,13 +66,13 @@ On this PC, GAIA offers the two ways to run a model it has tested: the graphics 
 
 ### The model in use
 
-**Settings → Agent & model** opens on the model in use: what it runs on, **Switch model**, and **Context size**.
+**Settings → Agent** shows the model in use: what it runs on, and **Context size**. Pick another model in the composer's menu or under **Settings → Model provider**.
 
 <Accordion title="The model in use, in full">
 
-**Settings → Agent & model** opens on the **Model in use** card: the model, what it runs
-on, **Switch model** for the models ready to use, and **Context size**. Below
-it, models sit in groups you can open and close: **Downloaded**, **Available to
+**Settings → Agent** has the **Model in use** card: the model, what it runs
+on, and **Context size**. Under **Settings → Model provider**, a provider's
+models sit in groups you can open and close: **Downloaded**, **Available to
 download** and **Not available on this PC**, with the reason. A search opens
 every group it matches. Models GAIA has verified come first, in the order
 setup lists them.
@@ -103,12 +108,12 @@ terminal UI too. Only levels GAIA has tested on that model are listed.
 
 ### Switching models
 
-Pick another model from the run-mode chip or **Switch model**. On most PCs a local model starts loading right away, and you can type while it loads.
+Pick another model from the run-mode chip or **Settings → Model provider**. On most PCs a local model starts loading right away, and you can type while it loads.
 
-<Accordion title="Switching models, loading and the model pill">
+<Accordion title="Switching models and providers, loading and the model pill">
 
-The run-mode chip in the composer lists the same models under **Local** and
-**Cloud**, with setup's **Verified** or **Untested** tag on each local model and
+The run-mode chip in the composer lists the same models under **Local**,
+**AMD LLM Gateway** and **Cloud**, with setup's **Verified** or **Untested** tag on each local model and
 the verified ones first among those to download. It fits the window and scrolls
 inside. While GAIA is answering, a mode or model you pick there applies to your
 next message. On most PCs, a local
@@ -127,7 +132,7 @@ reloads its model and never starts that server for you.
 
 ### Cloud providers and keys
 
-Add a provider's key in **Settings → Agent & model** and its models join the list. Keys are masked and kept in your PC's credential store. [Choose an AI provider](/guides/ai-providers) explains the providers.
+Add a provider's key in **Settings → Model provider** and its models join the list. Keys are masked and kept in your PC's credential store. [Choose an AI provider](/guides/ai-providers) explains the providers.
 
 <AccordionGroup>
 
@@ -151,11 +156,11 @@ Add a provider's key in **Settings → Agent & model** and its models join the l
   the list fills in on its own.
 - If you close the OS key store's unlock or "new keyring" prompt without
   unlocking it, GAIA doesn't ask again for five minutes. The model list and
-  **Settings → Agent & model** say the key store is locked and offer **Try again**,
+  **Settings → Model provider** say the key store is locked and offer **Try again**,
   which asks the OS once more.
   Connecting a provider, picking a cloud model, or connecting or testing a
   connector also asks again.
-- In **Settings → Agent & model**, the AMD LLM Gateway is greyed out when its host
+- In **Settings → Model provider**, the AMD LLM Gateway is greyed out when its host
   can't be reached from this network. It reads "No network
   available — can't reach llm-api.amd.com (needs AMD's network or VPN)". Connect
   to AMD's network or VPN, then press **Check again**. First-run setup leaves
@@ -164,7 +169,7 @@ Add a provider's key in **Settings → Agent & model** and its models join the l
   another machine, or a proxy carries this PC's traffic, the check is skipped and
   the gateway stays choosable. On a network that reaches it, the gateway is
   listed in the model menu too, ready to connect.
-- In **Settings → Agent & model**, recommended Fireworks models appear by default. Choose
+- In **Settings → Model provider**, a provider's recommended models appear first. Choose
   **Show all models** to reveal the rest; searching also finds unranked models.
   Each recommendation includes the benchmark result behind the pick.
 - The model you choose is remembered across restarts (shared with the TUI). If
@@ -176,7 +181,7 @@ Add a provider's key in **Settings → Agent & model** and its models join the l
 <Accordion title="No local model server yet">
 
 If you chose a cloud provider during setup and this PC has no model server yet,
-the banner, **Settings → Agent & model** and **Settings → Advanced** offer **Set up local
+the banner, **Settings → Model provider** and **Settings → Advanced** offer **Set up local
 models**. It reopens setup on **On this PC**, and **Back to GAIA** leaves it with
 nothing changed. Finishing it switches GAIA to the model it installed.
 
@@ -216,19 +221,19 @@ window, so it takes nothing from that history. Claude uses its provider budget.
 
 ## Cloud cost and limits
 
-Cloud models show their price before you pick them, and **Settings → Agent & model** shows this month's cost. Set a **Monthly limit ($)** there: once it is reached, the app stops sending chats to the cloud and tells you how to go on.
+Cloud models show their price before you pick them, and **Settings → Model provider** shows this month's cost. Set a **Monthly limit ($)** there: once it is reached, the app stops sending chats to the cloud and tells you how to go on.
 
 <AccordionGroup>
 
 <Accordion title="Prices, the monthly total and the limit">
 
-Before you pick a cloud model, setup and **Settings → Agent & model** show what it
+Before you pick a cloud model, setup and **Settings → Model provider** show what it
 costs per million tokens at the provider's list price; a model with no
-published price says "price unknown". In setup the listed models are a
+published price shows none (the gateway's prices are set by whoever runs it). In setup the listed models are a
 choice: the provider's top pick is marked **Default** and picked, and the
 model you pick is the one chat uses. Once the key works, setup says so and
 names that model. The AMD LLM Gateway is listed only on a network that can
-reach it, unless you picked it before. **Settings → Agent & model** also shows what
+reach it, unless you picked it before. **Settings → Model provider** also shows what
 this month's cloud chats (background goal runs included) have cost and lets
 you set a monthly limit; once it is reached, goals wait instead of running. GAIA warns
 when you're close, and once you reach it, it stops before sending a chat to the
@@ -510,7 +515,7 @@ first; Workspace covers the folders listed in the session panel and follows
 you as you add or remove them.
 
 Workspace needs the **Full-featured** agent. With **Fast and light** in use it
-isn't listed; switch agents in **Settings → Agent & model** to use it.
+isn't listed; switch agents in **Settings → Agent** to use it.
 
 Workspace and Auto stop different questions. Auto asks the chat's model about
 each action, wherever it reaches, and stops before risky ones. Workspace asks
@@ -559,8 +564,7 @@ agent contract 2.35. The chat's folders travel with each message, so the
 first command of a reply is already covered, and a folder you add while a
 reply is running reaches it from its next tool. An older agent, and the native
 (C++) agent, don't have Workspace yet: the shield refuses it and says how to
-get it (update GAIA, or switch to the Python agent in **Settings → Agent &
-model**).
+get it (update GAIA, or switch to the Python agent in **Settings → Agent**).
 
 </Accordion>
 

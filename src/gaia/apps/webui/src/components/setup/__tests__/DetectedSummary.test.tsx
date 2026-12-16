@@ -91,9 +91,10 @@ describe('what setup found', () => {
         expect(found).not.toHaveTextContent('ds4');
     });
 
-    it('says what it could not find instead of leaving it blank', () => {
+    it('leaves out what it could not find', () => {
         render(<DetectedSummary plan={{ ...PLAN(), system: undefined, backends: [] }} hardware={null} />);
-        expect(screen.getAllByText('Not reported').length).toBeGreaterThan(0);
+        expect(screen.queryByText('Not reported')).not.toBeInTheDocument();
+        expect(screen.queryByText(/unknown/i)).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'All details' }));
         expect(screen.getAllByText('None found').length).toBe(2);
     });

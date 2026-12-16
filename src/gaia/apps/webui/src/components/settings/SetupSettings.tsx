@@ -74,7 +74,7 @@ export function SetupSettings() {
         {
             title: t('settings.setup.where'),
             rows: [
-                { label: t('settings.setup.chatRuns'), value: chatName, section: 'model', target: '.model-in-use' },
+                { label: t('settings.setup.chatRuns'), value: chatName, section: 'agent', target: '.model-in-use' },
                 { label: t('settings.setup.cloudKeys'), value: null, section: 'model', target: '[data-settings-target="cloud-key"]', provider: 'fireworks' },
             ],
         },
@@ -90,7 +90,7 @@ export function SetupSettings() {
             title: t('setup.models.step'),
             rows: [
                 { label: t('settings.setup.models'), value: plan?.catalog ? t('settings.setup.modelsValue', { n: String(installed.length), size: formatSize(installedGb) }) : null, section: 'model', target: '[data-settings-target="models-on-pc"]', provider: 'local' },
-                { label: t('settings.setup.context'), value: null, section: 'model', target: '#ctx-size', shown: !!active?.model && !active.remote && active.downloaded !== false },
+                { label: t('settings.setup.context'), value: null, section: 'agent', target: '#ctx-size', shown: !!active?.model && !active.remote && active.downloaded !== false },
             ],
         },
         {

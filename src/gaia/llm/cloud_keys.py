@@ -431,21 +431,23 @@ def users_server_provider_message(base_url: str, provider: str) -> str:
         f"Your Lemonade Server at {server} has no working "
         f"{label_for(provider)} provider, "
         "and GAIA does not change your server's setup unless you let it. "
-        f"Connect {label_for(provider)} in Settings > Agent & model and allow "
+        f"Connect {label_for(provider)} in Settings > Model provider and allow "
         "GAIA to add it there, set it up on your server yourself (its key goes "
         f"in {env_var_for(provider)} where your server runs), or "
         f"{SWITCH_BACK_HINT}."
     )
 
 
-def users_server_ask_message(base_url: str, provider: str) -> str:
+def users_server_ask_message(
+    base_url: str, provider: str, name: Optional[str] = None
+) -> str:
     """The question before GAIA sets *provider* up on the user's own server."""
     from gaia.llm.lemonade_choice import users_server_route
 
     match = users_server_route(base_url)
     server = match[0] if match else base_url
     return (
-        f"Your Lemonade Server at {server} doesn't have {label_for(provider)} "
+        f"Your Lemonade Server at {server} doesn't have {name or label_for(provider)} "
         "set up. GAIA can add it there and keep its key, and changes nothing "
         "else on your server."
     )
