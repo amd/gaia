@@ -1203,7 +1203,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 return tool ? tool : tools_.findTool(tools_.resolveName(name));
             },
             [this](const std::string& tool, const ToolCallDraft& draft) {
-                console_->printToolDraft(tool, draft.text, draft.target);
+                console_->printToolDraft(tool, draft.text, draft.target, draft.append);
             });
         lemonade_.setToolCallCallback([this, &drafts, nativeTools, &acted](const ToolCall& call) {
             acted = true;
