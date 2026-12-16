@@ -744,6 +744,8 @@ TEST(JsonEventStdio, PreviewAndNarrationAreTheStdioServersOwn) {
     EXPECT_EQ(toolResultPreview("bash_execute", {{"exit_code", 2}, {"stderr", "boom"}}), "Failed (exit 2): boom");
     EXPECT_EQ(toolResultPreview("file_write", {{"path", "C:\\w\\a.txt"}, {"bytes_written", 1}}),
               "Saved a.txt (1 byte)");
+    EXPECT_EQ(toolResultPreview("file_write", {{"path", "C:\\w\\a.txt"}, {"bytes_written", 7}, {"file_bytes", 13}}),
+              "Added 7 bytes to a.txt");
     EXPECT_EQ(toolResultPreview("web_search", {{"results", json::array()}}), "No results found");
     EXPECT_EQ(toolResultPreview("x", {{"error", "nope"}, {"message", "m"}}), "nope");
     EXPECT_EQ(toolResultPreview("x", {{"a_b", 1}, {"nested", {{"k", 1}}}}), "a b: 1");
