@@ -4049,7 +4049,8 @@ server's memory when GAIA is not in use:
   with `0`.
 - **Speech, transcription, image and sound models unload after 5 minutes
   without use,** even while an app is open. Each loads again on its next
-  request. The chat model and the document embedder stay.
+  request. The chat model and the document embedder stay. The setting above
+  doesn't change this, even at `0`.
 - **A stopped server comes back on the next request.** A GAIA process that
   finds the server gone mid-request has the daemon start it again and sends
   the request once more, so the turn still answers. A stream already under way

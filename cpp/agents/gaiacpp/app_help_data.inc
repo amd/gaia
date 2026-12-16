@@ -3500,7 +3500,8 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "The models that speak, transcribe, and make pictures or sounds are freed sooner:\n"
          "each one unloads after 5 minutes without use, even with the window open. The next\n"
-         "time you use one, it takes a few seconds longer while it loads.\n"
+         "time you use one, it takes a few seconds longer while it loads. No setting turns\n"
+         "this off; the settings above are for the chat model and the server.\n"
          "\n"
          "None of this applies to a Lemonade Server you run yourself and point GAIA at\n"
          "with `LEMONADE_BASE_URL`: GAIA never unloads its models or stops it.",

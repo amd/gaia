@@ -2560,13 +2560,12 @@ class EmbeddedLemonade:
             return False
         request = urllib.request.Request(
             f"http://127.0.0.1:{current.port}/api/v1/unload",
-            data=None if name is None else json.dumps({"model_name": name}).encode(),
             method="POST",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
+            headers={"Authorization": f"Bearer {api_key}"},
         )
+        if name is not None:
+            request.data = json.dumps({"model_name": name}).encode()
+            request.add_header("Content-Type", "application/json")
         what = name or "its models"
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
