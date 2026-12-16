@@ -455,6 +455,52 @@ class TestAppSeen:
         assert clients.snapshot()["app_seen"] is False
 
 
+class TestUnusedSeconds:
+    """The daemon's exit clock also counts a program that never leased."""
+
+    def _closed_app(self, world):
+        clients = world.clients()
+        clients.register("app", [world.spawn(10)], "agent-ui")
+        world.exit(10)
+        clients.sweep()
+        return clients
+
+    def test_a_request_in_flight_is_use(self, world):
+        clients = self._closed_app(world)
+        world.activity = LemonadeActivity(busy=True, marker=("idle",))
+        for _ in range(12):
+            world.now += 5
+            clients.sweep()
+        snap = clients.snapshot()
+        assert snap["clients"] == [] and snap["idle_seconds"] == 60
+        assert snap["unused_seconds"] == 0
+
+        world.activity = LemonadeActivity(busy=False, marker=("idle",))
+        clients.sweep()
+        world.now += 40
+        clients.sweep()
+        assert clients.snapshot()["unused_seconds"] == 40
+
+    def test_a_request_between_two_looks_is_use(self, world):
+        clients = self._closed_app(world)
+        world.now += 25
+        world.activity = LemonadeActivity(busy=False, marker=("served",))
+        clients.sweep()
+        world.now += 10
+        assert clients.snapshot()["unused_seconds"] == 10
+
+    def test_a_quiet_server_counts_from_the_last_client(self, world):
+        clients = self._closed_app(world)
+        world.now += 35
+        clients.sweep()
+        assert clients.snapshot()["unused_seconds"] == 35
+
+    def test_a_connected_client_is_use(self, world):
+        clients = world.clients()
+        clients.register("cli", [world.spawn(30)], "gaia llm")
+        assert clients.snapshot()["unused_seconds"] is None
+
+
 class TestAncestorPids:
     """Real processes: a one-file sidecar's worker is the child of its pid."""
 

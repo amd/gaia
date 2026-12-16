@@ -418,11 +418,17 @@ class LemonadeClients:
             app_seen = self._app_seen
         now = self._clock()
         idle = None if empty_since is None else now - empty_since
+        since_request = None if active_at is None else now - active_at
+        # A program that never leased still shows up as requests.
+        unused = idle
+        if idle is not None and since_request is not None:
+            unused = min(idle, since_request)
         return {
             "clients": clients,
             "idle_seconds": idle,
+            "unused_seconds": unused,
             "app_seen": app_seen,
-            "seconds_since_request": None if active_at is None else now - active_at,
+            "seconds_since_request": since_request,
             "idle_timeout_error": self._timeout_error,
         }
 
