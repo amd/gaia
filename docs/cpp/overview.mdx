@@ -284,7 +284,7 @@ config.debug = true;
 | `streaming` | `bool` | `false` (`true` when `GAIA_STREAMING=1`) | Enable streaming responses from the LLM — implemented via `LemonadeClient::chatCompletionsStreaming()` + `SseParser`. A server error event or an unparseable stream event raises `std::runtime_error` with the server's message. An exception thrown by your token callback propagates to the caller |
 | `temperature` | `double` | `0.7` | LLM sampling temperature (`0.0` = deterministic, `1.0` = creative) |
 
-Environment variables (`GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, ...) override these values — see [Runtime Configuration](/cpp/api-reference#runtime-configuration). The tool-calling fields (`responseMode`, `nativeToolCalls`, `toolChoice`) and skill fields (`skillSet`, `skillManifest`) are in the [API Reference](/cpp/api-reference#agentconfig-fields).
+Environment variables (`GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, ...) override these values — see [Runtime Configuration](/cpp/api-reference#runtime-configuration). The tool-calling fields (`responseMode`, `nativeToolCalls`, `toolChoice`) and skill fields (`skillSet`, `skillManifest`) are in the [gaiacpp reference](/cpp/gaiacpp-reference#settings-file).
 
 Every field, with its JSON key for `AgentConfig::fromJson()`, is listed in the [settings reference](/cpp/gaiacpp-reference#settings-file).
 
