@@ -355,7 +355,18 @@ interface SetupAnswers {
     agent?: AgentProgramsAnswers;
     /** Continue was pressed with gaiacpp picked: setup's run waits for its download (as after a reload). */
     agentHeld?: boolean;
+    /** How Test and connect goes: it works, it never answers (so Cancel shows), or the key is refused. */
+    connect?: 'ok' | 'hang' | 'fail';
 }
+
+const CLOUD_MODELS = {
+    provider: 'fireworks',
+    models: [
+        { id: 'accounts/fireworks/models/qwen3p6-35b-a3b', context_length: 262144, downloaded: true, labels: [], rank: 1, note: null, evidence: null },
+        { id: 'accounts/fireworks/models/deepseek-v4p1-flash', context_length: 131072, downloaded: true, labels: [], rank: 2, note: null, evidence: null },
+    ],
+};
+const CONNECT_REFUSED = 'Fireworks AI did not accept this key (401 Unauthorized). Check the key and try again.';
 
 const THEIRS_TARGET = {
     mode: 'gaia', saved_mode: null, source: 'default', base_url: null, saved_base_url: null, api_key_stored: false, offer: true,
@@ -364,7 +375,7 @@ const THEIRS_TARGET = {
 const THEIRS_FOUND = { found: { url: 'http://localhost:13305/api/v1', version: '2026.44.1', status: 'ok', message: null }, unchecked: [] };
 
 /** First-run setup, every call the screens make answered from the backend's shapes. */
-export async function withSetup(page: Page, { status = { state: 'idle' }, plan = PLAN, gpu = NO_GPU, hardware = HARDWARE, gatewayReachable = true, envKey = false, localOnly = false, theirs = false, agent, agentHeld = false }: SetupAnswers = {}): Promise<void> {
+export async function withSetup(page: Page, { status = { state: 'idle' }, plan = PLAN, gpu = NO_GPU, hardware = HARDWARE, gatewayReachable = true, envKey = false, localOnly = false, theirs = false, agent, agentHeld = false, connect }: SetupAnswers = {}): Promise<void> {
     const prices = { provider: 'fireworks', models: [{ model: 'qwen', name: 'Qwen3.6', rank: 1, note: null, price: { input_per_million: 0.5, cached_input_per_million: 0.1, output_per_million: 3, source: 'list price' } }], source: 'Fireworks list price', note: null };
     const answers: Record<string, unknown> = {
         'GET /setup/check': { ready: false, stage: 'setup', reasons: [], steps: [{ key: 'server', label: 'Install the local model server', detail: 'about 1 minute' }] },
@@ -394,6 +405,7 @@ export async function withSetup(page: Page, { status = { state: 'idle' }, plan =
         if (key in answers) await route.fulfill({ json: answers[key] });
         else await route.fallback();
     });
+    if (connect) await withConnect(page, connect);
     if (agent) await withAgentPrograms(page, agent);
     if (agentHeld) {
         await page.addInitScript(() => {
@@ -425,11 +437,44 @@ async function toGpu(page: Page): Promise<void> {
     await expect(page.locator('.gpu-presets')).toBeVisible();
 }
 
+/** Test and connect's calls; 'hang' leaves the connect unanswered so the screen stays mid-connect. */
+async function withConnect(page: Page, how: 'ok' | 'hang' | 'fail'): Promise<void> {
+    await page.route('**/api/providers/*/connect', async (route) => {
+        if (how === 'hang') return;
+        if (how === 'fail') await route.fulfill({ status: 400, json: { detail: CONNECT_REFUSED } });
+        else await route.fulfill({ json: { provider: 'fireworks', connected: true } });
+    });
+    await page.route('**/api/providers/fireworks/models', (route) => route.fulfill({ json: CLOUD_MODELS }));
+    // The priced rows name the same models the key lists, so the Default row connects.
+    await page.route('**/api/spending/prices/fireworks', (route) => route.fulfill({
+        json: { provider: 'fireworks', source: 'Fireworks list price', note: null, models: CLOUD_MODELS.models.map((m, i) => ({ model: m.id, name: i ? 'DeepSeek V4.1 Flash' : 'Qwen3.6 35B A3B', rank: m.rank, note: null, price: null })) },
+    }));
+    await page.route('**/api/providers/select', (route) => route.fulfill({
+        json: { provider: 'fireworks', model: CLOUD_MODELS.models[0].id, label: 'Qwen3.6 35B A3B', remote: true, is_default: false },
+    }));
+}
+
+/** "Use a cloud model" is always the last card on the plan. */
 async function toKey(page: Page): Promise<void> {
     await toPlan(page);
+    await page.locator('.setup-where-card').last().click();
+    await page.locator('.setup-footer .btn-primary').click();
+    await expect(page.locator('.setup-form')).toBeVisible();
+}
+
+/** The gateway's card sits between this PC and the cloud where the gateway answers. */
+async function toGateway(page: Page): Promise<void> {
+    await toPlan(page);
+    await expect(page.locator('.setup-where-card')).toHaveCount(3);
     await page.locator('.setup-where-card').nth(1).click();
     await page.locator('.setup-footer .btn-primary').click();
     await expect(page.locator('.setup-form')).toBeVisible();
+}
+
+/** Type a key and press Test and connect. */
+async function testAndConnect(page: Page): Promise<void> {
+    await page.locator('#setup-key-input').fill('fw_test_0000');
+    await page.locator('.setup-footer .btn-primary').click();
 }
 
 /** The Agent choice row for one agent program, found by its name: the rows' order is not part of the contract. */
@@ -553,8 +598,8 @@ export const SETUP_SCENES: SetupScene[] = [
         answers: { plan: PLAN_SMALL_PC },
         reach: async (page) => {
             await toPlan(page);
-            // Evaluated, small PC, fits, private: the local card's four reasons.
-            await expect(page.locator('.setup-where-card').first().locator('.setup-reasons li')).toHaveCount(4);
+            // Private up front; evaluated, small PC and fits behind More about this.
+            await expect(page.locator('.setup-where-card').first().locator('.setup-card-lines p, .setup-reasons li')).toHaveCount(4);
         },
     },
     {
@@ -855,7 +900,7 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'key',
         reach: async (page) => {
             await toKey(page);
-            await expect(page.locator('.setup-key-steps')).toBeVisible();
+            await expect(page.locator('.setup-key-get')).toBeVisible();
             // Which model GAIA will use is a visible choice, and the key field has a visible name.
             await expect(page.locator('.cloud-prices-list.is-pickable input[type="radio"]:checked')).toHaveCount(1);
             await expect(page.locator('.setup-key-label')).toBeVisible();
@@ -887,10 +932,85 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'key-gateway-off',
         answers: { gatewayReachable: false },
         reach: async (page) => {
-            await toKey(page);
-            // Off AMD's network the gateway isn't offered at all.
-            await expect(page.locator('.setup-choice')).toHaveCount(1);
+            await toPlan(page);
+            // Off AMD's network the gateway isn't offered at all: no card, and no row in the cloud list.
+            await expect(page.locator('.setup-where-card')).toHaveCount(2);
+            await page.locator('.setup-where-card').last().click();
+            await page.locator('.setup-footer .btn-primary').click();
+            await expect(page.locator('.setup-form')).toBeVisible();
+            await expect(page.locator('.setup-choice')).toHaveCount(3);
+            await expect(page.locator('.setup-choice', { hasText: 'AMD' })).toHaveCount(0);
             await expect(page.locator('.setup-choice.is-disabled')).toHaveCount(0);
+        },
+    },
+    {
+        // The gateway's own screen: no provider list, a guide link, no price line.
+        name: 'key-gateway',
+        reach: async (page) => {
+            await toGateway(page);
+            await expect(page.locator('.setup-choices')).toHaveCount(0);
+            await expect(page.locator('#setup-key-form a[href*="llm-gateway"]')).toBeVisible();
+            await expect(page.locator('.cloud-prices-list')).toHaveCount(0);
+        },
+    },
+    {
+        // The cloud list: Fireworks, Venice and any other API, each a name only.
+        name: 'key-cloud-list',
+        reach: async (page) => {
+            await toKey(page);
+            await expect(page.locator('.setup-choice')).toHaveCount(3);
+            await expect(page.locator('.setup-choice .setup-choice-note')).toHaveCount(0);
+        },
+    },
+    {
+        // Another OpenAI-compatible API: name, address and key, with the key header behind a toggle.
+        name: 'key-add-custom',
+        reach: async (page) => {
+            await toKey(page);
+            await page.locator('.setup-choice').last().click();
+            await expect(page.locator('#setup-provider-name')).toBeVisible();
+            await page.locator('#setup-provider-name').fill('OpenRouter');
+            await page.locator('#setup-provider-url').fill('https://openrouter.ai/api/v1');
+            await expect(page.locator('.setup-key-label')).toBeVisible();
+            await expect(page.locator('.setup-key-get')).toHaveCount(0);
+        },
+    },
+    {
+        // Mid-connect: one status line for the stage, and Cancel where Back was.
+        name: 'key-connecting',
+        answers: { connect: 'hang' },
+        reach: async (page) => {
+            await toKey(page);
+            await testAndConnect(page);
+            await expect(page.locator('.setup-connect-stage')).toBeVisible();
+            await expect(page.locator('.setup-footer .btn-secondary')).toBeEnabled();
+            await expect(page.locator('.setup-footer .btn-primary')).toBeDisabled();
+            await expect(page.locator('.setup-choice:not([disabled])')).toHaveCount(0);
+        },
+    },
+    {
+        // Connected: one line naming the provider and model, a model list, and Continue.
+        name: 'key-connected',
+        answers: { connect: 'ok' },
+        reach: async (page) => {
+            await toKey(page);
+            await testAndConnect(page);
+            await expect(page.locator('.setup-key-accepted')).toBeVisible();
+            await expect(page.locator('#setup-model-pick')).toBeVisible();
+            await expect(page.locator('.setup-footer .btn-primary')).toBeEnabled();
+            await expect(page.locator('#setup-key-input')).toHaveCount(0);
+        },
+    },
+    {
+        // A refused key: the reason, with the form still filled in and Back available.
+        name: 'key-failed',
+        answers: { connect: 'fail' },
+        reach: async (page) => {
+            await toKey(page);
+            await testAndConnect(page);
+            await expect(page.locator('#setup-key-form .setup-error')).toBeVisible();
+            await expect(page.locator('#setup-key-input')).toHaveValue('fw_test_0000');
+            await expect(page.locator('.setup-footer .btn-secondary')).toBeEnabled();
         },
     },
     {
@@ -975,14 +1095,14 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'download-cloud-backend-failed',
         answers: { status: RUN_CLOUD_BACKEND_FAILED },
         reach: async (page) => {
-            await expect(page.locator('.setup-content.is-failed .setup-content-failure button')).toBeVisible();
+            await expect(page.locator('.setup-content.is-failed .setup-content-failure .btn-primary')).toBeVisible();
             await expect(page.locator('.setup-footer .btn-secondary')).toBeVisible();
         },
     },
     {
         name: 'download-agent-failed',
         answers: { status: RUN_AGENT_COMPONENT_FAILED },
-        reach: (page) => expect(page.locator('.setup-content.is-failed .setup-content-failure button')).toBeVisible(),
+        reach: (page) => expect(page.locator('.setup-content.is-failed .setup-content-failure .btn-primary')).toBeVisible(),
     },
     {
         name: 'download-agent-coming',
@@ -1048,7 +1168,7 @@ export const SETUP_SCENES: SetupScene[] = [
     {
         // Choose another model leads to Your setup, where the cloud model is offered beside the local one.
         name: 'test-failed-choose-another',
-        answers: { status: failedTests('stuck', 'The model did not answer in time.') },
+        answers: { status: failedTests('stuck', 'The model did not answer in time.'), gatewayReachable: false },
         reach: async (page) => {
             await page.getByRole('button', { name: /Choose another model|اختيار نموذج آخر/ }).click();
             await expect(page.locator('.setup-where-card')).toHaveCount(2);
@@ -1125,7 +1245,7 @@ export const SETUP_SCENES: SetupScene[] = [
 ];
 
 /** The screens whose rows wrap: each must hold together in a narrow window too. */
-export const NARROW_SCENES = ['check-failed', 'plan', 'check-details', 'models', 'models-agent-unavailable-collapsed', 'models-agent-unavailable-expanded', 'models-agent-outdated', 'download-gaiacpp-failed', 'models-npu-not-ready', 'models-long', 'key', 'key-memory-off', 'plan-local-only', 'download-running', 'download-failed', 'download-agent-failed', 'download-cloud-backend-failed', 'ready-cloud-local-missing', 'test-failed-agent-gaiacpp', 'test-failed-agent-gaiacpp-missing', 'test-long', 'ready'];
+export const NARROW_SCENES = ['check-failed', 'plan', 'check-details', 'models', 'models-agent-unavailable-collapsed', 'models-agent-unavailable-expanded', 'models-agent-outdated', 'download-gaiacpp-failed', 'models-npu-not-ready', 'models-long', 'key', 'key-memory-off', 'key-gateway', 'key-add-custom', 'key-connecting', 'key-connected', 'key-failed', 'plan-local-only', 'download-running', 'download-failed', 'download-agent-failed', 'download-cloud-backend-failed', 'ready-cloud-local-missing', 'test-failed-agent-gaiacpp', 'test-failed-agent-gaiacpp-missing', 'test-long', 'ready'];
 
 export const scene = (name: string): SetupScene => {
     const found = SETUP_SCENES.find((s) => s.name === name);

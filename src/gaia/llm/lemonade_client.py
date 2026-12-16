@@ -589,14 +589,14 @@ VISION_CHAT_MODELS = frozenset(
 VISION_OFF_ON_NPU = (
     "GAIA can't read images with this chat model: it runs on the NPU and "
     "doesn't read images. To read images, pick Gemma 4 E4B NPU, or a model on "
-    "the GPU, as the chat model in Settings > Agent & model."
+    "the GPU, as the chat model in Settings > Model provider."
 )
 
 #: Why there is no vision model on the NPU when none that reads images is downloaded.
 VISION_NOT_INSTALLED = (
     "No image-reading model is installed on this PC, and the chat model runs on "
     "the NPU and doesn't read images. To read images, pick Gemma 4 E4B as the "
-    "chat model in Settings > Agent & model (GAIA offers to download it), then ask again."
+    "chat model in Settings > Model provider (GAIA offers to download it), then ask again."
 )
 
 
@@ -1922,7 +1922,7 @@ def _chosen_ctx_size(model: str, base_url: Optional[str]) -> Optional[int]:
         raise LemonadeClientError(
             f"GAIA can't read this PC's memory ({e}), so it can't check that the "
             f"{tokens // 1024}K context size you chose for {model} fits, and won't "
-            "load it unchecked. Choose Automatic in Settings › Agent & model, or set "
+            "load it unchecked. Choose Automatic in Settings › Agent, or set "
             "GAIA_CTX_SIZE to pin a size yourself."
         ) from e
     try:
@@ -4312,7 +4312,7 @@ def _unknown_user_model_message(model_id: str) -> str:
     return (
         f"Can't download '{model_id}': GAIA doesn't know where it comes from. "
         "Add it from its Hugging Face link, then download it: in the Agent UI "
-        "use Settings > Agent & model > Add a model from Hugging Face; in the terminal "
+        "use Settings > Model provider > Add a model from Hugging Face; in the terminal "
         "app use /provider, choose Local, then ctrl+a."
     )
 
@@ -6316,7 +6316,7 @@ class LemonadeClient:
             self.log.warning(
                 f"The restarted Lemonade Server still lists no {provider} models; "
                 f"reconnect {provider} in the TUI's /provider panel or the Agent "
-                "UI's Settings > Agent & model."
+                "UI's Settings > Model provider."
             )
         return bool(usable)
 

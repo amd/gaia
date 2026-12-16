@@ -169,7 +169,7 @@ std::string formatImageHttpError(const std::string& model, const MediaEndpoint& 
     }
     if (e.status() == 404) {
         return "Image generation with " + model + " failed (HTTP 404): " + serverMsg +
-               ". Confirm the model is downloaded in Settings > Agent & model or choose another in Settings > Image "
+               ". Confirm the model is downloaded in Settings > Model provider or choose another in Settings > Image "
                "creation.";
     }
     return "Image generation with " + model + " failed (HTTP " + std::to_string(e.status()) + "): " + serverMsg;
@@ -651,7 +651,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                                                   ", the image model chosen in GAIA's image settings, is not downloaded "
                                                   "on this Lemonade. Choose another model in Settings > Image creation, "
                                                   "or download " +
-                                                  model + " in Settings > Agent & model."}};
+                                                  model + " in Settings > Model provider."}};
                         }
                         return {{"status", "error"},
                                 {"error", "Image model '" + model +
