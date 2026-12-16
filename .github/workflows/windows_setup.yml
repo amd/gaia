@@ -78,6 +78,11 @@ on:
         required: false
         default: ''
         type: string
+      agent_ui_after_job:
+        description: "With agent_ui_artifact: the job of the caller's run that uploads it (e.g. 'Build windows installer'). The setup waits for that one job to succeed, so the caller need not wait for the whole workflow it belongs to."
+        required: false
+        default: ''
+        type: string
       artifact_prefix:
         description: 'Prefix for every artifact this uploads or reads, except the sidecar. Empty (the default) keeps today''s names.'
         required: false
@@ -154,6 +159,31 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The desktop app's Windows installer exists minutes before the rest of the
+  # workflow that builds it finishes its smoke tests; this waits for just it.
+  agent-ui-wait:
+    name: Wait for the desktop app's Windows installer
+    if: inputs.agent_ui_artifact != '' && inputs.agent_ui_after_job != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read   # this run's jobs
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            installer/tui
+            util
+      - name: Wait for ${{ inputs.agent_ui_after_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ inputs.agent_ui_after_job }}
+        run: |
+          python3 installer/tui/wait_for_run_job.py --repo "${GITHUB_REPOSITORY}" \
+            --run-id "${GITHUB_RUN_ID}" --attempt "${GITHUB_RUN_ATTEMPT}" \
+            --job "${JOB}" --wait-minutes 60
+
   # The frozen gaia the terminal component ships beside gaia-cli.exe. A caller
   # whose run already froze this commit's win32-x64 core names it instead.
   core:
@@ -167,13 +197,15 @@ jobs:
 
   build:
     name: Build the Windows setup
-    needs: [agent-ui-setup, core]
+    needs: [agent-ui-setup, agent-ui-wait, core]
     if: >-
       !cancelled() &&
       (needs.core.result == 'success' ||
        (inputs.core_artifact != '' && needs.core.result == 'skipped')) &&
       (needs.agent-ui-setup.result == 'success' ||
-       (inputs.agent_ui_artifact != '' && needs.agent-ui-setup.result == 'skipped'))
+       (inputs.agent_ui_artifact != '' && needs.agent-ui-setup.result == 'skipped')) &&
+      (needs.agent-ui-wait.result == 'success' ||
+       (inputs.agent_ui_after_job == '' && needs.agent-ui-wait.result == 'skipped'))
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:

@@ -913,6 +913,22 @@ TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {
     EXPECT_FALSE(fs::exists(again));
 }
 
+TEST_F(GaiacppStdio, AnAppendIsShownAsAddedToTheEnd) {
+    const fs::path out = work_ / "long.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "second"}, {"append", true}}));
+    mock_.pushResponse(answer("Added."));
+    start();
+    ask("add the next part");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    EXPECT_EQ(prompt["summary"], out.string() + "\n\nWhat will be added to the end:\n    second") << prompt.dump();
+
+    decide("allow", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    std::ifstream in(out, std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), "second") << "append creates a missing file";
+}
+
 TEST_F(GaiacppStdio, AnEditPromptShowsBeforeAndAfterAndItsResultReadsInWords) {
     const fs::path file = work_ / "inventory.py";
     std::ofstream(file) << "count = 1\nname = 'a'\n";
@@ -1618,6 +1634,15 @@ TEST_F(GaiacppStdio, WorkspaceChangesNothingHereAndSaysSo) {
     EXPECT_FALSE(fs::exists(work_ / "made"));
     EXPECT_TRUE(logBuf_.contains("workspace mode is not available in gaiacpp"));
     EXPECT_FALSE(logBuf_.contains("unknown control verb"));
+}
+
+TEST(GaiacppStdioEdits, AnEditInTheHomeFolderIsJudgedThere) {
+    testsupport::ScopedHome home;
+    fs::create_directories(home.path() / "project");
+    const std::string project = fs::canonical(home.path() / "project").u8string();
+    const json args = {{"path", "~/project/notes.txt"}};
+    EXPECT_TRUE(acceptsEdit("file_write", args, {project}));
+    EXPECT_FALSE(acceptsEdit("file_write", args, {fs::current_path().u8string()}));
 }
 
 TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {

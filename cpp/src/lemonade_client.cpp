@@ -164,6 +164,17 @@ bool isCpuTokenEmbdModel(const std::string& modelName) {
     return normalizeModelId(modelName) == "qwen4-35b-a3b-gguf";
 }
 
+// Mirrors saved_llamacpp_backend() in src/gaia/llm/lemonade_client.py:
+// returns the backend saved for a model in Lemonade's recipe_options, or "".
+std::string savedLlamacppBackend(const json* catalogEntry) {
+    if (!catalogEntry || !catalogEntry->is_object()) return {};
+    const auto opts = catalogEntry->find("recipe_options");
+    if (opts == catalogEntry->end() || !opts->is_object()) return {};
+    const auto raw = opts->find("llamacpp_backend");
+    if (raw == opts->end() || !raw->is_string()) return {};
+    return detail::lowerAscii(detail::trim(raw->get<std::string>()));
+}
+
 // Mirrors _GAIA_SAVED_CHAT_ARGS + users_llamacpp_args() in src/gaia/llm/lemonade_client.py:
 // returns the user's saved custom args, or "" when none are saved or they are GAIA's own flags.
 std::string usersLlamacppArgs(const json* catalogEntry) {
@@ -994,6 +1005,7 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
 
     std::string recipe;
     std::string savedUserArgs;
+    std::string savedBackend;
     std::string llamacppArgs;
     bool gaiaChatArgs = false;
 
@@ -1036,6 +1048,7 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
                 recipe = entry->value("recipe", "");
                 if (recipe == "llamacpp") {
                     savedUserArgs = usersLlamacppArgs(entry);
+                    savedBackend = savedLlamacppBackend(entry);
                     if (savedUserArgs.empty() && ctxSize > 0) {
                         llamacppArgs = fullModelServerOn(gaiaCfg)
                                            ? LEMONADE_CHAT_LLAMACPP_ARGS
@@ -1053,12 +1066,13 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     // Place token-embedding tables on Vulkan GPU only when Vulkan + GPU are active
     // and the model is not in CPU_TOKEN_EMBD_MODELS (matches Python _token_tables_go_on_gpu).
     // Vulkan0 must name the one GPU there is, on a server GAIA runs here, or llama-server won't start.
+    const std::string configuredBackend = !chosenBackend.empty() ? chosenBackend : savedBackend;
     if (gaiaChatArgs && savedUserArgs.empty() &&
-        (chosenBackend.empty() || chosenBackend == "vulkan") && !isCpuTokenEmbdModel(modelName) &&
+        (configuredBackend.empty() || configuredBackend == "vulkan") && !isCpuTokenEmbdModel(modelName) &&
         !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg) && isLocalServerUrl(baseUrl_)) {
         try {
             const json info = getSystemInfo();
-            std::string effectiveBackend = chosenBackend;
+            std::string effectiveBackend = configuredBackend;
             if (effectiveBackend.empty()) {
                 if (const json* recipes = findObject(info, "recipes")) {
                     if (const json* lc = findObject(*recipes, "llamacpp")) {

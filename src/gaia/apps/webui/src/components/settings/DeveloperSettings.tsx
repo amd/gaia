@@ -222,7 +222,7 @@ export function DeveloperSettings() {
                         <AlertCircle size={14} />
                         <div className="model-warning-content">
                             <p>{t('settings.developer.blockedHarness')}</p>
-                            <button type="button" className="btn-secondary" onClick={() => openSettings('model')}>
+                            <button type="button" className="btn-secondary" onClick={() => openSettings('agent')}>
                                 {t('settings.developer.chooseAgent')}
                             </button>
                         </div>

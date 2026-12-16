@@ -21,6 +21,7 @@
 #include <gaia/shell_guard.h>
 #include <gaia/tool_registry.h>
 #include <gaia/workspace.h>
+#include "support/env.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -292,5 +293,33 @@ TEST(ReadGuards, AGitBashPathBeforeALaterPatternOptionAsks) {
         EXPECT_TRUE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
     }
     fs::remove_all(dir);
+}
+
+// Windows sets no HOME, and Git Bash then works `~` out itself. The check reads it the same way.
+TEST(ReadGuards, TheHomeFolderIsKnownWhenHomeIsNotSet) {
+    const fs::path home = freshDir("userhome");
+    const fs::path work = home / "work";
+    put(work / "a" / "b" / "note.txt", "x\n");
+    put(home / "private.txt", "x\n");
+    testsupport::EnvGuard homeVar{"HOME"}, drive{"HOMEDRIVE"}, path{"HOMEPATH"}, profile{"USERPROFILE"};
+    homeVar.clear();
+    drive.clear();
+    path.clear();
+    profile.set(home.u8string());
+    const Workspace ws(std::vector<std::string>{work.u8string()});
+    const std::string cwd = work.u8string();
+
+    for (const char* cmd : {"cd ~/work/a/b && ls -la", "ls -la ~/work/a/b", "cat ~/work/a/b/note.txt"}) {
+        EXPECT_TRUE(runsWithoutAsking(cmd, cwd, ws)) << cmd << ": " << judgeShellCommand(cmd, cwd, {}, &ws).opaque;
+    }
+    for (const char* cmd : {"cat ~/private.txt", "ls ~", "cd ~ && cat private.txt", "cat \"$HOME/private.txt\""}) {
+        EXPECT_FALSE(judgeShellCommand(cmd, cwd, {}, &ws).outsideWord.empty()) << cmd;
+        EXPECT_FALSE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
+    }
+
+    // With no home folder to be found, nothing is assumed.
+    profile.set((home / "missing").u8string());
+    EXPECT_FALSE(judgeShellCommand("ls ~/work", cwd, {}, &ws).opaque.empty());
+    fs::remove_all(home);
 }
 #endif

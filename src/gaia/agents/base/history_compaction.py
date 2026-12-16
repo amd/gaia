@@ -54,8 +54,8 @@ COMPACTION_MODES = ("on", "off")
 #: ``~/.gaia/config.json`` key; ``GAIA_HISTORY_COMPACTION`` overrides it.
 CONFIG_KEY = "history_compaction"
 
-#: Below this history budget (a window under about 8K) the summary and one or two
-#: turns already fill it, so a fold would recur every turn.
+#: Below this history budget the summary and one or two turns already fill it,
+#: so a fold would recur every turn.
 MIN_BUDGET = 4096
 #: A fold leaves the history at most this share of its budget.
 TARGET_FRACTION = 0.5
@@ -865,7 +865,7 @@ def _warn_below_floor(agent: Any, budget: int) -> None:
         "_compaction_floor_warned",
         "Chat summaries are on, but this model's history budget (%d tokens) is "
         "under the %d a summary needs, so older turns are dropped instead. "
-        "Raise the context window (Settings > Agent & model) to summarize them.",
+        "Raise the context window (Settings > Agent) to summarize them.",
         budget,
         MIN_BUDGET,
     )

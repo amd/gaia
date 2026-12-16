@@ -222,6 +222,12 @@ std::string userWords(const std::string& content) {
             text.erase(0, end + 3);
         }
     }
+    // The Agent UI leads every message with this note (src/gaia/folder_note.py).
+    if (detail::startsWith(text, "[This chat is working in the folder ") ||
+        detail::startsWith(text, "[This chat is working in these folders: ")) {
+        const size_t end = text.find("]\n\n");
+        if (end != std::string::npos) text.erase(0, end + 3);
+    }
     return text;
 }
 

@@ -8,10 +8,10 @@
   "components/MemoryDashboard.tsx": 1,
   "components/MessageBubble.tsx": 1,
   "components/RetryWithMenu.tsx": 1,
-  "components/SetupScreen.tsx": 2,
   "components/render/CardErrorBoundary.tsx": 1,
   "components/render/UnsupportedCard.tsx": 3,
   "components/session-panel/ChangesSection.tsx": 23,
   "components/settings/AddCustomModel.tsx": 1,
-  "components/settings/LemonadeServerSection.tsx": 1
+  "components/settings/LemonadeServerSection.tsx": 1,
+  "components/setup/LemonadeOffer.tsx": 2
 }
