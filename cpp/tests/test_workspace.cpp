@@ -232,6 +232,11 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
     EXPECT_NE(ws.checkCommand("sed 's/a/b/w " + outside + "' f.txt", true), "");
     EXPECT_NE(ws.checkCommand("sed -n '1r " + outside + "' f.txt", true), "");
     EXPECT_NE(ws.checkCommand("sed 's/a/b/' " + outside, true), "") << "a file after the script";
+    // Text inside the script can't vouch for the file after it, and `e` runs a command.
+    for (const std::string& code : {"sed 's/a\\|sed b/X/' " + outside, "sed 's/a/&sed /' " + outside,
+                                    "sed 's/a/b/;sed x/eye' " + outside, "sed '1e cat " + outside + "' f.txt"}) {
+        EXPECT_NE(ws.checkCommand(code, true), "") << code;
+    }
 #ifdef _WIN32
     // Git Bash spells a drive as /c/.
     EXPECT_NE(ws.checkCommand("cat /c/Users/Public/x.txt"), "");

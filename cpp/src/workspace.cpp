@@ -935,31 +935,9 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         }
         return sawProgram;
     };
-    // Inside a quoted sed script, past its start: s/<row /\n<row /g has no path, but `w /x` and `r /x` name files.
-    const auto inSedScript = [&](size_t at) {
-        if (programBefore(at) != "sed") return false;
-        const size_t segStart = command.find_last_of(";|&\n(", at);
-        char quote = 0;
-        size_t opened = 0;
-        for (size_t i = segStart == std::string::npos ? 0 : segStart + 1; i < at; ++i) {
-            if (quote == 0 && (command[i] == '\'' || command[i] == '"')) {
-                quote = command[i];
-                opened = i;
-            } else if (command[i] == quote && (quote == '\'' || command[i - 1] != '\\')) {
-                quote = 0;
-            }
-        }
-        if (quote == 0 || opened + 1 == at) return false;
-        const size_t lead = command.find_last_not_of(" \t", at - 1);
-        if (lead == std::string::npos || lead <= opened) return true;
-        const bool fileCommand = std::string("wrWR").find(command[lead]) != std::string::npos &&
-                                 !std::isalpha(static_cast<unsigned char>(command[lead - 1]));
-        return !fileCommand;
-    };
     for (const auto& [tokenAt, tokenText] : pathWords) {
         std::string token = tokenText;
         if (!posixShell && looksLikeCmdSwitch(token)) continue;
-        if (posixShell && inSedScript(tokenAt)) continue;
         // A size is not the files' contents: a folder df or du -s names gets a run card, never a grant of it.
         if (reportsOnlySizes(programBefore(tokenAt), argsAround(tokenAt))) continue;
         if (token.rfind("//", 0) == 0) {
