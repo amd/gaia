@@ -637,6 +637,30 @@ TEST_F(GaiacppSidecar, StopsWhenTheDaemonThatStartedItIsKilled) {
     EXPECT_NE(readFile(root_ / "sidecar.stderr").find("that started this agent is gone"), std::string::npos);
 }
 
+#ifndef _WIN32
+// The daemon starts the agent itself, so there it is the agent's parent.
+TEST_F(GaiacppSidecar, StopsWhenTheDaemonIsItsParentAndIsKilled) {
+    child_ = std::make_unique<testsupport::ChildProcess>(
+        std::vector<std::string>{"/bin/sh", "-c",
+                                 "export GAIA_DAEMON_PID=$$; \"$0\" --host 127.0.0.1 --port 0 & wait", GAIACPP_BIN},
+        baseEnv(mock().baseUrl()), root_.string(), (root_ / "sidecar.stdout").string(),
+        (root_ / "sidecar.stderr").string());
+    const auto log = [&] { return readFile(root_ / "sidecar.stderr"); };
+    ASSERT_TRUE(waitUntil([&] { return log().find("sidecar (api") != std::string::npos; }, seconds(30))) << log();
+    EXPECT_FALSE(waitUntil([&] { return log().find("is gone") != std::string::npos; }, seconds(5)))
+        << "it stopped while its daemon was still running";
+
+    // Only the parent: ChildProcess::kill() would take the whole group.
+    const auto parent = static_cast<pid_t>(child_->pid());
+    ASSERT_EQ(::kill(parent, SIGKILL), 0);
+    ASSERT_TRUE(child_->waitExit(5000));
+    const bool stopped = waitUntil([&] { return log().find("that started this agent is gone") != std::string::npos; },
+                                   seconds(15));
+    ::kill(-parent, SIGKILL);  // whatever a failure left behind
+    EXPECT_TRUE(stopped) << "still running after the daemon that is its parent was killed:\n" << log();
+}
+#endif
+
 TEST_F(GaiacppSidecar, AnOpenAnswerDoesNotKeepItAliveWithoutItsDaemon) {
     const auto daemon = standInDaemon();
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DAEMON_PID", std::to_string(daemon->pid())}}));
