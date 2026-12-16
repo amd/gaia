@@ -42,6 +42,9 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from gaia.llm.display_adapters import iter_display_adapters
+from gaia.logger import get_logger
+
+logger = get_logger(__name__)
 
 #: Multiplier on the weights' size for runtime buffers that scale with the model.
 MEMORY_OVERHEAD_FACTOR = 1.05
@@ -652,6 +655,8 @@ class OsMemory:
     ram_available_gb: float
     swap_free_gb: float = 0.0
     gpus: Tuple[GpuMemoryUse, ...] = ()
+    #: Windows: (GPU name, GB of its own memory in use by every program).
+    windows_gpu_used: Tuple[Tuple[str, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -697,6 +702,30 @@ def _amdgpu_cards(drm: Path = Path("/sys/class/drm")) -> Tuple[GpuMemoryUse, ...
     return tuple(cards)
 
 
+def _windows_gpu_used() -> Tuple[Tuple[str, float], ...]:
+    """Each Windows GPU's memory in use; empty elsewhere."""
+    if sys.platform != "win32":
+        return ()
+    from gaia.llm.windows_gpu import ResourceProbeError, gpu_memory_in_use
+
+    try:
+        return gpu_memory_in_use()
+    except (ResourceProbeError, OSError) as e:
+        # A VM or a Remote Desktop session has no GPU counters.
+        logger.warning(
+            "Cannot read how much GPU memory is in use (%s); judging models as "
+            "if the GPU's own memory were free.",
+            e,
+        )
+        return ()
+
+
+def _windows_carve_out_used(os_memory: OsMemory, name: Any) -> float:
+    """GB in use on the GPU called *name*; 0 when no reading is surely its own."""
+    used = [gb for gpu, gb in os_memory.windows_gpu_used if not name or gpu == name]
+    return used[0] if len(used) == 1 else 0.0
+
+
 def read_os_memory() -> OsMemory:
     """This machine's memory, as the OS reports it now."""
     import psutil
@@ -707,6 +736,7 @@ def read_os_memory() -> OsMemory:
         ram_available_gb=ram.available / 1e9,
         swap_free_gb=psutil.swap_memory().free / 1e9,
         gpus=_amdgpu_cards(),
+        windows_gpu_used=_windows_gpu_used(),
     )
 
 
@@ -781,11 +811,12 @@ def free_memory(info: Dict[str, Any], os_memory: OsMemory) -> Optional[FreeMemor
             return FreeMemory(
                 carve_out + min(gtt, ram), carve_out + min(gtt, ram + swap)
             )
-        # No per-GPU report (Windows): the BIOS carve-out is outside the RAM the
-        # OS reports, and only GPU work uses it.
+        # Windows: the BIOS carve-out is outside the RAM the OS reports.
+        used = _windows_carve_out_used(os_memory, gpu.get("name"))
         carve_out = _num(gpu.get("vram_gb"))
         if carve_out:
-            return FreeMemory(carve_out + ram, carve_out + ram + swap)
+            left = max(0.0, carve_out - used)
+            return FreeMemory(left + ram, left + ram + swap)
         carve_out = _windows_adapter_memory_gb(gpu.get("name"))
         physical = _physical_memory_gb(info)
         if not carve_out or physical <= 0:
@@ -793,9 +824,8 @@ def free_memory(info: Dict[str, Any], os_memory: OsMemory) -> Optional[FreeMemor
             # shrink or refuse a model the GPU holds.
             return None
         shared = _windows_shared_gb(physical, carve_out)
-        return FreeMemory(
-            carve_out + min(shared, ram), carve_out + min(shared, ram + swap)
-        )
+        left = max(0.0, carve_out - used)
+        return FreeMemory(left + min(shared, ram), left + min(shared, ram + swap))
     for vendor, _, gpu in entries:
         vram = _num(gpu.get("vram_gb"))
         if vendor == "AMD":

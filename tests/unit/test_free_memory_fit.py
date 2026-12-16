@@ -12,12 +12,14 @@ window asked for, the load refused or sent), never a real load.
 from __future__ import annotations
 
 import re
+import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from gaia.llm import lemonade_client as lc
-from gaia.llm import model_fit
+from gaia.llm import model_fit, windows_gpu
 from gaia.llm.model_fit import FreeMemory, GpuMemoryUse, OsMemory
 from gaia.version import LEMONADE_VERSION
 
@@ -475,6 +477,12 @@ class TestStrixHaloUnchanged:
         assert model_fit.free_memory(info, _ram(32, 6)) is None
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
 
+    def test_a_program_holding_gpu_memory_shrinks_the_window(self, machine):
+        ram = replace(_ram(32, 8), windows_gpu_used=(("AMD Radeon", 60.0),))
+        machine(STRIX_HALO_128, ram)
+        qwen = lc.resolve_ctx_size(QWEN, base_url=URL)
+        assert model_fit.MIN_CONTEXT_TOKENS <= qwen < 1048576
+
     def test_windows_strix_halo_128(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20))
         assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
@@ -794,6 +802,58 @@ class TestFreeMemory:
     def test_windows_igpu_is_carve_out_plus_available_ram(self):
         free = model_fit.free_memory(STRIX_HALO_128, _ram(32, 20))
         assert free.free_gb == pytest.approx(116)
+
+    GPU = "AMD Radeon(TM) 8060S Graphics"
+
+    def test_windows_igpu_memory_another_program_holds_is_not_free(self):
+        in_use = replace(_ram(32, 20), windows_gpu_used=((self.GPU, 26.0),))
+        free = model_fit.free_memory(STRIX_HALO_128, in_use)
+        assert free.free_gb == pytest.approx(116 - 26)
+
+    def test_windows_registry_igpu_memory_in_use_is_not_free(self, monkeypatch):
+        monkeypatch.setattr(model_fit, "_windows_adapter_memory_gb", lambda name: 8.0)
+        info = self._windows_registry_igpu("32 GB")
+        other = ("NVIDIA GeForce RTX 5060", 3.0)
+        in_use = replace(_ram(24, 10), windows_gpu_used=(other, (self.GPU, 6.0)))
+        assert model_fit.free_memory(info, in_use).free_gb == pytest.approx(2.0 + 10)
+
+    def test_two_windows_gpus_with_one_name_are_not_guessed_between(self, monkeypatch):
+        monkeypatch.setattr(model_fit, "_windows_adapter_memory_gb", lambda name: 8.0)
+        info = self._windows_registry_igpu("32 GB")
+        twins = ((self.GPU, 6.0), (self.GPU, 1.0))
+        in_use = replace(_ram(24, 10), windows_gpu_used=twins)
+        assert model_fit.free_memory(info, in_use).free_gb == pytest.approx(18)
+
+    def test_unreadable_windows_gpu_counters_are_logged(self, monkeypatch, caplog):
+        def no_counters():
+            raise windows_gpu.PdhStatusError("PdhAddEnglishCounter", 0xC0000BB8)
+
+        monkeypatch.setattr(model_fit.sys, "platform", "win32")
+        monkeypatch.setattr(windows_gpu, "gpu_memory_in_use", no_counters)
+        with caplog.at_level("WARNING"):
+            assert model_fit._windows_gpu_used() == ()
+        assert "0xc0000bb8" in caplog.text
+
+    def test_memory_in_use_is_summed_per_gpu_and_skips_the_npu(self):
+        adapters = [
+            windows_gpu.Adapter("0x00000000_0x0000a1b2", self.GPU, "gpu"),
+            windows_gpu.Adapter("0x00000000_0x0000c3d4", "NPU Compute", "npu"),
+        ]
+        readings = [
+            ("luid_0x00000000_0x0000A1B2_phys_0", 2 * 1024**3),
+            ("luid_0x00000000_0x0000A1B2_phys_1", 1024**3),
+            ("luid_0x00000000_0x0000C3D4_phys_0", 1024**3),
+        ]
+        in_use = windows_gpu.dedicated_in_use(adapters, readings)
+        assert in_use == ((self.GPU, pytest.approx(3.0)),)
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows counters")
+    def test_this_pcs_gpu_memory_reads(self):
+        try:
+            readings = windows_gpu.gpu_memory_in_use()
+        except windows_gpu.ResourceProbeError as e:
+            pytest.skip(f"no GPU counters here: {e}")
+        assert all(name and used >= 0 for name, used in readings)
 
     @staticmethod
     def _windows_registry_igpu(physical):

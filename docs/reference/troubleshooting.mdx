@@ -500,6 +500,9 @@ What GAIA does on a small PC:
   server you started yourself keeps its models loaded beside GAIA's. To have GAIA
   use that server instead, set `LEMONADE_BASE_URL` (see
   [`gaia init`](/reference/cli#init-command), "Another Lemonade Server").
+- **Other programs' graphics memory counts too.** On a Ryzen PC with built-in
+  graphics, a game or another AI app that holds graphics memory leaves less for
+  the model, so GAIA loads it with a smaller window.
 - **Each GAIA process gives its math library 2 threads.** The OpenBLAS that
   numpy bundles otherwise reserves memory for every CPU thread when it loads:
   about 5 GB per process on a 32-thread PC, enough for a dozen GAIA processes to
