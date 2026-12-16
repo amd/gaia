@@ -1620,6 +1620,15 @@ TEST_F(GaiacppStdio, WorkspaceChangesNothingHereAndSaysSo) {
     EXPECT_FALSE(logBuf_.contains("unknown control verb"));
 }
 
+TEST(GaiacppStdioEdits, AnEditInTheHomeFolderIsJudgedThere) {
+    testsupport::ScopedHome home;
+    fs::create_directories(home.path() / "project");
+    const std::string project = fs::canonical(home.path() / "project").u8string();
+    const json args = {{"path", "~/project/notes.txt"}};
+    EXPECT_TRUE(acceptsEdit("file_write", args, {project}));
+    EXPECT_FALSE(acceptsEdit("file_write", args, {fs::current_path().u8string()}));
+}
+
 TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {
     std::mt19937_64 rng(std::random_device{}());
     const fs::path root = fs::weakly_canonical(fs::temp_directory_path()) / ("gaiacpp-edits-" + std::to_string(rng()));

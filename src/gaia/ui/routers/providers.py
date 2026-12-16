@@ -2315,7 +2315,9 @@ def _local_unavailable(models: List[Dict[str, Any]], model_id: str) -> Optional[
         return None
     return model_choice.cant_run_reason(
         model_choice.backend_fit(
-            model_choice.memory_fit(row["id"], row["size_gb"], capacity),
+            model_choice.memory_fit(
+                row["id"], row["size_gb"], capacity, row.get("recipe")
+            ),
             row.get("recipe"),
             system_info,
         )
@@ -3182,6 +3184,7 @@ def _memory_view(
         kv_cache_gb,
         read_os_memory,
         required_memory_gb,
+        runtime_extra_gb,
     )
 
     capacity = capacity_from_system_info(system_info)
@@ -3198,12 +3201,13 @@ def _memory_view(
             req.size_gb, kv_cache_gb(req.kv_bytes_per_token, ctx or req.min_ctx_size)
         )
     elif model_id:
-        # Unknown KV cost: weights plus the shared margin, from Lemonade's size.
-        size = (_listed(_list_models(LOCAL, offer_optional=False), model_id) or {}).get(
-            "size_gb"
-        )
+        # Unknown KV cost: weights, the shared margin and Loom's own runtime.
+        row = _listed(_list_models(LOCAL, offer_optional=False), model_id) or {}
+        size = row.get("size_gb")
         if isinstance(size, (int, float)) and size > 0:
-            model_gb = required_memory_gb(size)
+            model_gb = required_memory_gb(
+                size, runtime_extra_gb(row.get("recipe"), size)
+            )
     return {
         "source": capacity.memory_source,
         "total_gb": round(capacity.memory_gb, 1),

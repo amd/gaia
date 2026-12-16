@@ -83,6 +83,9 @@ type fitConstants struct {
 	// other apps where a model shares the PC's RAM: the larger of the two.
 	AppReserveMinGB    float64 `json:"app_reserve_min_gb"`
 	AppReserveFraction float64 `json:"app_reserve_fraction"`
+	// LoomRuntimeFraction is what a Loom model holds beyond its weights, as a
+	// share of its download (gaia.llm.model_fit.LOOM_RUNTIME_FRACTION).
+	LoomRuntimeFraction float64 `json:"loom_runtime_fraction"`
 }
 
 //go:embed recommended_models.json
@@ -109,6 +112,9 @@ func init() {
 	}
 	if doc.Fit.AppReserveMinGB <= 0 || doc.Fit.AppReserveFraction <= 0 {
 		panic("recommended_models.json: fit.app_reserve_min_gb and fit.app_reserve_fraction must be positive")
+	}
+	if doc.Fit.LoomRuntimeFraction <= 0 {
+		panic("recommended_models.json: fit.loom_runtime_fraction must be positive")
 	}
 	recommended, fitRule = doc.Models, doc.Fit
 	// The ranked Fireworks list with its Evidence is RecommendedModels in

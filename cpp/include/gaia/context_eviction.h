@@ -69,9 +69,6 @@ class GAIA_API ContextEvictor {
 public:
     ContextEvictor(int keepSteps, long thresholdTokens, long minBatchTokens);
 
-    /// Steps restart each turn.
-    void beginTurn();
-
     /// The indices of the results to evict at the head of `step`, oldest first, or none.
     /// `liveTokens` is the last measured prompt; `window` the loaded window in tokens.
     std::vector<size_t> select(const std::vector<Message>& messages, int step, long liveTokens, int window);

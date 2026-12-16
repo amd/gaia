@@ -519,7 +519,9 @@ def _catalog(
             "flm" if runs_on_npu(model_id) else None
         )
         fit = model_choice.backend_fit(
-            model_choice.memory_fit(model_id, full, capacity), recipe, system_info
+            model_choice.memory_fit(model_id, full, capacity, recipe),
+            recipe,
+            system_info,
         )
         catalog.append(
             {
