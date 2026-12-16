@@ -692,6 +692,16 @@ bool Workspace::contains(const std::string& path) const {
                        [&](const std::string& r) { return under(abs, r); });
 }
 
+std::string Workspace::noFolderRefusal() const {
+    if (!roots().empty()) return "";
+    std::string limits;
+    for (const auto& limit : ceiling_.value_or(std::vector<std::string>{})) limits += (limits.empty() ? "" : ", ") + limit;
+    return "Refused: no folder is open to GAIA in this chat, so it can't run commands. "
+           "GAIA_ALLOWED_PATHS limits GAIA to " + (limits.empty() ? "no folder" : limits) +
+           ", and the chat's folder is outside that. Don't try another command. Tell the user to choose a "
+           "folder inside that limit for this chat, or to change GAIA_ALLOWED_PATHS.";
+}
+
 std::string Workspace::refusal(const std::string& path) const {
     std::string list, remedy;
     {
@@ -707,6 +717,7 @@ std::string Workspace::refusal(const std::string& path) const {
         for (const auto& c : *ceiling_) limits += (limits.empty() ? "" : ", ") + c;
         remedy = "GAIA_ALLOWED_PATHS limits this run to " + limits + ", and no approval can widen that. " + remedy;
     }
+    if (list.empty()) list = "none are open";
     return "Refused: " + path + " is outside the folders this agent may use (" + list +
            "). Work inside them. " + remedy;
 }
@@ -1511,6 +1522,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
     };
     // `cd` in a pipeline changes nothing and `cd` after ; or && does, so a
     // later word is checked against every folder the command could be in.
+    if (roots.empty()) return false;
     const std::string start = normalized(fs::u8path(cwd.empty() ? roots.front() : fromShellPath(cwd)));
     if (start.empty()) return false;
     std::vector<Folder> folders = {{start, inside(start)}};

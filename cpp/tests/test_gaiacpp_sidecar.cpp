@@ -4324,6 +4324,36 @@ TEST_F(GaiacppSidecar, FullAccessIsRefusedWhileAllowedPathsNarrowsTheScope) {
     EXPECT_EQ(mock().requestCount(), 0) << "a refused request never reaches the model";
 }
 
+// GAIA_ALLOWED_PATHS can leave a chat no folder at all. Its commands are refused with the reason, and
+// the same process goes on to serve the next chat.
+TEST_F(GaiacppSidecar, AChatLeftWithNoFolderIsToldWhyAndTheNextChatWorks) {
+    const fs::path open = root_ / "open";
+    fs::create_directories(open);
+    std::ofstream(open / "here.txt") << "x";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_ALLOWED_PATHS", open.string()}}));
+    for (const char* command : {"ls", "pwd", "cat notes.txt | head -1"}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", command}}));
+        mock().pushResponse(answerReply("I have no folder to work in."));
+        Turn t(port_, queryBody(std::string("run-nofolder-") + command[0], "list the files",
+                                {{"session_id", "chat-closed"}, {"working_directory", work_.string()},
+                                 {"allowed_paths", json::array({work_.string()})}}));
+        ASSERT_TRUE(t.waitDone(seconds(30))) << command << ": " << t.describe();
+        ASSERT_TRUE(t.waitType("final")) << command << ": " << t.describe();
+        EXPECT_EQ(indexOf(t.events(), "needs_confirmation"), -1) << "nothing to approve: " << t.describe();
+        EXPECT_NE(t.raw().find("no folder is open to GAIA"), std::string::npos) << t.describe();
+    }
+    mock().pushResponse(toolReply("bash_execute", {{"command", "ls"}}));
+    mock().pushResponse(answerReply("One file: here.txt."));
+    Turn next(port_, queryBody("run-open", "list the files",
+                               {{"session_id", "chat-open"}, {"working_directory", open.string()},
+                                {"allowed_paths", json::array({open.string()})}}));
+    ASSERT_TRUE(next.waitDone(seconds(30))) << next.describe();
+    const auto final = next.waitType("final");
+    ASSERT_TRUE(final) << next.describe();
+    EXPECT_EQ((*final)["answer"], "One file: here.txt.");
+    EXPECT_EQ(next.raw().find("no folder is open"), std::string::npos) << next.describe();
+}
+
 TEST_F(GaiacppSidecar, SkipPermissionsRunsAGatedToolUnaskedForThatRunOnly) {
     const fs::path target = work_ / "haiku.md";
     mock().pushResponse(toolReply("file_write", writeArgs(target, "old pond")));

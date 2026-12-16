@@ -6558,6 +6558,19 @@ TEST(GaiaAgentScratchDir, AllowedPathsCeilingCapsScratchDir) {
     EXPECT_NE(refused.value("error", "").find("GAIA_ALLOWED_PATHS"), std::string::npos) << refused.dump();
 }
 
+TEST(GaiaAgentSavedFigures, AVeryLongSavedFileIsReadWithoutRunningOutOfStack) {
+    const std::string answer = "Revenue was 48213 and cost was 39107.";
+    const size_t many = 200000;
+    for (const std::string& value : {std::string(many, 'a') + "1", std::string(many, 'a') + "1\n",
+                                     std::string(many, ' ') + "v1.2.3-rc1" + std::string(many, '\n')}) {
+        EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(answer, "Write report.txt", value)) << "one bare value";
+    }
+    for (const std::string& report : {std::string(many, 'a'), std::string(many, ' '), std::string(many, 'a') + " b1",
+                                      std::string(many, ' ') + "v1.2", std::string()}) {
+        EXPECT_TRUE(GaiaAgent::unsavedFiguresNote(answer, "Write report.txt", report)) << report.size();
+    }
+}
+
 TEST(GaiaAgentSavedFigures, AFileThatHoldsOneBareValueIsNotAReportOfFigures) {
     // The request asked for a file holding only a commit hash; the answer explains the bug with numbers.
     const std::string answer =

@@ -55,9 +55,9 @@ namespace gaia {
 GAIA_API std::string stripReasoning(const std::string& text);
 
 /// `text` as the request and answer checks read it: at most `maxBytes` (the start
-/// and the end are kept) and no unbroken run of non-space bytes longer than
-/// `maxRun`. A backtracking pattern costs the square of such a run, so the checks
-/// never see one. Cuts fall on UTF-8 character boundaries.
+/// and the end are kept) and no unbroken run of spaces, or of anything else, longer
+/// than `maxRun`. A backtracking pattern costs the square of such a run and may run
+/// out of stack on it, so the checks never see one. Cuts fall on UTF-8 character boundaries.
 GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
 
 /// Runs a tool call on behalf of an Agent (used by multi-chat hosts to guard process-wide state

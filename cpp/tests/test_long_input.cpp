@@ -60,6 +60,8 @@ std::map<std::string, std::string> pathologicalShapes(size_t bytes) {
             {"runs of 255", repeated(std::string(255, 'A') + " ", bytes)},
             {"figures", repeated("12,345.67;", bytes)},
             {"words", repeated("lorem ipsum dolor ", bytes)},
+            {"spaces", "a" + std::string(bytes - 2, ' ') + "b"},
+            {"blank lines", "a" + std::string(bytes - 2, '\n') + "b"},
             {"multibyte", repeated("\xC3\xA9", bytes)}};
 }
 
@@ -75,13 +77,17 @@ TEST(LongInput, TextForChecksBoundsLengthAndRuns) {
         const std::string out = gaia::textForChecks(text);
         EXPECT_LT(secondsSince(start), 0.5) << name;
         EXPECT_LE(out.size(), 64u * 1024 + 1024) << name;
-        size_t run = 0, longest = 0;
+        size_t run = 0, longest = 0, spaces = 0, longestSpaces = 0;
         for (const char c : out) {
-            run = (c == ' ' || c == '\n') ? 0 : run + 1;
+            const bool space = c == ' ' || c == '\n';
+            run = space ? 0 : run + 1;
+            spaces = space ? spaces + 1 : 0;
             longest = (std::max)(longest, run);
+            longestSpaces = (std::max)(longestSpaces, spaces);
         }
         // A cut waits for a character boundary, so a run may pass the limit by one character.
         EXPECT_LE(longest, 256u + 4) << name;
+        EXPECT_LE(longestSpaces, 256u + 5) << name;
     }
 }
 
