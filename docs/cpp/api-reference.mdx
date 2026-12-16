@@ -839,9 +839,10 @@ id, the paths searched, and the ids that *are* available: a missing file, malfor
 an unknown id, an entry marked `"disabled": true`, or a non-stdio `type`. An agent
 silently losing its MCP tools is worse than one that refuses to start.
 
-An env or header value of `{"$keyring": "<service>:<name>"}`, the reference
+An env or header value of `{"$keyring": "gaia.connections:<connector>:<KEY>"}`, the reference
 `gaia connectors configure <id>` writes for a secret, is read from the OS keyring and kept
-in memory only. A secret the keyring doesn't hold throws `MCPRegistryError`.
+in memory only. A reference to any other service, or a secret the keyring doesn't hold,
+throws `MCPRegistryError`.
 
 One behaviour splits the runtimes if you rely on it: Python does not read `mcp.json` from
 the config directory, so an id that lives only there is invisible to it. Put anything
