@@ -5,6 +5,7 @@ package chat
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,22 @@ func TestSourcesThatLookAlikeShowWhatDiffers(t *testing.T) {
 	}
 	if strings.Contains(got, "unit=f") {
 		t.Errorf("an address nothing else looks like is not shortened:\n%s", got)
+	}
+}
+
+// On a narrow terminal the end of a look-alike address survives the cut, and
+// documents with one file name show their folders.
+func TestLookAlikeSourcesStayApartWhenCut(t *testing.T) {
+	m, _ := frameChat(t, 100, 40)
+	long := "https://youtube.com/watch?list=" + strings.Repeat("x", 80) + "&v="
+	rows := strings.Join(m.renderProvenance(&provenance{sources: []string{
+		long + "abc", long + "abd",
+		filepath.Join("docs", "january", "report.pdf"), filepath.Join("docs", "february", "report.pdf"),
+	}}), "\n")
+	for _, want := range []string{"v=abc", "v=abd", "january", "february"} {
+		if !strings.Contains(ansi.Strip(rows), want) {
+			t.Errorf("no %q in:\n%s", want, rows)
+		}
 	}
 }
 
