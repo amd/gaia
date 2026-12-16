@@ -296,14 +296,41 @@ std::string renderBlock(const std::string& summary) {
 
 std::string fitNotes(const std::string& notes, int capTokens) {
     if (tokensOf(notes.size()) <= capTokens) return notes;
+    const std::string cut = "- (notes cut to fit)";
+    const long room = capTokens - tokensOf(cut.size()) - 1;
+    std::vector<std::string> lines;
+    std::vector<size_t> byLength;
+    long total = 0;
     std::istringstream in(notes);
-    std::string line, kept;
-    while (std::getline(in, line)) {
-        const std::string next = kept.empty() ? line : kept + "\n" + line;
-        if (tokensOf(next.size()) > capTokens) break;
-        kept = next;
+    for (std::string line; std::getline(in, line);) {
+        line = rstrip(line);
+        if (line.empty() || line == cut) continue;
+        byLength.push_back(lines.size());
+        total += tokensOf(line.size()) + 1;
+        lines.push_back(line);
     }
-    return kept + "\n- (notes cut to fit)";
+    // New facts are written last, so the longest lines give way, never the last ones.
+    const auto longestFirst = [&lines](size_t a, size_t b) { return charCount(lines[a]) > charCount(lines[b]); };
+    const long share = lines.empty() ? 0 : 3 * room / static_cast<long>(lines.size()) - 4;
+    const size_t limit = std::max<size_t>(kClippedRequestChars, static_cast<size_t>(std::max(share, 0L)));
+    std::stable_sort(byLength.begin(), byLength.end(), longestFirst);
+    for (const size_t i : byLength) {
+        if (total <= room) break;
+        total -= tokensOf(lines[i].size());
+        lines[i] = clipRequest(lines[i], limit);
+        total += tokensOf(lines[i].size());
+    }
+    std::sort(byLength.begin(), byLength.end());
+    std::stable_sort(byLength.begin(), byLength.end(), longestFirst);
+    for (size_t n = 0; n + 1 < byLength.size() && total > room; ++n) {
+        total -= tokensOf(lines[byLength[n]].size()) + 1;
+        lines[byLength[n]].clear();
+    }
+    std::string kept;
+    for (const auto& line : lines) {
+        if (!line.empty()) kept += line + "\n";
+    }
+    return kept + cut;
 }
 
 std::string transcriptOf(const std::vector<Message>& messages, size_t excerptChars) {

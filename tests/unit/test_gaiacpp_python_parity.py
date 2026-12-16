@@ -276,7 +276,7 @@ MIRRORS = [
     Mirror(
         "chat summary: notes-cut line",
         "cpp/src/history_summary.cpp",
-        r'return kept \+ ("[^"]*");',
+        r'fitNotes\(.*?const std::string cut = ("[^"]*");',
         c_text,
         "_NOTES_CUT in history_compaction.py",
         lambda: history_compaction._NOTES_CUT,

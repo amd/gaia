@@ -1400,3 +1400,24 @@ def test_notes_of_the_length_asked_for_keep_their_newest_line(monkeypatch):
     words = int(re.search(r"at most (\d+) words", prompt).group(1))
     written = "\n".join(["meadow"] * (words - 1) + ["B-14"])
     assert hc._fit_notes(written, 512 - int(512 * hc.REQUESTS_SHARE)) == written
+
+
+def test_notes_too_long_lose_their_longest_lines_not_their_newest():
+    filler = [
+        f"- The user sent log excerpt {i} (lines 0 to 82), asked GAIA not to analyse "
+        "it and to use no tools; GAIA replied that it was noted."
+        for i in range(1, 13)
+    ]
+    notes = "\n".join(["- Vault code: 7-4-1-9", *filler, "- Parking spot: B-14"])
+    fitted = hc._fit_notes(notes, 150)
+    assert turn_metrics.count_tokens(fitted) <= 150
+    lines = fitted.splitlines()
+    assert lines[0] == "- Vault code: 7-4-1-9"
+    assert lines[-2:] == ["- Parking spot: B-14", "- (notes cut to fit)"]
+    assert fitted.count("log excerpt") < len(filler)
+
+
+def test_one_long_paragraph_of_notes_is_shortened_not_dropped():
+    fitted = hc._fit_notes("The code is 4719. " + "word " * 900, 308)
+    assert fitted.startswith("The code is 4719. word")
+    assert turn_metrics.count_tokens(fitted) <= 308

@@ -776,19 +776,39 @@ def _write_notes(
     return notes
 
 
-_NOTES_CUT = "\n- (notes cut to fit)"
+_NOTES_CUT = "- (notes cut to fit)"
 
 
 def _fit_notes(notes: str, cap: int) -> str:
+    """*notes* within *cap* tokens, long lines shortened and then left out.
+
+    New facts are written last, so a cut by position would lose those first.
+    """
     if count_tokens(notes) <= cap:
         return notes
-    room = cap - count_tokens(_NOTES_CUT)
-    kept: List[str] = []
-    for line in notes.splitlines():
-        if count_tokens("\n".join([*kept, line])) > room:
+    room = cap - count_tokens(_NOTES_CUT) - 1
+    lines = [line.rstrip() for line in notes.splitlines()]
+    lines = [line for line in lines if line and line != _NOTES_CUT]
+    costs = [count_tokens(line) + 1 for line in lines]
+    total = sum(costs)
+    limit = max(CLIPPED_REQUEST_CHARS, 3 * room // max(len(lines), 1) - 4)
+
+    def longest_first() -> List[int]:
+        return sorted(range(len(lines)), key=lambda i: (-len(lines[i]), i))
+
+    for index in longest_first():
+        if total <= room:
             break
-        kept.append(line)
-    return "\n".join(kept) + _NOTES_CUT
+        lines[index] = _clip_request(lines[index], limit)
+        cost = count_tokens(lines[index]) + 1
+        total += cost - costs[index]
+        costs[index] = cost
+    for index in longest_first()[:-1]:
+        if total <= room:
+            break
+        total -= costs[index]
+        lines[index] = ""
+    return "\n".join([*(line for line in lines if line), _NOTES_CUT])
 
 
 # ---------------------------------------------------------------- reporting

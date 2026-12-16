@@ -379,6 +379,31 @@ TEST(HistoryFolding, NotesOfTheLengthAskedForKeepTheirNewestLine) {
     EXPECT_EQ(hs::fitNotes(notes, cap - static_cast<int>(cap * 0.4)), notes) << words << " words are cut to fit";
 }
 
+TEST(HistorySummaryText, NotesTooLongLoseTheirLongestLinesNotTheirNewest) {
+    std::string notes = "- Vault code: 7-4-1-9";
+    for (int i = 1; i <= 12; ++i) {
+        notes += "\n- The user sent log excerpt " + std::to_string(i) +
+                 " (lines 0 to 82), asked GAIA not to analyse it and to use no tools; GAIA replied that it was noted.";
+    }
+    notes += "\n- Parking spot: B-14";
+    const std::string fitted = hs::fitNotes(notes, 308);
+    EXPECT_LE(hs::tokensOf(fitted.size()), 308);
+    EXPECT_NE(fitted.find("- Vault code: 7-4-1-9\n"), std::string::npos) << fitted;
+    EXPECT_NE(fitted.find("\n- Parking spot: B-14\n"), std::string::npos) << fitted;
+    EXPECT_NE(fitted.find("- (notes cut to fit)"), std::string::npos);
+
+    const std::string again = hs::fitNotes(fitted + "\n" + std::string(900, 'x'), 308);
+    EXPECT_EQ(again.find("- (notes cut to fit)"), again.rfind("- (notes cut to fit)")) << "said once";
+
+    const std::string paragraph = hs::fitNotes("The code is 4719. " + std::string(3000, 'x'), 308);
+    EXPECT_EQ(paragraph.rfind("The code is 4719. ", 0), 0u) << "one long line is shortened, not dropped";
+    EXPECT_LE(hs::tokensOf(paragraph.size()), 308);
+
+    std::string accents;
+    for (int i = 0; i < 40; ++i) accents += "- \xD8\xA7\xD9\x84\xD8\xA5\xD8\xB3 " + std::string(60, 'y') + "\n";
+    EXPECT_LE(hs::tokensOf(hs::fitNotes(accents, 308).size()), 308);
+}
+
 TEST(HistoryFolding, AFactFromTheFirstTurnSurvivesFiftyTurns) {
     Rig rig;
     rig.turn("My locker code is 4719.");
