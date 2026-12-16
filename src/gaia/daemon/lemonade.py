@@ -197,6 +197,7 @@ class EmbeddedLemonadeOwner:
     ):
         self._factory = factory
         self._tie = tie
+        self._tie_refused: Optional[int] = None  # said once per server, not per request
         self._restore_keys = restore_keys
         self._lock = threading.Lock()
         self._owner_pid = owner_pid if owner_pid is not None else os.getpid()
@@ -248,6 +249,9 @@ class EmbeddedLemonadeOwner:
         try:
             self._tie(pid)
         except (OSError, subprocess.SubprocessError, psutil.Error) as e:
+            if pid == self._tie_refused:
+                return
+            self._tie_refused = pid
             logger.warning(
                 "daemon: could not tie embedded Lemonade (pid %s) to this daemon: "
                 "%s. If the daemon is killed, the server keeps running until GAIA "

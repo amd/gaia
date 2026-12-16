@@ -91,6 +91,17 @@ class TestTiedToTheDaemon:
         assert self._ensure(_running(), tie).pid == 7
         assert "could not tie" in caplog.text and "access denied" in caplog.text
 
+    def test_a_refusal_is_logged_once_per_server(self, caplog):
+        owner = EmbeddedLemonadeOwner(
+            factory=lambda: _embedded(_running()),
+            owner_pid=OWNER,
+            owner_alive=lambda pid, started: pid == OWNER,
+            tie=mock.Mock(side_effect=OSError("access denied")),
+        )
+        for _ in range(3):
+            owner.ensure()
+        assert caplog.text.count("could not tie") == 1
+
 
 class TestEnsure:
     def test_running_server_is_returned_untouched(self):
