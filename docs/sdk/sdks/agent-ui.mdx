@@ -830,7 +830,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="POST /api/system/warm-up">
-    Read a new chat's system prompt and tool schemas into Lemonade's prompt cache, so the first message doesn't wait on them. The UI calls this when a new chat opens, and with `?fresh=true` when the user presses **Try again** on a picked model that failed to load. Only one warm-up runs at a time, a repeat within 30 s of a finished one does nothing, and none starts while a streamed chat turn runs; a fresh request made then starts once no turn is running. Cloud models and models that aren't downloaded are skipped, so it never starts a download or a paid request. When the GAIA agent runs in its daemon sidecar (a Hub install), the model is loaded but the prompt is not read, since the sidecar reads its own. It is skipped on a PC with under 24 GB of RAM, where the model loads with the first message instead, and before first-run setup has finished, when it would load a model setup didn't pick. A chat turn on the model being warmed waits for the warm-up and reuses what it cached; a turn on any other model, local or cloud, stops it, so the warm-up never loads over the turn's model. A local turn that arrives while the warm-up is loading its model waits for that load to finish first, since it can't be interrupted and holds the memory the turn's own load needs. An NPU (FastFlowLM) model is only loaded, not primed: FastFlowLM reuses a prompt only when the next request continues it, so the first message reads the prompt either way. A fresh request (a model pick, or `?fresh=true`) skips the 30 s debounce, and one made while a warm-up runs starts as soon as that one ends, stopping it first when it is loading a different model. Returns the warm-up state, with the `model` it loads and its `device` (`npu`, `gpu` or `cpu`) once known. `GET /api/system/warm-up` returns the same state without starting one, and `GET /api/system/status` carries it as `warm_up`.
+    Read a new chat's system prompt and tool schemas into Lemonade's prompt cache, so the first message doesn't wait on them. The UI no longer calls it when a new chat opens, so opening the app loads no model; it calls it with `?fresh=true` when the user presses **Try again** on a picked model that failed to load, and the backend starts one when a model is picked. Only one warm-up runs at a time, a repeat within 30 s of a finished one does nothing, and none starts while a streamed chat turn runs; a fresh request made then starts once no turn is running. Cloud models and models that aren't downloaded are skipped, so it never starts a download or a paid request. When the GAIA agent runs in its daemon sidecar (a Hub install), the model is loaded but the prompt is not read, since the sidecar reads its own. It is skipped on a PC with under 24 GB of RAM, where the model loads with the first message instead, and before first-run setup has finished, when it would load a model setup didn't pick. A chat turn on the model being warmed waits for the warm-up and reuses what it cached; a turn on any other model, local or cloud, stops it, so the warm-up never loads over the turn's model. A local turn that arrives while the warm-up is loading its model waits for that load to finish first, since it can't be interrupted and holds the memory the turn's own load needs. An NPU (FastFlowLM) model is only loaded, not primed: FastFlowLM reuses a prompt only when the next request continues it, so the first message reads the prompt either way. A fresh request (a model pick, or `?fresh=true`) skips the 30 s debounce, and one made while a warm-up runs starts as soon as that one ends, stopping it first when it is loading a different model. Returns the warm-up state, with the `model` it loads and its `device` (`npu`, `gpu` or `cpu`) once known. `GET /api/system/warm-up` returns the same state without starting one, and `GET /api/system/status` carries it as `warm_up`.
 
     **Response:**
     ```json
@@ -1784,12 +1784,6 @@ Deleting a chat deletes its copies.
     on), the same files the agent's read tools refuse.
   </Accordion>
 
-  <Accordion title="GET /api/files/image">
-    Stream an image file from the filesystem for display in the UI. **403**
-    for files that hold credentials or keys, the same rule as
-    `GET /api/files/preview`.
-  </Accordion>
-
   <Accordion title="GET /api/media/{kind}/{name}">
     Serve an image (`kind=image`) or audio file (`kind=audio`) GAIA generated,
     for the chat's inline `image` and `audio` cards. `name` must be one plain
@@ -1822,15 +1816,6 @@ server connector lives under [Connectors](#connectors) — `mcp_server` is one
 of that router's connector types.
 
 <AccordionGroup>
-  <Accordion title="GET /api/mcp/servers">
-    List configured MCP servers (from `~/.gaia/mcp_servers.json`) and their
-    enabled state.
-  </Accordion>
-
-  <Accordion title="GET /api/mcp/servers/{name}/tools">
-    List tools exposed by a specific MCP server (opens a transient connection).
-  </Accordion>
-
   <Accordion title="GET /api/mcp/status">
     Runtime MCP client status from the most recent chat session — connected
     servers, aggregate tool count, last-error details.
@@ -2177,7 +2162,9 @@ one else's:
     Returns the status. **409** with `detail` `{"code", "message"}` when it
     can't: `port_in_use` (on macOS also when another program holds the port on
     just one of the PC's addresses), `unsafe_folder` (someone else can reach
-    `~/.gaia/devices`; use Reset pairing), `certificate` or `start_failed`.
+    `~/.gaia/devices`; use Reset pairing), `certificate` or `start_failed`
+    (also when the list of paired devices is damaged; GAIA leaves the file alone
+    until you use Reset pairing).
     PC-only.
   </Accordion>
 

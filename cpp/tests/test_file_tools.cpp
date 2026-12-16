@@ -1,9 +1,11 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/file_tools.h>
+#include <gaia/process.h>
 #include <gaia/tool_registry.h>
 
 #include <cstdlib>
@@ -107,7 +109,8 @@ TEST_F(FileToolsTest, FileRead_AMissingFileNamesTheNearMatchBesideIt) {
     EXPECT_NE(error.find("q3_summary.md"), std::string::npos) << error;
     EXPECT_NE(error.find("tell the user"), std::string::npos) << error;
     const std::string other = real.substr(0, real.size() - std::string("q3_summary.md").size()) + "budget.md";
-    EXPECT_EQ(tool.callback({{"path", other}}).value("error", "").find("q3_summary.md"), std::string::npos);
+    const std::string unlike = tool.callback({{"path", other}}).value("error", "");
+    EXPECT_EQ(unlike.find("nearly the same name"), std::string::npos) << "no near match is claimed" << unlike;
 }
 
 TEST_F(FileToolsTest, FileRead_ALaterVersionBesideTheFileIsPointedOut) {
@@ -281,6 +284,29 @@ TEST_F(FileToolsTest, FileRead_WithLineRange) {
     EXPECT_TRUE(content.find("DDD") != std::string::npos);
     EXPECT_TRUE(content.find("AAA") == std::string::npos);
     EXPECT_TRUE(content.find("EEE") == std::string::npos);
+}
+
+TEST_F(FileToolsTest, FileRead_AMissingFileSaysWhatItsFolderHolds) {
+    ToolInfo tool = FileIOTools::fileRead();
+    fs::create_directories(tempDir_ / "contracts");
+    for (int i = 0; i < 12; ++i) {
+        std::ofstream(tempDir_ / "contracts" / ("vendor" + std::string(1, static_cast<char>('a' + i)) + ".md")) << "Fee";
+    }
+    std::ofstream(tempDir_ / "contracts" / "index.txt") << "list";
+    std::ofstream(tempDir_ / "contracts" / ".draft.md") << "hidden";
+
+    const std::string error = tool.callback({{"path", (tempDir_ / "contracts" / "sellers.md").string()}}).value("error", "");
+    EXPECT_EQ(error.rfind("Cannot open file: ", 0), 0u) << error;
+    EXPECT_NE(error.find("Its folder holds 12 .md files: vendora.md, vendorb.md"), std::string::npos) << error;
+    EXPECT_NE(error.find("vendorj.md, and 2 more."), std::string::npos) << "ten listed, sorted" << error;
+    EXPECT_EQ(error.find(".draft.md"), std::string::npos) << error;
+    EXPECT_NE(error.find("file_search"), std::string::npos) << error;
+
+    const std::string csv = tool.callback({{"path", (tempDir_ / "contracts" / "sellers.csv").string()}}).value("error", "");
+    EXPECT_NE(csv.find("Its folder holds 13 files, none of them .csv."), std::string::npos) << csv;
+    const std::string noFolder =
+        tool.callback({{"path", (tempDir_ / "nowhere" / "sellers.md").string()}}).value("error", "");
+    EXPECT_NE(noFolder.find("neither does its folder"), std::string::npos) << noFolder;
 }
 
 TEST_F(FileToolsTest, FileRead_MissingFile) {
@@ -696,6 +722,49 @@ TEST_F(FileToolsTest, FileSearch_WithContentPattern) {
         std::string ctx = m["context"].get<std::string>();
         EXPECT_TRUE(ctx.find("hello") != std::string::npos);
     }
+}
+
+TEST_F(FileToolsTest, FileSearch_StopsWhenTheTurnIsStopped) {
+    for (int i = 0; i < 50; ++i) writeFile("f" + std::to_string(i) + ".txt", "hello\n");
+    int checks = 0;
+    CommandCancelScope stop([&checks] { return ++checks > 5; });
+    const json result = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", tempDir_.string()}});
+    EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
+    EXPECT_GT(result.value("total", 0), 0) << "what was found so far is returned";
+    EXPECT_LT(result.value("total", 0), 50);
+}
+
+TEST_F(FileToolsTest, FileSearch_StopsInsideALongFile) {
+    std::string lines;
+    for (int i = 0; i < 100000; ++i) lines += "hello\n";
+    writeFile("long.txt", lines);
+    int checks = 0;
+    CommandCancelScope stop([&checks] { return ++checks > 3; });
+    const json result = FileIOTools::fileSearch().callback(
+        {{"pattern", "*.txt"}, {"path", tempDir_.string()}, {"content_pattern", "hello"}});
+    EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
+    EXPECT_LT(result.value("total", 0), 100000);
+}
+
+TEST_F(FileToolsTest, ATildePathIsTheHomeFolderInEveryFileTool) {
+    const testsupport::ScopedHome home;
+    const fs::path before = fs::current_path();
+    fs::current_path(tempDir_);
+    const json wrote = FileIOTools::fileWrite().callback({{"path", "~/notes/a.txt"}, {"content", "one"}});
+    const json read = FileIOTools::fileRead().callback({{"path", "~/notes/a.txt"}});
+    const json edited = FileIOTools::fileEdit().callback(
+        {{"path", "~/notes/a.txt"}, {"old_string", "one"}, {"new_string", "two"}});
+    const json found = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", "~/notes"}});
+    const std::string target = FileIOTools::fileWrite().draftTarget({{"path", "~/notes/a.txt"}});
+    const bool literal = fs::exists(tempDir_ / "~");
+    fs::current_path(before);
+    EXPECT_FALSE(wrote.contains("error")) << wrote.dump();
+    EXPECT_FALSE(read.contains("error")) << read.dump();
+    EXPECT_FALSE(edited.contains("error")) << edited.dump();
+    EXPECT_EQ(found.value("total", 0), 1) << found.dump();
+    EXPECT_EQ(readFile((home.path() / "notes" / "a.txt").string()), "two");
+    EXPECT_TRUE(fs::equivalent(fs::u8path(target), home.path() / "notes" / "a.txt")) << target;
+    EXPECT_FALSE(literal) << "a folder named ~ was made in the working folder";
 }
 
 TEST_F(FileToolsTest, FileSearch_NonexistentPath) {

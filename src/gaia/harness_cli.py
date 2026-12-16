@@ -178,19 +178,6 @@ def passed_switch_names(args) -> List[str]:
     return list(dict.fromkeys(name for name, _ in _passed_switches(args)))
 
 
-def conflicting_print_flags(args) -> Optional[str]:
-    """Why two of the flags given can't both apply, if two can't."""
-    if (
-        args.print_time_limit is not None
-        and "--max-turn-seconds" in passed_switch_names(args)
-    ):
-        return (
-            "--time-limit and --max-turn-seconds set the same limit: gaia -p "
-            "hands --time-limit to gaiacpp as --max-turn-seconds. Pass one."
-        )
-    return None
-
-
 def _settings_file_names_server(path: str) -> bool:
     """Whether settings file *path* picks the run's model server."""
     try:
@@ -276,12 +263,14 @@ def saved_hybrid_setting(args) -> Optional[str]:
 
 def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:
     """``--vision-model`` naming the model GAIA reads pictures with, when that
-    isn't the chat model gaiacpp would send them to.
+    isn't the chat model gaiacpp would send them to, or ``--no-vision`` when no
+    model can read them.
 
     gaiacpp has no model rules of its own, so the pick is Python's
     (:func:`~gaia.llm.lemonade_client.vision_reader`), as the Agent UI and the
-    daemon send it per turn. Nothing is added when the run names its own
-    reader, or its server or settings file isn't GAIA's.
+    daemon send it per turn. With no reader the reason goes to stderr. Nothing
+    is added when the run names its own reader, or its server or settings file
+    isn't GAIA's.
     """
     if args.print_config or getattr(args, "print_other_server", False):
         return []
@@ -295,7 +284,10 @@ def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:
     )
 
     chat = args.print_model or os.environ.get("GAIA_MODEL_ID", "").strip() or None
-    reader, _why = vision_reader(chat, LemonadeClient(base_url=base_url, verbose=False))
+    reader, why = vision_reader(chat, LemonadeClient(base_url=base_url, verbose=False))
+    if reader is None:
+        print(f"gaia: image reading is off for this run. {why}", file=sys.stderr)
+        return ["--no-vision"]
     current = chat or GaiaConfig.load().last_model or resolve_default_chat_model()
     return ["--vision-model", reader] if reader and reader != current else []
 
@@ -340,8 +332,8 @@ def print_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
     if args.print_allowed_tools:
         argv += ["--allowed-tools", ",".join(args.print_allowed_tools)]
     if args.print_time_limit is not None:
-        # gaia -p's limit is for the one turn a -p run is, as gaiacpp's is.
-        argv += ["--max-turn-seconds", str(args.print_time_limit)]
+        # The soft limit the model is told of; --max-turn-seconds is the hard stop.
+        argv += ["--time-limit", str(args.print_time_limit)]
     if args.print_max_turn_tokens is not None:
         argv += ["--max-turn-tokens", str(args.print_max_turn_tokens)]
     if args.print_output_format:

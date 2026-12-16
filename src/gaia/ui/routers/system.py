@@ -1159,8 +1159,8 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
 async def request_warm_up(fresh: bool = False):
     """Prime the prompt a new chat's first turn sends; returns the warm-up state.
 
-    Called when the user opens a new chat. Debounced and single-flight, so a
-    repeat call while one runs, or just after one finished, changes nothing.
+    The UI calls it only with ``?fresh=true``. Debounced and single-flight, so
+    a repeat call while one runs, or just after one finished, changes nothing.
     ``?fresh=true`` retries a picked model's load: it skips the debounce and
     runs after a warm-up already under way.
     """
@@ -1830,7 +1830,9 @@ async def update_settings(
         from gaia.llm import local_only
 
         try:
-            result = local_only.apply_policy(request.network_policy)
+            result = await run_in_threadpool(
+                local_only.apply_policy, request.network_policy
+            )
         except (ValueError, OSError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         policy_warnings = result["warnings"]

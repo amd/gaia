@@ -47,6 +47,10 @@ from gaia.llm.display_adapters import iter_display_adapters
 MEMORY_OVERHEAD_FACTOR = 1.05
 #: Fixed headroom for compute buffers and a small KV cache.
 MEMORY_OVERHEAD_GB = 1.0
+#: What a Loom model holds beyond the weights, as a share of its download:
+#: loom-serve's draft head, memory pool and KV cache. Qwen4-35B-A3B-Loom
+#: (38.2 GB) held 48.4 GB through agent tasks on a Strix Halo.
+LOOM_RUNTIME_FRACTION = 0.2
 #: Share of RAM WDDM lets an integrated GPU use beyond its BIOS carve-out.
 WINDOWS_IGPU_SHARED_RAM_FRACTION = 0.5
 #: ``MachineCapacity.memory_source`` when no GPU holds the model.
@@ -190,6 +194,15 @@ def required_memory_gb(size_gb: float, kv_cache_gb: float = 0.0) -> float:
     is larger than the shared margin allows for.
     """
     return size_gb * MEMORY_OVERHEAD_FACTOR + MEMORY_OVERHEAD_GB + kv_cache_gb
+
+
+def runtime_extra_gb(recipe: Optional[str], size_gb: float) -> float:
+    """Memory an engine holds beyond what :func:`required_memory_gb` charges.
+
+    Loom takes no window from GAIA and sizes its own cache and pool, so its
+    download size alone undercounts it.
+    """
+    return size_gb * LOOM_RUNTIME_FRACTION if recipe == "loom" else 0.0
 
 
 def kv_cache_gb(kv_bytes_per_token: int, ctx_size: int) -> float:

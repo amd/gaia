@@ -16,6 +16,8 @@
 #include <limits>
 #include <random>
 
+#include "support/env.h"
+
 using namespace gaia;
 namespace fs = std::filesystem;
 
@@ -344,6 +346,23 @@ TEST(DocumentIndexTest, UnreadableFilesFailLoudly) {
     EXPECT_THROW(DocumentIndex::extractPages((d.path / "missing.pdf").string()), std::runtime_error);
     const std::string fake = d.write("fake.docx", "not a zip");
     EXPECT_THROW(DocumentIndex::extractPages(fake), std::runtime_error);
+}
+
+TEST(DocumentIndexTest, APathInTheHomeFolderIsJudgedAndIndexedThere) {
+    testsupport::ScopedHome home;
+    std::ofstream(home.path() / "policy.txt") << "Remote work requires manager approval.";
+    DocumentIndex idx;
+    ToolRegistry reg;
+    std::vector<std::string> judged;
+    idx.registerTools(reg, [&judged](const std::string& p) {
+        judged.push_back(p);
+        return std::string();
+    });
+    const json r = reg.executeTool("index_document", json{{"path", "~/policy.txt"}});
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    ASSERT_FALSE(judged.empty());
+    EXPECT_TRUE(fs::equivalent(fs::u8path(judged[0]), home.path() / "policy.txt")) << judged[0];
+    EXPECT_EQ(idx.files().count((home.path() / "policy.txt").u8string()), 1u);
 }
 
 TEST(DocumentIndexTest, ToolsIndexFolderQueryAndRespectPathCheck) {

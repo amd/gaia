@@ -15,6 +15,7 @@
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
 #include "gaia/utf8.h"
+#include "path_utils.h"
 #include "retry_after.h"
 #include "settings.h"
 #include "sha256.h"
@@ -88,13 +89,16 @@ std::string textForChecks(const std::string& text, size_t maxBytes, size_t maxRu
     out.reserve((std::min)(text.size(), maxBytes) + 16);
     // One pass over [from, to): a run is cut at maxRun and the rest of it skipped.
     const auto append = [&](size_t from, size_t to) {
-        size_t run = 0;
+        size_t run = 0, spaces = 0;
         for (size_t i = from; i < to; ++i) {
             const char c = text[i];
             if (isSpace(c)) {
                 run = 0;
-                out += c;
-            } else if (run >= maxRun && !continues(i)) {
+                if (++spaces <= maxRun) out += c;
+                continue;
+            }
+            spaces = 0;
+            if (run >= maxRun && !continues(i)) {
                 out += ' ';
                 while (i + 1 < to && !isSpace(text[i + 1])) ++i;
                 run = 0;
@@ -806,6 +810,30 @@ std::string cloudProviderPhrase(const std::string& provider) {
     return provider;
 }
 
+/// Whether the server lists another model under `modelId`'s provider prefix, which means
+/// it still holds the provider. An unreadable list counts as no.
+bool providerListsOtherModels(LemonadeClient& client, const std::string& modelId) {
+    const auto dot = modelId.find('.');
+    if (dot == std::string::npos) return false;
+    const std::string prefix = modelId.substr(0, dot + 1);
+    try {
+        const json catalog = client.listModels(true);
+        if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) return false;
+        for (const auto& model : catalog["data"]) {
+            if (!model.is_object()) continue;
+            const auto id = model.find("id");
+            if (id == model.end() || !id->is_string()) continue;
+            const std::string& listed = id->get_ref<const std::string&>();
+            if (listed != modelId && listed.rfind(prefix, 0) == 0) return true;
+        }
+    } catch (const std::exception& e) {
+        if (client.debug()) {
+            std::cerr << "[agent] no model catalog at " << client.displayUrl() << ": " << e.what() << "\n";
+        }
+    }
+    return false;
+}
+
 std::string raiseLimit(const AgentConfig& cfg) {
     return cfg.replyLimitRemedy.empty()
                ? "Raise the limit (--max-tokens; at most half the context window, --ctx-size)"
@@ -1012,6 +1040,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 // A restarted Lemonade forgets cloud keys, so a cloud model vanishes with its
                 // provider: say that, not "no such model" (CloudProviderDisconnectedError).
                 if (const std::string where = cloudProviderPhrase(resolveCloudProvider(cfg)); !where.empty()) {
+                    // Its other models still listed: the provider is there and lacks this one.
+                    if (providerListsOtherModels(lemonade_, cfg.modelId)) {
+                        // Full-featured's words (LemonadeCloudModelUnavailableError).
+                        throw ModelNotListed("`" + cfg.modelId + "` isn't available on " + where +
+                                             " (HTTP 404): it isn't deployed there, was renamed, or your "
+                                             "account has no access to it. Trying again won't help. Pick "
+                                             "another model with /model in the TUI.");
+                    }
                     throw ModelNotListed("GAIA's AI engine lost its connection to " + where +
                                          " (it may have restarted), so `" + cfg.modelId +
                                          "` isn't available. Reconnect " + where +
@@ -1086,14 +1122,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     int timeoutSec =
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
     // Under a time limit a model call ends with it, by the wall clock: a reply that keeps streaming
-    // never trips the read timeout. A step's call leaves the closing answer its reserve.
+    // never trips the read timeout. A step's or a summary's call leaves the closing answer its reserve.
     struct ClearCutoff {
         std::atomic<std::chrono::steady_clock::rep>& at;
         ~ClearCutoff() { at = 0; }
     } clearCutoff{callCutoff_};
     if (turnDeadline_) {
         const auto reserve = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-            std::chrono::duration<double>(allowTools ? closingReserveSec(cfg.timeLimitSec) : 0.0));
+            std::chrono::duration<double>(allowTools || sideCallTimeoutSec_ > 0 ? closingReserveSec(cfg.timeLimitSec)
+                                                                         : 0.0));
         const auto cutoff = *turnDeadline_ - reserve;
         const double left = std::chrono::duration<double>(cutoff - turnClock()).count();
         if (left <= 0) throw TimeLimitReached("no time was left for another model call");
@@ -1623,6 +1660,45 @@ size_t trimLongReplies(std::vector<Message>& messages) {
 } // namespace
 
 namespace {
+// Every string a tool result holds, unescaped, with JSON inside those strings opened too; a
+// result cut short of valid JSON is unescaped by hand, keeping each level.
+std::string textShownBy(const std::string& content) {
+    std::string out;
+    const std::function<void(const json&, int)> walk = [&](const json& value, int depth) {
+        if (value.is_string()) {
+            const std::string& text = value.get_ref<const std::string&>();
+            out += text;
+            out += '\n';
+            const size_t lead = text.find_first_not_of(" \t\r\n");
+            if (depth < 4 && lead != std::string::npos && (text[lead] == '{' || text[lead] == '[')) {
+                const json inner = parseBoundedJsonOrDiscarded(text);
+                if (!inner.is_discarded()) walk(inner, depth + 1);
+            }
+        } else if (value.is_structured()) {
+            for (const auto& item : value) walk(item, depth);
+        }
+    };
+    const json parsed = parseBoundedJsonOrDiscarded(content);
+    if (!parsed.is_discarded()) walk(parsed, 0);
+    std::string raw = content;
+    out += raw;
+    for (int pass = 0; pass < 3 && raw.find('\\') != std::string::npos; ++pass) {
+        std::string next;
+        for (size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i] == '\\' && i + 1 < raw.size()) {
+                const char c = raw[++i];
+                next += c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c;
+            } else {
+                next += raw[i];
+            }
+        }
+        raw = std::move(next);
+        out += '\n';
+        out += raw;
+    }
+    return out;
+}
+
 // A reply that holds a tool call nothing ran: a call with words after it, or a plan with no call
 // and no answer. Returns what to tell the model, or nullopt when the reply is an answer.
 std::optional<std::string> strandedCallNote(const std::string& reply, const ToolRegistry& tools) {
@@ -2000,6 +2076,10 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
         ~SideCall() { timeout = 0; }
     } sideCall{sideCallTimeoutSec_};
     sideCallTimeoutSec_ = kSummaryTimeoutSeconds;
+    if (turnDeadline_) {  // at most half the time left, so the turn keeps room to answer
+        const double left = std::chrono::duration<double>(*turnDeadline_ - turnClock()).count();
+        sideCallTimeoutSec_ = std::clamp(static_cast<int>(left / 2), 1, kSummaryTimeoutSeconds);
+    }
     Message ask;
     ask.role = MessageRole::USER;
     ask.content = prompt;
@@ -2250,7 +2330,7 @@ std::string pathArgument(const json& args) {
 
 void Agent::stampFileSource(const json& toolArgs, const std::string& callId) {
     if (callId.empty()) return;
-    const std::string path = pathArgument(toolArgs);
+    const std::string path = paths::expandUser(pathArgument(toolArgs));
     if (path.empty()) return;
     std::error_code ec;
     const auto p = std::filesystem::u8path(path);
@@ -3637,6 +3717,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     // Each turn gets the whole run budget; none of it outlives the turn.
     RunBudget::Turn budgetTurn(budget_, cfg.maxTurnTokens, cfg.maxTurnSeconds);
+    const auto turnStarted = turnClock();
 
     // The server may serve a larger window than the configured one, so only what none can hold.
     size_t requestBytes = 0;
@@ -3691,6 +3772,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::optional<ContextEvictor> evictor;
     // Stubbed content -> the whole result; history keeps the whole one, as output ids don't outlive the process.
     std::map<std::string, std::string> evictedOriginals;
+    // Per tool message of this turn: its content's hash, and the text it showed, squashed.
+    std::map<size_t, std::pair<size_t, std::string>> shownByMessage;
     size_t clearedResults = 0;
     long clearedTokens = 0;
     if (resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedAtStart)) {
@@ -3748,6 +3831,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Agent* self;
         ~TurnEndGuard() { self->onTurnEnd(); }
     } turnEndGuard{this};
+    // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
+    // stops for a closing answer shortly before it.
+    turnDeadline_.reset();
+    if (cfg.timeLimitSec > 0) turnDeadline_ = turnStarted + std::chrono::seconds(cfg.timeLimitSec);
+    struct ClearDeadline {
+        std::optional<std::chrono::steady_clock::time_point>& d;
+        ~ClearDeadline() { d.reset(); }
+    } clearDeadline{turnDeadline_};
     prepareTurnMessages(turnMessages);
 
     size_t turnStart = messages.size();
@@ -4296,15 +4387,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         finalAnswer = "[" + why + " after " + std::to_string(stepsTaken) + " step(s)]";
     };
 
-    // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
-    // stops for a closing answer shortly before it.
-    const auto turnStarted = turnClock();
-    turnDeadline_.reset();
-    if (cfg.timeLimitSec > 0) turnDeadline_ = turnStarted + std::chrono::seconds(cfg.timeLimitSec);
-    struct ClearDeadline {
-        std::optional<std::chrono::steady_clock::time_point>& d;
-        ~ClearDeadline() { d.reset(); }
-    } clearDeadline{turnDeadline_};
     int timeLevelSent = 0;  // 1: half the time gone, 2: 80% gone
     const auto minutes = [](double sec) {
         if (sec < 120) return "about " + std::to_string(static_cast<long>(sec + 0.5)) + " seconds";
@@ -4879,9 +4961,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         ParsedResponse parsed =
             parseLlmResponse(response, [this](const std::string& name) { return tools_.hasTool(name); });
 
-        // Tool-call text repeated from the request or from a file read this turn is a quote, not a call.
+        // Tool-call text repeated from the request or from a file read this turn is a quote, not a call,
+        // even one that could not be run as written.
         bool quotedCall = false;
-        if (parsed.toolName.has_value()) {
+        if (parsed.toolName.has_value() || parsed.malformedToolCall.has_value()) {
             const auto squash = [](const std::string& text) {
                 std::string out;
                 for (const char c : text) {
@@ -4890,6 +4973,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 return out;
             };
             const std::string said = squash(response);
+            // The call alone: "a file says to run {...}, which I did not" quotes one line of it.
+            const std::string callSaid = squash(parsed.callText);
             bool quoted = said.size() >= 20 && squash(turnRequest_).find(said) != std::string::npos;
             for (size_t i = turnStart; !quoted && said.size() >= 20 && i + 1 < messages.size(); ++i) {
                 const Message& m = messages[i];
@@ -4904,6 +4989,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                          shown.find("\"arguments\"") != std::string::npos;
                 quoted = shown.size() >= 20 && (shown.find(said) != std::string::npos ||
                                                 (shownIsCall && said.find(shown) != std::string::npos));
+                // Only a tool result: a user may ask in words for a call they spelled out.
+                if (!quoted && m.role == MessageRole::TOOL && callSaid.size() >= 20) {
+                    const size_t hash = std::hash<std::string>{}(m.content);
+                    auto& [seenHash, text] = shownByMessage[i];
+                    if (text.empty() || seenHash != hash) {
+                        const auto original = evictedOriginals.find(m.content);
+                        text = squash(textShownBy(m.content) + "\n" +
+                                      (original == evictedOriginals.end() ? "" : textShownBy(original->second)));
+                        seenHash = hash;
+                    }
+                    quoted = text.find(callSaid) != std::string::npos;
+                }
             }
             if (quoted) {
                 quotedCall = true;
@@ -4992,7 +5089,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (parsed.toolName.has_value()) {
             if (cancelRequested()) {
                 messages.erase(messages.begin() + static_cast<std::ptrdiff_t>(assistantMessageIndex));
-                finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+                halt(true);
                 break;
             }
             std::string toolName = parsed.toolName.value();

@@ -252,3 +252,17 @@ class TestProtocolErrorsRideA200:
         assert status == 200
         assert message["error"]["code"] == -32600
         assert message["id"] is None
+
+
+def test_a_body_that_is_not_utf8_is_answered_with_400(bridge_server):
+    url, _ = bridge_server
+    req = urllib.request.Request(
+        url,
+        data=b'{"jsonrpc": "2.0", "method": "caf\xe9"}',
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        urllib.request.urlopen(req, timeout=10)
+    assert caught.value.code == 400
+    assert "UTF-8" in json.loads(caught.value.read())["error"]
