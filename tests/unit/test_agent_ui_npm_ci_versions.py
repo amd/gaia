@@ -62,6 +62,15 @@ CASES = [
         "npm ci --omit=dev --ignore-scripts",
         None,
     ),
+    # The RC publisher reuses the final's anchored steps (Node 24, bare
+    # npm ci, no cache), so it carries the same pin.
+    (
+        ".github/workflows/publish.yml",
+        "publish-npm-rc",
+        "24",
+        "npm ci --omit=dev --ignore-scripts",
+        None,
+    ),
     # The phone app type-checks against the Agent UI's source; it installs its own lockfile too.
     (
         ".github/workflows/test_mobile.yml",
