@@ -223,6 +223,14 @@ MIRRORS = [
         lambda: (history_compaction.NOTES_WORDS_SHARE,),
     ),
     Mirror(
+        "chat summary: shortest a shortened note line gets",
+        "cpp/src/history_summary.cpp",
+        r"kMinNoteLineTokens = (\d+);",
+        numbers,
+        "history_compaction.MIN_NOTE_LINE_TOKENS",
+        lambda: (history_compaction.MIN_NOTE_LINE_TOKENS,),
+    ),
+    Mirror(
         "chat summary: size bounds",
         "cpp/src/history_summary.cpp",
         r"int summaryCap\(long budgetTokens\)[^;]*budgetTokens / 8, (\d+, \d+)\)",
