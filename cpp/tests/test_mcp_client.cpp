@@ -219,7 +219,7 @@ constexpr bool kWindows =
     false;
 #endif
 
-//: The repo's own MCP stdio server as a program, plus a log of every line it read.
+// The repo's own MCP stdio server as a program, plus a log of every line it read.
 std::string roundtripCommand() {
     return StdioTransport::quoteArgument(MCP_ROUNDTRIP_SERVER_BIN, kWindows);
 }
@@ -280,6 +280,11 @@ TEST(MCPClientTest, HandshakeSendsInitializedAndAcceptsTheServersVersion) {
     // The repo's server answers 2024-11-05 while the client asks for its own
     // version: a true connect means the answer was accepted as sent.
     ASSERT_TRUE(client.connect()) << client.lastError();
+    // A request round trip after connecting: the server logs a line before it
+    // answers it, so once tools/list has answered, initialize and
+    // notifications/initialized are in the log too, not still in the pipe
+    // when disconnect closes it.
+    client.listTools();
     client.disconnect();
 
     const std::vector<json> sent = log.lines();
