@@ -43,6 +43,7 @@ from typing import Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from gaia.config import GaiaConfigError
+from gaia.daemon.instance import pid_alive
 from gaia.llm.lemonade_client import (
     CONVERSATION_SLOT,
     FULL_TOOLS_SLOT,
@@ -111,12 +112,6 @@ class _Turn:
     tokens: Optional[int] = None
     started: float = 0.0
     temporary: bool = False
-
-
-def _pid_alive(pid: int) -> bool:
-    import psutil
-
-    return psutil.pid_exists(pid)
 
 
 def _pid_born(pid: int) -> Optional[float]:
@@ -310,7 +305,7 @@ class ChatCaches:
         enabled: Callable[[], bool],
         limit_bytes: Callable[[], int],
         recipe_of: Callable[[str], Optional[str]],
-        alive: Callable[[int], bool] = _pid_alive,
+        alive: Callable[[int], bool] = pid_alive,
         born: Callable[[int], Optional[float]] = _pid_born,
         clock: Callable[[], float] = time.monotonic,
     ):

@@ -9,6 +9,8 @@ tokens the slot has, writes them to a file on save and reads them on restore.
 import json
 import os
 import random
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -773,3 +775,28 @@ def test_a_locked_file_does_not_stop_the_daemon_from_starting(
     owner = mock.Mock(health=server.health, cache_dir=lambda: server.folder)
     assert isinstance(chat_caches.for_owner(owner), ChatCaches)
     assert "could not tidy" in caplog.text
+
+
+def test_a_killed_terminal_nobody_collected_counts_as_gone(server):
+    """On Linux it stays a zombie until its parent collects it."""
+    terminal = subprocess.Popen(
+        [sys.executable, "-c", "input()"], stdin=subprocess.PIPE
+    )
+    caches = make(server)
+    try:
+        turn_id, _ = caches.begin_turn(MODEL, "t", pid=terminal.pid, temporary=True)
+        server.prompt("t")
+        caches.end_turn(turn_id, reported())
+        caches.save_open_chat()
+        caches.tidy()
+        assert files(server)
+        terminal.kill()
+        for _ in range(100):
+            caches.tidy()
+            if not files(server):
+                break
+            time.sleep(0.05)
+        assert files(server) == []
+    finally:
+        terminal.stdin.close()
+        terminal.wait()
