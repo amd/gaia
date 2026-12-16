@@ -320,6 +320,8 @@ class SkillLibraryToolsMixin:
         from gaia.skills.capture import code_is_deferred
 
         deferred = code_is_deferred(skill)
+        packages = getattr(self, "skill_package_checks", {}).get(skill.name)
+        packages_missing = packages is not None and not packages.ok
 
         payload: Dict[str, Any] = {
             "status": "success",
@@ -339,7 +341,7 @@ class SkillLibraryToolsMixin:
             ),
             "registered_tools": (
                 []
-                if deferred
+                if deferred or packages_missing
                 else [skill.namespaced_tool_name(t) for t in skill.tool_names]
             ),
             "loaded_skills": sorted(self.loaded_skills),
@@ -384,6 +386,12 @@ class SkillLibraryToolsMixin:
                 "a terminal — do not claim it works."
             )
 
+        if packages is not None and packages.installed and not already_loaded:
+            payload["installed_packages"] = list(packages.installed)
+        if packages_missing:
+            payload["missing_packages"] = list(packages.missing)
+            payload["unavailable_tools"] = list(skill.tool_names)
+            payload["warning"] = packages.note
         # What the model can call now, by name: "registered_tools: []" alone
         # reads as "no tools" for a skill that uses the agent's own.
         report = self.skill_tool_report(skill)
@@ -395,7 +403,9 @@ class SkillLibraryToolsMixin:
             )
         unlisted = [*report["blocked"], *report["unlisted"]]
         if unlisted:
-            payload["unavailable_tools"] = unlisted
+            payload["unavailable_tools"] = list(
+                dict.fromkeys([*payload.get("unavailable_tools", []), *unlisted])
+            )
             unlisted_warning = (
                 f"Skill '{skill.name}' names tool(s) {', '.join(unlisted)}, "
                 "which are turned off or not on the tool list in this chat, so "
