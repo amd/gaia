@@ -861,6 +861,23 @@ TEST(NativeToolCallsTest, AVeniceModelsStageCheckTurnsThinkingOff) {
     EXPECT_FALSE(plans.empty());
 }
 
+TEST(NativeToolCallsTest, NoStageCheckWhereThinkingCantBeTurnedOff) {
+    for (const char* model : {"fireworks.deepseek-v4", "amd.deepseek-v4"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(kPlainAnswer);
+        std::vector<json> plans;
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        StageAgent agent(cfg, &plans);
+        agent.initForTest();
+        agent.processQuery("open trading view and highlight Q4 in the last 4 years", 5);
+
+        ASSERT_EQ(mock.receivedBodies().size(), 1u) << model;
+        EXPECT_FALSE(json::parse(mock.receivedBodies()[0]).contains("response_format")) << model;
+        EXPECT_TRUE(plans.empty()) << model;
+    }
+}
+
 TEST(NativeToolCallsTest, ASimpleRequestGetsNoStagesOnAnyModel) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"id":"gate-1","object":"chat.completion",

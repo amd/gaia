@@ -4063,9 +4063,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         return words;
     };
+    // Only where thinking can be turned off: elsewhere a reasoning model can spend the 140 tokens thinking.
+    const auto stageCheckFits = [&] {
+        const std::string provider = resolveCloudProvider(cfg);
+        return provider.empty() || provider == "venice";
+    };
     if (cfg.useNativeToolCalls() && stepsLimit > 1 &&
         !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
-        countWords(userInput) >= 4) {
+        countWords(userInput) >= 4 && stageCheckFits()) {
         try {
             if (!cfg.modelId.empty()) lemonade_.ensureModelLoaded();
             json gateReq = {
