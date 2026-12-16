@@ -669,6 +669,13 @@ class FreeMemory:
     free_gb: float
     #: Counting free swap: past this, the load runs the machine out of memory.
     limit_gb: float
+    #: Free too, but held back from ``free_gb`` for other apps.
+    kept_gb: float = 0.0
+
+    @property
+    def total_free_gb(self) -> float:
+        """What is free, as shown to a person."""
+        return self.free_gb + self.kept_gb
 
 
 def _amdgpu_cards(drm: Path = Path("/sys/class/drm")) -> Tuple[GpuMemoryUse, ...]:
@@ -748,8 +755,9 @@ def _within_commit(free: FreeMemory, os_memory: OsMemory) -> FreeMemory:
     """
     if os_memory.commit_room_gb is None:
         return free
-    room = max(0.0, os_memory.commit_room_gb - APP_RESERVE_MIN_GB)
-    return replace(free, free_gb=min(free.free_gb, room))
+    room = max(0.0, os_memory.commit_room_gb)
+    usable = min(free.free_gb, max(0.0, room - APP_RESERVE_MIN_GB))
+    return replace(free, free_gb=usable, kept_gb=min(free.free_gb, room) - usable)
 
 
 def _windows_carve_out_used(os_memory: OsMemory, name: Any) -> float:

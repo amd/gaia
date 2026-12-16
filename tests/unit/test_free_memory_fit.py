@@ -857,15 +857,17 @@ class TestFreeMemory:
         free = model_fit.free_memory(
             STRIX_HALO_128, replace(_ram(64, 40, swap=8), commit_room_gb=50.0)
         )
-        assert free == FreeMemory(50.0 - 10, 96 + 48)
+        assert free == FreeMemory(50.0 - 10, 96 + 48, kept_gb=10.0)
+        assert free.total_free_gb == 50.0, "what a person is shown is what is free"
 
     def test_windows_overall_limit_caps_an_npu_model_too(self):
         free = model_fit.npu_free_memory({}, replace(_ram(32, 20), commit_room_gb=19.0))
-        assert free == FreeMemory(19.0 - 10, 20.0)
+        assert free == FreeMemory(19.0 - 10, 20.0, kept_gb=10.0)
 
     def test_room_to_spare_changes_nothing(self):
         roomy = replace(_ram(64, 40), commit_room_gb=500.0)
-        assert model_fit.free_memory(STRIX_HALO_128, roomy).free_gb == 136
+        free = model_fit.free_memory(STRIX_HALO_128, roomy)
+        assert free.free_gb == free.total_free_gb == 136
 
     @pytest.mark.parametrize(
         "max_gb, drive_gb, free_gb, expected",
@@ -908,6 +910,17 @@ class TestFreeMemory:
     )
     def test_the_configured_maximum_is_read(self, setting, expected):
         assert windows_commit.configured_maximum(setting) == expected
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows registry")
+    def test_a_pc_without_a_paging_file_is_still_capped(self, monkeypatch):
+        import winreg
+
+        def missing(key, name):
+            raise FileNotFoundError(name)
+
+        monkeypatch.setattr(winreg, "QueryValueEx", missing)
+        assert windows_commit._paging_files() == ()
+        assert windows_commit.commit_room_gb() > 0
 
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows memory limit")
     def test_this_pcs_overall_limit_reads(self):

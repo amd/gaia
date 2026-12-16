@@ -98,9 +98,15 @@ def configured_maximum(setting: str) -> Optional[int]:
 def _paging_files() -> Tuple[PagingFile, ...]:
     import winreg
 
+    def entries(key, name: str) -> list:
+        try:
+            return winreg.QueryValueEx(key, name)[0] or []
+        except FileNotFoundError:  # a PC with no paging file may leave it out
+            return []
+
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _MEMORY_KEY) as key:
-        settings = winreg.QueryValueEx(key, "PagingFiles")[0]
-        existing = winreg.QueryValueEx(key, "ExistingPageFiles")[0]
+        settings = entries(key, "PagingFiles")
+        existing = entries(key, "ExistingPageFiles")
     by_drive = {s[:2].upper(): configured_maximum(s) for s in settings if s}
     files = []
     for path in existing:
