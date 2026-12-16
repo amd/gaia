@@ -929,12 +929,6 @@ def _where_text(connectors, hand_added, config_path: Path) -> str:
     return " ".join(where)
 
 
-def _where_mcp_servers_are_set_up(names: List[str], config_path: Path) -> str:
-    """Where the user fixes each of *names*: Settings for a connector, else the file."""
-    connectors, hand_added = _mcp_failed_where_parts(names)
-    return _where_text(connectors, hand_added, config_path)
-
-
 def _mcp_failed_key(connectors, hand_added):
     """The frontend key for a could-not-start notice, by where each server is fixed."""
     if connectors and hand_added:

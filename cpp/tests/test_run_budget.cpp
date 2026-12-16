@@ -504,6 +504,26 @@ TEST(RunBudgetTime, TheLimitPassingDuringAToolStopsTheTurnOnceTheToolReturns) {
     EXPECT_EQ(mock.requestCount(), 1) << "no model call after the limit";
 }
 
+// The limit passes after a reply written as text is read and before its tool runs.
+TEST(RunBudgetTime, TheLimitPassingBeforeATextToolCallIsNotASuccess) {
+    struct SlowConsole : SilentConsole {
+        void printThought(const std::string&) override { std::this_thread::sleep_for(std::chrono::milliseconds(2500)); }
+    };
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer(R"({"thought":"add them","tool":"add","tool_args":{"a":2,"b":3}})"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Never;
+    cfg.maxTurnSeconds = 2.0;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<SlowConsole>());
+
+    const json r = agent.processQuery("add 2 and 3");
+    EXPECT_TRUE(agent.executed.empty());
+    EXPECT_EQ(r["stop_reason"], "time_limit_reached") << r.dump();
+    EXPECT_EQ(r["status"], "incomplete") << r.dump();
+}
+
 TEST(RunBudgetTime, AFastTurnIsNotRelabelled) {
     bench::MockLlmServer mock;
     mock.pushResponse(answer("Quick."));
