@@ -435,10 +435,11 @@ def test_every_tag_builds_the_windows_setup_for_its_own_release(publish):
     assert setup["with"]["agent_ui_artifact"] == "windows-installer"
     assert "agent_ui_release" not in setup["with"]
     assert "agent_ui_publish_run_sha" not in setup["with"]
-    assert "build-desktop-installers" in setup["needs"]
+    # Its Windows build alone, not the whole desktop workflow.
+    assert setup["with"]["agent_ui_after_job"] == "Build windows installer"
     # And the core this run froze once and real-engine checked.
     assert setup["with"]["core_artifact"] == "gaia-core-win32-x64"
-    assert "needs.build-desktop-installers.result == 'success'" in setup["if"]
+    assert "needs.core-check.result == 'success'" in setup["if"]
     core, check = publish["core"], publish["core-check"]
     for job in (core, check):
         assert job["uses"] == "./.github/workflows/build_core.yml"
