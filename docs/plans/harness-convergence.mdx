@@ -347,7 +347,8 @@ harnesses keep working throughout.
 | Agent UI chat, warm-up, scheduled prompts, goal ticks, memory upkeep callbacks, the skills router | The daemon's gaiacpp |
 | The messaging bridges (Slack, Discord) | Done in part: they run the chosen agent, so `gaiacpp --stdio` by default, with the flags and environment the daemon gives its own (`native_launch.py`). Still a child of the bridge, not the daemon's gaiacpp |
 | TUI seed agent, daemon sidecar spawn, `gaia init` | gaiacpp only |
-| `gaia chat`, `gaia --cli`, `gaia -p --harness gaiapy`, `--attempts`, the developer-mode coder | The client |
+| `gaia chat` | Done: gaiacpp's own interactive session, or `gaiacpp -p` for `--query`, with the documents, folders and approvals it had. The flags only the Python agent has (statistics, prompt display, chunk sizes) are a usage error that names `--harness gaiapy`, and go with it |
+| `gaia -p --harness gaiapy`, `--attempts`, the developer-mode coder | The client |
 | `gaia api` | gaiacpp's own OpenAI-compatible server |
 | Eval runners: tasks, bench, retrieval, tool cost, SWE-bench | The client |
 | The `gaia.agent` entry point, `gaia-agent` and `gaiapy` commands | Stay as names. The commands run gaiacpp with the same arguments; the entry point is removed with one release of notice |

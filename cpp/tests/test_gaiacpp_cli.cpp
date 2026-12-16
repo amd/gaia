@@ -569,6 +569,74 @@ TEST_F(GaiacppCli, NoWebRefusesAShellFetchAndTellsTheModelTheRule) {
     EXPECT_EQ(bodies[1].find("Could not resolve host"), std::string::npos) << "curl ran";
 }
 
+// A document named on the command line is indexed before the first question, from outside the
+// working folder too, and may be read there but not changed.
+TEST_F(GaiacppCli, IndexedDocumentsAreReadyForTheFirstQuestionAndStayReadOnly) {
+    fs::create_directories(dir_ / "elsewhere");
+    std::ofstream(dir_ / "elsewhere" / "manual.md") << "# Manual\n\nThe torque limit is 42 newton metres.\n";
+    const std::string doc = (dir_ / "elsewhere" / "manual.md").generic_string();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("query_documents", R"({"query":"torque limit"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("file_read", json{{"path", doc}}.dump()), 110, 0, 5));
+    mock.pushResponse(withUsage(toolCall("file_write", json{{"path", doc}, {"content", "gone"}}.dump()), 120, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("42 newton metres."), 130, 0, 5));
+    const gaia::ProcessResult r =
+        run(mock, "", " --dangerously-skip-permissions --index \"" + doc + "\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("Indexed " + doc), std::string::npos) << r.stderr_output;
+    EXPECT_EQ(json::parse(r.stdout_output).value("result", ""), "42 newton metres.") << "stdout is the answer's alone";
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(bodies[0].find("manual.md"), std::string::npos) << "the model is not told of the document";
+    const auto lastResult = [](const std::string& body) {
+        return json::parse(body)["messages"].back()["content"].get<std::string>();
+    };
+    EXPECT_NE(lastResult(bodies[1]).find("42 newton metres"), std::string::npos) << lastResult(bodies[1]);
+    EXPECT_NE(lastResult(bodies[2]).find("42 newton metres"), std::string::npos) << lastResult(bodies[2]);
+    std::ifstream kept(dir_ / "elsewhere" / "manual.md");
+    const std::string text((std::istreambuf_iterator<char>(kept)), std::istreambuf_iterator<char>());
+    EXPECT_NE(text.find("torque"), std::string::npos) << "a document named for reading was changed";
+}
+
+TEST_F(GaiacppCli, AWatchedFolderIsIndexedAndAnUnreadableDocumentStopsTheRun) {
+    fs::create_directories(dir_ / "papers");
+    std::ofstream(dir_ / "papers" / "one.md") << "The first paper is about herons.\n";
+    const std::string folder = (dir_ / "papers").generic_string();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("query_documents", R"({"query":"herons"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Herons."), 110, 0, 5));
+    const gaia::ProcessResult r = run(mock, "", " --watch \"" + folder + "\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("(1 file indexed)"), std::string::npos) << r.stderr_output;
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_NE(mock.receivedBodies()[1].find("about herons"), std::string::npos);
+
+    std::ofstream(dir_ / "broken.pdf") << "not a pdf";
+    const gaia::ProcessResult bad = run(mock, "", " --index \"" + (dir_ / "broken.pdf").generic_string() + "\"");
+    EXPECT_EQ(bad.exitCode, 1) << bad.stderr_output;
+    EXPECT_EQ(mock.receivedBodies().size(), 2u) << "the model was asked about a document that was never indexed";
+}
+
+TEST_F(GaiacppCli, AskingWithNoTerminalIsAUsageErrorNotAHang) {
+    bench::MockLlmServer mock;
+    const gaia::ProcessResult r = run(mock, "", " --ask");
+    EXPECT_EQ(r.exitCode, 2) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("needs a terminal"), std::string::npos) << r.stderr_output;
+    EXPECT_TRUE(mock.receivedBodies().empty());
+}
+
+TEST_F(GaiacppCli, IndexAndWatchMistakesAreUsageErrors) {
+    bench::MockLlmServer mock;
+    const std::string note = (dir_ / "work" / "note.txt").generic_string();
+    for (const std::string& args : {std::string(" --index no-such-file.pdf"), " --watch \"" + note + "\"",
+                                    " --no-documents --index \"" + note + "\""}) {
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 2) << args << r.stderr_output;
+    }
+    EXPECT_TRUE(mock.receivedBodies().empty());
+}
+
 TEST_F(GaiacppCli, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACall) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(toolCall("analyze_image", R"({"path":"chart.png","question":"what is it"})"), 100, 0, 5));

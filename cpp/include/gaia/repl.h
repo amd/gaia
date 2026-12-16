@@ -134,6 +134,7 @@ private:
     void cmdHelp(const std::string& args, Agent& agent);
     void cmdModel(const std::string& args, Agent& agent);
     void cmdHistory(const std::string& args, Agent& agent);
+    void cmdResume(const std::string& args, Agent& agent);
     void cmdExit(const std::string& args, Agent& agent);
 
     /// Register all built-in slash commands.
@@ -142,8 +143,8 @@ private:
     /// Print the welcome banner.
     void printBanner();
 
-    /// Save the current session (if store is set).
-    void saveSession();
+    /// Save the current session (if store is set). False when it could not be written.
+    bool saveSession();
 
     bool exitRequested_ = false;
     bool useTui_ = true;

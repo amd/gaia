@@ -101,6 +101,8 @@ def _chat(monkeypatch):
     return _run_main(
         monkeypatch,
         "chat",
+        "--harness",
+        "gaiapy",
         "--query",
         "hi",
         "--model",

@@ -843,7 +843,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats › Export a chat › Sessions and the command line",
-        "Sessions let you organize conversations by topic. They sync between the CLI (`gaia chat`) and the Agent UI — start in one, pick up in the other. Export any session as Markdown or JSON from the session menu.",
+        "Sessions let you organize conversations by topic. The command line keeps its own: a `gaia chat` conversation does not appear in the app, nor an app chat in `gaia chat`. Export any session as Markdown or JSON from the session menu.",
     ),
     (
         "agent_ui",

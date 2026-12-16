@@ -66,28 +66,36 @@ icon: "file-lines"
 
 Start a conversational chat session:
 
-<CodeGroup>
-```bash Basic
-# Start interactive chat
+```bash
 gaia chat
 ```
 
-```bash With Statistics
-# Show performance metrics
-gaia chat --stats
-```
-</CodeGroup>
+It runs `gaiacpp`, GAIA's native agent. In the chat:
 
-<AccordionGroup>
-  <Accordion title="Session Commands">
-    - `/resume [id]` - Resume a previous conversation (or list sessions if no id)
-    - `/save` - Save current conversation
-    - `/sessions` - List all saved sessions
-    - `/reset` - Clear conversation and start fresh
-    - `/help` or `/?` - Show help message
-    - `/quit` - Exit the chat session
-  </Accordion>
-</AccordionGroup>
+- `/index <path>` - Index a document, or a folder of them
+- `/watch <folder>` - Index a folder and keep up with its changes
+- `/documents` - List the indexed documents
+- `/history` - List saved conversations
+- `/resume <id>` - Carry on a saved conversation
+- `/clear` - Save this conversation and start a new one
+- `/model [id]` - Show or change the model
+- `/help` - Show every command
+- `/exit` - Save and leave
+
+A resumed conversation keeps its messages, not its documents: index them again.
+Documents you index are opened for reading only, so GAIA can't change them unless
+they are in a folder it may work in.
+
+#### The Python agent's commands
+
+`gaia chat --harness gaiapy` runs the Python agent, which has its own:
+
+- `/resume [id]` - Resume a previous conversation and its documents (or list sessions if no id)
+- `/save` - Save the conversation and its indexed documents
+- `/sessions` - List all saved sessions
+- `/reset` - Clear conversation and start fresh; indexed documents are kept
+- `/help` or `/?` - Show help message
+- `/quit` - Exit the chat session
 
 `/reset` also forgets every "always" you answered in the conversation, so the next
 action that asks will ask again. So does `/resume`: the conversation you switch to
@@ -108,8 +116,8 @@ is available in the current conversation.
 # One-shot query
 gaia chat --query "What is artificial intelligence?"
 
-# With statistics
-gaia chat --query "Hello" --show-stats
+# With statistics (Python agent)
+gaia chat --harness gaiapy --query "Hello" --show-stats
 ```
 
 ## Document Q&A (RAG)
@@ -182,20 +190,11 @@ RAG (Retrieval-Augmented Generation) enables chatting with documents — includi
   - **Images on PDF pages that already hold plenty of text** are not read. Scans and pages short of text are, which is where nearly all the text in images was found. Set `use_vlm=False` to skip images altogether.
 </Note>
 
-### Interactive RAG Commands
+### Document commands on the Python agent
 
-When using `gaia chat` with documents (via `--index` flag or `/index` command), additional commands become available:
+`gaia chat --harness gaiapy` also has commands for looking inside its index:
 
 <AccordionGroup>
-  <Accordion title="Session Management">
-    Sessions preserve both your conversation history and indexed documents:
-
-    - `/resume [id]` - Resume session with conversation and documents restored
-    - `/save` - Save session including indexed documents
-    - `/sessions` - List all saved sessions
-    - `/reset` - Clear conversation and start a new session (indexed documents are preserved)
-  </Accordion>
-
   <Accordion title="Document Management">
     - `/index <path>` - Index a document or directory (enables RAG if needed)
     - `/watch <dir>` - Watch directory for changes and auto-index new files
@@ -230,7 +229,7 @@ Pin it to your `amd-gaia` release by adding the tag (`gaia.git@v<version>#subdir
 <CodeGroup>
 ```bash CLI Debug
 # CLI with debug
-gaia chat --index document.pdf --debug
+gaia chat --harness gaiapy --index document.pdf --debug
 ```
 
 ```python Python Debug

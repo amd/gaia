@@ -39,6 +39,7 @@ on:
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_client.py'
       - 'tests/integration/test_messaging_bridge_gaiacpp.py'
+      - 'tests/integration/test_gaia_chat_gaiacpp.py'
       - 'src/gaia/messaging/**'
       - 'src/gaia/daemon/sidecars/native_launch.py'
       - 'src/gaia/gaiacpp_client/**'
@@ -82,6 +83,7 @@ on:
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_client.py'
       - 'tests/integration/test_messaging_bridge_gaiacpp.py'
+      - 'tests/integration/test_gaia_chat_gaiacpp.py'
       - 'src/gaia/messaging/**'
       - 'src/gaia/daemon/sidecars/native_launch.py'
       - 'src/gaia/gaiacpp_client/**'
@@ -197,4 +199,5 @@ jobs:
           uv pip install --system --quiet -e ".[ui]"
           python -m pytest tests/integration/test_harness_surface_contract.py \
             tests/integration/test_messaging_bridge_gaiacpp.py \
+            tests/integration/test_gaia_chat_gaiacpp.py \
             tests/integration/test_gaiacpp_client.py -q --timeout=300

@@ -75,8 +75,9 @@ TEST_F(ReplRunnerTest, BuiltinCommandsRegistered) {
     EXPECT_TRUE(repl->hasCommand("/help"));
     EXPECT_TRUE(repl->hasCommand("/model"));
     EXPECT_TRUE(repl->hasCommand("/history"));
+    EXPECT_TRUE(repl->hasCommand("/resume"));
     EXPECT_TRUE(repl->hasCommand("/exit"));
-    EXPECT_EQ(repl->commandCount(), 5u);
+    EXPECT_EQ(repl->commandCount(), 6u);
 }
 
 // ---------------------------------------------------------------------------
@@ -93,7 +94,7 @@ TEST_F(ReplRunnerTest, AddCustomCommand) {
         });
 
     EXPECT_TRUE(repl->hasCommand("/lint"));
-    EXPECT_EQ(repl->commandCount(), 6u);  // 5 built-in + 1 custom
+    EXPECT_EQ(repl->commandCount(), 7u);  // 6 built-in + 1 custom
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +238,7 @@ TEST_F(ReplRunnerTest, OverwriteExistingCommand) {
     repl->tryDispatchCommand("/clear");
     EXPECT_TRUE(customCalled);
     // Command count should not increase (overwrite, not add)
-    EXPECT_EQ(repl->commandCount(), 5u);
+    EXPECT_EQ(repl->commandCount(), 6u);
 }
 
 // ---------------------------------------------------------------------------
@@ -314,7 +315,7 @@ TEST(ReplRunnerStandaloneTest, CustomPrompt) {
 
     // Verify built-in commands still registered with custom prompt
     EXPECT_TRUE(repl.hasCommand("/clear"));
-    EXPECT_EQ(repl.commandCount(), 5u);
+    EXPECT_EQ(repl.commandCount(), 6u);
 }
 
 // ---------------------------------------------------------------------------
@@ -333,7 +334,7 @@ TEST_F(ReplRunnerTest, MultipleCustomCommands) {
     repl->addCommand("/deploy", "Deploy",
         [&deployCalls](const std::string&, Agent&) { ++deployCalls; });
 
-    EXPECT_EQ(repl->commandCount(), 8u);  // 5 built-in + 3 custom
+    EXPECT_EQ(repl->commandCount(), 9u);  // 6 built-in + 3 custom
 
     repl->tryDispatchCommand("/lint");
     repl->tryDispatchCommand("/review");
@@ -452,4 +453,76 @@ TEST(ReplInterruptDeathTest, ASecondCtrlCBeforeTheNextPromptExits) {
             gaia::replHandleInterrupt();
         },
         ::testing::ExitedWithCode(130), "");
+}
+
+// ---------------------------------------------------------------------------
+// /clear and /resume keep the conversation they leave
+// ---------------------------------------------------------------------------
+
+namespace {
+std::vector<Message> oneTurn(const std::string& said) {
+    Message m;
+    m.role = MessageRole::USER;
+    m.content = said;
+    return {m};
+}
+}  // namespace
+
+TEST_F(ReplRunnerTest, ClearSavesTheConversationAndStartsAnother) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("repl-clear");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    auto store = std::make_shared<SessionStore>(dir.string());
+    repl->setSessionStore(store);
+    std::vector<std::string> out;
+    repl->setOutputSink([&out](const std::string& text) { out.push_back(text); });
+
+    agent->setHistory(oneTurn("first chat"));
+    repl->tryDispatchCommand("/clear");
+    EXPECT_TRUE(agent->history().empty());
+    agent->setHistory(oneTurn("second chat"));
+    repl->tryDispatchCommand("/clear");
+    EXPECT_EQ(store->list().size(), 2u) << "the second chat must not replace the first";
+    fs::remove_all(dir);
+}
+
+TEST_F(ReplRunnerTest, ResumeSavesThisConversationAndOpensTheOther) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("repl-resume");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    auto store = std::make_shared<SessionStore>(dir.string());
+    store->save("earlier", oneTurn("the earlier chat"));
+    repl->setSessionStore(store);
+    std::vector<std::string> out;
+    repl->setOutputSink([&out](const std::string& text) { out.push_back(text); });
+
+    agent->setHistory(oneTurn("this chat"));
+    repl->tryDispatchCommand("/resume earlier");
+    ASSERT_EQ(agent->history().size(), 1u);
+    EXPECT_EQ(agent->history()[0].content, "the earlier chat");
+    EXPECT_EQ(store->list().size(), 2u) << "the chat left behind was not saved";
+
+    repl->tryDispatchCommand("/resume no-such-chat");
+    EXPECT_EQ(agent->history()[0].content, "the earlier chat") << "a failed resume must leave the open chat alone";
+    EXPECT_NE(out.back().find("no-such-chat"), std::string::npos) << out.back();
+    repl->tryDispatchCommand("/resume");
+    EXPECT_NE(out.back().find("earlier"), std::string::npos) << "no id lists the saved sessions: " << out.back();
+    fs::remove_all(dir);
+}
+
+TEST_F(ReplRunnerTest, AConversationThatCannotBeSavedIsNotCleared) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("repl-unsaved");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    auto store = std::make_shared<SessionStore>((dir / "sessions").string());
+    fs::remove_all(dir / "sessions");
+    std::ofstream(dir / "sessions") << "a file where the folder should be";
+    repl->setSessionStore(store);
+    std::vector<std::string> out;
+    repl->setOutputSink([&out](const std::string& text) { out.push_back(text); });
+    agent->setHistory(oneTurn("keep me"));
+    repl->tryDispatchCommand("/clear");
+    EXPECT_EQ(agent->history().size(), 1u);
+    EXPECT_NE(out.back().find("was not cleared"), std::string::npos) << out.back();
+    fs::remove_all(dir);
 }

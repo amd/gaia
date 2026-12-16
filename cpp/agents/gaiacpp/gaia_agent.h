@@ -235,6 +235,11 @@ public:
 
     DocumentIndex* documents() { return docs_.get(); }
 
+    /// Index a file or folder the user named, and let the reading tools open it from now on,
+    /// wherever it is. With `watch`, keep a folder's changes indexed. Returns the line to show
+    /// the user; throws std::runtime_error when nothing could be indexed. Between turns only.
+    std::string indexForUser(const std::string& path, bool watch = false);
+
     /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
     void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
@@ -723,6 +728,8 @@ private:
     void skillsChanged();
     std::unique_ptr<LemonadeClient> embedClient_;
     std::unique_ptr<DocumentIndex> docs_;
+    std::mutex userDocumentsMu_;
+    std::vector<std::string> userDocuments_;  // files and folders the user named: readable, never writable
     DocumentItems items_;  // this turn's "list every item" inventory
     // Naming, or loading, the skills that fit this turn's request.
     void suggestSkills();

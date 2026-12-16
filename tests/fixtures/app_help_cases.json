@@ -60,7 +60,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › When the agent asks first › Workspace mode",
             "where": [],
-            "text_bytes": 1425
+            "text_bytes": 1313
           },
           {
             "app": "GAIA terminal app",
@@ -480,7 +480,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › How full the context is",
             "where": [],
-            "text_bytes": 1519
+            "text_bytes": 1985
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -720,7 +720,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Your chats › Export a chat › Sessions and the command line",
             "where": [],
-            "text_bytes": 208
+            "text_bytes": 230
           },
           {
             "app": "GAIA desktop app",
@@ -742,21 +742,19 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › Reopening a session",
             "where": [],
-            "text_bytes": 1446
-          },
-          {
-            "app": "GAIA terminal app",
-            "title": "Terminal UI › Which agent program answers › Getting gaiacpp",
-            "where": [
-              "Settings › Agent & model"
-            ],
-            "text_bytes": 965
+            "text_bytes": 604
           },
           {
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
             "where": [],
             "text_bytes": 1320
+          },
+          {
+            "app": "GAIA terminal app",
+            "title": "Terminal UI › The boot sequence › When the agent asks first",
+            "where": [],
+            "text_bytes": 1315
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -772,7 +770,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › Reopening a session",
             "where": [],
-            "text_bytes": 1446
+            "text_bytes": 604
           },
           {
             "app": "GAIA desktop app",
@@ -782,11 +780,9 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › Which agent program answers › Getting gaiacpp",
-            "where": [
-              "Settings › Agent & model"
-            ],
-            "text_bytes": 965
+            "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
+            "where": [],
+            "text_bytes": 1320
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

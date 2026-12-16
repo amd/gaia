@@ -93,6 +93,9 @@ void ReplRunner::registerBuiltinCommands() {
     addCommand("/history", "List saved sessions",
         [this](const std::string& args, Agent& agent) { cmdHistory(args, agent); });
 
+    addCommand("/resume", "Carry on a saved session, by its id from /history",
+        [this](const std::string& args, Agent& agent) { cmdResume(args, agent); });
+
     addCommand("/exit", "Exit the REPL",
         [this](const std::string& args, Agent& agent) { cmdExit(args, agent); });
 }
@@ -102,8 +105,30 @@ void ReplRunner::registerBuiltinCommands() {
 // ---------------------------------------------------------------------------
 
 void ReplRunner::cmdClear(const std::string& /*args*/, Agent& agent) {
+    if (!saveSession()) {
+        emit("This conversation could not be saved, so it was not cleared. /exit leaves without it.");
+        return;
+    }
     agent.clearHistory();
+    if (sessionStore_) sessionId_ = SessionStore::generateId();  // or the next save replaces the one just kept
     emit("Conversation history cleared.");
+}
+
+void ReplRunner::cmdResume(const std::string& args, Agent& agent) {
+    const std::string id = detail::trim(args);
+    if (id.empty() || !sessionStore_) return cmdHistory(args, agent);
+    if (!saveSession()) {
+        emit("This conversation could not be saved, so it stays open.");
+        return;
+    }
+    try {
+        agent.setHistory(sessionStore_->load(id));
+    } catch (const std::exception& e) {
+        emit("Can't resume session " + id + ": " + e.what() + "\nThis conversation stays open.");
+        return;
+    }
+    sessionId_ = id;
+    emit("Resumed session: " + id);
 }
 
 void ReplRunner::cmdHelp(const std::string& /*args*/, Agent& /*agent*/) {
@@ -211,19 +236,18 @@ void ReplRunner::setResumeId(const std::string& sessionId) {
     resumeId_ = sessionId;
 }
 
-void ReplRunner::saveSession() {
-    if (!sessionStore_ || sessionId_.empty()) {
-        return;
-    }
+bool ReplRunner::saveSession() {
+    if (!sessionStore_) return true;
     const auto& history = agent_.history();
-    if (history.empty()) {
-        return;
-    }
+    if (history.empty()) return true;
+    if (sessionId_.empty()) sessionId_ = SessionStore::generateId();
     try {
         sessionStore_->save(sessionId_, history);
     } catch (const std::exception& e) {
-        std::cerr << "Warning: failed to save session: " << e.what() << std::endl;
+        emit(std::string("Warning: failed to save session: ") + e.what());
+        return false;
     }
+    return true;
 }
 
 bool ReplRunner::isInteractiveTerminal() {
@@ -354,6 +378,7 @@ void ReplRunner::runTui() {
         }
     }
 
+    setOutputSink(nullptr);  // its transcript went with the app
     saveSession();
 }
 #endif // GAIA_HAS_TUI

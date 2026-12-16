@@ -740,10 +740,10 @@ so it can't be chosen. A name this version can't run still loads from
 is launched, never at config load and never by quietly running another harness.
 
 The command line doesn't read `flagship_agent`: `gaia` is `gaiacpp`'s alias.
-`gaia -p` and `gaia --cli` run gaiacpp ([`src/gaia/harness_cli.py`](src/gaia/harness_cli.py)),
+`gaia -p`, `gaia chat` and `gaia --cli` run gaiacpp ([`src/gaia/harness_cli.py`](src/gaia/harness_cli.py)),
 found by path as the apps find it; `gaiapy -p` or `--harness gaiapy` runs the
 Python harness, and `--harness gaiacode` is refused. A missing gaiacpp or a
-Python-only flag (`--attempts`, `--time-limit`, …) is an error, never a quiet
+Python-only flag (`--attempts`, `gaia chat --stats`, …) is an error, never a quiet
 switch to gaiapy. No Python `gaiacpp` or `gaiacode` command exists, so those
 names on PATH are always the native programs.
 
@@ -887,7 +887,7 @@ stopped existing, and it was found only when a user tried to follow it.
 The parser is built in [`src/gaia/cli.py`](src/gaia/cli.py); some command groups register from their own module through `add_subparser` / `handle` (`knowledge_cli.py`, `cache_cli.py`, `connectors/cli.py`, `project_trust_cli.py`, `llm/custom_models_cli.py`) or `add_parser` / `run` (`engineering/cli.py`). Run `gaia -h` for the authoritative list.
 
 **Agents & chat:**
-- `gaia chat` - Interactive chat with RAG
+- `gaia chat` - Interactive chat with documents, on gaiacpp (`--harness gaiapy` for the Python agent)
 - `gaia chat --ui` - Launch Agent UI (browser-based, requires `[ui]` extras)
 - `gaia chat --ui --ui-port 8080` - Agent UI on custom port
 - `gaia -p "<prompt>"` - One headless agent run on gaiacpp (`--harness gaiapy` or `gaiapy -p` for the Python agent): answer (or `--output-format json`) on stdout, exit 0/1; gated tools denied without `--dangerously-skip-permissions`

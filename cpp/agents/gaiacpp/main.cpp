@@ -47,6 +47,7 @@
 #include "auto_approve.h"
 #include "delegation.h"
 #include "embedded_skills.h"
+#include "gaia/approval_text.h"
 #include "gaia/security.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
@@ -185,8 +186,11 @@ struct Cli {
     bool screenshots = false;
     bool fullAccess = false;
     bool acceptEdits = false;
+    bool ask = false;  // -p at a terminal: ask the person there instead of refusing
     bool workspace = false;
     std::vector<std::string> allowDirs;
+    std::vector<std::string> indexPaths;  // --index
+    std::vector<std::string> watchDirs;   // --watch
     std::vector<std::string> disallowedTools;
     std::vector<std::string> allowedTools;
     std::optional<double> maxTurnSeconds;
@@ -331,12 +335,19 @@ void printUsage() {
         "                            the settings file, it narrows that list\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
         "                            they are confined to the working directory\n"
+        "  --index PATH              Index this document, or every document in this folder, before\n"
+        "                            the first question (repeatable). It may be read from\n"
+        "                            anywhere, and is never changed. Interactive runs and -p\n"
+        "  --watch DIR               The same for a folder, and keep its new and changed\n"
+        "                            documents indexed (repeatable)\n"
         "  --full-access             Let the tools reach any path the user can, and run\n"
         "                            shell commands GAIA can't check (scripts, python, make)\n"
         "  --dangerously-skip-permissions\n"
         "                            Run gated tools (shell, writes, web) without asking.\n"
         "                            Without it, headless runs deny them. A shell command\n"
         "                            GAIA can't check still needs --full-access.\n"
+        "  --ask                     With -p at a terminal: ask there before a gated tool runs,\n"
+        "                            instead of refusing it\n"
         "  --accept-edits            With -p or --stdio: file edits inside the working\n"
         "                            directory run without asking. Every other gated tool\n"
         "                            still asks (with --stdio) or is refused (with -p)\n"
@@ -523,6 +534,15 @@ void applyBare(Cli& cli) {
     cli.noScratchpad = true;
 }
 
+// A person can be asked: what they type arrives on stdin, and the question shows on stderr.
+bool atTerminal() {
+#ifdef _WIN32
+    return _isatty(_fileno(stdin)) != 0 && _isatty(_fileno(stderr)) != 0;
+#else
+    return isatty(STDIN_FILENO) != 0 && isatty(STDERR_FILENO) != 0;
+#endif
+}
+
 Cli parseArgs(int argc, char** argv) {
     Cli cli;
     auto need = [&](int& i, const std::string& flag) -> std::string {
@@ -639,6 +659,9 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--max-turn-seconds") cli.maxTurnSeconds = toTurnSeconds(a, need(i, a));
         else if (a == "--max-turn-tokens") cli.maxTurnTokens = toTurnTokens(a, need(i, a));
         else if (a == "--allow-dir") cli.allowDirs.push_back(need(i, a));
+        else if (a == "--ask") cli.ask = true;
+        else if (a == "--index") cli.indexPaths.push_back(need(i, a));
+        else if (a == "--watch") cli.watchDirs.push_back(need(i, a));
         else if (a == "--full-access") cli.fullAccess = true;
         else if (a == "--dangerously-skip-permissions") cli.skipPermissions = true;
         else if (a == "--yolo") applyYolo(cli);
@@ -669,6 +692,25 @@ Cli parseArgs(int argc, char** argv) {
         usageError("--append-system-prompt and --append-system-prompt-file go with -p");
     }
     // An empty id (an unset shell variable) must never turn into a fresh session.
+    if (!cli.indexPaths.empty() || !cli.watchDirs.empty()) {
+        if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive) {
+            usageError("--index and --watch go with an interactive run or -p");
+        }
+        if (cli.noDocuments) usageError("--index and --watch need document search, which --no-documents and --bare turn off");
+        std::error_code ec;
+        for (const auto& path : cli.indexPaths) {
+            if (!fs::exists(path, ec)) usageError("--index " + path + ": no such file or folder");
+        }
+        for (const auto& dir : cli.watchDirs) {
+            if (!fs::is_directory(dir, ec)) usageError("--watch " + dir + " is not a folder");
+        }
+    }
+    if (cli.ask) {
+        if (cli.mode != Cli::Mode::Print) usageError("--ask goes with -p: an interactive run already asks");
+        if (cli.skipPermissions) usageError("--ask and --dangerously-skip-permissions contradict each other: pick one");
+        if (!atTerminal()) usageError("--ask needs a terminal to ask at, and stdin or stderr is not one. Leave it out, or pass "
+                                      "--dangerously-skip-permissions to run gated tools without asking");
+    }
     if (cli.resumeGiven && cli.resume.empty()) {
         usageError("--resume needs a session id, got an empty value. Pass the session_id an earlier "
                    "--output-format json run reported, or drop --resume to start a new session");
@@ -1378,16 +1420,26 @@ void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings) {
     agent.connectUserMcpServers();
 }
 
+// What start-up work reports goes to stderr: stdout may be a -p run's answer.
+struct ToStderr {
+    std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
+    ~ToStderr() { std::cout.rdbuf(saved); }
+};
+
 // The configured skill set, then the withheld tools: after the MCP servers connect, so their
 // tools can be named; one connected later can't add one back.
 void applyLaunchConfig(gaia::GaiaAgent& agent, const Cli& cli, const Settings& settings) {
-    // What a skill load reports goes to stderr: stdout may be a -p run's answer.
-    struct ToStderr {
-        std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
-        ~ToStderr() { std::cout.rdbuf(saved); }
-    } redirect;
+    ToStderr redirect;
     agent.applyLaunchConfig(cli.disallowedTools, settings.file.empty() ? "" : "settings file " + settings.file,
                             nullptr, cli.allowedTools);
+}
+
+// --index and --watch, before the first question.
+void indexNamedDocuments(gaia::GaiaAgent& agent, const Cli& cli) {
+    ToStderr redirect;
+    const auto utf8 = [](const std::string& path) { return fs::path(path).u8string(); };  // argv is in the code page
+    for (const auto& path : cli.indexPaths) std::cerr << agent.indexForUser(utf8(path)) << "\n";
+    for (const auto& dir : cli.watchDirs) std::cerr << agent.indexForUser(utf8(dir), true) << "\n";
 }
 
 std::string readAll(std::istream& in) {
@@ -1460,8 +1512,11 @@ constexpr unsigned kServeStopGraceSeconds = 10;
 
 // First signal: stop gracefully. A second one exits at once, since a blocking
 // model call or tool can't see the cancel flag until it returns.
+// Set while `-p --ask` reads an answer: a cancel would wait for the Enter key.
+std::atomic<bool> g_asking{false};
+
 extern "C" void onSignal(int) {
-    if (g_signals.fetch_add(1) > 0) std::_Exit(130);
+    if (g_signals.fetch_add(1) > 0 || g_asking.load()) std::_Exit(130);
 #ifndef _WIN32
     // A server must go down when told to, even if a request never reaches a cancel point.
     if (g_server.load()) alarm(kServeStopGraceSeconds);
@@ -1860,7 +1915,8 @@ int runPrint(const Cli& cli) {
     // streams goes to stderr with the rest of the run's progress.
     cfg.streaming = true;
     cfg.headless = true;  // nobody to send it again: cut-offs asked again up to ten times, dropped streams retried
-    gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
+    gaia::GaiaAgent::Options options = cli.ask && !cli.skipPermissions ? agentOptions(cli, settings)
+                                                                             : unattended(agentOptions(cli, settings));
     if (!gaia::detail::trim(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
     if (resultSchema) options.answerSchema = resultSchema->dump(2);
     gaia::GaiaAgent agent(cfg, options);
@@ -1869,10 +1925,23 @@ int runPrint(const Cli& cli) {
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
     std::string refusedTool;
-    agent.setToolConfirmCallback([skip = cli.skipPermissions, acceptEdits = cli.acceptEdits, folder,
+    const auto askPerson = [](const std::string& tool, const gaia::json& args) {
+        std::cerr << "\n" << gaia::approvalSummary(tool, args) << "\n";
+        g_asking = true;
+        const auto answer = gaia::promptStdinConfirm(tool, false);
+        g_asking = false;
+        return answer;
+    };
+    if (cli.ask) {
+        agent.setPathAccessPrompt([askPerson](const std::string& path) {
+            return askPerson(gaia::kPathAccessPrompt, {{"path", path}}) == gaia::ToolConfirmResult::ALLOW_ONCE;
+        });
+    }
+    agent.setToolConfirmCallback([skip = cli.skipPermissions, acceptEdits = cli.acceptEdits, ask = cli.ask, askPerson, folder,
                                   &refusedTool](const std::string& tool, const gaia::json& args) {
         if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
         if (acceptEdits && gaia::acceptsEdit(tool, args, {folder})) return gaia::ToolConfirmResult::ALLOW_ONCE;
+        if (ask) return askPerson(tool, args);
         std::cerr << "[gaiacpp] denied " << tool
                   << " (headless run; pass --dangerously-skip-permissions to allow)\n";
         if (refusedTool.empty()) refusedTool = tool;
@@ -1887,6 +1956,7 @@ int runPrint(const Cli& cli) {
         std::cout.rdbuf(saved);
     }
     applyLaunchConfig(agent, cli, settings);
+    indexNamedDocuments(agent, cli);
 
     // Opened before the run so a bad path fails before any model time is spent.
     std::ofstream turnLog;
@@ -2147,7 +2217,29 @@ int runInteractive(const Cli& cli) {
     }
     connectMcpServers(agent, settings);
     applyLaunchConfig(agent, cli, settings);
+    indexNamedDocuments(agent, cli);
     gaia::ReplRunner repl(agent);
+    const auto index = [&repl, &agent](const char* usage, bool watch) {
+        return [&repl, &agent, usage, watch](const std::string& args, gaia::Agent&) {
+            try {
+                repl.emit(args.empty() ? usage : agent.indexForUser(args, watch));
+            } catch (const std::exception& e) {
+                repl.emit(e.what());
+            }
+        };
+    };
+    repl.addCommand("/index", "Index a document or a folder of them", index("Usage: /index <file or folder>", false));
+    repl.addCommand("/watch", "Index a folder and keep up with its changes", index("Usage: /watch <folder>", true));
+    repl.addCommand("/documents", "List the indexed documents", [&repl, &agent](const std::string&, gaia::Agent&) {
+        std::string out;
+        if (gaia::DocumentIndex* docs = agent.documents()) {
+            docs->refreshWatched();
+            for (const auto& [file, passages] : docs->files()) {
+                out += "\n  " + file + "  (" + std::to_string(passages) + (passages == 1 ? " passage)" : " passages)");
+            }
+        }
+        repl.emit(out.empty() ? "No documents are indexed. Add one with /index <file or folder>." : "Indexed documents:" + out);
+    });
     repl.setSessionStore(std::make_shared<gaia::SessionStore>());
     repl.run();
     return 0;

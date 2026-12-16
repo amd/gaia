@@ -1157,6 +1157,8 @@ void GaiaAgent::registerTools() {
         ws->setReadOnlyRoots([this, confined] {
             std::vector<std::string> roots = skills_ ? skills_->loadedDirectories() : std::vector<std::string>{};
             if (!confined) roots.push_back((fs::u8path(gaiaHome()) / "transcripts").u8string());
+            std::lock_guard<std::mutex> lock(userDocumentsMu_);
+            roots.insert(roots.end(), userDocuments_.begin(), userDocuments_.end());
             return roots;
         });
         auto& reg = toolRegistry();
@@ -1345,8 +1347,10 @@ void GaiaAgent::registerTools() {
             toolRegistry().registerTool(DocumentSummary::tool(*docs_, std::move(host)));
         }
         docs_->registerTools(toolRegistry(),
-                             ws ? std::function<std::string(const std::string&)>(
-                                      [ws](const std::string& p) { return ws->checkPath(p); })
+                             ws ? std::function<std::string(const std::string&)>([ws](const std::string& p) {
+                                      const std::string why = ws->checkPath(p);
+                                      return why.empty() ? why : ws->forReading()->checkPath(p);
+                                  })
                                 : std::function<std::string(const std::string&)>(),
                              std::move(output));
     }
@@ -1663,7 +1667,8 @@ void GaiaAgent::registerTools() {
             why = openOutside([&] { return ws->forReading()->judgePath(args["file_path"].get<std::string>()); });
         } else if (args.contains("path") && args["path"].is_string()) {
             const bool reads = tool.name == "file_read" || tool.name == "file_search" ||
-                               tool.name == "browse_directory" || tool.name == "tree" || tool.name == "file_info";
+                               tool.name == "browse_directory" || tool.name == "tree" || tool.name == "file_info" ||
+                               tool.name == "index_document";
             why = openOutside([&] {
                 return (reads ? ws->forReading() : std::shared_ptr<const Workspace>(ws))
                     ->judgePath(args["path"].get<std::string>());
@@ -1776,6 +1781,55 @@ void GaiaAgent::registerTools() {
                    : std::function<std::string(const std::string&)>()));
         }
     }
+}
+
+std::string GaiaAgent::indexForUser(const std::string& path, bool watch) {
+    const std::string named = detail::trim(path);
+    if (!docs_ || options_.documentsOff) {
+        throw std::runtime_error("Can't index " + named + ": document search is off for this run.");
+    }
+    std::error_code ec;
+    const fs::path target = fs::absolute(fs::u8path(paths::expandUser(named)), ec).lexically_normal();
+    if (named.empty() || ec || !fs::exists(target, ec)) throw std::runtime_error("No file or folder at " + named + ".");
+    const bool isFolder = fs::is_directory(target, ec);
+    if (watch && !isFolder) throw std::runtime_error(named + " is a file. Only a folder can be watched.");
+    const std::string full = target.u8string();
+    bool opened = false;
+    {
+        std::lock_guard<std::mutex> lock(userDocumentsMu_);
+        if (std::find(userDocuments_.begin(), userDocuments_.end(), full) == userDocuments_.end()) {
+            userDocuments_.push_back(full);
+            opened = true;
+        }
+    }
+    const json r = watch ? toolRegistry().executeTool("add_watch_directory", {{"directory", full}})
+                         : toolRegistry().executeTool("index_document", {{"path", full}});
+    if (r.value("status", "") != "success") {
+        if (opened) {
+            std::lock_guard<std::mutex> lock(userDocumentsMu_);
+            userDocuments_.erase(std::remove(userDocuments_.begin(), userDocuments_.end(), full), userDocuments_.end());
+        }
+        throw std::runtime_error("Can't index " + named + ": " + r.value("error", std::string("indexing did not succeed")));
+    }
+    const size_t files = watch ? r.value("files_indexed", size_t{0}) : r.value("indexed", json::array()).size();
+    const std::string count = std::to_string(files) + (files == 1 ? " file" : " files");
+    std::string line = watch ? "Watching " + named + " (" + count + " indexed)" : "Indexed " + named;
+    if (!watch) {
+        const size_t passages = r.value("chunks", size_t{0});
+        line += " (" + (isFolder ? count + ", " : std::string()) + std::to_string(passages) +
+                (passages == 1 ? " passage)" : " passages)");
+    }
+    for (const auto& entry : r.value("indexed", json::array())) {
+        if (entry.is_object() && entry.contains("pages_not_read")) {
+            line += "\n  " + fs::u8path(entry.value("file", "")).filename().u8string() + ": pages " +
+                    entry["pages_not_read"].dump() + " were not read: " + entry.value("pages_not_read_why", "");
+        }
+    }
+    for (const auto& f : r.value("failed", json::array())) {
+        line += "\n  Not indexed: " + fs::u8path(f.value("file", "")).filename().u8string() + ": " + f.value("error", "");
+    }
+    if (r.contains("skipped_files")) line += "\n  Skipped " + std::to_string(r.value("skipped_files", 0)) + " other files";
+    return line;
 }
 
 void GaiaAgent::registerLoopControlTools() {
