@@ -863,6 +863,23 @@ def test_turning_off_loading_ahead_keeps_playwrights_own_switches():
         assert ours[switch] == default[switch] | {features}
 
 
+def test_playwrights_switches_are_read_once(monkeypatch):
+    from playwright.sync_api import sync_playwright
+
+    monkeypatch.setattr(browser_driver, "_playwright_switches", None)
+    driver = browser_driver.PlaywrightDriver(
+        headless=True, allow_navigation=lambda url: True
+    )
+    launches = []
+    with sync_playwright() as pw:
+        launch = pw.chromium.launch
+        pw.chromium.launch = lambda **kw: launches.append(kw) or launch(**kw)
+        driver._launch(pw).close()
+        driver._launch(pw).close()
+    assert len(launches) == 3
+    assert launches[1] == launches[2]
+
+
 def test_redirects_are_followed_up_to_the_limit(redirecting):
     driver, home, _, _ = redirecting
     limit = browser_driver.MAX_REDIRECT_HOPS

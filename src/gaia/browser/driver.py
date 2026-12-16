@@ -90,6 +90,9 @@ NO_SPECULATIVE_LOADS = {
 
 _SHUTDOWN = object()
 
+# Playwright's own launch switches: they only change with its version, so read them once.
+_playwright_switches: Optional[List[str]] = None
+
 
 def _headless_default() -> bool:
     """Headless unless the host says otherwise.
@@ -270,20 +273,23 @@ class PlaywrightDriver:
         """
         if self._allow_navigation is None:
             return pw.chromium.launch(headless=self._headless)
-        # Only the last list of each switch counts, so read Playwright's and extend it.
-        # Always headless, so no second window shows; the lists are the same.
-        probe = pw.chromium.launch(headless=True, args=["--enable-automation"])
-        try:
-            command_line = probe.new_browser_cdp_session().send(
-                "Browser.getBrowserCommandLine"
-            )["arguments"]
-        finally:
-            probe.close()
+        global _playwright_switches
+        if _playwright_switches is None:
+            # Chromium reports its command line only under --enable-automation.
+            # Always headless, so no second window shows; the lists are the same.
+            probe = pw.chromium.launch(headless=True, args=["--enable-automation"])
+            try:
+                _playwright_switches = probe.new_browser_cdp_session().send(
+                    "Browser.getBrowserCommandLine"
+                )["arguments"]
+            finally:
+                probe.close()
+        # Only the last list of each switch counts, so extend Playwright's.
         args = []
         for switch, features in NO_SPECULATIVE_LOADS.items():
             defaults = [
                 arg.partition("=")[2]
-                for arg in command_line
+                for arg in _playwright_switches
                 if arg.startswith(f"{switch}=")
             ]
             args.append(f"{switch}={','.join(defaults[-1:] + [features])}")
