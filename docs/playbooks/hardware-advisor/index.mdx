@@ -1110,7 +1110,7 @@ get_hardware_info()
 **Platform-specific notes:**
 - **Windows**: Uses WMI queries via PowerShell (wmic deprecated on Windows 11)
 - **Linux**: Uses lspci for GPU detection (memory not available via this method)
-- **NPU**: Only available on Ryzen AI processors (8000/9000 series)
+- **NPU**: GAIA supports the XDNA2 NPU in Ryzen AI 300, 400 and Max series processors
 
 **Performance:**
 - System info query: ~50ms

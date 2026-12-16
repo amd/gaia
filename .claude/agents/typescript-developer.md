@@ -57,14 +57,14 @@ Backend runs separately: `uv run python -m gaia.ui.server --debug` (port 4200).
 
 ## Typing the preload bridge for the renderer
 
-The bridge is `window.gaiaAPI`, typed by `GaiaElectronAPI` in `src/gaia/apps/webui/src/types/agent.ts` — namespaced (`agent`, `tray`, `notification`, `system`), and **optional** (`gaiaAPI?`) because the same renderer runs in a plain browser. Add new methods to that interface; don't invent a second `window.electronAPI`.
+The bridge is `window.gaiaAPI`, typed by `GaiaElectronAPI` in `src/gaia/apps/webui/src/types/agent.ts` — namespaced (`notification`, `power`, `dialog`, `backend`, `tray`), and **optional** (`gaiaAPI?`) because the same renderer runs in a plain browser. Add new methods to that interface; don't invent a second `window.electronAPI`.
 
 Two things this buys you nothing on, so handle them by hand:
 
 - **The interface is a claim, not a check** — nothing verifies it against `preload.cjs`. Read the preload before adding a method, or the renderer compiles clean and hits `undefined` at runtime.
-- **`gaiaAPI` is optional** — guard every call (`window.gaiaAPI?.agent.start(id)`); in browser mode it isn't there.
+- **`gaiaAPI` is optional** — guard every call (`window.gaiaAPI?.notification.flash()`); in browser mode it isn't there.
 
-`preload.cjs` also exposes `gaiaInstall` and `gaiaUpdater` on the same pattern.
+`preload.cjs` also exposes `gaiaTerminal`, `gaiaWindow`, `gaiaBrowserPane`, `gaiaInstall` and `gaiaUpdater` on the same pattern.
 
 ## `tsconfig.json`
 
@@ -72,12 +72,15 @@ Read the real one at `src/gaia/apps/webui/tsconfig.json` before changing compile
 
 ## SSE consumption
 
-The backend streams via SSE (`src/gaia/ui/sse_handler.py`). In the renderer, consume with `EventSource` or `fetch` + `ReadableStream`:
+The backend streams via SSE (`src/gaia/ui/sse_handler.py`). Chat is a POST, so read it with `fetch` + `ReadableStream` (`sendMessageStream` in `services/api.ts`); `EventSource` fits only GET streams such as `/api/sessions/events`:
 
 ```ts
-const es = new EventSource("/api/chat/stream?session=abc");
-es.onmessage = (e) => { /* append chunk */ };
-es.onerror = () => es.close();
+const res = await fetch("/api/chat/send", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ session_id: "abc", message: "hi", stream: true }),
+});
+const reader = res.body!.getReader();   // decode, then split on blank lines
 ```
 
 ## Testing

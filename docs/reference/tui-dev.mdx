@@ -155,7 +155,7 @@ What changes with `gaiacpp` (`catalog.Agent.Native`):
 |---|---|---|
 | Launched as | `gaiacpp --stdio`, plus `--dev`, `--full-access`, `--accept-edits`, `--model <id>` as needed | `gaia-agent`, plus the same and `--use-claude`, `--claude-model <id>` |
 | Claude | Not available. `--use-claude` is refused before any screen opens, and `/model <claude id>` is refused in the chat; neither reaches the agent, which would exit on the flag | Available |
-| Slash commands | `/sessions` and `/skills` are refused in the chat with a line naming the Python agent, and left out of `/help` and the palette (`nativeLacks` in `chat/commandgate.go`). The rest work | All |
+| Slash commands | `/sessions`, `/skills` and `/workspace` are refused in the chat with a line naming the Python agent, and left out of `/help` and the palette (`nativeLacks` in `chat/commandgate.go`). The rest work | All |
 | Model server address | Passed in its environment: `LEMONADE_BASE_URL`, and `LEMONADE_API_KEY` when the server has a key. Inherited `LEMONADE_BASE_URL`, `LEMONADE_API_KEY`, `GAIA_BASE_URL` and `GAIA_API_KEY` are removed first, so the child only ever gets the address and key `gaia-cli` resolved | Reads GAIA's saved choice itself |
 | Language model row | Lemonade lists the launch model: a cloud model its provider serves, or a local one that is downloaded (`Gemma-4-E4B-it-GGUF` when none was chosen). Nothing is loaded and no embedding model is needed | `gaia init --check --load` |
 
@@ -347,10 +347,12 @@ All under `/control/v1/`.
 | `status` | GET | — | view, agent, streaming, size, pid, frame_seq |
 | `screen` | GET | `?format=plain\|ansi` | rendered frame |
 | `keys` | POST | `{"keys": ["p"]}` | `{sent, seq, settled}` |
+| `mouse` | POST | `{"events": [{"action": "...", "x": 0, "y": 0}], "delay_ms": 0}` | gestures at absolute screen cells, the same coordinates `screen` reports |
 | `text` | POST | `{"text": "..."}` | `{sent_runes, seq, settled}` |
 | `wait` | POST | see below | blocks server-side |
 | `resize` | POST | `{"cols": 160, "rows": 50}` | — |
 | `frames` | GET | — | frame history |
+| `recording` | GET | `?since=N&limit=60` | the kept frame history as one looping animated SVG (404 `no_frames` before anything is drawn) |
 
 <Warning>
 **`keys` takes an array of strings, not a string.** `{"keys": "p"}` is rejected

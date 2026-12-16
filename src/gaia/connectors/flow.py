@@ -62,6 +62,7 @@ from gaia.connectors.store import (
     connection_slot_in_use,
     peek_connection,
 )
+from gaia.connectors.tokens import invalidate_cached_tokens
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -1231,6 +1232,7 @@ async def _exchange_code_for_tokens(flow: _PendingFlow, code: str) -> Dict[str, 
         account_type,
         add_account=flow.intent.add_account,
     )
+    invalidate_cached_tokens(flow.provider_id)
     if flow.intent.reconnect:
         # Lets the caller say so when a different account came back.
         saved["requested_account_id"] = flow.intent.reconnect
@@ -1484,6 +1486,7 @@ async def poll_device_flow(
         account_type,
         add_account=intent.add_account,
     )
+    invalidate_cached_tokens(provider_id)
     if intent.reconnect:
         saved["requested_account_id"] = intent.reconnect
 

@@ -186,7 +186,6 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
         // Only before the first load: an empty list must not flash Loading on every poll.
         const isInitial = get().errorCounts === null && !get().error;
         if (isInitial) set({ loading: true });
-        set({ error: null });
         try {
             const data = await api.listSchedules();
             const schedules: Schedule[] = data.schedules || [];
@@ -202,6 +201,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
             set({
                 schedules,
                 loading: false,
+                error: null,
                 errorCounts,
                 // Max, because Run now marks a run in flight just before counting it.
                 finishedCounts: Object.fromEntries(

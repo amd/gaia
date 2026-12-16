@@ -1,6 +1,7 @@
 # Website Admin Dashboard — download instrumentation, analytics, and auth
 
-> **Status:** Not started — scoping only.
+> **Status:** Partly shipped. The dashboard and its Cloudflare Access sign-in exist
+> (`workers/admin`, see `admin-console.md`). Counting downloads from the R2 bucket is not started.
 > **Depends on:** `workers/agent-hub` (R2-backed binary hosting), the homepage
 > stats row (`website/src/data/github.ts`, `website/src/pages/index.astro`)
 > that this doc is a follow-up to.

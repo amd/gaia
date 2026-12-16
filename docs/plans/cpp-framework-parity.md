@@ -1,6 +1,8 @@
 # C++ Framework Parity: Retrieval, Skills, and MCP
 
-**Status:** Proposed
+**Status:** Largely shipped, in `gaiacpp` (`cpp/agents/gaiacpp/`): native tool calls, document and code
+search, SQLite, `SKILL.md` skills and MCP over HTTP. `gaia-bash` has been removed. The sections below
+describe the code as it was on the date of this plan.
 **Date:** 2026-08-04
 **Milestone:** C++ Framework: Domain Agent Parity [OEM]
 **Supersedes nothing.** Extends `docs/plans/cpp-webui-integration.md`, which explicitly scoped
@@ -10,12 +12,12 @@ the C++ side to "MCP tools only (no RAG, no file tools)". That boundary is what 
 
 ## Why this matters
 
-The C++ framework today can run a *general-purpose* agent — `gaia-bash` proves it, with a real
+When this was written, the C++ framework could run a *general-purpose* agent — `gaia-bash` proves it, with a real
 agent loop, tool registry, security policies, streaming, MCP stdio client, TUI, and 473 unit
-tests. What it cannot run is a *domain-specific* agent. A coding agent needs to search a
+tests. What it could not run was a *domain-specific* agent. A coding agent needs to search a
 codebase semantically; a document agent needs retrieval; any agent that ships behavior rather
-than code needs `SKILL.md`. None of those exist in C++, so every OEM shipping a native binary
-is limited to whatever tools they hand-write in C++.
+than code needs `SKILL.md`. None of those existed in C++, so every OEM shipping a native binary
+was limited to whatever tools they hand-wrote in C++.
 
 The gap is not the agent loop. It is the four subsystems underneath it: **retrieval**
 (embeddings + a vector index), **structured persistence** (SQLite), **portable behavior**

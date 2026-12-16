@@ -89,6 +89,7 @@ net-new agent instrumentation.
 | `surface` | `"agent_ui"` \| `"tui"` \| `"cli"` | no | **Flagship (`gaia`) only, contract ≥ 2.20** — identifies the front-end so provider errors and feature wording fit the caller. Omit for headless callers. |
 | `internet_off` | boolean | no | **Flagship (`gaia`) only, contract ≥ 2.23** — when true, blocks tools and commands that contact another host for this retained session. Send it every turn when the caller owns the setting; omit it to retain the current mode. |
 | `working_directory` | string (absolute path) | no | **Flagship (`gaia`) only, contract ≥ 2.24** — chat workspace for resolving relative file paths. It is separate from `allowed_paths`, which controls access. Relative paths are rejected with 422. |
+| `workspace_folders` | array of absolute path strings | no | **Flagship (`gaiapy`) only, contract ≥ 2.35** — an older flagship and `gaiacpp` 422 the unknown field (see §7). The chat's workspace: gated file edits in these folders, and sandboxed shell commands started there, run without asking (§5.8). Requires `session_id`, and an authenticated caller to turn on. `[]` turns it off; omit it to keep the session's current value. A relative path, the home folder or a drive root is a 422. |
 | `turns` | array of arrays of objects | no | **Flagship (`gaia`) only, contract ≥ 2.25**: earlier turns as the model saw them, including tool calls and results. Send `turns` instead of `context`; `context` must then be `[]`. `turns: []` clears retained history and enables `final.model_messages` and the pre-answer `context_usage` event (contract ≥ 2.28). |
 | `turns_complete` | boolean | no | **Flagship (`gaia`) only, contract ≥ 2.34**: `turns` is the whole chat, first turn first. With chat summaries on (`history_compaction` in `~/.gaia/config.json`, on by default; `GAIA_HISTORY_COMPACTION` overrides) and a `session_id`, the agent folds older turns that no longer fit into a stored summary instead of dropping them. The Agent UI sends it, with every turn, only when summaries are on as it reads them. `gaiacpp` reports 2.27 but takes it, listing `turns_complete: true` in `/version`'s `capabilities`; it needs `turns` and a `session_id` there (422 otherwise). |
 | `time_limit`, `disallowed_tools`, `no_web`, `no_skills`, `skip_permissions`, `full_access` | integer ≥ 1, array of strings, booleans | no | **Flagship (`gaia`) only, contract ≥ 2.32** — the `gaia -p` flags, for a one-shot run: beside a `session_id` they are a 422, so no session inherits them. `skip_permissions` / `full_access` need an authenticated caller (403 otherwise). A `disallowed_tools` glob matching no tool is a 400. `final` reports `time_limit_reached` and `withheld_tools`. `gaiacpp` reports 2.27 but applies them, listing them on `/version` as `capabilities.one_shot_fields`: detect them by that or by 2.32. On `gaiacpp` an unmatched glob is an in-stream `error` of `status` 400. |
@@ -130,6 +131,8 @@ net-new agent instrumentation.
     "surface": { "enum": ["agent_ui", "tui", "cli"] },
     "internet_off": { "type": "boolean" },
     "working_directory": { "type": "string" },
+    "workspace_folders": { "type": "array", "items": { "type": "string" } },
+    "turns_complete": { "type": "boolean" },
     "turns": {
       "type": "array",
       "items": {
@@ -155,7 +158,8 @@ net-new agent instrumentation.
     "ctx_size": { "type": "integer", "minimum": 1024 }  // gaiacpp only
   },
   "dependentRequired": {
-    "changes_turn_id": ["session_id"]
+    "changes_turn_id": ["session_id"],
+    "workspace_folders": ["session_id"]
   },
   "allOf": [
     {
@@ -721,8 +725,8 @@ id is a `404`; both carry the reason in `detail`.
 
 `store` is `{agent: "gaiacpp", path, capabilities: ["search", "create", "edit",
 "delete"]}`. **Detect these routes by `store.capabilities`, never by contract
-version.** The flagship contract is already at 2.31 and `gaiacpp` reports 2.27,
-so no version number could mark the routes that `gaiacpp` could honestly claim.
+version.** `gaiacpp` reports an older contract than the Python flagship, so no
+version number could mark the routes that `gaiacpp` could honestly claim.
 A `GET /memory` reply with no `store.capabilities` comes from a peer that can
 only list (an older `gaiacpp`, or the Python flagship's plain memory list): it
 ignores `q`, `category` and `limit`, and a host must not send it a write.
@@ -750,6 +754,22 @@ a turn and adds nothing to any SSE stream.
 
 A `payload` over 4 KiB is cut and ends `[truncated: N more bytes]`. Events are
 held in memory only. The route may change or go without a contract bump.
+
+### 5.8 Workspace access (schema 2.35, Python flagship)
+
+**`POST /v1/gaia/sessions/{session_id}/workspace`** `{enabled, folders}` turns
+workspace access on or off for a session from its next tool call, including one
+in a turn already running. `workspace_folders` on `/query` (§2.2) does the same
+before a turn starts.
+
+File edits in the folders then run without asking, and so do shell commands that
+start there, inside an OS sandbox (bubblewrap, on Linux) with no network.
+Everything else still asks. Where no sandbox can run, as on Windows and macOS,
+commands ask too and the reply's `commands_ask` says so.
+
+Turning it on needs an authenticated caller. An unknown session is a `404`; the
+home folder or a drive root is a `422`. **Call it only on a peer at contract
+≥ 2.35**; an older one has no such route.
 
 ---
 

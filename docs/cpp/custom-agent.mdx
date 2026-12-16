@@ -173,7 +173,7 @@ The `ToolParameter` aggregate is `{name, type, required, description}`. For an a
 
 ## Step 3 — Connect a Custom MCP Server
 
-Call `connectMcpServer()` **after** `init()` to register tools from an external MCP server. This works with any stdio-based MCP server — your own, a third-party package, or a local script.
+Call `connectMcpServer()` **after** `init()` to register tools from an external MCP server. This works with any MCP server that speaks stdio or Streamable HTTP — your own, a third-party package, or a local script.
 
 ```cpp
 class WeatherAgent : public gaia::Agent {
@@ -220,7 +220,7 @@ connectMcpServer("filesystem", {
 ```
 
 <Note>
-MCP connections use stdio transport (JSON-RPC 2.0 over stdin/stdout). The server subprocess is spawned at `connectMcpServer()` time and cleaned up when the agent is destroyed.
+With a `command`, the server is a subprocess spoken to over stdin and stdout: it is spawned at `connectMcpServer()` time and cleaned up when the agent is destroyed. For a server already running over Streamable HTTP, pass its address instead: `{{"url", "http://localhost:8080/mcp"}}`.
 </Note>
 
 ### Disconnect when Done
@@ -375,7 +375,8 @@ By default the agent prints to the terminal using `TerminalConsole`. You can rep
 ### Silent Mode (JSON result only)
 
 ```cpp
-// Option A: set in config (suppresses all output including final answer)
+// Option A: cfg.silentMode = true — suppresses progress output; the final answer is still
+// printed to stdout. For full silence use Option C.
 cfg.silentMode = true;
 
 // Option B: SilentConsole — suppresses progress but still prints the final answer
@@ -464,16 +465,17 @@ When integrating the agent into a desktop application (WPF, Qt, Electron), you n
 
 ### Headless Pattern
 
-Use `SilentConsole` to suppress all terminal output. The only interface is the JSON return value from `processQuery()`:
+Use `SilentConsole(/*silenceFinalAnswer=*/true)` to suppress all terminal output. The only interface is the JSON return value from `processQuery()`:
 
 ```cpp
 #include <gaia/agent.h>
 #include <gaia/console.h>
 
 gaia::AgentConfig cfg;
-cfg.silentMode = true;  // uses SilentConsole automatically
+cfg.silentMode = true;  // progress output off; the final answer still prints
 
-MyAgent agent;
+MyAgent agent(cfg);  // MyAgent passes cfg to gaia::Agent
+agent.setOutputHandler(std::make_unique<gaia::SilentConsole>(/*silenceFinalAnswer=*/true));
 // No terminal output — agent runs silently
 gaia::json result = agent.processQuery("diagnose network issues");
 

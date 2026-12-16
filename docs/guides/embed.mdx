@@ -33,7 +33,7 @@ page's decisions and commands, so you can ask it to do the integration.
 |---|---|---|
 | Download | 4.8 to 7.1 MB compressed; 11 MB (Windows), 14 MB (macOS), 19 MB (Linux) unpacked | 156 to 169 MB |
 | Peak memory on real tasks | 17 MB at the median and 47 MB at most, over 388 multi-step coding tasks | About 190 MB after its first turn, 208 MB after 40 |
-| Start-up | Under 50 ms to start and list its 40 tools | About 5 seconds before it reads its arguments |
+| Start-up | Under 50 ms to start and list its tools | About 5 seconds before it reads its arguments |
 | One task, end to end, model time left out | 0.08 s and 11 MB | 5.9 s and 218 MB |
 
 <Accordion title="How these were measured">
@@ -61,7 +61,8 @@ page's decisions and commands, so you can ask it to do the integration.
 </Accordion>
 
 What `gaiacpp` does not have yet: document-to-speech, the Claude provider, and
-saved sessions. It has builds for Windows x64, Linux x64 and macOS on Apple Silicon;
+reopening its chats in GAIA's apps (its own terminal chats and `-p` runs are saved, and
+`--resume` or `--continue` carries a `-p` session on). It has builds for Windows x64, Linux x64 and macOS on Apple Silicon;
 there is no arm64 Linux, arm64 Windows or Intel Mac build. See
 [the two harnesses](/reference/harnesses).
 

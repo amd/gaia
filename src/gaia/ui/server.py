@@ -431,7 +431,7 @@ def _tripwire_sweep() -> None:
         logger.info("connections: tripwire sweep complete")
     except Exception as e:  # pylint: disable=broad-except
         logger.warning(
-            "connections: tripwire sweep failed (%s). /api/connections "
+            "connections: tripwire sweep failed (%s). /api/connectors "
             "endpoints may surface stale-credential errors at first call instead.",
             e,
             exc_info=True,

@@ -1,6 +1,7 @@
 # C++ Framework ↔ WebUI Integration Plan
 
-**Status:** Proposed
+**Status:** Superseded. The Agent UI runs the C++ agent `gaiacpp` as a daemon sidecar, over the same
+HTTP contract as the Python agent; the `AgentBackend` layer below was never built
 **Date:** 2026-03-16
 **Branch:** `kalin/chat-ui`
 **Depends on:** PR #518 (C++ SSE Streaming Support)

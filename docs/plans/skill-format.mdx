@@ -9,7 +9,7 @@ icon: "puzzle-piece"
 
   **Also exists (hub side):** [`workers/agent-hub/src/`](https://github.com/amd/gaia/tree/main/workers/agent-hub/src) — the `skill` catalog lane, the `skills/` R2 namespace, `POST /publish/skill` validating this grammar server-side, and the pre-publish audit gate ([#2467](https://github.com/amd/gaia/issues/2467)).
 
-  **Still proposed (not written yet):** the installing or removing skills from the Agent UI, `gaia skill update`, and the permission sandbox for local-capability domains. The `/api/skills` router and the Skills settings panel are shipped. Every such symbol is marked **PROPOSED** where it appears.
+  **Still proposed (not written yet):** installing hub skills from the Agent UI, `gaia skill update`, and the permission sandbox for local-capability domains. The `/api/skills` router and the Skills settings panel are shipped, including adding skills from a link and removing them. Every such symbol is marked **PROPOSED** where it appears.
 
   **Shipped since:** the marketplace verbs `gaia skill search|install|remove|publish` plus `keygen`/`trust`, install-time tier-ceiling enforcement, and the declarative `skills:` block ([#2467](https://github.com/amd/gaia/issues/2467)); plus `gaia skill migrate` ([#692](https://github.com/amd/gaia/issues/692)).
 </Info>
@@ -19,7 +19,7 @@ icon: "puzzle-piece"
 
 **Module:** `gaia.skills` — **shipped** ([#888](https://github.com/amd/gaia/issues/888)). The parser, validator, discovery, tool loader, permission grammar, and the 16 `gaia skill` verbs (`list|info|create|import|export|migrate|audit|search|install|remove|lock|promote|publish|keygen|trust|deltas`) all exist. The contract is grounded on the live tool registry in `gaia.agents.base.tools`.
 
-**Status:** **Format = decided.** **Runtime = Phase 1 + the marketplace shipped** (loader, CLI, publish/install, signature verification, install-time tier ceilings, declarative `skills:` / `skill_sets:`); the local-capability **sandbox** and UI install/remove remain proposed. The companion [Agent Skills](/spec/agent-skills) spec owns the *integration surface* (discovery, scoping, progressive disclosure); this document is authoritative for the *field grammar*.
+**Status:** **Format = decided.** **Runtime = Phase 1 + the marketplace shipped** (loader, CLI, publish/install, signature verification, install-time tier ceilings, declarative `skills:` / `skill_sets:`); the local-capability **sandbox** and installing hub skills from the UI remain proposed. The companion [Agent Skills](/spec/agent-skills) spec owns the *integration surface* (discovery, scoping, progressive disclosure); this document is authoritative for the *field grammar*.
 
 **Target consumers:** [#887](https://github.com/amd/gaia/issues/887) (skill auto-synthesis), [#553](https://github.com/amd/gaia/issues/553) (self-improving agent), [#1451](https://github.com/amd/gaia/issues/1451) (tool-loader Part 3), [#647](https://github.com/amd/gaia/issues/647) (skill marketplace), [#648](https://github.com/amd/gaia/issues/648) (OEM bundling), [#462](https://github.com/amd/gaia/issues/462) (Agent Manifest).
 </Note>
@@ -734,18 +734,21 @@ path, so there is one resolver and one place that enforces conflicts.
 
 Acceptance #4 asks for a skills management panel. The `/api/skills` router
 ([`ui/routers/skills.py`](https://github.com/amd/gaia/blob/main/src/gaia/ui/routers/skills.py))
-and the Skills settings panel are shipped; installing and removing from the UI
-is not.
+and the Skills settings panel are shipped, with adding from a link and removing;
+installing by name from the hub is not.
 
 ```
 GET    /api/skills                 # list skills (+ tier, version)             SHIPPED
 GET    /api/skills/{name}/preferences   # per-skill preferences                SHIPPED
+GET    /api/skills/featured        # suggested libraries                       SHIPPED
+POST   /api/skills/link/preview    # audit the skills behind a link            SHIPPED
+POST   /api/skills/link/add        # add the chosen ones                       SHIPPED
+DELETE /api/skills/{name}          # remove                                    SHIPPED
 POST   /api/skills/install         # install from registry/path                PROPOSED
-DELETE /api/skills/{name}          # remove                                    PROPOSED
 ```
 
-The CLI half (`gaia skill install` / `remove`) already exists, so the proposed
-routes are thin wrappers rather than new machinery.
+`gaia skill install` already exists, so the proposed route is a thin wrapper
+rather than new machinery.
 
 ### Cross-format compatibility & migration
 
@@ -1365,9 +1368,9 @@ network-egress policy over the declared `network` requirements.
   policed binary bridge).
 - A declared `network:<level>:<scope>` actually constrains egress.
 
-### Phase 3 — Agent UI dashboard (list and preferences SHIPPED; install/remove PROPOSED; [#701](https://github.com/amd/gaia/issues/701))
+### Phase 3 — Agent UI dashboard (list, preferences, add from link and remove SHIPPED; hub install PROPOSED; [#701](https://github.com/amd/gaia/issues/701))
 
-The `/api/skills` router and the Skills settings panel are shipped. Installing and removing from the panel are not.
+The `/api/skills` router and the Skills settings panel are shipped, with adding from a link and removing. Installing from the hub is not.
 
 `gaia skill migrate --from {hermes,openclaw,auto}` was slated for this phase and
 **shipped ahead of it** ([#692](https://github.com/amd/gaia/issues/692)) — it needs
@@ -1498,7 +1501,7 @@ Only the sandbox/run-time-enforcement and REST/UI layers are greenfield; the mar
 | **Local-capability permission sandbox** | — | **NOT FOUND** | **Greenfield — PROPOSED** |
 | **Install-time tier ceiling** | `enforce_tier_ceiling()`, `effective_tier()` | `skills/tiers.py` | **Exists** (#2467) |
 | **Bundle signing / trust store** | `sign_bundle()`, `verify_bundle()`, `TrustStore` | `skills/signing.py` | **Exists** (#2467) |
-| **`/api/skills` router + UI panel** | `list_skills`, preferences routes | `ui/routers/skills.py` | **Exists** — list and preferences; install/remove PROPOSED |
+| **`/api/skills` router + UI panel** | `list_skills`, preferences, link and remove routes | `ui/routers/skills.py` | **Exists** — hub install PROPOSED |
 | **`gaia skill install\|remove\|search\|publish`** | `_handle_install`, `_handle_publish`, … | `skills/cli.py` | **Exists** (#2467) |
 | **`gaia skill update`** | — | **NOT FOUND** | **Greenfield — PROPOSED** (marketplace) |
 | Hub catalog lane (server side) | `skill` catalog `type`, `POST /publish/skill`, `skills/` R2 prefix, SKILL.md publish validation, audit gate | `workers/agent-hub/src/` | **Exists** (#2467) |
@@ -1544,6 +1547,6 @@ verbatim, mapped to its section and what it guarantees a consumer.
 | ☑ SKILL.md spec documented in `docs/spec/` | [Agent Skills](/spec/agent-skills) is the `docs/spec/` surface; this doc stays in `docs/plans/` as the field grammar — settled, see [Open question 5](#open-questions) | A single authoritative field grammar. |
 | ☑ Permission model defined with granular `domain:level` syntax | [Permission model](#permission-model) | `<domain>:<level>:scope` grammar + the `ConnectorRequirement` bridge — no parallel grant ledger. Grammar and bridge **implemented**; enforcement of local-capability domains deferred (they refuse). |
 | ☑ Security tiers defined + enforced with promotion path | [Security tiers](#security-tiers) | Three install-time tiers + `experimental→community→verified`, distinct from run-time governance. Field **implemented**; ceilings enforced at install, import, capture and load. |
-| ◐ Agent UI configuration dashboard has skills management panel | [Agent UI dashboard support](#agent-ui-dashboard-support) | The `/api/skills` router and Skills settings panel are **shipped** (list and preferences); install/remove from the UI is **PROPOSED**. The CLI half (`install`/`remove`) it would call ships. |
+| ◐ Agent UI configuration dashboard has skills management panel | [Agent UI dashboard support](#agent-ui-dashboard-support) | The `/api/skills` router and Skills settings panel are **shipped** (list, preferences, add from link, remove); installing from the hub in the UI is **PROPOSED**. The CLI `install` it would call ships. |
 | ☑ CLI: `gaia skill list`, `install`, `remove` | [CLI](#cli) | All three **shipped**, alongside the other 13 verbs (`info`, `create`, `import`, `export`, `migrate`, `audit`, `search`, `publish`, `lock`, `promote`, `keygen`, `trust`, `deltas`) ([#2467](https://github.com/amd/gaia/issues/2467), [#692](https://github.com/amd/gaia/issues/692)). |
 | ☑ Example skills written for 3 existing agents | [Example skills](#example-skills) 4a–4c | `rag-search`, `web-research`, `file-operations` — each using only real registry tool names. |

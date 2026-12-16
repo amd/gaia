@@ -9,7 +9,7 @@ icon: "microchip"
 </Info>
 
 <Note>
-**Platform:** Windows (Win32 APIs + PowerShell). Compiles on Linux/macOS for CI but tools require Windows to return real data.
+**Platform:** Windows only — the target is built only on Windows (Win32 APIs + PowerShell).
 **Prerequisite:** Lemonade Server running with a model loaded.
 **Recommended:** Run as Administrator for full process visibility and quarantine access.
 </Note>
@@ -103,12 +103,13 @@ The agent auto-runs a full system scan on startup, then waits for your input. Yo
   </Step>
 
   <Step title="Start the LLM server">
-    `gaia daemon` starts and supervises the model server in the background — it does not occupy the terminal.
+    Open the Lemonade Server you installed in [Setup](/cpp/setup): click its tray icon, or search "Lemonade" in the Start menu. The server runs in the background, so your terminal stays free.
+
+    The agent connects to `http://localhost:13305/api/v1`. Check that the server answers:
 
     ```bash
-    gaia daemon start
+    curl.exe http://localhost:13305/api/v1/health
     ```
-    The agent connects to `http://localhost:13305/api/v1` by default.
   </Step>
 
   <Step title="Run the agent">

@@ -6,7 +6,7 @@ icon: "moon"
 
 # Nightly agent benchmarks in CI with regression auto-fix
 
-> **Status:** Proposed — depends on the harness in [#4335](https://github.com/amd/gaia/pull/4335) (open)
+> **Status:** Proposed. The harness it builds on ([#4335](https://github.com/amd/gaia/pull/4335)) is merged; the nightly workflow is not written
 >
 > **Priority:** P1
 >
@@ -42,7 +42,7 @@ per full pass at ~$0.10 everyday / ~$0.47 TheRock):
 | `therock` | 4 (`tr-8319`, `tr-7998`, and their `-cb` variants) | Real fixes in a 144K-line codebase, from the commit before the fix | ~$0.47, ~30 min |
 | Jan long-horizon tier | 3 (`lh-7836`, `lh-8564`, `lh-8391`) | A whole feature built from a spec and graded by the upstream PR's own tests | ~$0.06–0.13 each, ~5–9 min each |
 
-The first two are in `eval/tasks/tasks.json` on the #4335 branch. The Jan tier
+The first two are in `eval/tasks/tasks.json` on `main`. The Jan tier
 exists as a local suite (`batch8_jan.json` in the bench lab) and needs porting into
 `eval/tasks/` first — see [§6](#6-what-to-build-first-and-what-to-defer).
 
@@ -50,7 +50,7 @@ exists as a local suite (`batch8_jan.json` in the bench lab) and needs porting i
 
 | Piece | Where | State |
 |---|---|---|
-| Harness that runs a task under GAIA or Claude Code with equal conditions | `src/gaia/eval/bench/harness.py`, `gaia_child.py` | #4335, open |
+| Harness that runs a task under GAIA or Claude Code with equal conditions | `src/gaia/eval/bench/harness.py`, `gaia_child.py` | #4335, merged |
 | Run config from flags or env (`GAIA_BENCH_*`, `--run-timeout` 1800 s default, `--repeats`) | `bench/config.py` | #4335 |
 | Local gateway that meters tokens per call and strips the client's own key | `bench/gateway.py` | #4335 |
 | TheRock checkouts at the fix's true parent, remote removed, reference diff fetched only by the judge | `bench/therock.py` | #4335 |
@@ -242,7 +242,7 @@ Guard rails:
 
 ## 6. What to build first, and what to defer
 
-**First (one PR, after #4335 merges):**
+**First (one PR; #4335 is merged):**
 
 1. `bench_suite.yml` with `everyday` only, `harness_counts` pricing, controls
    step, secret scan, artifact upload. Dispatch-only for a week to shake out the

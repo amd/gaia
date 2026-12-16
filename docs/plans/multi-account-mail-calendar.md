@@ -1,6 +1,8 @@
 # Multiple email and calendar accounts
 
-Status: draft plan, 2026-11-16. Checked against main at e69dd5fc0.
+Status: partly shipped. Connecting, listing and managing several accounts works in the
+Agent UI and the terminal (PR 1, and the account lists of PRs 3 and 4). The mail and
+calendar tools still use one account (PR 2). Written 2026-11-16 against main at e69dd5fc0.
 
 ## What users get
 

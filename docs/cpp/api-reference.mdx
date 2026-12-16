@@ -39,7 +39,7 @@ The return value on LLM failure:
 
 A run that a model call failed also returns `error_kind` when `errorKindOf` names the failure (`model_unreachable`, `model_missing`, `auth`, `refused` or `limit`). A run also returns `llm_calls` and `tool_calls` (counts), `cleared_tool_results` and `cleared_tool_tokens` (old tool results cleared from the request to stay inside the window, and the tokens that freed), `usage` when the server reports token counts (`prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `peak_context_tokens`), and `telemetry`, which lists each model request and each tool call with its step and time; a tool call also carries its arguments with credentials masked, `ok`, and `refused` when it never ran.
 
-Your application should check the `status` field (`success`, `incomplete` when the turn stopped short but `result` holds a closing answer, `error` or `cancelled`) — there is no exception to catch. HTTP timeouts: 30s connection, 120s read.
+Your application should check the `status` field (`success`, `incomplete` when the turn stopped short but `result` holds a closing answer, `error` or `cancelled`) — there is no exception to catch. HTTP timeouts: 30s connection, 900s for a model reply.
 
 ### Run budget
 
@@ -151,7 +151,7 @@ When a tool callback throws an exception or returns `{"status": "error", ...}`, 
 1. The error is captured (exceptions are caught, not propagated)
 2. The error context is sent back to the LLM: *"Tool execution failed. Please try an alternative approach."*
 3. The LLM reasons about the error and may try a different tool or strategy
-4. If the LLM cannot recover within `maxSteps`, the agent returns the last error as the result
+4. If the LLM cannot recover within `maxSteps`, the agent asks it once more, without tools, for a closing answer and returns `incomplete`; with no usable answer the status is `error`
 
 Tool errors never crash the agent. The error flow:
 
@@ -609,9 +609,10 @@ the pin and the on-disk version rather than being silently accepted.
 </Note>
 
 <Warning>
-Skill *discovery* and registration arrive with the `SkillManager` work. Until an
-implementation of `SkillLoader` is installed via `setSkillLoader()`,
-`loadSkillSet()` resolves the set and warns that nothing was registered. Treat
+`loadSkillSet()` needs a `SkillLoader`. The framework ships one, `SkillLibrary`
+(`<gaia/skill_library.h>`): install it with `setSkillLoader()` and keep it alive
+as long as the agent. Without a loader, `loadSkillSet()` resolves the set and
+warns that nothing was registered. Treat
 `activeSkillSet()` as "which set was chosen", not as proof the skills are loaded.
 </Warning>
 
@@ -836,7 +837,8 @@ Unknown top-level keys are ignored, and `servers` is accepted as an alias for
 
 Everything that cannot produce a launchable config throws `MCPRegistryError` naming the
 id, the paths searched, and the ids that *are* available: a missing file, malformed JSON,
-an unknown id, an entry marked `"disabled": true`, or a non-stdio `type`. An agent
+an unknown id, an entry marked `"disabled": true`, or a `type` other than `stdio`, `http` or
+`streamable-http`. An agent
 silently losing its MCP tools is worse than one that refuses to start.
 
 An env or header value of `{"$keyring": "<service>:<name>"}`, the reference
@@ -1237,8 +1239,10 @@ See [`cpp/examples/vlm_agent.cpp`](https://github.com/amd/gaia/blob/main/cpp/exa
 
 `<gaia/skill.h>` reads the same `SKILL.md` files the Python runtime does — same
 schema, same constants, same refusal messages — so a skill written once loads in
-either runtime. The C++ side is **read-only**: it parses, validates, and renders
-skills; publishing, signing, and installing stay in the `gaia skill` CLI.
+either runtime. This header parses, validates, and renders skills. `SkillLibrary`
+(`<gaia/skill_library.h>`) finds and loads the installed ones, and installs or
+removes them (`installFromFolder`, `installFromHub`, `removeInstalled`).
+Publishing and signing stay in the `gaia skill` CLI.
 
 ```cpp
 #include <gaia/skill.h>

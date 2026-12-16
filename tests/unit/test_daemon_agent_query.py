@@ -233,3 +233,52 @@ def test_console_renderer_forwards_skipped_tools_into_outcome(monkeypatch):
 
     outcome = agent_query.run_query("gaia", "q", renderer=renderer)
     assert outcome.skipped_tools == ["run_shell_command", "write_file"]
+
+
+def _bare_renderer():
+    return SimpleNamespace(
+        final_answer=None,
+        final_failed=False,
+        final_usage=None,
+        final_model_messages=None,
+        final_time_limit_reached=False,
+        final_withheld_tools=None,
+        error_detail=None,
+    )
+
+
+def test_run_query_sends_an_infinite_timeout_as_no_limit(monkeypatch):
+    observed = {}
+    monkeypatch.setattr(
+        agent_query.client,
+        "ensure_agent",
+        lambda _agent_id: SimpleNamespace(
+            base_url="http://127.0.0.1:12345", token="daemon-token"
+        ),
+    )
+
+    def _post(*_args, **kwargs):
+        observed["timeout"] = kwargs["timeout"]
+        return _Response()
+
+    monkeypatch.setattr(requests, "post", _post)
+    monkeypatch.setattr(agent_query, "_consume", lambda *_args: "final")
+    monkeypatch.setenv("GAIA_AGENT_TOOL_TIMEOUT", "inf")
+
+    outcome = agent_query.run_query("gaia", "q", renderer=_bare_renderer())
+
+    assert outcome.exit_code == 0
+    assert observed["timeout"] == (10.0, None)
+
+
+def test_run_query_rejects_a_malformed_timeout_before_anything_starts(monkeypatch):
+    started = []
+    monkeypatch.setattr(
+        agent_query.client, "ensure_agent", lambda agent_id: started.append(agent_id)
+    )
+    monkeypatch.setattr(requests, "post", lambda *a, **k: started.append("post"))
+    monkeypatch.setenv("GAIA_AGENT_TOOL_TIMEOUT", "soon")
+
+    with pytest.raises(DaemonError, match="GAIA_AGENT_TOOL_TIMEOUT"):
+        agent_query.run_query("gaia", "q", renderer=_bare_renderer())
+    assert started == []

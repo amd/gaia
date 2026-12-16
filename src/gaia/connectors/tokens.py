@@ -117,6 +117,16 @@ def _cache_key(provider_id: str, slot: str) -> Tuple[str, str]:
     return (provider_id, slot)
 
 
+def invalidate_cached_tokens(provider_id: str) -> None:
+    """Drop every cached access token for ``provider_id``.
+
+    Called when the stored connection changes (connect, disconnect), so a new
+    account or scope set is never answered with the previous grant's token.
+    """
+    for key in [k for k in list(_cache) if k[0] == provider_id]:
+        _cache.pop(key, None)
+
+
 def _is_expired(entry: _AccessTokenCache) -> bool:
     return entry.access_token is None or (
         entry.expires_at - time.monotonic() < _EXPIRY_BUFFER_SECONDS

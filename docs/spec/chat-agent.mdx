@@ -181,7 +181,7 @@ class ChatAgent(
 **RAG Tools (from RAGToolsMixin):**
 ```python
 @tool
-def query_documents(query: str, max_chunks: int = 5) -> Dict[str, Any]:
+def query_documents(query: str, debug: bool = False) -> Dict[str, Any]:
     """Search all indexed documents for relevant content."""
     pass
 
@@ -194,7 +194,7 @@ def index_document(file_path: str) -> Dict[str, Any]:
 **File Tools (from FileSearchToolsMixin):**
 ```python
 @tool
-def search_file(file_pattern: str, directory: str = None, deep_search: bool = False) -> Dict[str, Any]:
+def search_file(file_pattern: str, directory: str = None, deep_search: bool = False, file_types: str = None) -> Dict[str, Any]:
     """
     Search for files matching pattern in the workspace, returning close_matches on a miss.
     Phase 1 (when deep_search=True): Common locations (Documents, Downloads, Desktop)
@@ -203,7 +203,7 @@ def search_file(file_pattern: str, directory: str = None, deep_search: bool = Fa
     pass
 
 @tool
-def read_file(file_path: str) -> Dict[str, Any]:
+def read_file(file_path: str, offset: int = 0, limit: Optional[int] = None) -> Dict[str, Any]:
     """Read file content with security validation."""
     pass
 ```
@@ -211,7 +211,7 @@ def read_file(file_path: str) -> Dict[str, Any]:
 **Shell Tools (from ShellToolsMixin):**
 ```python
 @tool
-def run_shell_command(command: str, timeout: int = 30) -> Dict[str, Any]:
+def run_shell_command(command: str, working_directory: Optional[str] = None, timeout: int = None) -> Dict[str, Any]:
     """Execute shell command and return output."""
     pass
 ```

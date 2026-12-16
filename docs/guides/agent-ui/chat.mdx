@@ -24,6 +24,9 @@ Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Us
   Send turns into Stop while GAIA is working. In a chat, the folder chip beside it names the
   folder GAIA works in; click it to see and manage the chat's folders in the
   session panel.
+- **Long pastes:** paste 30 lines or more and GAIA offers to move the text
+  into an attachment with **Attach as a text file**; **Keep in message** leaves
+  it in the box.
 - **Fast and light:** shown beside the run-mode chip while the Fast and
   light agent (`gaiacpp`) answers, so you know which agent you're talking to.
   Click it to open **Settings › Agent & model**. Full-featured shows no chip.
@@ -360,17 +363,18 @@ arrived meanwhile. Chats on a cloud model don't wait for the line at all.
 
 ## Long chats
 
-In a long chat, older turns can leave the model's view while they stay saved; ask GAIA to recall anything from before. Once the context window is more than half full, a meter beside the run-mode chip shows how full it is.
+In a long chat, GAIA [folds its oldest turns into a short summary](#long-chats-are-summarized), so the model still knows what they said. Every message stays saved; ask GAIA to recall anything from before. Once the context window is more than half full, a meter beside the run-mode chip shows how full it is.
 
 ### What GAIA keeps in view
 
-GAIA keeps file reads and tool results for later questions and drops the oldest complete turns only when its history budget fills. The chat shows a quiet line when that happens, and the turns stay saved.
+GAIA keeps file reads and tool results for later questions. When its history budget fills, the oldest complete turns are summarized, or dropped from the model's view if **Summarize long chats** is off. The chat shows a quiet line when that happens, and the turns stay saved.
 
 <Accordion title="What stays in view and what is shortened">
 
 In-process chat agents retain file reads, tool calls and tool results for later
 questions, including after the server restarts. Complete older turns leave the
-model's context only when its estimated history budget fills; the transcript and
+model's context only when its estimated history budget fills, with a summary in
+their place unless **Summarize long chats** is off; the transcript and
 stored evidence remain on your machine. A single turn too big for that budget
 stays in view shortened: long tool results become a one-line note naming the
 tool, and its longest messages are cut with a note saying how much. When more older turns leave the model's

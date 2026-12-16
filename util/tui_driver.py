@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 """Single-process driver for the GAIA TUI control API.
 
-Point ``CJ`` at the ``control.json`` inside your ``GAIA_TUI_HOME``, then:
+Set ``GAIA_TUI_HOME`` to the folder the TUI was launched with (or
+``GAIA_TUI_CONTROL_JSON`` to its ``control.json``), then:
 
     python util/tui_driver.py status
     python util/tui_driver.py ask "What is 17 times 23?"
@@ -18,20 +19,26 @@ Always run with PYTHONIOENCODING=utf-8 or captures die on the spinner glyphs.
 
 import http.client
 import json
+import os
 import sys
 import time
 
-# --- point this at YOUR GAIA_TUI_HOME ---------------------------------------
-# GAIA_TUI_CONTROL_JSON overrides so a driver session never edits this file.
-import os as _os
-
-CJ = _os.environ.get(
-    "GAIA_TUI_CONTROL_JSON",
-    r"C:/Users/kovtchar/AppData/Local/Temp/gaia-cli-solo/control.json",
-)
-
 _conn = None
 _HDRS = {}
+
+
+def _control_file():
+    """The running TUI's control file, as the environment names it."""
+    path = os.environ.get("GAIA_TUI_CONTROL_JSON")
+    home = os.environ.get("GAIA_TUI_HOME")
+    if path:
+        return path
+    if home:
+        return os.path.join(home, "control.json")
+    raise SystemExit(
+        "Set GAIA_TUI_HOME to the folder the TUI was launched with. "
+        "'gate' needs no TUI and runs without it."
+    )
 
 
 def _connect():
@@ -44,13 +51,14 @@ def _connect():
     global _conn, _HDRS
     if _conn is not None:
         return _conn
+    path = _control_file()
     try:
-        info = json.load(open(CJ))
+        with open(path, encoding="utf-8") as f:
+            info = json.load(f)
     except FileNotFoundError:
         raise SystemExit(
-            f"No TUI control file at {CJ}.\n"
-            "Launch the TUI with --control-port and set CJ (top of this file) to "
-            "the control.json inside that launch's GAIA_TUI_HOME. "
+            f"No TUI control file at {path}.\n"
+            "Launch the TUI with --control-port and the same GAIA_TUI_HOME. "
             "'gate' needs no TUI and does not reach this path."
         )
     _conn = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=900)

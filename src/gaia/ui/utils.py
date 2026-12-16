@@ -26,6 +26,7 @@ from fastapi import HTTPException
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 
+from gaia.audio.media import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
 from gaia.config import (
     GAIA_HOME_IS_FS_ROOT,
     UnsafeGaiaHomeError,
@@ -65,7 +66,7 @@ logger = logging.getLogger(__name__)
 #               modern XML formats (.docx/.pptx)
 #   .xls (legacy BIFF) — openpyxl only handles .xlsx; would raise on open
 # NOTE: .pptx and .docx ARE supported — python-pptx and python-docx ship with
-# GAIA. See ``_UNSUPPORTED_CATEGORIES`` below for the user-facing rejection hint.
+# GAIA. See ``_UNSUPPORTED_TYPE_HINTS`` below for the user-facing rejection hint.
 #
 # FOLDER_INDEX_EXTENSIONS is what a folder walk indexes. Images are indexable
 # only when the user picks the file (see ``gaia.utils.image_formats``).
@@ -150,6 +151,29 @@ TEXT_EXTENSIONS = frozenset(
 )
 
 
+# What to do instead, for common types the document library can't take.
+_UNSUPPORTED_TYPE_HINTS = (
+    (
+        frozenset({".ico", ".heic", ".heif"}),
+        "Convert the image to PNG or JPEG; GAIA reads the text in those.",
+    ),
+    (VIDEO_EXTENSIONS, "Attach the video to a chat to transcribe it."),
+    (AUDIO_EXTENSIONS, "Attach the recording to a chat to transcribe it."),
+    (
+        frozenset({".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".tgz"}),
+        "Extract the archive, then index the files inside it.",
+    ),
+    (
+        frozenset({".sqlite", ".db", ".mdb", ".accdb", ".dbf"}),
+        "Export the data to CSV or JSON and index that file.",
+    ),
+    (
+        frozenset({".doc", ".ppt", ".xls"}),
+        "Save the file again as .docx, .pptx or .xlsx.",
+    ),
+)
+
+
 def unsupported_type_message(filename: str) -> str:
     """Why *filename* can't be indexed, in words a user can act on."""
     suffix = Path(filename).suffix.lower()
@@ -159,10 +183,14 @@ def unsupported_type_message(filename: str) -> str:
             "can't tell what kind of document it is. Rename it with the right "
             "extension (for example .txt or .pdf) and index it again."
         )
+    refusal = f"File type not allowed: GAIA can't index {suffix} files."
+    for extensions, hint in _UNSUPPORTED_TYPE_HINTS:
+        if suffix in extensions:
+            return f"{refusal} {hint}"
     return (
-        f"File type not allowed: GAIA can't index {suffix} files. It indexes "
-        "PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), text, Markdown, "
-        "CSV, JSON, HTML, XML, YAML and source-code files."
+        f"{refusal} It indexes PDF, Word (.docx), PowerPoint (.pptx), Excel "
+        "(.xlsx), text, Markdown, CSV, JSON, HTML, XML, YAML, images (PNG, JPEG, "
+        "WebP) and source-code files."
     )
 
 
@@ -253,7 +281,10 @@ def message_to_response(msg: dict) -> MessageResponse:
             if isinstance(raw_stats, str):
                 raw_stats = json.loads(raw_stats)
             stats = InferenceStatsResponse(**raw_stats)
-        except Exception:
+        except (TypeError, ValueError) as e:
+            logger.warning(
+                "Message %s has unreadable inference_stats: %s", msg.get("id"), e
+            )
             stats = None
 
     turn_summary = None

@@ -279,7 +279,7 @@ opens. PowerShell `Start-Process` with a `.ps1` avoids the quoting entirely.
 
 ### 3. Driver
 
-Use `util/tui_driver.py` from the repo root (repoint `CJ` at your `GAIA_TUI_HOME`).
+Use `util/tui_driver.py` from the repo root (set `GAIA_TUI_HOME` to the folder the TUI was launched with).
 
 **Why one process:** process spawn costs 0.7–2.0s on a Windows/MSYS box with AV —
 `curl --version` alone measured 2051 ms. A bash driver spawning bash + 2 × python +

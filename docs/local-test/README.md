@@ -106,7 +106,7 @@ gaia connectors disconnect google
 
 ## Troubleshooting
 
-- **"Connect" does nothing**: open `GET /api/connections/_debug`
+- **"Connect" does nothing**: open `GET /api/connectors/_debug`
   (set `GAIA_DEBUG=1` first). The response names every common cause
   (missing env var, wrong keyring backend, grants path not writable).
 - **"Insecure keyring backend"**: install `gnome-keyring` (Linux) and

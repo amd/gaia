@@ -1,6 +1,6 @@
 ---
 title: "Overview"
-description: "The GAIA C++17 agent framework — agent loop, tool registry, MCP client, and cross-platform stdio"
+description: "The GAIA C++17 agent framework — agent loop, tool registry, and MCP client over stdio and HTTP"
 icon: "code"
 ---
 
@@ -12,7 +12,7 @@ icon: "code"
 **Component:** `gaia::Agent` base class and supporting libraries
 **Language:** C++17
 **Build system:** CMake 3.14+
-**Dependencies:** nlohmann/json, cpp-httplib, yaml-cpp, Google Test (all fetched automatically)
+**Dependencies:** nlohmann/json, cpp-httplib, yaml-cpp, FTXUI (unless `-DGAIA_BUILD_TUI=OFF`), Google Test — all fetched automatically; SQLite is vendored
 </Note>
 
 ---
@@ -25,13 +25,13 @@ The GAIA C++17 framework is a native implementation of the core agent system. It
 
 - Agent execution loop with state machine (planning, tool execution, error recovery, completion)
 - Tool registry with `registerTool()` for defining agent capabilities
-- MCP client with cross-platform stdio transport
+- MCP client over stdio and Streamable HTTP
 - JSON response parsing with multi-strategy fallback (code-block extraction, bracket matching, syntax fixing)
 - Console output with ANSI colors (`TerminalConsole`, `CleanConsole`) and silent mode (`SilentConsole`)
 - **Vision-language model (VLM) support** — `gaia::Image` + `processQuery(..., images)` overloads send images inline to OpenAI-compatible vision endpoints; see [API Reference](/cpp/api-reference#vision-language-models-vlm)
 
 <Info>
-The C++ framework focuses on the core agent loop and tool execution. The REST API server, RAG, and audio integrations are available in the [Python SDK](/quickstart); task-specific capabilities are provided through skills and connectors.
+The C++ framework also covers skills, document search, speech to text, image generation and an OpenAI-compatible server. Text to speech, speaker labels and the Claude provider are only in the [Python SDK](/quickstart); see the [comparison](#comparison-with-gaia-python-sdk).
 </Info>
 
 ---
@@ -60,7 +60,7 @@ flowchart TD
 1. User query enters `agent.processQuery()`
 2. Agent composes a system prompt (tool descriptions + response format) and sends it to the LLM via HTTP
 3. LLM returns a JSON plan with tool calls
-4. Agent executes each tool — either a locally registered C++ callback or a remote MCP tool via JSON-RPC 2.0 over stdio
+4. Agent executes each tool — either a locally registered C++ callback or a remote MCP tool via JSON-RPC 2.0 over stdio or Streamable HTTP
 5. Tool results feed back to the LLM for further reasoning
 6. Loop repeats until the LLM produces a final answer or the step limit is reached
 
@@ -101,7 +101,7 @@ graph TB
     User("User query")
     Agent("WindowsSystemHealthAgent<br/>gaia::Agent subclass")
     LLM("LLM<br/>http://localhost:13305")
-    MCP("Windows MCP Server<br/>uvx windows-mcp")
+    MCP("Windows MCP Server<br/>uvx windows-mcp@0.8.2 serve")
 
     User --> Agent
     Agent -->|"chat/completions"| LLM
@@ -277,11 +277,14 @@ config.debug = true;
 | `maxHistoryMessages` | `int` | `40` | Max messages kept between queries (0 = unlimited). Whatever it is, the oldest whole turns are dropped once the conversation outgrows the model's loaded context window (unless `historyCompaction` summarizes them), and the output handler gets one `printWarning` per conversation when turns are dropped |
 | `historyCompaction` | `bool` | `false` | Fold the oldest turns into one summary instead of dropping them; see [Long Conversations](#long-conversations). Set in code only: there is no settings-file key |
 | `contextSize` | `int` | `16384` | LLM context window size in tokens (`n_ctx`) |
+| `structuredEvents` | `bool` | `false` | Always emit structured events (thought, goal, answer), even while streaming |
 | `debug` | `bool` | `false` | Enable verbose debug logging to stdout |
 | `showPrompts` | `bool` | `false` | Print full system prompts and LLM responses |
-| `silentMode` | `bool` | `false` | Suppress all console output (use `SilentConsole`) |
-| `streaming` | `bool` | `false` | Enable streaming responses from the LLM — implemented via `LemonadeClient::chatCompletionsStreaming()` + `SseParser`. A server error event or an unparseable stream event raises `std::runtime_error` with the server's message. A streamed tool call's arguments are read as JSON text or as an already-decoded object; any other type is an unparseable event, never a call with no arguments. A stream that sends no new output for the request's time limit (keep-alive lines don't count), or a reply over `LemonadeClient::maxReplyBytes()` (64 MB), is ended with an error. An exception thrown by your token callback propagates to the caller |
+| `silentMode` | `bool` | `false` | Suppress progress output (uses `SilentConsole`); the final answer is still printed to stdout |
+| `streaming` | `bool` | `false` (`true` when `GAIA_STREAMING=1`) | Enable streaming responses from the LLM — implemented via `LemonadeClient::chatCompletionsStreaming()` + `SseParser`. A server error event or an unparseable stream event raises `std::runtime_error` with the server's message. An exception thrown by your token callback propagates to the caller |
 | `temperature` | `double` | `0.7` | LLM sampling temperature (`0.0` = deterministic, `1.0` = creative) |
+
+Environment variables (`GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, ...) override these values — see [Runtime Configuration](/cpp/api-reference#runtime-configuration). The tool-calling fields (`responseMode`, `nativeToolCalls`, `toolChoice`) and skill fields (`skillSet`, `skillManifest`) are in the [gaiacpp reference](/cpp/gaiacpp-reference#settings-file).
 
 Every field, with its JSON key for `AgentConfig::fromJson()`, is listed in the [settings reference](/cpp/gaiacpp-reference#settings-file).
 
@@ -315,11 +318,13 @@ cpp/
     agent.h                 # Core Agent class (processQuery, MCP connect)
     types.h                 # AgentConfig, Message, ToolInfo, ParsedResponse
     tool_registry.h         # Tool registration and execution
-    mcp_client.h            # MCP JSON-RPC client (stdio transport)
+    mcp_client.h            # MCP JSON-RPC client (stdio and Streamable HTTP)
     mcp_registry.h          # Resolves MCP server ids from ~/.gaia/mcp_servers.json
     json_utils.h            # JSON extraction with multi-strategy fallback
     console.h               # TerminalConsole / SilentConsole output handlers
     clean_console.h         # CleanConsole — polished TUI with colors and word-wrap
+    ...                     # more public headers (lemonade_client.h, process.h, file_tools.h,
+                            # session.h, skill.h, ...) — see the API Reference
   src/
     agent.cpp               # Agent loop state machine
     tool_registry.cpp
@@ -367,13 +372,16 @@ cpp/
 |---------|--------|-------|
 | Agent loop (plan, tool, answer) | Yes | Yes |
 | Tool registration | Yes | Yes |
-| MCP client (stdio) | Yes | Yes |
+| MCP client | Yes (a server in a config file: stdio only) | Yes (stdio and Streamable HTTP) |
 | JSON parsing with fallbacks | Yes | Yes |
 | OpenAI-compatible LLM backend | Yes | Yes |
-| Multiple LLM providers (Claude, OpenAI) | Yes | Planned |
-| Task-specific capabilities via skills and connectors | Yes | — |
-| REST API server | Yes | — |
-| Audio / RAG / Stable Diffusion | Yes | — |
+| Claude provider | Yes | Python-only |
+| OpenAI-compatible server | Yes (`gaia api`) | Yes (`gaiacpp serve`, or `gaia/api_server.h`) |
+| Skills (`SKILL.md`) | Yes | Yes (`gaia/skill_library.h`) |
+| Document Q&A (RAG) | Yes | Yes (`gaia/document_index.h`: keyword, or hybrid with an embedding model) |
+| Speech to text | Yes | Yes (`transcribe_audio`, through Lemonade) |
+| Image generation (Stable Diffusion) | Yes | Yes (`generate_image`, through Lemonade) |
+| Text to speech, speaker labels | Yes | Python-only |
 
 ---
 

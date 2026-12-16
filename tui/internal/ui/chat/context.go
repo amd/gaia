@@ -12,9 +12,8 @@ import (
 
 // The context meter says how full the model's view is before older turns drop
 // out of it: "ctx 64%" in the status bar, the breakdown on /context, and one
-// line under the answer before a message would push turns out. Nothing is
-// summarised or compacted — GAIA keeps long conversations in memory and
-// documents, so this only makes the limit visible. When Lemonade counted the
+// line under the answer before a message would push turns out. This only makes
+// the limit visible; the agent does the summarising. When Lemonade counted the
 // latest request, the meter is instead what the server holds of its window,
 // updated after every model call. That is the only report gaiacpp sends.
 

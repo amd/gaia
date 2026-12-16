@@ -1,6 +1,7 @@
 # GAIA TUI — the user journey
 
-Status: Design / not started
+Status: Historical design. The terminal UI has shipped (`tui/`, see `docs/guides/tui.mdx`);
+the email agent this design is built around was removed
 Owner: TBD
 Related: #1186 (TUI), #2191 (email thin client), #2142 (daemon relay), #2469 (agent-led connector onboarding), #555 (autonomy epic)
 

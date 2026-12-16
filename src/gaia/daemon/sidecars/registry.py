@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import os
 import threading
-import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Optional
@@ -848,7 +847,3 @@ def _check_expected_program(
         f"The GAIA agent is {state}, not {program}: it was switched elsewhere "
         "(Settings in the Agent UI, or another terminal). Nothing was changed."
     )
-
-
-def _now() -> float:  # pragma: no cover - trivial seam
-    return time.time()

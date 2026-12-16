@@ -1,6 +1,6 @@
 # Context efficiency and overflow
 
-**Status:** proposed · **Owner:** TBD · **Date:** 2026-10-13 · **Epic:** #5070
+**Status:** partly shipped (older turns are summarized, stale tool results leave the prompt; epic still open) · **Owner:** TBD · **Date:** 2026-10-13 · **Epic:** #5070
 **Related:** [mcp-context-efficiency.md](mcp-context-efficiency.md) (partly superseded, see
 below), the Claude Code plugin plan (not yet published)
 

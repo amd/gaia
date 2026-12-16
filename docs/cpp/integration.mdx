@@ -503,10 +503,10 @@ That is the entire API surface. No embeddings endpoint, no streaming (unless `cf
   </Tab>
 
   <Tab title="Lemonade (default)">
-    [Lemonade Server](https://lemonade-server.ai) is the default backend, optimized for AMD Ryzen AI NPU and GPU acceleration. `gaia daemon` starts and supervises it for you in the background.
+    [Lemonade Server](https://lemonade-server.ai) is the default backend, optimized for AMD Ryzen AI NPU and GPU acceleration. Start the one you installed: from its tray icon or the Start menu on Windows, with `systemctl --user start lemond` on Linux, or from Applications on macOS. Then check that it answers:
 
     ```bash
-    gaia daemon start
+    curl http://localhost:13305/api/v1/health
     ```
 
     ```cpp
@@ -536,32 +536,32 @@ If OpenSSL isn't found, the build still succeeds but falls back to HTTP only. An
     gaia::AgentConfig cfg;
     cfg.baseUrl = "https://api.openai.com/v1";
     cfg.modelId = "gpt-4o";
+    cfg.apiKeyEnv = "OPENAI_API_KEY";
     ```
 
-    <Warning>
-    The C++ framework does not currently read `OPENAI_API_KEY`, expose an API-key field, or send an `Authorization` header. OpenAI's hosted API therefore cannot be used directly with this configuration. Use an OpenAI-compatible endpoint that accepts unauthenticated requests, or patch the `gaia_core` C++ transport in your integration to configure authentication.
-    </Warning>
+    `apiKeyEnv` names the environment variable that holds the key, sent as `Authorization: Bearer <key>`. If that variable is unset, the agent stops at startup. Set `cfg.apiKey` instead to pass the key itself.
   </Tab>
 
   <Tab title="Azure OpenAI">
     ```cpp
     gaia::AgentConfig cfg;
-    cfg.baseUrl = "https://YOUR_RESOURCE.openai.azure.com/openai/deployments/YOUR_DEPLOYMENT";
-    cfg.modelId = "gpt-4o";
+    cfg.baseUrl = "https://YOUR_RESOURCE.openai.azure.com/openai/v1";
+    cfg.modelId = "YOUR_DEPLOYMENT";
+    cfg.apiKeyEnv = "AZURE_OPENAI_API_KEY";
+    cfg.apiKeyHeader = "api-key";
     ```
 
-    <Warning>
-    Azure OpenAI requires an `api-key` header, which the C++ framework does not currently send. This configuration will be rejected until authentication support is added to the transport.
-    </Warning>
+    `apiKeyHeader` sends the key in that header, with no `Bearer` prefix. Use the `/openai/v1` address: the older `/openai/deployments/...` one needs an `api-version` query parameter, which the framework doesn't add.
   </Tab>
 
   <Tab title="Any OpenAI-compatible API">
-    Any hosted service that exposes a `/chat/completions` endpoint and accepts unauthenticated requests works:
+    Any hosted service that exposes a `/chat/completions` endpoint works:
 
     ```cpp
     gaia::AgentConfig cfg;
     cfg.baseUrl = "https://your-server.example.com/v1";
     cfg.modelId = "your-model-name";
+    cfg.apiKeyEnv = "YOUR_SERVICE_API_KEY";  // omit if it needs no key
     ```
   </Tab>
 </Tabs>

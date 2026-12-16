@@ -39,7 +39,7 @@ export GAIA_GOOGLE_CLIENT_SECRET="<client-secret>"
 
 The connections layer reads these at first use (`gaia.connectors.providers.get("google")`).
 A missing **client id** raises `ConfigurationError` immediately — the
-AgentUI surfaces a 503 on `/api/connections/*`, but the rest of the AgentUI
+AgentUI surfaces a 503 on `/api/connectors/*`, but the rest of the AgentUI
 keeps working (per plan amendment A3). A missing **secret** is not caught
 here; Google's token endpoint rejects the exchange later, so set both.
 
@@ -157,7 +157,7 @@ For day-to-day development:
 
 Trouble: "Connect button does nothing in AgentUI."
 
-1. With `GAIA_DEBUG=1`, hit `GET /api/connections/_debug` - returns
+1. With `GAIA_DEBUG=1`, hit `GET /api/connectors/_debug` - returns
    provider registration state, env-var presence, keyring backend,
    grants-path writability, and in-flight flow count.
 2. Check the AgentUI server log for "connections: tripwire sweep complete"

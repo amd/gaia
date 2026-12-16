@@ -94,7 +94,7 @@ print(result)
 - **Agent UI** — Privacy-first desktop app with chat, file browser, document indexing, and tool execution
 - **RAG System** — Document indexing and semantic search for Q&A over 50+ file formats
 - **Voice Integration** — Whisper ASR + Kokoro TTS for speech interaction (P0 enabling technology)
-- **Vision Models** — Extract text from images with Qwen3-VL-4B
+- **Vision Models** — Read images and scans with the chat model where it has vision, else Gemma 4 E4B
 - **MCP Integration** — Connect to any MCP server for external tool access
 - **Skills** — Extend the GAIA agent with a `SKILL.md`, no code required ([guide](https://amd-gaia.ai/docs/guides/starter-skills))
 
@@ -108,7 +108,7 @@ print(result)
 |---|---|---|
 | Download | 11 MB (Windows), 14 MB (macOS), 19 MB (Linux); 5 to 7 MB compressed | 156 to 169 MB |
 | Peak memory over 388 coding tasks | 17 MB at the median, 47 MB at most | About 190 MB after one turn |
-| Start-up | Under 50 ms to start and list its 40 tools | About 5 seconds |
+| Start-up | Under 50 ms to start and list its tools | About 5 seconds |
 | One task, end to end, model time left out | 0.08 s and 11 MB | 5.9 s and 218 MB |
 
 Memory is the agent's own `peak_rss_mb`, measured on Linux over tasks of up to 297 steps; CI fails a build where a scripted run passes 128 MB or the median passes 30 MB. Start-up was timed on Windows. See [How these were measured](docs/guides/embed.mdx#why-gaiacpp).
@@ -119,10 +119,10 @@ The GAIA agent has two interchangeable programs behind it, and the desktop app a
 
 | Harness | What it is | Source |
 |---------|------------|--------|
-| **`gaiacpp`** | The native C++ harness: small and fast, with fewer tools than the Python one so far | [`cpp/agents/gaiacpp/`](cpp/agents/gaiacpp/) on the framework in [`cpp/`](cpp/README.md) |
-| **`gaiapy`** | The Python harness: every tool and feature, and what the apps start until you choose `gaiacpp` | [`hub/agents/gaia/python/`](hub/agents/gaia/python/) on the SDK in [`src/gaia/`](src/gaia/) |
+| **`gaiacpp`** | The native C++ harness, and the default: small and fast, with fewer tools than the Python one so far | [`cpp/agents/gaiacpp/`](cpp/agents/gaiacpp/) on the framework in [`cpp/`](cpp/README.md) |
+| **`gaiapy`** | The Python harness: every tool and feature. The apps start it where no `gaiacpp` is built (Intel Mac, Windows or Linux on ARM), or once you choose it | [`hub/agents/gaia/python/`](hub/agents/gaia/python/) on the SDK in [`src/gaia/`](src/gaia/) |
 
-Switch in the desktop app under Settings › Agent & model, or with `/agent gaiacpp` in the terminal. See [The two harnesses](docs/reference/harnesses.mdx).
+Switch in the desktop app under Settings › Agent & model, or with `/agent gaiapy` (or `/agent gaiacpp`) in the terminal. See [The two harnesses](docs/reference/harnesses.mdx).
 
 ---
 

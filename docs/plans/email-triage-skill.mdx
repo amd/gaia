@@ -5,7 +5,13 @@ icon: "inbox"
 ---
 
 <Info>
-  **Issue draft.** Proposed for `amd/gaia`, labels `enhancement` + `agent` + `p1`.
+  **Status (2026-12): mostly shipped.** The flagship reads Gmail and Outlook (`EmailToolsMixin`,
+  the `email` entry in `KNOWN_TOOLS`) and triages with the `inbox-triage` skill; `send-email` drafts
+  and sends after you confirm. The standalone email agent was removed
+  ([#4825](https://github.com/amd/gaia/issues/4825)). Phases 0, 4 and 5 are done and Phase 2 is
+  partly done; organizing, trash and undo are still open. The sections below are the original
+  proposal, written before any of this.
+
   Cross-links [#2672](https://github.com/amd/gaia/issues/2672),
   [#2683](https://github.com/amd/gaia/issues/2683),
   [#2863](https://github.com/amd/gaia/issues/2863),
@@ -14,13 +20,13 @@ icon: "inbox"
 
 ## The problem
 
-Ask the flagship GAIA agent to triage your inbox and it cannot. It has no Gmail
-tool, no Outlook tool, and no Google or Microsoft connector grant — 67 registered
-tools and not one of them touches mail. Email lives in a separate installable
+When this was proposed, the flagship GAIA agent could not triage your inbox. It had no
+Gmail tool, no Outlook tool, and no Google or Microsoft connector grant — 67 registered
+tools and not one of them touched mail. Email lived in a separate installable
 agent with its own sidecar process, its own REST API, its own npm package, and its
-own 66-tool surface. A user who wants "read my mail and tell me what needs me"
-alongside "search my documents" has to run two agents and cannot ask one question
-that spans both.
+own 66-tool surface. A user who wanted "read my mail and tell me what needs me"
+alongside "search my documents" had to run two agents and could not ask one question
+that spanned both.
 
 After this change, `triage my inbox` works in the Go TUI against the same flagship
 agent that already does documents, web, shell, and memory — and the standalone
@@ -28,7 +34,7 @@ email agent becomes redundant rather than load-bearing.
 
 This is the architectural direction CLAUDE.md already states: per-task agents were
 deleted and their capability became the flagship's tool surface driven by a
-`SKILL.md` in `hub/skills/`. Email is the last major holdout.
+`SKILL.md` in `hub/skills/`. Email was the last major holdout.
 
 ## Position against the prior art
 
@@ -305,7 +311,7 @@ Evals run **serially** — never two `gaia eval agent` processes at once. Confir
 
 ## Phased plan
 
-**Phase 0 — read-only Outlook triage from the TUI.** One PR. `EmailToolsMixin`
+**Phase 0 — read-only Outlook triage from the TUI.** Shipped. One PR. `EmailToolsMixin`
 registers `check_mailbox_access`, `list_inbox`, `search_email`, `read_email`, and
 `list_mail_folders` in `KNOWN_TOOLS`; the `inbox-triage` skill supplies the triage
 procedure. The Microsoft connector requests `Mail.ReadWrite` to match its existing
@@ -322,7 +328,7 @@ added `gmail.compose` to Google's consent; trash and organizing follow, and will
 
 **Phase 3** — briefing, tasks, scheduling. Needs daemon-managed jobs.
 
-**Phase 4** — Gmail / Google connector. The same five read tools, now backed by
+**Phase 4** — Gmail / Google connector. Shipped. The same five read tools, now backed by
 either mailbox. Google's consent declared `gmail.readonly` only at this phase, while the scope
 actually requested at token time resolves against what the connection already
 carries, so an existing `gmail.modify` user is never sent through a browser
@@ -337,11 +343,12 @@ not per turn:** an agent that reads eight messages while triaging can still
 exhaust the window, and nothing accounts for a turn's cumulative body budget.
 Tracked separately.
 
-**Phase 5** — deprecate. Not before Phases 0–4 have shipped and the eval bar is met.
+**Phase 5** — deprecate. Shipped ahead of Phases 1 and 3: the agent was removed outright in #4825.
 
 ## Decommission blast radius
 
-**This is a multi-release effort, and the removal is larger than the build.**
+**The removal is done ([#4825](https://github.com/amd/gaia/issues/4825)).** The table is what it
+covered, measured before it started; the repo no longer has any of it.
 
 | Surface | Scale |
 |---|---|
@@ -357,7 +364,7 @@ Tracked separately.
 | Go TUI | Catalog seed entry with `Transport: TransportDaemon` + tests |
 | Docs site | `docs/docs.json` lines 102-103, 398-399, 410; `guides/email.mdx`, 3 plan docs |
 
-**The cost nobody has priced:** the email agent is the *only* proven sidecar. It is
+**The cost nobody had priced:** the email agent was the *only* proven sidecar. It was
 the reference implementation for the entire daemon-supervised sidecar
 architecture — frozen binaries on four platforms, SSE translation, caller auth,
 forwarded credentials. Deleting it deletes that reference. A defensible middle
