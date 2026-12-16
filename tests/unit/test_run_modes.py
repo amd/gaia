@@ -278,3 +278,9 @@ def test_a_local_last_model_is_never_kept_as_a_cloud_model():
     doc = {"run_mode": "local", "last_provider": "local", "last_model": "Gemma"}
     run_modes.record_pick(doc, "amd.DeepSeek-V4.1-Flash", remote=True)
     assert "remote_profiles" not in doc
+
+
+def test_the_gateway_default_is_the_first_preferred_gateway_model():
+    from gaia.llm.gateway import PREFERRED_MODEL_HINTS
+
+    assert run_modes.GATEWAY_DEFAULT.lower() == f"amd.{PREFERRED_MODEL_HINTS[0]}"

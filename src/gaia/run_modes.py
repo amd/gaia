@@ -50,7 +50,7 @@ REMOTE_KINDS = (GATEWAY, CLOUD)
 VIEW_MODES = (LOCAL, GATEWAY, CLOUD)
 
 GATEWAY_PROVIDER = "amd"
-#: The gateway's chat model until the user picks another: the first of
+#: The gateway's chat model until the user picks another. Kept equal to the first of
 #: ``gateway.PREFERRED_MODEL_HINTS``.
 GATEWAY_DEFAULT = "amd.DeepSeek-V4.1-Flash"
 

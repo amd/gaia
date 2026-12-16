@@ -456,8 +456,22 @@ class TestSetupConnect:
             json={"api_key": "pasted", "allow_server_change": True},
         )
         assert r.status_code >= 400, r.text
+        # GAIA added it there under the yes, so it takes it off again.
+        assert users_server.posts("uninstall") == [
+            {"backend": "cloud", "provider": "fireworks"}
+        ]
         assert _yeses() == []
         assert keyring == {}
+
+    def test_a_failed_connect_on_a_yes_from_before_removes_nothing(
+        self, client, users_server, keyring
+    ):
+        _yes("fireworks")
+        users_server.auth_models = 0
+        r = client.post("/api/providers/fireworks/connect", json={"api_key": "pasted"})
+        assert r.status_code >= 400, r.text
+        assert users_server.posts("uninstall") == []
+        assert _yeses() == ["fireworks"]
 
     def test_a_yes_does_not_follow_the_user_to_another_server(
         self, client, users_server, keyring

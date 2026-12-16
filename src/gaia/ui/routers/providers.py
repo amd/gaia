@@ -1787,9 +1787,11 @@ def connect_provider(
             return settled
     try:
         return _connect_here(provider, body, key)
-    except Exception:  # pylint: disable=broad-exception-caught  # re-raised below
+    except (
+        Exception
+    ) as failure:  # pylint: disable=broad-exception-caught  # re-raised below
         # A yes counts only once the provider works on their server.
-        _forget_consent(provider, granted)
+        _take_back_from_users_server(provider, granted, failure)
         raise
 
 
@@ -2145,6 +2147,29 @@ def _consent_to_add_on_users_server(entry: Dict[str, Any], allow_change: bool) -
         allow_change,
         users_server_ask_message(_base_url(), entry["id"], entry["name"]),
     )
+
+
+def _take_back_from_users_server(
+    provider: str, consented: bool, failure: Exception
+) -> None:
+    """Leave the user's server as it was after a connect their yes allowed failed.
+
+    The provider was not there before the yes, so what GAIA added comes off again,
+    then the yes is dropped. A connect still waiting on the OS keeps the setup.
+    """
+    if not consented:
+        return
+    if not getattr(failure, "waiting", False):
+        try:
+            _unregister(provider)
+        except (ProviderError, requests.RequestException) as e:
+            logger.warning(
+                "Could not remove %s from the user's Lemonade Server after a failed "
+                "connect; remove it there by hand: %s",
+                provider,
+                e,
+            )
+    _forget_consent(provider, consented)
 
 
 def _forget_consent(provider: str, consented: bool) -> None:
