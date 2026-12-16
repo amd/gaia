@@ -181,6 +181,32 @@ TEST(SkillLibraryTest, LoadSkillToolReturnsInstructions) {
     EXPECT_EQ(listed["skills"].size(), 2u);
 }
 
+TEST(SkillLibraryTest, AToolSkillSaysItsToolsAreMissingBeforeItsInstructions) {
+    TempTree t;
+    t.raw("user", "triage",
+          "---\nname: triage\ndescription: Triage a log.\nmetadata:\n  gaia:\n    tools:\n"
+          "      - name: triage_logs\n        description: Count the errors.\n---\n\n"
+          "Call triage_logs first.\n");
+    t.skill("user", "plain", "No tools.", "Just read the file.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    const auto expectNoticeFirst = [](const std::string& text) {
+        const size_t notice = text.find("do not exist in this agent: triage_logs.");
+        const size_t body = text.find("Call triage_logs first.");
+        ASSERT_NE(notice, std::string::npos) << text;
+        ASSERT_NE(body, std::string::npos) << text;
+        EXPECT_LT(notice, body);
+    };
+    expectNoticeFirst(reg.executeTool("load_skill", json{{"name", "triage"}})["instructions"].get<std::string>());
+    ASSERT_TRUE(lib.loadSkill("triage"));
+    expectNoticeFirst(lib.renderPrompt());
+
+    const json plain = reg.executeTool("load_skill", json{{"name", "plain"}});
+    EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
+}
+
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {
     TempTree t;
     t.skill("user", "coding", "Write and fix code.", "Always run the tests.");

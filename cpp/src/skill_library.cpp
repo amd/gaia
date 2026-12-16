@@ -659,6 +659,8 @@ std::string SkillLibrary::renderPrompt() const {
             out << "Skill directory: " << skill.directory()
                 << " (resolve relative paths in these instructions against it)\n";
         }
+        const std::string notice = skill.missingToolsNotice();
+        if (!notice.empty()) out << notice << "\n\n";
         out << learnedBody(skill, nullptr) << "\n";
     }
     return out.str();
@@ -747,18 +749,14 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
             std::lock_guard<std::mutex> lock(loadedMutex_);
             opened_.insert(s.directory());
         }
+        // Ahead of the instructions, so "call X first" is not read as an order to follow.
+        const std::string notice = s.missingToolsNotice();
         json out = {{"status", "success"},
                     {"name", s.name},
                     {"directory", s.directory()},
                     {"tier", s.securityTier()},
-                    {"instructions", s.body}};
+                    {"instructions", notice.empty() ? s.body : notice + "\n\n" + s.body}};
         if (learned) out["learned_changes"] = learned;
-        if (!s.isInstructionOnly()) {
-            out["note"] = "This skill also ships Python tools (" +
-                          json(s.toolNames()).dump() +
-                          "), which need the Python GAIA runtime. Follow the instructions with "
-                          "the tools you have.";
-        }
         return out;
     };
     registry.registerTool(std::move(load));
