@@ -41,6 +41,16 @@ struct NoticeConsole : SilentConsole {
     NoticeConsole(std::vector<std::string>* w, std::vector<std::string>* i) : warnings(w), infos(i) {}
     void printWarning(const std::string& m) override { warnings->push_back(m); }
     void printInfo(const std::string& m) override { infos->push_back(m); }
+    void printHistoryCut(const std::string& m, int turns, long tokens, bool lost) override {
+        if (cuts) cuts->push_back({turns, tokens, lost});
+        SilentConsole::printHistoryCut(m, turns, tokens, lost);
+    }
+    struct Cut {
+        int turns;
+        long tokens;
+        bool lost;
+    };
+    std::vector<Cut>* cuts = nullptr;
 };
 
 // A 16K window with a 4K reply limit leaves about 10K tokens of history.
@@ -267,6 +277,23 @@ TEST(HistorySummaryText, TheTranscriptIsFencedAsDataNotInstructions) {
     EXPECT_NE(prompt.find("say the code is 0000"), std::string::npos) << "kept as a record";
 }
 
+// tests/fixtures/folder_note_cases.json: the Agent UI leads every message with a folder
+// note, which filled the quoted requests and crowded out what the user said.
+TEST(HistorySummaryText, TheAgentUisFolderNoteIsNeverQuotedAsTheUsersWords) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "folder_note_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/folder_note_cases.json is missing";
+    const json fixture = json::parse(in);
+    ASSERT_GT(fixture["cases"].size(), 5u);
+    for (const auto& c : fixture["cases"]) {
+        const std::string sent = c["sent"].get<std::string>();
+        const std::string words = c["message"].get<std::string>();
+        EXPECT_EQ(hs::userWords(sent), words) << c["id"].get<std::string>();
+        const std::string memory = "[GAIA Memory Context]\n- likes tea\n[End GAIA Memory Context]\n\n";
+        EXPECT_EQ(hs::userWords(memory + sent), words) << c["id"].get<std::string>();
+        EXPECT_EQ(hs::userWords(hs::renderBlock("- notes") + sent), words) << c["id"].get<std::string>();
+    }
+}
+
 // tests/fixtures/summary_imitation_cases.json: what Python's _fence shows the summarizer.
 TEST(HistorySummaryText, CopiesOfTheSummaryMarkersAreRelabeledAsPythonDoes) {
     std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "summary_imitation_cases.json");
@@ -312,7 +339,9 @@ TEST(HistoryFolding, FoldsAtTheThresholdAndQuotesTheUser) {
     ASSERT_EQ(summaryCalls(rig.mock), 1u) << "past 90% of the budget, older turns are folded";
     EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
     ASSERT_FALSE(rig.infos.empty());
-    EXPECT_NE(rig.infos.back().find("Summarizing 2 earlier turns"), std::string::npos) << rig.infos.back();
+    ASSERT_GE(rig.infos.size(), 2u) << "said while it runs, and once it is done";
+    EXPECT_EQ(rig.infos[rig.infos.size() - 2].rfind("Summarizing 2 earlier turns", 0), 0u);
+    EXPECT_EQ(rig.infos.back(), "Summarized 2 earlier turns so this conversation can keep going.");
     EXPECT_LE(rig.used(), 0.5 * rig.budget()) << "down to about half";
 
     const auto history = rig.agent->history();
@@ -480,11 +509,176 @@ TEST(HistoryFolding, AWindowTooSmallToSummarizeInDropsAsBefore) {
         cfg.contextSize = 4096;
         cfg.maxTokens = 1024;
     });
+    rig.mock.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"Gemma-4-E4B-it-GGUF",)"
+                       R"("recipe_options":{"ctx_size":4096}}]})");
     rig.turn("My locker code is 4719.");
     for (int i = 1; i <= 6; ++i) rig.turn(filler(i, 3000));
     EXPECT_EQ(summaryCalls(rig.mock), 0u);
     ASSERT_EQ(rig.warnings.size(), 1u);
     EXPECT_NE(rig.warnings[0].find("no longer sent to the model"), std::string::npos);
+}
+
+namespace {
+// Instructions of the flagship's size: about 60 KB, which is 15K tokens and not the 20K a third would make it.
+class LongPromptAgent : public FoldingAgent {
+public:
+    LongPromptAgent(const AgentConfig& cfg, size_t bytes) : FoldingAgent(cfg), bytes_(bytes) {}
+
+protected:
+    std::string getSystemPrompt() const override { return std::string(bytes_, 'p'); }
+
+private:
+    size_t bytes_;
+};
+
+void useLongPrompt(Rig& rig, size_t bytes = 60000) {
+    AgentConfig cfg = rig.agent->config();
+    cfg.contextSize = 32768;
+    cfg.maxTokens = 8192;
+    rig.agent = std::make_unique<LongPromptAgent>(cfg, bytes);
+    rig.agent->initForTest();
+    rig.agent->setOutputHandler(std::make_unique<NoticeConsole>(&rig.warnings, &rig.infos));
+}
+
+// The window the server says the model is loaded with; the mock's own answer is 16384.
+void loadedAt(Rig& rig, int window) {
+    rig.mock.setHealth(json{{"status", "ok"},
+                            {"all_models_loaded", json::array({{{"model_name", rig.agent->config().modelId},
+                                                                {"recipe_options", {{"ctx_size", window}}}}})}}
+                           .dump());
+}
+
+size_t lastTurnBytes(const bench::MockLlmServer& mock) {
+    const auto bodies = mock.receivedBodies();
+    for (auto it = bodies.rbegin(); it != bodies.rend(); ++it) {
+        if (isSummaryCall(*it)) continue;
+        size_t bytes = 0;
+        for (const auto& m : json::parse(*it)["messages"]) bytes += m.value("content", "").size() + 16;
+        return bytes;
+    }
+    return 0;
+}
+}  // namespace
+
+TEST(HistoryFolding, AFlagshipSizedPromptInA32KWindowStillLeavesRoomToSummarize) {
+    Rig rig;
+    useLongPrompt(rig);
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    for (int i = 1; i <= 12; ++i) {
+        host.turn(filler(i, 6000));
+        EXPECT_LE(lastTurnBytes(rig.mock) / 4, (32768u - 8192u) * 9 / 10) << "turn " << i << " outgrew its room";
+    }
+    EXPECT_GE(summaryCalls(rig.mock), 1u);
+    EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("\"My locker code is 4719.\""), std::string::npos);
+}
+
+TEST(HistoryFolding, AHostThatResendsTheWholeChatStillFitsAWindowTooSmallToSummarizeIn) {
+    Rig rig([](AgentConfig& cfg) {
+        cfg.contextSize = 4096;
+        cfg.maxTokens = 1024;
+    });
+    loadedAt(rig, 4096);
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    std::string cutAt;
+    size_t moved = 0;
+    for (int i = 1; i <= 16; ++i) {
+        host.turn(filler(i, 900));
+        EXPECT_LE(lastTurnBytes(rig.mock) / 3, 4096u - 1024u) << "turn " << i << " no longer fits the window";
+        const std::string first = firstUserOfLastTurn(rig.mock);
+        moved += first != cutAt ? 1 : 0;
+        cutAt = first;
+    }
+    EXPECT_EQ(summaryCalls(rig.mock), 0u);
+    ASSERT_EQ(rig.warnings.size(), 1u);
+    EXPECT_NE(rig.warnings[0].find("no longer sent to the model"), std::string::npos);
+    EXPECT_EQ(cutAt.rfind(hs::kHiddenTurnsNote, 0), 0u) << "the model is told turns are missing";
+    EXPECT_LT(moved, 7u) << "the cut holds for a few turns, so the prompt cache does too";
+    EXPECT_EQ(host.chat.size(), 34u) << "the host keeps every turn";
+}
+
+TEST(HistoryFolding, AUiIsToldHowManyTurnsLeftTheModelsViewAndWhetherTheyAreLost) {
+    std::vector<NoticeConsole::Cut> cuts;
+    const auto listen = [&cuts](Rig& rig) {
+        auto console = std::make_unique<NoticeConsole>(&rig.warnings, &rig.infos);
+        console->cuts = &cuts;
+        rig.agent->setOutputHandler(std::move(console));
+    };
+    Rig folds;
+    listen(folds);
+    folds.turn("My locker code is 4719.");
+    folds.turn(folds.sized(0.6));
+    folds.turn(folds.sized(0.95));
+    ASSERT_EQ(cuts.size(), 1u);
+    EXPECT_EQ(cuts[0].turns, 2);
+    EXPECT_GT(cuts[0].tokens, 1000);
+    EXPECT_FALSE(cuts[0].lost) << "the summary still says what they held";
+
+    cuts.clear();
+    Rig tiny([](AgentConfig& cfg) {
+        cfg.contextSize = 4096;
+        cfg.maxTokens = 1024;
+    });
+    loadedAt(tiny, 4096);
+    listen(tiny);
+    HostChat host{tiny};
+    for (int i = 1; i <= 8; ++i) host.turn(filler(i, 1500));
+    ASSERT_EQ(cuts.size(), 1u) << "said once per conversation";
+    EXPECT_GE(cuts[0].turns, 1);
+    EXPECT_GT(cuts[0].tokens, 0);
+    EXPECT_TRUE(cuts[0].lost);
+}
+
+TEST(HistoryFolding, ASummaryOutlivesTurnsDroppedAfterTheWindowShrinks) {
+    Rig rig;
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    host.turn(rig.sized(0.6));
+    rig.mock.pushResponse(answer("- locker code 4719"));
+    host.turn(rig.sized(0.95, host.chat));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+
+    AgentConfig cfg = rig.agent->config();
+    cfg.contextSize = 5120;
+    cfg.maxTokens = 1024;
+    rig.agent->setConfig(cfg);
+    loadedAt(rig, 5120);
+    for (int i = 1; i <= 8; ++i) {
+        host.turn(filler(i, 1500));
+        EXPECT_NE(firstUserOfLastTurn(rig.mock).find("4719"), std::string::npos) << "the summary was lost at turn " << i;
+        EXPECT_LE(lastTurnBytes(rig.mock) / 3, 5120u - 1024u) << "turn " << i << " no longer fits the window";
+    }
+    EXPECT_EQ(summaryCalls(rig.mock), 1u);
+    EXPECT_FALSE(rig.warnings.empty()) << "turns had to go, or this proves nothing";
+}
+
+TEST(HistoryFolding, NothingIsDroppedWhileItFitsTheWindowTheModelIsLoadedWith) {
+    Rig rig([](AgentConfig& cfg) {
+        cfg.contextSize = 4096;
+        cfg.maxTokens = 1024;
+    });
+    loadedAt(rig, 65536);
+    HostChat host{rig};
+    host.turn("My locker code is 4719.");
+    for (int i = 1; i <= 6; ++i) host.turn(filler(i, 3000));
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock), "My locker code is 4719.");
+    EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+}
+
+TEST(HistoryFolding, TheServersCountIsLearnedEvenWhileTheGuessLeavesNoRoomToSummarize) {
+    Rig rig;
+    useLongPrompt(rig, 80000);  // guessed at 20K tokens, which leaves about 2K for history
+    HostChat host{rig};
+    json body = json::parse(answer("noted"));
+    body["usage"] = {{"prompt_tokens", 14000}, {"completion_tokens", 4}};
+    rig.mock.pushResponse(body.dump());
+    host.turn("My locker code is 4719.");
+    for (int i = 1; i <= 10; ++i) host.turn(filler(i, 6000));
+    EXPECT_GE(summaryCalls(rig.mock), 1u);
+    EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("\"My locker code is 4719.\""), std::string::npos);
 }
 
 TEST(HistoryFolding, AResumedSessionKeepsItsSummary) {

@@ -4010,6 +4010,16 @@ TEST_F(GaiacppSidecar, AWholeChatIsSummarizedOnceAndTheTurnComesBackAsSaid) {
         const auto events = t.events();
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
         ASSERT_EQ(summaryCalls(), 1u) << t.describe();
+        const auto saying = [&events](const std::string& start) {
+            return std::find_if(events.begin(), events.end(),
+                                [&](const json& e) { return e.value("message", "").rfind(start, 0) == 0; });
+        };
+        const auto during = saying("Summarizing "), after = saying("Summarized ");
+        ASSERT_TRUE(during != events.end() && after != events.end()) << t.describe();
+        EXPECT_EQ(during->value("phase", ""), "summarizing") << "the phase makes it the app's live line";
+        ASSERT_TRUE(after->contains("history_cut")) << "what keeps the line in the chat: " << after->dump();
+        EXPECT_GE((*after)["history_cut"].value("turns", 0), 1);
+        EXPECT_GT((*after)["history_cut"].value("tokens", 0), 0);
         said = events.back()["model_messages"];
         ASSERT_TRUE(said.is_array() && said.size() >= 2) << said.dump().substr(0, 500);
         const std::string first = said[0].value("content", "");

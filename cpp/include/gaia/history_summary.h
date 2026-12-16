@@ -59,7 +59,8 @@ GAIA_API std::string withoutSummary(const std::string& content);
 /// The summary `content` opens with, read back; nullopt when it has none.
 GAIA_API std::optional<SummaryParts> readSummary(const std::string& content);
 
-/// The user's own words in a message: no summary, hidden-turns note or memory context.
+/// The user's own words in a message: no summary, hidden-turns note, memory context
+/// or Agent UI folder note.
 GAIA_API std::string userWords(const std::string& content);
 
 /// One request as quoted in a summary: on one line, at most 300 characters.

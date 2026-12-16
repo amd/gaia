@@ -1958,11 +1958,15 @@ namespace {
 
 namespace hs = history_summary;
 
-// Below this history budget (a window under about 8K) a summary and a turn or two fill it.
+// Below this history budget a summary and a turn or two fill it.
 constexpr long kMinSummaryBudget = 4096;
 constexpr double kFoldFraction = 0.9;
 constexpr double kTargetFraction = 0.5;
 constexpr double kRequestsShare = 0.4;
+// Until the server has counted this chat: text can cost a third of a token per byte, while GAIA's own
+// English instructions and tool schemas cost a quarter.
+constexpr double kGuessedTokensPerByte = 1.0 / 3;
+constexpr double kGuessedOverheadPerByte = 1.0 / 4;
 // One summary call's transcript takes at most this share of the window.
 constexpr double kSummaryInputShare = 0.35;
 constexpr size_t kExcerptChars = 2000, kMinExcerptChars = 300;
@@ -2058,7 +2062,7 @@ size_t keepFrom(const std::vector<Message>& messages, const std::vector<size_t>&
 }  // namespace
 
 long Agent::historyBudget(const AgentConfig& cfg, int window, size_t overheadBytes) const {
-    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : 1.0 / 3;
+    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedOverheadPerByte;
     return historyRoom(window, cfg.maxTokens) - static_cast<long>(static_cast<double>(overheadBytes) * perByte);
 }
 
@@ -2094,20 +2098,53 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
     return hs::fitNotes(notes, notesCap);
 }
 
+void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnStart, const std::vector<Message>& raw,
+                                  size_t rawOffset, double roomBytes, size_t& removed) {
+    if (turnStart == 0 || static_cast<double>(historyBytes(messages)) <= roomBytes) return;
+    size_t drop = 0;
+    std::string block = hs::blockOf(openingText(messages.front()));
+    if (failedPrefix_ && failedPrefix_->drop > rawOffset && failedPrefix_->drop <= raw.size() &&
+        failedPrefix_->count == failedPrefix_->drop && prefixHash(raw, failedPrefix_->count) == failedPrefix_->hash) {
+        // A resent chat carries no summary, so the one kept at the last cut is put back.
+        if (block.empty()) block = failedPrefix_->block;
+        // Cut where the last turn did while that still fits, so the prompt cache holds.
+        const size_t same = failedPrefix_->drop - rawOffset;
+        if (static_cast<double>(bytesBetween(messages, same, messages.size()) + block.size()) <= roomBytes) drop = same;
+    }
+    if (drop == 0) {
+        std::vector<size_t> starts;
+        for (size_t i = 0; i < messages.size(); ++i) {
+            if (startsTurn(messages[i])) starts.push_back(i);
+        }
+        const double left = (std::max)(0.0, roomBytes - static_cast<double>(block.size()));
+        drop = keepFrom(messages, starts, left * 3 / 4, turnStart);
+    }
+    if (drop == 0 || drop >= messages.size()) return;
+    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
+    const long tokens = std::lround(static_cast<double>(bytesBetween(messages, 0, drop)) * perByte);
+    const int turns = static_cast<int>(
+        std::count_if(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop), startsTurn));
+    messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
+    turnStart -= drop;
+    removed += drop;
+    openWithHiddenTurnsNote(messages.front(), block);
+    foldedPrefix_.reset();
+    failedPrefix_ = FailedPrefix{rawOffset + drop, prefixHash(raw, rawOffset + drop), rawOffset + drop, block};
+    tellHistoryDropped(turns, tokens);
+}
+
+void Agent::tellHistoryDropped(int turns, long tokens) {
+    if (toldHistoryDropped_) return;
+    toldHistoryDropped_ = true;
+    console_->printHistoryCut(
+        "This conversation has outgrown the model's context window, so the oldest turns are no longer "
+        "sent to the model. Start a new chat for a new topic, or repeat what it should still know.",
+        turns, tokens, true);
+}
+
 bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
                            size_t overheadBytes, size_t& removed) {
     long budget = historyBudget(cfg, window, overheadBytes);
-    if (budget < kMinSummaryBudget) {
-        if (!toldSummaryFloor_) {
-            toldSummaryFloor_ = true;
-            std::cerr << "gaia: chat summaries are on, but this window leaves " << budget
-                      << " tokens of history, under the " << kMinSummaryBudget
-                      << " a summary needs, so older turns are dropped instead. Load the model with a larger "
-                         "context window to summarize them."
-                      << std::endl;
-        }
-        return false;
-    }
     // A host that re-sent the whole chat gets back the summary it was given last turn.
     const std::vector<Message> raw(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(turnStart));
     size_t rawOffset = 0;
@@ -2121,18 +2158,32 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         removed += rawOffset;
     }
 
-    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : 1.0 / 3;
+    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
     const double used = static_cast<double>(historyBytes(messages)) * perByte;
-    if (used <= budget * kFoldFraction) return true;
-    if (!cfg.maxTokensFromWindow) {
+    if (used > budget * kFoldFraction && !cfg.maxTokensFromWindow) {
         // Another program may have loaded the model with a larger window than the configured one.
         const LemonadeHealth h = lemonade_.healthCheck();
         if (h.running && h.modelId == cfg.modelId && h.contextSize > window) {
             window = h.contextSize;
             budget = historyBudget(cfg, window, overheadBytes);
-            if (used <= budget * kFoldFraction) return true;
         }
     }
+    if (budget < kMinSummaryBudget) {
+        if (!toldSummaryFloor_) {
+            toldSummaryFloor_ = true;
+            std::cerr << "gaia: chat summaries are on, but this window leaves " << budget
+                      << " tokens of history, under the " << kMinSummaryBudget
+                      << " a summary needs, so older turns are dropped instead. Load the model with a larger "
+                         "context window to summarize them."
+                      << std::endl;
+        }
+        // Now and not only at the turn's end: a host that resends the whole chat undoes that cut.
+        // The newest turns may borrow up to an eighth of the window from the reply's quarter.
+        dropTurnsThatDoNotFit(messages, turnStart, raw, rawOffset, (std::max)(budget, window / 8L) / perByte,
+                              removed);
+        return false;
+    }
+    if (used <= budget * kFoldFraction) return true;
     if (summaryBackoff_ && used <= budget) return true;
 
     // A host that resends the whole chat (the Agent UI's sidecar) would otherwise pay
@@ -2175,9 +2226,10 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         requests = previous->requests;
         notes = previous->notes;
     }
-    console_->printInfo("Summarizing " + std::to_string(foldedTurns) + " earlier " +
-                        (foldedTurns == 1 ? "turn" : "turns") +
-                        " so this conversation fits the model's context window.");
+    const std::string foldedCount = std::to_string(foldedTurns) + " earlier " + (foldedTurns == 1 ? "turn" : "turns");
+    const long foldedTokens = std::lround(static_cast<double>(bytesBetween(messages, 0, keep)) * perByte);
+    console_->printToolProgress("summarizing", "Summarizing " + foldedCount +
+                                                   " so this conversation fits the model's context window.");
     try {
         for (size_t i = 0; i < keep; ++i) {
             if (!startsTurn(messages[i])) continue;
@@ -2233,6 +2285,7 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         }
         int dropped = 0;
         for (size_t i = 0; i < drop; ++i) dropped += startsTurn(messages[i]) ? 1 : 0;
+        const long tokens = std::lround(static_cast<double>(bytesBetween(messages, 0, drop)) * perByte);
         // The summary of turns before these still holds; the note says some are missing after it.
         const std::string oldBlock = hs::blockOf(openingText(messages.front()));
         messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
@@ -2242,9 +2295,10 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         foldedPrefix_.reset();
         failed.drop = rawOffset + drop;
         failedPrefix_ = std::move(failed);
-        console_->printWarning("Couldn't summarize earlier messages (" + reason + "), so the oldest " +
-                               std::to_string(dropped) + (dropped == 1 ? " turn is" : " turns are") +
-                               " no longer sent to the model. Repeat what it should still know.");
+        console_->printHistoryCut("Couldn't summarize earlier messages (" + reason + "), so the oldest " +
+                                      std::to_string(dropped) + (dropped == 1 ? " turn is" : " turns are") +
+                                      " no longer sent to the model. Repeat what it should still know.",
+                                  dropped, tokens, true);
         return true;
     }
     summaryBackoff_ = false;
@@ -2256,6 +2310,8 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
     stripOpening(messages.front());
     openWith(messages.front(), block);
     foldedPrefix_ = FoldedPrefix{rawOffset + keep, prefixHash(raw, rawOffset + keep), block};
+    console_->printHistoryCut("Summarized " + foldedCount + " so this conversation can keep going.", foldedTurns,
+                              foldedTokens, false);
     return true;
 }
 
@@ -5390,6 +5446,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Prune to maxHistoryMessages
     int droppedTurns = 0;
+    long droppedTokens = 0;
     const size_t beforePrune = messages.size();
     if (cfg.maxHistoryMessages > 0 &&
         static_cast<int>(messages.size()) > cfg.maxHistoryMessages) {
@@ -5409,7 +5466,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                               : counted) +
                          restoredTokens;
             }
-            if (counted > 0 && foldsHistory) {
+            if (counted > 0 && cfg.historyCompaction) {
                 // How this model's tokenizer counts this chat, so the next fold point is measured, not guessed.
                 tokensPerByte_ = std::clamp(
                     static_cast<double>(counted + restoredTokens) /
@@ -5449,14 +5506,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 const size_t now = historyBytes(messages);
                 const size_t keep = static_cast<size_t>(static_cast<double>(now) * (room * 3 / 4) / tokens);
                 droppedTurns += dropOldestTurns(messages, keep);
+                const double gone = static_cast<double>(now - historyBytes(messages)) / (std::max<size_t>)(now, 1);
+                droppedTokens = std::lround(tokens * gone);
             }
         }
-        if (droppedTurns > 0 && !toldHistoryDropped_) {
-            toldHistoryDropped_ = true;
-            console_->printWarning(
-                "This conversation has outgrown the model's context window, so the oldest turns are no longer "
-                "sent to the model. Start a new chat for a new topic, or repeat what it should still know.");
-        }
+        if (droppedTurns > 0) tellHistoryDropped(droppedTurns, droppedTokens);
     }
     const bool cutFront = beforePrune > messages.size();
     removedFront += beforePrune - messages.size();

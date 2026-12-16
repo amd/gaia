@@ -283,6 +283,9 @@ public:
     void printToolProgress(const std::string& phase, const std::string& m) override {
         emit({{"type", "status"}, {"message", m}, {"phase", phase}});
     }
+    void printHistoryCut(const std::string& m, int turns, long tokens, bool) override {
+        emit({{"type", "status"}, {"message", m}, {"history_cut", {{"turns", turns}, {"tokens", tokens}}}});
+    }
     void printReasoningProgress(size_t words) override {
         emit({{"type", "status"}, {"phase", "reasoning"}, {"words", words},
               {"message", "Reasoning - " + std::to_string(words) + (words == 1 ? " word so far" : " words so far")}});
