@@ -2548,7 +2548,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Connectors \342\200\272 MCP servers",
-     "Each chat runs its own copy of a server that runs on your PC. Once a chat has gone 15 minutes without a message, GAIA closes its copies to free memory, and starts one again the next time the chat needs it. Anything a server held only in memory, such as an open browser page, is gone by then; what it saved to disk stays.",
+     "With the default agent program, gaiacpp, each chat runs its own copy of a server that runs on your PC. Once a chat has gone 15 minutes without a message, GAIA closes its copies to free memory, and starts one again the next time the chat needs it. Anything a server held only in memory, such as an open browser page, is gone by then; what it saved to disk stays. The Python agent keeps a chat's servers until the chat has gone 4 hours unused.",
      "",
      ""},
     {"agent_ui",
