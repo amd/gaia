@@ -795,6 +795,33 @@ TEST(JsonEventStdio, AStepErrorIsAStatusAndTheRunEndsInOneTerminalEvent) {
     EXPECT_THROW(h.emitRunResult("not an object"), std::invalid_argument);
 }
 
+// The terminal UI keeps a line in the chat only when it carries history_cut.
+TEST(JsonEventStdio, TheLineSayingOlderTurnsWereSummarizedIsMarkedToKeep) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.printHistoryCut("Summarized 3 earlier turns.", 3, 900, false);
+    h.printHistoryCut("Couldn't summarize.", 1, 40, true);
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_EQ(ev[0], json({{"type", "status"},
+                           {"message", "Summarized 3 earlier turns."},
+                           {"history_cut", {{"turns", 3}, {"tokens", 900}}}}));
+    EXPECT_EQ(ev[1]["history_cut"], json({{"turns", 1}, {"tokens", 40}}));
+}
+
+TEST(JsonEventStdio, LegacySchemaHistoryCutIsStillAnInfoOrWarningStatus) {
+    JsonEventOutputHandler handler;
+    CoutCapture cap;
+    handler.printHistoryCut("Summarized 3 earlier turns.", 3, 900, false);
+    handler.printHistoryCut("Couldn't summarize.", 1, 40, true);
+    const auto ev = cap.lines();
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_EQ(ev[0], json({{"type", "status"}, {"status", "info"}, {"message", "Summarized 3 earlier turns."}}));
+    EXPECT_EQ(ev[1], json({{"type", "status"}, {"status", "warning"}, {"message", "Couldn't summarize."}}));
+}
+
 TEST(JsonEventStdio, AHugeResultIsCutButItsPreviewIsKept) {
     LineSink sink;
     std::ostream out(&sink);
