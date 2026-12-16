@@ -573,7 +573,9 @@ def test_a_long_turn_counts_as_use_until_it_ends(registry):
     assert session.agent._mcp_manager.running
 
 
-def test_a_message_during_the_stop_waits_instead_of_being_refused(registry, monkeypatch):
+def test_a_message_during_the_stop_waits_instead_of_being_refused(
+    registry, monkeypatch
+):
     from gaiapy import server
 
     monkeypatch.setattr(server, "session_registry", registry)
