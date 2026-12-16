@@ -207,6 +207,33 @@ TEST(SkillLibraryTest, AToolSkillSaysItsToolsAreMissingBeforeItsInstructions) {
     EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
 }
 
+TEST(SkillLibraryTest, ASkillSaysWhichBuiltInToolsItNeedsAndThisAgentLacks) {
+    TempTree t;
+    const auto skill = [&](const std::string& name, const std::string& tools) {
+        t.raw("user", name,
+              "---\nname: " + name + "\ndescription: Test.\nmetadata:\n  gaia:\n    tools_required:\n" + tools +
+                  "---\n\nCall the tools.\n");
+    };
+    skill("meeting", "      - transcribe_media\n      - remember\n      - read_file\n");
+    skill("notes", "      - remember\n      - read_file\n");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    // Registered after the library, as the agent does it.
+    reg.registerTool("remember", "Remember a fact.", [](const json&) { return json{}; });
+
+    const std::string told =
+        reg.executeTool("load_skill", json{{"name", "meeting"}})["instructions"].get<std::string>();
+    const size_t notice = told.find("do not exist in this agent: transcribe_media.");
+    ASSERT_NE(notice, std::string::npos) << told;
+    EXPECT_LT(notice, told.find("Call the tools."));
+    ASSERT_TRUE(lib.loadSkill("meeting"));
+    EXPECT_NE(lib.renderPrompt().find("do not exist in this agent: transcribe_media."), std::string::npos);
+
+    const json plain = reg.executeTool("load_skill", json{{"name", "notes"}});
+    EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
+}
+
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {
     TempTree t;
     t.skill("user", "coding", "Write and fix code.", "Always run the tests.");
