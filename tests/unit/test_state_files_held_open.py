@@ -23,6 +23,8 @@ HOLD_SECONDS = 0.2
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    # The test session shares one policy file; "Local only" must not outlive a test.
+    monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
     return tmp_path
 
 
