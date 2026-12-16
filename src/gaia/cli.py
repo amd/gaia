@@ -515,7 +515,6 @@ async def async_main(action, **kwargs):
         "prompt": "minimal",  # Basic prompts use minimal profile
         "chat": "chat",
         "talk": "talk",
-        "stats": "minimal",
     }
 
     # `gaia prompt --device npu` must run the NPU twin, not the GPU default
@@ -807,7 +806,16 @@ async def async_main(action, **kwargs):
         log.info("Voice chat session ended.")
         return
     elif action == "stats":
-        stats = client.get_stats()
+        try:
+            stats = client.get_stats()
+        except (LemonadeClientError, ConnectionError) as e:
+            print(
+                "❌ Error: Couldn't read stats from the LLM server. They cover its "
+                "last request, so start a chat first if it isn't running.\n"
+                f"   Details: {_cli_wording(e)}",
+                file=sys.stderr,
+            )
+            return 1
         if stats:
             return {"stats": stats}
         print("No stats yet — run `gaia prompt` or `gaia chat` first.")

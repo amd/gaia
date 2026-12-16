@@ -3899,7 +3899,7 @@ View performance statistics from the most recent model run.
 gaia stats [OPTIONS]
 ```
 
-Exits `0` and says so when no run has recorded stats yet. If the stats cannot be fetched — for example, the LLM server is unreachable — it prints the cause to stderr and exits `1`.
+It only reads what the LLM server recorded: it starts no server and loads no model. Exits `0` and says so when no run has recorded stats yet. If the stats cannot be fetched — for example, the LLM server is unreachable — it prints the cause to stderr and exits `1`.
 
 ---
 
