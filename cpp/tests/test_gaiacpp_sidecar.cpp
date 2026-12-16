@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <gaia/mcp_client.h>
 #include <gaia/agent.h>
 #include <gaia/history_summary.h>
 #include <gaia/memory_store.h>
@@ -7380,6 +7381,46 @@ TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
     EXPECT_EQ(ij["ready"], true) << ij.dump();
     EXPECT_EQ(ij["model"]["present"], true) << ij.dump();
     EXPECT_EQ(ij["model"]["ctx_size"], 65536) << ij.dump();
+}
+
+// Every chat starts its own copy of each MCP server, so a chat left alone gives its copy back.
+TEST_F(GaiacppSidecar, AnUnusedChatStopsItsMcpServersAndStartsThemOnTheNextCall) {
+    const fs::path log = root_ / "mcp.log";
+#ifdef _WIN32
+    const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, true);
+#else
+    const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, false);
+#endif
+    std::ofstream(root_ / "home" / "mcp_servers.json")
+        << json{{"mcpServers", {{"h", {{"command", command}, {"args", {log.string()}}}}}}}.dump();
+    const auto count = [&](const std::string& prefix) {
+        std::istringstream in(readFile(log));
+        int n = 0;
+        for (std::string line; std::getline(in, line);) n += line.rfind(prefix, 0) == 0;
+        return n;
+    };
+    ASSERT_NO_FATAL_FAILURE(startSidecar(
+        {{"GAIA_MCP_IDLE_SECONDS", std::string("2")}, {"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+
+    mock().pushResponse(answerReply("one"));
+    Turn first(port_, queryBody("r1", "hi", {{"session_id", "chat-1"}}));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_EQ(count("pid "), 1) << first.describe();
+    ASSERT_TRUE(waitUntil([&] { return readFile(root_ / "sidecar.stderr").find("stopped its MCP servers (h)") !=
+                                       std::string::npos; }, seconds(20)));
+
+    // A turn that calls none of its tools does not start it.
+    mock().pushResponse(answerReply("two"));
+    Turn second(port_, queryBody("r2", "hi again", {{"session_id", "chat-1"}}));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_EQ(count("pid "), 1);
+
+    mock().pushResponse(toolReply("mcp_h_get_script", {{"x", 7}}));
+    mock().pushResponse(answerReply("three"));
+    Turn third(port_, queryBody("r3", "use the tool", {{"session_id", "chat-1"}}));
+    ASSERT_TRUE(third.waitDone()) << third.describe();
+    EXPECT_EQ(count("pid "), 2) << third.describe();
+    EXPECT_EQ(third.describe().find("econnect"), std::string::npos) << third.describe();
 }
 
 // The MCP notice reaches the Agent UI marked as a warning with its translation key, as the

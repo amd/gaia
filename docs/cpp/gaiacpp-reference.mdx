@@ -260,6 +260,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_MAX_HELPERS` | gaiacpp | Sized to the model | Helpers `delegate_task` may run, as `--max-helpers` |
 | `GAIA_MAX_STEPS` | library, gaiacpp | gaiacpp `1000`, library `50` | Steps per request, as `--max-steps`; 0 = no limit |
 | `GAIA_MAX_TOKENS` | library, gaiacpp | gaiacpp sized from the window, library `4096` | Reply limit in tokens, as `--max-tokens` |
+| `GAIA_MCP_IDLE_SECONDS` | gaiacpp | `900` | Daemon sidecar: seconds a chat goes unused before the MCP servers it started on this PC stop. The next call to one starts it again |
 | `GAIA_MEMORY_DB` | library | `$GAIA_HOME/memory.db` | Memory database path |
 | `GAIA_MODEL_BROKER_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_MODEL_BROKER_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |

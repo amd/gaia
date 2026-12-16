@@ -28,6 +28,7 @@ constexpr SettingInfo kSettings[] = {
     {Setting::StepLog, "GAIA_STEP_LOG", "", false, "File gaiacpp appends one line per step to"},
     {Setting::Learning, "GAIA_LEARNING", "", false, "1 turns skill learning on"},
     {Setting::LearningIdleSeconds, "GAIA_LEARNING_IDLE_SECONDS", "", false, "Idle seconds before learning runs"},
+    {Setting::McpIdleSeconds, "GAIA_MCP_IDLE_SECONDS", "", false, "Idle seconds before a chat's MCP servers stop"},
     {Setting::NoLearnedSkills, "GAIA_NO_LEARNED_SKILLS", "", false, "1 hides learned skills"},
     {Setting::ConfirmTimeoutMs, "GAIA_CONFIRM_TIMEOUT_MS", "", false, "How long a tool approval waits, in ms"},
     {Setting::GaiacppConfig, "GAIACPP_CONFIG", "", false, "gaiacpp's config.json path"},

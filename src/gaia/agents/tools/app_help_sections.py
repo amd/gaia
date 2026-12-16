@@ -1172,6 +1172,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Connect and extend › Connectors › MCP servers",
+        "Each chat runs its own copy of a server that runs on your PC. Once a chat has gone 15 minutes without a message, GAIA closes its copies to free memory, and starts one again the next time the chat needs it. Anything a server held only in memory, such as an open browser page, is gone by then; what it saved to disk stays.",
+    ),
+    (
+        "agent_ui",
         "Connect and extend › Connectors › MCP servers › Slow responses from MCP servers",
         "Misconfigured MCP servers can cause slow responses. If you experience timeouts, check `~/.gaia/mcp_servers.json` and remove any servers you don't need. See Troubleshooting for details.",
     ),
