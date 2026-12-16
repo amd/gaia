@@ -195,12 +195,20 @@ func (m ChatModel) renderProvenance(p *provenance) []string {
 		return rows
 	}
 	rows = append(rows, "  "+deliverableLabelStyle.Render("Sources"))
+	texts := map[string]int{}
+	for _, src := range p.sources {
+		texts[sourceText(src)]++
+	}
 	for i, src := range p.sources {
 		if i == sourcesMax {
 			rows = append(rows, "    "+foldLineStyle.Render(fmt.Sprintf("… %d more", len(p.sources)-i)))
 			break
 		}
-		rows = append(rows, "    "+sourceLink(src, truncateRunes(sourceText(src), max(width-2, 4))))
+		text := sourceText(src)
+		if texts[text] > 1 && webHost(src) != "" {
+			text = fullAddress(src)
+		}
+		rows = append(rows, "    "+sourceLink(src, truncateRunes(text, max(width-2, 4))))
 	}
 	return rows
 }
@@ -212,6 +220,13 @@ func sourceText(src string) string {
 		return shortURL(src)
 	}
 	return clean(filepath.Base(src))
+}
+
+// fullAddress is a page's address without its scheme, for pages shortURL would
+// print alike (youtube.com/watch?v=…).
+func fullAddress(src string) string {
+	_, rest, _ := strings.Cut(clean(src), "://")
+	return strings.TrimPrefix(rest, "www.")
 }
 
 // sourceLink makes a source clickable in terminals that support OSC 8.
