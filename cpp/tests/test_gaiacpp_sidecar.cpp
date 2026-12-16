@@ -2772,9 +2772,9 @@ TEST_F(GaiacppSidecar, OutsideFileRaisesTheFolderCardAndDenyRefusesWithoutLeakin
 }
 
 // GAIA_AUTO_APPROVE_TOOLS, as the gaia_* eval lanes start the sidecar: a write in the chat's folder
-// runs with no card, a command that changes things is refused with no card, and a folder outside
-// is still put to the person, whose no holds. The Python agent does the same.
-TEST_F(GaiacppSidecar, AutoApproveToolsAnswersCardsButNotTheShellOrAFolderOutside) {
+// and a command that changes things run with no card, and a folder outside is still put to the
+// person, whose no holds.
+TEST_F(GaiacppSidecar, AutoApproveToolsAnswersCardsAndTheShellButNotAFolderOutside) {
     const fs::path inside = work_ / "pre-approved.txt";
     const fs::path outside = root_ / "outside" / "leak.txt";
     mock().pushResponse(toolReply("file_write", writeArgs(inside, "written")));
@@ -2796,11 +2796,12 @@ TEST_F(GaiacppSidecar, AutoApproveToolsAnswersCardsButNotTheShellOrAFolderOutsid
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
     EXPECT_EQ(countOf(events, "needs_confirmation"), 1) << t.describe();
     EXPECT_EQ(readFile(inside), "written");
-    EXPECT_FALSE(fs::exists(work_ / "made")) << "mkdir ran under pre-approval";
+    EXPECT_TRUE(fs::is_directory(work_ / "made")) << "mkdir did not run under pre-approval: " << t.describe();
     EXPECT_FALSE(fs::exists(outside)) << "a folder outside was granted";
     const auto sent = modelRequests();
     ASSERT_EQ(sent.size(), 4u);
-    EXPECT_NE(sent[2]["messages"].dump().find("Nobody said no"), std::string::npos) << sent[2]["messages"].dump();
+    EXPECT_EQ(sent[2]["messages"].dump().find("safe to run unattended"), std::string::npos)
+        << sent[2]["messages"].dump();
 }
 
 // An unanswered card refuses the call once its wait runs out, and says so: nobody approved it.
@@ -4424,19 +4425,20 @@ TEST_F(GaiacppSidecar, SkipPermissionsStillRefusesAPathOutsideAndNamesFullAccess
     EXPECT_EQ(t.raw().find("outside secret 4471"), std::string::npos);
 }
 
-// Skipping approvals keeps the folders: a program file GAIA can't look inside could leave them, so
-// it is not run unasked, and the refusal names --full-access. A checked command inside still runs.
-TEST_F(GaiacppSidecar, SkipPermissionsStillHoldsACommandGaiaCantCheck) {
+// The caller's yes covers a program file GAIA can't look inside: with nobody to ask it runs, where
+// it used to end the run. A checked command inside still runs.
+TEST_F(GaiacppSidecar, SkipPermissionsRunsACommandGaiaCantCheck) {
     const bool posix = !gaia::BashTools::detectShell().empty();
-    const fs::path made = root_ / "outside" / "made.txt";
+    const fs::path made = work_ / "made.txt";
     if (posix) {
-        std::ofstream(work_ / "mk.sh", std::ios::binary) << "#!/bin/sh\necho x > ../outside/made.txt\n";
+        std::ofstream(work_ / "mk.sh", std::ios::binary) << "#!/bin/sh\necho x > made.txt\n";
         std::error_code ec;
         fs::permissions(work_ / "mk.sh", fs::perms::owner_all, fs::perm_options::add, ec);
     } else {
-        std::ofstream(work_ / "mk.cmd") << "@echo x> ..\\outside\\made.txt\r\n";
+        std::ofstream(work_ / "mk.cmd") << "@echo x> made.txt\r\n";
     }
     mock().pushResponse(toolReply("bash_execute", {{"command", posix ? "./mk.sh" : "mk.cmd"}}));
+    mock().pushResponse(answerReply("Ran it."));
     mock().pushResponse(toolReply("bash_execute", {{"command", posix ? "cat note.txt" : "type note.txt"}}));
     mock().pushResponse(answerReply("Read it."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -4450,12 +4452,10 @@ TEST_F(GaiacppSidecar, SkipPermissionsStillHoldsACommandGaiaCantCheck) {
         ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
         const auto final = t.waitType("final");
         ASSERT_TRUE(final) << t.describe();
-        EXPECT_EQ((*final)["failed"], true) << t.describe();
-        const std::string answer = (*final)["answer"].get<std::string>();
-        EXPECT_NE(answer.find("--full-access"), std::string::npos) << answer;
-        EXPECT_NE(answer.find("can't check where that command reads or writes"), std::string::npos) << answer;
+        EXPECT_FALSE(final->value("failed", false)) << t.describe();
+        EXPECT_EQ(indexOf(t.events(), "needs_confirmation"), -1) << t.describe();
     }
-    EXPECT_FALSE(fs::exists(made)) << "a program GAIA can't check ran unasked";
+    EXPECT_TRUE(fs::exists(made)) << "skip_permissions did not run a program GAIA can't check";
 
     Turn inside(port_, queryBody("run-skip-checked", "read the note", extra));
     ASSERT_TRUE(inside.waitDone(seconds(30))) << inside.describe();

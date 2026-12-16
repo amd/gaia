@@ -51,8 +51,11 @@ public:
         bool scratchDir = true;
         bool fullAccess = false;
         // Approvals are answered by a switch, not a person (a headless run, MCP, serve). A shell
-        // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
+        // command GAIA can't check then doesn't run, unless fullAccess or operatorApproved is set.
         bool unattended = false;
+        // The operator's own yes to every approval (--dangerously-skip-permissions on a -p run or
+        // the REPL): an unattended run then runs a command GAIA can't check too.
+        bool operatorApproved = false;
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         std::string embeddingModel;  // empty = keyword-only retrieval
@@ -92,16 +95,14 @@ public:
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
 
-    /// GAIA_AUTO_APPROVE_TOOLS, as the Python agent applies it: while `active` returns true, a
+    /// GAIA_AUTO_APPROVE_TOOLS: while `active` returns true, a
     /// gated call runs without the confirm callback, except installs and learned-skill changes
-    /// (needsPersonToApprove) and folder requests, which go to the host as before. The shell
-    /// runs only read-only commands it can check; any other command is refused, not asked.
+    /// (needsPersonToApprove) and folder requests, which go to the host as before. A shell
+    /// command runs too, read-only or not, once it passes the checks no approval lifts (the
+    /// Python agent runs only its read-only list).
     /// `active` returns false while something wider answers this agent's approvals (full
     /// access, --dangerously-skip-permissions). Unset = off.
     void setPreApproval(std::function<bool()> active);
-
-    /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check.
-    bool preApprovableShellCommand(const std::string& command) const;
 
     /// The folder of GAIA's own or of the system that a shell command would write, make, move
     /// or delete in, by name: the write guard's folders. "" for none, and with full access.

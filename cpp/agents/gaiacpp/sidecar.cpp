@@ -1079,8 +1079,8 @@ private:
         const bool shell = isShellTool(tool);
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
-        // Skipping approvals keeps the folders; a command GAIA can't check could leave them, so it still asks.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool) && unchecked.empty()) {
+        // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
+        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool)) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {
@@ -1551,10 +1551,7 @@ private:
             const std::string remedy =
                 path ? "Re-run with --full-access to grant paths outside the current folder for this run (it "
                        "also turns the shell guardrails off)."
-                : run.skipPermissions
-                    ? "GAIA can't check where that command reads or writes, so skipping approvals does not cover "
-                      "it. Re-run with --full-access to turn the shell guardrails off."
-                    : "Re-run with --dangerously-skip-permissions to let this run use gated tools without "
+                     : "Re-run with --dangerously-skip-permissions to let this run use gated tools without "
                       "asking, or --full-access to also turn the shell guardrails off.";
             answer = "I stopped before running '" + run.refusedAction +
                      "' because it needs your approval, and gaia -p has nobody to ask. " + remedy;

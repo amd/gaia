@@ -28,6 +28,7 @@
 #include <unistd.h>
 #endif
 
+#include "../agents/gaiacpp/bash_tools.h"
 #include "gaia/process.h"
 #include "gaia/types.h"
 #include "support/mock_llm_server.h"
@@ -770,9 +771,9 @@ TEST_F(GaiacppCli, AnMcpToolThatNeedsTheMissingKeySaysSoAndSendsNothing) {
     EXPECT_NE(replies[2].dump().find("hello"), std::string::npos) << replies[2].dump();
 }
 
-// GAIA_AUTO_APPROVE_TOOLS, as the gaia_* eval lanes set it: a write runs unasked, a shell
-// command that changes things is refused with the route that works, as on the Python agent.
-TEST_F(GaiacppCli, AutoApproveToolsRunsAWriteAndRefusesAChangingCommand) {
+// GAIA_AUTO_APPROVE_TOOLS, as the gaia_* eval lanes set it: a write and a shell command that
+// changes things both run unasked.
+TEST_F(GaiacppCli, AutoApproveToolsRunsAWriteAndAChangingCommand) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"made.txt","content":"x"})"), 100, 0, 5));
     mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"mkdir made"})"), 110, 0, 5));
@@ -780,11 +781,35 @@ TEST_F(GaiacppCli, AutoApproveToolsRunsAWriteAndRefusesAChangingCommand) {
     const gaia::ProcessResult r = run(mock, "", " --no-final-check", {{"GAIA_AUTO_APPROVE_TOOLS", "1"}});
     ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
     EXPECT_TRUE(fs::exists(dir_ / "work" / "made.txt")) << r.stderr_output;
-    EXPECT_FALSE(fs::exists(dir_ / "work" / "made")) << "mkdir ran under pre-approval";
+    EXPECT_TRUE(fs::is_directory(dir_ / "work" / "made")) << r.stderr_output;
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 3u);
-    EXPECT_NE(bodies[2].find("Nobody said no"), std::string::npos) << bodies[2];
+    EXPECT_EQ(bodies[2].find("safe to run unattended"), std::string::npos) << bodies[2];
     EXPECT_NE(r.stderr_output.find("auto-approved file_write"), std::string::npos) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("auto-approved bash_execute"), std::string::npos) << r.stderr_output;
+}
+
+// The operator's --dangerously-skip-permissions covers a program GAIA can't look inside too.
+TEST_F(GaiacppCli, SkipPermissionsRunsACommandGaiaCantCheck) {
+    const bool posix = !gaia::BashTools::detectShell().empty();
+    const fs::path work = dir_ / "work";
+    if (posix) {
+        std::ofstream(work / "mk.sh", std::ios::binary) << "#!/bin/sh\necho x > made.txt\n";
+        std::error_code ec;
+        fs::permissions(work / "mk.sh", fs::perms::owner_all, fs::perm_options::add, ec);
+    } else {
+        std::ofstream(work / "mk.cmd") << "@echo x> made.txt\r\n";
+    }
+    bench::MockLlmServer mock;
+    const json args = {{"command", posix ? "./mk.sh" : "mk.cmd"}};
+    mock.pushResponse(withUsage(toolCall("bash_execute", args.dump()), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Ran it."), 120, 0, 9));
+    const gaia::ProcessResult r = run(mock, "", " --dangerously-skip-permissions --no-final-check");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_TRUE(fs::exists(work / "made.txt")) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_EQ(bodies[1].find("needs a person's approval"), std::string::npos) << bodies[1];
 }
 
 // Off, or a value it doesn't take: the write is refused for want of approval, as before.

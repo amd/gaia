@@ -324,8 +324,9 @@ void printUsage() {
         "                            shell commands GAIA can't check (scripts, python, make)\n"
         "  --dangerously-skip-permissions\n"
         "                            Run gated tools (shell, writes, web) without asking.\n"
-        "                            Without it, headless runs deny them. A shell command\n"
-        "                            GAIA can't check still needs --full-access.\n"
+        "                            Without it, headless runs deny them. With it, -p also\n"
+        "                            runs shell commands GAIA can't check; --mcp and serve\n"
+        "                            still need --full-access for those.\n"
         "  --accept-edits            With -p or --stdio: file edits inside the working\n"
         "                            directory run without asking. Every other gated tool\n"
         "                            still asks (with --stdio) or is refused (with -p)\n"
@@ -1800,6 +1801,7 @@ int runPrint(const Cli& cli) {
     cfg.streaming = true;
     cfg.headless = true;  // nobody to send it again: cut-offs asked again up to ten times, dropped streams retried
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
+    options.operatorApproved = cli.skipPermissions;
     if (!gaia::detail::trim(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
     if (resultSchema) options.answerSchema = resultSchema->dump(2);
     gaia::GaiaAgent agent(cfg, options);
@@ -2048,7 +2050,9 @@ int runServe(const Cli& cli) {
 int runInteractive(const Cli& cli) {
     const Settings settings = buildSettings(cli);
     checkModelOnDisk(cli, settings);
-    gaia::GaiaAgent agent(settings.cfg, cli.skipPermissions ? unattended(agentOptions(cli, settings)) : agentOptions(cli, settings));
+    gaia::GaiaAgent::Options options = cli.skipPermissions ? unattended(agentOptions(cli, settings)) : agentOptions(cli, settings);
+    options.operatorApproved = cli.skipPermissions;
+    gaia::GaiaAgent agent(settings.cfg, options);
     pinConfig(agent, settings.cfg);
     if (cli.skipPermissions) {
         agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
