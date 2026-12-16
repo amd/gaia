@@ -5,6 +5,7 @@
 #include "gaia/json_utils.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <filesystem>
@@ -229,14 +230,19 @@ std::string preferredLlamacppBackend(const json& cfg) {
     return word;
 }
 
+std::atomic<bool> g_fullModelServerOff{false};
+
+// harness_modes.json: only the full mode runs the full model server.
 bool fullModelServerOn(const json& cfg) {
+    if (g_fullModelServerOff) return false;
     if (const auto parts = cfg.find("harness_parts"); parts != cfg.end() && parts->is_object()) {
         if (const auto fms = parts->find("full_model_server"); fms != parts->end() && fms->is_boolean()) {
             return fms->get<bool>();
         }
     }
     if (const auto mode = cfg.find("harness_mode"); mode != cfg.end() && mode->is_string()) {
-        if (detail::lowerAscii(detail::trim(mode->get<std::string>())) == "compact") return false;
+        const std::string word = detail::lowerAscii(detail::trim(mode->get<std::string>()));
+        if (word == "light" || word == "balanced") return false;
     }
     return true;
 }
@@ -353,6 +359,8 @@ const json* findCatalogEntry(const json& catalog, const std::string& modelName) 
 }
 
 } // namespace
+
+void setFullModelServerOff(bool off) { g_fullModelServerOff = off; }
 
 // ---------------------------------------------------------------------------
 // URL normalization
