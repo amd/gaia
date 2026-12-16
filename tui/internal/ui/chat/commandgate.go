@@ -50,9 +50,7 @@ func isQuitCommand(query string) bool {
 // nativeLacks is what gaiacpp does not do yet, by the command that needs it.
 // Each entry is checked against cpp/agents/gaiacpp/stdio_server.cpp.
 var nativeLacks = map[string]string{
-	"/sessions":         "keep sessions",
-	skillsCommandPrefix: "list or add skills on command",
-	"/workspace":        "run commands in the workspace sandbox",
+	"/workspace": "run commands in the workspace sandbox",
 }
 
 // nativeUnavailable is the refusal for a command gaiacpp cannot serve, or "".
@@ -66,7 +64,14 @@ func (m ChatModel) nativeUnavailable(query string) string {
 	}
 	lack, ok := nativeLacks[word]
 	if !ok {
-		return ""
+		// A lack may be one form of a command: "/skills add", while "/skills" lists.
+		if rest := strings.Fields(query); len(rest) > 1 {
+			word += " " + strings.ToLower(rest[1])
+			lack, ok = nativeLacks[word]
+		}
+		if !ok {
+			return ""
+		}
 	}
 	how := "Start gaia-cli with --agent-program gaiapy to use it."
 	if m.agentProgramHost {

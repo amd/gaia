@@ -52,7 +52,7 @@ def python_tools(tmp_path_factory):
 def test_run_python_refuses_a_server_before_any_process(python_tools, monkeypatch):
     root, tools, _agent = python_tools
     monkeypatch.chdir(root)
-    with patch("gaiapy.chat_agent.run_python_job") as job:
+    with patch("gaia.agents.tools.python_tools.run_python_job") as job:
         result = tools["run_python"](code=SERVE_FOREVER)
     job.assert_not_called()
     assert result["status"] == "error"
@@ -78,7 +78,7 @@ def test_execute_python_file_reads_the_script_and_refuses_a_server(
     site.mkdir(exist_ok=True)
     script = site / "temp_server.py"
     script.write_text(SERVE_FOREVER)
-    with patch("gaiapy.chat_agent.run_python_job") as job:
+    with patch("gaia.agents.tools.python_tools.run_python_job") as job:
         result = tools["execute_python_file"](file_path=str(script))
     job.assert_not_called()
     assert result["status"] == "error"
@@ -87,7 +87,7 @@ def test_execute_python_file_reads_the_script_and_refuses_a_server(
 
 def test_run_python_outside_gaia_desktop_says_to_ask_the_user(python_tools):
     _root, tools, _agent = python_tools
-    with patch("gaiapy.chat_agent.run_python_job") as job:
+    with patch("gaia.agents.tools.python_tools.run_python_job") as job:
         result = tools["run_python"](code="import uvicorn\nuvicorn.run(app)")
     job.assert_not_called()
     assert "Ask the user to run the server" in result["error"]
@@ -110,7 +110,7 @@ def test_full_access_starts_the_server_script_it_is_given(python_tools, monkeypa
     script = root / "serve.py"
     script.write_text(SERVE_FOREVER)
     # The job is a double: nothing here serves forever.
-    with patch("gaiapy.chat_agent.run_python_job") as job:
+    with patch("gaia.agents.tools.python_tools.run_python_job") as job:
         snippet = tools["run_python"](code=SERVE_FOREVER)
         saved = tools["execute_python_file"](file_path=str(script))
     assert job.call_count == 2

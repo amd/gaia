@@ -1,0 +1,1077 @@
+{
+  "similar": [
+    [
+      "",
+      "",
+      1.0
+    ],
+    [
+      "abc",
+      "",
+      0.0
+    ],
+    [
+      "thank you",
+      "thank you",
+      1.0
+    ],
+    [
+      "thank you for watching",
+      "thanks for watching",
+      0.8780487804878049
+    ],
+    [
+      "i'm going to go",
+      "im going to go now",
+      0.8484848484848485
+    ],
+    [
+      "café au lait",
+      "cafe au lait",
+      0.9166666666666666
+    ],
+    [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaacccccccccccccccccccc",
+      0.9393346379647749
+    ],
+    [
+      "the quick brown fox",
+      "jumps over the lazy dog",
+      0.2857142857142857
+    ]
+  ],
+  "loop_keys": [
+    [
+      "And thank you.",
+      "thank you"
+    ],
+    [
+      "  So, THE end!! ",
+      "the end"
+    ],
+    [
+      "but... Ça va?",
+      "ça va"
+    ],
+    [
+      "Don’t stop — ever.",
+      "don t stop ever"
+    ],
+    [
+      "order or chaos",
+      "order or chaos"
+    ],
+    [
+      "x_y 3.5 ½ ²",
+      "x_y 3 5 ½ ²"
+    ],
+    [
+      "Ελληνικά ΚΕΙΜΕΝΟ Привет МИР",
+      "ελληνικά κειμενο привет мир"
+    ],
+    [
+      "",
+      ""
+    ],
+    [
+      "!!!",
+      ""
+    ]
+  ],
+  "loops": [
+    {
+      "segments": [
+        {
+          "start": 0,
+          "end": 2,
+          "text": " Thank you.",
+          "words": []
+        },
+        {
+          "start": 2,
+          "end": 4,
+          "text": " Thank you.",
+          "words": []
+        },
+        {
+          "start": 4,
+          "end": 6,
+          "text": " Thank you.",
+          "words": []
+        },
+        {
+          "start": 6,
+          "end": 8,
+          "text": " Thank you.",
+          "words": []
+        },
+        {
+          "start": 8,
+          "end": 10,
+          "text": " Thank you.",
+          "words": []
+        },
+        {
+          "start": 10,
+          "end": 12,
+          "text": " Thank you.",
+          "words": []
+        }
+      ],
+      "found": [
+        0,
+        6
+      ],
+      "after_3": []
+    },
+    {
+      "segments": [
+        {
+          "start": 0,
+          "end": 1,
+          "text": "Hello.",
+          "words": []
+        },
+        {
+          "start": 1,
+          "end": 2,
+          "text": ".",
+          "words": []
+        },
+        {
+          "start": 2,
+          "end": 3,
+          "text": " and thank you",
+          "words": []
+        },
+        {
+          "start": 3,
+          "end": 4,
+          "text": ".",
+          "words": []
+        },
+        {
+          "start": 4,
+          "end": 5,
+          "text": " and thank you",
+          "words": []
+        },
+        {
+          "start": 5,
+          "end": 6,
+          "text": ".",
+          "words": []
+        },
+        {
+          "start": 6,
+          "end": 7,
+          "text": " and thank you",
+          "words": []
+        },
+        {
+          "start": 7,
+          "end": 8,
+          "text": ".",
+          "words": []
+        },
+        {
+          "start": 8,
+          "end": 9,
+          "text": " and thank you",
+          "words": []
+        },
+        {
+          "start": 9,
+          "end": 10,
+          "text": ".",
+          "words": []
+        },
+        {
+          "start": 10,
+          "end": 11,
+          "text": " and thank you",
+          "words": []
+        },
+        {
+          "start": 11,
+          "end": 12,
+          "text": ".",
+          "words": []
+        },
+        {
+          "start": 12,
+          "end": 13,
+          "text": " and thank you",
+          "words": []
+        }
+      ],
+      "found": [
+        2,
+        13
+      ],
+      "after_3": []
+    },
+    {
+      "segments": [
+        {
+          "start": 0,
+          "end": 1,
+          "text": " Line 0.",
+          "words": []
+        },
+        {
+          "start": 1,
+          "end": 2,
+          "text": " Line 1.",
+          "words": []
+        },
+        {
+          "start": 2,
+          "end": 3,
+          "text": " Line 2.",
+          "words": []
+        },
+        {
+          "start": 3,
+          "end": 4,
+          "text": " Line 3.",
+          "words": []
+        },
+        {
+          "start": 4,
+          "end": 5,
+          "text": " Line 4.",
+          "words": []
+        },
+        {
+          "start": 5,
+          "end": 6,
+          "text": " Line 5.",
+          "words": []
+        },
+        {
+          "start": 6,
+          "end": 7,
+          "text": " Line 6.",
+          "words": []
+        },
+        {
+          "start": 7,
+          "end": 8,
+          "text": " Line 7.",
+          "words": []
+        }
+      ],
+      "found": [
+        0,
+        8
+      ],
+      "after_3": []
+    },
+    {
+      "segments": [
+        {
+          "start": 0,
+          "end": 1,
+          "text": " Thanks for watching!",
+          "words": []
+        },
+        {
+          "start": 1,
+          "end": 2,
+          "text": " Thanks for watching!",
+          "words": []
+        },
+        {
+          "start": 2,
+          "end": 3,
+          "text": " Thanks for watching!",
+          "words": []
+        },
+        {
+          "start": 3,
+          "end": 4,
+          "text": " Thanks for watching!",
+          "words": []
+        }
+      ],
+      "found": [],
+      "after_3": []
+    },
+    {
+      "segments": [
+        {
+          "start": 0,
+          "end": 1,
+          "text": "Intro.",
+          "words": []
+        },
+        {
+          "start": 10,
+          "end": 11,
+          "text": " So we go again.",
+          "words": []
+        },
+        {
+          "start": 11,
+          "end": 12,
+          "text": " So we go again.",
+          "words": []
+        },
+        {
+          "start": 12,
+          "end": 13,
+          "text": " So we go again.",
+          "words": []
+        },
+        {
+          "start": 13,
+          "end": 14,
+          "text": " So we go again.",
+          "words": []
+        },
+        {
+          "start": 14,
+          "end": 15,
+          "text": " So we go again.",
+          "words": []
+        }
+      ],
+      "found": [
+        1,
+        6
+      ],
+      "after_3": [
+        1,
+        6
+      ]
+    }
+  ],
+  "tone": [
+    [
+      2,
+      0
+    ],
+    [
+      3,
+      3000
+    ],
+    [
+      2,
+      0
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      5,
+      0
+    ],
+    [
+      2,
+      9000
+    ],
+    [
+      1,
+      0
+    ]
+  ],
+  "loud": [
+    [
+      0,
+      16,
+      [
+        [
+          2,
+          5
+        ],
+        [
+          13,
+          15
+        ]
+      ]
+    ],
+    [
+      0.5,
+      9.25,
+      [
+        [
+          1.5,
+          5.5
+        ]
+      ]
+    ],
+    [
+      13,
+      16,
+      [
+        [
+          13,
+          15
+        ]
+      ]
+    ],
+    [
+      2,
+      2,
+      []
+    ],
+    [
+      15.5,
+      40,
+      []
+    ]
+  ],
+  "repair": {
+    "input": [
+      {
+        "start": 0,
+        "end": 1.5,
+        "text": " Before.",
+        "words": []
+      },
+      {
+        "start": 2.0,
+        "end": 2.5,
+        "text": " Over and over.",
+        "words": []
+      },
+      {
+        "start": 2.5,
+        "end": 3.0,
+        "text": " Over and over.",
+        "words": []
+      },
+      {
+        "start": 3.0,
+        "end": 3.5,
+        "text": " Over and over.",
+        "words": []
+      },
+      {
+        "start": 3.5,
+        "end": 4.0,
+        "text": " Over and over.",
+        "words": []
+      },
+      {
+        "start": 4.0,
+        "end": 4.5,
+        "text": " Over and over.",
+        "words": []
+      },
+      {
+        "start": 4.5,
+        "end": 5.0,
+        "text": " Over and over.",
+        "words": []
+      },
+      {
+        "start": 14,
+        "end": 14.5,
+        "text": " Quiet loop.",
+        "words": []
+      },
+      {
+        "start": 14,
+        "end": 14.5,
+        "text": " Quiet loop.",
+        "words": []
+      },
+      {
+        "start": 14,
+        "end": 14.5,
+        "text": " Quiet loop.",
+        "words": []
+      },
+      {
+        "start": 14,
+        "end": 14.5,
+        "text": " Quiet loop.",
+        "words": []
+      },
+      {
+        "start": 14,
+        "end": 14.5,
+        "text": " Quiet loop.",
+        "words": []
+      },
+      {
+        "start": 14.5,
+        "end": 15.5,
+        "text": " Middle.",
+        "words": []
+      },
+      {
+        "start": 15.0,
+        "end": 15.3,
+        "text": " Loud loop.",
+        "words": []
+      },
+      {
+        "start": 15.3,
+        "end": 15.600000000000001,
+        "text": " Loud loop.",
+        "words": []
+      },
+      {
+        "start": 15.6,
+        "end": 15.9,
+        "text": " Loud loop.",
+        "words": []
+      },
+      {
+        "start": 15.9,
+        "end": 16.2,
+        "text": " Loud loop.",
+        "words": []
+      },
+      {
+        "start": 16.2,
+        "end": 16.5,
+        "text": " Loud loop.",
+        "words": []
+      }
+    ],
+    "sent": [
+      [
+        2.0,
+        5.0
+      ],
+      [
+        14,
+        14.5
+      ]
+    ],
+    "progress": [
+      "Re-transcribing 0.0m-0.1m, where the speech model repeated itself...",
+      "Re-transcribing 0.2m-0.2m, where the speech model repeated itself..."
+    ],
+    "segments": [
+      {
+        "start": 0,
+        "end": 1.5,
+        "text": " Before.",
+        "words": []
+      },
+      {
+        "start": 2.2,
+        "end": 3.5,
+        "text": " Fixed words.",
+        "words": []
+      },
+      {
+        "start": 3.0,
+        "end": 5.0,
+        "text": " Past the end.",
+        "words": []
+      },
+      {
+        "start": 14,
+        "end": 14.5,
+        "text": " Still looping.",
+        "words": []
+      },
+      {
+        "start": 14.5,
+        "end": 15.5,
+        "text": " Middle.",
+        "words": []
+      }
+    ],
+    "unclear": [
+      [
+        14,
+        14.5
+      ]
+    ]
+  },
+  "plans": {
+    "10": [
+      [
+        0,
+        0.0,
+        10.0
+      ]
+    ],
+    "2400": [
+      [
+        0,
+        0.0,
+        2400.0
+      ]
+    ],
+    "2400.5": [
+      [
+        0,
+        0.0,
+        2400.0
+      ],
+      [
+        1,
+        2370.0,
+        2400.5
+      ]
+    ],
+    "4770": [
+      [
+        0,
+        0.0,
+        2400.0
+      ],
+      [
+        1,
+        2370.0,
+        4770.0
+      ]
+    ],
+    "4771": [
+      [
+        0,
+        0.0,
+        2400.0
+      ],
+      [
+        1,
+        2370.0,
+        4770.0
+      ],
+      [
+        2,
+        4740.0,
+        4771.0
+      ]
+    ],
+    "9000": [
+      [
+        0,
+        0.0,
+        2400.0
+      ],
+      [
+        1,
+        2370.0,
+        4770.0
+      ],
+      [
+        2,
+        4740.0,
+        7140.0
+      ],
+      [
+        3,
+        7110.0,
+        9000.0
+      ]
+    ]
+  },
+  "merge": {
+    "parts": [
+      [
+        {
+          "start": 0,
+          "end": 5,
+          "text": " c0 at 0.",
+          "words": [
+            {
+              "word": " w",
+              "start": 0,
+              "end": 1,
+              "probability": 0.5
+            }
+          ]
+        },
+        {
+          "start": 1180,
+          "end": 1185,
+          "text": " c0 at 1180.",
+          "words": [
+            {
+              "word": " w",
+              "start": 1180,
+              "end": 1181,
+              "probability": 0.5
+            }
+          ]
+        },
+        {
+          "start": 2380,
+          "end": 2385,
+          "text": " c0 at 2380.",
+          "words": [
+            {
+              "word": " w",
+              "start": 2380,
+              "end": 2381,
+              "probability": 0.5
+            }
+          ]
+        },
+        {
+          "start": 2390,
+          "end": 2395,
+          "text": " c0 at 2390.",
+          "words": [
+            {
+              "word": " w",
+              "start": 2390,
+              "end": 2391,
+              "probability": 0.5
+            }
+          ]
+        },
+        {
+          "start": 2399,
+          "end": 2404,
+          "text": " c0 at 2399.",
+          "words": [
+            {
+              "word": " w",
+              "start": 2399,
+              "end": 2400,
+              "probability": 0.5
+            }
+          ]
+        }
+      ],
+      [
+        {
+          "start": 0,
+          "end": 5,
+          "text": " c1 at 0.",
+          "words": [
+            {
+              "word": " w",
+              "start": 0,
+              "end": 1,
+              "probability": 0.5
+            }
+          ]
+        },
+        {
+          "start": 1180,
+          "end": 1185,
+          "text": " c1 at 1180.",
+          "words": [
+            {
+              "word": " w",
+              "start": 1180,
+              "end": 1181,
+              "probability": 0.5
+            }
+          ]
+        },
+        {
+          "start": 2380,
+          "end": 2385,
+          "text": " c1 at 2380.",
+          "words": [
+            {
+              "word": " w",
+              "start": 2380,
+              "end": 2381,
+              "probability": 0.5
+            }
+          ]
+        },
+        {
+          "start": 2390,
+          "end": 2395,
+          "text": " c1 at 2390.",
+          "words": [
+            {
+              "word": " w",
+              "start": 2390,
+              "end": 2391,
+              "probability": 0.5
+            }
+          ]
+        },
+        {
+          "start": 2399,
+          "end": 2404,
+          "text": " c1 at 2399.",
+          "words": [
+            {
+              "word": " w",
+              "start": 2399,
+              "end": 2400,
+              "probability": 0.5
+            }
+          ]
+        }
+      ],
+      [
+        {
+          "start": 0,
+          "end": 5,
+          "text": " c2 at 0.",
+          "words": [
+            {
+              "word": " w",
+              "start": 0,
+              "end": 1,
+              "probability": 0.5
+            }
+          ]
+        },
+        {
+          "start": 1180,
+          "end": 1185,
+          "text": " c2 at 1180.",
+          "words": [
+            {
+              "word": " w",
+              "start": 1180,
+              "end": 1181,
+              "probability": 0.5
+            }
+          ]
+        },
+        {
+          "start": 2380,
+          "end": 2385,
+          "text": " c2 at 2380.",
+          "words": [
+            {
+              "word": " w",
+              "start": 2380,
+              "end": 2381,
+              "probability": 0.5
+            }
+          ]
+        },
+        {
+          "start": 2390,
+          "end": 2395,
+          "text": " c2 at 2390.",
+          "words": [
+            {
+              "word": " w",
+              "start": 2390,
+              "end": 2391,
+              "probability": 0.5
+            }
+          ]
+        },
+        {
+          "start": 2399,
+          "end": 2404,
+          "text": " c2 at 2399.",
+          "words": [
+            {
+              "word": " w",
+              "start": 2399,
+              "end": 2400,
+              "probability": 0.5
+            }
+          ]
+        }
+      ]
+    ],
+    "chunks": [
+      [
+        0,
+        0.0,
+        2400.0
+      ],
+      [
+        1,
+        2370.0,
+        4770.0
+      ],
+      [
+        2,
+        4740.0,
+        4771.0
+      ]
+    ],
+    "segments": [
+      {
+        "start": 0.0,
+        "end": 5.0,
+        "text": " c0 at 0.",
+        "words": [
+          {
+            "word": " w",
+            "start": 0.0,
+            "end": 1.0,
+            "probability": 0.5
+          }
+        ]
+      },
+      {
+        "start": 1180.0,
+        "end": 1185.0,
+        "text": " c0 at 1180.",
+        "words": [
+          {
+            "word": " w",
+            "start": 1180.0,
+            "end": 1181.0,
+            "probability": 0.5
+          }
+        ]
+      },
+      {
+        "start": 2380.0,
+        "end": 2385.0,
+        "text": " c0 at 2380.",
+        "words": [
+          {
+            "word": " w",
+            "start": 2380.0,
+            "end": 2381.0,
+            "probability": 0.5
+          }
+        ]
+      },
+      {
+        "start": 3550.0,
+        "end": 3555.0,
+        "text": " c1 at 1180.",
+        "words": [
+          {
+            "word": " w",
+            "start": 3550.0,
+            "end": 3551.0,
+            "probability": 0.5
+          }
+        ]
+      },
+      {
+        "start": 4750.0,
+        "end": 4755.0,
+        "text": " c1 at 2380.",
+        "words": [
+          {
+            "word": " w",
+            "start": 4750.0,
+            "end": 4751.0,
+            "probability": 0.5
+          }
+        ]
+      },
+      {
+        "start": 5920.0,
+        "end": 5925.0,
+        "text": " c2 at 1180.",
+        "words": [
+          {
+            "word": " w",
+            "start": 5920.0,
+            "end": 5921.0,
+            "probability": 0.5
+          }
+        ]
+      },
+      {
+        "start": 7120.0,
+        "end": 7125.0,
+        "text": " c2 at 2380.",
+        "words": [
+          {
+            "word": " w",
+            "start": 7120.0,
+            "end": 7121.0,
+            "probability": 0.5
+          }
+        ]
+      },
+      {
+        "start": 7130.0,
+        "end": 7135.0,
+        "text": " c2 at 2390.",
+        "words": [
+          {
+            "word": " w",
+            "start": 7130.0,
+            "end": 7131.0,
+            "probability": 0.5
+          }
+        ]
+      },
+      {
+        "start": 7139.0,
+        "end": 7144.0,
+        "text": " c2 at 2399.",
+        "words": [
+          {
+            "word": " w",
+            "start": 7139.0,
+            "end": 7140.0,
+            "probability": 0.5
+          }
+        ]
+      }
+    ],
+    "language": "en",
+    "duration": 4771.0
+  },
+  "confidence": {
+    "segments": [
+      {
+        "start": 0,
+        "end": 2,
+        "text": " We met Ms Zhao today",
+        "words": [
+          {
+            "word": " We",
+            "start": 0.0,
+            "end": 0.4,
+            "probability": 0.9
+          },
+          {
+            "word": " met",
+            "start": 0.4,
+            "end": 0.8,
+            "probability": 0.3
+          },
+          {
+            "word": " Ms",
+            "start": 0.8,
+            "end": 1.0,
+            "probability": 0.5
+          },
+          {
+            "word": " Zhao",
+            "start": 1.0,
+            "end": 1.5,
+            "probability": 0.95
+          },
+          {
+            "word": " today",
+            "start": 1.5,
+            "end": 2.0,
+            "probability": 0.1
+          }
+        ]
+      },
+      {
+        "start": 2,
+        "end": 3,
+        "text": " Fine.",
+        "words": []
+      }
+    ],
+    "text": "We met Ms Zhao today Fine.",
+    "spans": [
+      [
+        "met Ms",
+        "We met Ms Zhao",
+        0.4,
+        1.0,
+        0.3
+      ],
+      [
+        "today",
+        "Zhao today",
+        1.5,
+        2.0,
+        0.1
+      ]
+    ]
+  }
+}

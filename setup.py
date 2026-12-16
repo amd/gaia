@@ -51,6 +51,8 @@ setup(
     license="MIT",
     license_files=["LICENSE.md", "THIRD_PARTY_NOTICES.md", "licenses/*"],
     package_dir={"": "src"},
+    # Imported by the child that runs an agent's Python: stdlib only, outside the gaia package.
+    py_modules=["gaia_python_runner"],
     packages=[
         "gaia",
         "gaia.llm",
@@ -95,6 +97,7 @@ setup(
         "gaia.governance",
         "gaia.factory",
         "gaia.factory.harvest",
+        "gaia.gaiacpp_client",
         "gaia.sd",
         "gaia.vlm",
         "gaia.api",
@@ -112,6 +115,7 @@ setup(
         "gaia.connectors.providers",
         "gaia.skills",
         "gaia.skills.audit",
+        "gaia.toolhost",
     ],
     package_data={
         "gaia": ["harness_modes.json"],

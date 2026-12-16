@@ -15,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/amd/gaia/tui/internal/catalog"
+	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/gaiaprogram"
 	"github.com/amd/gaia/tui/internal/ui/chat"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
@@ -255,10 +256,14 @@ func TestAgentProgramPinnedSessionSavesButDoesNotSwitch(t *testing.T) {
 	}
 }
 
-func TestAgentProgramRefusesNativeInClaudeModeAndReopenedSessions(t *testing.T) {
+func TestAgentProgramRefusesNativeInClaudeModeAndAReopenedSessionOnAnOlderGaiacpp(t *testing.T) {
 	cases := map[string]func(FlagshipModel) FlagshipModel{
 		"--use-claude": func(m FlagshipModel) FlagshipModel { return m.WithClaude(true, "") },
-		"--resume":     func(m FlagshipModel) FlagshipModel { m.reopened = true; return m },
+		"--resume": func(m FlagshipModel) FlagshipModel {
+			t.Cleanup(client.StubGaiacppWithoutSessionsForTest())
+			m.reopened = true
+			return m
+		},
 	}
 	for want, arrange := range cases {
 		f := installPrograms(t, catalog.PythonAgentBinary, catalog.NativeAgentBinary)
@@ -278,6 +283,18 @@ func TestAgentProgramRefusesNativeInClaudeModeAndReopenedSessions(t *testing.T) 
 		if saved := f.saved(t); saved != "" {
 			t.Errorf("%s: a refused switch still saved %q", want, saved)
 		}
+	}
+}
+
+// gaiacpp reads the same session files, so a reopened session may move to it.
+func TestAReopenedSessionMayMoveToACurrentGaiacpp(t *testing.T) {
+	f := installPrograms(t, catalog.PythonAgentBinary, catalog.NativeAgentBinary)
+	m, _ := programSession(t, f, preflight.FlagshipAgentPython)
+	m.reopened = true
+	updated, _ := m.agentProgram("gaiacpp")
+	m = updated.(FlagshipModel)
+	if m.programSwitch == nil {
+		t.Fatalf("the switch did not start:\n%s", lastLine(t, m))
 	}
 }
 

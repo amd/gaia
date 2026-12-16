@@ -300,6 +300,11 @@ add_library(gaia_core
     src/sse_parser.cpp
     src/process.cpp
     src/file_tools.cpp
+    src/data_analysis.cpp
+    src/document_summary.cpp
+    src/document_items.cpp
+    src/folder_tools.cpp
+    src/scratchpad.cpp
     src/ignore.cpp
     src/git_tools.cpp
     src/session.cpp
@@ -312,6 +317,7 @@ add_library(gaia_core
     src/skill_yaml.cpp
     src/skill_sets.cpp
     src/skill_library.cpp
+    src/skill_suggester.cpp
     src/skill_overlay.cpp
     src/skill_signing.cpp
     src/database.cpp
@@ -326,6 +332,17 @@ add_library(gaia_core
     src/automation_store.cpp
     src/replace_file.cpp
     src/media_tools.cpp
+    src/render_cards.cpp
+    src/task_lessons.cpp
+    src/skill_tool_host.cpp
+    src/file_snapshots.cpp
+    src/speech.cpp
+    src/dictation.cpp
+    src/transcript.cpp
+    src/transcript_analysis.cpp
+    src/speech_to_text.cpp
+    src/clipboard_tools.cpp
+    src/desktop_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
     src/secrets.cpp
@@ -415,7 +432,7 @@ if(UNIX)
     target_link_libraries(gaia_core PRIVATE ${CMAKE_DL_LIBS})
 endif()
 if(WIN32)
-    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32 bcrypt shell32)
+    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32 bcrypt shell32 user32)
 endif()
 
 # FTXUI (TUI console — optional)
@@ -536,6 +553,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
+        agents/gaiacpp/memory_upkeep.cpp
         agents/gaiacpp/sidecar.cpp
         agents/gaiacpp/stdio_server.cpp
         agents/gaiacpp/bash_tools.cpp
@@ -543,7 +561,9 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
+        agents/gaiacpp/session_files.cpp
         agents/gaiacpp/gaia_setup.cpp
+        agents/gaiacpp/hybrid_router.cpp
         agents/gaiacpp/result_schema.cpp
         agents/gaiacpp/embedded_skills.cpp
     )
@@ -552,11 +572,21 @@ if(GAIA_BUILD_GAIA_AGENT)
     if(GAIACPP_EMBED_SKILLS)
         set(GAIACPP_SKILLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../hub/skills" CACHE PATH
             "The starter skills gaiacpp carries")
+        # The agent's own skill for listing every item in a document rides along with the starter skills.
+        set(GAIACPP_EXTRA_SKILLS
+            "${CMAKE_CURRENT_SOURCE_DIR}/../hub/agents/gaia/python/gaiapy/skills/document-extract" CACHE STRING
+            "More skill folders gaiacpp carries, separated by |")
         set(_embedded_skills "${CMAKE_CURRENT_BINARY_DIR}/embedded_skills_data.cpp")
         file(GLOB_RECURSE _starter_skill_files CONFIGURE_DEPENDS "${GAIACPP_SKILLS_DIR}/*")
+        string(REPLACE "|" ";" _extra_skill_dirs "${GAIACPP_EXTRA_SKILLS}")
+        foreach(_extra IN LISTS _extra_skill_dirs)
+            file(GLOB_RECURSE _extra_skill_files CONFIGURE_DEPENDS "${_extra}/*")
+            list(APPEND _starter_skill_files ${_extra_skill_files})
+        endforeach()
         add_custom_command(
             OUTPUT "${_embedded_skills}"
-            COMMAND ${CMAKE_COMMAND} "-DSKILLS_DIR=${GAIACPP_SKILLS_DIR}" "-DOUT=${_embedded_skills}"
+            COMMAND ${CMAKE_COMMAND} "-DSKILLS_DIR=${GAIACPP_SKILLS_DIR}" "-DEXTRA_SKILLS=${GAIACPP_EXTRA_SKILLS}"
+                    "-DOUT=${_embedded_skills}"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
             DEPENDS ${_starter_skill_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
             COMMENT "Embedding the starter skills"
@@ -695,9 +725,11 @@ if(GAIA_BUILD_TESTS)
         tests/test_egress.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
+        tests/test_skill_suggester.cpp
         tests/test_skill_overlay.cpp
         tests/test_learned_skills.cpp
         tests/test_skill_learning.cpp
+        tests/test_memory_upkeep.cpp
         tests/test_workspace.cpp
         tests/test_read_guards.cpp
         tests/test_credential_read_guards.cpp
@@ -710,14 +742,26 @@ if(GAIA_BUILD_TESTS)
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp
         tests/test_skill_signing.cpp
+        tests/test_skill_hub_tools.cpp
         tests/test_embedded_skills.cpp
         tests/test_media_tools.cpp
+        tests/test_speech.cpp
+        tests/test_dictation.cpp
+        tests/test_transcript.cpp
+        tests/test_speech_to_text.cpp
+        tests/test_render_cards.cpp
+        tests/test_task_lessons.cpp
+        tests/test_skill_tool_host.cpp
+        tests/test_file_snapshots.cpp
+        tests/test_clipboard_tools.cpp
+        tests/test_desktop_tools.cpp
         tests/test_text_util.cpp
         tests/test_settings.cpp
         tests/test_narrowed_catches.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
+        agents/gaiacpp/memory_upkeep.cpp
         agents/gaiacpp/embedded_skills.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
@@ -728,6 +772,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         tests/test_cli_setup.cpp
+        agents/gaiacpp/session_files.cpp
+        tests/test_session_files.cpp
         agents/gaiacpp/result_schema.cpp
         tests/test_result_schema.cpp
         tests/test_console.cpp
@@ -743,6 +789,11 @@ if(GAIA_BUILD_TESTS)
         tests/test_process.cpp
         tests/test_process_posix.cpp
         tests/test_file_tools.cpp
+        tests/test_data_analysis.cpp
+        tests/test_document_summary.cpp
+        tests/test_document_items.cpp
+        tests/test_folder_tools.cpp
+        tests/test_scratchpad.cpp
         tests/test_ignore.cpp
         tests/test_git_tools.cpp
         tests/test_session.cpp
@@ -822,6 +873,12 @@ if(GAIA_BUILD_TESTS)
     target_compile_definitions(tests_mock PRIVATE
         MCP_HOSTILE_SERVER_BIN="$<TARGET_FILE:mcp_hostile_server>")
 
+    # Stands in for GAIA's Python tool host in the skill tool host tests.
+    add_executable(fake_toolhost tests/support/fake_toolhost.cpp)
+    target_link_libraries(fake_toolhost PRIVATE nlohmann_json::nlohmann_json)
+    add_dependencies(tests_mock fake_toolhost)
+    target_compile_definitions(tests_mock PRIVATE FAKE_TOOLHOST_BIN="$<TARGET_FILE:fake_toolhost>")
+
     # A program that runs until killed, for the automation check runner's deadline.
     add_executable(check_sleeper tests/support/check_sleeper.cpp)
     add_dependencies(tests_mock check_sleeper)
@@ -833,7 +890,8 @@ if(GAIA_BUILD_TESTS)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_cli.cpp tests/test_gaiacpp_sidecar.cpp)
         target_sources(tests_mock PRIVATE tests/test_long_input.cpp tests/test_shell_confinement.cpp
                        tests/test_shell_confinement_windows.cpp)
-        target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
+        target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp
+                       agents/gaiacpp/hybrid_router.cpp tests/test_hybrid_router.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
         target_compile_definitions(tests_mock PRIVATE
             GAIACPP_BIN="$<TARGET_FILE:gaiacpp>"

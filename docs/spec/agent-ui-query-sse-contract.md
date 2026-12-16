@@ -721,7 +721,7 @@ id is a `404`; both carry the reason in `detail`.
 
 `store` is `{agent: "gaiacpp", path, capabilities: ["search", "create", "edit",
 "delete"]}`. **Detect these routes by `store.capabilities`, never by contract
-version.** The flagship contract is already at 2.31 and `gaiacpp` reports 2.27,
+version.** The flagship contract was at 2.31 while `gaiacpp` reported 2.27,
 so no version number could mark the routes that `gaiacpp` could honestly claim.
 A `GET /memory` reply with no `store.capabilities` comes from a peer that can
 only list (an older `gaiacpp`, or the Python flagship's plain memory list): it

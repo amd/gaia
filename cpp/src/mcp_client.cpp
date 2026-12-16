@@ -400,31 +400,10 @@ struct StdioTransport::Impl {
             return false;
         }
 
-        // Build merged environment block if overrides provided
-        std::string envBlock;
-        LPVOID lpEnv = nullptr;
-        if (!envVars.empty()) {
-            // Enumerate current process environment and merge overrides
-            LPCH envStrings = GetEnvironmentStrings();
-            std::map<std::string, std::string> merged;
-            if (envStrings) {
-                LPCH p = envStrings;
-                while (*p) {
-                    std::string entry(p);
-                    size_t eq = entry.find('=');
-                    if (eq != std::string::npos && eq > 0)
-                        merged[entry.substr(0, eq)] = entry.substr(eq + 1);
-                    p += strlen(p) + 1;
-                }
-                FreeEnvironmentStrings(envStrings);
-            }
-            for (const auto& kv : envVars)
-                merged[kv.first] = kv.second;
-            for (const auto& kv : merged)
-                envBlock += kv.first + "=" + kv.second + '\0';
-            envBlock += '\0';
-            lpEnv = envBlock.empty() ? nullptr : static_cast<LPVOID>(&envBlock[0]);
-        }
+        // This process's environment with the overrides over it, in UTF-16: a profile folder
+        // named in letters outside the code page (C:\Users\José) reaches the server intact.
+        std::wstring envBlock = envVars.empty() ? std::wstring() : detail::childEnvironment(envVars);
+        LPVOID lpEnv = envBlock.empty() ? nullptr : static_cast<LPVOID>(&envBlock[0]);
 
         // A bare name is resolved on PATH only: CreateProcess would look in the working folder
         // first, and it only adds .exe while npx, npm and yarn ship as .cmd files.
@@ -464,7 +443,7 @@ struct StdioTransport::Impl {
                 nullptr,
                 wideCmd.data(),
                 nullptr, nullptr,
-                TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+                TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
                 lpEnv, nullptr,
                 &si, &procInfo
             );
@@ -936,7 +915,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
         const auto now = std::chrono::steady_clock::now();
         if (now >= totalDeadline) {
             abandon();
-            throw std::runtime_error(
+            throw MCPTimeoutError(
                 "MCP server did not answer '" + method + "' (request id " + std::to_string(id) +
                 ") within the " + secondsText(totalCallLimit(timeout_)) +
                 "s limit on one call, though it kept reporting progress. The server was stopped; "
@@ -945,7 +924,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
         }
         if (now >= deadline) {
             abandon();
-            throw std::runtime_error(
+            throw MCPTimeoutError(
                 "MCP server did not answer '" + method + "' (request id " + std::to_string(id) +
                 ") within " + std::to_string(timeout_) + "s" +
                 (sawProgress ? " of its last progress report" : "") +
@@ -1349,7 +1328,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
     }
     if (overTotal) {
         const std::string failure = cancelOnServer(id, "The client stopped waiting: the call ran too long.");
-        throw std::runtime_error(
+        throw MCPTimeoutError(
             "MCP server at " + displayUrl_ + " did not answer '" + method + "' (request id " + std::to_string(id) +
             ") within the " + secondsText(totalCallLimit(timeout_)) +
             "s limit on one call, though it kept the stream open; it may still have run. " +
@@ -1778,6 +1757,10 @@ json mcpToolResultForModel(const json& result) {
 }
 
 json MCPClient::callTool(const std::string& toolName, const json& arguments) {
+    return callTool(toolName, arguments, json());
+}
+
+json MCPClient::callTool(const std::string& toolName, const json& arguments, const json& meta) {
     if (!isConnected()) {
         throw std::runtime_error("Not connected to MCP server '" + name_ + "'");
     }
@@ -1788,10 +1771,9 @@ json MCPClient::callTool(const std::string& toolName, const json& arguments) {
         std::cerr << "[MCP] Arguments: " << debugDump(arguments) << std::endl;
     }
 
-    json response = transport_->sendRequest("tools/call", {
-        {"name", toolName},
-        {"arguments", arguments}
-    });
+    json params = {{"name", toolName}, {"arguments", arguments}};
+    if (meta.is_object()) params["_meta"] = meta;
+    json response = transport_->sendRequest("tools/call", params);
 
     if (response.contains("error")) {
         auto error = response["error"];

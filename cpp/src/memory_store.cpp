@@ -403,6 +403,8 @@ void ensureSchema(Database& db) {
 
 }  // namespace
 
+std::string MemoryStore::now() { return nowIso(); }
+
 std::string MemoryStore::defaultPath() {
     // A blank override is an error, not a fallback, the way Python's
     // resolve_memory_db_path treats it: falling back would write to the user's
@@ -1677,6 +1679,14 @@ std::string MemoryStore::chatCategoryNote(const std::string& label) {
 std::int64_t MemoryStore::eraseCount() {
     std::lock_guard<std::mutex> lock(mutex_);
     return eraseCountOf(*db_);
+}
+
+bool MemoryStore::hasRecallableProcedures() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_->tableExists("procedures")) return false;
+    auto s = db_->prepare(
+        "SELECT 1 FROM procedures WHERE enabled = 1 AND superseded_by IS NULL AND embedding IS NOT NULL LIMIT 1");
+    return s.step();
 }
 
 // Python's MemoryStore.clear_all, for the tables this store owns or shares.

@@ -39,6 +39,7 @@
 #include "tool_registry.h"
 #include "types.h"
 #include "gaia/export.h"
+#include "gaia/task_lessons.h"
 
 namespace gaia {
 
@@ -223,18 +224,30 @@ public:
     /// Clear conversation history (start a fresh topic).
     void clearHistory() {
         conversationHistory_.clear();
+        turnsRemoved_ = 0;
         toldHistoryDropped_ = false;
         toldNoteNotPlaced_ = false;
         foldedPrefix_.reset();
         failedPrefix_.reset();
         summaryBackoff_ = false;
         tools_.forgetDeclinedCalls();
+        tools_.forgetRevealed();
+        rebuildSystemPrompt();
     }
 
     /// How many messages the last turn removed from the front of the history it
     /// started with: folded into a summary or dropped. A host that knows the
     /// history's length before the turn finds the turn's own messages from it.
     size_t messagesRemovedLastTurn() const { return removedLastTurn_; }
+
+    /// What the next model call holds, in tokens by kind, for a context meter: `window`,
+    /// `reply_reserve`, `system` (with `skills` and `memory` as parts of it), `tools`
+    /// (`tool_definitions` being the schemas' share), `documents`, `history`, `query`,
+    /// `used` (their sum), `history_budget`, `history_used`, `turns_in_view`,
+    /// `turns_hidden`, `turns_summarized`, and `at_risk` / `at_risk_tokens`: the turns
+    /// that leave the model's view next. Sizes are the model's own count once a turn has
+    /// measured it, else an estimate. Call between turns, on the thread that runs them.
+    json contextUsage(const std::string& query = "");
 
     /// Get a snapshot of the current conversation history (for session persistence).
     /// Returns a copy to avoid races with processQuery() on another thread.
@@ -369,6 +382,7 @@ public:
 
     /// Get a mutable reference to the tool registry (for subclass tool registration).
     ToolRegistry& toolRegistry() { return tools_; }
+    const ToolRegistry& toolRegistry() const { return tools_; }
 
     /// Get the Lemonade client (for explicit model loading at startup).
     LemonadeClient& lemonade() { return lemonade_; }
@@ -561,6 +575,10 @@ protected:
         return std::nullopt;
     }
 
+    /// Text a tool produced for the user that goes under the final answer as it stands (a full
+    /// list the model would only shorten if asked to repeat it). "" adds nothing.
+    virtual std::string answerAppendix() { return ""; }
+
     /// Unattended, before the first answer stands: tests this turn that ran only part of a
     /// multi-package project (one Cargo package of a workspace), as a note naming the command for
     /// the whole of it; nullopt when the record shows nothing missing.
@@ -569,6 +587,12 @@ protected:
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
+
+    /// Send `level` as reasoning_effort on the rest of this turn's requests, in place of the
+    /// configured one. The next turn starts from the configured effort again.
+    void setTurnReasoningEffort(const std::string& level);
+    /// The effort this turn's next request sends: the turn's own choice, else the configured one.
+    std::string turnReasoningEffort() const;
 
     /// Facts that change every turn (such as the clock), called once after
     /// onTurnStart(). They go ahead of the user's message, fenced off from it,
@@ -641,6 +665,17 @@ protected:
 
     /// The model gate installed on this agent, if any (for helpers and tools that call a model).
     const ModelGate& modelGate() const { return modelGate_; }
+    /// What a side call returned.
+    struct SideReply {
+        std::string text;     // the reply without its reasoning
+        bool cutOff = false;  // it stopped at maxTokens
+    };
+
+    /// One model call outside the conversation, for a tool that needs the model to write
+    /// something (a summary): no history, no tools, thinking off, at most `maxTokens` of reply
+    /// and `timeoutSec` seconds. Call it only from the agent's own thread, as a tool callback
+    /// is. Its tokens count toward the run's budget. Throws when the call fails.
+    SideReply sideReply(const std::string& prompt, const std::string& systemPrompt, int maxTokens, int timeoutSec);
 
 private:
     /// Unified entry point for all processQuery overloads. Owns the full
@@ -719,6 +754,10 @@ private:
     /// One summarizer call: the notes it wrote, cut to `notesCap` tokens.
     std::string writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap);
 
+    /// The model call behind sideReply and writeSummaryNotes.
+    SideReply sideCall(const std::string& prompt, const std::string& systemPrompt, const AgentConfig& cfg, int maxTokens,
+                       int timeoutSec);
+
     // ---- Tool output store ----
 
     /// Registers read_tool_output (every agent, as in Python), before any server thread can read the registry.
@@ -757,6 +796,11 @@ private:
     /// Execute a single tool call. @p callId, when set, keeps the named file's state as
     /// this call left it, so a stored output of the call can tell when it is out of date.
     json executeTool(const std::string& toolName, const json& toolArgs, const std::string& callId = "");
+
+    /// The parts of getSystemPrompt() that installed skills and remembered facts take, for
+    /// contextUsage(). Default: none.
+    virtual std::string skillsPromptPart() const { return ""; }
+    virtual std::string memoryPromptPart() const { return ""; }
 
     /// Compose the full system prompt from parts, using a live config snapshot.
     std::string composeSystemPrompt() const;
@@ -881,6 +925,7 @@ private:
 
     std::vector<std::string> errorHistory_;
     std::vector<ToolCallRecord> turnToolCalls_;
+    TaskLessons taskLessons_;  // the turn's failed calls, shown with each later failure
     std::string turnRequest_;
     mutable std::mutex serverModelInfoMutex_;
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
@@ -955,8 +1000,12 @@ private:
     // Tokens per byte of prompt text, measured on the last turn; 0 until then.
     double tokensPerByte_ = 0;
     size_t removedLastTurn_ = 0;
+    // Turns that left the front of the history since it was last set or cleared (contextUsage).
+    size_t turnsRemoved_ = 0;
     // A summary call is running: thinking off, and at most this many seconds.
     int sideCallTimeoutSec_ = 0;
+    // set_reasoning_effort's choice: sent instead of the configured effort until the turn ends.
+    std::string turnEffort_;
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;

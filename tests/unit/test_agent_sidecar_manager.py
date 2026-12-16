@@ -1181,6 +1181,8 @@ def _native_manager(monkeypatch, tmp_path):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path))
     for var in ("LEMONADE_API_KEY", "LEMONADE_BASE_URL", "GAIA_LEMONADE_EMBEDDED"):
         monkeypatch.delenv(var, raising=False)
+    # Named already, so the spawn adds no tool host Python of its own.
+    monkeypatch.setenv("GAIA_TOOLHOST_PYTHON", sys.executable)
     return mgr.AgentSidecarManager(
         builtin_specs()["gaia"], cache_dir=tmp_path, log_dir=tmp_path / "logs"
     )

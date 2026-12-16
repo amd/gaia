@@ -14,7 +14,6 @@ from __future__ import annotations
 import ast
 import ctypes
 import functools
-import logging
 import os
 import re
 import signal
@@ -24,8 +23,9 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from gaia.agents.tools.command_timeouts import terminate_process_tree
+from gaia.logger import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 #: Long enough for a pandas pass over a few hundred MB, and under the agent's
 #: 180 s default tool limit, so a job that forgets ``timeout`` fails on its own

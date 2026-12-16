@@ -109,6 +109,8 @@ public:
     /// skill), or "" when there are none. Bodies of skills loaded through the
     /// SkillLoader seam follow it.
     std::string renderPrompt() const;
+    /// The skills the catalog lists: skills() without those from a root that is never offered.
+    std::map<std::string, Skill> listedSkills() const;
 
     /// Full instructions for `name`, parsed from disk. Throws SkillError when
     /// no such skill exists or it no longer parses.
@@ -119,13 +121,31 @@ public:
     using BodyResolver = std::function<ResolvedSkill(const Skill& authored)>;
     void setBodyResolver(BodyResolver resolver) { resolver_ = std::move(resolver); }
 
+    /// Starts a loaded skill's own tools (its tools.py) and returns the names it registered,
+    /// or throws why they could not start. `stop` ends them when the skill is unloaded.
+    using ToolStarter = std::function<std::vector<std::string>(const Skill&)>;
+    void setToolHost(ToolStarter start, std::function<void(const std::string& name)> stop) {
+        toolStart_ = std::move(start);
+        toolStop_ = std::move(stop);
+    }
+
+    /// Start `s`'s own tools and say what the model should know of them: their names, or
+    /// why they are not available. "" for a skill that has none. The note is also kept
+    /// under the skill's instructions in the prompt while it stays loaded.
+    std::string startOwnTools(const Skill& s);
+
     /// loadFull with the learned changes applied: what the model is given. A
     /// skill held in the prompt is resolved again each time the prompt is built.
     /// `applied` receives how many changes took effect.
     Skill loadEffective(const std::string& name, size_t* applied = nullptr) const;
 
-    /// list_skills and load_skill.
-    void registerTools(ToolRegistry& registry);
+    /// list_skills and load_skill, plus unload_skill and skill_status on demand.
+    /// `onUnloaded` runs after a skill leaves the prompt, so the caller can rebuild it.
+    void registerTools(ToolRegistry& registry, std::function<void()> onUnloaded = {});
+
+    /// Drop `name` from the prompt and from the folders opened with load_skill. The skill
+    /// stays installed. False when it was neither loaded nor opened.
+    bool unloadEverywhere(const std::string& name);
 
     /// The user root (~/.gaia/skills, or $GAIA_HOME/skills).
     static std::string userRoot();
@@ -140,10 +160,14 @@ public:
     /// doesn't know, is experimental and installs only with allowExperimental —
     /// the same gate as `gaia skill install --allow-experimental`. `tierOut`
     /// receives verified / community / experimental.
+    /// `beforeInstall` sees the validated skill and the tier it would land on before anything
+    /// is copied; throwing from it stops the install.
+    using InstallGate = std::function<void(const Skill&, const std::string& tier)>;
     static std::string installFromFolder(const std::string& source,
                                          const std::string& destRoot = userRoot(),
                                          bool allowExperimental = false,
-                                         std::string* tierOut = nullptr);
+                                         std::string* tierOut = nullptr,
+                                         const InstallGate& beforeInstall = {});
 
     /// The skill hub origin: $GAIA_HUB_URL, else https://hub.amd-gaia.ai.
     static std::string hubUrl();
@@ -151,10 +175,49 @@ public:
     /// Download `name` (exact `version`, or the latest when empty) from the
     /// hub, check the bundle's SHA-256 against the hub manifest, unpack it and
     /// install it through installFromFolder (signature check and tier gate).
+    /// A checksum or signature that does not hold throws SkillVerificationError.
     static std::string installFromHub(const std::string& name, const std::string& version = "",
                                       const std::string& destRoot = userRoot(),
                                       bool allowExperimental = false,
-                                      std::string* tierOut = nullptr);
+                                      std::string* tierOut = nullptr,
+                                      const InstallGate& beforeInstall = {});
+
+    /// Where the hub's catalog is kept for offline use: catalog-cache.json in GAIA's home,
+    /// the file the Python side reads and writes.
+    static std::string hubCatalogCachePath();
+
+    /// What a hub search came to. `offline`: the hub could not be reached and the entries are
+    /// from the cache, generated at `generatedAt`.
+    struct HubSearch {
+        json entries = json::array();
+        bool offline = false;
+        std::string generatedAt;
+    };
+
+    /// The hub's published skills matching `query` (empty = all of them), best match first.
+    /// The catalog is fetched and matched here: the query is never sent anywhere. Throws
+    /// SkillError when the hub can't be reached and no cached catalog exists.
+    static HubSearch searchHub(const std::string& query, const std::string& cachePath = hubCatalogCachePath());
+
+    /// The skill entries of a catalog's `agents` list that match `query`: an entry matches when
+    /// a query word is in its id, name, description or tool names. Most words matched first.
+    static json matchHubSkills(const json& agents, const std::string& query);
+
+    /// search_skill_hub, install_skill and remove_skill, all on demand. The last two ask the
+    /// user first. `onChanged` runs after a skill is installed or removed.
+    void registerHubTools(ToolRegistry& registry, std::function<void()> onChanged = {});
+
+    /// True once a hub install of `name` failed its checksum or signature check in this
+    /// session: nothing may bring that skill in by another route.
+    bool failedVerification(const std::string& name) const;
+    /// Every skill failedVerification() holds, sorted.
+    std::vector<std::string> failedVerifications() const;
+
+    /// Name the tool that adds a skill from pasted text, a link or a folder, so list_skills
+    /// says how to add one; "" (the default) says nothing.
+    void setAddSkillTool(std::string name);
+    /// What the model is told about such a skill.
+    static std::string failedVerificationMessage(const std::string& name);
 
     /// Remove an installed skill from `root`. Returns false when absent.
     static bool removeInstalled(const std::string& name, const std::string& root = userRoot());
@@ -177,6 +240,9 @@ public:
     bool isLoaded(const std::string& name) const override;
     std::string loadedVersion(const std::string& name) const override;
 
+    /// Names of the skills loaded into requests or opened with load_skill, sorted.
+    std::vector<std::string> loadedNames() const;
+
     /// The folder of each skill loaded into requests or opened with load_skill, that came from disk.
     std::vector<std::string> loadedDirectories() const;
 
@@ -186,12 +252,17 @@ private:
     std::vector<std::string> failures_;
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
+    ToolStarter toolStart_;
+    std::function<void(const std::string&)> toolStop_;
     Skill loadIntoPrompt(const std::string& name, const Skill& meta);
     std::string learnedBody(const Skill& authored, size_t* applied) const;
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam
+    std::map<std::string, std::string> toolNotes_;  // what startOwnTools said, per loaded skill
+    std::set<std::string> failedVerification_;  // hub installs that failed their checksum or signature
     std::set<std::string> opened_;         // folders of skills the model opened with load_skill
+    std::string addSkillTool_;             // named by list_skills, guarded by loadedMutex_
 };
 
 } // namespace gaia

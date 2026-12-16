@@ -293,6 +293,9 @@ struct ToolInfo {
     bool atomic = false;
     ToolPolicy policy = ToolPolicy::ALLOW;                // default = backwards-compatible
     bool enabled = true;                                  // false = hidden from prompt + rejected on execute
+    /// Callable from the start, but shown to the model only once search_tools finds it
+    /// (or it is called by name), so a rarely used tool costs no prompt.
+    bool onDemand = false;
     std::optional<ToolValidateCallback> validateArgs;     // per-tool argument validator
 
     // MCP metadata (populated when tool comes from MCP server)
@@ -316,6 +319,14 @@ struct ToolInfo {
     /// For a CONFIRM tool: false lets this one call run without asking (a
     /// read-only shell command). Unset = every call asks.
     std::function<bool(const json& args)> needsConfirm;
+
+    /// A risk note for this call, or "", read when the registry's call gate gives none: a
+    /// note asks even when needsConfirm says no, and never saves an "always" grant.
+    std::function<std::string(const json& args)> riskNote;
+
+    /// True when only a person may approve this call: full access, workspace mode and
+    /// pre-approval don't answer for it (a script run in a web page). Unset = no such call.
+    std::function<bool(const json& args)> personOnly;
 
     /// True when one result may take a quarter of the context window instead of the usual cap:
     /// for a tool whose result is already the short form of a lot of reading.

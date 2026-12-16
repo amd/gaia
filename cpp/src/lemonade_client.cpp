@@ -1204,6 +1204,10 @@ void LemonadeClient::refuseCloudUnderLocalOnly(const json& requestBody) {
     if (!why.empty()) throw CloudDisabledError(why);
 }
 
+void LemonadeClient::refuseUnderLocalOnly(const std::string& model) {
+    refuseCloudUnderLocalOnly(json{{"model", model}});
+}
+
 std::string LemonadeClient::chatCompletions(const json& requestBody, int timeoutSec) {
     refuseCloudUnderLocalOnly(requestBody);
     // Text from a tool or a file may hold invalid UTF-8, which a strict dump throws on.

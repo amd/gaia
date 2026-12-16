@@ -1,0 +1,463 @@
+---
+title: "One Harness: gaiacpp"
+description: "Make gaiacpp the only program that runs the GAIA agent, and turn gaiapy into a thin Python client of it"
+icon: "code-merge"
+---
+
+# One harness, one Python client
+
+> **Status:** In progress
+>
+> **Priority:** P1
+>
+> **Related:** [One Daemon, One Agent](/plans/daemon-convergence),
+> [C++ Framework Parity](https://github.com/amd/gaia/blob/main/docs/plans/cpp-framework-parity.md),
+> [gaiacpp wire protocols](/spec/gaiacpp-wire-protocol)
+
+---
+
+## 1. The finding
+
+**GAIA runs one agent through two programs, and pays for both.** gaiacpp is the
+flagship. gaiapy is a second agent loop, a second tool set, a second prompt, a second
+pair of servers and a second release pipeline that all have to agree with the first.
+Every feature is built twice or exists on one side only, every bug has two places to
+live, and every eval result has to say which program it measured.
+
+This plan ends that. **gaiacpp becomes the only harness. gaiapy stays as a name, and
+becomes a small Python client: it starts gaiacpp and talks to it.** No agent loop, no
+tools, no prompt and no model client remain in Python.
+
+The order is fixed: **port first, converge second, delete last.** Nothing gaiapy does
+today is removed until gaiacpp does it, a maintainer has approved retiring it, or it has
+moved to the app that hosts the agent.
+
+## 2. Where things stand
+
+"Harness" means a program that runs the agent loop. Today there are two, chosen by
+`flagship_agent` in `~/.gaia/config.json`.
+
+| | gaiacpp | gaiapy |
+|---|---|---|
+| Source | `cpp/agents/gaiacpp/` on `cpp/` | `hub/agents/gaia/python/gaiapy/` on `src/gaia/agents/` |
+| Runs as | `gaiacpp -p`, `--stdio`, sidecar, `serve`, `--mcp` | in-process import, `gaia-agent` stdio child, `gaia-agent` HTTP sidecar |
+| Default | Yes, wherever a release builds it | Only where no gaiacpp build exists |
+| Tools the model can call | About 60 | 108, plus 46 that skills ship as Python and 8 developer tools |
+| Sidecar contract | 2.34 | 2.35 |
+| Eval baselines | None captured yet | The only committed scorecards |
+
+Three kinds of code depend on gaiapy, and each needs a different answer:
+
+1. **Selection plumbing.** The harness table, the `flagship_agent` setting, the pickers
+   in setup, Settings and the TUI, the "switch to Full-featured" recovery paths, the
+   `--harness` flags. Deleted once there is nothing to select.
+2. **Callers of the Python agent.** Listed in section 6.2. Each moves to the daemon's
+   gaiacpp or to the client.
+3. **Things only gaiapy does.** Section 5 gives every one an outcome.
+
+## 3. The end state
+
+```
+  TUI ─────────────────┐
+  Agent UI ────────────┤
+  Slack / Discord ─────┼─► daemon ─► gaiacpp ─► Python tool host
+  schedules, goals ────┘                ▲        (skills' own tools, live browser)
+                                        │
+  gaia -p / chat, evals, your scripts ──┘  through the Python client
+```
+
+- **One binary runs the agent** on every platform GAIA supports. A platform with no
+  gaiacpp build gets a build or is dropped in writing, never a fallback.
+- **`gaiapy` is a client.** `pip install gaia-agent-gaia` gives a Python package that
+  finds gaiacpp, starts it, sends prompts and reads events.
+- **`flagship_agent` is gone as a choice.** A saved value still loads, so no install
+  stops starting. `gaiapy` is read as `gaiacpp`, and the apps say so once.
+- **No frozen Python agent is built, published or installed.**
+- **The Python framework in `src/gaia/agents/` stays** for people who build their own
+  agents on the SDK. It no longer backs the flagship.
+
+## 4. Three decisions the rest depends on
+
+### 4.1 Who starts gaiacpp
+
+Two answers, by who is asking:
+
+- **Inside a GAIA install**, one gaiacpp is supervised by the daemon, and the apps,
+  the messaging bridges, schedules and goal ticks all reach it through the daemon's
+  relay. This is [One Daemon, One Agent](/plans/daemon-convergence) unchanged, with
+  gaiacpp as the agent it supervises. When this is finished, nothing in an install
+  starts a second copy; today the terminal app and the messaging bridges still start
+  one of their own over stdio.
+- **Outside one**, the Python client starts gaiacpp as a child: the `gaia -p` and
+  `gaia chat` commands, the eval runners, and anyone's own script.
+
+The daemon plan's "`gaiapy/stdio.py` stays" line is overtaken by this plan: the stdio
+transport that stays is gaiacpp's.
+
+### 4.2 The client
+
+| | |
+|---|---|
+| Lives in | `src/gaia/gaiacpp_client/`, re-exported by the `gaiapy` package ([reference](/sdk/sdks/gaiacpp-client)) |
+| Finds the binary | As the apps do: `GAIA_GAIACPP_PATH`, then the verified download |
+| One-shot | `gaiapy.run(prompt, …)` runs `gaiacpp -p --output-format json` and returns the result record |
+| Session | `gaiapy.Session(…)` runs `gaiacpp --stdio`: `ask()` returns the answer, `stream()` yields events, a callback answers approvals, `cancel()` stops a turn |
+| Missing binary | An error that says how to get gaiacpp. Never another program in its place |
+
+It lives in core because core callers need it and core must not depend on a hub wheel.
+
+**It is not `gaia-sdk`.** [`gaia-sdk`](https://github.com/amd/gaia/pull/9051) (open) is
+for building your own agent on gaiacpp's engine with your own prompt and tools. This
+client runs the GAIA agent as shipped, with its tools, memory and skills. Once both are
+in, they share one way to find and start the binary instead of two.
+
+### 4.3 Python tools without a Python agent
+
+Some tools cannot reasonably become C++: the ones a skill ships as a `tools.py`, and the
+ones bound to a Python library (slide decks, office files, the live browser).
+
+**They run in a Python tool host.** It is a small program that loads those tools and
+serves them to gaiacpp over MCP, which gaiacpp already speaks. It has no agent loop, no
+prompt, and no model client outside memory upkeep (section 4.5). gaiacpp starts it only
+when a turn first needs one of its tools.
+
+Two rules keep it small:
+
+- A tool goes to the tool host **only** if it is skill-shipped Python or bound to a
+  Python library, or its checks are Python and a second copy would drift (`run_python`,
+  and memory upkeep in section 4.5). Everything else is ported to C++.
+- The tool host is the one Python program the installers still ship. It replaces the
+  frozen agent; it is not a second one.
+
+**How it works** (built: `gaia.toolhost` and gaiacpp's `SkillToolHost`).
+
+- **One host per loaded skill.** Loading a skill that ships a `tools.py` starts
+  `python -m gaia.toolhost --skill <folder> --root <root>`, and `unload_skill` or the end
+  of the session stops it. A skill that crashes or hangs takes down only its own tools.
+- **Which Python.** gaiacpp runs the interpreter named by `GAIA_TOOLHOST_PYTHON`, isolated
+  (`-I`), so a project's own `json.py` or `gaia/` can't stand in for the real modules. The
+  Python client sets it to its own interpreter when it starts gaiacpp, and so does GAIA's
+  daemon, which starts gaiacpp for the Agent UI, when it runs on Python. An installed GAIA
+  has no Python, so there the daemon names the installed `gaia-agent`, checked against its
+  install record, and the terminal app names the `gaia-agent` it would run as the Python
+  agent: both programs take `-I -X utf8 -m gaia.toolhost` as Python does, and the frozen
+  build bundles `gaia.toolhost` (the release smoke test starts it). Without one, `load_skill` says the skill's tools can't
+  run here and its instructions still load. It never runs some other Python it found.
+- **The same trust gates as gaiapy, before any import.** A `.claude` skill's code and a
+  captured skill's code before `gaia skill promote` never run: gaiacpp refuses the first,
+  and the host refuses both before `tools.py` is imported.
+- **MCP over stdio**, which gaiacpp's MCP client already speaks: `initialize`,
+  `tools/list` and `tools/call`. A skill the host can't serve is refused at `initialize`
+  with the reason, and `load_skill` passes that reason to the model.
+- **Stop stops the host.** A call in flight ends when the user presses Stop or the call
+  runs past its time limit, and so does its host. The next call starts it again. The same
+  goes for a host that crashed.
+- **The Python checks stay where they are.** The host registers the skill's tools with
+  `register_skill_tools`, so the feature tier, the declared permissions and the manifest
+  rules apply as they do in gaiapy. gaiacpp sends the folders of the run with each call,
+  and the host refuses a path outside them with the same `path_argument_refusal` gaiapy
+  uses, plus the skill's own folder for reading. It never asks the user anything itself.
+- **gaiacpp owns the approval.** It decides which tools ask first by gaiapy's rule: a tool
+  marked `requires_confirmation`, one named like a tool that asks first (the host reports
+  gaiapy's list, and gaiacpp adds its own), and every tool of a skill that may start a
+  program unless the skill shipped with GAIA. The host can't lower that.
+- **Names match gaiapy's.** Each tool is registered as `<skill>/<tool>` and shown to the
+  model while its skill is loaded, whether `load_skill` or a skill set loaded it. A `/` is
+  not allowed in a native function name, so it goes to the model as `<skill>__<tool>` and
+  is mapped back; a name that would still not fit is refused at load. It is not a connector tool, so the internet switch and
+  the grants that cover third-party MCP servers don't apply to it.
+- **Cards** come from the result, through the same map gaiacpp uses for its own tools.
+- **Not yet:** skills whose tools need more of the agent than a folder scope:
+  `calendar` and `send-email` (an account, batch H). The host names them at `initialize`.
+  `slide-decks` gets the chat from gaiacpp, and `browser-pane`'s tools are served by the
+  browser builtin (`gaia/pane_tools`) for a chat open in GAIA desktop.
+- **Undo.** While gaiacpp records a turn, each call names a staging folder. A skill tool's
+  `before_change` copies the file there, the record comes back with the result, and
+  gaiacpp adds it to the turn, so the Agent UI undoes it like any other change.
+
+**Running Python (batch I, done)** needs an interpreter, and its checks are Python: the scan
+that decides whether a snippet may write reads the code with Python's own parser, and the
+folder guard runs inside the child. Rewriting either in C++ would be a second copy to keep
+in step, so `run_python` is served by the host too, as a built-in rather than a skill:
+
+- **The code moves to the framework.** The runner leaves the gaiapy package as the
+  top-level `gaia_python_runner`, which imports only the standard library, so the child
+  loads nothing else before the user's script. The job code is `gaia.agents.tools.python_jobs`,
+  and `run_python` is `PythonToolsMixin` in `gaia.agents.tools.python_tools` (`python` in
+  `KNOWN_TOOLS`), so the host has no gaiapy import. gaiapy composes the same mixin until it
+  is deleted.
+- **gaiacpp owns the tool.** It registers `run_python` on demand, asking first as on
+  gaiapy, wherever `GAIA_TOOLHOST_PYTHON` names a Python, and starts
+  `python -m gaia.toolhost --builtin python` on the first call. Each call sends the run's
+  folders (or full access), the shell's working folder and gaiacpp's tool names. gaiacpp
+  cuts the call's `timeout` to the turn's time left, as it does for `bash_execute`. A test
+  holds gaiacpp's arguments to the ones the host's `run_python` takes.
+- **Stop and time limits** stop the host's whole process group, so the snippet goes with
+  it. **Undo** comes back through the same staging relay: a snippet that may write marks
+  the turn incomplete, and a file it moves or renames is copied first, as on gaiapy.
+
+### 4.4 New tools must not grow the prompt
+
+gaiacpp lists every enabled tool in every prompt, and small models pay for each one.
+So a ported tool lands **on demand**: callable from the start, shown to the model only
+once `search_tools` finds it or it is called by name. A tool joins the always-shown
+list only when an eval shows the model needs to see it.
+
+### 4.5 Memory upkeep (batch N)
+
+gaiapy keeps memory current between turns: it saves facts from a finished turn, folds old
+chats into summaries, settles facts that contradict each other, recalls how a past task
+was done, writes lessons from tools that failed and then worked, and writes skills from
+work it has seen done several times. None of it is a tool, so no tool list shows the gap.
+
+It is about 3,000 lines, and most of them are guards, not plumbing: a fact must come from
+the user's own words and not from a tool result or the answer, a detail the user declined
+is never saved, a forgotten fact is never saved again, a private chat saves nothing. A C++
+copy of those guards would drift from the Python one, and a drift here saves something the
+user asked GAIA not to keep. So, as with `run_python`, **the policy stays one copy and the
+tool host runs it**:
+
+- **gaiacpp decides when.** After a finished turn it queues the turn's facts (the user's
+  words, the answer, the tool calls with their results, when it was said, the erase
+  counter, the chat's context and folder). It runs a job only when no chat has a turn
+  open, as its skill review already does, and a new turn stops the job, which goes back
+  to the front of the queue. A private chat and memory switched off queue nothing. A
+  message under five words is not read for facts, as on gaiapy, but its tool calls still
+  count.
+- **The host decides what.** `python -m gaia.toolhost --builtin memory` runs gaiapy's own
+  functions on the shared `memory.db` (both programs already read and write the same file
+  and schema), with the chat's model and server and the PC's one embedder. A job is two
+  requests: `gaia/memory/extract` asks the model and stores nothing; a chat turn stops it
+  through a cancel file the host watches, so the host and its open memory stay up.
+  `gaia/memory/apply` then writes what it proposed. The host starts per Lemonade server,
+  with that server and gaiacpp's key for it in its environment, so the key goes nowhere
+  else; a cloud provider's own endpoint is never sent a turn.
+- **Without the host,** which only a bare gaiacpp outside a GAIA install lacks, nothing is
+  saved, and the log says why. It is never done halfway in C++.
+- **Done:** saving facts from a finished turn, in the Agent UI and the terminal app. The
+  terminal app saves its last turns before exit; the daemon stops the Agent UI's gaiacpp
+  outright, so a turn still waiting then is lost, as it is for gaiapy. Also done: gaiapy's
+  once-a-session upkeep (`gaia/memory/tidy`): settling contradictions, folding chats older
+  than two weeks into notes, learning procedures from work repeated across chats (skill
+  synthesis, over the tool calls gaiacpp logs), then pruning. It runs once a run of gaiacpp, after the first
+  memory-on turn's saves, stops for a chat turn like a save, and waits while the chat model
+  runs in the cloud, as gaiapy's does. Also done: what a turn's tool calls taught
+  (`gaia/memory/tool_lessons`, replayed after the turn through gaiapy's own per-call
+  hooks: errors to avoid, retiring them once a call works, and workspace lessons from a
+  failure the turn worked around), and the turn's own failure list on later failed results
+  (`task_lessons`, native in gaiacpp's loop). Also done: a turn recalls the learned
+  procedures that match its request (`gaia/memory/recall`), and a person's answers to its
+  approval prompts count for or against them (`gaia/memory/procedure_outcome`), so one
+  people keep declining is retired. Recall goes through the host because the embedder, the
+  match threshold and the vectors are gaiapy's. A turn waits at most five seconds for
+  memory to be free and open, then runs without it and the log says so. With nothing
+  learned yet, no host is started for it. **Still to come:** a one-shot `gaia -p` run
+  neither saves facts nor recalls procedures yet.
+- **Not ported:** inferred insights. It runs only when the user asks, from `gaia memory
+  bootstrap --infer` or the memory dashboard, never inside a turn, so it is the app's job
+  (`host` in the ledger) and stays where it is.
+
+## 5. The parity ledger
+
+Everything gaiapy does gets exactly one outcome. The ledger is a file,
+[`tests/fixtures/harness_parity.json`](https://github.com/amd/gaia/blob/main/tests/fixtures/harness_parity.json),
+and it cannot drift from the code:
+
+| The ledger must list | Checked against |
+|---|---|
+| Every tool gaiapy registers | gaiapy's tool bundles |
+| Every tool a skill ships | `@tool` functions in `hub/skills/*/tools.py` |
+| Every developer-mode tool | `gaiapy/engineering_tools.py` |
+| Every sidecar route | `openapi.gaia.json`, and gaiacpp's route table for the ones marked done |
+| Every `--stdio` flag | gaiapy's argument parser, and gaiacpp's for the ones marked done |
+| Both contract versions | The two version constants: a bump fails until its additions have rows |
+| Each behaviour marked done | A named piece of gaiacpp source that must exist |
+
+A C++ test builds a real gaiacpp agent and fails if the ledger credits it with a tool it
+does not register, or still lists one as owed after it landed.
+
+| Outcome | Meaning |
+|---|---|
+| `twin` | gaiacpp already has it under another name |
+| `ported` | gaiacpp has it |
+| `port` | Owed. `via: toolhost` means the tool host serves it instead of C++ |
+| `host` | Not the agent's job: the app, daemon or command around the agent does it |
+| `retire` | Removed on purpose. Needs a maintainer's yes, linked in `approved` |
+
+The ledger has a `phase`. Moving it from `ports` to `converge` fails the test while
+anything is owed, any retirement is unapproved, or a row that asks for a review has
+none.
+
+### 5.1 Owed, in order
+
+Ordered by how many people hit them and how small they are.
+
+| Batch | What gaiacpp gains | Notes |
+|---|---|---|
+| **A. Small tools** | `sleep`, `forget_everything`, the clipboard tools, `unload_skill`, `skill_status`, `set_reasoning_effort`, `notify_desktop`, `list_windows` and `sign_in_cli`. All done; `answer_question_about_image` is `analyze_image` in gaiacpp, and `app_help` is native, with the guides compiled in | No new subsystem |
+| **B. Wire gaps** | Done: asking the user mid-turn (`request_user_input` and the `needs_input` event), the `context_usage`, `speed` and `session_created` events, deleting a session, and a `--stdio` session kept on disk in the Python agent's own files (`--history-file`, `--session-kind`), which the terminal app lists and reopens with either agent (`/sessions`, `--resume`, `/context`), and `/skills` listing on stdio. Adding a skill from a link moved to batch E. Undo of a turn's file changes is done too: gaiacpp keeps them in gaiapy's snapshot format. With workspace mode (batch L) gaiacpp reports contract 2.35, the same as gaiapy. Batch done | Why the apps still gate features to gaiapy. Ends with the two contract versions equal |
+| **C. Data** | Done: `browse_directory`, `tree` and `file_info`; `find_files` and `search_file_content` are `file_search` in gaiacpp, which matches names and text. The scratchpad tables (`create_table`, `insert_data`, `query_data`, `list_tables`, `drop_table`) keep the Python agent's file and table prefix, so both programs see the same tables. `download_file` saves a file from a public link, never over an existing file, and asks every time. `analyze_data_file` computes the same summary, group, spending and trend figures as the Python tool from a CSV, TSV or `.xlsx` file. Batch done | gaiacpp's `file_info` reads no PDF page count. Its `query_data` returns rows as JSON, 500 at most, runs on a read-only connection and stops after 20 seconds |
+| **D. Documents** | Done: `query_specific_file`, `search_indexed_chunks`, `rag_status`, `dump_document`, `summarize_document` (the agent gained a model call outside the conversation for it) and `add_watch_directory` (changes are picked up before each search, with no background thread). Search by meaning has its switch: `--embedding-model auto` uses GAIA's embedder where it is already downloaded. Scanned PDF pages are read by the vision model when a document is indexed (pictures in fax, JBIG2 or JPEG 2000 form are reported as not read). Still owed: making `auto` the default, which waits on the document evals (section 8) | Closes "keyword-only document search" |
+| **E. Skills** | Done: `search_skill_hub`, `install_skill`, `remove_skill` (signed skills only; the model can never approve an unsigned skill or a dangerous permission). Done too: the built-in `document-extract` skill with its two tools (list every item in a document, save the list). Done too: naming the skill that fits each request, and loading it before the turn when asked for (`GAIA_SKILL_AUTOLOAD`). `capture_skill` and `/skills add <link>` moved to batch J: a captured skill is judged by the Python skill audit, and a second copy of that audit in C++ would drift, so the tool host serves them | The commands exist; this gives them to the model |
+| **F. Media** | Speech, dictation, transcript tools, video transcription, music and sound effects (music, sound effects, text to speech, dictation, speaker labels, transcript analysis, subtitle export and transcription of files and links done; voice separation next) | Calls to Lemonade endpoints |
+| **H. Mail and calendar** | The read-only mail tools; calendar and sending through the tool host | **Blocked on a private security review** of how a token reaches the tool. No design is written here on purpose |
+| **I. Running Python** | Done: `run_python`, its job runner and the write scan on code the agent runs, all served by the tool host (section 4.3). A run that Stop or the time limit kills marks the turn's undo incomplete rather than listing what it wrote | Uses the tool host's interpreter |
+| **J. Tool host** | Done: the host itself, and the own tools of the guides, calculators, log-triage, office-docs, report-from-sources and rss-digest skills. Done too: `capture_skill`, judged by the Python skill audit; and the terminal app's `/skills add <link>`, gaiapy's preview-then-confirm flow, now one copy that both harnesses call; and the slide-decks skill, whose figure check gets the chat's user messages and tool results from gaiacpp; and the live browser's headless tools, where gaiacpp asks the host before each call whether it needs the user's OK. Done too: the browser-pane skill, whose tools the browser builtin serves for a chat open in GAIA desktop, with the person-only approvals gaiapy keeps for a script in the page and a new dev server. Done too: installed apps, where the daemon and the terminal app name the installed `gaia-agent`, whose binary runs the host as Python does | Section 4.3 |
+| **K. Developer mode** | The eight engineering tools and `--developer-mode` | |
+| **L. Sandbox** | Done: workspace mode on `--stdio` (`--workspace`, the `workspace` control) and on the sidecar (`/sessions/{id}/workspace`, `/query`'s `workspace_folders`). Edits in the folders run unasked; a shell command that starts there runs unasked in the Python agent's bubblewrap sandbox, which the tool host builds and settles (section 4.3), so its rules stay one copy | Linux only, as on gaiapy. Without a tool host (the terminal app today) commands ask and the status says so (`no_toolhost`) |
+| **M. Run options** | Done: hybrid local and cloud routing, the same classifier, policies and `hybrid_*` settings, on the sidecar, `--stdio` and `-p` | `--attempts` is a loop in the `gaia` command around whole runs, not a harness feature |
+| **N. Memory upkeep** | Saving facts from a finished turn, folding old chats into summaries, settling contradictions, how-to recall, task lessons, skills written from repeated work. Inferred insights stay with the app. All done except in a one-shot `-p` run | Section 4.5: gaiacpp schedules, the tool host runs gaiapy's own code |
+
+History compaction is already in gaiacpp.
+
+### 5.2 Proposed retirements
+
+Each is a proposal until a maintainer approves it; until then it counts as owed.
+
+| What | Why |
+|---|---|
+| `fetch_webpage`, `execute_python_file`, `list_files`, `search_directory`, `get_file_info`, `bookmark`, `list_recent_files` | Duplicates or tools already marked for deletion in [core-tools-to-skills](https://github.com/amd/gaia/blob/main/docs/plans/core-tools-to-skills.md) |
+| `evaluate_retrieval`, the REPL's RAG debug commands | Developer diagnostics. `gaia eval retrieval` keeps them |
+| `search_documentation` | Needs an outside runtime; `web_search` covers the use |
+| `get_generation_history` | No eval or skill uses it |
+| `remember_skill_lesson` | Replaced by gaiacpp's skill suggestions, which a person reviews |
+| The Claude provider inside the agent | gaiacpp reaches cloud models through Lemonade. Evals keep their own client |
+| Tool profiles and bundles | The feature tier and on-demand tools replace them |
+
+## 6. Phases
+
+Each phase is a set of pull requests that leave `main` working. No phase deletes
+anything until the phase before it has shipped in a release.
+
+### 6.1 Phase 0: guard rails
+
+- This plan, the ledger and its checks. **Done.**
+- **gaiacpp eval baselines** from the Strix Halo pool, for every model in the default
+  ladder and the NPU model. Until they exist nothing can show a port kept quality.
+- **A gaiacpp build for every platform that has a Python agent today**, or a written
+  decision to drop it: Intel Macs, Linux on Arm, Windows on Arm.
+
+### 6.2 Phase 1: callers move
+
+The client lands first (**done**), then each caller moves behind its own tests. Both
+harnesses keep working throughout.
+
+| Caller | Moves to |
+|---|---|
+| Agent UI chat, warm-up, scheduled prompts, goal ticks, memory upkeep callbacks, the skills router | The daemon's gaiacpp |
+| The messaging bridges (Slack, Discord) | Done in part: they run the chosen agent, so `gaiacpp --stdio` by default, with the flags and environment the daemon gives its own (`native_launch.py`). Still a child of the bridge, not the daemon's gaiacpp |
+| TUI seed agent, daemon sidecar spawn, `gaia init` | gaiacpp only |
+| `gaia chat` | Done: gaiacpp's own interactive session, or `gaiacpp -p` for `--query`, with the documents, folders and approvals it had. The flags only the Python agent has (statistics, prompt display, chunk sizes) are a usage error that names `--harness gaiapy`, and go with it |
+| `gaia -p --harness gaiapy`, `--attempts`, the developer-mode coder | The client |
+| `gaia api` | gaiacpp's own OpenAI-compatible server |
+| Eval runners: tasks, bench, retrieval, tool cost, SWE-bench | The client |
+| The `gaia.agent` entry point, `gaia-agent` and `gaiapy` commands | Stay as names. The commands run gaiacpp with the same arguments; the entry point is removed with one release of notice |
+| The npm package, the download server's agent listing, the website's download picker | gaiacpp builds only |
+| The test suite's pin of the default harness to gaiapy | Removed; tests name the harness they need |
+
+### 6.3 Phase 2: ports
+
+Batches A to N, each a pull request with unit, contract, adversarial and real-model
+tests on gaiacpp, and its ledger rows flipped. The apps stop gating a feature to gaiapy
+in the same change that ports it.
+
+**They land in pieces, oldest first.** The ports so far were written on one branch
+([#10563](https://github.com/amd/gaia/pull/10563)), which is too large to review or to
+keep current with `main`. It is the source the pull requests below are cut from, and is
+never merged itself. Each starts from `main` once the one it builds on has landed, and
+no new batch starts while three are waiting for review.
+
+| # | Pull request | Builds on |
+|---|---|---|
+| 1 | This plan, the ledger, the Python client and the small tools (batch A) | |
+| 2 | Wire events, asking the user, sessions on disk, the TUI's session list (batch B) | 1 |
+| 3 | Files, scratchpad tables, downloads and data analysis (batch C) | 1 |
+| 4 | Documents (batch D) | 1 |
+| 5 | Skills from a chat, and listing every item in a document (batch E) | 4 |
+| 6 | Speech, dictation and transcripts (batch F) | 1 |
+| 7 | The tool host, skill tools, `run_python`, undo and cards (batches I, J) | 2 |
+| 8 | The live browser and the desktop browser pane | 7 |
+| 9 | Workspace mode, and the tool host in installed apps (batch L) | 7 |
+| 10 | Hybrid routing (batch M) | 2 |
+| 11 | Memory upkeep (batch N) | 7 |
+
+**Open pull requests that port the same thing.** One copy lands, and which one is a
+maintainer's call. Until then the row below is not started again on this branch.
+
+| Feature | Also in | Difference that matters |
+|---|---|---|
+| Read aloud and dictation | [#10131](https://github.com/amd/gaia/pull/10131) | Adds the same files. This branch also has transcripts |
+| Scanned PDF pages | [#10122](https://github.com/amd/gaia/pull/10122) | The same rule for which pages are read |
+| Desktop browser pane | [#9571](https://github.com/amd/gaia/pull/9571) | Native C++; here the tool host runs gaiapy's tools |
+| Search by meaning | [#9295](https://github.com/amd/gaia/pull/9295) | Also covers memories, which must be embedded only on a local server |
+| Mail and calendar (batch H) | [#9221](https://github.com/amd/gaia/pull/9221), [#9280](https://github.com/amd/gaia/pull/9280), [#9282](https://github.com/amd/gaia/pull/9282) | Not built here; batch H is these three |
+| Undo, Python runs and the context meter | [#9305](https://github.com/amd/gaia/pull/9305) | Too far behind `main` to merge as it stands |
+| A Python package over gaiacpp | [#9050](https://github.com/amd/gaia/pull/9050), [#9051](https://github.com/amd/gaia/pull/9051) | For other programs, with no GAIA tools; section 4.2 |
+
+### 6.4 Phase 3: converge
+
+- gaiacpp is the only row in the harness table. A saved `flagship_agent: gaiapy` loads,
+  runs gaiacpp, and the apps say once that the agent program changed.
+- Setup, Settings and the TUI lose the agent-program picker and every "use
+  Full-featured instead" path. A gaiacpp that fails to start is re-downloaded.
+- The daemon supervises gaiacpp only. `gaia init` stops installing the Python agent.
+
+**Gate, all of it:**
+
+1. The ledger's phase is `converge` and its test passes.
+2. A full eval sweep on gaiacpp, compared **scenario by scenario with gaiapy's result
+   under the same judge model**, for every ladder model and the NPU model. A scenario
+   gaiapy passes and gaiacpp fails is a regression to fix or to accept in writing.
+   Comparing gaiacpp only with its own baseline would hide what was lost.
+3. The setup journey from a clean PC on Windows, Linux and macOS.
+
+### 6.5 Phase 4: delete
+
+- The Python agent: `agent.py`, `chat_agent.py`, `server.py`, `stdio.py` and the rest
+  of `gaiapy/`. Its tests move to gaiacpp or go.
+- The frozen-agent pipeline: the build and release workflows, RC assets, installer
+  payloads, the npm launcher's Python path.
+- Tool mixins under `src/gaia/agents/tools/` that only the flagship used and no SDK
+  user needs.
+- gaiapy's eval baselines and the harness option in the eval lanes.
+- Every doc that describes two programs: `CLAUDE.md`, the guides, the CLI reference,
+  the wire-protocol page's notes on the Python agent, the in-app help.
+
+## 7. What can go wrong
+
+| Risk | How the plan handles it |
+|---|---|
+| A feature is lost without anyone deciding to lose it | The ledger checks in section 5 fail on anything with no outcome |
+| A behaviour with no tool is forgotten | Batch N names each one; a row marked done must point at real code |
+| Quality drops unseen | The gate compares with gaiapy per scenario, on every model |
+| The prompt grows with each port and small models get worse | Ports land on demand (4.4) |
+| A platform is stranded | Phase 0 builds it or drops it in writing |
+| An old `config.json` names gaiapy | It loads and runs gaiacpp, with a one-time notice |
+| Third-party code imports `gaiapy.agent.GaiaAgent` | The name raises an error naming the client call and the SDK base class. One release of notice first |
+| A port passes on a mock and fails on a real model | Every port runs on the real binary with a real model before its row flips |
+| Mail tokens reach somewhere they should not | Batch H does not start without the security review |
+| The tool host grows back into a second agent | Its two rules in 4.3; only memory upkeep calls a model |
+| The port branch falls too far behind `main` to merge | It lands in the pieces in 6.3, and no new batch starts while three wait |
+| Two pull requests port the same feature | The table in 6.3; open pull requests are searched before a batch starts |
+
+## 8. What this plan cannot do alone
+
+These need a person or hardware this plan does not control. Each blocks the phase named.
+
+| Needed | Blocks |
+|---|---|
+| gaiacpp baselines from the Strix Halo pool | Phase 3 |
+| gaiacpp builds for the three extra platforms, or a decision to drop them | Phase 3 |
+| A maintainer's yes on each retirement in 5.2 | Phase 3 |
+| A private security review of the mail and calendar token path | Batch H |
+| A maintainer's pick where two pull requests port the same feature (6.3) | That batch |
+| The document evals on gaiacpp with `--embedding-model auto`, before it becomes the default | Batch D |
+
+## 9. Done means
+
+1. `git grep -l "PYTHON_HARNESS\|flagship_agent"` finds only the config migration and
+   its test.
+2. The `gaiapy` package imports nothing from `gaia.agents`.
+3. No workflow builds or publishes a Python agent binary.
+4. The ledger's phase is `delete` and it has no owed rows.
+5. The Phase 3 gate passed on the release that shipped the convergence.

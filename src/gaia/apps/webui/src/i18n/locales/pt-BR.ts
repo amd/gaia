@@ -1767,6 +1767,7 @@ const messages: Messages = {
     'perm.commandsAsk.unsupportedOs': 'Os comandos ainda perguntam: o GAIA ainda não tem uma sandbox para eles neste sistema operacional.',
     'perm.commandsAsk.notInstalled': 'Os comandos ainda perguntam: instale o bubblewrap para executá-los na sandbox sem perguntar.',
     'perm.commandsAsk.blocked': 'Os comandos ainda perguntam: este PC não permite a sandbox em que eles rodariam.',
+    'perm.commandsAsk.noToolhost': 'Os comandos ainda perguntam: esta instalação do GAIA não tem o Python da sandbox em que eles rodariam.',
     'perm.fullPendingNote': 'O acesso total começa a partir da próxima etapa. A pergunta que já está aguardando ainda precisa da sua resposta.',
     'perm.auto': 'Automático',
     'perm.autoNote': 'O trabalho de rotina é executado. O GAIA pergunta antes de qualquer coisa que possa causar danos duradouros, sair das pastas desta conversa ou ir além do que você pediu.',

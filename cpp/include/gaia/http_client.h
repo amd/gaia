@@ -214,6 +214,14 @@ public:
     HttpResponse get(const std::string& path, const HttpHeaders& headers = {},
                      int timeoutSec = 0, int connectTimeoutSec = 0);
 
+    /// GET `path` and hand each body chunk of a 2xx answer to `onChunk` as it arrives, so a
+    /// large file never sits in memory. `onChunk` returning false stops the read and completes
+    /// normally. With HttpClientConfig::returnRedirects a 3xx comes back (Location in headers)
+    /// with its body unread by `onChunk`; any other non-2xx throws with its body buffered.
+    /// @throws HttpError on connection failure, timeout, or a non-2xx status
+    HttpResponse getStreaming(const std::string& path, HttpChunkCallback onChunk, const HttpHeaders& headers = {},
+                              int timeoutSec = 0, int connectTimeoutSec = 0);
+
     /// POST `body` to `path`. Content-Type defaults to "application/json"
     /// unless `headers` supplies one.
     /// @throws HttpError on connection failure, timeout, or non-2xx status

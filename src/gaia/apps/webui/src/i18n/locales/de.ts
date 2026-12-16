@@ -1761,6 +1761,7 @@ const messages: Messages = {
     'perm.commandsAsk.unsupportedOs': 'Befehle werden weiterhin gefragt: GAIA hat auf diesem Betriebssystem noch keine Sandbox dafür.',
     'perm.commandsAsk.notInstalled': 'Befehle werden weiterhin gefragt: Installiere bubblewrap, um sie ohne Nachfrage in der Sandbox auszuführen.',
     'perm.commandsAsk.blocked': 'Befehle werden weiterhin gefragt: Dieser PC erlaubt die Sandbox, in der sie laufen würden, nicht.',
+    'perm.commandsAsk.noToolhost': 'Befehle werden weiterhin gefragt: Dieser GAIA-Installation fehlt das Python für die Sandbox, in der sie laufen würden.',
     'perm.fullPendingNote': 'Vollzugriff gilt ab dem nächsten Schritt. Die bereits wartende Frage braucht trotzdem deine Antwort.',
     'offline.text': 'Offline: Das Internet ist für diesen Chat aus, daher sucht GAIA nicht im Web und öffnet keine Seiten.',
     'offline.error': 'Konnte nicht eingeschaltet werden: {error}',

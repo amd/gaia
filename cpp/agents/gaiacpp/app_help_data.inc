@@ -1790,7 +1790,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 Export a chat \342\200\272 Sessions and the command line",
-     "Sessions let you organize conversations by topic. They sync between the CLI (`gaia chat`) and the Agent UI \342\200\224 start in one, pick up in the other. Export any session as Markdown or JSON from the session menu.",
+     "Sessions let you organize conversations by topic. The command line keeps its own: a `gaia chat` conversation does not appear in the app, nor an app chat in `gaia chat`. Export any session as Markdown or JSON from the session menu.",
      "",
      ""},
     {"agent_ui",
@@ -2307,15 +2307,12 @@ constexpr SectionEntry kSections[] = {
          "first; Workspace covers the folders listed in the session panel and follows\n"
          "you as you add or remove them.\n"
          "\n"
-         "Workspace needs the **Full-featured** agent. With **Fast and light** in use it\n"
-         "isn't listed; switch agents in **Settings \342\206\222 Agent & model** to use it.\n"
-         "\n"
          "Workspace and Auto stop different questions. Auto asks the chat's model about\n"
          "each action, wherever it reaches, and stops before risky ones. Workspace asks\n"
          "no model: inside the chat's folders the sandbox, not a check, keeps commands\n"
          "from writing anywhere else, and everything outside them asks as in Ask.",
      "",
-     "settings.model"},
+     ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Workspace \342\200\272 What Workspace allows, blocks and needs",
      "- **File edits** in those folders run without asking, as under Accept edits in\n"
@@ -2362,10 +2359,10 @@ constexpr SectionEntry kSections[] = {
          "A Hub-installed GAIA, which runs as its own process, takes Workspace from\n"
          "agent contract 2.35. The chat's folders travel with each message, so the\n"
          "first command of a reply is already covered, and a folder you add while a\n"
-         "reply is running reaches it from its next tool. An older agent, and the native\n"
-         "(C++) agent, don't have Workspace yet: the shield refuses it and says how to\n"
-         "get it (update GAIA, or switch to the Python agent in **Settings \342\206\222 Agent &\n"
-         "model**).",
+         "reply is running reaches it from its next tool. An older agent doesn't have\n"
+         "Workspace: the shield refuses it and says to update GAIA. The native (C++)\n"
+         "agent builds its sandbox with GAIA's Python; where this install has none,\n"
+         "commands ask, and the shield says so.",
      "",
      ""},
     {"agent_ui",
@@ -4732,13 +4729,13 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
-     "On `gaiacpp`, the native agent, `/sessions` and `/skills`\n"
-         "are not available yet. They drop out of `/help` and the palette\n"
-         "too, and typing one answers with a line that names the Python agent\n"
-         "(`/agent gaiapy` switches to it). Every other command works on both programs.\n"
-         "On `gaiacpp`, `/context` and the status-bar meter show only what Lemonade\n"
-         "counted: they fill after the first model call Lemonade counts, and stay empty on\n"
-         "another model server.\n"
+     "Every command works on both programs. On `gaiacpp`, the native agent,\n"
+         "`/workspace` lets file edits in the folder run without asking, but shell\n"
+         "commands still ask: the terminal app doesn't give gaiacpp the Python its\n"
+         "sandbox is built with yet, and the status line says so.\n"
+         "On `gaiacpp`, `/context` and the status-bar meter show Lemonade's own count after\n"
+         "each model call it counts, and GAIA's estimate of what the next message will find\n"
+         "after each turn, on any model server.\n"
          "\n"
          "With the GAIA agent, a line that starts with `/` and one word is read as a command and is\n"
          "never sent to the model. If it is not a command or an installed skill, the answer\n"
@@ -4983,8 +4980,7 @@ constexpr SectionEntry kSections[] = {
          "needs agent contract 2.35 (`gaia agent install gaia` updates an older one; the\n"
          "TUI says so). The folder goes with each message, so a reply's first command is\n"
          "already covered. That connection has no `accept edits` step, so `Shift+Tab`\n"
-         "goes ask \342\206\222 workspace \342\206\222 full access. `gaiacpp`, the Fast and light agent,\n"
-         "doesn't have workspace mode yet: `/workspace` names Full-featured instead.",
+         "goes ask \342\206\222 workspace \342\206\222 full access.",
      "",
      ""},
     {"tui",
@@ -5154,7 +5150,7 @@ constexpr SectionEntry kSections[] = {
          "scheduled runs. Sessions are kept by the GAIA agent the TUI starts itself,\n"
          "under `~/.gaia/tui/history/`. When the agent is an installed binary that runs\n"
          "through the background service instead, it doesn't keep them yet: `/sessions`\n"
-         "and `--resume` say so rather than showing an empty list. `gaiacpp`, the Fast and light agent, doesn't keep sessions yet either: `--resume` with it stops and names Full-featured to use instead, and so does `/sessions`.",
+         "and `--resume` say so rather than showing an empty list. Both agent programs keep sessions in the same files, so a session started with one reopens with the other. A `gaiacpp` from before it kept sessions still chats, but `--resume` and reopening from `/sessions` stop and say it needs updating.",
      "",
      ""},
     {"tui",
@@ -5163,8 +5159,7 @@ constexpr SectionEntry kSections[] = {
          "`gaia-agent`, which is Full-featured. The terminal installers and the one-line installers put `gaiacpp` next\n"
          "to `gaia-cli` on Windows x64, Linux x64 and Apple silicon, alongside `gaia-agent`. The\n"
          "terminal UI runs `gaiacpp` unless you choose `gaia-agent`, the same default as the Agent UI;\n"
-         "on a PC with no `gaiacpp` build it runs `gaia-agent`. `gaiacpp` has no Claude provider and\n"
-         "keeps no sessions yet, so for `--use-claude` or `--resume` choose Full-featured first\n"
+         "on a PC with no `gaiacpp` build it runs `gaia-agent`. `gaiacpp` has no Claude provider, so for `--use-claude` choose Full-featured first\n"
          "(`/agent gaiapy`, or `--agent-program gaiapy` for one launch). `gaiacpp` is looked for in `~/.gaia/bin`\n"
          "(where GAIA downloads it), next to `gaia-cli`, on your PATH, then in\n"
          "`~/.gaia/agents/gaia`. With `GAIA_HOME` set, both `~/.gaia` folders are looked for\n"
@@ -5214,9 +5209,8 @@ constexpr SectionEntry kSections[] = {
          "reached, `/agent gaiacpp` says which and changes nothing. A `gaiacpp` that fails\n"
          "its checksum check is offered as a fresh download the same way.\n"
          "\n"
-         "`/agent gaiacpp` is refused in a session started with `--use-claude` and in one\n"
-         "reopened with `--resume` or `/sessions`, since `gaiacpp` has no Claude provider\n"
-         "and keeps no sessions the terminal UI can reopen.",
+         "`/agent gaiacpp` is refused in a session started with `--use-claude`, since\n"
+         "`gaiacpp` has no Claude provider.",
      "",
      "settings.model"},
     {"tui",

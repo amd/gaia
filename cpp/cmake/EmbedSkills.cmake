@@ -5,6 +5,8 @@
 # gaiacpp compiles in: every file inside each skill folder (directories with
 # SKILL.md) as a byte array, plus a SHA-256 digest of the pack.
 #
+# EXTRA_SKILLS, optional, lists more skill folders (separated by "|") to carry beside them.
+#
 #   cmake -DSKILLS_DIR=<repo>/hub/skills -DOUT=<build>/embedded_skills_data.cpp -P EmbedSkills.cmake
 
 if(NOT IS_DIRECTORY "${SKILLS_DIR}")
@@ -20,8 +22,25 @@ foreach(entry IN LISTS topEntries)
     if(IS_DIRECTORY "${SKILLS_DIR}/${entry}" AND EXISTS "${SKILLS_DIR}/${entry}/SKILL.md")
         file(GLOB_RECURSE skillFiles RELATIVE "${SKILLS_DIR}" "${SKILLS_DIR}/${entry}/*")
         list(APPEND files ${skillFiles})
+        set(base_${entry} "${SKILLS_DIR}")
     endif()
 endforeach()
+if(DEFINED EXTRA_SKILLS AND NOT "${EXTRA_SKILLS}" STREQUAL "")
+    string(REPLACE "|" ";" extraSkills "${EXTRA_SKILLS}")
+    foreach(extra IN LISTS extraSkills)
+        if(NOT EXISTS "${extra}/SKILL.md")
+            message(FATAL_ERROR "EmbedSkills: no SKILL.md in the extra skill folder ${extra}.")
+        endif()
+        get_filename_component(name "${extra}" NAME)
+        get_filename_component(parent "${extra}" DIRECTORY)
+        if(DEFINED base_${name})
+            message(FATAL_ERROR "EmbedSkills: the extra skill '${name}' is already a starter skill.")
+        endif()
+        file(GLOB_RECURSE skillFiles RELATIVE "${parent}" "${extra}/*")
+        list(APPEND files ${skillFiles})
+        set(base_${name} "${parent}")
+    endforeach()
+endif()
 list(SORT files)
 
 set(arrays "")
@@ -36,8 +55,10 @@ foreach(rel IN LISTS files)
     if(rel MATCHES "[\"\\\\]" OR rel MATCHES "(^|/)\\.\\.(/|$)")
         message(FATAL_ERROR "EmbedSkills: unsafe relative path '${rel}'.")
     endif()
-    file(READ "${SKILLS_DIR}/${rel}" hex HEX)
-    file(SHA256 "${SKILLS_DIR}/${rel}" sum)
+    string(REGEX REPLACE "/.*$" "" skillName "${rel}")
+    set(from "${base_${skillName}}/${rel}")
+    file(READ "${from}" hex HEX)
+    file(SHA256 "${from}" sum)
     string(LENGTH "${hex}" hexLength)
     math(EXPR size "${hexLength} / 2")
     if(size EQUAL 0)

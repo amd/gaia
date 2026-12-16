@@ -26,7 +26,7 @@ import { useSessionEnvironment } from '../../hooks/useSessionEnvironment';
 import { useTurnEnd } from '../../hooks/useTurnEnd';
 import { announcePermissionMode, usePermissionModeEvents } from '../../utils/permissionModeEvents';
 import { requestMobileAccess, useMobileAccessState } from '../../utils/mobileAccessEvents';
-import { MODES, pendingNoteKey, commandsAskNote, useOfferedModes } from '../PermissionModeChip';
+import { MODES, pendingNoteKey, commandsAskNote } from '../PermissionModeChip';
 import { formatWindow } from '../modelMeta';
 import { LocalStatusError } from '../LocalStatusError';
 import { PanelSection } from './PanelSection';
@@ -614,7 +614,6 @@ function Permission({ sessionId }: { sessionId: string }) {
     };
 
     const note = MODES.find((m) => m.mode === mode)?.note;
-    const offered = useOfferedModes(mode);
     return (
         <Row
             className="sp-row-permission"
@@ -639,7 +638,7 @@ function Permission({ sessionId }: { sessionId: string }) {
             )}
         >
             <RadioGroup className="sp-segmented" aria-label={t('env.permission')}>
-                {offered.map((m) => (
+                {MODES.map((m) => (
                     <button
                         key={m.mode}
                         type="button"

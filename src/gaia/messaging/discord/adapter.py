@@ -53,7 +53,7 @@ from gaia.messaging.bridge import (
     DECISION_DENY,
     AgentChannel,
     Turn,
-    resolve_agent_argv,
+    tool_failed,
     written_file_path,
 )
 from gaia.messaging.discord import github_watch, state
@@ -759,12 +759,11 @@ class DiscordAdapter:
 
     def start_agent(self) -> None:
         """Spawn the agent child. Called before the Gateway connects."""
-        argv = list(self._agent_argv or resolve_agent_argv())
-        if self.config.model:
-            argv += ["--model", self.config.model]
         self._channel = self._channel_factory(
             on_event=self._on_agent_event,
-            argv=argv,
+            argv=self._agent_argv,
+            model=self.config.model or None,
+            inbox=state.inbox_dir(),
             env=agent_env(),
             on_busy=self._on_busy,
             restart_hint=RESTART_HINT,
@@ -1694,9 +1693,7 @@ class DiscordAdapter:
         target.pending_upload = ""
         tool, target.last_tool = target.last_tool, ""
         data = event.get("data")
-        if isinstance(data, dict) and (
-            data.get("success") is False or data.get("status") == "error"
-        ):
+        if tool_failed(data):
             return
         if not raw and tool in PRODUCER_TOOLS and isinstance(data, dict):
             raw = next(

@@ -1057,3 +1057,15 @@ TEST(SkillHardening, AnAliasThatContainsItselfIsRefusedNotFollowed) {
     EXPECT_NE(errorFrom([] { gaia::parseSkill(frontmatter("name: ok\ndescription: d\nmetadata: &a {k: *a}\n")); }),
               "");
 }
+
+TEST(SkillMetadata, AToolThatAsksEveryTimeKeepsThatThroughARoundTrip) {
+    const gaia::SkillTool asks = gaia::SkillTool::fromJson(
+        gaia::SkillJson{{"name", "send_now"}, {"requires_confirmation", true}}, "mailer");
+    EXPECT_TRUE(asks.requiresConfirmation);
+    EXPECT_EQ(asks.toJson()["requires_confirmation"], true);
+    EXPECT_EQ(gaia::SkillTool::fromJson(asks.toJson(), "mailer"), asks);
+    const gaia::SkillTool quiet = gaia::SkillTool::fromJson(gaia::SkillJson{{"name", "peek"}}, "mailer");
+    EXPECT_FALSE(quiet.requiresConfirmation);
+    EXPECT_FALSE(quiet.toJson().contains("requires_confirmation"));
+    EXPECT_NE(asks, quiet);
+}

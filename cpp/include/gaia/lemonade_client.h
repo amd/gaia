@@ -302,6 +302,10 @@ public:
     std::string chatCompletions(const json& requestBody,
                                 int timeoutSec = LEMONADE_REQUEST_TIMEOUT);
 
+    /// @throws CloudDisabledError when Local only is on and a chat with `model` on this server
+    /// could reach the cloud, as chatCompletions() would refuse it.
+    void refuseUnderLocalOnly(const std::string& model);
+
     /// POST /chat/completions with "stream": true and invoke onToken for each
     /// delta token as it arrives. Returns the raw HTTP response bytes for
     /// fallback non-streaming parsing (e.g. when the server ignores "stream").

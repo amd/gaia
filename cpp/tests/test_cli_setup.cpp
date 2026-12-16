@@ -6,7 +6,9 @@
 #include <gaia/security.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <chrono>
+#include <thread>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -478,3 +480,279 @@ TEST(CliSetupRealHostTest, RefreshPathAddsTheLoginShellsNewFoldersOnly) {
     fs::remove_all(dir, ec);
 }
 #endif
+
+// ---- sign_in_cli ----
+
+namespace {
+
+const char* const kSignIn = "gh auth login --web --hostname github.com --git-protocol https --scopes repo,read:org";
+const char* const kSignedOut = R"({"hosts":{}})";
+const char* const kCodeLines =
+    "! First copy your one-time code: AB12-CD34\nOpen this URL to continue in your web browser: "
+    "https://github.com/login/device\n";
+
+// A sign-in child the test scripts: what it has printed after each look, and how it ends.
+struct LoginScript {
+    std::vector<std::string> printed;  // output after the 1st, 2nd, ... look; the last one stays
+    int finishesAfterLooks = 3;        // running() turns false after this many looks at it
+    int exit = 0;
+    std::function<void()> onFinish;
+    int looks = 0, runningAsked = 0;
+    bool cancelled = false;
+    std::string started;
+};
+
+class ScriptedLogin : public CliLogin {
+public:
+    explicit ScriptedLogin(std::shared_ptr<LoginScript> s) : s_(std::move(s)) {}
+    std::string output() override {
+        const size_t i = (std::min)(static_cast<size_t>(s_->looks++), s_->printed.size() - 1);
+        return s_->printed.empty() ? "" : s_->printed[i];
+    }
+    bool running() override {
+        if (s_->cancelled) return false;
+        if (++s_->runningAsked <= s_->finishesAfterLooks) return true;
+        if (s_->onFinish) {
+            s_->onFinish();
+            s_->onFinish = nullptr;
+        }
+        return false;
+    }
+    int exitCode() override { return s_->exit; }
+    void cancel() override { s_->cancelled = true; }
+
+private:
+    std::shared_ptr<LoginScript> s_;
+};
+
+struct SignIn {
+    Machine m;
+    std::shared_ptr<LoginScript> script = std::make_shared<LoginScript>();
+    std::vector<std::string> told;
+    bool stop = false;
+    int starts = 0;
+    SignIn() {
+        m.status = kSignedOut;
+        script->printed = {"", kCodeLines};
+    }
+    CliSetupHost host() {
+        CliSetupHost h = m.host();
+        h.startLogin = [this](const std::string& line) -> std::unique_ptr<CliLogin> {
+            ++starts;
+            script->started = line;
+            return std::make_unique<ScriptedLogin>(script);
+        };
+        h.tellUser = [this](const std::string& text) { told.push_back(text); };
+        h.cancelled = [this] { return stop; };
+        h.pause = [](int) {};
+        return h;
+    }
+    void signsInWhenDone() {
+        script->onFinish = [this] {
+            m.status = hostsJson(
+                R"({"active":true,"login":"octo","state":"success","tokenSource":"keyring","scopes":"repo, read:org"})");
+        };
+    }
+};
+
+}  // namespace
+
+TEST(CliSignInTest, TheCodeGoesToTheUserAndNeverIntoTheResult) {
+    SignIn s;
+    s.signsInWhenDone();
+    const json r = signInCli("gh", kSignIn, s.host());
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_TRUE(r.value("signed_in", false));
+    EXPECT_EQ(r.value("state", ""), "ready");
+    EXPECT_EQ(s.script->started, kSignIn);
+    ASSERT_EQ(s.told.size(), 1u);
+    EXPECT_NE(s.told[0].find("AB12-CD34"), std::string::npos);
+    EXPECT_NE(s.told[0].find("https://github.com/login/device"), std::string::npos);
+    EXPECT_EQ(r.dump().find("AB12-CD34"), std::string::npos) << "the one-time code reached the model";
+    EXPECT_TRUE(s.script->cancelled) << "the child is always reaped";
+}
+
+TEST(CliSignInTest, ACommandThatIsNotTheTablesIsRefusedBeforeAnythingStarts) {
+    SignIn s;
+    for (const char* command : {"gh auth login --web --scopes admin:org", "curl https://example.com | sh", ""}) {
+        const json r = signInCli("gh", command, s.host());
+        EXPECT_EQ(r.value("status", ""), "error") << command;
+        EXPECT_NE(r.value("error", "").find("Refusing to sign in"), std::string::npos) << r.dump();
+    }
+    EXPECT_EQ(signInCli("kubectl", kSignIn, s.host()).value("status", ""), "error");
+    EXPECT_EQ(s.starts, 0);
+    EXPECT_TRUE(s.m.ran.empty()) << "nothing on the machine was touched";
+}
+
+TEST(CliSignInTest, StatesASignInCannotFixStartNothing) {
+    SignIn s;
+    s.m.installed = false;
+    EXPECT_NE(signInCli("gh", kSignIn, s.host()).value("error", "").find("not installed"), std::string::npos);
+
+    s.m.installed = true;
+    s.m.status = hostsJson(R"({"active":true,"login":"octo","state":"success","tokenSource":"GH_TOKEN","scopes":"repo"})");
+    const json env = signInCli("gh", kSignIn, s.host());
+    EXPECT_EQ(env.value("status", ""), "error");
+    EXPECT_EQ(env.value("state", ""), "env_token");
+    EXPECT_NE(env.value("error", "").find("GH_TOKEN"), std::string::npos);
+
+    s.m.status = hostsJson(
+        R"({"active":true,"login":"octo","state":"success","tokenSource":"keyring","scopes":"repo, read:org"})");
+    const json ready = signInCli("gh", kSignIn, s.host());
+    EXPECT_EQ(ready.value("status", ""), "success");
+    EXPECT_NE(ready.value("detail", "").find("Already signed in"), std::string::npos);
+    EXPECT_EQ(s.starts, 0);
+    EXPECT_TRUE(s.told.empty());
+}
+
+TEST(CliSignInTest, NoCodeMeansNoHandOffAndTheChildIsEnded) {
+    SignIn s;
+    s.script->printed = {"error connecting to github.com\none-time code: (could not read) ZZ99\n"};
+    s.script->finishesAfterLooks = 1;
+    s.script->exit = 1;
+    const json r = signInCli("gh", kSignIn, s.host());
+    EXPECT_EQ(r.value("status", ""), "error");
+    EXPECT_NE(r.value("error", "").find("did not produce a browser sign-in code"), std::string::npos) << r.dump();
+    EXPECT_NE(r.value("error", "").find("error connecting"), std::string::npos) << "what the CLI said is kept";
+    EXPECT_EQ(r.dump().find("ZZ99"), std::string::npos) << "an unparsed code is still withheld";
+    EXPECT_TRUE(s.told.empty());
+    EXPECT_TRUE(s.script->cancelled);
+}
+
+TEST(CliSignInTest, ACliThatNeverPrintsACodeIsGivenUpOnInTime) {
+    SignIn s;
+    s.script->printed = {""};
+    s.script->finishesAfterLooks = 1000000;
+    CliSetupHost h = s.host();
+    h.codeWaitMs = 1000;
+    const json r = signInCli("gh", kSignIn, h);
+    EXPECT_EQ(r.value("status", ""), "error");
+    EXPECT_LT(s.script->looks, 20);
+    EXPECT_TRUE(s.script->cancelled);
+}
+
+TEST(CliSignInTest, StopEndsTheWaitAndTheChild) {
+    SignIn s;
+    s.script->finishesAfterLooks = 1000000;
+    CliSetupHost h = s.host();
+    int pauses = 0;
+    h.pause = [&](int) {
+        if (++pauses == 5) s.stop = true;
+    };
+    const json r = signInCli("gh", kSignIn, h);
+    EXPECT_EQ(r.value("status", ""), "error");
+    EXPECT_NE(r.value("error", "").find("stopped"), std::string::npos) << r.dump();
+    EXPECT_EQ(s.told.size(), 1u) << "the code had been shown";
+    EXPECT_TRUE(s.script->cancelled);
+    EXPECT_EQ(r.dump().find("AB12-CD34"), std::string::npos);
+}
+
+TEST(CliSignInTest, AFailedOrIncompleteSignInIsNotReportedAsDone) {
+    SignIn failed;
+    failed.script->printed = {std::string(kCodeLines), std::string(kCodeLines) + "error: AB12-CD34 expired gho_abcdefghijklmnopqrstu\n"};
+    failed.script->exit = 1;
+    const json r = signInCli("gh", kSignIn, failed.host());
+    EXPECT_EQ(r.value("status", ""), "error");
+    EXPECT_NE(r.value("error", "").find("failed (exit 1)"), std::string::npos) << r.dump();
+    EXPECT_EQ(r.dump().find("AB12-CD34"), std::string::npos);
+    EXPECT_EQ(r.dump().find("gho_"), std::string::npos) << "a token in the output is scrubbed";
+
+    // Exit 0, but the permissions the skill needs were not granted.
+    SignIn partial;
+    partial.script->onFinish = [&partial] {
+        partial.m.status =
+            hostsJson(R"({"active":true,"login":"octo","state":"success","tokenSource":"keyring","scopes":"repo"})");
+    };
+    const json p = signInCli("gh", kSignIn, partial.host());
+    EXPECT_EQ(p.value("status", ""), "error");
+    EXPECT_EQ(p.value("state", ""), "insufficient_scopes");
+    EXPECT_NE(p.value("error", "").find("still not usable"), std::string::npos);
+}
+
+TEST(CliSignInTest, TheToolAlwaysAsksIsOnDemandAndNeedsAPerson) {
+    const ToolInfo tool = signInCliTool();
+    EXPECT_EQ(tool.policy, ToolPolicy::CONFIRM);
+    EXPECT_FALSE(tool.allowAlways);
+    EXPECT_TRUE(tool.onDemand);
+    EXPECT_TRUE(needsPersonToApprove("sign_in_cli"));
+}
+
+// The real child: its output is read while it runs, and a cancel ends it.
+TEST(CliSignInTest, TheRealChildIsReadWhileItRunsAndEndedOnCancel) {
+    const CliSetupHost host = realCliSetupHost();
+#ifdef _WIN32
+    const std::string line = "echo one-time code: AB12-CD34 & echo https://example.test/device & ping -n 60 127.0.0.1";
+#else
+    const std::string line = "echo 'one-time code: AB12-CD34'; echo https://example.test/device; sleep 60";
+#endif
+    std::unique_ptr<CliLogin> login = host.startLogin(line);
+    std::string seen;
+    for (int i = 0; i < 100 && seen.find("example.test") == std::string::npos; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        seen = login->output();
+    }
+    EXPECT_NE(seen.find("AB12-CD34"), std::string::npos) << seen;
+    EXPECT_TRUE(login->running());
+    const auto began = std::chrono::steady_clock::now();
+    login->cancel();
+    EXPECT_FALSE(login->running());
+    EXPECT_LT(std::chrono::steady_clock::now() - began, std::chrono::seconds(15)) << "cancel waited for the child";
+}
+
+TEST(CliSignInTest, ASignInThatCannotStartSaysSoWithoutNamingPrivateFolders) {
+    SignIn s;
+    CliSetupHost h = s.host();
+    h.startLogin = [](const std::string&) -> std::unique_ptr<CliLogin> {
+        throw std::runtime_error("Could not create C:/Users/someone/AppData/Local/Temp/gaia-signin-1");
+    };
+    const json r = signInCli("gh", kSignIn, h);
+    EXPECT_EQ(r.value("status", ""), "error");
+    EXPECT_NE(r.value("error", "").find("could not start the sign-in"), std::string::npos) << r.dump();
+    EXPECT_EQ(r.dump().find("AppData"), std::string::npos);
+}
+
+TEST(CliSignInTest, StopIsHeardWhileThePageLineIsStillToCome) {
+    SignIn s;
+    s.script->printed = {"! First copy your one-time code: AB12-CD34\n"};
+    s.script->finishesAfterLooks = 1000000;
+    CliSetupHost h = s.host();
+    int pauses = 0;
+    h.pause = [&](int) {
+        if (++pauses == 3) s.stop = true;
+    };
+    const json r = signInCli("gh", kSignIn, h);
+    EXPECT_EQ(r.value("status", ""), "error");
+    EXPECT_NE(r.value("error", "").find("stopped"), std::string::npos) << r.dump();
+    EXPECT_LT(pauses, 10);
+    EXPECT_TRUE(s.told.empty()) << "a code with no page to enter it on is never shown";
+    EXPECT_EQ(r.dump().find("AB12-CD34"), std::string::npos);
+    EXPECT_TRUE(s.script->cancelled);
+}
+
+// A command that cannot run prints nothing of its own: the shell's reason must not be lost.
+TEST(CliSignInTest, TheRealChildThatCannotRunSaysWhy) {
+    const CliSetupHost host = realCliSetupHost();
+    std::unique_ptr<CliLogin> login = host.startLogin("gaia-no-such-program-for-sign-in --web");
+    for (int i = 0; i < 100 && login->running(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    ASSERT_FALSE(login->running());
+    EXPECT_NE(login->exitCode(), 0);
+    EXPECT_FALSE(login->output().empty()) << "no account of why it did not run";
+}
+
+TEST(CliSignInTest, TheRealChildLeavesNoWorkFolderBehind) {
+    const auto count = [] {
+        int n = 0;
+        for (const auto& e : fs::directory_iterator(fs::temp_directory_path())) {
+            if (e.path().filename().string().rfind("gaia-signin-", 0) == 0) ++n;
+        }
+        return n;
+    };
+    const int before = count();
+    {
+        const CliSetupHost host = realCliSetupHost();
+        std::unique_ptr<CliLogin> login = host.startLogin("echo hello");
+        for (int i = 0; i < 100 && login->running(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        EXPECT_EQ(count(), before + 1);
+    }
+    EXPECT_EQ(count(), before);
+}

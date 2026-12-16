@@ -38,6 +38,8 @@ const std::map<std::string, std::pair<std::string, std::string>>& builtinKeys() 
 }
 
 [[noreturn]] void fail(const std::string& msg) { throw SkillError(msg + " See " + kDocs); }
+// The bundle carries a signature that does not hold.
+[[noreturn]] void failVerification(const std::string& msg) { throw SkillVerificationError(msg + " See " + kDocs); }
 
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
 std::string sha256Hex(const std::string& data) {
@@ -206,7 +208,7 @@ SkillSignature verifySkillBundle(const std::string& directory, const std::string
         fail(sigPath.string() + " is not signature format v1; upgrade gaiacpp to install it.");
     }
     if (rec.value("name", "") != name || rec.value("version", "") != version) {
-        fail("Signature in " + sigPath.string() + " is for '" + rec.value("name", "") + "' " +
+        failVerification("Signature in " + sigPath.string() + " is for '" + rec.value("name", "") + "' " +
              rec.value("version", "") + ", but the bundle is '" + name + "' " + version +
              ". A signature does not transfer between skills or versions.");
     }
@@ -220,11 +222,11 @@ SkillSignature verifySkillBundle(const std::string& directory, const std::string
     const std::string signature = unb64(rec.value("signature", json()), sigPath.string() + ": signature");
     const std::string actualId = sha256Hex(publicKey).substr(0, 32);
     if (rec.value("key_id", "") != actualId) {
-        fail(sigPath.string() + " claims key id " + rec.value("key_id", "") +
+        failVerification(sigPath.string() + " claims key id " + rec.value("key_id", "") +
              " but its public key hashes to " + actualId + ".");
     }
     if (!ed25519Verify(publicKey, signature, skillSigningPayload(name, version, signedDigests))) {
-        fail("The signature in " + sigPath.string() +
+        failVerification("The signature in " + sigPath.string() +
              " does not verify. The bundle was modified after signing, or the signature is "
              "forged; refusing to install.");
     }
@@ -241,7 +243,7 @@ SkillSignature verifySkillBundle(const std::string& directory, const std::string
     if (!mismatched.empty()) {
         std::string list;
         for (size_t i = 0; i < mismatched.size() && i < 8; ++i) list += (i ? ", " : "") + mismatched[i];
-        fail("Bundle contents don't match the signed digest list in " + sigPath.string() + ": " +
+        failVerification("Bundle contents don't match the signed digest list in " + sigPath.string() + ": " +
              list + ". The bundle was modified after signing; refusing to install.");
     }
     SkillSignature out;

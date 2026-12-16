@@ -311,3 +311,128 @@ TEST(WaitForConditionTest, AnExportedProgramNameDoesNotLetAWaitGoOnline) {
     }
 }
 #endif
+
+TEST(SleepToolTest, WaitsTheTimeAskedAndSaysHowLong) {
+    ToolInfo sleep = sleepTool([] { return false; });
+    const auto t0 = std::chrono::steady_clock::now();
+    json r = sleep.callback(json{{"seconds", 0.6}, {"reason", "rate limit"}});
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(r["reason"], "rate limit");
+    EXPECT_GE(r["slept_seconds"].get<double>(), 0.55);
+    EXPECT_GE(took, 0.55);
+    EXPECT_LT(took, 3.0);
+}
+
+TEST(SleepToolTest, StopEndsTheWaitWithinAMoment) {
+    std::atomic<bool> stop{false};
+    ToolInfo sleep = sleepTool([&] { return stop.load(); });
+    std::thread stopper([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        stop = true;
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    json r = sleep.callback(json{{"seconds", 120}});
+    stopper.join();
+    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 3.0);
+    EXPECT_EQ(r["status"], "cancelled");
+    EXPECT_EQ(r["cancelled"], true);
+    EXPECT_EQ(r["requested_seconds"], 120);
+    EXPECT_LT(r["slept_seconds"].get<double>(), 3.0);
+}
+
+TEST(SleepToolTest, AStopAlreadyAskedForWaitsNothing) {
+    ToolInfo sleep = sleepTool([] { return true; });
+    const auto t0 = std::chrono::steady_clock::now();
+    json r = sleep.callback(json{{"seconds", 60}});
+    EXPECT_EQ(r["status"], "cancelled");
+    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 1.0);
+}
+
+TEST(SleepToolTest, RefusesWaitsItCannotMakeWithoutWaiting) {
+    ToolInfo sleep = sleepTool([] { return false; });
+    const json bad[] = {
+        json{{"seconds", 0}},
+        json{{"seconds", -5}},
+        json{{"seconds", 301}},
+        json{{"seconds", 1e12}},
+        json{{"seconds", "soon"}},
+        json{{"seconds", nullptr}},
+        json::object(),
+    };
+    for (const json& args : bad) {
+        const auto t0 = std::chrono::steady_clock::now();
+        json r = sleep.callback(args);
+        EXPECT_EQ(r.value("status", ""), "error") << args.dump();
+        EXPECT_EQ(r.value("executed", true), false) << args.dump();
+        EXPECT_NE(r.value("error", "").find("nothing was waited"), std::string::npos) << args.dump();
+        EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 1.0) << args.dump();
+    }
+    json tooLong = sleep.callback(json{{"seconds", 301}});
+    EXPECT_NE(tooLong["error"].get<std::string>().find("do not chain sleep calls"), std::string::npos);
+}
+
+TEST(SleepToolTest, TheLongestAllowedWaitIsAccepted) {
+    // Stopped at once: only that 300 passes the checks is under test.
+    ToolInfo sleep = sleepTool([] { return true; });
+    EXPECT_EQ(sleep.callback(json{{"seconds", kSleepMaxSeconds}})["status"], "cancelled");
+}
+
+TEST(SleepToolTest, TheGaiaAgentHasItOnDemandAndNeverAsksToRunIt) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    ASSERT_TRUE(agent.tools().hasTool("sleep"));
+    EXPECT_FALSE(agent.tools().isListed("sleep")) << "not in the prompt until it is looked for";
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    json r = agent.toolRegistry().executeTool("sleep", json{{"seconds", "0.2"}});
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(asked, 0);
+    EXPECT_TRUE(agent.tools().isListed("sleep")) << "called by name: listed from here on";
+}
+
+TEST(SleepToolTest, AWaitCutShortSaysItWasNotTheWholeWait) {
+    ToolInfo sleep = sleepTool([] { return false; });
+    json r = sleep.callback(json{{"seconds", 0.2}, {"requested_seconds", 120}});
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("requested_seconds", 0.0), 120.0);
+    EXPECT_NE(r.value("message", "").find("less than asked"), std::string::npos) << r.dump();
+    json whole = sleep.callback(json{{"seconds", 0.2}});
+    EXPECT_FALSE(whole.contains("requested_seconds")) << whole.dump();
+}
+
+// Small models send numbers as text; the cut must read them, or a sleep outlives the turn.
+TEST(SleepToolTest, TheTurnsTimeLimitCutsAWaitSentAsTextToo) {
+    for (const json& seconds : {json(300), json("300")}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(json{{"choices",
+                                json::array({{{"message",
+                                               {{"role", "assistant"},
+                                                {"content", nullptr},
+                                                {"tool_calls",
+                                                 json::array({{{"id", "c1"},
+                                                               {"type", "function"},
+                                                               {"function",
+                                                                {{"name", "sleep"},
+                                                                 {"arguments", json{{"seconds", seconds}}.dump()}}}}})}}}}})}}
+                              .dump());
+        mock.pushResponse(
+            json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", "Waited."}}}}})}}.dump());
+        AgentConfig cfg = cfgFor(mock);
+        cfg.timeLimitSec = 6;
+        GaiaAgent agent(cfg, optionsFor(w));
+        const auto t0 = std::chrono::steady_clock::now();
+        agent.processQuery("wait for the rate limit");
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        EXPECT_LT(took, 30.0) << "slept past a 6 second limit with seconds=" << seconds.dump();
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 2u) << seconds.dump();
+        EXPECT_NE(bodies[1].find("requested_seconds"), std::string::npos)
+            << "the model is not told the wait was cut: " << seconds.dump();
+    }
+}

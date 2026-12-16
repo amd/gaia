@@ -1,0 +1,447 @@
+{
+  "speakable": [
+    [
+      "Growth was 3.5 percent and 12.75 the year before.",
+      "Growth was 3 point 5 percent and 12 point 7 5 the year before."
+    ],
+    [
+      "It cost $237.50, then $12.00, then $0.05.",
+      "It cost 237 dollars and 50 cents, then 12 dollars, then 0 dollars and 5 cents."
+    ],
+    [
+      "Revenue hit $4.2 billion; costs were $900 million.",
+      "Revenue hit 4 point 2 billion dollars; costs were 900 million dollars."
+    ],
+    [
+      "See p. 14, pp. 20–22 and No. 7 in Fig. 3.",
+      "See page 14, pages 20 to 22 and number 7 in Figure 3."
+    ],
+    [
+      "Sales rose 4%.[1] Costs fell 2%,[12] and margins held².",
+      "Sales rose 4%. Costs fell 2%, and margins held."
+    ],
+    [
+      "Sales rose sharply.3 The rest held; see p.4 Then stop.",
+      "Sales rose sharply. The rest held; see page 4 Then stop."
+    ],
+    [
+      "Upgrade to v2.4.1 at 10.0.0.1 by 12.05.2026.",
+      "Upgrade to version 2 point 4 point 1 at 10 dot 0 dot 0 dot 1 by 12.05.2026."
+    ],
+    [
+      "Meet Aug 4, Sept 9 or Dec. 1.",
+      "Meet August 4, September 9 or December 1."
+    ],
+    [
+      "Add 1/2 a cup, 3/4 of the rest, not 11/2.",
+      "Add one half a cup, three quarters of the rest, not 11/2."
+    ],
+    [
+      "It is 3x faster and 4 × 5 is 20, ~30 total.",
+      "It is 3 times faster and 4 times 5 is 20, about 30 total."
+    ],
+    [
+      "Ticket #42 & item&co #A; e.g. this, i.e. that, cats vs. dogs.",
+      "Ticket number 42 and item&co #A; for example, this, that is, that, cats versus dogs."
+    ],
+    [
+      "Visit https://example.com/a or http://x.org today.",
+      "Visit example.com/a or x.org today."
+    ],
+    [
+      "Version 1.2.3.4.5 and IP 192.168.1.1 and 3.14159.",
+      "Version 1 point 2 point 3 point 4 point 5 and IP 192 dot 168 dot 1 dot 1 and 3 point 1 4 1 5 9."
+    ],
+    [
+      "A  wide\t\tgap   here.",
+      "A wide gap here."
+    ],
+    [
+      "Prices fell 3%.[2] Then rose.",
+      "Prices fell 3%. Then rose."
+    ],
+    [
+      "Numbers 1,234.56 and 1.2.3 and 10–12 and 2020—2026.",
+      "Numbers 1,234 point 5 6 and 1 point 2 point 3 and 10 to 12 and 2020 to 2026."
+    ]
+  ],
+  "plain_blocks": [
+    [
+      "[Page 1]\nQuarterly Review\nThe team shipped the new\nbuild on time and under bud-\nget.\n\nNext Steps\nWe will hire two engineers.\n1",
+      [
+        [
+          "Quarterly Review",
+          true
+        ],
+        [
+          "The team shipped the new build on time and under budget.",
+          false
+        ],
+        [
+          "Next Steps",
+          true
+        ],
+        [
+          "We will hire two engineers.",
+          false
+        ]
+      ]
+    ],
+    [
+      "[Page 1]\nThe results were\n[Page 2]\nbetter than planned.",
+      [
+        [
+          "The results were better than planned.",
+          false
+        ]
+      ]
+    ],
+    [
+      "Totals follow.\n120\n130\n145\n160\nThat is all.",
+      [
+        [
+          "Totals follow.",
+          false
+        ],
+        [
+          "120, 130, 145, 160.",
+          false
+        ],
+        [
+          "That is all.",
+          false
+        ]
+      ]
+    ],
+    [
+      "• First point here.\n- Second point here.\n– Third point.",
+      [
+        [
+          "First point here. Second point here. Third point.",
+          false
+        ]
+      ]
+    ],
+    [
+      "[Page 3]\nRegion\nNorth\nSouth\nEast\nWest\nThe end of the list.\n3",
+      [
+        [
+          "Region, North, South, East, West.",
+          false
+        ],
+        [
+          "The end of the list.",
+          false
+        ]
+      ]
+    ],
+    [
+      "[Sheet: Budget]\nItem Cost\nRent 1200\nFood 300",
+      [
+        [
+          "Sheet: Budget.",
+          false
+        ],
+        [
+          "Item Cost",
+          true
+        ],
+        [
+          "Rent 1200",
+          true
+        ],
+        [
+          "Food 300",
+          true
+        ]
+      ]
+    ],
+    [
+      "Intro text without an ending\n\nnext part continues here.",
+      [
+        [
+          "Intro text without an ending next part continues here.",
+          false
+        ]
+      ]
+    ],
+    [
+      "[Page 2]\n2\nTitle Line\nBody text follows here.",
+      [
+        [
+          "Title Line",
+          true
+        ],
+        [
+          "Body text follows here.",
+          false
+        ]
+      ]
+    ],
+    [
+      "[Page 4]\nBody text here.\nPage 4 of 10",
+      [
+        [
+          "Body text here.",
+          false
+        ]
+      ]
+    ],
+    [
+      "Emissions were CO₂-\nneutral by 2030.",
+      [
+        [
+          "Emissions were CO₂- neutral by 2030.",
+          false
+        ]
+      ]
+    ],
+    [
+      "[Page 0]\nCover\n[Page 1]\nFirst page body text.",
+      [
+        [
+          "Cover",
+          true
+        ],
+        [
+          "First page body text.",
+          false
+        ]
+      ]
+    ]
+  ],
+  "markdown_blocks": [
+    [
+      "# Plan *for* Q3\n\nRead the **full** [report](https://x.example/r).\n\n- One item\n2. Two item\n---\nDone `now`.",
+      [
+        [
+          "Plan for Q3",
+          true
+        ],
+        [
+          "Read the full report.",
+          false
+        ],
+        [
+          "One item",
+          false
+        ],
+        [
+          "Two item",
+          false
+        ],
+        [
+          "Done now.",
+          false
+        ]
+      ]
+    ],
+    [
+      "## C#\n### Heading ###\nPlain ~~struck~~ __under__ text\nwrapped line.\n\n* star item\n+ plus item",
+      [
+        [
+          "C",
+          true
+        ],
+        [
+          "Heading",
+          true
+        ],
+        [
+          "Plain struck under text wrapped line.",
+          false
+        ],
+        [
+          "star item",
+          false
+        ],
+        [
+          "plus item",
+          false
+        ]
+      ]
+    ],
+    [
+      "![chart](c.png) shows growth.\n\n1) first\n10. tenth",
+      [
+        [
+          "chart shows growth.",
+          false
+        ],
+        [
+          "first",
+          false
+        ],
+        [
+          "tenth",
+          false
+        ]
+      ]
+    ],
+    [
+      "\t# Indented title\nBody.",
+      [
+        [
+          "Indented title",
+          true
+        ],
+        [
+          "Body.",
+          false
+        ]
+      ]
+    ]
+  ],
+  "listening_reasons": [
+    [
+      "The meeting went well.",
+      []
+    ],
+    [
+      "Region | Q1 | Q2 | Q3\nNorth | 120 | 130 | 145\nSouth | 98 | 101 | 110",
+      [
+        "tables"
+      ]
+    ],
+    [
+      "Sales rose 4%.[1] The rest held.",
+      [
+        "footnotes"
+      ]
+    ],
+    [
+      "Sales rose sharply.3 The rest held.",
+      [
+        "footnotes"
+      ]
+    ],
+    [
+      "See p.3 For details.",
+      []
+    ],
+    [
+      "Details at https://example.com or mail a.b@example.org.",
+      [
+        "web or email addresses"
+      ]
+    ],
+    [
+      "Order part QX-4471-B or INV-00123 before Friday.",
+      [
+        "reference codes"
+      ]
+    ],
+    [
+      "COVID-19 and A-1 are ordinary words.",
+      []
+    ],
+    [
+      "Figure 3 shows the trend.\nTable 2 lists it.",
+      [
+        "tables",
+        "charts or figures"
+      ]
+    ],
+    [
+      "* Note: this is a footnote.",
+      [
+        "footnotes"
+      ]
+    ],
+    [
+      "Revenue grew 12%.3\nThe board approved it.",
+      [
+        "footnotes"
+      ]
+    ],
+    [
+      "As shown in\nTable\n3 below.",
+      [
+        "tables"
+      ]
+    ]
+  ],
+  "figures": [
+    [
+      "13,100 and thirteen thousand one hundred",
+      [
+        "13100",
+        "13100"
+      ]
+    ],
+    [
+      "twenty-two, then two twenty",
+      [
+        "22",
+        "2",
+        "20"
+      ]
+    ],
+    [
+      "in twenty twenty-six and nineteen ninety",
+      [
+        "2026",
+        "1990"
+      ]
+    ],
+    [
+      "[Page 7]\nthe third item, 007",
+      [
+        "3",
+        "7"
+      ]
+    ],
+    [
+      "three hundred and five, and five",
+      [
+        "305",
+        "5"
+      ]
+    ],
+    [
+      "two million three hundred thousand and forty",
+      [
+        "2300040"
+      ]
+    ],
+    [
+      "1,2,3 and 12,345,678",
+      [
+        "123",
+        "12345678"
+      ]
+    ]
+  ],
+  "figure_differences": [
+    [
+      "[Page 12]\nRevenue was 13,100 in FY26 and 10k units.",
+      "Revenue was thirteen thousand one hundred in 2026 and 10000 units.",
+      [
+        [],
+        []
+      ]
+    ],
+    [
+      "[Page 12]\nRevenue was 13,100 in FY26 and 10k units.",
+      "Revenue was 13,100 in 2026, 14,000 planned, and 10000 units.",
+      [
+        [
+          "14000"
+        ],
+        []
+      ]
+    ]
+  ],
+  "select_pages": [
+    [
+      "[Page 0]\nCover\n[Page 1]\nOne.\n[Page 2]\nTwo.\n[Page 3]\nThree.",
+      "2 – 3",
+      "[Page 2]\nTwo.\n\n[Page 3]\nThree."
+    ],
+    [
+      "[Page 1]\nOne.\n[Page 2]\nTwo.",
+      " 2 ",
+      "[Page 2]\nTwo."
+    ]
+  ]
+}

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/file_tools.h"
+#include "gaia/file_snapshots.h"
 
 #include "path_utils.h"
 #include "settings.h"
@@ -1796,6 +1797,12 @@ json FileIOTools::doFileWrite(const json& args) {
             tracker.forget(path);
         }
 
+        try {
+            beforeChange(path, "file_write");
+        } catch (const SnapshotError& e) {
+            return json{{"error", e.what()}};
+        }
+
         // Create parent directories if needed
         const fs::path filePath = fs::u8path(path);
         if (filePath.has_parent_path()) {
@@ -1990,6 +1997,11 @@ json FileIOTools::doFileEdit(const json& args) {
         }
         const int replacements = 1;
 
+        try {
+            beforeChange(path, "file_edit");
+        } catch (const SnapshotError& e) {
+            return json{{"error", e.what()}};
+        }
         const std::string writeError = replaceFileContents(path, content);
         if (!writeError.empty()) return json{{"error", writeError}};
 

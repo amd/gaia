@@ -78,6 +78,8 @@ func commandsAskText(code string) string {
 		return "install bubblewrap (for example sudo apt install bubblewrap) to run them in the sandbox without asking"
 	case "blocked":
 		return "this PC doesn't allow the sandbox they would run in (unprivileged user namespaces may be off)"
+	case "no_toolhost":
+		return "this GAIA install has no Python for the sandbox they would run in, so GAIA asks before each one"
 	default:
 		return code
 	}

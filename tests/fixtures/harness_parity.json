@@ -1,0 +1,1039 @@
+{
+  "comment": "What happens to each thing gaiapy does as gaiacpp becomes the only harness. Plan: docs/plans/harness-convergence.mdx. Checked by tests/unit/test_harness_parity.py. Outcomes: ported (gaiacpp has it under the same name), twin (under the name in 'gaiacpp'), port (owed, in the plan's batch), host (the app around the agent does it), retire (removed on purpose; 'approved' links the maintainer's yes, required before the converge phase). A port row with via=toolhost is served by the Python tool host gaiacpp starts, not rebuilt in C++. A ported feature names 'evidence': text the test finds in gaiacpp's source. Phases: ports, converge (nothing owed, every retirement approved), delete.",
+  "phase": "ports",
+  "contract": {
+    "gaiapy": "2.35",
+    "gaiacpp": "2.35"
+  },
+  "tools": {
+    "add_watch_directory": {
+      "outcome": "ported",
+      "note": "Indexes every supported file in the folder, not only PDFs, and picks up changes before each document search instead of from a background watcher. The watch lasts for the session."
+    },
+    "analyze_data_file": {
+      "outcome": "ported",
+      "note": "Same figures as the Python tool on the same file. gaiacpp reads .xlsx, not .xls; reads the common typed date forms, not everything dateutil guesses; and takes a path, not an attached file's bare name."
+    },
+    "analyze_image": {
+      "outcome": "ported"
+    },
+    "analyze_transcript": {
+      "outcome": "ported",
+      "batch": "F",
+      "note": "Sections are read one after another, never in parallel, and without a JSON response format."
+    },
+    "answer_question_about_image": {
+      "outcome": "twin",
+      "gaiacpp": "analyze_image"
+    },
+    "app_help": {
+      "outcome": "ported",
+      "note": "Native, with the app guides compiled into gaiacpp; the Agent UI card is the same."
+    },
+    "bookmark": {
+      "outcome": "retire",
+      "reason": "Marked for deletion in docs/plans/core-tools-to-skills.md."
+    },
+    "browse_directory": {
+      "outcome": "ported"
+    },
+    "browser_back": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
+    },
+    "browser_click": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
+    },
+    "browser_find": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
+    },
+    "browser_login": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
+    },
+    "browser_open": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
+    },
+    "browser_sessions": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
+    },
+    "browser_snapshot": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
+    },
+    "browser_type": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "note": "The tool host's browser builtin; gaiacpp asks it before each call whether the call needs the user's OK."
+    },
+    "capture_skill": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "note": "Served by GAIA's Python tool host (--builtin skills), so the skill audit that decides whether a captured skill is blocked stays one copy. Every capture asks, with no \"always\"; a link is refused while the web or the internet is off; a skill whose hub install failed verification this session can't be captured."
+    },
+    "check_cli_setup": {
+      "outcome": "ported"
+    },
+    "check_mailbox_access": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "clear_code_index": {
+      "outcome": "ported"
+    },
+    "create_table": {
+      "outcome": "ported"
+    },
+    "dictate_document": {
+      "outcome": "ported",
+      "note": "Never replaces an existing file at output_path; text and the listening rewrite count bytes where gaiapy counts characters. Rules checked case by case against gaiapy in tests/fixtures/dictation_parity.json."
+    },
+    "download_file": {
+      "outcome": "ported",
+      "note": "gaiacpp saves into the working folder by default, not ~/Downloads, and asks before every download."
+    },
+    "drop_table": {
+      "outcome": "ported"
+    },
+    "dump_document": {
+      "outcome": "ported",
+      "note": "Writes <name>_extracted.md in the working folder by default, asks first and never replaces a file; the Python tool defaults to its cache folder."
+    },
+    "edit_file": {
+      "outcome": "twin",
+      "gaiacpp": "file_edit"
+    },
+    "evaluate_retrieval": {
+      "outcome": "retire",
+      "reason": "A retrieval diagnostic for developers, not an agent feature; gaia eval retrieval keeps it."
+    },
+    "execute_python_file": {
+      "outcome": "retire",
+      "reason": "A duplicate of another tool, marked for deletion in docs/plans/core-tools-to-skills.md.",
+      "covered_by": "run_python"
+    },
+    "export_transcript": {
+      "outcome": "ported",
+      "note": "Reads and writes gaiapy's <transcript>.timing.json; output checked case by case against gaiapy in tests/fixtures/transcript_parity.json."
+    },
+    "fetch_page": {
+      "outcome": "twin",
+      "gaiacpp": "web_fetch"
+    },
+    "fetch_webpage": {
+      "outcome": "retire",
+      "reason": "A duplicate of another tool, marked for deletion in docs/plans/core-tools-to-skills.md.",
+      "covered_by": "web_fetch"
+    },
+    "file_info": {
+      "outcome": "ported"
+    },
+    "find_files": {
+      "outcome": "twin",
+      "gaiacpp": "file_search"
+    },
+    "forget": {
+      "outcome": "ported"
+    },
+    "forget_everything": {
+      "outcome": "ported"
+    },
+    "generate_image": {
+      "outcome": "ported"
+    },
+    "generate_music": {
+      "outcome": "ported",
+      "note": "A file made is not recorded for undo, as gaiacpp's generate_image isn't, and no model-slot lease is taken."
+    },
+    "generate_sound_effect": {
+      "outcome": "ported"
+    },
+    "get_file_info": {
+      "outcome": "retire",
+      "reason": "A duplicate of another tool, marked for deletion in docs/plans/core-tools-to-skills.md.",
+      "covered_by": "file_info"
+    },
+    "get_generation_history": {
+      "outcome": "retire",
+      "reason": "No eval or skill uses it; generated images are files the agent can list."
+    },
+    "get_index_status": {
+      "outcome": "ported"
+    },
+    "get_shell_state": {
+      "outcome": "ported"
+    },
+    "get_system_info": {
+      "outcome": "ported"
+    },
+    "get_thread": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "index_codebase": {
+      "outcome": "ported"
+    },
+    "index_directory": {
+      "outcome": "twin",
+      "gaiacpp": "index_document"
+    },
+    "index_document": {
+      "outcome": "ported"
+    },
+    "insert_data": {
+      "outcome": "ported"
+    },
+    "install_cli": {
+      "outcome": "ported"
+    },
+    "install_skill": {
+      "outcome": "ported",
+      "note": "Installs an exact version or the newest; a version range is refused."
+    },
+    "list_audio_generation_models": {
+      "outcome": "ported"
+    },
+    "list_connected_mailboxes": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "list_files": {
+      "outcome": "retire",
+      "reason": "A duplicate of another tool, marked for deletion in docs/plans/core-tools-to-skills.md.",
+      "covered_by": "file_search"
+    },
+    "list_inbox": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "list_indexed_documents": {
+      "outcome": "ported"
+    },
+    "list_mail_folders": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "list_recent_files": {
+      "outcome": "retire",
+      "reason": "Marked for deletion in docs/plans/core-tools-to-skills.md."
+    },
+    "list_sd_models": {
+      "outcome": "ported"
+    },
+    "list_skills": {
+      "outcome": "ported"
+    },
+    "list_tables": {
+      "outcome": "ported"
+    },
+    "list_waiting_on_you": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "list_windows": {
+      "outcome": "ported"
+    },
+    "load_skill": {
+      "outcome": "ported"
+    },
+    "notify_desktop": {
+      "outcome": "ported"
+    },
+    "open_url": {
+      "outcome": "ported"
+    },
+    "query_data": {
+      "outcome": "ported"
+    },
+    "query_documents": {
+      "outcome": "ported"
+    },
+    "query_specific_file": {
+      "outcome": "ported"
+    },
+    "rag_status": {
+      "outcome": "ported",
+      "note": "Reports files, passages, types, size and how search works; no watched folders until those are ported."
+    },
+    "read_clipboard": {
+      "outcome": "ported"
+    },
+    "read_email": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "read_file": {
+      "outcome": "twin",
+      "gaiacpp": "file_read"
+    },
+    "read_tool_output": {
+      "outcome": "ported"
+    },
+    "recall": {
+      "outcome": "ported"
+    },
+    "refine_transcript": {
+      "outcome": "ported",
+      "note": "Same turns, prompts and name rules as gaiapy, checked in tests/fixtures/transcript_parity.json."
+    },
+    "remember": {
+      "outcome": "ported"
+    },
+    "remember_skill_lesson": {
+      "outcome": "retire",
+      "reason": "Replaced by gaiacpp's skill learning (off unless switched on), whose suggestions a person reviews before they apply."
+    },
+    "remove_skill": {
+      "outcome": "ported"
+    },
+    "request_user_input": {
+      "outcome": "ported"
+    },
+    "reset_shell_session": {
+      "outcome": "ported"
+    },
+    "run_python": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "note": "Served by GAIA's Python tool host (--builtin python), so the check before a snippet runs and the folder guard inside it stay one copy. Not yet: running a loaded skill's own script by path (the host isn't sent the skills' folders), and showing a saved script's text on the approval card, so a script changed after it was approved isn't caught."
+    },
+    "run_shell_command": {
+      "outcome": "twin",
+      "gaiacpp": "bash_execute"
+    },
+    "search_code_index": {
+      "outcome": "twin",
+      "gaiacpp": "search_code"
+    },
+    "search_directory": {
+      "outcome": "retire",
+      "reason": "A duplicate of another tool, marked for deletion in docs/plans/core-tools-to-skills.md.",
+      "covered_by": "file_search"
+    },
+    "search_documentation": {
+      "outcome": "retire",
+      "reason": "Needs npx and an outside documentation service; web_search covers the use.",
+      "covered_by": "web_search"
+    },
+    "search_email": {
+      "outcome": "port",
+      "batch": "H"
+    },
+    "search_file": {
+      "outcome": "twin",
+      "gaiacpp": "file_search"
+    },
+    "search_file_content": {
+      "outcome": "twin",
+      "gaiacpp": "file_search",
+      "note": "file_search takes content_pattern, a case-sensitive substring, and returns each matching line with its number; it has no ignore-case switch and no context lines."
+    },
+    "search_indexed_chunks": {
+      "outcome": "ported",
+      "note": "Matches text ignoring case; the Python tool also folds digit and vowel-mark variants."
+    },
+    "search_past_conversations": {
+      "outcome": "ported"
+    },
+    "search_skill_hub": {
+      "outcome": "ported"
+    },
+    "search_tools": {
+      "outcome": "ported"
+    },
+    "search_web": {
+      "outcome": "twin",
+      "gaiacpp": "web_search"
+    },
+    "set_loop_state": {
+      "outcome": "ported"
+    },
+    "set_reasoning_effort": {
+      "outcome": "ported"
+    },
+    "sign_in_cli": {
+      "outcome": "ported"
+    },
+    "skill_status": {
+      "outcome": "ported"
+    },
+    "sleep": {
+      "outcome": "ported"
+    },
+    "summarize_document": {
+      "outcome": "ported",
+      "note": "Same styles, prompts, section limits and partial results. A section is also capped to what the model's current window holds."
+    },
+    "take_screenshot": {
+      "outcome": "ported"
+    },
+    "text_to_speech": {
+      "outcome": "ported",
+      "note": "Never replaces an existing file at output_path, where gaiapy overwrites it after a snapshot; withheld on macOS as in gaiapy."
+    },
+    "transcribe_media": {
+      "outcome": "ported",
+      "batch": "F",
+      "note": "Files and links: decode with ffmpeg, the speech model downloaded once, 40-minute chunks kept on disk, repeated lines re-decoded; a video page through yt-dlp, a direct media link through the screened downloader, kept 14 days. Still owed: separating voices (a transcript has speaker labels only when the user says one person speaks)."
+    },
+    "tree": {
+      "outcome": "ported"
+    },
+    "unload_skill": {
+      "outcome": "ported"
+    },
+    "update_memory": {
+      "outcome": "ported"
+    },
+    "wait_for_condition": {
+      "outcome": "ported"
+    },
+    "write_clipboard": {
+      "outcome": "ported"
+    },
+    "write_file": {
+      "outcome": "twin",
+      "gaiacpp": "file_write"
+    }
+  },
+  "skill_tools": {
+    "add_slide": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "browser_batch": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_dialog": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_eval": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_logs": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_press": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_screenshot": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_tabs": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "browser_viewport": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "build_deck": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "build_deck_from_markdown": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "cancel_calendar_event": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "calendar",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "chart_into_workbook": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "report-from-sources"
+    },
+    "check_calendar_availability": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "calendar",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "create_calendar_event": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "calendar",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "create_draft": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "deck_outline_from_markdown": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "dev_server": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "browser-pane"
+    },
+    "discard_draft": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "export_slide_image": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "fetch_rss": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "rss-digest"
+    },
+    "forward_message": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "inventory_data_files": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "report-from-sources"
+    },
+    "list_blueprints": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "list_calendar_events": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "calendar",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "list_drafts": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "outline_from_blueprint": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "reply_to_message": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "send_draft": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "send_now": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "series_from_workbook": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "report-from-sources"
+    },
+    "show_checklist": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "guides"
+    },
+    "show_how_to": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "guides"
+    },
+    "show_itinerary": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "guides"
+    },
+    "show_loan_calculator": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "calculators"
+    },
+    "show_recipe": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "guides"
+    },
+    "show_tip_calculator": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "calculators"
+    },
+    "show_workout": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "guides"
+    },
+    "triage_logs": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "log-triage"
+    },
+    "update_calendar_event": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "calendar",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "update_deck_prefs": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "update_draft": {
+      "outcome": "port",
+      "batch": "J",
+      "via": "toolhost",
+      "skill": "send-email",
+      "needs_signoff": "Reaches the user's mail or calendar: the token path needs a private security review first."
+    },
+    "update_slide": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "verify_deck": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "slide-decks"
+    },
+    "verify_document": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "office-docs"
+    },
+    "verify_workbook": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "skill": "office-docs"
+    }
+  },
+  "developer_tools": {
+    "append_engineering_context": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "approve_engineering_code": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "engineering_status": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "gaia_fix_status": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "open_engineering_app": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "revoke_engineering_context": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "share_engineering_context": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "start_gaia_fix": {
+      "outcome": "port",
+      "batch": "K"
+    }
+  },
+  "features": {
+    "cards drawn from tool results (render)": {
+      "outcome": "ported",
+      "note": "Guide, calculator and media cards, over the sidecar and stdio. The mail table card waits for batch H.",
+      "evidence": {
+        "file": "cpp/src/render_cards.cpp",
+        "text": "renderCardFor"
+      }
+    },
+    "undo of a turn's file changes (changes_turn_id)": {
+      "outcome": "ported",
+      "note": "Same snapshot format, so the Agent UI's undo restores either agent's turns. A shell command that may write, a gated MCP tool, and what a skill's tool notes mark the turn's undo incomplete, as on gaiapy.",
+      "evidence": {
+        "file": "cpp/src/file_snapshots.cpp",
+        "text": "TurnRecorder::finish"
+      }
+    },
+    "a chat's turns handed over by the app (turns_complete)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/sidecar.cpp",
+        "text": "turns_complete"
+      }
+    },
+    "system facts in the prompt (system_context)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/gaia_agent.cpp",
+        "text": "GaiaAgent::systemContext"
+      }
+    },
+    "history compaction": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/src/history_summary.cpp",
+        "text": "summar"
+      }
+    },
+    "asking the user mid-turn (needs_input event)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/sidecar.cpp",
+        "text": "\"needs_input\""
+      }
+    },
+    "context_usage event": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/sidecar.cpp",
+        "text": "live[\"type\"] = \"context_usage\""
+      }
+    },
+    "speed event": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/sidecar.cpp",
+        "text": "{\"type\", \"speed\"}"
+      }
+    },
+    "session_created event": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/sidecar.cpp",
+        "text": "terminal[\"session_created\"] = true"
+      }
+    },
+    "/skills on stdio (list)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/stdio_server.cpp",
+        "text": "StdioServer::runSkillsCommand"
+      }
+    },
+    "/skills add <link> on stdio": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "note": "One copy, gaia.skills.link_command: gaiapy calls it, and gaiacpp's terminal server reaches it through the tool host (--builtin skill_link), never offered to the model. The host lives for the chat, so a preview's pin is there for the confirm.",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/gaia_agent.cpp",
+        "text": "callBuiltin(\"skill_link\", \"skills_add\""
+      }
+    },
+    "stdio session index (/sessions, /context)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/session_files.cpp",
+        "text": "SessionIndex::turnStarted"
+      }
+    },
+    "document search with embeddings by default": {
+      "outcome": "port",
+      "batch": "D"
+    },
+    "reading scanned PDF pages with the vision model": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/src/document_index.cpp",
+        "text": "DocumentIndex::readPages"
+      },
+      "note": "A page with under 200 characters of its own text has its pictures read, at most 50 pages a document. Pictures stored as fax (CCITT), JBIG2 or JPEG 2000 are not decoded: those pages are listed as not read. Tables on a text page are not re-read by the vision model."
+    },
+    "auto-loading the matching skill": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/src/skill_suggester.cpp",
+        "text": "SkillSuggester::select"
+      },
+      "note": "Same floors, leads and wording. Hints need an embedding model, which gaiacpp sets only with --embedding-model until document embeddings are on by default. Auto-load is stricter: only a built-in, instructions-only skill loads unasked, where gaiapy also loads a hub install at a trusted tier. Text handed over to translate or reword is not set apart, so it can get a hint."
+    },
+    "bundled document-extract skill": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/src/document_items.cpp",
+        "text": "DocumentItems::extractPages"
+      },
+      "note": "The page reply is checked by gaiacpp rather than constrained by a schema sent to the model server. A source the request names but the model never extracts is not flagged; a failed extraction is."
+    },
+    "background Python jobs": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/gaia_agent.cpp",
+        "text": "GaiaAgent::wirePythonTool"
+      },
+      "note": "The tool host runs gaiapy's own job code. Stop and the time limit end the host's process group, so a run started by the script ends with it, and the turn's undo record is marked incomplete; the list of files a killed run wrote is not kept."
+    },
+    "the write scan on Python the agent runs (python_scope)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "src/gaia/toolhost/python_host.py",
+        "text": "class PythonHost"
+      },
+      "note": "The tool host runs gaiapy's own scan before each snippet, so it stays one copy."
+    },
+    "developer mode": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "workspace sandbox mode": {
+      "outcome": "ported",
+      "via": "toolhost",
+      "evidence": {
+        "file": "src/gaia/toolhost/fence_host.py",
+        "text": "class FenceHost"
+      },
+      "note": "gaiacpp runs the command; the tool host builds the sandbox and sets aside what it left, with the Python agent's own rules, so they stay one copy. Without a tool host (the terminal app today) commands ask, and the status says why (no_toolhost)."
+    },
+    "hybrid local/cloud routing": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/hybrid_router.cpp",
+        "text": "RouteDecision HybridRouter::decide("
+      },
+      "note": "The same router, labels, policies and settings, on the sidecar, --stdio and -p. The sidecar and -p report each turn's route; --stdio names the routed model in its status line, as gaiapy's does."
+    },
+    "memory: facts saved from a finished turn (extraction)": {
+      "outcome": "ported",
+      "batch": "N",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/memory_upkeep.cpp",
+        "text": "MemoryUpkeep::Outcome MemoryUpkeep::runNext("
+      },
+      "note": "gaiacpp queues each finished turn of a chat in the Agent UI or the terminal app and runs it while no chat is busy; the tool host's memory builtin keeps facts with gaiapy's own extraction and its guards. A new turn stops a running job, and the last turns are saved before exit."
+    },
+    "memory: old chats folded into summaries (consolidation)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/memory_upkeep.cpp",
+        "text": "MemoryUpkeep::Outcome MemoryUpkeep::runTidy("
+      },
+      "note": "Once a run of gaiacpp, after its first memory-on turn and its saves, while no chat is busy: the tool host's memory builtin runs gaiapy's own consolidation, then prunes old turns. A chat turn stops it and it runs again later; it waits while the chat model runs in the cloud, as gaiapy does."
+    },
+    "memory: contradicting facts settled (reconcile)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/memory_upkeep.cpp",
+        "text": "MemoryUpkeep::Outcome MemoryUpkeep::runTidy("
+      },
+      "note": "Runs first in the same pass as consolidation, with gaiapy's own reconcile code."
+    },
+    "memory: how-to recall of past tasks (procedural memory)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/agents/gaiacpp/memory_upkeep.cpp",
+        "text": "std::optional<json> MemoryUpkeep::recall("
+      },
+      "note": "The tool host runs gaiapy's own recall and outcome counting; gaiacpp puts the section in the turn's message and reports the person's approval answers. Not in a one-shot -p run yet."
+    },
+    "memory: errors to avoid and workspace lessons from tool calls": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "src/gaia/toolhost/memory_host.py",
+        "text": "def learn_from_calls(self, params: Dict[str, Any]) -> Dict[str, Any]:"
+      },
+      "note": "gaiapy runs these as each call returns; gaiacpp queues the turn's calls (even a turn too short to read for facts) and the tool host replays them through gaiapy's own hooks after the turn. Their effect is on later sessions, so the timing doesn't change it. A lesson outside a project is keyed to the chat's folder, not the host's."
+    },
+    "a turn's failed calls shown with each later failure (task_lessons)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "cpp/src/task_lessons.cpp",
+        "text": "std::optional<std::vector<std::string>> TaskLessons::record("
+      },
+      "note": "Per turn, in the agent loop, not memory: each failed call is a lesson, and a later failed result carries the list as task_lessons, as gaiapy's does."
+    },
+    "memory: insights inferred across chats (inferred_insights)": {
+      "outcome": "host",
+      "reason": "Runs only when the user asks, from gaia memory bootstrap --infer or the memory dashboard, never inside a turn: the app's job, not the agent's."
+    },
+    "skills written from repeated work (skill synthesis)": {
+      "outcome": "ported",
+      "evidence": {
+        "file": "src/gaia/toolhost/memory_host.py",
+        "text": "out[\"synthesized\"] = self._synthesize_skills()"
+      },
+      "note": "Runs in the same once-a-run pass as consolidation, with gaiapy's own synthesis over the tool calls gaiacpp logs. Recalling what it learns in a gaiacpp turn is the procedural-memory row, still to port."
+    },
+    "--attempts": {
+      "outcome": "host",
+      "reason": "A loop around whole runs: the gaia command runs gaiacpp N times and a combining turn. No harness needs it built in."
+    },
+    "OAuth sign-in and token custody": {
+      "outcome": "host",
+      "reason": "The daemon's custody broker holds tokens; the agent never stores one."
+    },
+    "scheduled prompts and goal ticks": {
+      "outcome": "host",
+      "reason": "The Agent UI backend and daemon start the turns; the agent only runs them."
+    },
+    "Claude provider inside the agent": {
+      "outcome": "retire",
+      "reason": "gaiacpp reaches cloud models through Lemonade; evals keep their own Claude client."
+    },
+    "tool profiles and bundles": {
+      "outcome": "retire",
+      "reason": "gaiacpp's feature tier, on-demand tools and search_tools replace them."
+    },
+    "interactive REPL RAG debug commands": {
+      "outcome": "retire",
+      "reason": "Developer diagnostics; gaia eval retrieval keeps them."
+    }
+  },
+  "routes": {
+    "GET /health": {
+      "outcome": "ported"
+    },
+    "GET /version": {
+      "outcome": "ported"
+    },
+    "GET /v1/gaia/version": {
+      "outcome": "ported"
+    },
+    "GET /v1/gaia/init": {
+      "outcome": "ported"
+    },
+    "GET /v1/gaia/memory": {
+      "outcome": "ported"
+    },
+    "GET /v1/gaia/skills": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/query": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/query/{run_id}/cancel": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/query/{run_id}/followup": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/query/{run_id}/respond": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/query/{run_id}/tool_decision": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/sessions/{session_id}/bypass": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/sessions/{session_id}/internet": {
+      "outcome": "ported"
+    },
+    "GET /v1/gaia/sessions/{session_id}/grants": {
+      "outcome": "ported"
+    },
+    "DELETE /v1/gaia/sessions/{session_id}/grants": {
+      "outcome": "ported"
+    },
+    "GET /v1/gaia/sessions/{session_id}/tools": {
+      "outcome": "ported"
+    },
+    "DELETE /v1/gaia/sessions/{session_id}": {
+      "outcome": "ported"
+    },
+    "POST /v1/gaia/sessions/{session_id}/workspace": {
+      "outcome": "ported"
+    }
+  },
+  "stdio_flags": {
+    "--accept-edits": {
+      "outcome": "ported"
+    },
+    "--claude-model": {
+      "outcome": "ported"
+    },
+    "--dev": {
+      "outcome": "ported"
+    },
+    "--full-access": {
+      "outcome": "ported"
+    },
+    "--model": {
+      "outcome": "ported"
+    },
+    "--use-claude": {
+      "outcome": "ported"
+    },
+    "--bypass-permissions": {
+      "outcome": "twin",
+      "gaiacpp": "--dangerously-skip-permissions"
+    },
+    "--json-events": {
+      "outcome": "twin",
+      "gaiacpp": "--stdio"
+    },
+    "--history-file": {
+      "outcome": "ported"
+    },
+    "--session-kind": {
+      "outcome": "ported"
+    },
+    "--developer-mode": {
+      "outcome": "port",
+      "batch": "K"
+    },
+    "--workspace": {
+      "outcome": "ported"
+    }
+  }
+}

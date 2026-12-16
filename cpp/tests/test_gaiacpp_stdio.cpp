@@ -31,9 +31,12 @@
 
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include <gaia/database.h>
+
 #include "../agents/gaiacpp/stdio_server.h"
 #include "gaia/memory_store.h"
 #include "gaia/process.h"
+#include "gaia/skill_tool_host.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
 #include "support/wait_until.h"
@@ -391,6 +394,8 @@ struct Start {
     NativeToolCalls nativeTools = NativeToolCalls::Always;
     std::string launchEffort;
     int unsetWindow = 0;
+    std::string historyFile;
+    std::string sessionKind;
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -454,6 +459,8 @@ protected:
         so.log = &log_;
         so.hostAlive = s.hostAlive;
         so.confirmTimeout = s.confirmTimeout;
+        so.historyFile = s.historyFile;
+        so.sessionKind = s.sessionKind;
         server_ = std::make_unique<StdioServer>(*agent_, in_, out_, so);
         thread_ = std::thread([this] {
             exitCode_ = server_->run();
@@ -611,7 +618,37 @@ TEST_F(GaiacppStdio, EachCallLemonadeCountedMovesTheContextMeter) {
             EXPECT_TRUE(e.contains(f.get<std::string>())) << f;
         }
     }
-    EXPECT_EQ(used, (std::vector<int>{1207, 1507}));
+    // Each call, then the turn's closing estimate with the last count as its load.
+    EXPECT_EQ(used, (std::vector<int>{1207, 1507, 1507}));
+}
+
+// The terminal app's context meter: sent after each turn, just before its last event.
+TEST_F(GaiacppStdio, EachTurnEndsWithWhatTheNextMessageWillFindInTheWindow) {
+    mock_.pushResponse(answer("One."));
+    mock_.pushResponse(answer("Two."));
+    start();
+    ask("first question");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    ask("second question");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    std::vector<json> meters;
+    const auto all = events();
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (all[i].value("type", "") != "context_usage") continue;
+        meters.push_back(all[i]);
+        ASSERT_LT(i + 1, all.size());
+        EXPECT_EQ(all[i + 1].value("type", ""), "final") << "the meter comes just before the turn's last event";
+    }
+    ASSERT_EQ(meters.size(), 2u);
+    const json wire = wireFixture();
+    for (const auto& f : wire["events"]["context_usage"]["fields"]) {
+        EXPECT_TRUE(meters[0].contains(f.get<std::string>())) << f;
+    }
+    EXPECT_EQ(meters[0]["turns_in_view"], 1) << meters[0].dump();
+    EXPECT_EQ(meters[1]["turns_in_view"], 2);
+    EXPECT_GT(meters[1]["history"].get<long>(), meters[0]["history"].get<long>());
+    EXPECT_GT(meters[0]["window"].get<long>(), 0);
+    expectCanonical(all);
 }
 
 TEST_F(GaiacppStdio, AToolTurnReportsCallThenResultThenFinal) {
@@ -1601,24 +1638,154 @@ TEST_F(GaiacppStdio, AcceptEditsCoversEditsInTheFolderButNotHiddenOnes) {
     EXPECT_FALSE(fs::exists(work_ / "made"));
 }
 
-// Workspace mode is the Python agent's (its commands run in an OS sandbox).
-// gaiacpp knows the verb so the shared contract holds, but changes nothing.
-TEST_F(GaiacppStdio, WorkspaceChangesNothingHereAndSaysSo) {
+// Workspace mode: edits in the folder run unasked, as with accept edits. Commands run unasked only
+// inside the workspace sandbox, which here (no tool host, or not Linux) there is none of, so they
+// ask and the status says why.
+TEST_F(GaiacppStdio, WorkspaceAcceptsEditsAndCommandsAskWithoutASandbox) {
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    testsupport::unsetEnv("GAIA_TOOLHOST_PYTHON");
+    const fs::path plain = work_ / "plain.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", plain.string()}, {"content", "1"}}));
+    mock_.pushResponse(answer("Plain."));
     mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
     mock_.pushResponse(answer("Shell."));
     Start s;
     s.shell = true;
     start(s);
+    const json status = waitFor("status");
+    ASSERT_TRUE(status.is_object());
+    EXPECT_EQ(status["permission_modes"], json::array({"ask", "accept_edits", "workspace", "full_access"}));
+#ifdef __linux__
+    EXPECT_EQ(status["commands_ask"], "no_toolhost") << status.dump();
+#else
+    EXPECT_EQ(status["commands_ask"], "unsupported_os") << status.dump();
+#endif
+    control({{"gaia_control", "workspace"}, {"enabled", true}});
+    ask("write the plain file");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_TRUE(fs::exists(plain));
+    EXPECT_EQ(count("needs_confirmation"), 0u);
+
+    ask("run a command");
+    const json shell = waitFor("needs_confirmation");
+    ASSERT_TRUE(shell.is_object()) << "with no sandbox a shell command still asks";
+    EXPECT_EQ(shell["action"], "bash_execute");
+    decide("deny", shell["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_FALSE(fs::exists(work_ / "made"));
+    EXPECT_TRUE(logBuf_.contains("workspace ENABLED"));
+    EXPECT_FALSE(logBuf_.contains("unknown control verb"));
+}
+
+// A question nobody answered leaves the turn's changes to a person: workspace mode doesn't approve
+// for them, as full access doesn't.
+TEST_F(GaiacppStdio, WorkspaceAsksAfterAQuestionNobodyAnswered) {
+    const fs::path plain = work_ / "after-question.txt";
+    mock_.pushResponse(toolCall("request_user_input", {{"message", "Which file?"}, {"timeout_seconds", 10}}));
+    mock_.pushResponse(toolCall("file_write", {{"path", plain.string()}, {"content", "1"}}));
+    mock_.pushResponse(answer("Asked."));
+    start();
+    control({{"gaia_control", "workspace"}, {"enabled", true}});
+    ask("write a file once I say which");
+    const json card = waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object()) << "an edit after an unanswered question asks";
+    EXPECT_EQ(card["action"], "file_write");
+    decide("deny", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_FALSE(fs::exists(plain));
+}
+
+#ifdef __linux__
+// With a sandbox (the tool host's fence), a command that starts in the folder runs in it unasked;
+// one that reaches outside still asks, and so does every command once the mode is off.
+TEST_F(GaiacppStdio, WorkspaceRunsACommandInTheSandboxWithoutAsking) {
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    hostPython.set(FAKE_TOOLHOST_BIN);
+    GaiaAgent::forgetSandboxAnswer();
+    testsupport::EnvGuard fenceAsk("FAKE_FENCE_ASK");
+    testsupport::unsetEnv("FAKE_FENCE_ASK");
+    // The temp folder counts as the chat's own scratch space; the home folder is outside it.
+    const fs::path outside = fs::u8path(getEnvVar("HOME")) / ("gaiacpp-ws-outside-" + work_.filename().string());
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
+    mock_.pushResponse(answer("Made."));
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir " + outside.string()}}));
+    mock_.pushResponse(answer("Outside."));
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "touch plant.txt"}}));
+    mock_.pushResponse(answer("Planted."));
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir after"}}));
+    mock_.pushResponse(answer("After."));
+    Start s;
+    s.shell = true;
+    start(s);
+    const json status = waitFor("status");
+    ASSERT_TRUE(status.is_object());
+    EXPECT_TRUE(status["commands_ask"].is_null()) << status.dump();
+    control({{"gaia_control", "workspace"}, {"enabled", true}});
+
+    ask("make a folder");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 0u);
+    EXPECT_TRUE(fs::is_directory(work_ / "made"));
+    const json ran = waitFor("tool_result");
+    ASSERT_TRUE(ran.is_object());
+    EXPECT_EQ(ran["data"].value("sandboxed", false), true) << ran.dump();
+    EXPECT_EQ(ran["data"].value("command", ""), "mkdir made") << "the model sees its own command";
+    EXPECT_NE(ran["data"].dump().find("fenced:"), std::string::npos) << "it ran under the sandbox's command";
+
+    ask("make a folder outside");
+    const json outsideCard = waitFor("needs_confirmation");
+    ASSERT_TRUE(outsideCard.is_object()) << "a command reaching outside the folder asks";
+    decide("deny", outsideCard["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_FALSE(fs::exists(outside));
+
+    ask("plant something");
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    const json planted = waitFor("tool_result", 3);
+    ASSERT_TRUE(planted.is_object());
+    EXPECT_EQ(planted["data"].value("has_errors", false), true) << planted.dump();
+    EXPECT_EQ(planted["data"]["set_aside"], json::array({work_.string() + "/.envrc"})) << planted.dump();
+
+    control({{"gaia_control", "workspace"}, {"enabled", false}});
+    ask("make another folder");
+    const json after = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(after.is_object()) << "with the mode off, commands ask again";
+    decide("deny", after["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(4).is_object());
+    EXPECT_FALSE(fs::exists(work_ / "after"));
+}
+
+// When the sandbox can't run here (bubblewrap missing or blocked), commands ask and the status
+// carries the tool host's reason.
+TEST_F(GaiacppStdio, WorkspaceCommandsAskWhenTheSandboxIsBlocked) {
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    hostPython.set(FAKE_TOOLHOST_BIN);
+    GaiaAgent::forgetSandboxAnswer();
+    testsupport::EnvGuard fenceAsk("FAKE_FENCE_ASK");
+    fenceAsk.set("blocked");
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
+    mock_.pushResponse(answer("Shell."));
+    Start s;
+    s.shell = true;
+    start(s);
+    // The first line doesn't wait on the tool host; the next one says why commands ask.
+    const json first = waitFor("status");
+    ASSERT_TRUE(first.is_object());
+    EXPECT_TRUE(first["commands_ask"].is_null()) << first.dump();
+    const json status = waitFor("status", 2);
+    ASSERT_TRUE(status.is_object());
+    EXPECT_EQ(status["commands_ask"], "blocked") << status.dump();
+    EXPECT_EQ(status["model_id"], first["model_id"]) << "the rest of the line is the newest one, unchanged";
     control({{"gaia_control", "workspace"}, {"enabled", true}});
     ask("run a command");
     const json shell = waitFor("needs_confirmation");
-    ASSERT_TRUE(shell.is_object()) << "a shell command still asks";
+    ASSERT_TRUE(shell.is_object());
     decide("deny", shell["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_FALSE(fs::exists(work_ / "made"));
-    EXPECT_TRUE(logBuf_.contains("workspace mode is not available in gaiacpp"));
-    EXPECT_FALSE(logBuf_.contains("unknown control verb"));
+    GaiaAgent::forgetSandboxAnswer();
 }
+#endif
 
 TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {
     std::mt19937_64 rng(std::random_device{}());
@@ -2530,14 +2697,27 @@ TEST_F(GaiacppStdio, ModelSwitchUsesTheServersSpellingOfAUserModel) {
     }
 }
 
-TEST_F(GaiacppStdio, ModelCommandResolvesHybrid) {
+// `/model hybrid` routes every turn: the classifier first, then the turn on the model it picks.
+// A strong pick sticks until /clear, and a model picked by name stops the routing.
+TEST_F(GaiacppStdio, ModelCommandHybridRoutesEachTurn) {
     const fs::path cfg = work_ / "gaia-config.json";
-    std::ofstream(cfg) << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
+    std::ofstream(cfg) << json{{"hybrid_cheap_model", "amd.CustomCheap"}, {"hybrid_strong_model", "amd.Strong"}}.dump();
     configGuard_.set(cfg.string());
     mock_.setModelsList(R"({"data":[
         {"id":"mock-model","downloaded":true},
-        {"id":"amd.CustomCheap","recipe":"cloud","labels":["cloud","chat"]}]})");
-    mock_.pushResponse(answer("from hybrid stdio"));
+        {"id":"amd.CustomCheap","recipe":"cloud","labels":["cloud","chat"]},
+        {"id":"amd.Strong","recipe":"cloud","labels":["cloud","chat"]}]})");
+    const auto label = [](const std::string& kind, int difficulty, const std::string& stakes) {
+        return answer(json{{"kind", kind}, {"difficulty", difficulty}, {"stakes", stakes}}.dump());
+    };
+    mock_.pushResponse(label("answer_question", 1, "low"));
+    mock_.pushResponse(answer("cheap answer"));
+    mock_.pushResponse(label("find_defects", 5, "high"));
+    mock_.pushResponse(answer("strong answer"));
+    mock_.pushResponse(answer("still strong"));
+    mock_.pushResponse(label("write_prose", 1, "low"));
+    mock_.pushResponse(answer("cheap again"));
+    mock_.pushResponse(answer("by name"));
     start();
     ASSERT_TRUE(waitFor("status").is_object());
 
@@ -2545,13 +2725,55 @@ TEST_F(GaiacppStdio, ModelCommandResolvesHybrid) {
     const json switched = waitTerminal(queries_);
     ASSERT_TRUE(switched.is_object());
     ASSERT_EQ(switched["type"], "final") << switched.dump();
+    EXPECT_NE(switched["answer"].get<std::string>().find("`amd.CustomCheap` or `amd.Strong`"), std::string::npos);
     EXPECT_EQ(agent_->config().modelId, "amd.CustomCheap");
 
-    ask("who answers?");
-    const json final = waitTerminal(queries_);
-    ASSERT_TRUE(final.is_object());
-    ASSERT_EQ(final["type"], "final") << final.dump();
-    EXPECT_EQ(json::parse(mock_.receivedBodies().at(0))["model"], "amd.CustomCheap");
+    const auto turn = [&](const std::string& q) {
+        ask(q);
+        const json final = waitTerminal(queries_);
+        EXPECT_TRUE(final.is_object());
+        EXPECT_EQ(final.value("type", ""), "final") << final.dump();
+        return final;
+    };
+    EXPECT_EQ(turn("What is DNS?")["answer"], "cheap answer");
+    EXPECT_EQ(turn("Review this patch")["answer"], "strong answer");
+    EXPECT_EQ(agent_->config().modelId, "amd.Strong");
+    // The switch told the host which model now answers.
+    std::string pinged;
+    for (const auto& e : events()) {
+        if (e.value("type", "") == "status" && e.contains("model_id")) pinged = e["model_id"];
+    }
+    EXPECT_EQ(pinged, "amd.Strong");
+    EXPECT_EQ(turn("And a haiku")["answer"], "still strong");
+
+    ask(std::string("\0gaia:clear_conversation\0", 25));
+    ASSERT_TRUE(waitTerminal(queries_).is_object());
+    EXPECT_EQ(turn("Write a note")["answer"], "cheap again") << "/clear routes afresh";
+
+    ask("/model mock-model");
+    ASSERT_TRUE(waitTerminal(queries_).is_object());
+    EXPECT_EQ(turn("plain turn")["answer"], "by name");
+
+    std::vector<std::string> models;
+    for (const auto& body : mock_.receivedBodies()) models.push_back(json::parse(body).value("model", ""));
+    EXPECT_EQ(models, (std::vector<std::string>{"amd.CustomCheap", "amd.CustomCheap", "amd.CustomCheap", "amd.Strong",
+                                                "amd.Strong", "amd.CustomCheap", "amd.CustomCheap", "mock-model"}));
+    finish();
+}
+
+// A hybrid setting that can't route refuses the switch with the setting to fix.
+TEST_F(GaiacppStdio, ModelCommandHybridRefusesABadSetting) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << json{{"hybrid_strong_model", "hybrid"}}.dump();
+    configGuard_.set(cfg.string());
+    start();
+    ASSERT_TRUE(waitFor("status").is_object());
+    ask("/model hybrid");
+    const json refused = waitTerminal(queries_);
+    ASSERT_TRUE(refused.is_object());
+    EXPECT_EQ(refused["type"], "error") << refused.dump();
+    EXPECT_NE(refused.value("detail", "").find("hybrid_strong_model"), std::string::npos) << refused.dump();
+    EXPECT_EQ(agent_->config().modelId, "mock-model");
     finish();
 }
 
@@ -2724,6 +2946,127 @@ TEST_F(GaiacppStdio, StdinClosingWithTheHostGoneStopsTheRunningTurn) {
     EXPECT_TRUE(logBuf_.contains("stdin and stdout are both closed"));
     EXPECT_FALSE(fs::exists(out));
     EXPECT_EQ(mock_.requestCount(), 1) << "no further model step for a host that left";
+}
+
+// ---- a session kept on disk ----
+
+TEST_F(GaiacppStdio, ASavedSessionIsCarriedOnAndItsNewTurnIsSavedAndListed) {
+    const fs::path file = work_ / "00000000deadbeef.sqlite3";
+    {
+        SessionTranscript earlier(file.u8string());
+        Message q, a;
+        q.role = MessageRole::USER;
+        q.content = "My locker code is 4719.";
+        a.role = MessageRole::ASSISTANT;
+        a.content = "Noted.";
+        earlier.record({q, a});
+    }
+    mock_.pushResponse(answer("It is 4719."));
+    Start s;
+    s.historyFile = file.u8string();
+    s.sessionKind = "chat";
+    start(s);
+    ask("What is my locker code?");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    const std::string sent = mock_.receivedBodies().back();
+    EXPECT_NE(sent.find("My locker code is 4719."), std::string::npos) << "the earlier turn is replayed to the model";
+    EXPECT_NE(sent.find("Noted."), std::string::npos);
+
+    const json listed = json::parse(std::ifstream(work_ / "00000000deadbeef.json"));
+    EXPECT_EQ(listed["title"], "What is my locker code?");
+    EXPECT_EQ(listed["status"], "done");
+    EXPECT_EQ(listed["turns"], 1);
+    EXPECT_THROW(SessionIndex(file.u8string(), "chat"), SessionOpenElsewhere) << "held while the session is open";
+    finish();
+
+    SessionTranscript after(file.u8string());
+    const auto turns = after.turns();
+    ASSERT_EQ(turns.size(), 2u);
+    ASSERT_GE(turns[1].size(), 2u);
+    EXPECT_EQ(turns[1].front().content, "What is my locker code?") << "as said, with nothing GAIA added in front";
+    EXPECT_EQ(turns[1].back().content, "It is 4719.");
+    std::ifstream lines(work_ / "00000000deadbeef.jsonl");
+    std::string line;
+    ASSERT_TRUE(static_cast<bool>(std::getline(lines, line)));
+    EXPECT_EQ(json::parse(line), (json{{"user", "What is my locker code?"}, {"answer", "It is 4719."}}));
+    EXPECT_EQ(json::parse(std::ifstream(work_ / "00000000deadbeef.json"))["pid"], 0) << "closed on the way out";
+    EXPECT_NO_THROW(SessionIndex(file.u8string(), "chat")) << "the session can be opened again";
+}
+
+TEST_F(GaiacppStdio, ClearingTheConversationEmptiesItsSavedSession) {
+    const fs::path file = work_ / "00000000feedf00d.sqlite3";
+    mock_.pushResponse(answer("One."));
+    Start s;
+    s.historyFile = file.u8string();
+    s.sessionKind = "chat";
+    start(s);
+    ask("zebracrossing");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    control({{"gaia_control", "clear_history"}});
+    mock_.pushResponse(answer("Two."));
+    ask("second");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(mock_.receivedBodies().back().find("zebracrossing"), std::string::npos) << "the cleared turn is not replayed";
+    finish();
+    const auto turns = SessionTranscript(file.u8string()).turns();
+    ASSERT_EQ(turns.size(), 1u);
+    EXPECT_EQ(turns[0].front().content, "second");
+    EXPECT_EQ(json::parse(std::ifstream(work_ / "00000000feedf00d.json"))["title"], "second");
+}
+
+TEST_F(GaiacppStdio, ATurnTheModelServerFailedIsListedAsFailedAndLeavesNoHalfSavedRow) {
+    const fs::path file = work_ / "00000000badc0ffe.sqlite3";
+    Start s;
+    s.baseUrl = "http://127.0.0.1:9";  // nothing listens there
+    s.historyFile = file.u8string();
+    s.sessionKind = "chat";
+    start(s);
+    ask("is anyone there?");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    finish();
+    const json listed = json::parse(std::ifstream(work_ / "00000000badc0ffe.json"));
+    EXPECT_EQ(listed["status"], "failed");
+    EXPECT_EQ(listed["turns"], 1);
+    std::ifstream lines(work_ / "00000000badc0ffe.jsonl");
+    std::string line;
+    ASSERT_TRUE(static_cast<bool>(std::getline(lines, line)));
+    EXPECT_EQ(json::parse(line)["user"], "is anyone there?");
+    Database::Options o;
+    o.walMode = false;
+    Database db(file.u8string(), o);
+    auto owned = db.prepare("SELECT COUNT(*) FROM turns WHERE owner IS NOT NULL");
+    ASSERT_TRUE(owned.step());
+    EXPECT_EQ(owned.columnInt64(0), 0) << "no row is left looking like a turn still running";
+}
+
+TEST_F(GaiacppStdio, AListingWithNoTranscriptOrABadNameStopsTheLaunchWithTheReason) {
+    Start s;
+    s.sessionKind = "chat";
+    start(s);
+    ASSERT_EQ(returned_.get_future().wait_for(kWait), std::future_status::ready);
+    EXPECT_EQ(exitCode_, 1);
+    EXPECT_TRUE(logBuf_.contains("--session-kind needs --history-file"));
+    // Said on the wire too: a host shows its user why the agent did not start.
+    ++queries_;
+    const json said = waitFor("error");
+    ASSERT_TRUE(said.is_object());
+    EXPECT_NE(said.value("detail", "").find("gaiacpp could not start: --session-kind needs --history-file"), std::string::npos)
+        << said.dump();
+}
+
+TEST_F(GaiacppStdio, ASessionOpenInAnotherWindowStopsTheLaunchAndSaysSo) {
+    const fs::path file = work_ / "00000000cafef00d.sqlite3";
+    SessionIndex elsewhere(file.u8string(), "chat");
+    Start s;
+    s.historyFile = file.u8string();
+    s.sessionKind = "chat";
+    start(s);
+    ASSERT_EQ(returned_.get_future().wait_for(kWait), std::future_status::ready);
+    EXPECT_EQ(exitCode_, 1);
+    ++queries_;
+    const json said = waitFor("error");
+    ASSERT_TRUE(said.is_object());
+    EXPECT_NE(said.value("detail", "").find("is open in another GAIA window"), std::string::npos) << said.dump();
 }
 
 // ---- the wire contract ----
@@ -3147,6 +3490,84 @@ TEST_F(GaiacppStdioBinary, StartupStatusListsClaudePluginSkillsAndRunsSlashComma
     ASSERT_EQ(bodies.size(), 1u) << r.stdout_output;
     EXPECT_NE(bodies[0].find("STDIO_PSTACK_SENTINEL"), std::string::npos);
     EXPECT_NE(bodies[0].find("the user typed /pstack:recall to run the pstack:recall skill"), std::string::npos);
+}
+
+TEST_F(GaiacppStdioBinary, TheSkillsCommandListsWhatIsInstalledWithoutAskingTheModel) {
+    const fs::path fakeHome = dir_ / "fake-home";
+    const fs::path pluginDir = fakeHome / ".claude" / "plugins" / "cache" / "market" / "pstack" / "1.0.0";
+    fs::create_directories(pluginDir / "skills" / "recall");
+    fs::create_directories(fakeHome / ".claude" / "plugins");
+    std::ofstream(pluginDir / "skills" / "recall" / "SKILL.md", std::ios::binary)
+        << "---\nname: recall\ndescription: Rebuild recent working context.\n---\n\nBody.\n";
+    const json registry = {
+        {"version", 2},
+        {"plugins", {{"pstack@market", json::array({{{"scope", "user"}, {"installPath", pluginDir.u8string()}}})}}}};
+    std::ofstream(fakeHome / ".claude" / "plugins" / "installed_plugins.json", std::ios::binary) << registry.dump(2);
+    std::ofstream(fakeHome / ".claude" / "settings.json", std::ios::binary)
+        << R"({"enabledPlugins": {"pstack@market": true}})";
+
+    bench::MockLlmServer mock;
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    homeEnv.set(fakeHome.u8string());
+    profileEnv.set(fakeHome.u8string());
+    testsupport::unsetEnv("GAIA_TOOLHOST_PYTHON");
+
+    const std::string flags = "--model mock-model --native-tools always --no-memory --no-web";
+    const ProcessResult r = run(mock.baseUrl(), flags,
+                                {json{{"gaia_query", "  /skills "}}.dump(),
+                                 json{{"gaia_query", "/skills add https://example.com/owner/repo"}}.dump(),
+                                 json{{"gaia_query", "/skills remove recall"}}.dump()});
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0) << "a command is not a question for the model";
+
+    std::vector<json> ends;
+    size_t skillLists = 0;
+    for (const auto& e : parseEvents(splitLines(r.stdout_output))) {
+        const std::string type = e.value("type", "");
+        if (type == "final" || type == "error") ends.push_back(e);
+        if (type == "status" && e.contains("skills") && !e.contains("model_id")) ++skillLists;
+    }
+    ASSERT_EQ(ends.size(), 3u) << r.stdout_output;
+    EXPECT_EQ(skillLists, 1u) << "the list is sent again for the host's palette";
+    const std::string listed = ends[0].value("answer", "");
+    EXPECT_NE(listed.find("**Installed skills ("), std::string::npos) << listed;
+    EXPECT_NE(listed.find("`pstack:recall`"), std::string::npos) << listed;
+    EXPECT_EQ(ends[1].value("type", ""), "error");
+    EXPECT_NE(ends[1].value("detail", "").find("needs GAIA's Python tools"), std::string::npos) << ends[1].dump();
+    EXPECT_EQ(ends[2].value("type", ""), "error");
+    EXPECT_NE(ends[2].value("detail", "").find("`/skills` lists installed skills"), std::string::npos) << ends[2].dump();
+}
+
+// `/skills add` is gaiapy's own preview-then-confirm flow, run by the tool host: its link rules answer here.
+TEST_F(GaiacppStdioBinary, SkillsAddRunsTheOnePythonFlowWithoutAskingTheModel) {
+    if (SkillToolHost::pythonFromEnv().empty()) GTEST_SKIP() << "GAIA_TOOLHOST_PYTHON names no Python with GAIA";
+    bench::MockLlmServer mock;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set((dir_ / "gaia-home").u8string());
+    const std::string flags = "--model mock-model --native-tools always --no-memory --no-web";
+    const ProcessResult r = run(mock.baseUrl(), flags,
+                                {json{{"gaia_query", "/skills add http://example.com/skills.zip"}}.dump(),
+                                 json{{"gaia_query", "/skills add notalink confirm"}}.dump(),
+                                 json{{"gaia_query", "/skills add"}}.dump()});
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0) << "a command is not a question for the model";
+    std::vector<json> ends;
+    size_t reading = 0;
+    for (const auto& e : parseEvents(splitLines(r.stdout_output))) {
+        const std::string type = e.value("type", "");
+        if (type == "final" || type == "error") ends.push_back(e);
+        if (type == "status" && e.value("message", "").rfind("Reading ", 0) == 0) ++reading;
+    }
+    ASSERT_EQ(ends.size(), 3u) << r.stdout_output;
+    EXPECT_EQ(reading, 2u) << r.stdout_output;
+    EXPECT_NE(ends[0].value("detail", "").find("only https links are accepted"), std::string::npos) << ends[0].dump();
+    EXPECT_NE(ends[1].value("detail", "").find("doesn't look like a link"), std::string::npos) << ends[1].dump();
+    EXPECT_NE(ends[2].value("detail", "").find("/skills add <link> confirm"), std::string::npos) << ends[2].dump();
+    EXPECT_FALSE(fs::exists(dir_ / "gaia-home" / "skills")) << "nothing is added before a preview and a confirm";
 }
 
 // A server connected in GAIA that can't start is named to the user and the model; the turn still runs.
@@ -4268,6 +4689,28 @@ TEST_F(GaiacppStdio, FuzzedPostEventLinesAreEachAnsweredOnceAndDeliveredOnce) {
         delivered += blocks;
     }
     EXPECT_EQ(delivered, accepted);
+}
+
+TEST_F(GaiacppStdio, TheEnvironmentNamesTheFrontEndItServes) {
+    const json wire = wireFixture()["stdin"];
+    const std::string name = wire["surface_env"];
+    testsupport::unsetEnv(name);
+    EXPECT_EQ(StdioServer::surfaceFromEnv(), "tui");
+    for (const std::string surface : wire["surfaces"]) {
+        testsupport::setEnv(name, " " + surface + " ");
+        EXPECT_EQ(StdioServer::surfaceFromEnv(), surface);
+    }
+    testsupport::setEnv(name, "phone");
+    EXPECT_THROW(StdioServer::surfaceFromEnv(), std::invalid_argument);
+    testsupport::unsetEnv(name);
+}
+
+TEST_F(GaiacppStdioBinary, AFrontEndItDoesNotServeStopsTheStartAndSaysWhy) {
+    bench::MockLlmServer mock;
+    auto child = spawn(mock.baseUrl(), {}, {}, {{"GAIA_AGENT_SURFACE", "phone"}});
+    const json failed = waitEvent(child->out, isTerminal);
+    EXPECT_EQ(failed.value("type", ""), "error");
+    EXPECT_NE(failed.value("detail", "").find("GAIA_AGENT_SURFACE='phone'"), std::string::npos) << failed;
 }
 
 TEST_F(GaiacppStdio, TheHostVerbsAreNotPartOfTheTerminalUisContract) {

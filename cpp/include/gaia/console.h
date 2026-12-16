@@ -117,6 +117,11 @@ public:
     /// One streamed piece of the model's reasoning, as it arrives. Default: nothing.
     virtual void printReasoningDelta(const std::string& /*piece*/) {}
 
+    /// How fast the model is writing: `tokens` written after its first, `ms` since that first.
+    /// Sent about twice a second, and only for a model whose stream is one token a piece.
+    /// Default: nothing.
+    virtual void printWritingSpeed(int /*tokens*/, long long /*ms*/) {}
+
     /// The text a tool call will save, as written so far while the model is still writing
     /// the call. `target` is the file it is for, "" while that is not known. Default: nothing.
     virtual void printToolDraft(const std::string& /*tool*/, const std::string& /*text*/,

@@ -261,7 +261,6 @@ def test_an_empty_prompt_is_refused_before_gaiacpp_starts(
     [
         (["--attempts", "2"], "--attempts"),
         (["--output-format", "json", "--verbose"], "--verbose"),
-        (["--model", "hybrid"], "--model hybrid"),
     ],
 )
 def test_a_flag_gaiacpp_cannot_honor_is_a_usage_error(
@@ -472,23 +471,22 @@ def test_native_tools_takes_only_the_modes_gaiacpp_has(monkeypatch, started, cap
     assert started == []
 
 
-@pytest.mark.parametrize("setting", ["last_model", "default_model"])
-def test_a_saved_hybrid_model_is_refused_like_model_hybrid(
-    monkeypatch, home, gaiacpp, started, python_run, capsys, setting
+def test_model_hybrid_goes_to_gaiacpp_which_routes_it(
+    monkeypatch, gaiacpp, started, python_run
 ):
-    (home / "config.json").write_text(json.dumps({setting: "hybrid"}), "utf-8")
-    assert _main(monkeypatch, ["-p", "hi"]) == 2
-    err = capsys.readouterr().err
-    assert f"({setting}) is hybrid" in err
-    assert "gaiapy -p" in err
-    assert started == []
+    assert _main(monkeypatch, ["-p", "hi", "--model", "hybrid"]) == 0
+    assert started[0][2:4] == ["--model", "hybrid"]
     python_run.assert_not_called()
 
 
-def test_model_flag_overrides_a_saved_hybrid_model(monkeypatch, home, gaiacpp, started):
-    (home / "config.json").write_text(json.dumps({"last_model": "hybrid"}), "utf-8")
-    assert _main(monkeypatch, ["-p", "hi", "--model", "m"]) == 0
-    assert started[0][2:4] == ["--model", "m"]
+@pytest.mark.parametrize("setting", ["last_model", "default_model"])
+def test_a_saved_hybrid_model_is_left_to_gaiacpp(
+    monkeypatch, home, gaiacpp, started, python_run, setting
+):
+    (home / "config.json").write_text(json.dumps({setting: "hybrid"}), "utf-8")
+    assert _main(monkeypatch, ["-p", "hi"]) == 0
+    assert "--model" not in started[0]
+    python_run.assert_not_called()
 
 
 def test_missing_gaiacpp_names_the_fix_and_never_runs_python(

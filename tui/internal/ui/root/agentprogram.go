@@ -161,7 +161,7 @@ func (m FlagshipModel) switchProgram(choice string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if reason := m.nativeRefusal(next.Native); reason != "" {
+	if reason := m.nativeRefusal(next.Native, *next); reason != "" {
 		m.chat.AppendStatus(reason + fmt.Sprintf(
 			" Nothing was changed: this session is still on %s and your saved choice is as it was.", current))
 		return m, nil
@@ -188,7 +188,7 @@ func (m FlagshipModel) switchProgram(choice string) (tea.Model, tea.Cmd) {
 
 // nativeRefusal is why this session cannot move to gaiacpp, or "". The same
 // two cases refuse a gaiacpp launch on the command line.
-func (m FlagshipModel) nativeRefusal(native bool) string {
+func (m FlagshipModel) nativeRefusal(native bool, next catalog.Agent) string {
 	if !native {
 		return ""
 	}
@@ -196,10 +196,16 @@ func (m FlagshipModel) nativeRefusal(native bool) string {
 		return "Cannot switch to " + preflight.FlagshipAgentNative + ": this session was started with --use-claude. " +
 			client.NativeClaudeUnavailable
 	}
-	if m.reopened {
-		return "Cannot switch to " + preflight.FlagshipAgentNative + ": this is a reopened session (--resume or /sessions), and " +
-			catalog.NativeAgentBinary + " doesn't keep sessions yet, so it could not carry this one on. " +
-			"Switch from a new session instead."
+	// A gaiacpp not on this PC yet is downloaded current, so it keeps sessions.
+	if m.reopened && next.BinaryPath != "" {
+		keeps, err := client.GaiacppKeepsSessions(next)
+		if err != nil {
+			return "Cannot switch to " + preflight.FlagshipAgentNative + ": " + err.Error() + "."
+		}
+		if !keeps {
+			return "Cannot switch to " + preflight.FlagshipAgentNative + ": this is a reopened session (--resume or /sessions), and " +
+				client.NativeSessionsUnavailable
+		}
 	}
 	return ""
 }

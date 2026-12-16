@@ -1,0 +1,236 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""The gaiacpp client driving the real gaiacpp binary over a stand-in model server.
+
+Needs a built gaiacpp: ``GAIA_TEST_GAIACPP``, or a build under ``cpp/build``.
+Nothing about gaiacpp or the client is mocked; only the model is scripted.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from gaia.gaiacpp_client import GaiacppTimeoutError, Session, run
+from tests.integration.harness_contract.world import FAKE_SERVER, gaiacpp_binary
+
+MODEL = "Gemma-4-E4B-it-GGUF"
+NOTE = "client-note.txt"
+
+_SCRIPT = [
+    {"when": "say hello", "then": "Hello from the scripted model."},
+    {
+        "when": "write the note",
+        "tool_calls": [
+            {"name": "file_write", "arguments": {"path": NOTE, "content": "noted"}}
+        ],
+        "then": "The note is written.",
+        "echo_results": True,
+    },
+    {"when": "take your time", "delay": 120, "then": "Too late."},
+    {
+        "when": "pause briefly",
+        "tool_calls": [
+            {"name": "sleep", "arguments": {"seconds": 1, "reason": "rate limit"}}
+        ],
+        "then": "Paused.",
+        "echo_results": True,
+    },
+]
+
+
+@pytest.fixture(scope="module")
+def binary() -> Path:
+    found = gaiacpp_binary()
+    if found is None:
+        # A run that says it tests gaiacpp must have one; only a run that
+        # doesn't may skip.
+        wanted = os.environ.get("GAIA_TEST_HARNESSES", "")
+        assert "gaiacpp" not in wanted.split(","), (
+            "GAIA_TEST_HARNESSES names gaiacpp but no binary was found; set "
+            "GAIA_TEST_GAIACPP"
+        )
+        pytest.skip(
+            "no gaiacpp binary: build it (cmake --build cpp/build --target gaiacpp) "
+            "or set GAIA_TEST_GAIACPP"
+        )
+    return found
+
+
+@pytest.fixture(scope="module")
+def model_server(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("model-server")
+    script, port_file = folder / "script.json", folder / "port.txt"
+    script.write_text(json.dumps(_SCRIPT), encoding="utf-8")
+    with open(folder / "stderr.txt", "wb") as stderr:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                str(FAKE_SERVER),
+                "--port-file",
+                str(port_file),
+                "--log",
+                str(folder / "requests.jsonl"),
+                "--script",
+                str(script),
+                "--model",
+                MODEL,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
+        )
+        try:
+            deadline = time.monotonic() + 60
+            while not (port_file.exists() and port_file.read_text().strip()):
+                assert proc.poll() is None and time.monotonic() < deadline, (
+                    "the stand-in model server did not start: "
+                    + (folder / "stderr.txt").read_text(errors="replace")[-800:]
+                )
+                time.sleep(0.05)
+            yield f"http://127.0.0.1:{int(port_file.read_text().strip())}/api/v1"
+        finally:
+            if sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    check=False,
+                )
+            proc.kill()
+            proc.wait(timeout=30)
+
+
+@pytest.fixture
+def pc(tmp_path, binary, model_server):
+    """A GAIA home and a working folder of the test's own, and how to run gaiacpp in them."""
+    home, work = tmp_path / "home", tmp_path / "work"
+    home.mkdir()
+    work.mkdir()
+    env = {
+        "GAIA_HOME": str(home),
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "LEMONADE_BASE_URL": model_server,
+    }
+    common = {
+        "binary": binary,
+        "model": MODEL,
+        "cwd": work,
+        "env": env,
+        "args": ["--no-memory", "--no-web", "--no-skills"],
+    }
+    return work, common
+
+
+def test_run_returns_the_real_result_record(pc):
+    _work, common = pc
+    result = run("please say hello", timeout=120, **common)
+    assert result.ok, result.record
+    assert result.answer == "Hello from the scripted model."
+    assert result.model == MODEL and result.exit_code == 0
+    assert result.record["num_llm_calls"] >= 1
+
+
+def test_run_refuses_a_gated_tool_when_nobody_can_be_asked(pc):
+    work, common = pc
+    result = run("please write the note", timeout=120, **common)
+    assert not (work / NOTE).exists(), result.record
+    assert not result.ok and result.error_kind == "refused", result.answer
+    assert "nobody to ask" in result.answer
+
+
+def test_a_tool_kept_off_the_models_list_still_runs_when_called(pc):
+    """``sleep`` is on demand: gaiacpp runs it without having listed it."""
+    _work, common = pc
+    started = time.monotonic()
+    result = run("please pause briefly", timeout=120, **common)
+    assert result.ok, result.record
+    assert "slept_seconds" in result.answer, result.answer
+    assert time.monotonic() - started >= 1
+    calls = [c.get("name") or c.get("tool") for c in result.record["tool_calls"]]
+    assert calls == ["sleep"], result.record["tool_calls"]
+
+
+def test_run_names_a_model_server_that_is_down(pc):
+    _work, common = pc
+    common["env"] = {**common["env"], "LEMONADE_BASE_URL": "http://127.0.0.1:9/api/v1"}
+    result = run("please say hello", timeout=120, **common)
+    assert not result.ok and result.exit_code == 1
+    assert result.error_kind == "model_unreachable", result.record
+
+
+def test_a_session_reports_its_model_and_answers_two_turns(pc):
+    _work, common = pc
+    with Session(**common) as agent:
+        assert agent.info["type"] == "status"
+        assert agent.info["model_id"] == MODEL
+        assert agent.info["lemonade_reachable"] is True
+        first = agent.ask("please say hello", timeout=120)
+        second = agent.ask("say hello once more", timeout=120)
+    assert first.ok and first.answer == "Hello from the scripted model."
+    assert second.ok and second.answer == "Hello from the scripted model."
+    assert first.events[-1]["type"] == "final"
+
+
+@pytest.mark.parametrize("decision,written", [("allow", True), ("deny", False)])
+def test_a_write_waits_for_the_callers_decision(pc, decision, written):
+    work, common = pc
+    asked = []
+
+    def handler(event):
+        asked.append(event)
+        return decision
+
+    with Session(on_confirmation=handler, **common) as agent:
+        turn = agent.ask("please write the note", timeout=120)
+    assert turn.ok, turn.error
+    assert len(asked) == 1 and asked[0]["action"] == "file_write"
+    assert asked[0]["confirm_id"]
+    assert (work / NOTE).exists() is written
+    if written:
+        assert (work / NOTE).read_text(encoding="utf-8") == "noted"
+
+
+def test_a_write_nobody_answers_for_is_denied(pc):
+    work, common = pc
+    with Session(**common) as agent:
+        turn = agent.ask("please write the note", timeout=120)
+    assert turn.ok
+    assert not (work / NOTE).exists()
+
+
+def test_a_turn_past_its_timeout_is_cancelled_and_the_session_still_answers(pc):
+    _work, common = pc
+    with Session(**common) as agent:
+        started = time.monotonic()
+        with pytest.raises(GaiacppTimeoutError, match="was cancelled"):
+            agent.ask("take your time", timeout=3)
+        assert time.monotonic() - started < 60
+        # The scripted model matches on the whole conversation, slow turn included.
+        agent.clear_history()
+        assert agent.ask("please say hello", timeout=120).answer == (
+            "Hello from the scripted model."
+        )
+
+
+def test_closing_a_session_leaves_no_gaiacpp_behind(pc):
+    import psutil
+
+    _work, common = pc
+    agent = Session(**common)
+    agent.start()
+    # The Process object, not the pid: a reused pid must not read as "still there".
+    child = psutil.Process(agent._proc.pid)  # pylint: disable=protected-access
+    assert child.is_running()
+    agent.close()
+    assert not child.is_running()
+
+
+def test_the_environment_is_not_changed_for_the_caller(pc):
+    _work, common = pc
+    before = dict(os.environ)
+    run("please say hello", timeout=120, **common)
+    assert dict(os.environ) == before

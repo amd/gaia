@@ -561,12 +561,12 @@ describe('Permission mode', () => {
         expect(screen.getByRole('button', { name: 'Permission mode: workspace' })).toBeInTheDocument();
     });
 
-    it('leaves Workspace out on Fast and light, which would refuse it', async () => {
+    it('offers Workspace on Fast and light, which runs it too', async () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         try {
             render(<EnvironmentSection sessionId={SID} busy={false} />);
             await waitFor(() => expect(screen.getByRole('radio', { name: /Ask/ })).toHaveAttribute('aria-checked', 'true'));
-            expect(screen.queryByRole('radio', { name: /Workspace/ })).not.toBeInTheDocument();
+            expect(screen.getByRole('radio', { name: /Workspace/ })).toBeInTheDocument();
             expect(screen.getByRole('radio', { name: /Full access/ })).toBeInTheDocument();
         } finally {
             useActiveAgentStore.setState({ current: null });

@@ -211,6 +211,16 @@ std::optional<bool> knownThinking(const std::string& modelId, const std::string&
     return effort != "off";
 }
 
+std::string knownReasoningEffort(const std::string& modelId) {
+    static const char* const kGraded[] = {"ggml-gpt-oss-20b-MXFP4-GGUF", "gpt-oss-20b-GGUF", "gpt-oss-120b-mxfp-GGUF",
+                                          "gpt-oss-120b-GGUF"};
+    const std::string wanted = normalizedModelId(modelId);
+    for (const char* id : kGraded) {
+        if (normalizedModelId(id) == wanted) return "medium";
+    }
+    return "";
+}
+
 const std::vector<std::string>& knownThinkingLevels(const std::string& modelId) {
     static const std::vector<std::pair<std::string, std::vector<std::string>>> kThinkingLevels = {
         {"Qwen4-35B-A3B-GGUF", {"low", "high", "xhigh"}},
@@ -244,6 +254,8 @@ const std::vector<std::string>& compactWithheldTools() {
         "update_memory", "forget", "forget_everything",  // remember and recall stay
         "env_inspect",                                    // the prompt names the shell and Python
         "generate_image", "list_sd_models",               // mirrors Python COMPACT image_generation=False
+        "create_table", "insert_data", "query_data", "list_tables", "drop_table",  // Python COMPACT scratchpad=False
+        "search_skill_hub", "install_skill", "remove_skill",  // Python COMPACT skill_hub=False
     };
     return kWithheld;
 }

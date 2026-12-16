@@ -515,7 +515,7 @@ SkillRequirements SkillRequirements::fromJson(const SkillJson& data,
 bool SkillTool::operator==(const SkillTool& other) const {
     return name == other.name && description == other.description &&
            parameters == other.parameters && returns == other.returns &&
-           atomic == other.atomic;
+           atomic == other.atomic && requiresConfirmation == other.requiresConfirmation;
 }
 
 SkillJson SkillTool::toJson() const {
@@ -525,6 +525,7 @@ SkillJson SkillTool::toJson() const {
     out["parameters"] = parameters;
     if (returns) out["returns"] = *returns;
     if (atomic) out["atomic"] = atomic;
+    if (requiresConfirmation) out["requires_confirmation"] = requiresConfirmation;
     return out;
 }
 
@@ -583,6 +584,7 @@ SkillTool SkillTool::fromJson(const SkillJson& data, const std::string& skillNam
     out.parameters = rawParams;
     if (!returns.is_null()) out.returns = returns;
     out.atomic = !isFalsy(at(data, "atomic"));
+    out.requiresConfirmation = !isFalsy(at(data, "requires_confirmation"));
     return out;
 }
 

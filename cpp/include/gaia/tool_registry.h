@@ -94,6 +94,17 @@ public:
     /// Check if a tool is registered.
     bool hasTool(const std::string& name) const;
 
+    /// `name` as a native function name may spell it: a skill's `<skill>/<tool>` goes out as
+    /// `<skill>__<tool>`, since a `/` is not allowed there. Other names are returned unchanged.
+    static std::string wireName(const std::string& name);
+
+    /// Whether `name` can go out as a native function name: letters, digits, `_` and `-`,
+    /// 1 to 64 characters.
+    static bool isSendableName(const std::string& name);
+
+    /// The registered tool whose wireName() is `wire`, else `wire` unchanged.
+    std::string fromWireName(const std::string& wire) const;
+
     /// Remove a tool from the registry.
     bool removeTool(const std::string& name);
 
@@ -157,15 +168,16 @@ public:
     /// Clear all registered tools. Withheld names stay withheld, and allow-lists stay.
     void clear();
 
-    /// Format tools as a string for LLM system prompt.
+    /// Format the tools the model is shown as a string for the LLM system prompt.
     /// Mirrors Python Agent._format_tools_for_prompt().
     std::string formatForPrompt() const;
 
-    /// Build OpenAI function-calling schemas for every *enabled* tool.
+    /// Build OpenAI function-calling schemas for every tool the model is shown;
+    /// with `includeOnDemand`, for every enabled tool (a caller that lists them all itself).
     /// Mirrors Python Agent._build_openai_tool_schemas(). Returns a JSON array
     /// suitable for the ``tools`` field of a /chat/completions request; the
     /// array is empty when no tool is enabled.
-    json buildOpenAiToolSchemas() const;
+    json buildOpenAiToolSchemas(bool includeOnDemand = false) const;
 
     /// Execute a tool by name.
     /// Resolves the name if not found directly.
@@ -198,6 +210,19 @@ public:
 
     /// Return names of all currently enabled tools (in registration order).
     std::vector<std::string> enabledTools() const;
+
+    // ---- On-demand tools ----
+
+    /// Show an on-demand tool to the model from now on.
+    /// When used through an Agent, call Agent::rebuildSystemPrompt() afterward.
+    /// @return true when that changed what the model is shown.
+    bool reveal(const std::string& name);
+
+    /// Whether the model is shown this tool: enabled, and not an on-demand tool nobody has found yet.
+    bool isListed(const std::string& name) const;
+
+    /// Hide every on-demand tool again: a cleared chat starts with the short list.
+    void forgetRevealed();
 
     // ---- Security configuration ----
 
@@ -257,6 +282,7 @@ private:
     std::set<std::string> withheldNames_;        // tools withheld: removed, or dropped at registration
     std::vector<std::vector<std::string>> allowedPatternSets_;  // a tool must match one glob of each
     std::set<std::string> preApproved_;
+    std::set<std::string> revealed_;  // on-demand tools the model has been shown
 
     /// Convert string to lowercase for case-insensitive matching.
     static std::string toLower(const std::string& s);

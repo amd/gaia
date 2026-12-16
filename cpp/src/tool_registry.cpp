@@ -26,9 +26,15 @@ std::string deniedActionLabel(const std::string& tool) {
     if (tool == "file_write") return "Writing that file";
     if (tool == "file_edit") return "Editing that file";
     if (tool == "web_fetch") return "Reading that web page";
+    if (tool == "download_file") return "Downloading that file";
+    if (tool == "dump_document") return "Saving that document's text";
+    if (tool == "install_skill") return "Installing that skill";
+    if (tool == "remove_skill") return "Removing that skill";
     if (tool == "web_search") return "Searching the web";
     if (tool == "take_screenshot") return "Taking a screenshot";
     if (tool == "generate_image") return "Generating an image";
+    if (tool == "generate_music") return "Generating music";
+    if (tool == "generate_sound_effect") return "Generating a sound effect";
     if (tool == "create_automation") return "Creating that automation";
     if (tool == "edit_automation") return "Editing that automation";
     if (tool == "remove_automation") return "Removing that automation";
@@ -138,6 +144,27 @@ std::string ToolRegistry::resolveName(const std::string& name) const {
 
 bool ToolRegistry::hasTool(const std::string& name) const {
     return tools_.count(name) > 0;
+}
+
+std::string ToolRegistry::wireName(const std::string& name) {
+    std::string out;
+    out.reserve(name.size() + 2);
+    for (char c : name) {
+        if (c == '/') {
+            out += "__";
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+std::string ToolRegistry::fromWireName(const std::string& wire) const {
+    if (tools_.count(wire) || wire.find("__") == std::string::npos) return wire;
+    for (const auto& [name, _] : tools_) {
+        if (name.find('/') != std::string::npos && wireName(name) == wire) return name;
+    }
+    return wire;
 }
 
 bool ToolRegistry::removeTool(const std::string& name) {
@@ -258,7 +285,21 @@ size_t ToolRegistry::size() const {
 void ToolRegistry::clear() {
     tools_.clear();
     preApproved_.clear();
+    revealed_.clear();
 }
+
+bool ToolRegistry::reveal(const std::string& name) {
+    const ToolInfo* tool = findTool(name);
+    if (!tool || !tool->onDemand) return false;
+    return revealed_.insert(tool->name).second;
+}
+
+bool ToolRegistry::isListed(const std::string& name) const {
+    const ToolInfo* tool = findTool(name);
+    return tool && tool->enabled && (!tool->onDemand || revealed_.count(tool->name) > 0);
+}
+
+void ToolRegistry::forgetRevealed() { revealed_.clear(); }
 
 bool ToolRegistry::setEnabled(const std::string& name, bool enabled) {
     auto it = tools_.find(name);
@@ -284,6 +325,7 @@ std::string ToolRegistry::formatForPrompt() const {
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled) continue;
+        if (tool.onDemand && revealed_.count(name) == 0) continue;
         oss << "- " << name << "(";
 
         bool first = true;
@@ -317,15 +359,19 @@ bool isValidOpenAiFunctionName(const std::string& name) {
 }
 } // namespace
 
-json ToolRegistry::buildOpenAiToolSchemas() const {
+bool ToolRegistry::isSendableName(const std::string& name) { return isValidOpenAiFunctionName(name); }
+
+json ToolRegistry::buildOpenAiToolSchemas(bool includeOnDemand) const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled) continue;
+        if (tool.onDemand && !includeOnDemand && revealed_.count(name) == 0) continue;
 
-        if (!isValidOpenAiFunctionName(name)) {
+        const std::string wire = wireName(name);
+        if (!isValidOpenAiFunctionName(wire)) {
             throw std::invalid_argument(
                 "Tool '" + name + "' cannot be sent as an OpenAI function: names must "
-                "match ^[a-zA-Z0-9_-]{1,64}$ (got " + std::to_string(name.size()) +
+                "match ^[a-zA-Z0-9_-]{1,64}$ (got " + std::to_string(wire.size()) +
                 " chars). Rename the tool — or, for an MCP tool, the MCP server whose "
                 "name is prefixed onto it. To keep this tool on the prompt-JSON path "
                 "instead, set AgentConfig::nativeToolCalls = NativeToolCalls::Never.");
@@ -353,7 +399,7 @@ json ToolRegistry::buildOpenAiToolSchemas() const {
         schemas.push_back(json{
             {"type", "function"},
             {"function",
-             {{"name", name},
+             {{"name", wire},
               {"description", tool.description},
               {"parameters",
                {{"type", "object"},
@@ -447,7 +493,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     }
 
     // A gate's note puts the call to the user even when its policy allows it.
-    const std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";
+    std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";
+    if (riskNote.empty() && tool->riskNote) riskNote = tool->riskNote(effectiveArgs);
 
     // 3. CONFIRM check
     if (!riskNote.empty() ||
@@ -504,7 +551,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         }
     }
 
-    // 4. Execute
+    // 4. Execute. An on-demand tool called by name is listed from here on; a refused call above
+    // lists nothing.
+    if (tool->onDemand) revealed_.insert(resolvedName);
     try {
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {

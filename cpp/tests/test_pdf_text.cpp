@@ -293,3 +293,176 @@ TEST(PdfTextTest, SelfReferencesAndDeepNestingDoNotHang) {
     const std::string text = pdfText(onePage("BT /F1 12 Tf " + deep + " TJ (after) Tj ET"), kLimit);
     EXPECT_NE(text.find("after"), std::string::npos) << "a syntax error skips, it doesn't end the page";
 }
+
+namespace {
+
+using gaia::detail::pdfPageImages;
+using gaia::detail::PdfPageImages;
+
+// One page showing the picture streams in @p pictures as /Im0, /Im1, ...
+std::string pictureDoc(const std::vector<std::string>& pictures, const std::string& extraObject = "") {
+    std::string names;
+    for (size_t i = 0; i < pictures.size(); ++i) {
+        names += "/Im" + std::to_string(i) + " " + std::to_string(4 + i) + " 0 R ";
+    }
+    std::vector<std::string> objects = {"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                                        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << " + names + ">> >> >>"};
+    for (const auto& p : pictures) objects.push_back(p);
+    if (!extraObject.empty()) objects.push_back(extraObject);
+    return buildPdf(objects);
+}
+
+std::string picture(const std::string& data, int w, int h, const std::string& rest) {
+    return stream(data, " /Type /XObject /Subtype /Image /Width " + std::to_string(w) + " /Height " + std::to_string(h) +
+                            " " + rest);
+}
+
+// The pixel rows of a PNG this reader wrote: each row without its filter byte.
+std::string pngPixels(const std::string& png, int& width, int& height, int& colorType) {
+    EXPECT_EQ(png.compare(0, 8, std::string("\x89PNG\r\n\x1a\n", 8)), 0);
+    const auto be32 = [&png](size_t at) {
+        return (static_cast<unsigned>(static_cast<unsigned char>(png[at])) << 24) |
+               (static_cast<unsigned>(static_cast<unsigned char>(png[at + 1])) << 16) |
+               (static_cast<unsigned>(static_cast<unsigned char>(png[at + 2])) << 8) |
+               static_cast<unsigned>(static_cast<unsigned char>(png[at + 3]));
+    };
+    std::string idat;
+    for (size_t at = 8; at + 12 <= png.size();) {
+        const size_t len = be32(at);
+        const std::string type = png.substr(at + 4, 4);
+        if (type == "IHDR") {
+            width = static_cast<int>(be32(at + 8));
+            height = static_cast<int>(be32(at + 12));
+            EXPECT_EQ(png[at + 16], 8);
+            colorType = png[at + 17];
+        } else if (type == "IDAT") {
+            idat += png.substr(at + 8, len);
+        }
+        at += 12 + len;
+    }
+    const std::string raw = inflate(idat, kLimit);
+    const size_t row = static_cast<size_t>(width) * (colorType == 2 ? 3 : 1);
+    EXPECT_EQ(raw.size(), (row + 1) * static_cast<size_t>(height));
+    std::string pixels;
+    for (int y = 0; y < height; ++y) {
+        EXPECT_EQ(raw[static_cast<size_t>(y) * (row + 1)], 0);
+        pixels += raw.substr(static_cast<size_t>(y) * (row + 1) + 1, row);
+    }
+    return pixels;
+}
+
+}  // namespace
+
+TEST(PdfImagesTest, AScannedPageGivesItsPictureAsAPng) {
+    const auto pages = pdfPageImages(fixture("gaia/tiers_documents/scanned_invoice.pdf"), {0});
+    ASSERT_EQ(pages.size(), 1u);
+    ASSERT_EQ(pages[0].images.size(), 1u) << pages[0].codec;
+    EXPECT_EQ(pages[0].unreadable, 0);
+    const auto& image = pages[0].images[0];
+    EXPECT_EQ(image.mime, "image/png");
+    int w = 0, h = 0, type = -1;
+    const std::string pixels = pngPixels(image.bytes, w, h, type);
+    EXPECT_EQ(w, 1700);
+    EXPECT_EQ(h, 2200);
+    EXPECT_EQ(type, 0) << "a gray scan stays gray";
+    // Mostly white paper with some dark ink: the pixels are the page, not noise.
+    size_t white = 0, dark = 0;
+    for (unsigned char c : pixels) {
+        white += c > 200;
+        dark += c < 80;
+    }
+    EXPECT_GT(white, pixels.size() * 8 / 10);
+    EXPECT_GT(dark, pixels.size() / 1000);
+}
+
+TEST(PdfImagesTest, PixelLayoutsBecomeGrayOrColourPngs) {
+    const int n = 64;
+    // RGB: left half red, right half blue.
+    std::string rgb;
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) rgb += x < n / 2 ? std::string("\xFF\x00\x00", 3) : std::string("\x00\x00\xFF", 3);
+    }
+    // One bit a pixel, top half 0 and bottom half 1, shown inverted by /Decode [1 0].
+    std::string bits;
+    for (int y = 0; y < n; ++y) bits += std::string(n / 8, y < n / 2 ? '\x00' : '\xFF');
+    const std::string pdf = pictureDoc({
+        picture(rgb, n, n, "/ColorSpace /DeviceRGB /BitsPerComponent 8"),
+        picture(bits, n, n, "/ColorSpace /DeviceGray /BitsPerComponent 1 /Decode [1 0]"),
+    });
+    const auto pages = pdfPageImages(pdf, {0});
+    ASSERT_EQ(pages.size(), 1u);
+    ASSERT_EQ(pages[0].images.size(), 2u) << pages[0].codec;
+    EXPECT_EQ(pages[0].unreadable, 0);
+
+    const auto find = [&](int wantType, unsigned char first) -> std::string {
+        for (const auto& image : pages[0].images) {
+            int w = 0, h = 0, type = -1;
+            const std::string px = pngPixels(image.bytes, w, h, type);
+            if (type == wantType && static_cast<unsigned char>(px[0]) == first) return px;
+        }
+        return {};
+    };
+    const std::string red = find(2, 0xFF);
+    ASSERT_FALSE(red.empty());
+    EXPECT_EQ(red.substr(0, 3), std::string("\xFF\x00\x00", 3));
+    EXPECT_EQ(red.substr(red.size() - 3), std::string("\x00\x00\xFF", 3));
+    const std::string gray = find(0, 0xFF);
+    ASSERT_FALSE(gray.empty()) << "bit 0 under /Decode [1 0] is white";
+    EXPECT_EQ(static_cast<unsigned char>(gray.back()), 0x00);
+}
+
+TEST(PdfImagesTest, IndexedAndCmykPicturesBecomeRgb) {
+    const int n = 64;
+    const std::string indexed(static_cast<size_t>(n) * n, '\x01');
+    std::string cmyk;
+    for (int i = 0; i < n * n; ++i) cmyk += std::string("\xFF\x00\x00\x00", 4);
+    const auto pages = pdfPageImages(pictureDoc({
+        picture(indexed, n, n, "/ColorSpace [/Indexed /DeviceRGB 1 <000000 00FF00>] /BitsPerComponent 8"),
+        picture(cmyk, n + 1, n, "/ColorSpace /DeviceCMYK /BitsPerComponent 8"),
+    }), {0});
+    ASSERT_EQ(pages[0].images.size(), 1u);
+    EXPECT_EQ(pages[0].unreadable, 1) << "the second has fewer bytes than its size needs";
+    int w = 0, h = 0, type = -1;
+    EXPECT_EQ(pngPixels(pages[0].images[0].bytes, w, h, type).substr(0, 3), std::string("\x00\xFF\x00", 3));
+
+    const auto cyan = pdfPageImages(pictureDoc({picture(cmyk, n, n, "/ColorSpace /DeviceCMYK /BitsPerComponent 8")}), {0});
+    ASSERT_EQ(cyan[0].images.size(), 1u);
+    EXPECT_EQ(pngPixels(cyan[0].images[0].bytes, w, h, type).substr(0, 3), std::string("\x00\xFF\xFF", 3));
+}
+
+TEST(PdfImagesTest, AJpegIsHandedOverAsStoredAndOtherCodecsAreCounted) {
+    const std::string jpeg = std::string("\xFF\xD8\xFF\xE0", 4) + std::string(200, 'j') + std::string("\xFF\xD9", 2);
+    const std::string pdf = pictureDoc({
+        picture(jpeg, 800, 600, "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"),
+        picture(std::string(300, 'x'), 700, 500, "/ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode"),
+        picture(std::string(16, '\xFF'), 16, 16, "/ColorSpace /DeviceGray /BitsPerComponent 1"),
+        picture(std::string(8 * 512, '\xFF'), 512, 512, "/ImageMask true /BitsPerComponent 1"),
+    });
+    const auto pages = pdfPageImages(pdf, {0, 7});
+    ASSERT_EQ(pages.size(), 1u);
+    ASSERT_EQ(pages[0].images.size(), 1u);
+    EXPECT_EQ(pages[0].images[0].mime, "image/jpeg");
+    EXPECT_EQ(pages[0].images[0].bytes, jpeg);
+    EXPECT_EQ(pages[0].images[0].width, 800);
+    EXPECT_EQ(pages[0].unreadable, 1) << "the icon and the stencil are not pictures of the page";
+    EXPECT_EQ(pages[0].codec, "JBIG2Decode");
+
+    // A page nobody asked about is left alone.
+    const auto none = pdfPageImages(pdf, {});
+    ASSERT_EQ(none.size(), 1u);
+    EXPECT_TRUE(none[0].images.empty());
+    EXPECT_EQ(none[0].unreadable, 0);
+    EXPECT_THROW(pdfPageImages("not a pdf", {0}), std::runtime_error);
+}
+
+TEST(PdfImagesTest, AVeryLargePictureIsScaledDownToSend) {
+    const int w = 4000, h = 3000;  // 12 MB of gray pixels
+    std::string gray(static_cast<size_t>(w) * h, '\xF0');
+    const auto pages = pdfPageImages(pictureDoc({picture(gray, w, h, "/ColorSpace /DeviceGray /BitsPerComponent 8")}), {0});
+    ASSERT_EQ(pages[0].images.size(), 1u);
+    EXPECT_EQ(pages[0].images[0].width, 2000);
+    EXPECT_EQ(pages[0].images[0].height, 1500);
+    int pw = 0, ph = 0, type = -1;
+    const std::string px = pngPixels(pages[0].images[0].bytes, pw, ph, type);
+    EXPECT_EQ(static_cast<unsigned char>(px[px.size() / 2]), 0xF0);
+}

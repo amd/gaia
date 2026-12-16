@@ -434,6 +434,26 @@ def _probe_error_is_unreachable(err: LemonadeClientError) -> bool:
     return str(err).startswith("Request failed:") and "with status" not in str(err)
 
 
+def _pick_device_model(args) -> None:
+    """Set ``args.model`` to the one ``--device`` names, unless ``--model`` did."""
+    if args.device is None or args.model is not None:
+        return
+    from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS
+
+    try:
+        client = LemonadeClient(verbose=False)
+        devices = client.get_system_info().get("devices", {})
+        args.device = resolve_effective_device(args.device, True, devices)
+    except LemonadeClientError as e:
+        # Not started yet is fine: the launch reports a server that never answers.
+        if not _probe_error_is_unreachable(e):
+            print(f"❌ gaia: {e}", file=sys.stderr)
+            sys.exit(1)
+    args.model = next(
+        dc.model for dc in DEFAULT_DEVICE_CONFIGS if dc.device == args.device
+    )
+
+
 def resolve_effective_device(
     effective_device: str, device_was_explicit: bool, devices: dict
 ) -> str:
@@ -834,6 +854,9 @@ _FLAGSHIP_ONLY_CHAT_FLAGS = {
     "max_total_chunks": "--max-total-chunks",
     "mcp_tool_limit": "--mcp-tool-limit",
     "no_learned_skills": "--no-learned-skills",
+    "harness": "--harness",
+    "skip_permissions": "--dangerously-skip-permissions",
+    "full_access": "--full-access",
 }
 
 
@@ -1722,6 +1745,14 @@ def build_parser():
         "agent in ~/.gaia/agents/<id>/. `gaia agent status` lists the ids.",
     )
 
+    chat_parser.add_argument(
+        "--harness",
+        choices=[h.name for h in HARNESSES],
+        default=None,
+        help="The agent program to chat with: gaiacpp (default) is the native "
+        "agent, gaiapy the Python agent; gaiacode is not available yet",
+    )
+
     # Agent configuration
     chat_parser.add_argument(
         "--show-prompts", action="store_true", help="Display prompts sent to LLM"
@@ -1741,7 +1772,8 @@ def build_parser():
         "-i",
         nargs="+",
         metavar="FILE",
-        help="PDF document(s) to index for RAG (space-separated)",
+        help="Documents, or folders of them, to index for questions "
+        "(space-separated)",
     )
     chat_parser.add_argument(
         "--watch", "-w", nargs="+", help="Directories to monitor for new documents"
@@ -1757,8 +1789,20 @@ def build_parser():
     )
     chat_parser.add_argument(
         "--allowed-paths",
+        "--allow-dir",
         nargs="+",
-        help="Allowed directory paths for file operations (default: current directory)",
+        help="Folders the agent may work in besides the current directory",
+    )
+    chat_parser.add_argument(
+        "--dangerously-skip-permissions",
+        dest="skip_permissions",
+        action="store_true",
+        help="Run tools that ask first (shell, file writes) without asking",
+    )
+    chat_parser.add_argument(
+        "--full-access",
+        action="store_true",
+        help="Skip permissions, and let the tools reach any folder you can",
     )
     chat_parser.add_argument(
         "--max-indexed-files",
@@ -2014,8 +2058,8 @@ def build_parser():
     s_start.add_argument(
         "--agent-command",
         help=(
-            "Command that starts the agent child (default: gaia-agent). Use "
-            "this to point at a specific build."
+            "Command that starts the agent child (default: the agent chosen in "
+            "GAIA). Use this to point at a specific build."
         ),
     )
     s_start.add_argument(
@@ -2113,7 +2157,7 @@ def build_parser():
     )
     d_start.add_argument(
         "--agent-command",
-        help="Command that starts the agent child (default: the installed gaia-agent)",
+        help="Command that starts the agent child (default: the agent chosen in GAIA)",
     )
     d_start.add_argument(
         "--deny-gated-tools",
@@ -5384,7 +5428,6 @@ def main(argv=None):
             from gaia.harness_cli import (
                 PYTHON_PRINT_HINT,
                 run_print,
-                saved_hybrid_setting,
                 unsupported_print_flags,
             )
 
@@ -5395,13 +5438,6 @@ def main(argv=None):
                     f"{', '.join(unsupported)}: {harness}, which `gaia -p` runs, "
                     f"has no such option. Drop it, or run the Python agent: "
                     f"{PYTHON_PRINT_HINT}."
-                )
-            hybrid_setting = native and saved_hybrid_setting(args)
-            if hybrid_setting:
-                parser.error(
-                    f"the saved model ({hybrid_setting}) is hybrid, and {harness}, "
-                    "which `gaia -p` runs, can't route turns. Pass --model <id>, "
-                    f"or run the Python agent: {PYTHON_PRINT_HINT}."
                 )
             sys.exit(run_print(args, harness))
         from gaia.harness_cli import native_only_print_flags
@@ -5523,6 +5559,21 @@ def main(argv=None):
 
     # Handle chat --ui: launch Agent UI server (backward compat)
     if args.action == "chat" and getattr(args, "ui", False):
+        ignored = [
+            flag
+            for dest, flag in (
+                ("harness", "--harness"),
+                ("skip_permissions", "--dangerously-skip-permissions"),
+                ("full_access", "--full-access"),
+            )
+            if getattr(args, dest, None)
+        ]
+        if ignored:
+            parser.error(
+                f"{', '.join(ignored)}: the Agent UI has its own setting for this "
+                "(Settings › Agent & model, or the shield in a chat). Drop it, or "
+                "leave out --ui."
+            )
         if getattr(args, "no_learned_skills", False):
             print(
                 "❌ --no-learned-skills has no effect with --ui: the Agent UI "
@@ -5546,6 +5597,31 @@ def main(argv=None):
             working_dir=getattr(args, "working_dir", None),
         )
         return
+
+    if args.action == "chat" and getattr(args, "agent", None) in (None, "gaia"):
+        from gaia.harness_cli import (
+            PYTHON_CHAT_HINT,
+            run_chat,
+            unsupported_chat_flags,
+        )
+
+        chat_harness = args.harness or CLI_DEFAULT_HARNESS
+        unsupported = unsupported_chat_flags(
+            args, vars(build_parser().parse_args(["chat"])), chat_harness
+        )
+        if unsupported:
+            other = (
+                "gaiacpp: `gaia chat` without --harness"
+                if chat_harness == "gaiapy"
+                else f"the Python agent: {PYTHON_CHAT_HINT}"
+            )
+            parser.error(
+                f"{', '.join(unsupported)}: {chat_harness}, which this runs, has "
+                f"no such option. Drop it, or run {other}."
+            )
+        if chat_harness != "gaiapy":
+            _pick_device_model(args)
+            sys.exit(run_chat(args, chat_harness))
 
     # Handle slack command — see gaia.messaging.slack.cli for the flow
     if args.action == "slack":
@@ -7023,6 +7099,13 @@ def _gaia_chat_relay(kwargs: dict) -> int:
     """
     from gaia.daemon.agent_query import ConsoleRenderer, run_query
     from gaia.daemon.errors import DaemonError
+    from gaia.print_mode import PrintModeError, require_service_runs_python
+
+    try:
+        require_service_runs_python()
+    except PrintModeError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        return 1
 
     unsupported = [
         flag

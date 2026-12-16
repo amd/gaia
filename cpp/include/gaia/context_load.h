@@ -32,6 +32,12 @@ GAIA_API json measuredContextUsage(const UsageStats& call, const std::vector<Mes
                                    const std::string& systemPrompt, int fallbackWindow, int replyReserve,
                                    const std::string& model);
 
+/// *usage* (an Agent::contextUsage() estimate) totalled: the server's count in *measured*
+/// (a measuredContextUsage() result's ``measured``), else the estimate, as the Python agent's
+/// ``_with_load`` does. The parts stay estimates, scaled down when they overshoot the count;
+/// ``other`` is what they leave over. Sets ``thinking``, ``estimated_used``, ``other`` and ``measured``.
+GAIA_API json withServerLoad(json usage, const json& measured);
+
 /// The Context & performance panel's rows for a measuredContextUsage() result,
 /// as the Python agent sends them on ``final.context``: their tokens add up to ``used``.
 GAIA_API json contextCategories(const json& usage);

@@ -207,7 +207,8 @@
                       "sdk/sdks/vlm",
                       "sdk/sdks/audio",
                       "sdk/sdks/governance",
-                      "sdk/sdks/skills"
+                      "sdk/sdks/skills",
+                      "sdk/sdks/gaiacpp-client"
                     ]
                   },
                   {
@@ -450,6 +451,7 @@
               "plans/messaging-integrations-plan",
               "plans/discord-integration",
               "plans/daemon-convergence",
+              "plans/harness-convergence",
               "plans/autonomy-engine",
               "plans/goal-mode",
               "plans/developer-mode"

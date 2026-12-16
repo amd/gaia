@@ -59,8 +59,9 @@ type ForAgentOptions struct {
 	SessionKind string
 }
 
-// Flags the flagship's stdio child takes for a listed session. Must match
-// gaiapy.stdio's parser; pinned by tests/fixtures/stdio/gaia_stdio_wire.json.
+// Flags the flagship's stdio child takes for a listed session, in both agent
+// programs. Must match gaiapy.stdio's parser and gaiacpp's main.cpp; pinned by
+// tests/fixtures/stdio/gaia_stdio_wire.json.
 const (
 	HistoryFileFlag = "--history-file"
 	SessionKindFlag = "--session-kind"
@@ -147,7 +148,7 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			Logf:        opts.Logf,
 			Interactive: opts.Interactive,
 			Trace:       opts.Trace,
-			Workspace:   opts.Workspace && !opts.FullAccess && !agent.Native,
+			Workspace:   opts.Workspace && !opts.FullAccess,
 		}), nil
 
 	case catalog.TransportSubprocess:
@@ -173,7 +174,8 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 		if opts.FullAccess {
 			args = append(append([]string{}, args...), FullAccessFlag)
 		}
-		if opts.Workspace && !opts.FullAccess && !agent.Native {
+		workspace := opts.Workspace && !opts.FullAccess
+		if workspace && !agent.Native {
 			args = append(append([]string{}, args...), WorkspaceFlag)
 		}
 		if opts.UseClaude && agent.Native {
@@ -198,7 +200,6 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			}
 			args = append(append([]string{}, args...), "--model", model)
 		}
-		// Before the session flags: gaiacpp doesn't take them and exits on an unknown argument.
 		if agent.Native {
 			// gaiacpp reads no GAIA config, so the parts /features switched off go on its command line.
 			setup, err := harnessSetup()
@@ -215,6 +216,37 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 				flags, leftOn = catalog.GaiacppFlagsItTakes(setup, known)
 			}
 			args = append(append([]string{}, args...), flags...)
+			if workspace {
+				// An older gaiacpp has no workspace mode and exits on the flag: it starts in ask.
+				known, err := gaiacppKnownFlags(bin)
+				if err != nil {
+					return nil, fmt.Errorf("cannot start agent %q: %w", agent.ID, err)
+				}
+				if known[WorkspaceFlag] {
+					args = append(args, WorkspaceFlag)
+				} else if opts.Logf != nil {
+					opts.Logf("this gaiacpp is older than the terminal app and has no workspace mode: it starts in ask until GAIA is updated")
+				}
+			}
+			if opts.HistoryFile != "" {
+				// An older gaiacpp exits on a flag it doesn't know.
+				known, err := gaiacppKnownFlags(bin)
+				if err != nil {
+					return nil, fmt.Errorf("cannot start agent %q: %w", agent.ID, err)
+				}
+				switch {
+				case !known[HistoryFileFlag] || !known[SessionKindFlag]:
+					// Reopening a session with it is refused before this; a new chat still runs.
+					if opts.Logf != nil {
+						opts.Logf("this gaiacpp is older than the terminal app and keeps no sessions: this chat will not be in /sessions until GAIA is updated")
+					}
+				default:
+					args = append(args, HistoryFileFlag, opts.HistoryFile)
+					if opts.SessionKind != "" {
+						args = append(args, SessionKindFlag, opts.SessionKind)
+					}
+				}
+			}
 			if len(leftOn) > 0 && opts.Logf != nil {
 				opts.Logf("this gaiacpp is older than the terminal app and cannot turn off %s: those stay on in the agent until it is updated (run gaia init)",
 					strings.Join(leftOn, ", "))

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/document_index.h"
+#include "gaia/file_snapshots.h"
 
 #include <algorithm>
 #include <array>
@@ -18,9 +19,11 @@
 #include <sstream>
 #include <string_view>
 
+#include "gaia/file_tools.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
+#include "path_utils.h"
 #include "pdf_text.h"
 #include "text_util.h"
 #include "shell_quote.h"
@@ -1030,10 +1033,17 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
     return out;
 }
 
-std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& path) {
+struct LoadedSheet {
+    std::string name;
+    std::vector<std::vector<std::string>> rows;
+    bool tooWide = false;
+};
+
+// Every sheet of a workbook as rows of cell text. `active` is the sheet the workbook opens on.
+std::vector<LoadedSheet> loadXlsxSheets(const std::string& path, OfficeBudget& budget, size_t* active = nullptr) {
     ZipArchive zip(path, "Excel", ".xlsx");
     const std::string fileName = fs::path(path).filename().u8string();
-    OfficeBudget budget("Excel", fileName);
+    size_t activeTab = 0;
     std::vector<std::string> sharedStrings;
     const std::string ssEntry = zip.resolve("xl/sharedStrings.xml");
     if (!ssEntry.empty()) sharedStrings = parseSharedStrings(zip.readEntry(ssEntry), budget);
@@ -1061,6 +1071,11 @@ std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& pat
         size_t pos = 0;
         while (nextXmlTag(wbXml, pos, tag)) {
             pos = tag.end;
+            if (!tag.closing && tag.local == "workbookView") {
+                size_t tab = 0;
+                const std::string tabAttr = extractXmlAttr(tag.attrs, "activeTab");
+                if (parseUnsignedDecimal(tabAttr, 100000, tab)) activeTab = tab;
+            }
             if (tag.closing || tag.local != "sheet") continue;
             const std::string name = extractXmlAttr(tag.attrs, "name");
             std::string rId = extractXmlAttr(tag.attrs, "r:id");
@@ -1092,11 +1107,24 @@ std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& pat
         throw std::runtime_error("Can't read Excel file " + fileName + ": it is not a valid .xlsx workbook.");
     }
 
-    std::vector<std::pair<int, std::string>> pages;
+    std::vector<LoadedSheet> loaded;
     for (const auto& sheet : sheets) {
-        bool tooWide = false;
-        auto rows = parseWorksheetRows(zip.readEntry(sheet.entry), sharedStrings, styleKinds, budget, tooWide);
-        std::string text = formatSheetText(sheet.name, std::move(rows), budget);
+        LoadedSheet one;
+        one.name = sheet.name;
+        one.rows = parseWorksheetRows(zip.readEntry(sheet.entry), sharedStrings, styleKinds, budget, one.tooWide);
+        loaded.push_back(std::move(one));
+    }
+    if (active) *active = activeTab < loaded.size() ? activeTab : 0;
+    return loaded;
+}
+
+std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& path) {
+    const std::string fileName = fs::path(path).filename().u8string();
+    OfficeBudget budget("Excel", fileName);
+    std::vector<std::pair<int, std::string>> pages;
+    for (auto& sheet : loadXlsxSheets(path, budget)) {
+        const bool tooWide = sheet.tooWide;
+        std::string text = formatSheetText(sheet.name, std::move(sheet.rows), budget);
         if (tooWide && !text.empty()) {
             text += "\nNote: this sheet has values past column " + std::to_string(kMaxSpreadsheetColumns) +
                     "; those columns were not read.";
@@ -1484,12 +1512,16 @@ DocumentIndex::DocumentIndex(EmbedFunction embed, std::string embeddingModel,
     }
 }
 
-std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path) {
-    std::error_code ec;
-    if (!fs::is_regular_file(path, ec)) throw std::runtime_error("No such file: " + path);
-    const std::string ext = lowerExt(path);
-    std::vector<std::pair<int, std::string>> pages;
-    if (ext == ".pdf") {
+namespace {
+
+// A page with less text than this is read from its pictures too: a scan, or a slide saved as an image.
+constexpr size_t kPicturePageTextLimit = 200;
+// Each picture page is one model call, so a long scan is read up to here and the rest is reported.
+constexpr size_t kMaxPicturePages = 50;
+
+// The text of each page of a PDF, blank pages included (page n is entry n - 1).
+std::vector<std::string> pdfPageTexts(const std::string& path) {
+    {
         const ShellSafePath safe(path);
 #ifdef _WIN32
         // By full path: cmd.exe would run a pdftotext.bat in the working folder first.
@@ -1533,22 +1565,39 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
             throw std::runtime_error("Can't read PDF " + path + ": " + reader +
                                      " failed: " + r.stderr_output.substr(0, 300));
         }
-        size_t start = 0;
-        int page = 1;
-        const std::string t = tidyPdfText(r.stdout_output);
-        while (start <= t.size()) {
-            size_t ff = t.find('\f', start);
-            const std::string body = t.substr(start, ff == std::string::npos ? std::string::npos : ff - start);
-            if (body.find_first_not_of(" \t\r\n") != std::string::npos) pages.emplace_back(page, body);
+        std::vector<std::string> pages;
+        const std::string t = DocumentIndex::tidyPdfText(r.stdout_output);
+        for (size_t start = 0; start <= t.size();) {
+            const size_t ff = t.find('\f', start);
+            pages.push_back(t.substr(start, ff == std::string::npos ? std::string::npos : ff - start));
             if (ff == std::string::npos) break;
             start = ff + 1;
-            ++page;
         }
-        if (pages.empty()) {
-            throw std::runtime_error("PDF " + path +
-                                     " has no text layer (scanned pages?). Read it with an OCR "
-                                     "or vision tool instead.");
+        return pages;
+    }
+}
+
+bool blankText(const std::string& text) { return text.find_first_not_of(" \t\r\n") == std::string::npos; }
+
+[[noreturn]] void throwNoTextLayer(const std::string& path, const std::string& why) {
+    throw std::runtime_error("PDF " + path + " has no text layer (scanned pages?)" +
+                             (why.empty() ? ". Read it with an OCR or vision tool instead."
+                                          : " and its pages could not be read as pictures: " + why));
+}
+
+}  // namespace
+
+std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path) {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) throw std::runtime_error("No such file: " + path);
+    const std::string ext = lowerExt(path);
+    std::vector<std::pair<int, std::string>> pages;
+    if (ext == ".pdf") {
+        const std::vector<std::string> texts = pdfPageTexts(path);
+        for (size_t n = 0; n < texts.size(); ++n) {
+            if (!blankText(texts[n])) pages.emplace_back(static_cast<int>(n + 1), texts[n]);
         }
+        if (pages.empty()) throwNoTextLayer(path, "");
         return pages;
     }
     if (ext == ".docx") {
@@ -1740,10 +1789,171 @@ void DocumentIndex::removeFileLocked(const std::string& file) {
     lengths_ = std::move(lens);
 }
 
+bool DocumentIndex::usesEmbeddings() const {
+    std::lock_guard<std::mutex> lock(embedderMutex_);
+    return static_cast<bool>(embed_);
+}
+
+std::string DocumentIndex::embeddingModel() const {
+    std::lock_guard<std::mutex> lock(embedderMutex_);
+    return embeddingModel_;
+}
+
+std::string DocumentIndex::retrievalMode() const {
+    std::lock_guard<std::mutex> lock(embedderMutex_);
+    if (embed_) return "hybrid (keyword + " + embeddingModel_ + ")";
+    if (chooseEmbedder_) return "keyword until a document is indexed (the embedding model is chosen then)";
+    return "keyword only (" + keywordOnlyReason_ + ")";
+}
+
+void DocumentIndex::chooseEmbedderOnFirstIndex(std::function<EmbedderChoice()> choose) {
+    std::lock_guard<std::mutex> lock(embedderMutex_);
+    chooseEmbedder_ = std::move(choose);
+}
+
+void DocumentIndex::settleEmbedder() {
+    std::function<EmbedderChoice()> choose;
+    {
+        std::lock_guard<std::mutex> lock(embedderMutex_);
+        if (!chooseEmbedder_) return;
+        choose = std::move(chooseEmbedder_);
+        chooseEmbedder_ = nullptr;
+    }
+    EmbedderChoice choice;
+    try {
+        choice = choose();  // may ask the model server: outside every lock
+    } catch (const std::exception& e) {
+        choice.embed = nullptr;
+        choice.keywordOnlyReason = std::string("the embedding model could not be chosen: ") + e.what();
+    }
+    std::scoped_lock lock(embedderMutex_, mutex_);
+    if (!choice.embed) {
+        if (!choice.keywordOnlyReason.empty()) keywordOnlyReason_ = choice.keywordOnlyReason;
+        return;
+    }
+    embed_ = std::move(choice.embed);
+    embeddingModel_ = std::move(choice.model);
+    VectorIndexOptions o;
+    o.metric = Metric::InnerProduct;
+    o.normalizeOnAdd = true;
+    o.embeddingModel = embeddingModel_;
+    vectors_ = std::make_unique<VectorIndex>(o);
+}
+
+void DocumentIndex::setPageReader(PageReader reader, std::function<bool()> cancelled) {
+    std::lock_guard<std::mutex> lock(pageMutex_);
+    pageReader_ = std::move(reader);
+    pageReadCancelled_ = std::move(cancelled);
+}
+
+DocumentIndex::PageReadReport DocumentIndex::pageReadReport(const std::string& file) const {
+    std::lock_guard<std::mutex> lock(pageMutex_);
+    const auto it = pictureReads_.find(fs::absolute(fs::u8path(file)).lexically_normal().u8string());
+    return it == pictureReads_.end() ? PageReadReport{} : it->second.report;
+}
+
+std::vector<std::pair<int, std::string>> DocumentIndex::readPages(const std::string& path) {
+    PageReader reader;
+    std::function<bool()> cancelled;
+    {
+        std::lock_guard<std::mutex> lock(pageMutex_);
+        reader = pageReader_;
+        cancelled = pageReadCancelled_;
+    }
+    std::error_code ec;
+    if (!reader || lowerExt(path) != ".pdf" || !fs::is_regular_file(fs::u8path(path), ec)) return extractPages(path);
+
+    const std::string key = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
+    const auto stamp = std::make_pair(fs::last_write_time(fs::u8path(path), ec), fs::file_size(fs::u8path(path), ec));
+    {
+        // One model call a page: a summary or an export after indexing reuses what was read.
+        std::lock_guard<std::mutex> lock(pageMutex_);
+        const auto it = pictureReads_.find(key);
+        if (it != pictureReads_.end() && it->second.stamp == stamp) return it->second.pages;
+    }
+
+    std::vector<std::string> texts = pdfPageTexts(path);
+    std::vector<size_t> thin;
+    for (size_t n = 0; n < texts.size(); ++n) {
+        if (detail::trim(texts[n]).size() < kPicturePageTextLimit) thin.push_back(n);
+    }
+    PageReadReport report;
+    if (!thin.empty()) {
+        std::vector<detail::PdfPageImages> pictures;
+        try {
+            std::ifstream in(fs::u8path(path), std::ios::binary);
+            std::ostringstream bytes;
+            bytes << in.rdbuf();
+            pictures = detail::pdfPageImages(bytes.str(), thin);
+        } catch (const std::runtime_error& e) {
+            report.why = std::string("the pictures in it can't be taken out (") + e.what() + ")";
+        }
+        const std::string name = fs::u8path(path).filename().u8string();
+        size_t reads = 0, failures = 0, tried = 0;
+        for (size_t n : thin) {
+            if (n >= pictures.size()) break;
+            const detail::PdfPageImages& found = pictures[n];
+            const int page = static_cast<int>(n + 1);
+            if (found.images.empty()) {
+                if (found.unreadable == 0) continue;  // a blank page, or one with a few words and no picture
+                report.unreadPages.push_back(page);
+                report.why = "its pictures are stored as " + found.codec + ", which GAIA cannot decode";
+                continue;
+            }
+            if (tried >= kMaxPicturePages) {
+                report.unreadPages.push_back(page);
+                report.why = "only the first " + std::to_string(kMaxPicturePages) + " picture pages of a document are read";
+                continue;
+            }
+            // A model that failed twice and read nothing would fail on every page after.
+            if (reads == 0 && failures >= 2) {
+                report.unreadPages.push_back(page);
+                continue;
+            }
+            if (cancelled && cancelled()) throw std::runtime_error("Stopped before " + path + " was read.");
+            ++tried;
+            std::string got;
+            try {
+                for (const detail::PdfImage& image : found.images) {
+                    const std::string text = detail::trim(reader({image.mime, image.bytes, name, page}));
+                    if (!text.empty()) got += (got.empty() ? "" : "\n\n") + text;
+                }
+            } catch (const std::runtime_error& e) {
+                report.why = e.what();
+            }
+            if (got.empty()) {
+                if (cancelled && cancelled()) throw std::runtime_error("Stopped before " + path + " was read.");
+                report.unreadPages.push_back(page);
+                if (report.why.empty()) report.why = "the vision model found no text on it";
+                ++failures;
+                continue;
+            }
+            ++reads;
+            report.readPages.push_back(page);
+            const std::string own = detail::trim(texts[n]);
+            texts[n] = own.empty() ? got : own + "\n\n" + got;
+        }
+    }
+    std::vector<std::pair<int, std::string>> pages;
+    for (size_t n = 0; n < texts.size(); ++n) {
+        if (!blankText(texts[n])) pages.emplace_back(static_cast<int>(n + 1), texts[n]);
+    }
+    if (pages.empty()) throwNoTextLayer(path, report.why);
+    if (report.unreadPages.empty()) report.why.clear();
+    std::lock_guard<std::mutex> lock(pageMutex_);
+    if (report.readPages.empty() && report.unreadPages.empty()) {
+        pictureReads_.erase(key);
+    } else {
+        pictureReads_[key] = PictureRead{stamp, pages, report};
+    }
+    return pages;
+}
+
 size_t DocumentIndex::indexFile(const std::string& path) {
+    settleEmbedder();
     const std::string file = fs::absolute(path).lexically_normal().string();
     std::vector<DocumentChunk> fresh;
-    for (const auto& [page, text] : extractPages(file)) {
+    for (const auto& [page, text] : readPages(file)) {
         auto pieces = splitTextIntoChunks(text, chunking_);
         // A row cut off from its column names can't be found by them.
         const std::string heading = pieces.size() > 1 ? tableHeading(text) : "";
@@ -1753,10 +1963,17 @@ size_t DocumentIndex::indexFile(const std::string& path) {
         }
     }
     std::vector<std::vector<float>> vecs;
-    if (embed_ && !fresh.empty()) {
+    EmbedFunction embed;
+    std::string embedModel;
+    {
+        std::lock_guard<std::mutex> lock(embedderMutex_);
+        embed = embed_;
+        embedModel = embeddingModel_;
+    }
+    if (embed && !fresh.empty()) {
         std::vector<std::string> texts;
         for (const auto& c : fresh) texts.push_back(c.text);
-        vecs = embed_(texts);
+        vecs = embed(texts);
         if (vecs.size() != fresh.size()) {
             throw std::runtime_error("Embedder returned " + std::to_string(vecs.size()) +
                                      " vectors for " + std::to_string(fresh.size()) + " chunks");
@@ -1778,7 +1995,7 @@ size_t DocumentIndex::indexFile(const std::string& path) {
                 std::to_string(dimension) +
                 " finite values that are not all zero); the file was not re-indexed. Check that "
                 "the embedding model" +
-                (embeddingModel_.empty() ? std::string() : " " + embeddingModel_) +
+                (embedModel.empty() ? std::string() : " " + embedModel) +
                 " is loaded and is the one this index was built with.");
         }
     }
@@ -1822,14 +2039,20 @@ size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::s
 }
 
 std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
-                                              const std::string& fileFilter) const {
+                                              const std::string& fileFilter, bool exactFile) const {
     std::vector<float> qvec;
-    if (embed_) qvec = embed_({q}).at(0);  // outside the lock: a network call
+    EmbedFunction embed;
+    {
+        std::lock_guard<std::mutex> lock(embedderMutex_);
+        embed = embed_;
+    }
+    if (embed) qvec = embed({q}).at(0);  // outside the lock: a network call
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (chunks_.empty()) return {};
     auto allowed = [&](size_t i) {
-        return fileFilter.empty() || chunks_[i].file.find(fileFilter) != std::string::npos;
+        if (fileFilter.empty()) return true;
+        return exactFile ? chunks_[i].file == fileFilter : chunks_[i].file.find(fileFilter) != std::string::npos;
     };
 
     // BM25 ranking.
@@ -1882,10 +2105,152 @@ std::map<std::string, size_t> DocumentIndex::files() const {
     return out;
 }
 
+namespace {
+
+// A path as its folders and file name, so "docs/report.pdf" and "docs\\report.pdf" compare equal.
+std::vector<std::string> pathParts(const std::string& path) {
+    std::vector<std::string> parts;
+    std::string part;
+    for (char c : path) {
+        if (c == '/' || c == '\\') {
+            if (!part.empty() && part != ".") parts.push_back(part);
+            part.clear();
+        } else {
+            part += c;
+        }
+    }
+    if (!part.empty() && part != ".") parts.push_back(part);
+#ifdef _WIN32
+    for (auto& p : parts) p = detail::lowerAscii(p);
+#endif
+    return parts;
+}
+
+json ambiguousFile(const std::string& asked, const std::vector<std::string>& files) {
+    return {{"status", "error"},
+            {"error", "'" + asked + "' matches " + std::to_string(files.size()) +
+                          " indexed documents. Call again with one of the paths in candidates."},
+            {"candidates", files}};
+}
+
+}  // namespace
+
+void DocumentIndex::syncWatched(WatchedFolder& folder, WatchChange& change) {
+    std::map<std::string, fs::file_time_type> now;
+    std::error_code ec;
+    if (fs::is_directory(fs::u8path(folder.dir), ec)) {
+        for (const auto& file : indexableFiles(folder.dir, true)) {
+            const std::string path = fs::absolute(file).lexically_normal().string();
+            const fs::file_time_type written = fs::last_write_time(path, ec);
+            if (!ec) now[path] = written;
+        }
+    }
+    for (const auto& [path, written] : now) {
+        const auto before = folder.seen.find(path);
+        if (before != folder.seen.end() && before->second == written) continue;
+        const bool known = before != folder.seen.end() && folder.indexed[path];
+        folder.seen[path] = written;
+        // A folder inside the watched one can be a link to somewhere else, and a
+        // credential file's passages would hand over what file_read refuses to show.
+        std::string why = folder.check ? folder.check(path) : "";
+        if (why.empty()) why = credentialFileReason(path);
+        if (why.empty()) {
+            try {
+                indexFile(path);
+                folder.indexed[path] = true;
+                (known ? change.updated : change.added).push_back(path);
+                continue;
+            } catch (const std::exception& e) {
+                why = e.what();
+            }
+        }
+        if (known) removeFile(path);
+        folder.indexed[path] = false;
+        change.failed.emplace_back(path, why);
+    }
+    for (auto it = folder.seen.begin(); it != folder.seen.end();) {
+        if (now.count(it->first)) {
+            ++it;
+            continue;
+        }
+        if (folder.indexed[it->first]) {
+            removeFile(it->first);
+            change.removed.push_back(it->first);
+        }
+        folder.indexed.erase(it->first);
+        it = folder.seen.erase(it);
+    }
+}
+
+DocumentIndex::WatchChange DocumentIndex::watchDirectory(const std::string& dir,
+                                                         const std::function<std::string(const std::string&)>& check) {
+    std::error_code ec;
+    const fs::path asked = fs::u8path(paths::expandUser(dir));
+    if (dir.empty() || !fs::is_directory(asked, ec)) throw std::runtime_error("Directory not found: " + dir);
+    const std::string folder = fs::absolute(asked).lexically_normal().u8string();
+    std::lock_guard<std::mutex> lock(watchMutex_);
+    WatchChange change;
+    for (auto& w : watched_) {
+        if (w.dir == folder) {
+            syncWatched(w, change);
+            return change;
+        }
+    }
+    watched_.push_back({folder, {}, {}, check});
+    syncWatched(watched_.back(), change);
+    return change;
+}
+
+DocumentIndex::WatchChange DocumentIndex::refreshWatched() {
+    std::lock_guard<std::mutex> lock(watchMutex_);
+    WatchChange change;
+    for (auto& w : watched_) syncWatched(w, change);
+    return change;
+}
+
+std::vector<std::string> DocumentIndex::watchedDirectories() const {
+    std::lock_guard<std::mutex> lock(watchMutex_);
+    std::vector<std::string> dirs;
+    for (const auto& w : watched_) dirs.push_back(w.dir);
+    return dirs;
+}
+
+std::vector<std::string> DocumentIndex::matchFiles(const std::string& name) const {
+    std::vector<std::string> indexed;
+    for (const auto& [file, _] : files()) indexed.push_back(file);
+    const std::vector<std::string> asked = pathParts(name);
+    if (asked.empty()) return {};
+    std::vector<std::string> exact, suffix, contains;
+    const std::string needle = detail::lowerAscii(name);
+    for (const auto& file : indexed) {
+        const std::vector<std::string> parts = pathParts(file);
+        if (parts == asked) {
+            exact.push_back(file);
+        } else if (parts.size() > asked.size() && std::equal(asked.begin(), asked.end(), parts.end() - asked.size())) {
+            suffix.push_back(file);
+        } else if (detail::lowerAscii(file).find(needle) != std::string::npos) {
+            contains.push_back(file);
+        }
+    }
+    return !exact.empty() ? exact : !suffix.empty() ? suffix : contains;
+}
+
+std::vector<DocumentChunk> DocumentIndex::searchChunks(const std::string& text, size_t limit, size_t* total) const {
+    const std::string needle = detail::lowerAscii(text);
+    std::vector<DocumentChunk> found;
+    size_t count = 0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& chunk : chunks_) {
+        if (needle.empty() || detail::lowerAscii(chunk.text).find(needle) == std::string::npos) continue;
+        if (++count <= limit) found.push_back(chunk);
+    }
+    if (total) *total = count;
+    return found;
+}
+
 void DocumentIndex::registerTools(ToolRegistry& registry,
-                                  std::function<std::string(const std::string&)> checkPath) {
-    const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
-                                              : "keyword only (no embedding model configured)";
+                                  std::function<std::string(const std::string&)> checkPath,
+                                  OutputCheck checkOutput) {
 
     ToolInfo index;
     index.name = "index_document";
@@ -1895,7 +2260,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         "numbers for PDFs and slide numbers for PowerPoint.";
     index.parameters = {{"path", ToolParamType::STRING, true, "File or folder to index."}};
     index.policy = ToolPolicy::ALLOW;
-    index.callback = [this, checkPath, mode](const json& args) -> json {
+    index.callback = [this, checkPath](const json& args) -> json {
         const std::string path = args.value("path", "");
         if (checkPath) {
             const std::string why = checkPath(path);
@@ -1923,7 +2288,17 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             try {
                 const size_t n = indexFile(t);
                 total += n;
-                done.push_back({{"file", t}, {"chunks", n}});
+                json entry = {{"file", t}, {"chunks", n}};
+                // Scanned pages: which were read by the vision model, and which the index is missing.
+                const PageReadReport pictures = pageReadReport(t);
+                if (!pictures.readPages.empty()) entry["pages_read_from_pictures"] = pictures.readPages;
+                if (!pictures.unreadPages.empty()) {
+                    entry["pages_not_read"] = pictures.unreadPages;
+                    entry["pages_not_read_why"] = pictures.why;
+                    entry["note"] = "Those pages are pictures and are NOT in the index: tell the user which pages "
+                                    "could not be read and why.";
+                }
+                done.push_back(std::move(entry));
             } catch (const MissingDocumentReader& e) {
                 failed.push_back({{"file", t}, {"error", e.what()}, {"missing_program", e.program}});
             } catch (const std::exception& e) {
@@ -1931,7 +2306,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             }
         }
         json out = {{"status", done.empty() ? "error" : "success"}, {"indexed", done},
-                    {"chunks", total}, {"retrieval", mode}};
+                    {"chunks", total}, {"retrieval", retrievalMode()}};
         if (!failed.empty()) out["failed"] = failed;
         if (skipped.total() != 0) {
             out["skipped_files"] = skipped.total();
@@ -1966,7 +2341,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     };
     query.policy = ToolPolicy::ALLOW;
     query.usesWorkingFolder = false;
-    query.callback = [this, mode](const json& args) -> json {
+    query.callback = [this](const json& args) -> json {
+        refreshWatched();
         if (files().empty()) {
             // A document taken off the chat lands here too: never steer the model back to it.
             return {{"status", "error"},
@@ -1990,7 +2366,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             if (h.chunk.page > 0) r["page"] = h.chunk.page;
             results.push_back(std::move(r));
         }
-        return {{"status", "success"}, {"retrieval", mode}, {"results", results}};
+        return {{"status", "success"}, {"retrieval", retrievalMode()}, {"results", results}};
     };
     registry.registerTool(std::move(query));
 
@@ -1999,12 +2375,258 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     list.description = "List the documents indexed so far and how many passages each has.";
     list.policy = ToolPolicy::ALLOW;
     list.usesWorkingFolder = false;
-    list.callback = [this, mode](const json&) -> json {
+    list.callback = [this](const json&) -> json {
+        refreshWatched();
         json items = json::array();
         for (const auto& [f, n] : files()) items.push_back({{"file", f}, {"chunks", n}});
-        return {{"status", "success"}, {"documents", items}, {"retrieval", mode}};
+        return {{"status", "success"}, {"documents", items}, {"retrieval", retrievalMode()}};
     };
     registry.registerTool(std::move(list));
+
+    const auto noDocuments = []() -> json {
+        return {{"status", "error"},
+                {"error", "No documents are indexed. Index one with index_document first."}};
+    };
+    // One indexed document from the name the model gave, or the error to return.
+    const auto oneFile = [this, noDocuments](const std::string& name, std::string* file) -> json {
+        if (files().empty()) return noDocuments();
+        const std::vector<std::string> matches = matchFiles(name);
+        if (matches.empty()) {
+            return {{"status", "error"},
+                    {"error", "'" + name + "' is not an indexed document. Call list_indexed_documents to see what is "
+                              "indexed, or index_document with the file's path."}};
+        }
+        if (matches.size() > 1) return ambiguousFile(name, matches);
+        *file = matches[0];
+        return nullptr;
+    };
+
+    ToolInfo one;
+    one.name = "query_specific_file";
+    one.description =
+        "Find the passages in ONE indexed document that answer a question, when several are indexed and the "
+        "user asked about a particular one. Returns text with page numbers. Quote and cite what it returns; "
+        "if nothing relevant comes back, say that document doesn't contain it.";
+    one.parameters = {
+        {"file_path", ToolParamType::STRING, true, "The indexed document: its path, or its file name."},
+        {"query", ToolParamType::STRING, true, "The question or key terms."},
+        {"top_k", ToolParamType::INTEGER, false, "Passages to return (default 5, max 20)."},
+    };
+    one.policy = ToolPolicy::ALLOW;
+    one.onDemand = true;
+    one.callback = [this, oneFile](const json& args) -> json {
+        refreshWatched();
+        std::string file;
+        json problem = oneFile(args.value("file_path", ""), &file);
+        if (!problem.is_null()) return problem;
+        const size_t k = static_cast<size_t>(std::clamp<long long>(args.value("top_k", 5LL), 1, 20));
+        std::vector<DocumentHit> hits;
+        try {
+            hits = this->query(args.value("query", ""), k, file, true);
+        } catch (const std::exception& e) {
+            return {{"status", "error"}, {"error", std::string("Retrieval failed: ") + e.what()}};
+        }
+        json results = json::array();
+        for (const auto& h : hits) {
+            json r = {{"text", h.chunk.text}, {"score", std::round(h.score * 10000) / 10000}};
+            if (h.chunk.page > 0) r["page"] = h.chunk.page;
+            results.push_back(std::move(r));
+        }
+        json out = {{"status", "success"}, {"file", file}, {"retrieval", retrievalMode()}, {"results", results}};
+        if (results.empty()) out["message"] = "Nothing in this document matched. Say it doesn't cover that.";
+        return out;
+    };
+    registry.registerTool(std::move(one));
+
+    ToolInfo exact;
+    exact.name = "search_indexed_chunks";
+    exact.description =
+        "Find an exact word, phrase, number or code in the indexed documents, ignoring case. Use it for a "
+        "literal string (an invoice number, a name, a clause); use query_documents for a question.";
+    exact.parameters = {{"pattern", ToolParamType::STRING, true, "The exact text to find."}};
+    exact.policy = ToolPolicy::ALLOW;
+    exact.onDemand = true;
+    exact.callback = [this, noDocuments](const json& args) -> json {
+        const std::string pattern = args.value("pattern", "");
+        if (detail::trim(pattern).empty()) return {{"status", "error"}, {"error", "pattern is empty. Pass the text to find."}};
+        refreshWatched();
+        if (files().empty()) return noDocuments();
+        size_t total = 0;
+        const std::vector<DocumentChunk> found = searchChunks(pattern, 10, &total);
+        json matches = json::array();
+        for (const auto& chunk : found) {
+            json m = {{"file", chunk.file}, {"text", chunk.text}};
+            if (chunk.page > 0) m["page"] = chunk.page;
+            matches.push_back(std::move(m));
+        }
+        json out = {{"status", "success"}, {"matches", matches}, {"count", total}, {"showing", found.size()}};
+        if (total == 0) {
+            out["message"] = "'" + pattern + "' is not in the indexed documents.";
+        } else {
+            out["note"] = "Cite each match by its file and its page when one is given; never make up a page number.";
+        }
+        return out;
+    };
+    registry.registerTool(std::move(exact));
+
+    ToolInfo status;
+    status.name = "rag_status";
+    status.description = "Report the state of document search: how many documents and passages are indexed, their "
+                         "types and size on disk, and whether search uses an embedding model or keywords only.";
+    status.policy = ToolPolicy::ALLOW;
+    status.onDemand = true;
+    status.callback = [this](const json&) -> json {
+        refreshWatched();
+        size_t chunks = 0;
+        std::uintmax_t bytes = 0;
+        std::map<std::string, int> types;
+        const auto indexed = files();
+        for (const auto& [file, n] : indexed) {
+            chunks += n;
+            std::error_code ec;
+            const std::uintmax_t size = fs::file_size(fs::u8path(file), ec);
+            if (!ec) bytes += size;
+            ++types[detail::lowerAscii(fs::u8path(file).extension().u8string())];
+        }
+        json out = {{"status", "success"},
+                    {"indexed_files", indexed.size()},
+                    {"total_chunks", chunks},
+                    {"retrieval", retrievalMode()},
+                    {"total_index_size_mb", std::round(static_cast<double>(bytes) / (1024.0 * 1024.0) * 100) / 100},
+                    {"document_types", types},
+                    {"config", {{"chunk_size", chunking_.chunkSize}, {"chunk_overlap", chunking_.chunkOverlap}}}};
+        if (usesEmbeddings()) out["embedding_model"] = embeddingModel();
+        out["watched_directories"] = watchedDirectories();
+        return out;
+    };
+    registry.registerTool(std::move(status));
+
+    ToolInfo watch;
+    watch.name = "add_watch_directory";
+    watch.description =
+        "Keep a folder's documents indexed: index every supported file in it now, and pick up files that are "
+        "added, changed or deleted there before each later document search. Use it when the user wants a folder "
+        "kept searchable as its contents change; use index_document for a one-off file or folder.";
+    watch.parameters = {{"directory", ToolParamType::STRING, true, "The folder to watch."}};
+    watch.policy = ToolPolicy::ALLOW;
+    watch.onDemand = true;
+    watch.callback = [this, checkPath](const json& args) -> json {
+        const std::string dir = detail::trim(args.value("directory", ""));
+        if (checkPath) {
+            const std::string why = checkPath(dir);
+            if (!why.empty()) return {{"status", "error"}, {"error", why}};
+        }
+        const std::vector<std::string> before = watchedDirectories();
+        WatchChange change;
+        try {
+            change = watchDirectory(dir, checkPath);
+        } catch (const std::exception& e) {
+            return {{"status", "error"}, {"error", e.what()}};
+        }
+        const std::vector<std::string> after = watchedDirectories();
+        const bool already = before.size() == after.size();
+        json failed = json::array();
+        for (const auto& [file, why] : change.failed) failed.push_back({{"file", file}, {"error", why}});
+        json out = {{"status", "success"},
+                    {"message", std::string(already ? "Already watching: " : "Now watching: ") +
+                                    (already ? fs::absolute(fs::u8path(paths::expandUser(dir))).lexically_normal().u8string()
+                                             : after.back())},
+                    {"files_indexed", change.added.size() + change.updated.size()},
+                    {"indexed", change.added},
+                    {"watched_directories", after},
+                    {"retrieval", retrievalMode()}};
+        if (!change.updated.empty()) out["updated"] = change.updated;
+        if (!change.removed.empty()) out["removed"] = change.removed;
+        if (!failed.empty()) out["failed"] = failed;
+        return out;
+    };
+    registry.registerTool(std::move(watch));
+
+    ToolInfo dump;
+    dump.name = "dump_document";
+    dump.description =
+        "Save the text read out of an indexed document (PDF, Word, Excel, PowerPoint) as a Markdown file, with "
+        "page markers, so the user can open or reuse it. Writes <name>_extracted.md in the working folder unless "
+        "output_path says otherwise, and never replaces an existing file.";
+    dump.parameters = {
+        {"file_name", ToolParamType::STRING, true, "The indexed document: its path, or its file name."},
+        {"output_path", ToolParamType::STRING, false, "Where to write the Markdown file."},
+    };
+    dump.policy = ToolPolicy::CONFIRM;
+    dump.onDemand = true;
+    dump.callback = [this, oneFile, checkOutput](const json& args) -> json {
+        std::string file;
+        json problem = oneFile(args.value("file_name", ""), &file);
+        if (!problem.is_null()) return problem;
+        const fs::path source = fs::u8path(file);
+        std::string target = detail::trim(args.value("output_path", ""));
+        const std::string defaultName = source.stem().u8string() + "_extracted.md";
+        if (checkOutput) {
+            const std::string why = checkOutput(target, defaultName);
+            if (!why.empty()) return {{"status", "error"}, {"error", why}};
+        } else {
+            if (target.empty()) target = defaultName;
+            target = fs::absolute(fs::u8path(paths::expandUser(target))).lexically_normal().u8string();
+        }
+        const fs::path out = fs::u8path(target);
+        const std::string protectedWhy = protectedWriteReason(target);
+        if (!protectedWhy.empty()) return {{"status", "error"}, {"error", protectedWhy}};
+        std::error_code ec;
+        if (fs::exists(out, ec)) {
+            return {{"status", "error"},
+                    {"error", target + " already exists and was left as it is. Pass another output_path."}};
+        }
+        std::vector<std::pair<int, std::string>> pages;
+        try {
+            pages = readPages(file);
+        } catch (const std::exception& e) {
+            return {{"status", "error"}, {"error", std::string("Could not read ") + file + ": " + e.what()}};
+        }
+        std::string text;
+        int numbered = 0;
+        for (const auto& [page, body] : pages) {
+            if (page > 0) {
+                text += "[Page " + std::to_string(page) + "]\n";
+                ++numbered;
+            }
+            text += body;
+            if (text.empty() || text.back() != '\n') text += '\n';
+            text += '\n';
+        }
+        const std::string content = "# Extracted text from " + source.filename().u8string() + "\n\n**Source file:** " +
+                                    file + "\n" + (numbered ? "**Pages:** " + std::to_string(numbered) + "\n" : "") +
+                                    "\n---\n\n" + text;
+        try {
+            beforeChange(out.u8string(), "dump_document");
+        } catch (const SnapshotError& e) {
+            return {{"status", "error"}, {"error", e.what()}};
+        }
+        fs::create_directories(out.parent_path(), ec);
+        {
+            std::ofstream stream(out, std::ios::binary);
+            stream << content;
+            stream.flush();
+            if (!stream) {
+                stream.close();
+                fs::remove(out, ec);
+                return {{"status", "error"}, {"error", "Could not write " + target + ". Check the folder exists and is writable."}};
+            }
+        }
+        json result = {{"status", "success"}, {"output_path", target}, {"source", file}, {"text_length", text.size()},
+                       {"message", "Saved the extracted text to " + target}};
+        if (numbered) result["num_pages"] = numbered;
+        return result;
+    };
+    registry.registerTool(std::move(dump));
+}
+
+std::vector<SheetTable> readXlsxTables(const std::string& path, size_t* active) {
+    OfficeBudget budget("Excel", fs::path(path).filename().u8string());
+    std::vector<SheetTable> out;
+    for (auto& sheet : loadXlsxSheets(path, budget, active)) {
+        out.push_back({std::move(sheet.name), std::move(sheet.rows), sheet.tooWide});
+    }
+    return out;
 }
 
 }  // namespace gaia

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/lemonade"
 )
@@ -71,6 +72,36 @@ func detectLemonadeURL() string {
 		}
 	}
 	return ""
+}
+
+// ToolHostPythonEnv names the Python gaiacpp runs its Python tool host with
+// (app_help, run_python, skills' own tools, the workspace sandbox).
+const ToolHostPythonEnv = "GAIA_TOOLHOST_PYTHON"
+
+// findToolHost is the gaia-agent the terminal UI would run as the Python
+// agent; tests swap it out. Its binary runs `-I -X utf8 -m gaia.toolhost`
+// as Python does.
+var findToolHost = func() string {
+	return catalog.Find(catalog.PythonAgentBinary, catalog.FlagshipID).Path
+}
+
+// withToolHost names gaia-agent as gaiacpp's tool-host Python, unless the
+// user named one. With none found the host's tools stay off, and gaiacpp says
+// why where it would offer them.
+func withToolHost(env []string, logf func(string, ...any)) []string {
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(name, ToolHostPythonEnv) && strings.TrimSpace(value) != "" {
+			return env
+		}
+	}
+	host := findToolHost()
+	if host == "" {
+		logf("no gaia-agent found: gaiacpp runs without GAIA's Python tool host")
+		return env
+	}
+	logf("gaiacpp's Python tool host: %s", host)
+	return append(env, ToolHostPythonEnv+"="+host)
 }
 
 // nativeEnvOwned are the variables gaiacpp takes its model server from. The
@@ -420,7 +451,7 @@ func (s *SubprocessClient) startLocked() (turnState, error) {
 			group.close()
 			return turnState{}, err
 		}
-		cmd.Env = env
+		cmd.Env = withToolHost(env, s.debugf)
 	} else if url := detectLemonadeURL(); url != "" {
 		cmd.Env = append(os.Environ(), "LEMONADE_BASE_URL="+url)
 		// GAIA's own server moves port and key when the daemon restarts it; the

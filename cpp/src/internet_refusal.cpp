@@ -4,8 +4,10 @@
 // Apart from security.cpp so a static link pulls in the shell parser and its patterns only for a
 // program that calls internetRefusal or webFetchRefusal (gaiacpp), not for every user of validatePath.
 
+#include "gaia/media_tools.h"
 #include "gaia/security.h"
 #include "gaia/shell_guard.h"
+#include "gaia/skill_library.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1385,17 +1387,43 @@ bool offlineLineGoesOnline(const std::string& asked) {
 }
 }  // namespace
 
+// capture_skill's source is fetched when it is a link off this PC; pasted text and a local folder are not.
+static bool capturesFromTheWeb(const json& args) {
+    const auto given = args.find("source");
+    if (given == args.end() || !given->is_string()) return false;
+    const std::string source = detail::trimAllSpace(given->get<std::string>());
+    const bool link = source.rfind("http://", 0) == 0 || source.rfind("https://", 0) == 0;
+    return link && !urlIsLocal(source);
+}
+
 std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::map<std::string, std::string>& shellEnv,
                             const std::string& shellCwd) {
     if (tool.name == "web_search") {
         return "Web access is off for this run, so GAIA didn't run web_search. "
                "Answer from what is on this PC, or say what you could not check.";
     }
-    if (tool.name == "web_fetch") {
+    if ((tool.name == "search_skill_hub" || tool.name == "install_skill") && !urlIsLocal(SkillLibrary::hubUrl())) {
+        return "Web access is off for this run, so GAIA didn't reach the skill hub. The skills already installed "
+               "still work: list_skills shows them.";
+    }
+    if (tool.name == "capture_skill" && capturesFromTheWeb(args)) {
+        return "Web access is off for this run, so GAIA didn't fetch that skill. A skill pasted as text, or in a "
+               "folder on this PC, can still be added.";
+    }
+    if (tool.name == "transcribe_media") {
+        const auto given = args.is_object() ? args.find("file_path") : args.end();
+        const std::string link = given != args.end() && given->is_string() ? given->get<std::string>() : "";
+        if (isMediaLink(link) && !urlIsLocal(link)) {
+            return "Web access is off for this run, so GAIA didn't download " + link.substr(0, 120) +
+                   ". Transcribe a file on this PC instead, or say what you could not read.";
+        }
+        return "";
+    }
+    if (tool.name == "web_fetch" || tool.name == "download_file") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {
-            return "Web access is off for this run, so GAIA didn't run web_fetch. "
-                   "Answer from what is on this PC, or say what you could not read.";
+            return "Web access is off for this run, so GAIA didn't run " + tool.name +
+                   ". Answer from what is on this PC, or say what you could not read.";
         }
         return "";
     }
@@ -1431,12 +1459,38 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
     if (name == "web_search") {
         return "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
     }
+    if ((name == "search_skill_hub" || name == "install_skill") && !urlIsLocal(SkillLibrary::hubUrl())) {
+        return "The internet is off for this chat, so GAIA didn't reach the skill hub. Turn the internet on to find "
+               "or install skills.";
+    }
+    if (name == "capture_skill" && capturesFromTheWeb(args)) {
+        return "The internet is off for this chat, so GAIA didn't fetch that skill. Turn the internet on to add a "
+               "skill from a link, or paste the skill's text instead.";
+    }
+    if (name.rfind("browser_", 0) == 0) {
+        const auto url = args.is_object() ? args.find("url") : args.end();
+        if (url == args.end() || !url->is_string() || !urlIsLocal(url->get<std::string>())) {
+            return "The internet is off for this chat, so GAIA didn't use the browser. Turn the internet on to use it.";
+        }
+        return "";
+    }
     if (name == "web_fetch") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {
             return "The internet is off for this chat, so GAIA didn't open that web page. Turn the internet on to read web pages.";
         }
         return "";
+    }
+    if (name == "transcribe_media" && args.is_object()) {
+        const auto given = args.find("file_path");
+        const std::string link = given != args.end() && given->is_string() ? given->get<std::string>() : "";
+        if (isMediaLink(link) && !urlIsLocal(link)) {
+            return "The internet is off for this chat, so GAIA didn't download that recording. Turn the internet on "
+                   "to transcribe a link.";
+        }
+    }
+    if (name == "download_file" && !urlIsLocal(args.value("url", ""))) {
+        return "The internet is off for this chat, so GAIA didn't download that file. Turn the internet on to download files.";
     }
     if (isShellTool(name)) {
         const std::string asked = args.value("command", "");
@@ -1456,6 +1510,7 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
         return why + (binary.empty() ? std::string("the install") : "the install of " + binary.substr(0, 80)) +
                ", which downloads it. Turn the internet on to install it.";
     }
+    if (name == "sign_in_cli") return why + "the sign-in, which happens online. Turn the internet on to sign in.";
     // Tools that fetch whatever URL they're handed.
     if ((name == "transcribe_audio" || name == "analyze_image") && anyRemoteUrl(args)) {
         return why + name + ", which would download from outside this PC.";

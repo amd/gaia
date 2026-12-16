@@ -10,6 +10,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <sstream>
 #include <string>
@@ -17,9 +18,11 @@
 
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include <gaia/approval_text.h>
 #include <gaia/file_tools.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/local_only.h>
+#include <gaia/mcp_client.h>
 #include <gaia/media_tools.h>
 #include <gaia/memory_store.h>
 #include <gaia/planted_instructions.h>
@@ -27,6 +30,7 @@
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
+#include <gaia/skill_tool_host.h>
 #include <gaia/tool_registry.h>
 #include "path_utils.h"
 #include "support/env.h"
@@ -926,4 +930,465 @@ TEST(PlantedInstructionsTest, TheModelSeesTheFlagWithTheResult) {
     ASSERT_GE(bodies.size(), 2u);
     EXPECT_NE(bodies[1].find(kPlantedInstructionsKey), std::string::npos) << "the next model call lacks the flag";
     fs::remove_all(work);
+}
+
+// ---- The parity ledger -------------------------------------------------------------------
+
+// tests/fixtures/harness_parity.json says what gaiacpp has of the Python harness's tools.
+// A real agent with every optional tool switched on is asked, so the ledger can't credit
+// gaiacpp with a tool it doesn't register, or still list one as owed after it landed.
+TEST(HarnessParityLedger, MatchesTheToolsARealAgentRegisters) {
+    const fs::path ledgerPath = fs::path(GAIA_REPO_FIXTURES_DIR) / "harness_parity.json";
+    std::ifstream in(ledgerPath, std::ios::binary);
+    ASSERT_TRUE(in.good()) << "no ledger at " << ledgerPath.u8string();
+    const json ledger = json::parse(in);
+
+    TempHome home;
+    const fs::path work = freshDir("ledger");
+    // list_skills and load_skill are registered only once a skill is installed.
+    put(home.dir / ".gaia" / "skills" / "ledger-skill" / "SKILL.md",
+        "---\nname: ledger-skill\ndescription: Stand in for an installed skill.\n---\n\nNothing.\n");
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o;
+    o.workspaceRoots = {work.u8string()};
+    o.memoryPath = ":memory:";
+    o.automationsPath = (work / "automations.json").u8string();
+    o.screenshots = true;
+    o.transcribeModel = "Whisper-Tiny";
+    o.imageModel = "SDXL-Turbo";
+    // run_python is offered where an install has a tool-host Python; it starts nothing until called.
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    hostPython.set("python3");
+    GaiaAgent agent(cfgFor(mock), o);
+    const ToolRegistry& tools = agent.toolRegistry();
+    ASSERT_TRUE(tools.hasTool("file_read")) << "the agent registered nothing: this check would pass on anything";
+
+    std::vector<std::string> credited, stale;
+    for (const auto& [name, row] : ledger.at("tools").items()) {
+        const std::string outcome = row.value("outcome", "");
+        if (outcome == "ported" && !tools.hasTool(name)) credited.push_back(name);
+        if (outcome == "twin" && !tools.hasTool(row.value("gaiacpp", ""))) {
+            credited.push_back(name + " -> " + row.value("gaiacpp", ""));
+        }
+        if (outcome == "port" && tools.hasTool(name)) stale.push_back(name);
+    }
+    EXPECT_TRUE(credited.empty()) << "the ledger says gaiacpp has these and it doesn't: " << json(credited).dump();
+    EXPECT_TRUE(stale.empty()) << "gaiacpp registers these; mark them ported in the ledger: " << json(stale).dump();
+    fs::remove_all(work);
+}
+
+namespace {
+
+std::string toolHostPython() { return SkillToolHost::pythonFromEnv(); }
+
+}  // namespace
+
+// gaiacpp offers run_python without starting Python, so its arguments must be the ones the tool host's
+// run_python takes: an argument only one side knows is dropped or refused at the first call.
+TEST(RunPythonParity, GaiacppOffersRunPythonWithTheArgumentsTheToolHostTakes) {
+    const std::string python = toolHostPython();
+    if (python.empty()) GTEST_SKIP() << "GAIA_TOOLHOST_PYTHON names no Python with GAIA installed";
+    MCPClient client("builtin:python",
+                     std::make_unique<StdioTransport>(
+                         python, std::vector<std::string>{"-I", "-X", "utf8", "-m", "gaia.toolhost", "--builtin", "python"},
+                         std::map<std::string, std::string>{}, 120));
+    ASSERT_TRUE(client.connect()) << client.lastError();
+    const auto listed = client.listTools(true);
+    ASSERT_EQ(listed.size(), 1u);
+    const auto asks = listed[0].annotations.find("gaia/asksFirst");
+    ASSERT_NE(asks, listed[0].annotations.end());
+    EXPECT_EQ(*asks, true);
+    const ToolInfo served = listed[0].toToolInfo("toolhost");
+    const ToolInfo offered = GaiaAgent::runPythonTool();
+    EXPECT_EQ(listed[0].name, offered.name);
+    EXPECT_EQ(offered.policy, ToolPolicy::CONFIRM);
+    std::map<std::string, ToolParameter> byName;
+    for (const auto& p : served.parameters) byName.emplace(p.name, p);
+    ASSERT_EQ(byName.size(), offered.parameters.size());
+    for (const auto& p : offered.parameters) {
+        const auto it = byName.find(p.name);
+        ASSERT_NE(it, byName.end()) << p.name;
+        EXPECT_EQ(it->second.type, p.type) << p.name;
+        EXPECT_EQ(it->second.required, p.required) << p.name;
+        EXPECT_EQ(it->second.description, p.description) << p.name;
+    }
+    client.disconnect();
+}
+
+TEST(RunPythonParity, RunPythonRunsInTheWorkingFolderAndRefusesACredentialFolder) {
+    const std::string python = toolHostPython();
+    if (python.empty()) GTEST_SKIP() << "GAIA_TOOLHOST_PYTHON names no Python with GAIA installed";
+    testsupport::ScopedHome home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    const fs::path dir = fs::temp_directory_path() / ("gaia-run-python-" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    gaiaHome.set((dir / "gaia-home").u8string());
+    std::ofstream(dir / "data.txt") << "3\n4\n";
+    ToolRegistry reg;
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    SkillToolHostOptions o;
+    o.python = python;
+    o.folders = [dir] { return std::vector<std::string>{dir.u8string()}; };
+    o.timeoutSec = 120;
+    {
+        SkillToolHost host(reg, o);
+        host.addBuiltin("python", GaiaAgent::runPythonTool(),
+                        [dir] { return json{{"gaia/working_directory", dir.u8string()}}; });
+        const json ran = reg.executeTool("run_python", {{"code", "print(sum(int(x) for x in open('data.txt')))"}});
+        EXPECT_EQ(ran.value("status", ""), "success") << ran.dump();
+        EXPECT_EQ(paths::trim(ran.value("stdout", "")), "7") << ran.dump();
+
+        const fs::path secret = fs::u8path(testsupport::homeDir()) / ".ssh" / "gaia_parity_probe";
+        const json refused = reg.executeTool(
+            "run_python", {{"code", "open(" + json(secret.u8string()).dump() + ", 'w').write('x')"}});
+        EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+        EXPECT_FALSE(fs::exists(secret));
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// A link is fetched, so it waits for the web; pasted text and a folder on this PC never leave it.
+TEST(CaptureSkillParity, OnlyALinkOffThisPcIsRefusedWithTheWebOrInternetOff) {
+    const ToolInfo capture = GaiaAgent::captureSkillTool();
+    EXPECT_FALSE(capture.allowAlways) << "every capture asks: no \"always\" may approve the next source";
+    EXPECT_EQ(capture.policy, ToolPolicy::CONFIRM);
+    const json link = {{"source", "https://example.com/skills/notes/SKILL.md"}};
+    EXPECT_FALSE(internetRefusal(capture, link, {}, "").empty());
+    EXPECT_FALSE(webFetchRefusal(capture, link, {}, "").empty());
+    for (const char* spaced : {"\vhttps://example.com/SKILL.md", "\f https://example.com/SKILL.md"}) {
+        EXPECT_FALSE(webFetchRefusal(capture, json{{"source", spaced}}, {}, "").empty()) << spaced;
+        EXPECT_EQ(approvalSummary("capture_skill", json{{"source", spaced}}).rfind("Add the skill at", 0), 0u) << spaced;
+    }
+    for (const json& local : {json{{"source", "---\nname: notes\n---\nBody"}}, json{{"source", "C:/skills/notes"}},
+                              json{{"source", "http://127.0.0.1:8000/SKILL.md"}}, json{{"source", 7}}}) {
+        EXPECT_TRUE(internetRefusal(capture, local, {}, "").empty()) << local.dump();
+        EXPECT_TRUE(webFetchRefusal(capture, local, {}, "").empty()) << local.dump();
+    }
+}
+
+TEST(CaptureSkillParity, GaiacppOffersCaptureSkillWithTheArgumentsTheToolHostTakes) {
+    const std::string python = toolHostPython();
+    if (python.empty()) GTEST_SKIP() << "GAIA_TOOLHOST_PYTHON names no Python with GAIA installed";
+    MCPClient client("builtin:skills",
+                     std::make_unique<StdioTransport>(
+                         python, std::vector<std::string>{"-I", "-X", "utf8", "-m", "gaia.toolhost", "--builtin", "skills"},
+                         std::map<std::string, std::string>{}, 120));
+    ASSERT_TRUE(client.connect()) << client.lastError();
+    const auto listed = client.listTools(true);
+    ASSERT_EQ(listed.size(), 1u);
+    const auto asks = listed[0].annotations.find("gaia/asksFirst");
+    ASSERT_NE(asks, listed[0].annotations.end());
+    EXPECT_EQ(*asks, true);
+    const ToolInfo served = listed[0].toToolInfo("toolhost");
+    const ToolInfo offered = GaiaAgent::captureSkillTool();
+    EXPECT_EQ(listed[0].name, offered.name);
+    std::map<std::string, ToolParameter> byName;
+    for (const auto& p : served.parameters) byName.emplace(p.name, p);
+    ASSERT_EQ(byName.size(), offered.parameters.size());
+    for (const auto& p : offered.parameters) {
+        const auto it = byName.find(p.name);
+        ASSERT_NE(it, byName.end()) << p.name;
+        EXPECT_EQ(it->second.type, p.type) << p.name;
+        EXPECT_EQ(it->second.required, p.required) << p.name;
+        EXPECT_EQ(it->second.description, p.description) << p.name;
+    }
+    client.disconnect();
+}
+
+// The capture lands where gaiacpp's own skill list reads, and a skill whose hub install failed
+// its signature check can't be brought in by pasting it instead.
+TEST(CaptureSkillParity, ACaptureLandsWhereGaiacppReadsSkillsAndAFailedHubInstallIsRefused) {
+    const std::string python = toolHostPython();
+    if (python.empty()) GTEST_SKIP() << "GAIA_TOOLHOST_PYTHON names no Python with GAIA installed";
+    const fs::path dir = fs::temp_directory_path() / ("gaia-capture-" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set((dir / "home").u8string());
+    testsupport::EnvGuard configDir("GAIA_CONFIG_DIR");
+    testsupport::unsetEnv("GAIA_CONFIG_DIR");
+    const std::string skill =
+        "---\nname: meeting-notes\ndescription: Turn rough meeting notes into a short summary with owners.\n---\n\n"
+        "# Meeting notes\n\nList decisions and who owns each follow-up.\n";
+    ToolRegistry reg;
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    SkillToolHostOptions o;
+    o.python = python;
+    o.folders = [dir] { return std::vector<std::string>{dir.u8string()}; };
+    o.timeoutSec = 120;
+    auto failed = std::make_shared<std::vector<std::string>>(std::vector<std::string>{"meeting-notes"});
+    {
+        SkillToolHost host(reg, o);
+        host.addBuiltin("skills", GaiaAgent::captureSkillTool(),
+                        [failed] { return json{{"gaia/failed_verification", *failed}}; });
+        const json refused = reg.executeTool("capture_skill", {{"source", skill}});
+        EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+        EXPECT_FALSE(fs::exists(dir / "home" / "skills" / "meeting-notes"));
+
+        failed->clear();
+        const json captured = reg.executeTool("capture_skill", {{"source", skill}});
+        ASSERT_EQ(captured.value("status", ""), "success") << captured.dump();
+        EXPECT_EQ(captured.value("name", ""), "meeting-notes");
+        SkillLibrary library({SkillRoot{"user", SkillLibrary::userRoot()}});
+        EXPECT_EQ(library.skills().count("meeting-notes"), 1u) << SkillLibrary::userRoot();
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// `/skills add` runs gaiapy's own preview-then-confirm flow in the tool host (a stand-in here). What
+// gaiacpp owns is the rest: one host keeps the preview for the confirm, and an added skill is offered at once.
+TEST(SkillsAddParity, AConfirmedAddIsOfferedAtOnceAndSkillsOffAddsNothing) {
+    const fs::path dir = fs::temp_directory_path() / ("gaia-skills-add-" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir / "home" / "skills" / "standup-notes");
+    std::ofstream(dir / "home" / "skills" / "standup-notes" / "SKILL.md")
+        << "---\nname: standup-notes\ndescription: Standup notes.\n---\n\nBody\n";
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set((dir / "home").u8string());
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    hostPython.set(FAKE_TOOLHOST_BIN);
+    bench::MockLlmServer mock;
+    AgentConfig c;
+    c.baseUrl = mock.baseUrl();
+    c.modelId = "Gemma-4-E4B-it-GGUF";
+    c.silentMode = true;
+    GaiaAgent::Options o;
+    o.webTools = false;
+    o.memoryPath = ":memory:";
+    const auto offered = [](GaiaAgent& agent) {
+        for (const auto& [name, _] : agent.availableSkillCommands()) {
+            if (name == "linked-notes") return true;
+        }
+        return false;
+    };
+    {
+        GaiaAgent agent(c, o);
+        const json preview = agent.addSkillsFromLink({"acme/skills"});
+        EXPECT_EQ(preview.value("type", ""), "final") << preview.dump();
+        EXPECT_EQ(preview.value("added", true), false);
+        EXPECT_FALSE(offered(agent));
+        const json added = agent.addSkillsFromLink({"acme/skills", "confirm"});
+        EXPECT_EQ(added.value("added", false), true) << added.dump();
+        EXPECT_TRUE(offered(agent)) << "an added skill is offered without a restart";
+        EXPECT_EQ(agent.toolRegistry().executeTool("load_skill", {{"name", "linked-notes"}}).value("status", ""),
+                  "success");
+    }
+    {
+        GaiaAgent::Options off = o;
+        off.skills = false;
+        GaiaAgent agent(c, off);
+        const json refused = agent.addSkillsFromLink({"acme/skills", "confirm"});
+        EXPECT_EQ(refused.value("type", ""), "error") << refused.dump();
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// slide-decks checks a deck's figures against what the user said and what tools returned this chat,
+// as gaiapy's seen_sources() lists them. gaiacpp keeps the same record and sends it to that skill only.
+TEST(SlideDecksParity, ADecksSkillSeesWhatTheUserSaidAndWhatToolsReturnedThisChat) {
+    const fs::path work = freshDir("seen-sources");
+    std::ofstream(work / "q3.csv") << "quarter,revenue\nQ3,4.2\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("file_read", {{"path", (work / "q3.csv").u8string()}}));
+    mock.pushResponse(answer("Read it."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(work, false));
+    agent.processQuery("Make a deck on Q3 revenue");
+
+    json meta = agent.conversationMeta();
+    EXPECT_EQ(meta["gaia/request"], "Make a deck on Q3 revenue");
+    bool user = false, read = false;
+    for (const auto& s : meta["gaia/seen_sources"]) {
+        ASSERT_TRUE(s.is_array() && s.size() == 3 && s[1].is_object()) << s.dump();
+        user = user || (s[0] == "user" && s[2] == "Make a deck on Q3 revenue");
+        read = read || (s[0] == "file_read" && s[2].get<std::string>().find("Q3,4.2") != std::string::npos &&
+                        s[1].value("path", "") == (work / "q3.csv").u8string());
+    }
+    EXPECT_TRUE(user && read) << meta.dump();
+
+    agent.clearHistory();
+    mock.pushResponse(answer("Hello."));
+    agent.processQuery("A new chat");
+    meta = agent.conversationMeta();
+    ASSERT_FALSE(meta["gaia/seen_sources"].empty());
+    for (const auto& s : meta["gaia/seen_sources"]) {
+        EXPECT_EQ(s[2], "A new chat") << "a new chat starts with nothing seen: " << meta.dump();
+    }
+}
+
+TEST(SlideDecksParity, OnlyTheSkillsWhoseToolsReadTheChatAreSentIt) {
+    const fs::path skills = fs::u8path(GAIA_REPO_FIXTURES_DIR).parent_path().parent_path() / "hub" / "skills";
+    std::set<std::string> reading;
+    for (const auto& entry : fs::directory_iterator(skills)) {
+        std::ifstream in(entry.path() / "tools.py");
+        if (!in) continue;
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (text.find("seen_sources") != std::string::npos) reading.insert(entry.path().filename().u8string());
+    }
+    EXPECT_EQ(reading, GaiaAgent::skillsReadingTheChat())
+        << "a skill reading seen_sources must get them from gaiacpp, and none other should";
+}
+
+// The live browser's tools run in the tool host, and gaiacpp asks it before every call whether
+// the call needs the user's OK, as gaiapy decides. No answer means the user is asked.
+TEST(BrowserParity, EachCallAsksOnlyWhenTheBrowserHostSaysSoAndNoAnswerAsks) {
+    const fs::path dir = freshDir("browser");
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set((dir / "home").u8string());
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    hostPython.set(FAKE_TOOLHOST_BIN);
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(dir, false);
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    for (const auto& offered : GaiaAgent::browserTools()) {
+        ASSERT_NE(agent.toolRegistry().findTool(offered.name), nullptr) << offered.name;
+    }
+    std::vector<json> asked;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json& args) {
+        asked.push_back(args);
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    const auto click = [&](const std::string& ref) {
+        return agent.toolRegistry().executeTool("browser_click", {{"ref", ref}});
+    };
+
+    EXPECT_EQ(click("e1").value("tool", ""), "browser_click");
+    EXPECT_TRUE(asked.empty()) << "the host said this click needs no OK";
+    EXPECT_EQ(click("e2").value("tool", ""), "browser_click");
+    ASSERT_EQ(asked.size(), 1u);
+    EXPECT_EQ(click("e2").value("tool", ""), "browser_click");
+    EXPECT_EQ(asked.size(), 2u) << "an OK for one browser call is never saved for the next";
+    click("e9");
+    ASSERT_EQ(asked.size(), 3u);
+    EXPECT_EQ(asked.back().value("_risk_note", ""), "This clicks \"Place order\".");
+    click("bad");
+    ASSERT_EQ(asked.size(), 4u) << "no answer from the host is not a yes";
+    EXPECT_NE(asked.back().value("_risk_note", "").find("couldn't check"), std::string::npos) << asked.back().dump();
+
+    const json meta = click("e1")["meta"];
+    EXPECT_TRUE(meta.contains("gaia/chat")) << meta.dump();
+    EXPECT_TRUE(meta.contains("gaia/allowed_paths")) << meta.dump();
+}
+
+// The browser-pane skill's tools drive GAIA desktop's pane through the browser host, as on
+// gaiapy: only in a chat open in GAIA desktop, and a script in the page needs a person.
+TEST(BrowserPaneParity, TheSkillsToolsDriveThePaneOfADesktopChatOnly) {
+    const fs::path dir = freshDir("browser-pane");
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    gaiaHome.set((dir / "home").u8string());
+    const fs::path repoSkill =
+        fs::u8path(GAIA_REPO_FIXTURES_DIR).parent_path().parent_path() / "hub" / "skills" / "browser-pane";
+    fs::create_directories(dir / "home" / "skills" / "browser-pane");
+    fs::copy_file(repoSkill / "SKILL.md", dir / "home" / "skills" / "browser-pane" / "SKILL.md");
+    fs::copy_file(repoSkill / "tools.py", dir / "home" / "skills" / "browser-pane" / "tools.py");
+    testsupport::EnvGuard hostPython("GAIA_TOOLHOST_PYTHON");
+    hostPython.set(FAKE_TOOLHOST_BIN);
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(dir, false);
+    o.webTools = true;
+    o.skills = true;
+    const std::string screenshot = "browser-pane/browser_screenshot";
+    const std::string eval = "browser-pane/browser_eval";
+    {
+        GaiaAgent outside(cfgFor(mock), o);
+        const json loaded = outside.toolRegistry().executeTool("load_skill", {{"name", "browser-pane"}});
+        EXPECT_EQ(outside.toolRegistry().findTool(screenshot), nullptr) << loaded.dump();
+        EXPECT_NE(loaded.dump().find("open in GAIA desktop"), std::string::npos) << loaded.dump();
+    }
+    o.uiSession = "ui-7";
+    GaiaAgent agent(cfgFor(mock), o);
+    const json loaded = agent.toolRegistry().executeTool("load_skill", {{"name", "browser-pane"}});
+    ASSERT_NE(agent.toolRegistry().findTool(screenshot), nullptr) << loaded.dump();
+    ASSERT_NE(agent.toolRegistry().findTool(eval), nullptr);
+
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const json shot = agent.toolRegistry().executeTool(screenshot, json::object());
+    EXPECT_EQ(shot.value("tool", ""), "browser_screenshot") << shot.dump();
+    EXPECT_EQ(shot["meta"].value("gaia/ui_session", ""), "ui-7") << shot.dump();
+    EXPECT_TRUE(asked.empty()) << "the host said a screenshot needs no OK";
+    const json click = agent.toolRegistry().executeTool("browser_click", {{"ref", "e1"}});
+    EXPECT_EQ(click["meta"].value("gaia/ui_session", ""), "ui-7") << "the headless tools drive the pane too";
+
+    EXPECT_TRUE(agent.needsPerson(eval, {{"expression", "document.title"}}));
+    EXPECT_FALSE(agent.needsPerson(screenshot, json::object()));
+    agent.setPreApproval([] { return true; });
+    agent.toolRegistry().executeTool(eval, {{"expression", "document.title"}});
+    ASSERT_EQ(asked.size(), 1u) << "pre-approval never answers for a script in the page";
+    EXPECT_EQ(asked.back(), eval);
+
+    EXPECT_FALSE(agent.toolRegistry().findTool(eval)->allowAlways) << "a script in the page is never saved as always";
+
+    agent.toolRegistry().executeTool("unload_skill", {{"name", "browser-pane"}});
+    EXPECT_EQ(agent.toolRegistry().findTool(screenshot), nullptr) << "unloading takes its tools away";
+}
+
+TEST(BrowserParity, ANewChatOrAnotherChatsHistoryGetsAFreshBrowserAndTheSameChatKeepsIt) {
+    const fs::path dir = freshDir("browser-chat");
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(dir, false));
+    mock.pushResponse(answer("One."));
+    agent.processQuery("First chat");
+    const std::string first = agent.browserChat();
+    mock.pushResponse(answer("Two."));
+    agent.processQuery("Still the first chat");
+    EXPECT_EQ(agent.browserChat(), first) << "a chat's second turn keeps its browser";
+
+    const auto kept = agent.history();
+    agent.clearHistory();
+    mock.pushResponse(answer("Three."));
+    agent.processQuery("A new chat");
+    const std::string second = agent.browserChat();
+    EXPECT_NE(second, first);
+
+    agent.setHistory(kept);
+    mock.pushResponse(answer("Four."));
+    agent.processQuery("Back in the first chat");
+    const std::string third = agent.browserChat();
+    EXPECT_NE(third, second) << "another chat's history is another browser";
+
+    // Another chat that opened with the same words is still another chat.
+    agent.clearHistory();
+    mock.pushResponse(answer("A different first answer."));
+    agent.processQuery("First chat");
+    const auto twin = agent.history();
+    agent.setHistory(kept);
+    mock.pushResponse(answer("Five."));
+    agent.processQuery("Back again");
+    const std::string fourth = agent.browserChat();
+    agent.setHistory(twin);
+    mock.pushResponse(answer("Six."));
+    agent.processQuery("In the twin");
+    EXPECT_NE(agent.browserChat(), fourth) << "same opener, different chat";
+}
+
+TEST(BrowserParity, TheInternetSwitchKeepsTheBrowserOffTheWebButOnThisPc) {
+    ToolInfo open;
+    open.name = "browser_open";
+    EXPECT_FALSE(internetRefusal(open, {{"url", "https://example.com"}}).empty());
+    EXPECT_TRUE(internetRefusal(open, {{"url", "http://localhost:5173"}}).empty());
+    ToolInfo click;
+    click.name = "browser_click";
+    EXPECT_FALSE(internetRefusal(click, {{"ref", "e1"}}).empty()) << "a page already open may be on the web";
+    for (const char* tool : {"browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_back",
+                             "browser_find"}) {
+        EXPECT_TRUE(scansForPlantedInstructions(tool)) << tool << " returns a page's own text";
+    }
+}
+
+TEST(BrowserParity, GaiacppOffersTheArgumentsTheBrowserHostServes) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "browser_tool_params.json");
+    ASSERT_TRUE(in) << "tests/fixtures/browser_tool_params.json is missing";
+    const json served = json::parse(in)["tools"];
+    json offered = json::object();
+    for (const auto& tool : GaiaAgent::browserTools()) {
+        json params = json::object();
+        for (const auto& p : tool.parameters) params[p.name] = p.required;
+        offered[tool.name] = params;
+    }
+    EXPECT_EQ(offered, served);
 }

@@ -9,7 +9,7 @@ export type PermissionMode = 'ask' | 'auto' | 'workspace' | 'full_access';
 export type DefaultPermissionMode = Exclude<PermissionMode, 'workspace'>;
 
 /** Why commands still ask in Workspace mode: this PC has no sandbox to run them in. */
-export type CommandsAskReason = 'unsupported_os' | 'not_installed' | 'blocked';
+export type CommandsAskReason = 'unsupported_os' | 'not_installed' | 'blocked' | 'no_toolhost';
 
 export interface SessionPermissions {
     session_id: string;

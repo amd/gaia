@@ -714,6 +714,19 @@ gaiacpp under test:
   (`tests/fixtures/eval_baselines/*-gaiacpp/`); never compare a gaiacpp run to a
   gaiapy scorecard.
 
+**The two are converging on gaiacpp** ([plan](docs/plans/harness-convergence.mdx)):
+gaiapy is becoming a Python client that starts gaiacpp
+([`src/gaia/gaiacpp_client/`](src/gaia/gaiacpp_client/)). Until that lands:
+
+- **Don't add a feature to gaiapy only.** Build it in gaiacpp, or in both.
+- **Anything new gaiapy does needs a row** in
+  [`tests/fixtures/harness_parity.json`](tests/fixtures/harness_parity.json): a tool, a
+  tool in a skill's `tools.py`, a sidecar route, a `--stdio` flag.
+  `tests/unit/test_harness_parity.py` fails without it.
+- **A tool ported to gaiacpp lands on demand** (`ToolInfo::onDemand`): callable, but
+  listed for the model only once `search_tools` finds it. It joins the always-shown
+  list only when an eval shows the model needs to see it.
+
 `flagship_agent` in `~/.gaia/config.json` (`gaiapy` or `gaiacpp`) picks one.
 gaiacpp is the default agent program: unset, it runs wherever a gaiacpp release
 build exists (Windows x64, Linux x64, Apple-silicon macOS), else gaiapy
@@ -727,10 +740,10 @@ so it can't be chosen. A name this version can't run still loads from
 is launched, never at config load and never by quietly running another harness.
 
 The command line doesn't read `flagship_agent`: `gaia` is `gaiacpp`'s alias.
-`gaia -p` and `gaia --cli` run gaiacpp ([`src/gaia/harness_cli.py`](src/gaia/harness_cli.py)),
+`gaia -p`, `gaia chat` and `gaia --cli` run gaiacpp ([`src/gaia/harness_cli.py`](src/gaia/harness_cli.py)),
 found by path as the apps find it; `gaiapy -p` or `--harness gaiapy` runs the
 Python harness, and `--harness gaiacode` is refused. A missing gaiacpp or a
-Python-only flag (`--attempts`, `--time-limit`, …) is an error, never a quiet
+Python-only flag (`--attempts`, `gaia chat --stats`, …) is an error, never a quiet
 switch to gaiapy. No Python `gaiacpp` or `gaiacode` command exists, so those
 names on PATH are always the native programs.
 
@@ -807,6 +820,7 @@ New agents are Python classes inheriting from `Agent` (see [`src/gaia/agents/bas
 | `file_io` | `gaia.agents.tools.file_io_tools.FileIOToolsMixin` | Read/write/edit files |
 | `file_monitor` | `gaia.agents.tools.file_monitor_tools.FileToolsMixin` | Watch directories for new documents |
 | `shell` | `gaia.agents.tools.shell_tools.ShellToolsMixin` | Sandboxed shell commands |
+| `python` | `gaia.agents.tools.python_tools.PythonToolsMixin` | `run_python` and `execute_python_file`: run a snippet or script, checked before it runs and kept to the run's folders |
 | `cli_setup` | `gaia.agents.tools.cli_setup_tools.CliSetupToolsMixin` | Install and sign in to a skill's CLI |
 | `screenshot` | `gaia.agents.tools.screenshot_tools.ScreenshotToolsMixin` | Screen capture |
 | `filesystem` | `gaia.agents.tools.filesystem_tools.FileSystemToolsMixin` | File system navigation |
@@ -873,7 +887,7 @@ stopped existing, and it was found only when a user tried to follow it.
 The parser is built in [`src/gaia/cli.py`](src/gaia/cli.py); some command groups register from their own module through `add_subparser` / `handle` (`knowledge_cli.py`, `cache_cli.py`, `connectors/cli.py`, `project_trust_cli.py`, `llm/custom_models_cli.py`) or `add_parser` / `run` (`engineering/cli.py`). Run `gaia -h` for the authoritative list.
 
 **Agents & chat:**
-- `gaia chat` - Interactive chat with RAG
+- `gaia chat` - Interactive chat with documents, on gaiacpp (`--harness gaiapy` for the Python agent)
 - `gaia chat --ui` - Launch Agent UI (browser-based, requires `[ui]` extras)
 - `gaia chat --ui --ui-port 8080` - Agent UI on custom port
 - `gaia -p "<prompt>"` - One headless agent run on gaiacpp (`--harness gaiapy` or `gaiapy -p` for the Python agent): answer (or `--output-format json`) on stdout, exit 0/1; gated tools denied without `--dangerously-skip-permissions`

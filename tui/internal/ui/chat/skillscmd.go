@@ -40,7 +40,7 @@ const (
 // skillsListOnly reports a chat where `/skills` lists and cannot add.
 func (m ChatModel) skillsListOnly() bool {
 	if _, relayed := m.relayedSwitcher(); !relayed {
-		return false
+		return false // gaiacpp and gaiapy each answer every form of /skills themselves
 	}
 	_, lists := m.client.(client.SkillLister)
 	return lists

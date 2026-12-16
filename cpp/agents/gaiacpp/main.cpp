@@ -47,9 +47,11 @@
 #include "auto_approve.h"
 #include "delegation.h"
 #include "embedded_skills.h"
+#include "gaia/approval_text.h"
 #include "gaia/security.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "hybrid_router.h"
 #include "learning.h"
 #include "result_schema.h"
 #include "sidecar.h"
@@ -133,6 +135,8 @@ struct Cli {
     std::string promptFile;
     std::optional<std::string> appendSystemPrompt;  // --append-system-prompt
     std::string appendSystemPromptFile;              // --append-system-prompt-file
+    std::string historyFile;                         // --history-file PATH (stdio)
+    std::string sessionKind;                         // --session-kind KIND (stdio)
     std::string resume;                              // --resume ID
     bool resumeGiven = false;                        // --resume was passed, even empty
     bool continueLast = false;                       // --continue
@@ -171,6 +175,7 @@ struct Cli {
     bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS, read at startup
     bool yes = false;
     bool noWeb = false;
+    bool noScratchpad = false;  // --bare: no scratchpad tables
     bool bareWeb = false;  // --bare: no web_search/web_fetch, shell fetches still allowed
     bool noSkills = false;
     bool noLearnedSkills = false;
@@ -181,7 +186,11 @@ struct Cli {
     bool screenshots = false;
     bool fullAccess = false;
     bool acceptEdits = false;
+    bool ask = false;  // -p at a terminal: ask the person there instead of refusing
+    bool workspace = false;
     std::vector<std::string> allowDirs;
+    std::vector<std::string> indexPaths;  // --index
+    std::vector<std::string> watchDirs;   // --watch
     std::vector<std::string> disallowedTools;
     std::vector<std::string> allowedTools;
     std::optional<double> maxTurnSeconds;
@@ -259,6 +268,11 @@ void printUsage() {
         "                            \"appendSystemPrompt\"; -p only)\n"
         "  --append-system-prompt-file FILE\n"
         "                            The same, read from FILE\n"
+        "  --history-file PATH       Keep this --stdio session's conversation in PATH and\n"
+        "                            carry on from what is already there (GAIA_HISTORY_FILE)\n"
+        "  --session-kind KIND       Also keep a listing beside --history-file, so a host can\n"
+        "                            show and reopen the session: chat, or another word a\n"
+        "                            host hides by default (GAIA_SESSION_KIND)\n"
         "  --resume ID               Carry on the saved session ID: its conversation comes\n"
         "                            first. Every -p run saves one; --output-format json\n"
         "                            reports it as session_id\n"
@@ -288,7 +302,8 @@ void printUsage() {
         "  --transcribe-model ID     Whisper model for transcribe_audio (e.g. Whisper-Base on Lemonade)\n"
         "  --image-model ID          Override the image model (default: image_model in config.json, else SDXL-Turbo); also enables image tools on compact models\n"
         "  --embedding-model ID      Embedding model for document search (default with\n"
-        "                            --provider fireworks; otherwise keyword search)\n"
+        "                            --provider fireworks; otherwise keyword search).\n"
+        "                            'auto' uses GAIA's embedder when it is already downloaded\n"
         "  --config FILE             Settings file (default $GAIACPP_CONFIG, else\n"
         "                            $XDG_CONFIG_HOME/gaiacpp/config.json or\n"
         "                            ~/.config/gaiacpp/config.json when present;\n"
@@ -320,22 +335,35 @@ void printUsage() {
         "                            the settings file, it narrows that list\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
         "                            they are confined to the working directory\n"
+        "  --index PATH              Index this document, or every document in this folder, before\n"
+        "                            the first question (repeatable). It may be read from\n"
+        "                            anywhere, and is never changed. Interactive runs and -p\n"
+        "  --watch DIR               The same for a folder, and keep its new and changed\n"
+        "                            documents indexed (repeatable)\n"
         "  --full-access             Let the tools reach any path the user can, and run\n"
         "                            shell commands GAIA can't check (scripts, python, make)\n"
         "  --dangerously-skip-permissions\n"
         "                            Run gated tools (shell, writes, web) without asking.\n"
         "                            Without it, headless runs deny them. A shell command\n"
         "                            GAIA can't check still needs --full-access.\n"
+        "  --ask                     With -p at a terminal: ask there before a gated tool runs,\n"
+        "                            instead of refusing it\n"
         "  --accept-edits            With -p or --stdio: file edits inside the working\n"
         "                            directory run without asking. Every other gated tool\n"
         "                            still asks (with --stdio) or is refused (with -p)\n"
+        "  --workspace               With --stdio: start in workspace mode. File edits inside\n"
+        "                            the working directory run without asking, and so do\n"
+        "                            shell commands that start there, inside an OS sandbox\n"
+        "                            (bubblewrap on Linux) that can write only that folder.\n"
+        "                            Without a sandbox, commands ask. The host can toggle it\n"
+        "                            over the control channel\n"
         "  --yolo                    --full-access and --dangerously-skip-permissions:\n"
         "                            nothing asks and nothing is confined (with --stdio:\n"
         "                            only a command GAIA can't check asks; the tools stay\n"
         "                            in the folder). Only in a sandbox you can throw away.\n"
         "                            Settings file \"yolo\": true\n"
         "                            does the same for -p runs\n"
-        "  --bare                    No web tools, --no-vision, --no-memory, --no-documents,\n"
+        "  --bare                    No web tools, no scratchpad, --no-vision, --no-memory, --no-documents,\n"
         "                            --no-skills: only the model, files and the shell, as an\n"
         "                            unattended benchmark run wants. Shell commands keep the\n"
         "                            network; add --no-web to refuse it. Settings file\n"
@@ -503,6 +531,16 @@ void applyBare(Cli& cli) {
     cli.noMemory = true;
     cli.noDocuments = true;
     cli.noSkills = true;
+    cli.noScratchpad = true;
+}
+
+// A person can be asked: what they type arrives on stdin, and the question shows on stderr.
+bool atTerminal() {
+#ifdef _WIN32
+    return _isatty(_fileno(stdin)) != 0 && _isatty(_fileno(stderr)) != 0;
+#else
+    return isatty(STDIN_FILENO) != 0 && isatty(STDERR_FILENO) != 0;
+#endif
 }
 
 Cli parseArgs(int argc, char** argv) {
@@ -541,6 +579,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--mcp") setMode(Cli::Mode::Mcp, a);
         else if (a == "--stdio") setMode(Cli::Mode::Stdio, a);
         else if (a == "--accept-edits") cli.acceptEdits = true;
+        else if (a == "--workspace") cli.workspace = true;
         else if (a == "--dev") cli.dev = true;
         else if (a == "--use-claude" || a == "--claude-model") {
             usageError(a + " isn't supported: gaiacpp has no Claude provider and runs models through "
@@ -557,6 +596,8 @@ Cli parseArgs(int argc, char** argv) {
             }
             cli.appendSystemPromptFile = need(i, a);
         }
+        else if (a == "--history-file") cli.historyFile = need(i, a);
+        else if (a == "--session-kind") cli.sessionKind = need(i, a);
         else if (a == "--resume") {
             cli.resume = need(i, a);
             cli.resumeGiven = true;
@@ -618,6 +659,9 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--max-turn-seconds") cli.maxTurnSeconds = toTurnSeconds(a, need(i, a));
         else if (a == "--max-turn-tokens") cli.maxTurnTokens = toTurnTokens(a, need(i, a));
         else if (a == "--allow-dir") cli.allowDirs.push_back(need(i, a));
+        else if (a == "--ask") cli.ask = true;
+        else if (a == "--index") cli.indexPaths.push_back(need(i, a));
+        else if (a == "--watch") cli.watchDirs.push_back(need(i, a));
         else if (a == "--full-access") cli.fullAccess = true;
         else if (a == "--dangerously-skip-permissions") cli.skipPermissions = true;
         else if (a == "--yolo") applyYolo(cli);
@@ -648,6 +692,25 @@ Cli parseArgs(int argc, char** argv) {
         usageError("--append-system-prompt and --append-system-prompt-file go with -p");
     }
     // An empty id (an unset shell variable) must never turn into a fresh session.
+    if (!cli.indexPaths.empty() || !cli.watchDirs.empty()) {
+        if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive) {
+            usageError("--index and --watch go with an interactive run or -p");
+        }
+        if (cli.noDocuments) usageError("--index and --watch need document search, which --no-documents and --bare turn off");
+        std::error_code ec;
+        for (const auto& path : cli.indexPaths) {
+            if (!fs::exists(path, ec)) usageError("--index " + path + ": no such file or folder");
+        }
+        for (const auto& dir : cli.watchDirs) {
+            if (!fs::is_directory(dir, ec)) usageError("--watch " + dir + " is not a folder");
+        }
+    }
+    if (cli.ask) {
+        if (cli.mode != Cli::Mode::Print) usageError("--ask goes with -p: an interactive run already asks");
+        if (cli.skipPermissions) usageError("--ask and --dangerously-skip-permissions contradict each other: pick one");
+        if (!atTerminal()) usageError("--ask needs a terminal to ask at, and stdin or stderr is not one. Leave it out, or pass "
+                                      "--dangerously-skip-permissions to run gated tools without asking");
+    }
     if (cli.resumeGiven && cli.resume.empty()) {
         usageError("--resume needs a session id, got an empty value. Pass the session_id an earlier "
                    "--output-format json run reported, or drop --resume to start a new session");
@@ -659,6 +722,17 @@ Cli parseArgs(int argc, char** argv) {
         usageError("--resume, --continue and --no-session-persistence go with -p");
     }
     if (cli.mode != Cli::Mode::Print && !cli.jsonSchema.empty()) usageError("--json-schema goes with -p");
+    if (cli.mode != Cli::Mode::Stdio && (!cli.historyFile.empty() || !cli.sessionKind.empty())) {
+        usageError("--history-file and --session-kind go with --stdio");
+    }
+    if (cli.mode == Cli::Mode::Stdio) {
+        // The terminal app may set these for every launch instead of passing the flags.
+        if (cli.historyFile.empty()) cli.historyFile = gaia::getEnvVar("GAIA_HISTORY_FILE");
+        if (cli.sessionKind.empty()) cli.sessionKind = gaia::getEnvVar("GAIA_SESSION_KIND");
+        if (!cli.sessionKind.empty() && cli.historyFile.empty()) {
+            usageError("--session-kind needs --history-file: the listing is kept beside the session's transcript");
+        }
+    }
     for (const char c : cli.resume) {
         if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') {
             usageError("--resume needs a session id as -p reports it (letters, digits, - and _), got '" +
@@ -675,6 +749,7 @@ Cli parseArgs(int argc, char** argv) {
         usageError("--accept-edits goes with --stdio or -p");
     }
     if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
+    if (cli.workspace && cli.mode != Cli::Mode::Stdio) usageError("--workspace goes with --stdio");
     return cli;
 }
 
@@ -956,6 +1031,9 @@ struct Settings {
     std::string launchEffort;
     std::string appendSystemPrompt;  // the settings file's "appendSystemPrompt" (-p only)
     bool windowSet = false;  // --ctx-size, GAIA_CONTEXT_SIZE or the settings file chose the window
+    // The run asked for "hybrid" (a flag, or GAIA's saved pick): cfg.modelId is its cheap model,
+    // and -p routes the prompt before it runs.
+    bool hybrid = false;
 };
 
 // The window a model starts from when nobody set one, before its own floor.
@@ -1099,15 +1177,16 @@ Settings buildSettings(const Cli& cli) {
     const bool appChild = cli.mode == Cli::Mode::Stdio;
     const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;
     std::optional<gaia::GaiaServer> resolvedServer;  // resolveGaiaServer(), when already read
+    bool hybrid = false;
     if (!merged.contains("modelId") && provider == "fireworks") {
         // GAIA's local default isn't served by Fireworks.
         merged["modelId"] = reachesModel ? gaia::resolveFireworksModel(order) : gaia::kFireworksDefaultModel;
     } else if (!merged.contains("modelId") && !reachesModel) {
         merged["modelId"] = gaia::kGaiaFallbackModel;
     } else if (!merged.contains("modelId")) {
-        const std::string chosen = gaia::resolveGaiaModel(order);
+        const std::string chosen = gaia::resolveGaiaModel(order, &hybrid);
         const std::string onFireworks = gaia::fireworksModelId(chosen);
-        bool ownServer = !onFireworks.empty() && !appChild && !merged.contains("baseUrl") &&
+        bool ownServer = !onFireworks.empty() && !hybrid && !appChild && !merged.contains("baseUrl") &&
                          !merged.contains("apiKeyEnv") && provider.empty();
         if (ownServer) {
             // A Lemonade the user named (LEMONADE_BASE_URL, `gaia lemonade connect`) serves the pick itself.
@@ -1129,6 +1208,7 @@ Settings buildSettings(const Cli& cli) {
         }
     } else if (reachesModel && gaia::isHybridModel(merged.value("modelId", ""))) {
         merged["modelId"] = gaia::resolveHybridModel(merged["modelId"].get<std::string>());
+        hybrid = true;
     }
     // GAIA's running server is read either way: an explicit URL may still be that server.
     gaia::GaiaServer gaiaServer = reachesModel ? gaia::runningGaiaServer() : gaia::GaiaServer{};
@@ -1163,6 +1243,7 @@ Settings buildSettings(const Cli& cli) {
 
     Settings s;
     s.windowSet = windowGiven;
+    s.hybrid = hybrid;
     if (merged.contains("appendSystemPrompt")) {
         // Read by -p only; every other mode ignores the key with a note, blank or not.
         if (cli.mode == Cli::Mode::Print) {
@@ -1339,16 +1420,26 @@ void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings) {
     agent.connectUserMcpServers();
 }
 
+// What start-up work reports goes to stderr: stdout may be a -p run's answer.
+struct ToStderr {
+    std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
+    ~ToStderr() { std::cout.rdbuf(saved); }
+};
+
 // The configured skill set, then the withheld tools: after the MCP servers connect, so their
 // tools can be named; one connected later can't add one back.
 void applyLaunchConfig(gaia::GaiaAgent& agent, const Cli& cli, const Settings& settings) {
-    // What a skill load reports goes to stderr: stdout may be a -p run's answer.
-    struct ToStderr {
-        std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
-        ~ToStderr() { std::cout.rdbuf(saved); }
-    } redirect;
+    ToStderr redirect;
     agent.applyLaunchConfig(cli.disallowedTools, settings.file.empty() ? "" : "settings file " + settings.file,
                             nullptr, cli.allowedTools);
+}
+
+// --index and --watch, before the first question.
+void indexNamedDocuments(gaia::GaiaAgent& agent, const Cli& cli) {
+    ToStderr redirect;
+    const auto utf8 = [](const std::string& path) { return fs::path(path).u8string(); };  // argv is in the code page
+    for (const auto& path : cli.indexPaths) std::cerr << agent.indexForUser(utf8(path)) << "\n";
+    for (const auto& dir : cli.watchDirs) std::cerr << agent.indexForUser(utf8(dir), true) << "\n";
 }
 
 std::string readAll(std::istream& in) {
@@ -1366,6 +1457,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.webTools = !cli.noWeb && !cli.bareWeb;
     o.webOff = cli.noWeb;
     o.skills = !cli.noSkills;
+    o.scratchpad = !cli.noScratchpad;
     o.learnedSkills = !cli.noLearnedSkills;
     o.memory = !cli.noMemory;
     o.documents = !cli.noDocuments;
@@ -1420,8 +1512,11 @@ constexpr unsigned kServeStopGraceSeconds = 10;
 
 // First signal: stop gracefully. A second one exits at once, since a blocking
 // model call or tool can't see the cancel flag until it returns.
+// Set while `-p --ask` reads an answer: a cancel would wait for the Enter key.
+std::atomic<bool> g_asking{false};
+
 extern "C" void onSignal(int) {
-    if (g_signals.fetch_add(1) > 0) std::_Exit(130);
+    if (g_signals.fetch_add(1) > 0 || g_asking.load()) std::_Exit(130);
 #ifndef _WIN32
     // A server must go down when told to, even if a request never reaches a cancel point.
     if (g_server.load()) alarm(kServeStopGraceSeconds);
@@ -1492,6 +1587,7 @@ int runStdio(const Cli& cli) {
     std::ostream wire(std::cout.rdbuf());
     std::cout.rdbuf(std::cerr.rdbuf());
     try {
+        const std::string surface = gaia::StdioServer::surfaceFromEnv();
         const Settings settings = buildSettings(cli);
         gaia::AgentConfig cfg = settings.cfg;
         cfg.silentMode = true;
@@ -1502,7 +1598,7 @@ int runStdio(const Cli& cli) {
         // Here --full-access turns approval prompts off; it does not widen the folders.
         options.fullAccess = false;
         gaia::GaiaAgent agent(cfg, options);
-        agent.setAppSurface("tui");  // --stdio is the terminal app's child
+        agent.setAppSurface(surface);
         pinConfig(agent, cfg);
         connectMcpServers(agent, settings);
         applyLaunchConfig(agent, cli, settings);
@@ -1510,6 +1606,7 @@ int runStdio(const Cli& cli) {
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
         so.acceptEdits = cli.acceptEdits;
+        so.workspace = cli.workspace;
         so.preApproveTools = cli.preApproveTools;
         so.dev = cli.dev;
         so.agentVersion = GAIACPP_VERSION;
@@ -1519,8 +1616,12 @@ int runStdio(const Cli& cli) {
         so.nativeTools = launchMode;
         so.launchEffort = settings.launchEffort;
         so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
+        so.hybrid = settings.hybrid;
+        so.memoryUpkeep = true;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
+        so.historyFile = cli.historyFile;
+        so.sessionKind = cli.sessionKind;
         gaia::StdioServer server(agent, std::cin, wire, so);
         g_agent = &agent;
         const int code = server.run();
@@ -1733,6 +1834,27 @@ gaia::json printErrorKind(bool isError, const std::string& status, bool refused,
     return "task_failed";
 }
 
+// The model a hybrid -p run answers on, chosen for `prompt` before anything runs: one run is
+// one session, so nothing is sticky. The pick and its reason go to stderr.
+gaia::RouteDecision routePrintRun(const std::string& prompt, const gaia::HybridSettings& hybrid, const Settings& settings) {
+    auto client = std::make_shared<gaia::LemonadeClient>(settings.cfg.baseUrl);
+    client->setApiKey(gaia::resolveApiKey(settings.cfg), settings.cfg.apiKeyHeader);
+    gaia::HybridRouter router(
+        hybrid, [client](const gaia::json& body, int timeoutSec) { return client->chatCompletions(body, timeoutSec); },
+        [client](const std::string& model) { client->refuseUnderLocalOnly(model); });
+    const gaia::RouteDecision d = router.decide(prompt);
+    const std::string label = d.classified ? d.kind + ", difficulty " + std::to_string(d.difficulty.value_or(0)) +
+                                                 ", " + d.stakes + " stakes"
+                                           : d.reason;
+    std::cerr << "[gaiacpp] hybrid runs this turn on " << d.model << " (" << label << ")\n";
+    if (!d.notice.empty()) {
+        std::cerr << "[gaiacpp] " << gaia::hybridCliWording(d.notice) << "\n";
+    } else if (!d.fix.empty()) {
+        std::cerr << "[gaiacpp] hybrid's classifier failed. To fix: " << gaia::hybridCliWording(d.fix) << "\n";
+    }
+    return d;
+}
+
 int runPrint(const Cli& cli) {
     // Another program reads this run's output: colour codes would only be noise in it.
     gaia::ansi::setColourOff(cli.outputFormat == "json" || !gaia::ReplRunner::isInteractiveTerminal());
@@ -1749,7 +1871,7 @@ int runPrint(const Cli& cli) {
         usageError("-p needs a prompt: pass it as an argument, with --prompt-file, or on stdin");
     }
 
-    const Settings settings = buildSettings(cli);
+    Settings settings = buildSettings(cli);
     // The flag beats the settings file. Passed on as written, as the prompt is.
     std::string appendSystemPrompt = settings.appendSystemPrompt;
     if (cli.appendSystemPrompt) {
@@ -1771,6 +1893,19 @@ int runPrint(const Cli& cli) {
     if (!cli.noSessionPersistence || cli.resumeGiven || cli.continueLast) sessions.emplace();
     const std::string folder = gaia::workingFolderUtf8();
     PrintSession session = sessions ? openPrintSession(cli, *sessions, folder) : PrintSession{};
+    std::optional<gaia::RouteDecision> route;
+    std::optional<gaia::HybridSettings> hybridSettings;
+    if (settings.hybrid) {
+        hybridSettings = gaia::HybridSettings::load();
+        route = routePrintRun(prompt, *hybridSettings, settings);
+        // Window, thinking level and provider are the routed model's own, as if it were named.
+        if (route->model != settings.cfg.modelId) {
+            Cli routed = cli;
+            routed.model = route->model;
+            settings = buildSettings(routed);
+            settings.hybrid = true;
+        }
+    }
     checkModelOnDisk(cli, settings);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;  // stdout carries only the answer
@@ -1780,7 +1915,8 @@ int runPrint(const Cli& cli) {
     // streams goes to stderr with the rest of the run's progress.
     cfg.streaming = true;
     cfg.headless = true;  // nobody to send it again: cut-offs asked again up to ten times, dropped streams retried
-    gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
+    gaia::GaiaAgent::Options options = cli.ask && !cli.skipPermissions ? agentOptions(cli, settings)
+                                                                             : unattended(agentOptions(cli, settings));
     if (!gaia::detail::trim(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
     if (resultSchema) options.answerSchema = resultSchema->dump(2);
     gaia::GaiaAgent agent(cfg, options);
@@ -1789,10 +1925,23 @@ int runPrint(const Cli& cli) {
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
     std::string refusedTool;
-    agent.setToolConfirmCallback([skip = cli.skipPermissions, acceptEdits = cli.acceptEdits, folder,
+    const auto askPerson = [](const std::string& tool, const gaia::json& args) {
+        std::cerr << "\n" << gaia::approvalSummary(tool, args) << "\n";
+        g_asking = true;
+        const auto answer = gaia::promptStdinConfirm(tool, false);
+        g_asking = false;
+        return answer;
+    };
+    if (cli.ask) {
+        agent.setPathAccessPrompt([askPerson](const std::string& path) {
+            return askPerson(gaia::kPathAccessPrompt, {{"path", path}}) == gaia::ToolConfirmResult::ALLOW_ONCE;
+        });
+    }
+    agent.setToolConfirmCallback([skip = cli.skipPermissions, acceptEdits = cli.acceptEdits, ask = cli.ask, askPerson, folder,
                                   &refusedTool](const std::string& tool, const gaia::json& args) {
         if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
         if (acceptEdits && gaia::acceptsEdit(tool, args, {folder})) return gaia::ToolConfirmResult::ALLOW_ONCE;
+        if (ask) return askPerson(tool, args);
         std::cerr << "[gaiacpp] denied " << tool
                   << " (headless run; pass --dangerously-skip-permissions to allow)\n";
         if (refusedTool.empty()) refusedTool = tool;
@@ -1807,6 +1956,7 @@ int runPrint(const Cli& cli) {
         std::cout.rdbuf(saved);
     }
     applyLaunchConfig(agent, cli, settings);
+    indexNamedDocuments(agent, cli);
 
     // Opened before the run so a bad path fails before any model time is spent.
     std::ofstream turnLog;
@@ -1927,6 +2077,21 @@ int runPrint(const Cli& cli) {
     // What ended an incomplete turn early, such as time_limit_reached; absent when nothing did.
     if (result.contains("stop_reason") && result["stop_reason"].is_string()) out["stop_reason"] = result["stop_reason"];
     out["error_kind"] = printErrorKind(out["is_error"].get<bool>(), status, !refusal.empty(), result);
+    if (route) {
+        gaia::json record = route->toJson();
+        for (const char* key : {"fix", "notice"}) record[key] = gaia::hybridCliWording(record[key].get<std::string>());
+        out["route"] = record;
+        // A routed model's failure names the hybrid setting that chose it.
+        if (out["is_error"].get<bool>() && refusal.empty() && hybridSettings) {
+            const std::string told = result.value("result", "");
+            const std::string why =
+                gaia::explainHybridRouteFailure(*hybridSettings, route->model, std::runtime_error(told));
+            if (!why.empty()) {
+                out["error"] = gaia::hybridCliWording(why);
+                std::cerr << "[gaiacpp] " << out["error"].get<std::string>() << "\n";
+            }
+        }
+    }
     if (!cli.noSessionPersistence) {
         if (sessionSaveError.empty()) {
             out["session_id"] = session.id;
@@ -2052,7 +2217,29 @@ int runInteractive(const Cli& cli) {
     }
     connectMcpServers(agent, settings);
     applyLaunchConfig(agent, cli, settings);
+    indexNamedDocuments(agent, cli);
     gaia::ReplRunner repl(agent);
+    const auto index = [&repl, &agent](const char* usage, bool watch) {
+        return [&repl, &agent, usage, watch](const std::string& args, gaia::Agent&) {
+            try {
+                repl.emit(args.empty() ? usage : agent.indexForUser(args, watch));
+            } catch (const std::exception& e) {
+                repl.emit(e.what());
+            }
+        };
+    };
+    repl.addCommand("/index", "Index a document or a folder of them", index("Usage: /index <file or folder>", false));
+    repl.addCommand("/watch", "Index a folder and keep up with its changes", index("Usage: /watch <folder>", true));
+    repl.addCommand("/documents", "List the indexed documents", [&repl, &agent](const std::string&, gaia::Agent&) {
+        std::string out;
+        if (gaia::DocumentIndex* docs = agent.documents()) {
+            docs->refreshWatched();
+            for (const auto& [file, passages] : docs->files()) {
+                out += "\n  " + file + "  (" + std::to_string(passages) + (passages == 1 ? " passage)" : " passages)");
+            }
+        }
+        repl.emit(out.empty() ? "No documents are indexed. Add one with /index <file or folder>." : "Indexed documents:" + out);
+    });
     repl.setSessionStore(std::make_shared<gaia::SessionStore>());
     repl.run();
     return 0;

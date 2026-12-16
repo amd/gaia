@@ -3,17 +3,18 @@
 """Transport-agnostic half of a messaging bridge to the flagship agent.
 
 A messaging adapter (Slack today, Signal next) needs the same five things, none
-of which are platform-specific: a long-lived ``gaia-agent`` child, one turn at a
+of which are platform-specific: a long-lived agent child, one turn at a
 time through it, an approval that can be answered *while* a turn is running, a
 throttle so streamed tokens do not exceed a platform's edit rate, and a terminal
 event for every turn even when the child dies. They live here so a second
 adapter is a renderer and a socket, not a second bridge.
 
-The wire is ``gaiapy.stdio``'s: newline-delimited JSON, one query per stdin
-line, canonical ``status`` / ``tool_call`` / ``tool_result`` /
+The child is the GAIA agent the user chose (``flagship_agent``): ``gaiacpp
+--stdio``, or the Python ``gaia-agent``. Both speak one wire: newline-delimited
+JSON, one query per stdin line, canonical ``status`` / ``tool_call`` / ``tool_result`` /
 ``needs_confirmation`` / ``token`` / ``final`` / ``error`` events back, and a
 ``gaia_control`` line carrying an approval decision. The constants below are a
-cross-process contract with that module, kept as literals rather than imported
+cross-process contract with both programs, kept as literals rather than imported
 because core must not depend on a hub wheel; ``tests/unit/messaging/
 test_bridge_contract.py`` pins them against the real definitions.
 
@@ -34,6 +35,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Set
 
 from gaia.logger import get_logger
@@ -50,6 +52,9 @@ WRITE_TOOLS = frozenset(
         "write_markdown_file",
         "write_python_file",
         "edit_python_file",
+        # gaiacpp's names for them.
+        "file_write",
+        "file_edit",
     }
 )
 
@@ -60,6 +65,19 @@ def written_file_path(tool: str, args: Any) -> Optional[str]:
         return None
     raw = args.get("file_path") or args.get("path")
     return raw if isinstance(raw, str) else ""
+
+
+def tool_failed(data: Any) -> bool:
+    """Whether a tool result reports a failure, in either agent's shape.
+
+    gaiacpp's file tools report one as ``{"error": ...}`` alone; read as a
+    success, a refused edit would send the untouched file to the chat.
+    """
+    if not isinstance(data, dict):
+        return False
+    if data.get("success") is False or data.get("status") == "error":
+        return True
+    return bool(data.get("error")) and data.get("success") is not True
 
 
 #: Tells the agent which front-end it serves; without it the agent answers as
@@ -129,7 +147,74 @@ _IDLE_POLL_SECONDS = 0.5
 
 
 def resolve_agent_argv() -> List[str]:
-    """The flagship agent to drive: the Hub-installed binary, else PATH.
+    """The GAIA agent the user chose, as the apps start it: gaiacpp or the Python one.
+
+    Raises:
+        AgentChannelError: the chosen agent isn't installed, fails its download
+            check, or can't run on this PC. The other one never answers for it.
+    """
+    from gaia.config import GaiaConfigError
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.harnesses import HarnessUnavailableError
+
+    try:
+        program = fetch.pinned_flagship() or fetch.chosen_flagship()
+        if program == fetch.NATIVE_FLAGSHIP:
+            return _gaiacpp_argv()
+        return _python_agent_argv()
+    except (SidecarError, HarnessUnavailableError, GaiaConfigError) as e:
+        raise AgentChannelError(f"The GAIA agent could not be started: {e}") from e
+
+
+def _gaiacpp_argv() -> List[str]:
+    from gaia.daemon.sidecars import fetch, native_launch
+
+    binary = fetch.verified_native_flagship()
+    if binary is None:
+        looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
+        raise AgentChannelError(
+            "The GAIA agent is gaiacpp, which is not installed on this PC "
+            f"(looked in: {looked}). Open the GAIA app and download it in "
+            "Settings › Agent & model, or switch to the Python agent there."
+        )
+    try:
+        flags, left_on = native_launch.settings_flags(binary)
+    except ValueError as e:
+        raise AgentChannelError(f"The GAIA agent could not be started: {e}") from e
+    if left_on:
+        log.warning(
+            "This gaiacpp is older than GAIA and cannot turn off: %s. Those stay "
+            "on until it is updated.",
+            ", ".join(left_on),
+        )
+    return [str(binary), "--stdio", *flags]
+
+
+def _gaiacpp_env() -> Dict[str, str]:
+    """What gaiacpp needs beyond the bridge's environment."""
+    from gaia.daemon.sidecars import native_launch
+    from gaia.llm.lemonade_choice import LemonadeChoiceError
+
+    try:
+        return {**native_launch.external_key_env(), **native_launch.toolhost_env()}
+    except LemonadeChoiceError as e:
+        raise AgentChannelError(f"The GAIA agent could not be started: {e}") from e
+
+
+def _start_model_server() -> None:
+    """Start GAIA's model server: gaiacpp connects to it but, unlike the Python agent, never starts it."""
+    from gaia.print_mode import PrintModeError, _start_server
+
+    try:
+        _start_server(None, None, preload=False)
+    except PrintModeError as e:
+        # The server may come up later; until then gaiacpp answers each message with why.
+        log.error("The model server is not ready for the messaging agent: %s", e)
+
+
+def _python_agent_argv() -> List[str]:
+    """The Hub-installed ``gaia-agent``, else the one on PATH.
 
     An app install puts the agent under ``~/.gaia/agents/gaia/`` and never on
     PATH, so PATH alone would leave every app user with a bridge that cannot
@@ -288,9 +373,9 @@ def _prune_old_transcripts() -> None:
 
 
 class AgentChannel:
-    """One long-lived ``gaia-agent`` child, driven one turn at a time.
+    """One long-lived agent child, driven one turn at a time.
 
-    The child is a single ``GaiaAgent`` that processes one query at a time, so
+    The child is a single agent that processes one query at a time, so
     turns are serialized here rather than raced: a message that arrives mid-turn
     is queued, and the adapter is told so it can say as much.
 
@@ -327,6 +412,8 @@ class AgentChannel:
         max_restarts: int = MAX_AGENT_RESTARTS,
         restart_window: float = RESTART_WINDOW_SECONDS,
         restart_hint: str = DEFAULT_RESTART_HINT,
+        model: Optional[str] = None,
+        inbox: Optional[Path] = None,
     ) -> None:
         if idle_limit is None:
             idle_limit = float(stream_timeout_from_env())
@@ -346,7 +433,11 @@ class AgentChannel:
         self._cancel_grace = cancel_grace
         self._clock = clock
         self._poll_seconds = poll_seconds
-        self._argv = list(argv) if argv else [DEFAULT_AGENT_BINARY]
+        #: The caller's own agent command; None runs the agent the user chose.
+        self._argv = list(argv) if argv else None
+        self._model = model
+        #: Where the adapter saves files the user shares, for the agent to read.
+        self._inbox = inbox
         self._env = env
         self._on_event = on_event
         self._on_busy = on_busy
@@ -379,32 +470,43 @@ class AgentChannel:
     # ------------------------------------------------------------------
 
     def _default_spawn(self) -> Any:
-        if self._argv == [DEFAULT_AGENT_BINARY]:
-            self._argv = resolve_agent_argv()
+        env = dict(os.environ if self._env is None else self._env)
+        if self._argv is not None:
+            argv = list(self._argv)
+        else:
+            # Asked at every start, so a restarted channel follows the current choice.
+            argv = resolve_agent_argv()
+            if "--stdio" in argv:
+                if self._inbox is not None:
+                    # Else GAIA asks to open the very file the user just sent it.
+                    self._inbox.mkdir(parents=True, exist_ok=True)
+                    argv += ["--allow-dir", str(self._inbox)]
+                env.update(_gaiacpp_env())
+                _start_model_server()
+        if self._model:
+            argv += ["--model", self._model]
+        log.info("Starting the messaging agent: %s", " ".join(argv))
         try:
             return subprocess.Popen(  # noqa: S603 - argv is ours, never user text
-                self._argv,
+                argv,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                env={
-                    **(os.environ if self._env is None else self._env),
-                    SURFACE_ENV: MESSAGING_SURFACE,
-                },
+                env={**env, SURFACE_ENV: MESSAGING_SURFACE},
                 text=True,
                 bufsize=1,
                 encoding="utf-8",
             )
         except FileNotFoundError as e:
             raise AgentChannelError(
-                f"The agent binary '{self._argv[0]}' is not on PATH, so no "
+                f"The agent binary '{argv[0]}' is not on PATH, so no "
                 f"message can be answered. Open the GAIA app and let setup "
                 f"finish; it installs the agent. "
                 f"Docs: https://amd-gaia.ai/docs/guides/install"
             ) from e
         except OSError as e:
             raise AgentChannelError(
-                f"Could not start the agent binary '{self._argv[0]}': {e}. "
+                f"Could not start the agent binary '{argv[0]}': {e}. "
                 f"Check that it is executable, then retry."
             ) from e
 
@@ -422,7 +524,7 @@ class AgentChannel:
             target=self._write_loop, name="gaia-bridge-writer", daemon=True
         )
         self._writer.start()
-        log.info("Agent channel started: %s", " ".join(self._argv))
+        log.info("Agent channel started")
 
     def close(self) -> None:
         """Stop serving turns and terminate the child."""

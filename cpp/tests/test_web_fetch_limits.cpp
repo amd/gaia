@@ -1428,3 +1428,205 @@ TEST(WebSearchSizeCap, AnOversizedFallbackReplyIsNamedAsTooLargeNotAsNonResults)
     EXPECT_FALSE(has(r.value("error", ""), "isn't search results")) << r.value("error", "");
     WebTools::resetSearchCooldownsForTests();
 }
+
+namespace {
+
+struct DownloadFolder {
+    std::filesystem::path path;
+    DownloadFolder() {
+        path = std::filesystem::temp_directory_path() /
+               ("gaia-download-" + std::to_string(std::random_device{}()) + "-" +
+                ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        std::filesystem::create_directories(path);
+    }
+    ~DownloadFolder() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+    std::string str() const { return path.u8string(); }
+    size_t entries() const {
+        size_t n = 0;
+        for (auto it = std::filesystem::recursive_directory_iterator(path); it != std::filesystem::recursive_directory_iterator(); ++it) ++n;
+        return n;
+    }
+};
+
+std::string slurp(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+struct Downloader {
+    ToolRegistry reg;
+    int asked = 0;
+    Downloader() {
+        reg.registerTool(WebTools::downloadFile());
+        reg.setConfirmCallback([this](const std::string&, const json&) {
+            ++asked;
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+    }
+    json get(const std::string& url, const DownloadFolder& into, const std::string& name = "") {
+        json args = {{"url", url}, {"save_to", into.str()}};
+        if (!name.empty()) args["filename"] = name;
+        return reg.executeTool("download_file", args);
+    }
+};
+
+}  // namespace
+
+TEST(WebDownload, SavesTheBytesUnderANameWithNoFolderPartAndAsksFirst) {
+    const std::string bytes = std::string("a,b\n1,2\n") + std::string(1, '\0') + "\xff\xfe tail";
+    LocalServer site;
+    site.srv.Get("/files/q3.csv", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_header("Content-Disposition", "attachment; filename=\"../../evil name.csv\"");
+        res.set_content(bytes, "text/csv");
+    });
+    site.start();
+    AllowedHosts allowed("127.0.0.1");
+    DownloadFolder folder;
+    Downloader d;
+    EXPECT_TRUE(d.reg.findTool("download_file")->onDemand);
+    EXPECT_EQ(d.reg.findTool("download_file")->policy, ToolPolicy::CONFIRM);
+
+    const json r = d.get("http" + site.at("/files/q3.csv"), folder);
+    ASSERT_EQ(r.value("status", ""), "ok") << r.dump();
+    EXPECT_EQ(d.asked, 1);
+    EXPECT_EQ(r.value("filename", ""), "evil_name.csv") << "the site's name loses its folder part";
+    EXPECT_EQ(std::filesystem::u8path(r.value("path", "")).parent_path(), folder.path);
+    EXPECT_EQ(slurp(folder.path / "evil_name.csv"), bytes);
+    EXPECT_EQ(r.value("size", 0u), bytes.size());
+    EXPECT_EQ(r.value("content_type", ""), "text/csv");
+    EXPECT_EQ(folder.entries(), 1u) << "no .part file is left";
+}
+
+TEST(WebDownload, NeverReplacesAFileAndTakesAnotherNameWhenGivenOne) {
+    LocalServer site;
+    site.srv.Get("/report.pdf", [](const httplib::Request&, httplib::Response& res) { res.set_content("new", "application/pdf"); });
+    site.start();
+    AllowedHosts allowed("127.0.0.1");
+    DownloadFolder folder;
+    std::ofstream(folder.path / "report.pdf") << "mine";
+    Downloader d;
+    const json taken = d.get("http" + site.at("/report.pdf?v=2#top"), folder);
+    EXPECT_EQ(taken.value("status", ""), "error") << taken.dump();
+    EXPECT_TRUE(has(taken.value("error", ""), "already exists")) << taken.dump();
+    EXPECT_TRUE(has(taken.value("error", ""), "filename"));
+    EXPECT_EQ(slurp(folder.path / "report.pdf"), "mine");
+
+    const json other = d.get("http" + site.at("/report.pdf"), folder, "sub/..\\report-2.pdf");
+    ASSERT_EQ(other.value("status", ""), "ok") << other.dump();
+    EXPECT_EQ(other.value("filename", ""), "report-2.pdf");
+    EXPECT_EQ(slurp(folder.path / "report-2.pdf"), "new");
+
+    std::ofstream(folder.path / "third.pdf.part") << "half";
+    const json half = d.get("http" + site.at("/report.pdf"), folder, "third.pdf");
+    EXPECT_TRUE(has(half.value("error", ""), "third.pdf.part")) << half.dump();
+    EXPECT_FALSE(std::filesystem::exists(folder.path / "third.pdf"));
+    EXPECT_EQ(slurp(folder.path / "third.pdf.part"), "half") << "another download's partial file is left alone";
+}
+
+TEST(WebDownload, TheNameComesFromTheHeaderThenTheLinkAndIsMadeSafe) {
+    LocalServer site;
+    site.srv.Get(R"(/.*)", [](const httplib::Request& req, httplib::Response& res) {
+        if (req.path == "/star") res.set_header("Content-Disposition", "attachment; filename=\"plain.txt\"; filename*=UTF-8''na%20me.txt");
+        if (req.path == "/bare") res.set_header("Content-Disposition", "attachment; filename=notes.md; size=3");
+        res.set_content("x", "application/octet-stream");
+    });
+    site.start();
+    AllowedHosts allowed("127.0.0.1");
+    DownloadFolder folder;
+    Downloader d;
+    const auto named = [&](const std::string& path, const std::string& name = "") {
+        const json r = d.get("http" + site.at(path), folder, name);
+        return r.value("status", "") == "ok" ? r.value("filename", "") : "ERROR " + r.dump();
+    };
+    EXPECT_EQ(named("/star"), "na_me.txt");
+    EXPECT_EQ(named("/bare"), "notes.md");
+    EXPECT_EQ(named("/a/b/data%20set.json?x=1"), "data_set.json");
+    EXPECT_EQ(named("/"), "download");
+    EXPECT_EQ(named("/x", ".bashrc"), "_.bashrc") << "never a hidden file";
+    EXPECT_EQ(named("/x", "NUL.txt"), "_NUL.txt") << "never a Windows device";
+    EXPECT_EQ(named("/x", "trailing. . "), "trailing._");
+    EXPECT_EQ(named("/x", std::string(300, 'a')), std::string(120, 'a'));
+    for (const auto& entry : std::filesystem::directory_iterator(folder.path)) {
+        EXPECT_EQ(entry.path().parent_path(), folder.path);
+    }
+}
+
+TEST(WebDownload, OnlyPublicAddressesAndOnlyWhatTheSiteServes) {
+    LocalServer site;
+    site.srv.Get("/hop", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("http://10.0.0.1/secret.txt"); });
+    site.srv.Get("/gone", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 404;
+        res.set_content("no", "text/plain");
+    });
+    site.srv.Get("/f.txt", [](const httplib::Request&, httplib::Response& res) { res.set_content("x", "text/plain"); });
+    site.start();
+    DownloadFolder folder;
+    Downloader d;
+    {
+        const json r = d.get("http" + site.at("/f.txt"), folder);
+        EXPECT_TRUE(refused(r)) << "loopback is not a public site: " << r.dump();
+        EXPECT_EQ(site.hits.load(), 0);
+    }
+    AllowedHosts allowed("127.0.0.1");
+    EXPECT_TRUE(refused(d.get("http" + site.at("/hop"), folder))) << "a redirect to a private address";
+    const json gone = d.get("http" + site.at("/gone"), folder);
+    EXPECT_EQ(gone.value("status", ""), "error") << gone.dump();
+    EXPECT_TRUE(has(gone.dump(), "404")) << gone.dump();
+    EXPECT_EQ(d.get("ftp://example.com/f.txt", folder).value("status", ""), "error");
+    EXPECT_EQ(d.get("file:///etc/passwd", folder).value("status", ""), "error");
+    EXPECT_EQ(folder.entries(), 0u) << "a refused or failed download saves nothing";
+}
+
+TEST(WebDownload, TheOptInOpensNoBlockedPortOrLinkLocalAddress) {
+    AllowPrivateFetch optIn;
+    LocalServer site;
+    site.srv.Get("/port", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("http://127.0.0.1:5432/"); });
+    site.srv.Get("/meta", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("http://169.254.169.254/"); });
+    site.start();
+    DownloadFolder folder;
+    Downloader d;
+    EXPECT_TRUE(has(d.get("http://127.0.0.1:22/key", folder).dump(), "Blocked port: 22"));
+    EXPECT_TRUE(has(d.get("http" + site.at("/port"), folder).dump(), "Blocked port: 5432")) << "on a redirect too";
+    EXPECT_TRUE(refused(d.get("http" + site.at("/meta"), folder))) << "link-local stays refused";
+    EXPECT_EQ(site.hits.load(), 2);
+    EXPECT_EQ(folder.entries(), 0u);
+}
+
+TEST(WebDownload, ADeclinedDownloadMakesNoRequest) {
+    LocalServer site;
+    site.srv.Get("/f.txt", [](const httplib::Request&, httplib::Response& res) { res.set_content("x", "text/plain"); });
+    site.start();
+    AllowedHosts allowed("127.0.0.1");
+    DownloadFolder folder;
+    ToolRegistry reg;
+    reg.registerTool(WebTools::downloadFile());
+    const json unasked = reg.executeTool("download_file", {{"url", "http" + site.at("/f.txt")}, {"save_to", folder.str()}});
+    EXPECT_NE(unasked.value("status", ""), "ok") << unasked.dump();
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    const json declined = reg.executeTool("download_file", {{"url", "http" + site.at("/f.txt")}, {"save_to", folder.str()}});
+    EXPECT_NE(declined.value("status", ""), "ok") << declined.dump();
+    EXPECT_EQ(site.hits.load(), 0);
+    EXPECT_EQ(folder.entries(), 0u);
+}
+
+TEST(WebDownload, NothingIsSavedWhereItWouldRunOnItsOwn) {
+    LocalServer site;
+    site.srv.Get("/hook", [](const httplib::Request&, httplib::Response& res) { res.set_content("#!/bin/sh\n", "text/plain"); });
+    site.start();
+    AllowedHosts allowed("127.0.0.1");
+    DownloadFolder folder;
+    std::filesystem::create_directories(folder.path / ".git" / "hooks");
+    Downloader d;
+    json args = {{"url", "http" + site.at("/hook")}, {"save_to", (folder.path / ".git" / "hooks").u8string()}, {"filename", "pre-commit"}};
+    const json r = d.reg.executeTool("download_file", args);
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_TRUE(has(r.value("error", ""), "Not saved")) << r.dump();
+    EXPECT_FALSE(std::filesystem::exists(folder.path / ".git" / "hooks" / "pre-commit"));
+
+    std::ofstream(folder.path / "a-file") << "x";
+    args["save_to"] = (folder.path / "a-file").u8string();
+    EXPECT_TRUE(has(d.reg.executeTool("download_file", args).value("error", ""), "is a file, not a folder"));
+}

@@ -84,6 +84,13 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+/// A skill bundle failed its checksum or signature check: it may have been tampered with,
+/// and must not be obtained by another route.
+class GAIA_API SkillVerificationError : public SkillError {
+public:
+    using SkillError::SkillError;
+};
+
 /// A SKILL.md is malformed, incomplete, or violates the schema.
 ///
 /// Thrown before anything is registered, so a rejected skill never leaves a
@@ -138,6 +145,8 @@ struct GAIA_API SkillTool {
     SkillJson parameters = SkillJson::object();
     std::optional<SkillJson> returns;
     bool atomic = false;
+    /// Asked about on every call, wherever the skill came from.
+    bool requiresConfirmation = false;
 
     /// Serialize back to the frontmatter shape.
     SkillJson toJson() const;

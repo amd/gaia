@@ -18,14 +18,13 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy import python_runner  # noqa: E402
-from gaiapy.python_runner import (  # noqa: E402
+import gaia_python_runner as python_runner  # noqa: E402
+from gaia_python_runner import (  # noqa: E402
     BUNDLED_LIBRARIES,
     RUN_PYTHON_FILE_FLAG,
     dispatch,
     interpreter_request,
 )
-
 from tests.unit import test_run_python_frozen as _base  # noqa: E402
 from tests.unit.test_run_python_frozen import (  # noqa: E402
     _DISPATCH,
@@ -44,7 +43,7 @@ tools = _base.tools
 _REAL_POPEN = subprocess.Popen
 #: The real interpreter; the ``frozen`` fixture points sys.executable elsewhere.
 _PYTHON = sys.executable
-_RUNNER_ROOT = os.path.dirname(os.path.dirname(python_runner.__file__))
+_RUNNER_ROOT = os.path.dirname(python_runner.__file__)
 
 
 @pytest.fixture(autouse=True)
@@ -74,7 +73,7 @@ def relay():
         return _REAL_POPEN([_PYTHON, "-c", _DISPATCH, *argv[1:]], *args, **kwargs)
 
     # Python jobs start through Popen so a timeout can kill the whole tree.
-    with patch("gaiapy.python_jobs.subprocess.Popen", side_effect=spawn):
+    with patch("gaia.agents.tools.python_jobs.subprocess.Popen", side_effect=spawn):
         yield seen
 
 

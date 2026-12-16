@@ -81,12 +81,12 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 | Flag | Modes | What it does |
 |---|---|---|
-| `--no-web` | All, daemon | Leaves out `web_search`, `web_fetch` and `open_url`, and refuses shell commands that go online |
+| `--no-web` | All, daemon | Leaves out `web_search`, `web_fetch`, `open_url` and `download_file`, and refuses shell commands that go online |
 | `--no-skills` | All, daemon | Leaves out the skills the model picks for itself (the catalog, `list_skills`, `load_skill`). A skill set named by `--skill-manifest` or `--skill-set` still loads |
 | `--no-memory` | All, daemon | No memory tools, nothing remembered or recalled |
 | `--no-documents` | All, daemon | No document or code search tools, and the embedding model is never loaded |
 | `--no-vision` | All, daemon | No `analyze_image`; image attachments are refused |
-| `--bare` | All | No web tools, plus `--no-vision --no-memory --no-documents --no-skills` (a configured skill set still loads). Shell commands keep the network; add `--no-web` to refuse that too |
+| `--bare` | All | No web tools and no scratchpad tables, plus `--no-vision --no-memory --no-documents --no-skills` (a configured skill set still loads). Shell commands keep the network; add `--no-web` to refuse that too |
 | `--screenshots` | All | Adds `take_screenshot`, which asks before each capture |
 | `--disallowed-tools TOOLS` | All but daemon | Takes tools away by name or `*` glob, comma- or space-separated, repeatable (`web_*,mcp_github_*`). Adds to the settings file's `disallowedTools`. A name that matches no tool stops the run. Refused in the daemon: use `disallowedTools` or each request's `disallowed_tools` |
 | `--allowed-tools TOOLS` | All but daemon | The only tools the agent may see or call, written as for `--disallowed-tools` (`file_read,mcp_github_get_*`). Fails closed: a tool an MCP server or skill adds later stays out, and a tool both lists name is withheld. Repeating the flag adds to one list; with the settings file's `allowedTools` it narrows that list. Listing a tool doesn't approve it. A name that matches no tool stops the run, and lists that leave no tool are a warning on stderr. Refused in the daemon: use `allowedTools` or each request's `allowed_tools` |
@@ -96,7 +96,9 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--vision-model ID` | All | The model `analyze_image` uses (the main model) |
 | `--transcribe-model ID` | All | Adds `transcribe_audio` with this model, such as `Whisper-Base` |
 | `--image-model ID` | All | Adds `generate_image` with this model, such as `SDXL-Turbo` |
-| `--embedding-model ID` | All | Ranks document passages by meaning too (keyword ranking only without it) |
+| `--index PATH` | Interactive, `-p` | Indexes a document, or a folder of them, before the first question, and opens it for reading only. Repeatable. The run stops (exit 1) when nothing in it could be indexed. Not with `--no-documents` or `--bare` |
+| `--watch DIR` | Interactive, `-p` | The same for a folder, then keeps up with files added or changed while `gaiacpp` runs. Repeatable |
+| `--embedding-model ID` | All | Ranks document passages by meaning too (keyword ranking only without it). `auto` uses GAIA's embedder (`user.embeddinggemma-300m-GGUF`) when the model server already has it downloaded, and keyword ranking when it does not; it never starts a download |
 
 ### Folders and approvals
 
@@ -106,7 +108,9 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--dangerously-skip-permissions` | Interactive, `-p`, `--stdio`, `--mcp` | Runs gated tools (shell commands that change things, file writes) without asking. Without it, `-p` and `--mcp` deny them, and each denial is reported on stderr. A shell command GAIA can't check still needs `--full-access`; with `--stdio` this flag turns approval prompts off as `--full-access` does there |
 | `--full-access` | All | Interactive, `-p`, `serve`, `--mcp`: lifts the folder confinement and runs shell commands GAIA can't check. **With `--stdio` it only turns approval prompts off,** except for a shell command GAIA can't check, which still asks; the tools stay in the folders |
 | `--yolo` | All | `--full-access` plus `--dangerously-skip-permissions`. Only in a sandbox you can throw away. With `--stdio` a command GAIA can't check still asks |
+| `--ask` | `-p` | Asks at the terminal before a gated tool runs, or before one reaches another folder, instead of refusing it. Needs stdin and stderr to be a terminal (exit 2 otherwise). `gaia -p` and `gaia chat -q` pass it when they are |
 | `--accept-edits` | `-p`, `--stdio` | File edits inside the working folder run without asking. Every other gated tool still asks, and `-p` refuses it. Writes under `.git`, a dotfile or dot-folder, or a folder on `PATH` are not covered |
+| `--workspace` | `--stdio` | Starts in workspace mode: file edits inside the working folder run without asking, and so do shell commands that start there, inside an OS sandbox (bubblewrap on Linux, built by the Python tool host) that can write only that folder. Without a sandbox, commands ask |
 | `--dev` | `--stdio` | Step-by-step `status` events and debug lines on stderr |
 
 `serve` never asks: whoever holds its key owns the decision to run tools.
@@ -228,6 +232,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `FIREWORKS_API_KEY` | gaiacpp | - | Key for `--provider fireworks` |
 | `GAIACPP_CONFIG` | library, gaiacpp | `%APPDATA%\gaiacpp\config.json`, else `~/.config/gaiacpp/config.json` | gaiacpp's settings file. The file tools refuse to write it |
 | `GAIA_AGENT_MAX_STEPS` | gaiacpp | - | Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set |
+| `GAIA_AGENT_SURFACE` | gaiacpp | `tui` | The front-end `--stdio` serves, so answers about the GAIA app fit it: `agent_ui`, `cli`, `messaging` or `tui`. The Slack and Discord bridges set `messaging` |
 | `GAIA_ALLOWED_PATHS` | library | - | Narrows every folder the tools may use to these absolute paths (`;`-separated on Windows, `:` elsewhere). A path outside is refused without an approval card. Set but empty, a relative or missing entry, or full access beside it (`--full-access`, `--yolo`, `"yolo": true`) stops gaiacpp at start; a sidecar run asking for `full_access` gets a 422. `--stdio`'s full access, which keeps the folders, is allowed |
 | `GAIA_API_KEY` | library, gaiacpp | - | Endpoint key when neither `AgentConfig::apiKey` nor `apiKeyEnv` names one |
 | `GAIA_AUTO_APPROVE_TOOLS` | gaiacpp | off | `1`, `true`, `yes` or `on` runs gated tools without asking, except installs, learned-skill changes, folders outside the allowed ones and shell commands that change anything |
@@ -250,6 +255,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_GAIA_SIDECAR_TOKEN` | gaiacpp | - | Set by the GAIA daemon: the token that starts the sidecar |
 | `GAIA_GAIA_SIDECAR_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon: a file holding the sidecar token |
 | `GAIA_HISTORY_COMPACTION` | library | on | `on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run |
+| `GAIA_HISTORY_FILE` | gaiacpp | unset | The SQLite file a `--stdio` session keeps its conversation in, when `--history-file` is not passed |
 | `GAIA_HOME` | library, gaiacpp | `~/.gaia` | GAIA's data folder: memory, sessions, skills, automations |
 | `GAIA_HOST_CUSTODY_SECRET` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_HOST_KEYCHAIN_SECRET_FILE` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it: it deletes the file at start and removes the variable from its shells' environment |
@@ -269,11 +275,17 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_REASONING_BUDGET` | library, gaiacpp | gaiacpp `-p` `16384`, otherwise `0` (none) | Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget` |
 | `GAIA_REASONING_EFFORT` | library, gaiacpp | - | Sent as `reasoning_effort` with every request, as `--effort` |
 | `GAIA_RESEND_REASONING` | gaiacpp | `1` under `-p` | `0` stops a `-p` run sending a reply's reasoning back within the turn |
+| `GAIA_SESSION_KIND` | gaiacpp | unset | Keeps a listing beside the history file so a host can show and reopen the `--stdio` session, when `--session-kind` is not passed |
 | `GAIA_SHELL_STATE` | library | - | Not a setting: a `ShellSession` never carries it from one command to the next |
+| `GAIA_SKILL_AUTOLOAD` | gaiacpp | off | `1` loads a built-in skill that clearly fits the request before the turn, instead of only naming it; `0` keeps it off |
+| `GAIA_SKILL_AUTOLOAD_MARGIN` | gaiacpp | `0.03` | How far a skill must lead the rest to load before the turn |
+| `GAIA_SKILL_AUTOLOAD_TAU` | gaiacpp | `0.40` | Lowest score a skill loads before the turn at |
+| `GAIA_SKILL_SUGGEST` | gaiacpp | on | `0` stops naming the skill that fits each request. Hints need an embedding model (`--embedding-model`) |
 | `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_TIME_LIMIT` | gaiacpp | `0` (none) | The whole task's time limit in seconds, as `--time-limit` |
+| `GAIA_TOOLHOST_PYTHON` | library | - | Python with GAIA installed that runs GAIA's Python tool host (`-I -X utf8 -m gaia.toolhost`, so `PYTHONPATH` is ignored): a loaded skill's own tools, `run_python`, the live browser, the workspace sandbox and memory upkeep. `gaia-agent` works too, as it runs that command line as Python does. The Python client, GAIA's daemon and the terminal app set it |
 | `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
 | `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
 | `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |
@@ -328,7 +340,7 @@ An entry that is itself wrong (a key of the wrong type, a `timeout` out of range
 
 ## Built-in tools
 
-A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 2, a compact model leaves out 13, and `--bare` leaves out 17. MCP servers add their own.
+A default run on a full-tier model offers 80 tools, 90 when it has GAIA's Python tool host (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 4, a compact model leaves out 22, and `--bare` leaves out 29. MCP servers add their own.
 
 **Policy** says whether a call asks first: **Ask** tools raise an approval (or are denied in `-p` and `--mcp` without `--dangerously-skip-permissions`); **Free** tools just run.
 
@@ -336,31 +348,56 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 |---|---|---|---|
 | Files | `file_read`, `file_search` | Free | Always |
 | Files | `file_write`, `file_edit` | Ask | Always |
+| Files | `browse_directory` (one folder's entries with size and date), `tree` (a folder drawn to a depth, 400 entries at most; folder links are named, not entered), `file_info` (size, date and kind of a file, lines of a text file, width and height of a PNG, GIF or JPEG; a folder's count, total size and commonest types) | Free | Always, on demand |
+| Data files | `analyze_data_file` (statistics per column, totals per group, spending by category and totals per month or quarter from a CSV, TSV or `.xlsx` file; one sheet at a time) | Free inside the working folders | On demand |
+| Scratchpad | `create_table`, `insert_data`, `query_data`, `list_tables`, `drop_table` (SQLite tables in `scratchpad.db` in GAIA's folder, shared with the Python agent; a query is one read-only `SELECT`, 500 rows at most, stopped after 20 seconds) | Free | Not with `--bare` or on the compact tier; on demand |
 | Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check | Always |
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
+| Shell | `sleep` (pause up to 300 seconds; Stop ends it early) | Free | Always, on demand |
 | Shell | `env_inspect` (shell, OS, developer tools, and which Python libraries for documents are installed) | Free | Not on the compact tier |
 | Git | `git_status`, `git_diff`, `git_log`, `git_show` | Free | Not on the compact tier |
 | Web | `web_search`, `web_fetch`, `open_url` (opens a public link in the default browser) | Free | Not with `--no-web`, `--bare` |
+| Web | `download_file` (saves the file at a public link into the working folder or `save_to`; never replaces a file; 100 MB at most) | Asks every time | Not with `--no-web`, `--bare`; on demand |
 | Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |
+| Documents, on demand | `add_watch_directory` (keep a folder's documents indexed as they change), `query_specific_file` (search one indexed document), `search_indexed_chunks` (exact text, any case), `rag_status` (what is indexed and how search works), `summarize_document` (a whole document, section by section when it is long), `dump_document` (save a document's extracted text as Markdown) | Free, except `dump_document`, which asks every time and writes only inside the working folders | On demand. Not with `--no-documents`, `--bare` |
+| Listing every item | `extract_document_items` (every item a request asks for in a text file, read page by page, each with the exact words it came from), `save_extracted_items` (the whole list as JSON, CSV or text; the write asks as `file_write` does) | Free | Always, on demand; shown once a request asks for every item in a document, or the `document-extract` skill is loaded |
 | Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | Not with `--no-documents`, `--bare`, or on the compact tier |
 | Memory | `remember`, `recall`, `search_past_conversations` | Free | Not with `--no-memory`, `--bare` |
 | Memory | `update_memory`, `forget`, `forget_everything` | Ask, unless your own message asked for the change | Not with `--no-memory`, `--bare`, or on the compact tier |
 | Automations | `list_automations` | Free | Always |
 | Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
 | Skills | `list_skills`, `load_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
+| Skills | `unload_skill`, `skill_status` | Free | With the row above, on demand |
+| Skills | `search_skill_hub` (the hub's published skills; the catalog is fetched and searched on this PC, and the last copy answers when the hub can't be reached) | Free | Not with `--no-skills`, `--no-web`, `--bare`, or on the compact tier; on demand |
+| Skills | `install_skill` (a signed skill from the hub into your skills folder; an unsigned skill, one that asks for a dangerous permission, or one whose checksum or signature fails is refused), `remove_skill` (deletes a skill you installed, never one that came with GAIA) | Ask | Not with `--no-skills`, `--bare`, or on the compact tier (`install_skill` also not with `--no-web`); on demand |
+| Asking the user | `request_user_input` (a question, with optional choices, that waits up to ten minutes for the answer; silence is never taken as an answer) | Free | Always, on demand |
+| Reasoning | `set_reasoning_effort` (low, medium or high for the rest of the turn; gpt-oss models only) | Free | Always, on demand |
+| Desktop | `read_clipboard`, `write_clipboard` (text only; a read is cut at 100,000 bytes) | Ask | Always, on demand |
+| Desktop | `notify_desktop` (up to 30 seconds), `list_windows` (titles, programs, process ids; program names only on macOS) | Ask | Always, on demand |
 | Images | `analyze_image` | Free | Not with `--no-vision`, `--bare` |
 | Images | `take_screenshot` | Ask | Only with `--screenshots` |
 | Images | `generate_image` | Ask | Only with `--image-model` |
 | Audio | `transcribe_audio` | Free | Only with `--transcribe-model` |
+| Audio, on demand | `generate_music` (WAV music from an ACE-Step model), `generate_sound_effect` (a WAV sound effect from a ThinkSound or OpenMOSS model) | Ask | Always |
+| Audio, on demand | `list_audio_generation_models` (the downloaded music and sound-effect models) | Free | Always |
+| Audio, on demand | `text_to_speech` (text read into one WAV or MP3 with GAIA's Kokoro voice) | Free | Windows and Linux |
+| Audio, on demand | `transcribe_media` (an audio or video file of any length, or a link to one, decoded with ffmpeg and transcribed by Lemonade's Whisper, saved to `~/.gaia/transcripts/` with its timings) | Free | All |
+| Audio, on demand | `refine_transcript` (a raw transcript split into speaker turns, named by the chat model, with timestamps) | Free | All |
+| Audio, on demand | `analyze_transcript` (every matching item across a whole recording, with timestamps, saved as a Markdown report) | Free | All |
+| Audio, on demand | `export_transcript` (a timed transcript as SRT or VTT subtitles, or text with timestamps) | Free | All |
+| Audio, on demand | `dictate_document` (a PDF, Word, Excel, PowerPoint, text or Markdown file read aloud into one MP3 or WAV) | Free | Windows and Linux |
 | Helpers | `delegate_task` | Free | Not with `--max-helpers 0`, nor on the compact tier unless `--max-helpers` is above 0 |
 | Command-line tools | `check_cli_setup` | Free | Always |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
+| Command-line tools | `sign_in_cli` | Ask, never "always", refused with nobody to ask | Always, on demand |
 | Other | `search_tools`, `read_tool_output` | Free | Always |
 | Other | `app_help` (answers questions about the GAIA app from its guides, compiled in) | Free | Always |
 | Other | `set_loop_state` | Free; refused outside a background goal run | Always |
 | MCP | `mcp_<server>_<tool>` | Ask, unless the server marks the tool read-only or `alwaysAllow` lists it | Only with `--mcp-config` |
 | MCP | `list_mcp_resources`, `read_mcp_resource` | Free | When a connected server offers resources |
 | MCP | `list_mcp_prompts`, `get_mcp_prompt` | Free | When a connected server offers prompts |
+
+**On demand** means the tool can be called from the start but is left out of the list the model is sent, so it costs no prompt space. It joins the list for the rest of the chat once `search_tools` returns it as one of the two tools it describes in full, or a call to it by name runs. `gaiacpp --mcp` lists on-demand tools like any other.
 
 `--disallowed-tools` can take any of these away, MCP tools included. A tool the compact tier leaves out is still registered but switched off, so `--feature-tier full` brings it back. A helper started by `delegate_task` gets only `file_read`, `file_search` and `read_tool_output`, and loses whatever `--disallowed-tools` withheld from the agent.
 

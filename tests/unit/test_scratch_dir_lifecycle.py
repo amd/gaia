@@ -201,7 +201,7 @@ class TestRunPythonSurvivesADeletedScratchDir:
         def fail(*_a, **_k):
             raise NotADirectoryError(267, "The directory name is invalid")
 
-        monkeypatch.setattr("gaiapy.chat_agent.run_python_job", fail)
+        monkeypatch.setattr("gaia.agents.tools.python_tools.run_python_job", fail)
 
         result = run_python(code="print(1)")
 

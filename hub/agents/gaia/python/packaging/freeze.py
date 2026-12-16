@@ -108,6 +108,9 @@ COLLECT_SUBMODULES = [
     "gaiapy",
     # connector provider discovery is dynamic.
     "gaia.connectors",
+    # gaiacpp's Python tool host: it runs `<this binary> -I -X utf8 -m gaia.toolhost`,
+    # which loads each --builtin's module by name.
+    "gaia.toolhost",
     # pydantic v2 ships a compiled core; collect data to be safe.
     "pydantic",
 ]

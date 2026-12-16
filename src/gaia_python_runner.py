@@ -73,8 +73,8 @@ def is_frozen() -> bool:
 # sys.path only for that import; the script's own path is set as CPython would.
 _SOURCE_LAUNCHER = (
     "import sys; "
-    f"sys.path[0] = {os.path.dirname(os.path.dirname(os.path.abspath(__file__)))!r}; "
-    "from gaiapy.python_runner import run_python_file; "
+    f"sys.path[0] = {os.path.dirname(os.path.abspath(__file__))!r}; "
+    "from gaia_python_runner import run_python_file; "
     "sys.path.pop(0); "
     "sys.exit(run_python_file(sys.argv[1:]))"
 )
@@ -127,6 +127,27 @@ def interpreter_request(
     return None
 
 
+def interpreter_options(argv: Sequence[str]) -> Tuple[bool, bool]:
+    """``(isolated, utf8)``: whether *argv*'s leading options ask for ``-I`` and ``-X utf8``.
+
+    gaiacpp starts its tool host as ``<python> -I -X utf8 -m gaia.toolhost``, and
+    names this binary as that python in a frozen install.
+    """
+    isolated = utf8 = False
+    i = 0
+    while i < len(argv):
+        if argv[i] in _FLAGS:
+            isolated = isolated or argv[i] == "-I"
+            i += 1
+        elif argv[i] in _FLAGS_WITH_VALUE:
+            if argv[i] == "-X" and i + 1 < len(argv) and argv[i + 1] in ("utf8", "utf8=1"):
+                utf8 = True
+            i += 2
+        else:
+            break
+    return isolated, utf8
+
+
 def _exit_code(code: object) -> int:
     """The process exit status ``SystemExit(code)`` produces under CPython."""
     if code is None:
@@ -148,12 +169,17 @@ def _user_traceback(exc: BaseException):
     return tb
 
 
+_ISOLATED = False  # -I: neither the script's folder nor PYTHONPATH goes on sys.path
+
+
 def _prepend_import_paths(first: str) -> None:
-    """``sys.path`` as CPython builds it: *first*, then ``PYTHONPATH``.
+    """``sys.path`` as CPython builds it: *first*, then ``PYTHONPATH``; nothing under ``-I``.
 
     A frozen interpreter ignores ``PYTHONPATH``, and the tools put the user's
     project there so a script can import it.
     """
+    if _ISOLATED:
+        return
     entries = [first]
     entries += [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
     for entry in reversed(entries):
@@ -162,7 +188,19 @@ def _prepend_import_paths(first: str) -> None:
         sys.path.insert(0, entry)
 
 
-def _apply_utf8_mode() -> None:
+def _drop_user_import_paths() -> None:
+    """``-I`` for a process already started: the working folder and ``PYTHONPATH`` leave ``sys.path``."""
+    user = {"", os.getcwd()}
+    user.update(p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p)
+    user_real = {os.path.normcase(os.path.realpath(p)) for p in user if p}
+    sys.path[:] = [
+        p
+        for p in sys.path
+        if p not in user and os.path.normcase(os.path.realpath(p or ".")) not in user_real
+    ]
+
+
+def _apply_utf8_mode(force: bool = False) -> None:
     """Text files default to UTF-8 when ``PYTHONUTF8=1`` asks for it.
 
     A frozen interpreter ignores ``PYTHONUTF8``, so a script's bare
@@ -171,7 +209,7 @@ def _apply_utf8_mode() -> None:
     ``io.text_encoding``; ``locale.getpreferredencoding()``, ``subprocess``
     text mode and a bare ``io.TextIOWrapper`` stay on the locale codec.
     """
-    if sys.flags.utf8_mode or os.environ.get("PYTHONUTF8") != "1":
+    if sys.flags.utf8_mode or (os.environ.get("PYTHONUTF8") != "1" and not force):
         return
     real_open = io.open
     real_text_encoding = io.text_encoding
@@ -482,12 +520,24 @@ def run_python_file(argv: Optional[Sequence[str]] = None) -> int:
     return _run_file(argv[0], argv[1:])
 
 
-def run_interpreter(kind: str, target: str, args: Sequence[str]) -> int:
-    """Run one :func:`interpreter_request` the way ``python`` would."""
+def run_interpreter(
+    kind: str,
+    target: str,
+    args: Sequence[str],
+    *,
+    isolated: bool = False,
+    utf8: bool = False,
+) -> int:
+    """Run one :func:`interpreter_request` the way ``python`` would, ``-I`` and ``-X utf8`` included."""
+    global _ISOLATED
+    _ISOLATED = isolated
+    if isolated:
+        _drop_user_import_paths()
     guard_folders_from_env()
     if is_frozen():
-        _set_output_encoding(os.environ.get("PYTHONIOENCODING"))
-        _apply_utf8_mode()
+        # -X utf8 makes the standard streams UTF-8 too, unless PYTHONIOENCODING says otherwise.
+        _set_output_encoding(os.environ.get("PYTHONIOENCODING") or ("utf-8" if utf8 else None))
+        _apply_utf8_mode(force=utf8)
     if kind == "module":
         return _run_module(target, args)
     if kind == "code":
@@ -502,4 +552,5 @@ def dispatch(argv: Sequence[str]) -> Optional[int]:
     request = interpreter_request(argv)
     if request is None:
         return None
-    return run_interpreter(*request)
+    isolated, utf8 = interpreter_options(argv)
+    return run_interpreter(*request, isolated=isolated, utf8=utf8)

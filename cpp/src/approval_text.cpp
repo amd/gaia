@@ -3,6 +3,8 @@
 
 #include "gaia/approval_text.h"
 
+#include "text_util.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -48,11 +50,25 @@ std::string outcomeOf(const std::string& tool, const json& r) {
     if (tool == "file_write" && number("bytes_written")) {
         return "Saved " + name + " (" + counted(r["bytes_written"].get<long long>(), "byte", "bytes") + ")";
     }
+    if (tool == "download_file" && number("size")) {
+        return "Saved " + name + " (" + counted(r["size"].get<long long>(), "byte", "bytes") + ")";
+    }
     if (tool == "file_read" && number("lines")) {
         return "Read " + counted(r["lines"].get<long long>(), "line", "lines") + " from " + name;
     }
     if (tool == "file_search" && number("total")) {
         return "Found " + counted(r["total"].get<long long>(), "match", "matches");
+    }
+    if (tool == "analyze_data_file" && number("row_count")) {
+        const std::string file = r.contains("file") && r["file"].is_string() ? r["file"].get<std::string>() : "the file";
+        return "Analyzed " + counted(r["row_count"].get<long long>(), "row", "rows") + " of " + file;
+    }
+    if (tool == "browse_directory" && number("total")) {
+        return "Listed " + counted(r["total"].get<long long>(), "item", "items") + " in " + name;
+    }
+    if (tool == "tree" && number("folders") && number("files")) {
+        return "Drew " + counted(r["folders"].get<long long>(), "folder", "folders") + " and " +
+               counted(r["files"].get<long long>(), "file", "files");
     }
     if (tool == "bash_execute" && number("exit_code")) {
         if (r.value("timed_out", false)) return "Timed out";
@@ -161,6 +177,31 @@ std::string promptSummary(const std::string& tool, const json& args) {
         return passed.empty() ? one("url") : "Send " + visible(passed, Shown::Name) + " to another site: " + one("url");
     }
     if (tool == "open_url") return one("url");
+    if (tool == "download_file") {
+        const std::string folder = argOf(args, "save_to");
+        return one("url") + "\n\nSave in: " + (folder.empty() ? std::string("the working folder") : one("save_to"));
+    }
+    if (tool == "install_skill") {
+        const std::string version = argOf(args, "version");
+        return "Install the " + one("name") + " skill from the GAIA skill hub" +
+               (version.empty() || version == "*" ? std::string() : "\n\nVersion: " + one("version"));
+    }
+    if (tool == "remove_skill") return "Delete the " + one("name") + " skill from your skills folder";
+    if (tool == "capture_skill") {
+        const std::string source = detail::trimAllSpace(argOf(args, "source"));
+        const bool link = source.rfind("http://", 0) == 0 || source.rfind("https://", 0) == 0;
+        const std::string what = link ? "Add the skill at " + one("source")
+                                 : source.find('\n') != std::string::npos
+                                     ? "Add this skill:\n\n" + visible(source, Shown::Prose)
+                                     : "Add the skill in " + one("source");
+        const std::string name = argOf(args, "name");
+        return what + " to your skills folder" + (name.empty() ? std::string() : "\n\nSave as: " + one("name"));
+    }
+    if (tool == "dump_document") {
+        const std::string target = argOf(args, "output_path");
+        return "Save the text of " + one("file_name") + "\n\nSave as: " +
+               (target.empty() ? std::string("a new file in the working folder") : one("output_path"));
+    }
     if (tool == "web_search") return one("query");
     if (tool.rfind("git_", 0) == 0) {
         return "This repository's own git settings name a program for git to start. Run git here anyway?";
@@ -168,6 +209,11 @@ std::string promptSummary(const std::string& tool, const json& args) {
     if (tool == "take_screenshot") {
         const std::string to = one("output_path");
         return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;
+    }
+    if (tool == "generate_music" || tool == "generate_sound_effect") {
+        const std::string to = one("save_to");
+        const std::string p = clipCounted(visible(argOf(args, "prompt"), Shown::Line), 600);
+        return to.empty() ? p : p + "\nA copy saved to " + to;
     }
     if (tool == "generate_image") {
         const std::string to = one("output_path");
@@ -250,16 +296,51 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "file_write") return "Writing " + argOf(args, "path");
     if (tool == "file_edit") return "Editing " + argOf(args, "path");
     if (tool == "file_search") return "Searching files";
+    if (tool == "browse_directory" || tool == "tree") {
+        const std::string folder = argOf(args, "path").empty() ? "this folder" : argOf(args, "path");
+        return (tool == "tree" ? "Mapping the folders under " : "Listing ") + folder;
+    }
+    if (tool == "file_info") return "Inspecting " + argOf(args, "path");
+    if (tool == "analyze_data_file") return "Working out the figures in " + argOf(args, "file_path");
+    if (tool == "create_table") return "Creating the " + argOf(args, "table_name") + " table";
+    if (tool == "insert_data") return "Adding rows to the " + argOf(args, "table_name") + " table";
+    if (tool == "query_data") return "Querying the scratchpad";
+    if (tool == "list_tables") return "Listing the scratchpad tables";
+    if (tool == "drop_table") return "Removing the " + argOf(args, "table_name") + " table";
     if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
     if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";
     if (tool == "get_shell_state") return "Checking the shell session";
     if (tool == "reset_shell_session") return "Resetting the shell session";
     if (tool == "web_fetch") return "Reading " + argOf(args, "url");
+    if (tool == "download_file") return "Downloading " + argOf(args, "url");
     if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
     if (tool == "remember") return "Saving to memory";
     if (tool == "recall") return "Checking memory";
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
+    if (tool == "install_skill") return "Installing the " + argOf(args, "name") + " skill";
+    if (tool == "remove_skill") return "Removing the " + argOf(args, "name") + " skill";
+    if (tool == "capture_skill") return "Saving a skill";
+    if (tool == "search_skill_hub") {
+        const std::string query = argOf(args, "query");
+        return query.empty() ? std::string("Browsing the skill hub") : "Searching the skill hub for " + query;
+    }
     if (tool == "query_documents") return "Searching the documents";
+    if (tool == "query_specific_file") return "Searching " + argOf(args, "file_path");
+    if (tool == "search_indexed_chunks") return "Looking for " + argOf(args, "pattern") + " in the documents";
+    if (tool == "rag_status") return "Checking the document index";
+    if (tool == "add_watch_directory") return "Watching " + argOf(args, "directory");
+    if (tool == "summarize_document") return "Summarizing " + argOf(args, "file_path");
+    if (tool == "generate_music") return "Making music";
+    if (tool == "generate_sound_effect") return "Making a sound effect";
+    if (tool == "text_to_speech") return "Speaking";
+    if (tool == "export_transcript") return "Exporting transcript";
+    if (tool == "transcribe_media") return "Transcribing " + argOf(args, "file_path");
+    if (tool == "refine_transcript") return "Naming the speakers";
+    if (tool == "analyze_transcript") return "Reading the recording";
+    if (tool == "dictate_document") return "Dictating " + argOf(args, "file_path");
+    if (tool == "extract_document_items") return "Listing every item in " + argOf(args, "file_path");
+    if (tool == "save_extracted_items") return "Saving the full list to " + argOf(args, "file_path");
+    if (tool == "dump_document") return "Saving the text of " + argOf(args, "file_name");
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";
     if (tool == "get_index_status") return "Checking code index status";

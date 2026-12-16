@@ -62,6 +62,8 @@ class GAIA_API MemoryStore {
 public:
     /// The shared database path: GAIA_MEMORY_DB, else $GAIA_HOME/memory.db, else ~/.gaia/memory.db.
     static std::string defaultPath();
+    /// Now, as the store writes times: local time with its offset, as Python's isoformat() does.
+    static std::string now();
 
     /// Opens (creating) the store. ":memory:" gives a throwaway one. Facts a
     /// gaiacpp before the shared store kept in memory-cpp.db beside it are
@@ -132,6 +134,9 @@ public:
 
     /// How many times the user has erased all of memory.
     std::int64_t eraseCount();
+    /// Whether the Python agent has learned a procedure a turn could recall: enabled, current,
+    /// and embedded. False before it learned any (its table isn't there yet).
+    bool hasRecallableProcedures();
     /// Whether the user deleted this chat.
     bool sessionDeleted(const std::string& sessionId);
 

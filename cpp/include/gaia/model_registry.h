@@ -81,6 +81,11 @@ GAIA_API bool knownThinkFirstReply(const std::string& modelId);
 GAIA_API std::optional<bool> knownThinking(const std::string& modelId,
                                            const std::string& reasoningEffort);
 
+/// The ``reasoning_effort`` ``modelId``'s template applies when a request names none, for a
+/// model that always reasons and only grades how much (gpt-oss: "medium"); "" for every
+/// other model. Mirrors ``reasoning_effort`` in Python's ``MODELS``.
+GAIA_API std::string knownReasoningEffort(const std::string& modelId);
+
 /// The thinking levels ``modelId`` takes as a request's ``reasoning_effort``, or
 /// none for a model that offers no choice. Mirrors ``thinking_levels`` in Python's
 /// ``MODELS``.

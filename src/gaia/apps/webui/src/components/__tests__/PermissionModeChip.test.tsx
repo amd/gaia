@@ -130,6 +130,18 @@ describe('PermissionModeChip in workspace mode', () => {
         expect(screen.getByRole('dialog', { name: 'Permission mode' })).toBeInTheDocument();
     });
 
+    it('says when the native agent has no Python to build its sandbox with', async () => {
+        mockedApi.setPermissionMode.mockResolvedValue({
+            session_id: 'chat-1', mode: 'workspace', grants: [], workspace_folders: ['/home/me/proj'], commands_ask: 'no_toolhost',
+        });
+        render(<PermissionModeChip sessionId="chat-1" />);
+        await waitFor(() => expect(mockedApi.getPermissions).toHaveBeenCalled());
+        const menu = openMenu();
+        fireEvent.click(within(menu).getByRole('button', { name: /Workspace/ }));
+
+        expect(await within(menu).findByRole('status')).toHaveTextContent('no Python for the sandbox');
+    });
+
     it('shows why workspace could not be turned on', async () => {
         mockedApi.setPermissionMode.mockRejectedValue(new Error("Add a folder to this chat first: Workspace access covers only the chat's folders."));
         render(<PermissionModeChip sessionId="chat-1" />);
@@ -141,12 +153,12 @@ describe('PermissionModeChip in workspace mode', () => {
         expect(screen.getByRole('button', { name: 'Permission mode: ask before acting' })).toBeInTheDocument();
     });
 
-    it('is not offered on Fast and light, which would refuse it', async () => {
+    it('is offered on Fast and light, which runs it too', async () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<PermissionModeChip sessionId="chat-1" />);
         await waitFor(() => expect(mockedApi.getPermissions).toHaveBeenCalled());
         const menu = openMenu();
-        expect(within(menu).queryByRole('button', { name: /Workspace/ })).not.toBeInTheDocument();
+        expect(within(menu).getByRole('button', { name: /Workspace/ })).toBeInTheDocument();
         expect(within(menu).getByRole('button', { name: /Ask before acting/ })).toBeInTheDocument();
         expect(within(menu).getByRole('button', { name: /Full access/ })).toBeInTheDocument();
     });

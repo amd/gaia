@@ -20,17 +20,17 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy import python_runner  # noqa: E402
 from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
-from gaiapy.python_jobs import PythonJob  # noqa: E402
-from gaiapy.python_runner import (  # noqa: E402
+
+import gaia_python_runner as python_runner  # noqa: E402
+from gaia.agents.base.project_map import PROJECT_ROOT_ENV  # noqa: E402
+from gaia.agents.base.tools import _TOOL_REGISTRY  # noqa: E402
+from gaia.agents.tools.python_jobs import PythonJob  # noqa: E402
+from gaia_python_runner import (  # noqa: E402
     RUN_PYTHON_FILE_FLAG,
     python_command,
     requests_run_python_file,
 )
-
-from gaia.agents.base.project_map import PROJECT_ROOT_ENV  # noqa: E402
-from gaia.agents.base.tools import _TOOL_REGISTRY  # noqa: E402
 
 FAKE_BINARY = os.path.join("C:\\", "Program Files", "GAIA", "gaia-agent.exe")
 
@@ -82,7 +82,7 @@ def _completed(argv, returncode=0, stdout="", stderr=""):
 def _spawn(**finished):
     """Stand in for the child: a job that ran to completion."""
     return patch(
-        "gaiapy.chat_agent.run_python_job",
+        "gaia.agents.tools.python_tools.run_python_job",
         return_value=PythonJob(_completed([], **finished), None, []),
     )
 
@@ -201,7 +201,7 @@ def test_a_start_failure_is_an_error_naming_the_program(tool, frozen, tools, pro
     script = project / "t.py"
     script.write_text("print(1)\n", encoding="utf-8")
     with patch(
-        "gaiapy.chat_agent.run_python_job",
+        "gaia.agents.tools.python_tools.run_python_job",
         side_effect=FileNotFoundError(2, "not found"),
     ):
         if tool == "run_python":
@@ -237,7 +237,7 @@ def test_the_ui_event_reports_the_failure(tools):
 #: Stand-in for the frozen binary's entry point: the same dispatch call.
 _CHILD = (
     "import sys\n"
-    "from gaiapy.python_runner import requests_run_python_file, "
+    "from gaia_python_runner import requests_run_python_file, "
     "run_python_file\n"
     "assert requests_run_python_file(sys.argv[1:])\n"
     "sys.exit(run_python_file(sys.argv[2:]))\n"
@@ -267,7 +267,7 @@ def _run_both(script, args, cwd, env):
 @pytest.fixture
 def child_env(project):
     """The project on the path, as the tools set it, plus this checkout's runner."""
-    runner_root = os.path.dirname(os.path.dirname(python_runner.__file__))
+    runner_root = os.path.dirname(python_runner.__file__)
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([str(project), runner_root])
     return env
@@ -468,7 +468,7 @@ def test_a_file_a_script_writes_without_an_encoding_is_utf8(
 # A script that starts sys.executable itself reaches the binary too
 # ---------------------------------------------------------------------------
 
-from gaiapy.python_runner import (  # noqa: E402
+from gaia_python_runner import (  # noqa: E402
     BUNDLED_LIBRARIES,
     interpreter_request,
 )
@@ -476,7 +476,7 @@ from gaiapy.python_runner import (  # noqa: E402
 #: Stand-in for the frozen entry point's ``dispatch`` call; 97 = "not Python".
 _DISPATCH = (
     "import sys\n"
-    "from gaiapy.python_runner import dispatch\n"
+    "from gaia_python_runner import dispatch\n"
     "code = dispatch(sys.argv[1:])\n"
     "sys.exit(97 if code is None else code)\n"
 )
@@ -582,6 +582,79 @@ def test_a_file_with_interpreter_flags_runs(project, child_env):
     assert result.stdout.strip() == "['x']"
 
 
+@pytest.mark.parametrize(
+    "argv,expected",
+    [
+        (
+            ["-I", "-X", "utf8", "-m", "gaia.toolhost", "--builtin", "fence"],
+            (True, True),
+        ),
+        (["-X", "utf8=1", "s.py"], (False, True)),
+        (["-I", "s.py"], (True, False)),
+        (["-X", "dev", "-m", "json.tool"], (False, False)),
+        (["s.py", "-I"], (False, False)),
+    ],
+)
+def test_isolation_and_utf8_are_read_from_the_leading_options(argv, expected):
+    assert python_runner.interpreter_options(argv) == expected
+
+
+def test_isolated_mode_keeps_the_working_folder_off_the_import_path(tmp_path):
+    """gaiacpp starts the tool host with -I so a project's own module can't stand in for GAIA's."""
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "shadow_mod_x.py").write_text("print('shadowed')\n", encoding="utf-8")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.dirname(python_runner.__file__)
+
+    # A frozen binary starts with no working folder on sys.path; `python -c` adds one.
+    as_frozen = (
+        "import os, sys\nsys.path[:] = [p for p in sys.path if p not in ('', os.getcwd())]\n"
+        + _DISPATCH
+    )
+
+    def run(argv):
+        return subprocess.run(
+            [sys.executable, "-c", as_frozen, *argv],
+            cwd=str(work),
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
+        )
+
+    plain = run(["-m", "shadow_mod_x"])
+    isolated = run(["-I", "-m", "shadow_mod_x"])
+
+    assert plain.returncode == 0 and "shadowed" in plain.stdout, plain.stderr
+    assert isolated.returncode == 1
+    assert "No module named shadow_mod_x" in isolated.stderr
+
+
+def test_utf8_mode_writes_text_files_as_utf8_when_frozen(tmp_path):
+    out = tmp_path / "out.txt"
+    code = f"open({str(out)!r}, 'w').write('caf\\u00e9')"
+    frozen_dispatch = "import sys\nsys.frozen = True\n" + _DISPATCH
+    env = dict(os.environ)
+    env.pop("PYTHONUTF8", None)
+    env["PYTHONPATH"] = os.path.dirname(python_runner.__file__)
+    result = subprocess.run(
+        [sys.executable, "-c", frozen_dispatch, "-X", "utf8", "-c", code],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert out.read_bytes() == "caf\u00e9".encode("utf-8")
+
+
 def test_an_agent_argv_falls_through_to_the_agent(project, child_env):
     assert _dispatch(["--json-events"], project, child_env).returncode == 97
 
@@ -600,20 +673,20 @@ def _libraries_named(tool):
 @pytest.fixture
 def installed(monkeypatch):
     """Which bundled libraries this interpreter has; all of them by default."""
-    from gaiapy import chat_agent
+    from gaia.agents.tools import python_tools
 
     have = set(BUNDLED_LIBRARIES.values())
-    real_find_spec = chat_agent.importlib.util.find_spec
+    real_find_spec = python_tools.importlib.util.find_spec
 
     def find_spec(name, *args):
         if name in BUNDLED_LIBRARIES.values():
             return real_find_spec("os") if name in have else None
         return real_find_spec(name, *args)
 
-    monkeypatch.setattr(chat_agent.importlib.util, "find_spec", find_spec)
-    chat_agent.script_libraries.cache_clear()
+    monkeypatch.setattr(python_tools.importlib.util, "find_spec", find_spec)
+    python_tools.script_libraries.cache_clear()
     yield have
-    chat_agent.script_libraries.cache_clear()
+    python_tools.script_libraries.cache_clear()
 
 
 @pytest.mark.parametrize("tool", ["run_python", "execute_python_file"])
@@ -645,22 +718,22 @@ def test_a_frozen_build_names_every_bundled_library(without_pandas, frozen, tool
 
 
 def test_a_failed_check_is_logged_and_the_library_left_out(installed, monkeypatch):
-    from gaiapy import chat_agent
+    from gaia.agents.tools import python_tools
 
     def broken(name, *args):
         raise ValueError(f"{name}.__spec__ is None")
 
-    monkeypatch.setattr(chat_agent.importlib.util, "find_spec", broken)
-    chat_agent.script_libraries.cache_clear()
-    with patch.object(chat_agent.logger, "warning") as warning:
-        assert chat_agent.script_libraries() == ()
+    monkeypatch.setattr(python_tools.importlib.util, "find_spec", broken)
+    python_tools.script_libraries.cache_clear()
+    with patch.object(python_tools.logger, "warning") as warning:
+        assert python_tools.script_libraries() == ()
 
     checked = [call.args[1] for call in warning.call_args_list]
     assert checked == list(BUNDLED_LIBRARIES.values())
 
 
 def _missing(module):
-    from gaiapy.chat_agent import _python_run_result
+    from gaia.agents.tools.python_tools import _python_run_result
 
     stderr = (
         'Traceback (most recent call last):\n  File "snippet.py", line 1\n'
@@ -730,8 +803,8 @@ def test_the_hinted_failure_still_teaches_the_fix_once_a_retry_works(tmp_path):
 
 from types import SimpleNamespace  # noqa: E402
 
-from gaiapy import chat_agent  # noqa: E402
-from gaiapy.chat_agent import (  # noqa: E402
+from gaia.agents.tools import python_tools  # noqa: E402
+from gaia.agents.tools.python_tools import (  # noqa: E402
     _python_run_result,
     _system_python_hint,
     system_python,
@@ -750,18 +823,20 @@ def _failed(stderr):
 
 
 def test_the_system_python_is_one_on_path_that_is_not_gaias(monkeypatch):
-    monkeypatch.setattr(chat_agent.shutil, "which", _which({"python3": _SYSTEM}))
+    monkeypatch.setattr(python_tools.shutil, "which", _which({"python3": _SYSTEM}))
     assert system_python() == _SYSTEM
 
 
 def test_gaias_own_interpreter_is_not_the_system_python(monkeypatch):
-    monkeypatch.setattr(chat_agent.shutil, "which", _which({"python3": sys.executable}))
+    monkeypatch.setattr(
+        python_tools.shutil, "which", _which({"python3": sys.executable})
+    )
     assert system_python() is None
 
 
 def test_the_windows_store_stub_is_not_a_python(monkeypatch):
     stub = os.path.join("C:\\", "Users", "x", "WindowsApps", "python.exe")
-    monkeypatch.setattr(chat_agent.shutil, "which", _which({"python": stub}))
+    monkeypatch.setattr(python_tools.shutil, "which", _which({"python": stub}))
     assert system_python() is None
 
 
@@ -770,7 +845,9 @@ def test_a_venvs_base_python_is_a_different_python(monkeypatch, tmp_path):
     venv = tmp_path / "venv"
     monkeypatch.setattr(sys, "prefix", str(venv))
     monkeypatch.setattr(sys, "base_prefix", str(tmp_path / "base"))
-    monkeypatch.setattr(chat_agent.shutil, "which", _which({"python3": sys.executable}))
+    monkeypatch.setattr(
+        python_tools.shutil, "which", _which({"python3": sys.executable})
+    )
     assert system_python() == sys.executable
 
 
@@ -779,7 +856,7 @@ def test_the_venvs_own_python_is_not_the_system_python(monkeypatch, tmp_path):
     own = str(venv / "bin" / "python3")
     monkeypatch.setattr(sys, "prefix", str(venv))
     monkeypatch.setattr(sys, "base_prefix", str(tmp_path / "base"))
-    monkeypatch.setattr(chat_agent.shutil, "which", _which({"python3": own}))
+    monkeypatch.setattr(python_tools.shutil, "which", _which({"python3": own}))
     assert system_python() is None
 
 
@@ -789,7 +866,7 @@ def test_the_venvs_own_python_is_not_the_system_python(monkeypatch, tmp_path):
 )
 def test_the_hint_needs_a_shell_that_would_run_it(has_shell, full_access, expected):
     """Outside full access the shell refuses a Python that is not on its list."""
-    from gaiapy.chat_agent import _shell_runs_any_python
+    from gaia.agents.tools.python_tools import _shell_runs_any_python
 
     agent = SimpleNamespace(
         _tools_registry={"run_shell_command": {}} if has_shell else {},
@@ -799,12 +876,12 @@ def test_the_hint_needs_a_shell_that_would_run_it(has_shell, full_access, expect
 
 
 def test_python_is_used_when_there_is_no_python3(monkeypatch):
-    monkeypatch.setattr(chat_agent.shutil, "which", _which({"python": _SYSTEM}))
+    monkeypatch.setattr(python_tools.shutil, "which", _which({"python": _SYSTEM}))
     assert system_python() == _SYSTEM
 
 
 def test_a_missing_module_names_the_system_python(monkeypatch):
-    monkeypatch.setattr(chat_agent, "system_python", lambda: _SYSTEM)
+    monkeypatch.setattr(python_tools, "system_python", lambda: _SYSTEM)
     result = _python_run_result(
         _failed(_MISSING), "", _MISSING, 0.1, system_python_runs=True
     )
@@ -823,7 +900,7 @@ def test_a_missing_module_names_the_system_python(monkeypatch):
     ],
 )
 def test_no_hint_without_a_way_to_act_on_it(monkeypatch, stderr, shell_tool, other):
-    monkeypatch.setattr(chat_agent, "system_python", lambda: other)
+    monkeypatch.setattr(python_tools, "system_python", lambda: other)
     assert _system_python_hint(stderr, shell_tool) is None
     result = _python_run_result(
         _failed(stderr), "", stderr, 0.1, system_python_runs=shell_tool
@@ -833,7 +910,7 @@ def test_no_hint_without_a_way_to_act_on_it(monkeypatch, stderr, shell_tool, oth
 
 def test_a_bundled_library_keeps_its_own_hint(monkeypatch):
     """pandas missing from a source install is retried without it, not rerouted."""
-    monkeypatch.setattr(chat_agent, "system_python", lambda: _SYSTEM)
+    monkeypatch.setattr(python_tools, "system_python", lambda: _SYSTEM)
     stderr = "ModuleNotFoundError: No module named 'pandas'"
     result = _python_run_result(
         _failed(stderr), "", stderr, 0.1, system_python_runs=True
@@ -843,7 +920,7 @@ def test_a_bundled_library_keeps_its_own_hint(monkeypatch):
 
 
 def test_the_description_says_whose_python_this_is():
-    from gaiapy.chat_agent import _lists_script_libraries
+    from gaia.agents.tools.python_tools import _lists_script_libraries
 
     def sample():
         """Run.

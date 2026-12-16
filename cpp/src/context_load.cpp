@@ -107,6 +107,33 @@ json measuredContextUsage(const UsageStats& call, const std::vector<Message>& me
             {"measured", measured}};
 }
 
+json withServerLoad(json usage, const json& measured) {
+    static const char* const kParts[] = {"system", "tools", "documents", "history", "query", "thinking"};
+    static const char* const kSubParts[] = {"skills", "memory", "tool_definitions"};
+    const auto n = [&usage](const char* key) { return usage.value(key, 0LL); };
+    if (!usage.contains("thinking")) usage["thinking"] = 0;
+    long long estimated = 0;
+    for (const char* key : kParts) estimated += n(key);
+    usage["estimated_used"] = estimated;
+    usage["other"] = 0;
+    usage["measured"] = measured.is_object() ? measured : json(nullptr);
+    if (!measured.is_object()) {
+        usage["used"] = estimated;
+        return usage;
+    }
+    const long long total = measured.value("prompt_tokens", 0LL) + measured.value("completion_tokens", 0LL);
+    if (estimated > total) {
+        for (const char* key : kParts) usage[key] = n(key) * total / estimated;
+        for (const char* key : kSubParts) usage[key] = n(key) * total / estimated;
+    }
+    long long parts = 0;
+    for (const char* key : kParts) parts += n(key);
+    usage["other"] = total - parts;
+    usage["used"] = total;
+    if (measured.value("window", 0LL) > 0) usage["window"] = measured["window"];
+    return usage;
+}
+
 json contextCategories(const json& usage) {
     const auto n = [&](const char* key) { return usage.value(key, 0LL); };
     json rows = json::array({

@@ -33,6 +33,10 @@
 #include <gaia/types.h>
 #include <gaia/visible_text.h>
 
+#include "hybrid_router.h"
+#include "memory_upkeep.h"
+#include "session_files.h"
+
 namespace gaia {
 
 class GaiaAgent;
@@ -40,12 +44,17 @@ class GaiaAgent;
 struct StdioOptions {
     bool fullAccess = false;   // approval prompts off
     bool acceptEdits = false;  // file edits inside editRoots run without asking
+    // Workspace mode: accept edits, and shell commands starting in editRoots run without asking in
+    // the workspace sandbox where this PC has one (GaiaAgent::commandsAsk).
+    bool workspace = false;
     bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
     bool dev = false;          // step-by-step status lines
     std::string agentVersion;
     std::vector<std::string> editRoots;  // empty = the working directory
     bool memory = true;                  // false = the memory dump says memory is off
     std::string memoryPath;              // empty = MemoryStore::defaultPath()
+    // Save facts from finished turns through the tool host (memory_upkeep.h), and drain them at exit.
+    bool memoryUpkeep = false;
     // What --native-tools asked for; a model switch falls back to it.
     NativeToolCalls nativeTools = NativeToolCalls::Auto;
     // Effort set explicitly at launch; empty means read config.json's thinking_levels per model.
@@ -63,6 +72,12 @@ struct StdioOptions {
     bool exitWhenHostGone = false;
     // The terminal UI answers within its own 10 minutes; this only fires when nobody can.
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
+    // --history-file: the SQLite transcript this session replays and adds to; empty = kept in memory only.
+    std::string historyFile;
+    // --session-kind: also keep a listing beside historyFile, so a host can show and reopen the session.
+    std::string sessionKind;
+    // The session started on "hybrid": each turn runs on the model the hybrid router picks.
+    bool hybrid = false;
 };
 
 /// "fireworks" or "amd" for a cloud model Lemonade routes to, "" for a local one.
@@ -103,6 +118,9 @@ public:
     static const std::vector<std::string>& controlVerbs();
     /// The verbs only gaiacpp has, for a host that posts events (experimental).
     static const std::vector<std::string>& hostVerbs();
+    /// The front-end GAIA_AGENT_SURFACE names, "tui" when unset: a messaging bridge sets "messaging".
+    /// Throws std::invalid_argument on a name this agent does not serve.
+    static std::string surfaceFromEnv();
     /// Every `tool_decision` answer it accepts.
     static const std::vector<std::string>& decisions();
 
@@ -127,13 +145,27 @@ private:
     /// Exactly one terminal event per query, whatever fails. `events`: a turn on
     /// the waiting events instead, or one status when none wait.
     void runQuery(const std::string& query, bool events = false);
+    void startMemoryUpkeep();
+    /// The chat's server and key for memory's host, kept as the upkeep's server; none while
+    /// the chat's key variable is unset.
+    std::optional<MemoryUpkeep::Server> chatServerForMemory();
+    /// Keeps a finished turn for past-chat search and queues it for memory upkeep.
+    void keepForMemory(const std::string& query, const std::string& answer);
     /// post_event: hand the agent the event and write one status, queued or refused.
     void postEvent(const json& message);
     /// Tell the host that events wait with no turn to take them; after the terminal event while a query runs.
     void eventsWaiting();
     static json inboxStatus(const std::string& state, const std::string& message);
     json runModelCommand(const std::string& arg);
+    /// Run the next turns on `target`, at its saved thinking level, and say so on the wire.
+    /// @throws std::runtime_error when the saved levels can't be read.
+    void useModel(const std::string& target);
+    /// Route a hybrid session's turn and switch to its model; nullopt when the session isn't hybrid.
+    /// @throws CloudDisabledError, HybridConfigError or HybridModelError: the turn must not run.
+    std::optional<RouteDecision> routeTurn(const std::string& query);
     json warmUp();
+    /// `/skills`: the installed skills, after sending the refreshed list for the host's palette.
+    json runSkillsCommand(const std::string& arg);
     // Sizes cfg's window to its model when no window was set at launch.
     void resizeUnsetWindow(AgentConfig& cfg, bool cloud) const;
     json memoryDump();
@@ -144,19 +176,35 @@ private:
     bool askForPath(const std::string& path);
     json statusEvent();
     std::ostream& log();
+    /// One update of the session's listing. A failure is said on the wire and in the log, never thrown:
+    /// the listing is a convenience, and losing the event it follows would hang the host.
+    void listing(const std::function<void(SessionIndex&)>& update);
+    /// Saves the turn that just ran: the messages the agent kept after the first `before`.
+    void recordTurn(size_t before);
 
     GaiaAgent& agent_;
     std::istream& in_;
     std::ostream& out_;
     StdioOptions options_;
     std::mutex outMutex_;
+    json lastStatus_;  // the newest status line with permission_modes; guarded by outMutex_
     std::mutex logMutex_;
     std::atomic<bool> hostGone_{false};
     std::thread reader_;
+    std::thread sandboxProbe_;  // asks the tool host why workspace commands still ask, off the first line
 
     std::mutex mutex_;
+    json lastMeasured_;  // guarded by mutex_; this turn's latest count Lemonade made, else null
     std::condition_variable queueCv_;
     std::deque<Item> queue_;
+
+    std::unique_ptr<HybridRouter> hybrid_;  // set while the session runs on "hybrid"
+    std::unique_ptr<MemoryUpkeep> upkeep_;  // set when memory is on and the tool host can run
+    std::mutex upkeepServerMu_;
+    MemoryUpkeep::Server upkeepServer_;     // the model server of the last kept turn
+    std::unique_ptr<SessionTranscript> transcript_;
+    std::unique_ptr<SessionIndex> index_;
+    std::atomic<bool> listingFailing_{false};
 
     // Owned by the agent as its output handler: the events and the approval wait.
     JsonEventOutputHandler* events_ = nullptr;
@@ -165,6 +213,7 @@ private:
     std::shared_ptr<AllowedToolsStore> grants_;
     bool fullAccess_;
     bool acceptEdits_;
+    bool workspace_;
     std::condition_variable doneCv_;
     bool inFlight_ = false;  // a query was taken off the queue and has no terminal event yet
     bool waitingOwed_ = false;  // events were left waiting while a query was in flight

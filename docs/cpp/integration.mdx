@@ -230,13 +230,21 @@ rebuild against each release.
 | `gaia/automation_store.h` | Experimental | AutomationStore: scheduled reminders, summaries, alerts and triggers stored in $GAIA_HOME/automations/automations.json |
 | `gaia/chunking.h` | Experimental | Text extraction and semantic chunking for GAIA retrieval |
 | `gaia/clean_console.h` | Experimental | Clean console output handler for agent examples |
+| `gaia/clipboard_tools.h` | Experimental | read_clipboard and write_clipboard: the text on the system clipboard |
 | `gaia/console.h` | Stable | Console output system for agent display |
 | `gaia/context_eviction.h` | Experimental | Evict stale tool results from the request sent to the model, before the window fills |
 | `gaia/context_load.h` | Experimental | What a model call put on the model server, as Lemonade counted it |
+| `gaia/data_analysis.h` | Experimental | analyze_data_file: totals, groups and trends computed from a CSV, TSV or Excel file, so the model reports figures the tool counted and never adds up rows itself |
 | `gaia/database.h` | Experimental | SQLite-backed structured persistence for GAIA agents |
+| `gaia/desktop_tools.h` | Experimental | notify_desktop and list_windows: a desktop notification, and the titles of the open windows |
+| `gaia/dictation.h` | Experimental | Turn a document's text into what a text-to-speech voice should say |
 | `gaia/document_index.h` | Experimental | DocumentIndex: index documents into page-tagged chunks and retrieve the ones that answer a question |
+| `gaia/document_items.h` | Experimental | Listing every item in a long text document: the document is read in small overlapping pages, each page is asked for its items twice (the second pass looks only for what the first missed), every item must quote the page word for word, and the same item found on two pages is merged by where it sits in the source |
+| `gaia/document_summary.h` | Experimental | summarize_document: a summary of a whole indexed document, however long |
 | `gaia/egress.h` | Experimental | Ask before text a turn read from a private source leaves through a web tool |
+| `gaia/file_snapshots.h` | Experimental | Copies of the files a turn changes, so the turn can be undone |
 | `gaia/file_tools.h` | Experimental | Pre-built file I/O tool callbacks for GAIA agents |
+| `gaia/folder_tools.h` | Experimental | Tools that look at folders without reading file contents: list one folder, draw a folder tree, and describe one file or folder |
 | `gaia/git_tools.h` | Experimental | Pre-built read-only git tool callbacks for GAIA agents |
 | `gaia/history_summary.h` | Experimental | Folding a long chat's older turns into one summary instead of dropping them |
 | `gaia/http_client.h` | Experimental | General-purpose HTTP client for GAIA C++ tools and agents |
@@ -254,8 +262,10 @@ rebuild against each release.
 | `gaia/model_registry.h` | Experimental | Model capability registry |
 | `gaia/planted_instructions.h` | Experimental | Flags text written to instruct an AI inside content a tool brought in (a file, page, command output, MCP result), the moment the result arrives |
 | `gaia/process.h` | Experimental | Cross-platform process execution utility for the GAIA C++ agent framework |
+| `gaia/render_cards.h` | Experimental | The card a tool result is drawn as in the Agent UI and the TUI: the `render` and `data` of a tool_result event (docs/spec/agent-ui-query-sse-contract.md, sections 4.2 and 4.3) |
 | `gaia/repl.h` | Experimental | Reusable interactive REPL runner for any GAIA agent |
 | `gaia/run_budget.h` | Experimental | One turn's run budget: a token limit and a deadline (AgentConfig::maxTurnTokens / maxTurnSeconds) |
+| `gaia/scratchpad.h` | Experimental | The scratchpad: SQLite tables the agent fills with rows it pulled out of documents and then queries with SQL |
 | `gaia/secrets.h` | Experimental | Detects credential-shaped text, as the Python agent's memory does |
 | `gaia/secure_random.h` | Experimental | Random bytes from the operating system, for ids that must not be guessable |
 | `gaia/security.h` | Stable | Security utilities for the GAIA C++ agent framework |
@@ -266,9 +276,16 @@ rebuild against each release.
 | `gaia/skill_overlay.h` | Experimental | The learned overlay on an authored skill: corrections kept in agent memory (the skill_deltas table) and composed over SKILL.md when the skill loads |
 | `gaia/skill_sets.h` | Experimental | Declarative skill sets |
 | `gaia/skill_signing.h` | Experimental | Verifies a skill bundle's `SIGNATURE.json` as the Python runtime does |
+| `gaia/skill_suggester.h` | Experimental | Naming the installed skills that fit a request, at the start of a turn |
+| `gaia/skill_tool_host.h` | Experimental | A skill's own Python tools (its tools.py), run by GAIA's tool host: one `python -m gaia.toolhost` per loaded skill, spoken to over MCP on stdio (docs/plans/harness-convergence.mdx, section 4.3) |
+| `gaia/speech.h` | Experimental | GAIA's local voice: Lemonade's Kokoro speech model, and the pieces that turn a reply from it into one WAV or MP3 file |
+| `gaia/speech_to_text.h` | Experimental | transcribe_media's engine: the port of gaiapy's gaia.audio.lemonade_asr |
 | `gaia/sse_parser.h` | Experimental | SSE (Server-Sent Events) parser for OpenAI-compatible streaming endpoints |
+| `gaia/task_lessons.h` | Experimental | A turn's failed tool calls, shown with each later failure: the port of gaiapy's TaskLessons |
 | `gaia/tool_draft.h` | Experimental | Live drafts of a tool call still being written by the model |
 | `gaia/tool_registry.h` | Stable | Tool registry for agent tools |
+| `gaia/transcript.h` | Experimental | A transcript's saved timings and the files written from them: the port of the timing and subtitle half of gaiapy's gaia.audio.transcript_analysis |
+| `gaia/transcript_analysis.h` | Experimental | analyze_transcript's engine: the port of gaiapy's gaia.audio.transcript_analysis |
 | `gaia/tui_app.h` | Experimental | Interactive fullscreen TUI for a GAIA agent, built on FTXUI |
 | `gaia/tui_markdown.h` | Experimental | Markdown to FTXUI element renderer |
 | `gaia/tui_transcript.h` | Experimental | Transcript model for the interactive TUI |

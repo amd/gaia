@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "bash_tools.h"
+
+#include <gaia/file_snapshots.h>
+
 #include "text_util.h"
 #include "tool_limits.h"
 
@@ -104,6 +107,8 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         timeoutMs = DEFAULT_TIMEOUT_MS;
     }
 
+    // A command that may write gets no copy, so the turn's undo is marked incomplete.
+    if (!isReadOnlyShellCommand(command, !detectShell().empty())) noteUntracked("shell", command);
     const ProcessResult result =
         session.run(command, timeoutMs, detail::kCommandOutputHeadBytes, detail::kCommandOutputTailBytes);
 

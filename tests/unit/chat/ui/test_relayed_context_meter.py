@@ -586,24 +586,20 @@ def test_every_reason_code_matches_its_english_in_the_agent_ui(monkeypatch):
     assert "'ctx.reason.unavailable':" in en
 
 
-def test_the_native_context_error_matches_gaiacpps_message():
-    """_NATIVE_CONTEXT_ERROR copies gaiacpp's kNoContextMeasure; keep them equal.
+def test_gaiacpps_failed_measurement_uses_the_framing_the_relay_strips():
+    """gaiacpp reports its context now; a failed measurement opens as gaiapy's does.
 
-    If gaiacpp rewords its message, the relay would label the new text
-    ``measurement_failed`` instead of ``not_reported`` and the panel would
-    report a failure that never happened.
+    If gaiacpp rewords it, the panel would show the framing twice. The
+    "Not available yet" text stays known for an installed gaiacpp that predates
+    the report, and the current source must no longer send it.
     """
-    import re
     from pathlib import Path
 
     cpp = (
         Path(__file__).resolve().parents[4] / "cpp/agents/gaiacpp/sidecar.cpp"
     ).read_text(encoding="utf-8")
-    match = re.search(r'kNoContextMeasure\s*=\s*"((?:[^"\\]|\\.)*)"', cpp)
-    assert (
-        match
-    ), "kNoContextMeasure declaration not found in cpp/agents/gaiacpp/sidecar.cpp"
-    assert match.group(1) == helpers._NATIVE_CONTEXT_ERROR
+    assert f'"{helpers._MEASUREMENT_FAILED_PREFIX}"' in cpp
+    assert helpers._NATIVE_CONTEXT_ERROR not in cpp
 
 
 def test_gaiacpps_final_is_priced_on_what_the_model_wrote_and_names_the_missing_meter():

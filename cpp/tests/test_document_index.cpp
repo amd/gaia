@@ -1416,3 +1416,490 @@ TEST(OfficeReaderHardeningTest, ABigDeckIsReadQuicklyAndInOrder) {
     }
     EXPECT_LT(took, std::chrono::seconds(5)) << "1,200 parts should take no extraction program";
 }
+
+namespace {
+
+struct ThreeDocuments {
+    TempDir d;
+    DocumentIndex idx;
+    ToolRegistry reg;
+    std::string report, q3, notes;
+    int asked = 0;
+
+    explicit ThreeDocuments(DocumentIndex::OutputCheck output = {}) {
+        report = d.write("report.txt", "Invoice INV-2041 was paid in March. The vendor is Northwind Traders.");
+        fs::create_directories(d.path / "finance");
+        q3 = d.write("finance/q3_report.txt", "Third quarter revenue rose. Invoice inv-2041 is referenced again here.");
+        notes = d.write("notes.md", "# Standup\n\nThe launch moved to Friday. Nothing about invoices.");
+        idx.registerTools(reg, nullptr, std::move(output));
+        reg.setConfirmCallback([this](const std::string&, const json&) {
+            ++asked;
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        for (const auto& f : {report, q3, notes}) idx.indexFile(f);
+    }
+};
+
+std::string slurp(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+TEST(DocumentToolsTest, ANameResolvesToTheMostSpecificIndexedFile) {
+    ThreeDocuments t;
+    // report.txt is itself indexed, so it never means q3_report.txt.
+    ASSERT_EQ(t.idx.matchFiles("report.txt").size(), 1u);
+    EXPECT_NE(t.idx.matchFiles("report.txt")[0].find("report.txt"), std::string::npos);
+    EXPECT_EQ(t.idx.matchFiles("report.txt")[0].find("q3_report"), std::string::npos);
+    EXPECT_EQ(t.idx.matchFiles("finance/q3_report.txt").size(), 1u);
+    EXPECT_EQ(t.idx.matchFiles("finance\\q3_report.txt").size(), 1u) << "either slash";
+    EXPECT_EQ(t.idx.matchFiles("q3").size(), 1u) << "part of a name finds it when nothing closer does";
+    EXPECT_EQ(t.idx.matchFiles("report").size(), 2u) << "and is ambiguous when two contain it";
+    EXPECT_TRUE(t.idx.matchFiles("budget.xlsx").empty());
+    EXPECT_TRUE(t.idx.matchFiles("").empty());
+}
+
+TEST(DocumentToolsTest, OneDocumentIsSearchedWithoutTheOthers) {
+    ThreeDocuments t;
+    for (const char* name : {"query_specific_file", "search_indexed_chunks", "rag_status", "dump_document"}) {
+        ASSERT_NE(t.reg.findTool(name), nullptr) << name;
+        EXPECT_TRUE(t.reg.findTool(name)->onDemand) << name;
+    }
+    const json r = t.reg.executeTool("query_specific_file", {{"file_path", "q3_report.txt"}, {"query", "invoice"}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_NE(r.value("file", "").find("q3_report.txt"), std::string::npos);
+    ASSERT_EQ(r["results"].size(), 1u) << r.dump();
+    EXPECT_NE(r["results"][0].value("text", "").find("Third quarter"), std::string::npos);
+
+    // The other file that mentions invoices is not searched.
+    const json only = t.reg.executeTool("query_specific_file", {{"file_path", "notes.md"}, {"query", "Northwind vendor"}});
+    EXPECT_EQ(only.value("status", ""), "success") << only.dump();
+    EXPECT_TRUE(only["results"].empty()) << only.dump();
+    EXPECT_NE(only.value("message", "").find("doesn't cover"), std::string::npos);
+
+    const json ambiguous = t.reg.executeTool("query_specific_file", {{"file_path", "report"}, {"query", "invoice"}});
+    EXPECT_EQ(ambiguous.value("status", ""), "error") << ambiguous.dump();
+    EXPECT_EQ(ambiguous["candidates"].size(), 2u) << ambiguous.dump();
+    const json missing = t.reg.executeTool("query_specific_file", {{"file_path", "budget.xlsx"}, {"query", "x"}});
+    EXPECT_NE(missing.value("error", "").find("is not an indexed document"), std::string::npos) << missing.dump();
+}
+
+TEST(DocumentToolsTest, ExactTextIsFoundWhateverItsCaseWithItsFile) {
+    ThreeDocuments t;
+    const json r = t.reg.executeTool("search_indexed_chunks", {{"pattern", "INV-2041"}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r["count"], 2) << r.dump();
+    EXPECT_EQ(r["showing"], 2);
+    for (const auto& m : r["matches"]) {
+        EXPECT_NE(m.value("file", "").find("report.txt"), std::string::npos);
+        EXPECT_FALSE(m.contains("page")) << "a text file has no pages to cite";
+    }
+    const json none = t.reg.executeTool("search_indexed_chunks", {{"pattern", "INV-9999"}});
+    EXPECT_EQ(none["count"], 0) << none.dump();
+    EXPECT_NE(none.value("message", "").find("is not in the indexed documents"), std::string::npos);
+    EXPECT_EQ(t.reg.executeTool("search_indexed_chunks", {{"pattern", "  "}}).value("status", ""), "error");
+
+    // More than ten matches: the count is the truth, the list is capped.
+    DocumentIndex many;
+    ToolRegistry reg;
+    many.registerTools(reg);
+    TempDir d;
+    for (int i = 0; i < 12; ++i) many.indexFile(d.write("f" + std::to_string(i) + ".txt", "needle in file " + std::to_string(i)));
+    const json capped = reg.executeTool("search_indexed_chunks", {{"pattern", "needle"}});
+    EXPECT_EQ(capped["count"], 12) << capped.dump();
+    EXPECT_EQ(capped["matches"].size(), 10u);
+
+    DocumentIndex empty;
+    ToolRegistry emptyReg;
+    empty.registerTools(emptyReg);
+    for (const json& args : {json{{"pattern", "x"}}}) {
+        EXPECT_NE(emptyReg.executeTool("search_indexed_chunks", args).value("error", "").find("No documents are indexed"),
+                  std::string::npos);
+    }
+}
+
+TEST(DocumentToolsTest, StatusCountsWhatIsIndexedAndSaysHowItSearches) {
+    ThreeDocuments t;
+    const json r = t.reg.executeTool("rag_status", json::object());
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r["indexed_files"], 3);
+    EXPECT_EQ(r["total_chunks"], 3);
+    EXPECT_EQ(r["document_types"], (json{{".txt", 2}, {".md", 1}}));
+    EXPECT_NE(r.value("retrieval", "").find("keyword only"), std::string::npos);
+    EXPECT_FALSE(r.contains("embedding_model"));
+    EXPECT_EQ(r["config"]["chunk_size"], 500);
+
+    DocumentIndex vectors([](const std::vector<std::string>& texts) {
+        return std::vector<std::vector<float>>(texts.size(), std::vector<float>{1.0f, 0.5f});
+    }, "embed-test");
+    ToolRegistry reg;
+    vectors.registerTools(reg);
+    const json withModel = reg.executeTool("rag_status", json::object());
+    EXPECT_EQ(withModel.value("embedding_model", ""), "embed-test") << withModel.dump();
+    EXPECT_EQ(withModel["indexed_files"], 0);
+}
+
+TEST(DocumentToolsTest, ADocumentsTextIsSavedOnceAfterAskingAndNeverOverAFile) {
+    ThreeDocuments t;
+    EXPECT_EQ(t.reg.findTool("dump_document")->policy, ToolPolicy::CONFIRM);
+    const fs::path out = t.d.path / "out" / "report_text.md";
+    const json r = t.reg.executeTool("dump_document", {{"file_name", "report.txt"}, {"output_path", out.u8string()}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(t.asked, 1) << "writing a file asks first";
+    const std::string saved = slurp(out);
+    EXPECT_NE(saved.find("# Extracted text from report.txt"), std::string::npos) << saved;
+    EXPECT_NE(saved.find("Invoice INV-2041 was paid in March."), std::string::npos) << saved;
+    EXPECT_EQ(saved.find("Third quarter"), std::string::npos) << "only the named document";
+
+    const json again = t.reg.executeTool("dump_document", {{"file_name", "report.txt"}, {"output_path", out.u8string()}});
+    EXPECT_EQ(again.value("status", ""), "error") << again.dump();
+    EXPECT_NE(again.value("error", "").find("already exists"), std::string::npos);
+    EXPECT_EQ(slurp(out), saved);
+
+    const json ambiguous = t.reg.executeTool("dump_document", {{"file_name", "report"}});
+    EXPECT_EQ(ambiguous["candidates"].size(), 2u) << ambiguous.dump();
+    const json denied = [&] {
+        t.reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+        return t.reg.executeTool("dump_document", {{"file_name", "notes.md"}, {"output_path", (t.d.path / "n.md").u8string()}});
+    }();
+    EXPECT_FALSE(fs::exists(t.d.path / "n.md")) << denied.dump();
+}
+
+TEST(DocumentToolsTest, TheHostDecidesWhereADocumentsTextMayLand) {
+    TempDir home;
+    std::string askedFor = "unset", defaultName;
+    ThreeDocuments t([&](std::string& path, const std::string& name) -> std::string {
+        askedFor = path;
+        defaultName = name;
+        if (path.find("outside") != std::string::npos) return "That folder is outside the folders GAIA may use.";
+        path = (home.path / (path.empty() ? name : path)).u8string();
+        return "";
+    });
+    const json r = t.reg.executeTool("dump_document", {{"file_name", "finance/q3_report.txt"}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(askedFor, "");
+    EXPECT_EQ(defaultName, "q3_report_extracted.md");
+    EXPECT_TRUE(fs::exists(home.path / "q3_report_extracted.md")) << r.dump();
+
+    const json refused = t.reg.executeTool("dump_document", {{"file_name", "notes.md"}, {"output_path", "outside/n.md"}});
+    EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+    EXPECT_NE(refused.value("error", "").find("outside the folders"), std::string::npos);
+    EXPECT_FALSE(fs::exists(home.path / "outside"));
+}
+
+TEST(DocumentWatchTest, AWatchedFolderIsBroughtCurrentBeforeEachSearch) {
+    TempDir d;
+    d.write("leave.txt", "Leave is twenty days a year.");
+    d.write("travel.md", "Flights over six hours may be business class.");
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    ASSERT_NE(reg.findTool("add_watch_directory"), nullptr);
+    EXPECT_TRUE(reg.findTool("add_watch_directory")->onDemand);
+    EXPECT_EQ(reg.findTool("add_watch_directory")->policy, ToolPolicy::ALLOW);
+
+    const json first = reg.executeTool("add_watch_directory", {{"directory", d.path.string()}});
+    ASSERT_EQ(first.value("status", ""), "success") << first.dump();
+    EXPECT_NE(first.value("message", "").find("Now watching: "), std::string::npos);
+    EXPECT_EQ(first["files_indexed"], 2);
+    EXPECT_EQ(first["watched_directories"].size(), 1u);
+    EXPECT_EQ(idx.files().size(), 2u);
+
+    const json again = reg.executeTool("add_watch_directory", {{"directory", d.path.string()}});
+    EXPECT_NE(again.value("message", "").find("Already watching: "), std::string::npos) << again.dump();
+    EXPECT_EQ(again["files_indexed"], 0) << "nothing changed, so nothing is read twice";
+    EXPECT_EQ(again["watched_directories"].size(), 1u);
+
+    // A new file is found by the next search with no further call.
+    d.write("expenses.txt", "Meals are reimbursed up to forty dollars a day.");
+    const json hit = reg.executeTool("search_indexed_chunks", {{"pattern", "forty dollars"}});
+    EXPECT_EQ(hit["count"], 1) << hit.dump();
+
+    // A changed file is re-read, and its old text is gone.
+    const fs::path leave = d.path / "leave.txt";
+    std::ofstream(leave) << "Leave is twenty-five days a year.";
+    fs::last_write_time(leave, fs::last_write_time(leave) + std::chrono::seconds(5));
+    EXPECT_EQ(reg.executeTool("search_indexed_chunks", {{"pattern", "twenty-five days"}})["count"], 1);
+    EXPECT_EQ(reg.executeTool("search_indexed_chunks", {{"pattern", "twenty days"}})["count"], 0);
+
+    // A deleted file stops being searched.
+    fs::remove(d.path / "travel.md");
+    const json listed = reg.executeTool("list_indexed_documents", json::object());
+    EXPECT_EQ(listed["documents"].size(), 2u) << listed.dump();
+    EXPECT_EQ(listed.dump().find("travel.md"), std::string::npos);
+    EXPECT_EQ(reg.executeTool("rag_status", json::object())["watched_directories"].size(), 1u);
+
+    const json missing = reg.executeTool("add_watch_directory", {{"directory", (d.path / "nowhere").string()}});
+    EXPECT_EQ(missing.value("status", ""), "error") << missing.dump();
+    EXPECT_NE(missing.value("error", "").find("Directory not found"), std::string::npos);
+    EXPECT_EQ(idx.watchedDirectories().size(), 1u);
+}
+
+TEST(DocumentWatchTest, AWatchKeepsTheReadCheckForFilesThatArriveLater) {
+    TempDir d;
+    d.write("ok.txt", "An ordinary note.");
+    DocumentIndex idx;
+    ToolRegistry reg;
+    int checks = 0;
+    idx.registerTools(reg, [&checks](const std::string& path) {
+        ++checks;
+        return path.find("private") != std::string::npos ? std::string("That file is outside the folders GAIA may use.")
+                                                         : std::string();
+    });
+    const json first = reg.executeTool("add_watch_directory", {{"directory", d.path.string()}});
+    ASSERT_EQ(first.value("status", ""), "success") << first.dump();
+    EXPECT_EQ(first["files_indexed"], 1);
+
+    d.write("private_notes.txt", "The door code is 4417.");
+    d.write(".env", "API_KEY=sk-not-a-real-key");
+    const int before = checks;
+    const json hit = reg.executeTool("search_indexed_chunks", {{"pattern", "4417"}});
+    EXPECT_EQ(hit["count"], 0) << "a refused file's text is never indexed: " << hit.dump();
+    EXPECT_GT(checks, before) << "the file that arrived later was judged";
+    EXPECT_EQ(reg.executeTool("search_indexed_chunks", {{"pattern", "sk-not-a-real-key"}})["count"], 0);
+    EXPECT_EQ(idx.files().size(), 1u);
+    // A refused file is not judged again until it changes.
+    const int settled = checks;
+    reg.executeTool("search_indexed_chunks", {{"pattern", "note"}});
+    EXPECT_EQ(checks, settled);
+
+    const json refused = reg.executeTool("add_watch_directory", {{"directory", (d.path / "private").string()}});
+    EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+    EXPECT_NE(refused.value("error", "").find("outside the folders"), std::string::npos);
+}
+
+TEST(DocumentEmbedderChoiceTest, TheEmbedderIsChosenOnceWhenTheFirstFileIsIndexed) {
+    TempDir d;
+    const std::string a = d.write("a.txt", "Cats sleep most of the day.");
+    const std::string b = d.write("b.txt", "Invoices are due in thirty days.");
+    int chosen = 0, embedded = 0;
+    DocumentIndex idx;
+    idx.chooseEmbedderOnFirstIndex([&]() -> DocumentIndex::EmbedderChoice {
+        ++chosen;
+        return {[&embedded](const std::vector<std::string>& texts) {
+                    ++embedded;
+                    return std::vector<std::vector<float>>(texts.size(), std::vector<float>{1.0f, 0.5f});
+                },
+                "embed-test", ""};
+    });
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    EXPECT_EQ(chosen, 0) << "nothing is asked until documents are used";
+    EXPECT_FALSE(idx.usesEmbeddings());
+    EXPECT_NE(reg.executeTool("rag_status", json::object()).value("retrieval", "").find("chosen then"), std::string::npos);
+
+    const json first = reg.executeTool("index_document", {{"path", a}});
+    ASSERT_EQ(first.value("status", ""), "success") << first.dump();
+    EXPECT_EQ(first.value("retrieval", ""), "hybrid (keyword + embed-test)");
+    idx.indexFile(b);
+    EXPECT_EQ(chosen, 1);
+    EXPECT_TRUE(idx.usesEmbeddings());
+    EXPECT_EQ(idx.embeddingModel(), "embed-test");
+    const int before = embedded;
+    EXPECT_FALSE(idx.query("invoices", 2).empty());
+    EXPECT_EQ(embedded, before + 1) << "a search embeds its question";
+    EXPECT_EQ(reg.executeTool("rag_status", json::object()).value("embedding_model", ""), "embed-test");
+}
+
+TEST(DocumentEmbedderChoiceTest, WithoutAnEmbedderSearchIsKeywordOnlyAndSaysWhy) {
+    TempDir d;
+    const std::string a = d.write("a.txt", "Invoices are due in thirty days.");
+    DocumentIndex missing;
+    missing.chooseEmbedderOnFirstIndex([]() -> DocumentIndex::EmbedderChoice {
+        return {nullptr, "", "the embedding model embed-test is not downloaded"};
+    });
+    missing.indexFile(a);
+    EXPECT_FALSE(missing.usesEmbeddings());
+    EXPECT_EQ(missing.retrievalMode(), "keyword only (the embedding model embed-test is not downloaded)");
+    EXPECT_FALSE(missing.query("invoices", 2).empty()) << "keyword search still finds it";
+
+    // The model server cannot be asked: the file is still indexed, and the reason is reported.
+    DocumentIndex unreachable;
+    int asked = 0;
+    unreachable.chooseEmbedderOnFirstIndex([&asked]() -> DocumentIndex::EmbedderChoice {
+        ++asked;
+        throw std::runtime_error("no answer from http://127.0.0.1:9");
+    });
+    EXPECT_EQ(unreachable.indexFile(a), 1u);
+    unreachable.indexFile(a);
+    EXPECT_EQ(asked, 1) << "it is not asked again on every file";
+    EXPECT_NE(unreachable.retrievalMode().find("could not be chosen: no answer from http://127.0.0.1:9"), std::string::npos)
+        << unreachable.retrievalMode();
+
+    DocumentIndex plain;
+    EXPECT_EQ(plain.retrievalMode(), "keyword only (no embedding model configured)");
+}
+
+namespace {
+
+const fs::path kScannedInvoice =
+    fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "scanned_invoice.pdf";
+
+// A PDF whose pages are given as (page text, picture filter): "" text draws nothing, and a
+// filter of "" stores a plain gray picture, "none" no picture, anything else that codec.
+std::string scanPdf(const std::vector<std::pair<std::string, std::string>>& pages) {
+    std::vector<std::string> objects = {"<< /Type /Catalog /Pages 2 0 R >>", ""};
+    std::string kids;
+    const auto stream = [](const std::string& data, const std::string& dict) {
+        return "<< /Length " + std::to_string(data.size()) + dict + " >>\nstream\n" + data + "\nendstream";
+    };
+    objects.push_back("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    for (const auto& [text, filter] : pages) {
+        const size_t page = objects.size() + 1, content = page + 1, picture = page + 2;
+        kids += std::to_string(page) + " 0 R ";
+        std::string resources = "/Font << /F1 3 0 R >>";
+        if (filter != "none") resources += " /XObject << /Im0 " + std::to_string(picture) + " 0 R >>";
+        objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << " + resources +
+                          " >> /Contents " + std::to_string(content) + " 0 R >>");
+        // Sixty characters a line, so a long text stays on the page.
+        std::string drawn = text.empty() ? "" : "BT /F1 10 Tf 14 TL 40 700 Td ";
+        for (size_t at = 0; at < text.size(); at += 60) drawn += "(" + text.substr(at, 60) + ") Tj T* ";
+        objects.push_back(stream(text.empty() ? "" : drawn + "ET", ""));
+        objects.push_back(stream(std::string(80 * 80, '\xEE'),
+                                 " /Type /XObject /Subtype /Image /Width 80 /Height 80 /ColorSpace /DeviceGray "
+                                 "/BitsPerComponent 8" + (filter.empty() || filter == "none" ? "" : " /Filter /" + filter)));
+    }
+    objects[1] = "<< /Type /Pages /Kids [" + kids + "] /Count " + std::to_string(pages.size()) + " >>";
+    std::string pdf = "%PDF-1.4\n";
+    std::vector<size_t> offsets;
+    for (size_t i = 0; i < objects.size(); ++i) {
+        offsets.push_back(pdf.size());
+        pdf += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const size_t xref = pdf.size();
+    pdf += "xref\n0 " + std::to_string(objects.size() + 1) + "\n0000000000 65535 f \n";
+    for (size_t off : offsets) {
+        char line[24];
+        std::snprintf(line, sizeof line, "%010zu 00000 n \n", off);
+        pdf += line;
+    }
+    return pdf + "trailer\n<< /Size " + std::to_string(objects.size() + 1) + " /Root 1 0 R >>\nstartxref\n" +
+           std::to_string(xref) + "\n%%EOF\n";
+}
+
+std::string writeBytes(const TempDir& d, const std::string& name, const std::string& bytes) {
+    const fs::path p = d.path / name;
+    std::ofstream(p, std::ios::binary) << bytes;
+    return p.string();
+}
+
+}  // namespace
+
+TEST(DocumentScanTest, AScannedPdfIsRefusedWithoutAReaderAndIndexedWithOne) {
+    DocumentIndex plain;
+    try {
+        plain.indexFile(kScannedInvoice.string());
+        FAIL() << "a scan has nothing to index without a reader";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("no text layer"), std::string::npos) << e.what();
+    }
+
+    DocumentIndex idx;
+    std::vector<DocumentIndex::PagePicture> seen;
+    idx.setPageReader([&seen](const DocumentIndex::PagePicture& picture) {
+        seen.push_back(picture);
+        return std::string("INVOICE 4471\n\nTotal due: 1,250.00 to Northwind Traders");
+    });
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const json r = reg.executeTool("index_document", {{"path", kScannedInvoice.string()}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    ASSERT_EQ(seen.size(), 1u);
+    EXPECT_EQ(seen[0].mime, "image/png");
+    EXPECT_EQ(seen[0].bytes.compare(0, 4, "\x89PNG"), 0);
+    EXPECT_EQ(seen[0].file, "scanned_invoice.pdf");
+    EXPECT_EQ(seen[0].page, 1);
+    EXPECT_EQ(r["indexed"][0]["pages_read_from_pictures"], json::array({1})) << r.dump();
+    EXPECT_FALSE(r["indexed"][0].contains("pages_not_read"));
+    const auto hits = idx.query("total due Northwind", 3);
+    ASSERT_FALSE(hits.empty());
+    EXPECT_EQ(hits[0].chunk.page, 1);
+    EXPECT_NE(hits[0].chunk.text.find("1,250.00"), std::string::npos);
+
+    // One model call a page: reading it again for an export or a summary reuses the text.
+    const auto again = idx.readPages(kScannedInvoice.string());
+    ASSERT_EQ(again.size(), 1u);
+    EXPECT_NE(again[0].second.find("INVOICE 4471"), std::string::npos);
+    EXPECT_EQ(seen.size(), 1u);
+}
+
+TEST(DocumentScanTest, AScanThatCannotBeReadSaysWhy) {
+    const auto whyFor = [](DocumentIndex::PageReader reader) -> std::string {
+        DocumentIndex idx;
+        idx.setPageReader(std::move(reader));
+        try {
+            idx.indexFile(kScannedInvoice.string());
+        } catch (const std::runtime_error& e) {
+            return e.what();
+        }
+        return "";
+    };
+    const std::string failed = whyFor([](const DocumentIndex::PagePicture&) -> std::string {
+        throw std::runtime_error("The model tiny-text can't read images.");
+    });
+    EXPECT_NE(failed.find("could not be read as pictures: The model tiny-text can't read images."), std::string::npos)
+        << failed;
+    const std::string silent = whyFor([](const DocumentIndex::PagePicture&) { return std::string("  \n"); });
+    EXPECT_NE(silent.find("the vision model found no text on it"), std::string::npos) << silent;
+}
+
+TEST(DocumentScanTest, OnlyPicturePagesAreReadAndUnreadPagesAreReported) {
+    TempDir d;
+    const std::string body(260, 'a');
+    // Page 1 has its own text, 2 and 4 are scans, 3 is a scan in a codec GAIA can't decode, 5 is blank.
+    const std::string file = writeBytes(
+        d, "mixed.pdf", scanPdf({{"Minutes " + body, ""}, {"", ""}, {"", "JBIG2Decode"}, {"", ""}, {"", "none"}}));
+    DocumentIndex idx;
+    std::vector<int> asked;
+    idx.setPageReader([&asked](const DocumentIndex::PagePicture& picture) {
+        asked.push_back(picture.page);
+        return "Scanned words of page " + std::to_string(picture.page);
+    });
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const json r = reg.executeTool("index_document", {{"path", file}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(asked, (std::vector<int>{2, 4})) << "a page with its own text is not sent to the model";
+    const json& entry = r["indexed"][0];
+    EXPECT_EQ(entry["pages_read_from_pictures"], json::array({2, 4})) << r.dump();
+    EXPECT_EQ(entry["pages_not_read"], json::array({3})) << r.dump();
+    EXPECT_NE(entry.value("pages_not_read_why", "").find("JBIG2Decode"), std::string::npos) << r.dump();
+    const auto pages = idx.readPages(file);
+    ASSERT_EQ(pages.size(), 3u);
+    EXPECT_EQ(pages[1].first, 2);
+    EXPECT_EQ(pages[2].second, "Scanned words of page 4");
+}
+
+TEST(DocumentScanTest, AModelThatKeepsFailingIsNotAskedForEveryPageAndAStopIsAStop) {
+    TempDir d;
+    const std::string body(260, 'a');
+    const std::string file =
+        writeBytes(d, "long.pdf", scanPdf({{"Cover " + body, ""}, {"", ""}, {"", ""}, {"", ""}, {"", ""}}));
+    DocumentIndex idx;
+    int calls = 0;
+    idx.setPageReader([&calls](const DocumentIndex::PagePicture&) -> std::string {
+        ++calls;
+        throw std::runtime_error("Image analysis with vision-x failed: HTTP 500.");
+    });
+    EXPECT_EQ(idx.indexFile(file), 1u) << "the page with text is still indexed";
+    EXPECT_EQ(calls, 2) << "two failures with nothing read end the attempts";
+    const auto report = idx.pageReadReport(file);
+    EXPECT_EQ(report.unreadPages, (std::vector<int>{2, 3, 4, 5}));
+    EXPECT_NE(report.why.find("HTTP 500"), std::string::npos) << report.why;
+
+    DocumentIndex stopped;
+    bool stop = false;
+    int read = 0;
+    stopped.setPageReader(
+        [&](const DocumentIndex::PagePicture&) {
+            ++read;
+            stop = true;
+            return std::string("words");
+        },
+        [&stop] { return stop; });
+    EXPECT_THROW(stopped.indexFile(file), std::runtime_error);
+    EXPECT_EQ(read, 1);
+    EXPECT_TRUE(stopped.files().empty());
+}

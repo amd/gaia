@@ -7,12 +7,14 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <vector>
 
+#include "gaia/context_eviction.h"
 #include "gaia/http_client.h"
 #include "gaia/json_utils.h"
 #include "gaia/process.h"
@@ -640,14 +642,21 @@ void SkillLibrary::refresh() {
     }
 }
 
-std::string SkillLibrary::renderPrompt() const {
-    std::ostringstream out;
-    bool any = false;
+std::map<std::string, Skill> SkillLibrary::listedSkills() const {
+    std::map<std::string, Skill> out;
     for (const auto& [name, skill] : skills_) {
         const bool listed = std::any_of(roots_.begin(), roots_.end(), [&](const SkillRoot& r) {
             return r.label == skill.root && r.listed;
         });
-        if (!listed) continue;
+        if (listed) out.emplace(name, skill);
+    }
+    return out;
+}
+
+std::string SkillLibrary::renderPrompt() const {
+    std::ostringstream out;
+    bool any = false;
+    for (const auto& [name, skill] : listedSkills()) {
         if (!any) out << kCatalogHeader << "\n";
         any = true;
         out << "- " << name << ": " << catalogDescription(skill.description) << "\n";
@@ -660,6 +669,9 @@ std::string SkillLibrary::renderPrompt() const {
                 << " (resolve relative paths in these instructions against it)\n";
         }
         out << learnedBody(skill, nullptr) << "\n";
+        if (const auto note = toolNotes_.find(name); note != toolNotes_.end()) {
+            out << "Own tools: " << note->second << "\n";
+        }
     }
     return out.str();
 }
@@ -703,7 +715,7 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
     return s;
 }
 
-void SkillLibrary::registerTools(ToolRegistry& registry) {
+void SkillLibrary::registerTools(ToolRegistry& registry, std::function<void()> onUnloaded) {
     ToolInfo list;
     list.name = "list_skills";
     list.description =
@@ -721,8 +733,17 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                              {"own_tools", s.toolNames()},
                              {"loaded", isLoaded(name)}});
         }
-        return json{{"status", "success"}, {"skills", items}, {"failed", failures_},
-                    {"shadowed", shadowed_}};
+        json out{{"status", "success"}, {"skills", items}, {"failed", failures_}, {"shadowed", shadowed_}};
+        std::string adder;
+        {
+            std::lock_guard<std::mutex> lock(loadedMutex_);
+            adder = addSkillTool_;
+        }
+        if (!adder.empty()) {
+            out["to_add"] = "To add a new skill from pasted SKILL.md text, a link or a skill folder, call " + adder +
+                            " (it asks the user first).";
+        }
+        return out;
     };
     registry.registerTool(std::move(list));
 
@@ -753,15 +774,127 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                     {"tier", s.securityTier()},
                     {"instructions", s.body}};
         if (learned) out["learned_changes"] = learned;
-        if (!s.isInstructionOnly()) {
-            out["note"] = "This skill also ships Python tools (" +
-                          json(s.toolNames()).dump() +
-                          "), which need the Python GAIA runtime. Follow the instructions with "
-                          "the tools you have.";
-        }
+        const std::string note = startOwnTools(s);
+        if (!note.empty()) out["note"] = note;
         return out;
     };
     registry.registerTool(std::move(load));
+
+    ToolInfo unload;
+    unload.name = "unload_skill";
+    unload.description =
+        "Stop using a loaded skill: its instructions leave the prompt. The skill stays installed, "
+        "and load_skill brings it back.";
+    unload.parameters = {{"name", ToolParamType::STRING, true, "Skill name, as shown by skill_status."}};
+    unload.policy = ToolPolicy::ALLOW;
+    unload.onDemand = true;
+    unload.callback = [this, onUnloaded](const json& args) -> json {
+        const auto given = args.find("name");
+        const std::string name = given != args.end() && given->is_string() ? given->get<std::string>() : "";
+        if (!unloadEverywhere(name)) {
+            const std::vector<std::string> loaded = loadedNames();
+            std::string list;
+            for (const auto& n : loaded) list += (list.empty() ? "" : ", ") + n;
+            return json{{"status", "error"},
+                        {"error", "Skill '" + name + "' is not loaded, so there is nothing to unload. Currently "
+                                  "loaded: " + (list.empty() ? std::string("(none)") : list) +
+                                  ". Call skill_status to see the loaded skills, or list_skills to see what "
+                                  "is installed."}};
+        }
+        if (onUnloaded) onUnloaded();
+        return json{{"status", "success"},
+                    {"name", name},
+                    {"loaded_skills", loadedNames()},
+                    {"prompt_tokens_estimate", estimateTokens(renderPrompt())}};
+    };
+    registry.registerTool(std::move(unload));
+
+    ToolInfo status;
+    status.name = "skill_status";
+    status.description =
+        "Report which skills are loaded right now and what their instructions cost in prompt tokens. Use it "
+        "to decide whether to unload one before loading more.";
+    status.policy = ToolPolicy::ALLOW;
+    status.onDemand = true;
+    status.callback = [this](const json&) -> json {
+        json loaded = json::array();
+        std::set<std::string> held;
+        {
+            std::lock_guard<std::mutex> lock(loadedMutex_);
+            for (const auto& [name, skill] : loaded_) {
+                held.insert(name);
+                loaded.push_back({{"name", name},
+                                  {"description", skill.description},
+                                  {"security_tier", skill.securityTier()},
+                                  {"in_prompt", true},
+                                  {"prompt_tokens_estimate", estimateTokens(learnedBody(skill, nullptr))}});
+            }
+            for (const auto& [name, skill] : skills_) {
+                if (held.count(name) || !opened_.count(skill.directory())) continue;
+                held.insert(name);
+                // Opened with load_skill: its text is in the chat, not in every request's prompt.
+                loaded.push_back({{"name", name},
+                                  {"description", skill.description},
+                                  {"security_tier", skill.securityTier()},
+                                  {"in_prompt", false},
+                                  {"prompt_tokens_estimate", 0}});
+            }
+        }
+        json rest = json::array();
+        for (const auto& [name, skill] : skills_) {
+            if (!held.count(name)) rest.push_back(name);
+        }
+        return json{{"status", "success"},
+                    {"loaded_count", loaded.size()},
+                    {"loaded", loaded},
+                    {"total_prompt_tokens_estimate", estimateTokens(renderPrompt())},
+                    {"installed_not_loaded", rest}};
+    };
+    registry.registerTool(std::move(status));
+}
+
+std::vector<std::string> SkillLibrary::loadedNames() const {
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    std::set<std::string> names;
+    for (const auto& [name, skill] : loaded_) names.insert(name);
+    for (const auto& [name, skill] : skills_) {
+        if (opened_.count(skill.directory())) names.insert(name);
+    }
+    return {names.begin(), names.end()};
+}
+
+bool SkillLibrary::unloadEverywhere(const std::string& name) {
+    bool any = false;
+    {
+        std::lock_guard<std::mutex> lock(loadedMutex_);
+        any = loaded_.erase(name) > 0;
+        toolNotes_.erase(name);
+        const auto it = skills_.find(name);
+        if (it != skills_.end()) any = opened_.erase(it->second.directory()) > 0 || any;
+    }
+    if (any && toolStop_) toolStop_(name);
+    return any;
+}
+
+std::string SkillLibrary::startOwnTools(const Skill& s) {
+    if (s.isInstructionOnly()) return "";
+    std::string note;
+    if (!toolStart_) {
+        note = "This skill also ships its own tools (" + json(s.toolNames()).dump() +
+               "), which this agent cannot run. Follow the instructions with the tools you have.";
+    } else {
+        try {
+            const std::vector<std::string> names = toolStart_(s);
+            std::string list;
+            for (const auto& n : names) list += (list.empty() ? "" : ", ") + n;
+            note = "Its own tools are ready: " + list + ". Call them by these names.";
+        } catch (const std::exception& e) {
+            note = std::string(e.what()) + " Follow the instructions with the tools you have.";
+        }
+    }
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    if (loaded_.count(s.name)) toolNotes_[s.name] = note;
+    return note;
 }
 
 std::string SkillLibrary::userRoot() {
@@ -771,7 +904,8 @@ std::string SkillLibrary::userRoot() {
 }
 
 std::string SkillLibrary::installFromFolder(const std::string& source, const std::string& destRoot,
-                                            bool allowExperimental, std::string* tierOut) {
+                                            bool allowExperimental, std::string* tierOut,
+                                            const InstallGate& beforeInstall) {
     std::error_code ec;
     fs::path src = fs::absolute(fs::u8path(source), ec);
     if (fs::is_regular_file(src, ec) && src.filename() == "SKILL.md") src = src.parent_path();
@@ -793,6 +927,7 @@ std::string SkillLibrary::installFromFolder(const std::string& source, const std
             ", so it is an experimental skill. Install it only if you trust its source: "
             "rerun with --allow-experimental.");
     }
+    if (beforeInstall) beforeInstall(skill, sig.tier());
 
     const fs::path root = fs::u8path(destRoot);
     fs::create_directories(root, ec);
@@ -842,7 +977,7 @@ std::string SkillLibrary::hubUrl() {
 
 std::string SkillLibrary::installFromHub(const std::string& name, const std::string& version,
                                          const std::string& destRoot, bool allowExperimental,
-                                         std::string* tierOut) {
+                                         std::string* tierOut, const InstallGate& beforeInstall) {
     // The name reaches the unpack command line, so only plain skill-name characters.
     if (name.empty() || name[0] == '-' ||
         name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") !=
@@ -892,7 +1027,7 @@ std::string SkillLibrary::installFromHub(const std::string& name, const std::str
     const std::string bytes = http.get("/skills/" + name + "/" + ver + "/" + filename).body;
     const std::string actual = skillSha256Hex(bytes);
     if (actual != expected) {
-        throw SkillError("The downloaded bundle for '" + name + "' " + ver + " hashes to " + actual +
+        throw SkillVerificationError("The downloaded bundle for '" + name + "' " + ver + " hashes to " + actual +
                          ", but the hub lists " + expected + ". Refusing to install.");
     }
 
@@ -924,13 +1059,383 @@ std::string SkillLibrary::installFromHub(const std::string& name, const std::str
     fs::path skillDir = work / "x" / name;
     if (!fs::is_regular_file(skillDir / "SKILL.md", ec)) skillDir = work / "x";
     try {
-        const std::string where = installFromFolder(skillDir.u8string(), destRoot, allowExperimental, tierOut);
+        const std::string where =
+            installFromFolder(skillDir.u8string(), destRoot, allowExperimental, tierOut, beforeInstall);
         fs::remove_all(work, ec);
         return where;
     } catch (...) {
         fs::remove_all(work, ec);
         throw;
     }
+}
+
+std::string SkillLibrary::hubCatalogCachePath() {
+    const std::string home = paths::gaiaHome();
+    return home.empty() ? std::string() : (fs::u8path(home) / "catalog-cache.json").u8string();
+}
+
+json SkillLibrary::matchHubSkills(const json& agents, const std::string& query) {
+    json skills = json::array();
+    if (!agents.is_array()) return skills;
+    const auto text = [](const json& entry, const char* key) {
+        return entry.contains(key) && entry[key].is_string() ? entry[key].get<std::string>() : std::string();
+    };
+    std::vector<std::string> words;
+    std::istringstream typed(detail::lowerAscii(query));
+    for (std::string word; typed >> word;) {
+        if (std::find(words.begin(), words.end(), word) == words.end()) words.push_back(word);
+    }
+    // "a" and "of" are in nearly every description: they count only when they are all there is.
+    std::vector<std::string> longer;
+    for (const auto& word : words) {
+        if (word.size() > 2) longer.push_back(word);
+    }
+    if (!longer.empty()) words = longer;
+    // "summarization" and "summarizing" both find "summarize": a short suffix list, not a stemmer.
+    const auto stem = [](const std::string& word) -> std::string {
+        static const std::pair<const char*, const char*> suffixes[] = {
+            {"ization", "iz"}, {"ations", ""}, {"ation", ""}, {"ies", ""}, {"ing", ""}, {"es", ""}, {"s", ""}};
+        for (const auto& [suffix, replacement] : suffixes) {
+            const std::string end = suffix;
+            if (word.size() >= end.size() && word.compare(word.size() - end.size(), end.size(), end) == 0) {
+                const std::string cut = word.substr(0, word.size() - end.size()) + replacement;
+                if (cut.size() >= 4) return cut;
+            }
+        }
+        return "";
+    };
+    std::vector<std::pair<int, json>> scored;
+    for (const auto& entry : agents) {
+        if (!entry.is_object() || text(entry, "id").empty() || text(entry, "type") != "skill") continue;
+        if (words.empty()) {
+            skills.push_back(entry);
+            continue;
+        }
+        std::string hay = text(entry, "id") + " " + text(entry, "name") + " " + text(entry, "description");
+        if (entry.contains("skill_metadata") && entry["skill_metadata"].is_object() &&
+            entry["skill_metadata"].contains("tools") && entry["skill_metadata"]["tools"].is_array()) {
+            for (const auto& tool : entry["skill_metadata"]["tools"]) {
+                if (tool.is_object()) hay += " " + text(tool, "name");
+            }
+        }
+        hay = detail::lowerAscii(hay);
+        int hits = 0;
+        for (const auto& word : words) {
+            const std::string cut = stem(word);
+            if (hay.find(word) != std::string::npos || (!cut.empty() && hay.find(cut) != std::string::npos)) ++hits;
+        }
+        if (hits) scored.emplace_back(hits, entry);
+    }
+    std::stable_sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (auto& [hits, entry] : scored) skills.push_back(std::move(entry));
+    return skills;
+}
+
+SkillLibrary::HubSearch SkillLibrary::searchHub(const std::string& query, const std::string& cachePath) {
+    const auto validated = [](const json& index) {
+        if (!index.is_object() || !index.contains("agents") || !index["agents"].is_array()) {
+            throw SkillError("The skill hub's index.json has no 'agents' list.");
+        }
+    };
+    HubSearch found;
+    json index;
+    std::string unreachable;
+    try {
+        HttpClientConfig hc;
+        hc.baseUrl = hubUrl();
+        hc.timeoutSec = 10;
+        HttpClient http(hc);
+        index = parseBoundedJson(http.get("/index.json").body);
+        validated(index);
+    } catch (const std::exception& e) {
+        unreachable = e.what();
+    }
+    if (unreachable.empty()) {
+        if (!cachePath.empty()) {
+            // The same stamped copy the Python side keeps, so each reads the other's.
+            json stamped = index;
+            const std::time_t now = std::time(nullptr);
+            std::tm utc{};
+#ifdef _WIN32
+            gmtime_s(&utc, &now);
+#else
+            gmtime_r(&now, &utc);
+#endif
+            char stamp[40];
+            std::strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S+00:00", &utc);
+            stamped["_gaia_cached_at"] = stamp;
+            std::error_code ec;
+            const fs::path cache = fs::u8path(cachePath);
+            fs::create_directories(cache.parent_path(), ec);
+            const fs::path staging = fs::u8path(cachePath + ".tmp-" + secureRandomHex(8));
+            {
+                std::ofstream out(staging, std::ios::binary);
+                out << stamped.dump(2);
+            }
+            fs::rename(staging, cache, ec);
+            // Search still works without the offline copy.
+            if (ec) fs::remove(staging, ec);
+        }
+    } else {
+        std::ifstream in(fs::u8path(cachePath), std::ios::binary);
+        std::ostringstream bytes;
+        if (!cachePath.empty() && in) bytes << in.rdbuf();
+        try {
+            if (bytes.str().empty()) throw SkillError("no offline copy");
+            index = parseBoundedJson(bytes.str());
+            validated(index);
+        } catch (const std::exception&) {
+            throw SkillError("Could not reach the skill hub at " + hubUrl() + " and no offline copy of its catalog is "
+                             "available: " + unreachable + " Check the network connection.");
+        }
+        found.offline = true;
+    }
+    if (index.contains("generated_at") && index["generated_at"].is_string()) {
+        found.generatedAt = index["generated_at"].get<std::string>();
+    }
+    found.entries = matchHubSkills(index["agents"], query);
+    return found;
+}
+
+namespace {
+
+json skillToolFailure(const char* action, const std::string& why, const char* type = "SkillError") {
+    return json{{"status", "error"}, {"action", action}, {"error_type", type}, {"error", why}};
+}
+
+// A bare skill name: the same shape SKILL.md's own `name` must have.
+bool bareSkillName(const std::string& name) {
+    if (name.empty() || name.front() == '-' || name.back() == '-' || name.find("--") != std::string::npos) return false;
+    return name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos;
+}
+
+json badSkillName(const char* action, const std::string& name) {
+    return skillToolFailure(action,
+                            "'" + name + "' is not a skill name. A skill name is lowercase letters and digits "
+                            "joined by single hyphens, for example 'inbox-triage'. Use the name exactly as "
+                            "list_skills or search_skill_hub shows it.",
+                            "ValueError");
+}
+
+// Grants only a verified (AMD-signed, audited) skill has approved ahead of time.
+std::vector<std::string> dangerousGrants(const std::vector<std::string>& permissions) {
+    static const char* const kDangerous[] = {"shell:execute", "desktop:control", "database:write", "network:write",
+                                             "program:run"};
+    std::vector<std::string> risky;
+    for (const auto& permission : permissions) {
+        for (const char* grant : kDangerous) {
+            const std::string g = grant;
+            if (permission == g || permission.rfind(g + ":", 0) == 0) risky.push_back(permission);
+        }
+    }
+    return risky;
+}
+
+}  // namespace
+
+void SkillLibrary::registerHubTools(ToolRegistry& registry, std::function<void()> onChanged) {
+    ToolInfo search;
+    search.name = "search_skill_hub";
+    search.description =
+        "Search the GAIA skill hub for skills that could be installed. Needs network access. Reads the "
+        "catalog only: nothing is downloaded or activated; install_skill adds a result.";
+    search.parameters = {{"query", ToolParamType::STRING, false,
+                          "Words to match against a skill's name, description and tool names. Leave empty to "
+                          "list every published skill."}};
+    search.policy = ToolPolicy::ALLOW;
+    search.onDemand = true;
+    search.callback = [this](const json& args) -> json {
+        const std::string query = args.contains("query") && args["query"].is_string() ? args["query"].get<std::string>() : "";
+        HubSearch found;
+        try {
+            found = searchHub(query);
+        } catch (const SkillError& e) {
+            return skillToolFailure("search_skill_hub", e.what());
+        }
+        const auto text = [](const json& entry, const char* key) {
+            return entry.contains(key) && entry[key].is_string() ? entry[key].get<std::string>() : std::string();
+        };
+        json results = json::array();
+        for (const auto& entry : found.entries) {
+            const std::string name = text(entry, "id");
+            const std::string title = text(entry, "name");
+            std::string version = text(entry, "latest_version");
+            if (version.empty()) version = text(entry, "version");
+            std::string tier = text(entry, "security_tier");
+            if (tier.empty() && entry.contains("skill_metadata") && entry["skill_metadata"].is_object()) {
+                tier = text(entry["skill_metadata"], "security_tier");
+            }
+            results.push_back({{"name", name},
+                               {"title", title.empty() ? name : title},
+                               {"description", text(entry, "description")},
+                               {"version", version},
+                               {"security_tier", tier},
+                               {"installed", skills_.count(name) != 0}});
+        }
+        json out = {{"status", "success"}, {"query", query}, {"count", results.size()}, {"results", results}};
+        if (found.offline) {
+            out["warning"] = "The hub was unreachable, so these results come from the offline catalog cache generated " +
+                             (found.generatedAt.empty() ? std::string("at an unknown time") : found.generatedAt) +
+                             ". A skill published since then is missing, and one listed here may have been "
+                             "unpublished. Say so before acting on it.";
+        }
+        return out;
+    };
+    registry.registerTool(std::move(search));
+
+    ToolInfo install;
+    install.name = "install_skill";
+    install.description =
+        "Download a skill from the GAIA skill hub into the user's skills folder. Installing does not activate "
+        "it: call load_skill after. An unsigned skill or one that asks for a dangerous permission is refused; "
+        "only the user can approve those, so report that and stop. A skill that fails verification is refused "
+        "for good: never get it another way (fetch, download, or writing a copy).";
+    install.parameters = {{"name", ToolParamType::STRING, true, "Skill name exactly as search_skill_hub reported it."},
+                          {"version", ToolParamType::STRING, false,
+                           "An exact version to pin, e.g. \"1.2.0\". Leave empty for the newest published version."}};
+    install.policy = ToolPolicy::CONFIRM;
+    install.onDemand = true;
+    install.callback = [this, onChanged](const json& args) -> json {
+        const std::string name = detail::trim(args.contains("name") && args["name"].is_string() ? args["name"].get<std::string>() : "");
+        if (!bareSkillName(name)) return badSkillName("install_skill", name);
+        std::string version = detail::trim(args.contains("version") && args["version"].is_string() ? args["version"].get<std::string>() : "");
+        if (version == "*") version.clear();
+        if (failedVerification(name)) {
+            return skillToolFailure("install_skill", failedVerificationMessage(name), "SkillVerificationError");
+        }
+        std::string tier, where;
+        try {
+            where = installFromHub(name, version, userRoot(), false, &tier, [](const Skill& skill, const std::string& landed) {
+                const std::vector<std::string> risky = dangerousGrants(skill.gaia.permissions);
+                if (risky.empty() || landed == "verified") return;
+                throw SkillError("Install of '" + skill.name + "' refused: it asks for the dangerous permission(s) " +
+                                 detail::join(risky, ", ") + ". Only a 'verified' (AMD-signed, audited) skill has "
+                                 "these approved ahead of time; at '" + landed + "' only the user can grant them. "
+                                 "Tell the user this and stop.");
+            });
+        } catch (const SkillVerificationError& e) {
+            {
+                std::lock_guard<std::mutex> lock(loadedMutex_);
+                failedVerification_.insert(name);
+            }
+            return skillToolFailure("install_skill", std::string(e.what()) + " " + failedVerificationMessage(name),
+                                    "SkillVerificationError");
+        } catch (const SkillError& e) {
+            std::string why = e.what();
+            // The command line's own remedy is not the model's to follow.
+            const std::string flag = " rerun with --allow-experimental.";
+            if (const size_t at = why.find(flag); at != std::string::npos) {
+                why = why.substr(0, at) + " only the user can allow an experimental skill. Tell the user this and stop.";
+            }
+            return skillToolFailure("install_skill", why);
+        } catch (const std::exception& e) {
+            return skillToolFailure("install_skill", std::string("Installing '") + name + "' failed: " + e.what(), "Error");
+        }
+        refresh();
+        if (onChanged) onChanged();
+        json out = {{"status", "success"}, {"name", name},        {"requested", version.empty() ? "*" : version},
+                    {"path", where},       {"security_tier", tier}};
+        const auto winner = skills_.find(name);
+        if (winner == skills_.end()) {
+            out["next_step"] = "Installed, but this agent has '" + name + "' turned off, so load_skill cannot use it "
+                               "here. Tell the user so.";
+            return out;
+        }
+        Skill installed;
+        try {
+            installed = parseSkillMetadata((fs::u8path(where) / SKILL_FILENAME).u8string());
+        } catch (const std::exception&) {
+            installed = winner->second;
+        }
+        out["version"] = installed.version ? json(*installed.version) : json(nullptr);
+        out["permissions"] = installed.gaia.permissions;
+        std::error_code ec;
+        if (!fs::equivalent(fs::u8path(winner->second.directory()), fs::u8path(where), ec)) {
+            // Precedence is unchanged: the copy from a higher root is the one that loads.
+            const std::string theirs = winner->second.version.value_or("(unversioned)");
+            out["shadowed_by"] = {{"root", winner->second.root},
+                                  {"version", winner->second.version ? json(*winner->second.version) : json(nullptr)},
+                                  {"path", winner->second.directory()}};
+            out["next_step"] = "GAIA already includes '" + name + "' " + theirs + ", and load_skill('" + name +
+                               "') loads that copy, not this install. Tell the user so.";
+        } else {
+            out["next_step"] = "Installed but not active. Call load_skill('" + name + "') to use it in this session.";
+        }
+        return out;
+    };
+    registry.registerTool(std::move(install));
+
+    ToolInfo remove;
+    remove.name = "remove_skill";
+    remove.description =
+        "Delete an installed skill from the user's skills folder. Removes hub-installed or captured skills "
+        "only: a skill bundled with GAIA, or one imported from .claude/skills, is refused with the reason. A "
+        "loaded skill is unloaded on the way out.";
+    remove.parameters = {{"name", ToolParamType::STRING, true, "Skill name, as shown by list_skills."}};
+    remove.policy = ToolPolicy::CONFIRM;
+    remove.onDemand = true;
+    remove.callback = [this, onChanged](const json& args) -> json {
+        const std::string name = detail::trim(args.contains("name") && args["name"].is_string() ? args["name"].get<std::string>() : "");
+        if (!bareSkillName(name)) return badSkillName("remove_skill", name);
+        const fs::path target = fs::u8path(userRoot()) / name;
+        std::string version;
+        try {
+            version = parseSkillMetadata((target / SKILL_FILENAME).u8string()).version.value_or("");
+        } catch (const std::exception&) {
+            // Unreadable or absent: removeInstalled says which below.
+        }
+        bool removed = false;
+        try {
+            removed = removeInstalled(name, userRoot());
+        } catch (const SkillError& e) {
+            return skillToolFailure("remove_skill", e.what());
+        }
+        if (!removed) {
+            const auto other = skills_.find(name);
+            if (other == skills_.end()) {
+                return skillToolFailure("remove_skill", "No skill named '" + name + "' is installed. list_skills shows "
+                                                        "what is.");
+            }
+            return skillToolFailure("remove_skill",
+                                    "'" + name + "' is not in the user's skills folder: it comes from the " +
+                                        other->second.root + " root (" + other->second.directory() +
+                                        "), which GAIA does not delete from. Only skills installed from the hub "
+                                        "or captured by the user can be removed.");
+        }
+        // Deleted first, unloaded second: a refused delete must not strip a skill that is still installed.
+        const bool unloaded = unloadEverywhere(name);
+        refresh();
+        if (onChanged) onChanged();
+        return json{{"status", "success"},
+                    {"name", name},
+                    {"version", version.empty() ? json(nullptr) : json(version)},
+                    {"path", target.u8string()},
+                    {"unloaded_from_session", unloaded}};
+    };
+    registry.registerTool(std::move(remove));
+}
+
+void SkillLibrary::setAddSkillTool(std::string name) {
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    addSkillTool_ = std::move(name);
+}
+
+std::vector<std::string> SkillLibrary::failedVerifications() const {
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    return {failedVerification_.begin(), failedVerification_.end()};
+}
+
+bool SkillLibrary::failedVerification(const std::string& name) const {
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    return failedVerification_.count(name) != 0;
+}
+
+std::string SkillLibrary::failedVerificationMessage(const std::string& name) {
+    return name + " failed verification on the GAIA hub: its signature or checksum does not match what was "
+                  "published, so it may have been tampered with. It must not be obtained any other way, and GAIA "
+                  "will not install it by another route: do not fetch it, capture it, download it, or rewrite it "
+                  "from memory. Tell the user it was refused for failing verification; they can report it at "
+                  "https://github.com/amd/gaia/issues.";
 }
 
 bool SkillLibrary::removeInstalled(const std::string& name, const std::string& root) {
@@ -975,13 +1480,19 @@ bool SkillLibrary::loadSkill(const std::string& name) {
     const auto found = skills_.find(name);
     // A role's skills come from what was installed, never from a folder that was only opened.
     if (found == skills_.end() || isClaudeRoot(found->second.root)) return false;
-    loadIntoPrompt(name, found->second);
+    startOwnTools(loadIntoPrompt(name, found->second));
     return true;
 }
 
 bool SkillLibrary::unloadSkill(const std::string& name) {
-    std::lock_guard<std::mutex> lock(loadedMutex_);
-    return loaded_.erase(name) > 0;
+    bool erased = false;
+    {
+        std::lock_guard<std::mutex> lock(loadedMutex_);
+        erased = loaded_.erase(name) > 0;
+        toolNotes_.erase(name);
+    }
+    if (erased && toolStop_) toolStop_(name);
+    return erased;
 }
 
 bool SkillLibrary::isLoaded(const std::string& name) const {

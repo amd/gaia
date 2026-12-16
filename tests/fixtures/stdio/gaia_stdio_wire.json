@@ -12,6 +12,8 @@
       "clear_history": { "fields": [], "sent_by_tui": false }
     },
     "decisions": ["allow", "deny", "always", "timeout"],
+    "surface_env": "GAIA_AGENT_SURFACE",
+    "surfaces": ["agent_ui", "cli", "messaging", "tui"],
     "query_sentinels": {
       "clear_conversation": { "query": "\u0000gaia:clear_conversation\u0000", "ack_answer": "conversation_cleared" },
       "memory_dump": { "query": "\u0000gaia:memory_dump\u0000" },
@@ -44,7 +46,7 @@
     },
     "token": { "fields": ["delta"] },
     "tool_call": { "fields": ["tool", "args", "narration"] },
-    "tool_result": { "fields": ["tool", "render", "data", "preview"], "not_sent_over_stdio": ["render"] },
+    "tool_result": { "fields": ["tool", "render", "data", "preview"] },
     "needs_confirmation": {
       "fields": ["run_id", "action", "summary", "confirm_id", "always_scope", "always_label", "risk", "confirm_url", "rerun_question", "needs_person"],
       "stdio_extension": ["full_summary"],

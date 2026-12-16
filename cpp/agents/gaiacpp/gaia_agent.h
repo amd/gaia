@@ -7,23 +7,28 @@
 
 #pragma once
 
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <gaia/agent.h>
 #include <gaia/automation_store.h>
 #include <gaia/document_index.h>
+#include <gaia/document_items.h>
+#include <gaia/skill_suggester.h>
 #include <gaia/egress.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/process.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
+#include <gaia/skill_tool_host.h>
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
@@ -34,14 +39,55 @@
 
 namespace gaia {
 
+/// A question the agent asks the user in the middle of a turn.
+struct UserQuestion {
+    std::string message;
+    std::vector<std::string> choices;  // empty: a free-text question
+    int timeoutSeconds = 300;
+};
+
+/// What came back. Silence is never an answer.
+struct UserAnswer {
+    enum Kind { ANSWERED, NO_ANSWER, NO_CHANNEL } kind = NO_CHANNEL;
+    std::string text;  // for ANSWERED
+};
+
+/// Shows the question to the user and waits for the answer, the timeout or Stop.
+using AskUserCallback = std::function<UserAnswer(const UserQuestion&)>;
+
+/// Longest request_user_input waits, in seconds.
+/// Options::embeddingModel value that means "GAIA's default embedder, if it is downloaded".
+inline constexpr const char* kAutoEmbeddingModel = "auto";
+/// The embedder the Python agent uses by default (DEFAULT_EMBEDDING_MODEL in lemonade_client.py).
+inline constexpr const char* kDefaultEmbeddingModel = "user.embeddinggemma-300m-GGUF";
+
+inline constexpr int kUserInputMaxWaitSeconds = 600;
+inline constexpr int kUserInputMinWaitSeconds = 10;
+inline constexpr int kUserInputDefaultWaitSeconds = 300;
+
 class GaiaAgent : public Agent {
 public:
+    /// How request_user_input reaches the user. Unset: the tool says nobody can be asked here.
+    void setAskUser(AskUserCallback ask) { askUser_ = std::move(ask); }
+    /// True when no switch may answer this tool's approval card: an install, a sign-in, a change to
+    /// what was learned, or any change made after a question this turn went unanswered.
+    bool needsPerson(const std::string& tool) const;
+    /// needsPerson, and also when the tool says only a person may approve this call (personOnly).
+    bool needsPerson(const std::string& tool, const json& args) const;
+
     struct Options {
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
         // Corrections to skills kept in memory are applied when a skill loads, as on the Python agent.
         bool learnedSkills = true;
+        // Name the installed skills that fit each request, when an embedding model is set
+        // (embeddingModel). GAIA_SKILL_SUGGEST overrides it.
+        bool skillSuggestions = true;
+        // Load the clearest match before the turn instead of only naming it. Off unless asked
+        // for; GAIA_SKILL_AUTOLOAD overrides it. Only on GAIA's own embedder, which the
+        // floors were chosen on.
+        bool skillAutoload = false;
         // The tools to review, dismiss and undo skill corrections suggested while idle. Off unless asked for.
         bool learning = false;
         // Folders the tools may touch; empty = the working directory. Ignored
@@ -49,15 +95,21 @@ public:
         std::vector<std::string> workspaceRoots;
         // Private user-owned scratch folder in temp (gaia-scratch-<hash>); false for no-folder chats.
         bool scratchDir = true;
+        // The Agent UI session of a chat open in GAIA desktop: the browser tools drive its pane.
+        std::string uiSession;
         bool fullAccess = false;
         // Approvals are answered by a switch, not a person (a headless run, MCP, serve). A shell
         // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
         bool unattended = false;
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
-        std::string embeddingModel;  // empty = keyword-only retrieval
+        // Empty = keyword-only retrieval. kAutoEmbeddingModel = GAIA's default embedder when
+        // the model server already has it downloaded, else keyword-only.
+        std::string embeddingModel;
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
+        bool scratchpad = true;      // create_table / insert_data / query_data and the rest
+        std::string scratchpadPath;  // empty = Scratchpad::defaultPath(), opened on first use
         bool automations = true;     // scheduled reminders, summaries, alerts and triggers
         std::string automationsPath; // empty = AutomationStore::defaultPath()
         bool vision = true;          // analyze_image
@@ -67,6 +119,8 @@ public:
         std::string transcribeModel; // empty = no transcribe_audio
         std::string audioBaseUrl;    // empty = the agent's endpoint
         bool imageTools = true;      // generate_image / list_sd_models (reads GAIA config.json)
+        bool audioGeneration = true; // generate_music / generate_sound_effect, on demand
+        bool speech = true;          // text_to_speech, on demand (Windows and Linux)
         std::string imageModel;      // empty = read image_model from config.json (default SDXL-Turbo)
         bool screenshots = false;    // take_screenshot (off unless asked: privacy)
         // The shell this agent's commands run in; unset = one per process.
@@ -147,6 +201,21 @@ public:
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
 
+    /// Why workspace mode's shell commands still ask on this PC: the Python agent's
+    /// "unsupported_os", "not_installed" or "blocked", or "no_toolhost" when no Python tool host
+    /// is here to build the sandbox; "" when they run in the workspace sandbox without asking.
+    /// Asked of the tool host once per process (it is the PC's answer); later calls reuse it.
+    std::string commandsAsk();
+    /// commandsAsk() if it is known without asking the tool host, else nullopt.
+    std::optional<std::string> commandsAskKnown();
+    /// Forgets the process's sandbox answer, for tests that change what the tool host says.
+    static void forgetSandboxAnswer();
+
+    /// Whether a bash_execute call runs without asking in workspace mode over `roots`: in the
+    /// Python agent's OS sandbox, which can write only those folders and has no network. True
+    /// records the call, so it then runs sandboxed or not at all; false means it asks as in Ask.
+    bool fenceShellCall(const std::string& tool, const json& args, const std::vector<std::string>& roots);
+
     /// The approval line for an automation call, naming the automation an id points to; "" for any other tool.
     std::string automationConfirmSummary(const std::string& tool, const json& args) const;
 
@@ -156,11 +225,20 @@ public:
 
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
+    std::string skillsPromptPart() const override;
+    std::string memoryPromptPart() const override;
+    ToolInfo reasoningEffortTool();
+    ToolInfo requestUserInputTool();
 
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;
 
     DocumentIndex* documents() { return docs_.get(); }
+
+    /// Index a file or folder the user named, and let the reading tools open it from now on,
+    /// wherever it is. With `watch`, keep a folder's changes indexed. Returns the line to show
+    /// the user; throws std::runtime_error when nothing could be indexed. Between turns only.
+    std::string indexForUser(const std::string& path, bool watch = false);
 
     /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
@@ -169,6 +247,32 @@ public:
     /// Session id stamped on tool_history rows written during turns; empty disables logging
     /// (e.g. for temporary one-shot runs).
     void setMemorySessionId(std::string sessionId) { memorySessionId_ = std::move(sessionId); }
+    const std::string& memorySessionId() const { return memorySessionId_; }
+
+    /// What the last turn said and did, for memory upkeep (memory_upkeep.h).
+    struct TurnMemoryFacts {
+        json toolCalls = json::array();  // its non-memory tool calls, as upkeepToolCall() keeps them
+        bool forgot = false;             // a forget or forget_everything of the user's removed something
+        std::vector<std::string> savedIds;  // rows remember and update_memory wrote
+        std::string saidAt;
+        std::optional<std::int64_t> eraseCount;
+        json procedures = json::array();  // learned procedures recalled into it: {id, tools}
+        json decisions = json::array();   // a person's answers to its approval prompts: [tool, approved]
+    };
+    TurnMemoryFacts turnMemoryFacts() const;
+
+    /// Recalls the learned procedures for a turn's request: {prompt, procedures}, or nothing.
+    using ProcedureRecall =
+        std::function<std::optional<json>(const std::string& goal, const std::string& model, bool privateChat)>;
+    /// Each turn of a memory-on chat asks it once before the model's first call, when the Python
+    /// agent has learned a procedure; the section it returns goes into that turn's message.
+    void setProcedureRecall(ProcedureRecall recall) { procedureRecall_ = std::move(recall); }
+    /// Whether a turn would recall procedures now: a recall set, memory on, and one learned.
+    bool recallsProcedures() const;
+    /// A person answered an approval prompt for `tool` this turn: counted on its recalled procedures.
+    void notePersonDecision(const std::string& tool, bool approved);
+    /// Whether memory may learn from this chat now: a store, memory on, not private, a session.
+    bool memoryUpkeepAllowed() const;
 
     /// The scopes learned skill changes are read from in memory: the Python
     /// flagship's own, so a correction it saved applies here too.
@@ -221,6 +325,17 @@ public:
     /// The warning for tool lists that leave the agent no tool; `where` names the settings file.
     static std::string noToolsLeftWarning(const std::string& where);
 
+    /// run_python as gaiacpp offers it: GAIA's Python tool host runs it, with the checks
+    /// the Python agent runs it with.
+    static ToolInfo runPythonTool();
+    static ToolInfo captureSkillTool();
+    /// The live browser's tools, served by the tool host's browser builtin. Each asks first
+    /// only when that host says so; gaiacpp asks it before every call.
+    static std::vector<ToolInfo> browserTools();
+    /// Which chat the browser host serves: a new chat gets a fresh browser and no sign-ins.
+    std::string browserChat() const;
+    static std::size_t messageHash(const Message& m);
+
     /// Whether `manifest` / `set` configure a skill set, after checking it can be chosen: the
     /// manifest parses and declares the set. Skills are found only when the set loads.
     /// @throws SkillError as Agent::loadSkillSet() would.
@@ -247,6 +362,16 @@ public:
 
 protected:
     void registerTools() override;
+    /// Run a loaded skill's own tools.py in GAIA's Python tool host.
+    void wireSkillToolHost();
+    /// Register run_python, run by GAIA's Python tool host, when this install has one.
+    void wirePythonTool();
+    /// The browser-pane skill's tools, served by the browser host for a chat open in GAIA desktop.
+    std::vector<std::string> startPaneTools(const Skill& skill);
+    std::vector<std::string> registerPaneTools(const Skill& skill, const json& listed);
+    void stopPaneTools();
+    /// Whether a browser call needs the user's OK, by the browser host's answer; asks when it can't tell.
+    void gateBrowserTool(ToolInfo& info, const std::string& tool);
     std::string getSystemPrompt() const override;
     std::string getSystemPromptTail() const override { return systemContext(); }
 
@@ -255,18 +380,22 @@ protected:
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
+    std::string answerAppendix() override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void onTurnStart() override;
     void onToolCallRecorded(const ToolCallRecord& call) override;
+    void noteForMemoryUpkeep(const ToolCallRecord& call);
+    void recallProcedures();  // this turn's learned procedures, from procedureRecall_
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
     void onToolResult(const std::string& name, const json& args, json& result) override;
+    void noteSeen(const std::string& source, const json& args, const std::string& text);
 
     UsageStats sideUsage() const override;
 
@@ -282,6 +411,16 @@ public:
     /// Installed skills available to `/<name>` and `/<plugin>:<name>` commands, sorted by name.
     /// Empty when skills are off (`--no-skills`).
     std::vector<std::pair<std::string, std::string>> availableSkillCommands() const;
+    /// The same list after looking at the skill folders again, so one added since launch shows.
+    std::vector<std::pair<std::string, std::string>> rescanSkillCommands();
+    /// Answer `/skills add <words>`: preview what a link holds, then on `confirm` add exactly
+    /// that version. {"type": "final", "answer", "added"} (added: an add ran) or {"type": "error", "detail"}.
+    json addSkillsFromLink(const std::vector<std::string>& words);
+    /// Skills whose tools check facts against the chat: their calls get conversationMeta().
+    static const std::set<std::string>& skillsReadingTheChat();
+    /// gaia/request (this turn's message) and gaia/seen_sources ([source, args, text] for each
+    /// user message and tool result this chat, as gaiapy's seen_sources() lists them).
+    json conversationMeta() const;
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 
@@ -563,15 +702,52 @@ private:
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
+    std::unique_ptr<SkillToolHost> skillToolHost_;  // after skills_, so it stops first
+    std::unique_ptr<SkillToolHost> pythonToolHost_;  // GAIA's own Python tools, and /skills add
+    std::vector<std::string> paneTools_;              // the browser-pane skill's tools, while it is loaded
+    std::mutex fenceMu_;  // guards fencedCalls_
+    // Shell calls workspace mode let through unasked, by their arguments: each runs sandboxed.
+    std::map<std::string, std::deque<std::vector<std::string>>> fencedCalls_;
+    std::vector<std::string> takeFencedCall(const json& args);
+    json runFenced(const json& args, const std::vector<std::string>& roots, const ToolCallback& run,
+                   ShellSession& session);
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;
     std::vector<std::string> toolMaterial_;  // this session's latest tool results, whitespace folded
+    struct SeenSource {
+        std::string source;
+        json args;
+        std::string text;
+    };
+    std::deque<SeenSource> seenSources_;  // this chat's user messages and tool results, guarded by toolMaterialMu_
     mutable std::map<std::string, std::string> shownCards_;  // suggestion id -> the approval card last built for it
     mutable std::mutex learnedNotesMu_;
     mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged
     bool skillToolsRegistered_ = false;
+    /// The installed skills changed: offer the skill tools once there is one, and rebuild the prompt.
+    void skillsChanged();
     std::unique_ptr<LemonadeClient> embedClient_;
     std::unique_ptr<DocumentIndex> docs_;
+    std::mutex userDocumentsMu_;
+    std::vector<std::string> userDocuments_;  // files and folders the user named: readable, never writable
+    DocumentItems items_;  // this turn's "list every item" inventory
+    // Naming, or loading, the skills that fit this turn's request.
+    void suggestSkills();
+    std::vector<std::string> autoloadSkills(const std::vector<std::string>& names,
+                                            const std::map<std::string, Skill>& listed,
+                                            std::vector<std::string>& left);
+    std::vector<std::vector<float>> embedForSkills(const std::vector<std::string>& texts);
+    std::unique_ptr<SkillSuggester> suggester_;
+    std::unique_ptr<LemonadeClient> skillEmbedClient_;
+    std::string skillEmbedModel_;          // chosen on the first call
+    std::set<std::string> skillsSeenLoaded_;  // loaded at some point this session, by anyone
+    std::string turnSkillHint_;            // guarded by turnListingMu_
+    std::string skillSuggestWarned_;
+    bool skillAutoloadWarned_ = false;
+    /// The instructions of each loaded skill built on extract_document_items.
+    std::string extractionInstructions();
+    /// Whether this turn is one the extraction tools are for; shows them to the model when it is.
+    bool offerExtraction();
     std::unique_ptr<DocumentIndex> code_;
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
@@ -580,6 +756,10 @@ private:
     std::unique_ptr<MemoryStore> memory_;
     std::string memorySessionId_ = "gaiacpp";
     std::optional<std::int64_t> turnEraseCount_;
+    mutable std::mutex turnFactsMu_;
+    TurnMemoryFacts turnFacts_;
+    ProcedureRecall procedureRecall_;
+    std::string turnProcedurePrompt_;  // guarded by turnListingMu_: this turn's recalled procedures
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
     mutable std::mutex workingFolderMu_;
@@ -587,6 +767,11 @@ private:
     std::string appSurface_;             // see setAppSurface
     std::string turnVisionModel_;        // see setVisionReader
     std::string turnVisionUnavailable_;
+    AskUserCallback askUser_;
+    // A question this turn went unanswered: the model's guess must not become a change nobody agreed to.
+    std::atomic<bool> questionUnanswered_{false};
+    std::atomic<unsigned> chatsStarted_{0};  // chats begun: empty history, or another chat's at a turn's start
+    std::vector<std::size_t> chatTrail_;     // this chat's messages as its last turn left them, hashed
     // Why MCP servers the user set up have no tools, and the copy the user was last shown.
     std::string mcpNotice_;
     std::string mcpNoticeKey_;  // the Agent UI's translation of mcpNotice_, and its fill-ins
@@ -631,6 +816,9 @@ private:
     HelperTotals helperTotals_;
 
     void registerVisionTool(std::shared_ptr<const Workspace> ws);
+    /// One look at an image by the vision model: {"status":"success","model","answer"} or
+    /// {"status":"error","error"}. `forTheModel` adds what the agent's model should do next.
+    json askVisionModel(const Image& img, const std::string& question, bool forTheModel);
 };
 
 } // namespace gaia

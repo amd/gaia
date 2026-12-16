@@ -170,9 +170,9 @@ or during the download exits `130`; a stopped download continues when the same
 command is run again. A download that fails exits `1` with the reason.
 
 Where the agent ships as its own program, as in the desktop app, the terminal
-installers and the one-line installer, `gaia -p --harness gaiapy` and `gaia chat` run it through
-GAIA's background service in the current folder. `gaia -p --harness gaiapy`
-runs there only while Settings › Agent & model has the Python agent chosen; with
+installers and the one-line installer, `gaia -p --harness gaiapy` and
+`gaia chat --harness gaiapy` run it through GAIA's background service in the
+current folder. They run there only while Settings › Agent & model has the Python agent chosen; with
 `gaiacpp` chosen it exits `1` and says to choose the Python agent there or run
 `gaia config set flagship_agent gaiapy`, rather than answer with `gaiacpp`. It passes
 `--time-limit`, `--disallowed-tools`, `--no-web`, `--no-skills`,
@@ -265,9 +265,9 @@ subcommand instead.
 
 `gaiacpp` prints the same core fields, from `is_error` to `error_count`, without
 `type` and with a few of its own (`usage`, `steps`, `peak_rss_mb`). The fields
-that depend on `--time-limit`, `--attempts`, `--verbose`, `--disallowed-tools`
-and `--model hybrid` come from the Python agent only; `gaiacpp` reports a time
-or token limit in `stop_reason` instead.
+that depend on `--time-limit`, `--attempts`, `--verbose` and `--disallowed-tools`
+come from the Python agent only; `gaiacpp` reports a time or token limit in
+`stop_reason` instead. Both print `route` for `--model hybrid`.
 
 **Exit codes.** `0` when the turn succeeded; `1` when it did not (any status other
 than `success`), when the model server could not be started, or when no prompt was
@@ -326,9 +326,9 @@ gaiapy -p "Review the change on this branch against main" --attempts 2 --full-ac
 confirmation-gated tools are **denied** unless you pass
 `--dangerously-skip-permissions` (or the launching environment sets
 `GAIA_AUTO_APPROVE_TOOLS=1` — see [Confirming dangerous tools](#confirming-dangerous-tools)).
-When stdin and stdout are both an interactive terminal, GAIA asks you instead,
-as `gaia chat` does; piping either one in or out means nobody can answer, so the
-call is denied.
+When stdin and stderr are both an interactive terminal, GAIA asks you there
+instead, as `gaia chat` does; redirecting either one means nobody can answer, so
+the call is denied. (`gaiacpp -p` run by its own name asks only with `--ask`.)
 A run that ends on that denial exits 1 with the refusal as its result. If a
 later tool call succeeds and the agent still answers, the answer is kept, ends
 with a note naming the skipped step, and the run exits 0.
@@ -414,7 +414,7 @@ actionable error rather than run silently. For an unattended run you trust, set
 ```bash
 # CI / batch use only — the model can then run shell commands and other gated
 # tools without asking. Every approval is logged with the tool name.
-GAIA_AUTO_APPROVE_TOOLS=1 gaia chat --cli
+GAIA_AUTO_APPROVE_TOOLS=1 gaia chat -q "run the tests"
 ```
 
 A `.env` file cannot set this variable; it must come from the real process
@@ -1228,7 +1228,7 @@ The lemonade server must be running. If not available, the command will provide 
 
 ### Chat Command
 
-Talk to the flagship GAIA agent (the same agent the TUI and Agent UI run): start an interactive conversation, or send a single message and exit.
+Talk to the flagship GAIA agent: start an interactive conversation, or send a single message and exit. It runs `gaiacpp`, the native agent, as `gaia -p` does. `--harness gaiapy` runs the Python agent instead.
 
 ```bash
 gaia chat [OPTIONS]
@@ -1238,34 +1238,41 @@ gaia chat [OPTIONS]
 - **Default**: starts an interactive chat session
 - **`--query`/`-q`**: sends a single message and exits
 
-**Output:** the answer goes to stdout; the device banner, model-load progress,
-warnings and errors go to stderr, so `gaia chat -q "…" > answer.txt` captures
-just the answer. INFO diagnostics are written only to the log file
-(`~/.gaia/gaia.log`, or the path in `GAIA_AGENT_LOG`); `--debug` also shows them
-on stderr.
+**Output:** with `--query` the answer goes to stdout; progress, warnings and
+errors go to stderr, so `gaia chat -q "…" > answer.txt` captures just the answer.
+
+**Approvals:** a tool that changes something asks you first, in both modes. Where
+nobody can answer, as in a script, `--query` refuses the tool and exits `1`
+unless you pass `--dangerously-skip-permissions`.
+
+Some options belong to one agent only. Using one with the other is a usage error
+(exit `2`) that names the agent that has it, never an option dropped quietly.
 
 **Options:**
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `--query, -q` | string | - | Single query to execute |
+| `--harness` | `gaiacpp`\|`gaiapy` | `gaiacpp` | The agent program: the native agent, or the Python agent |
 | `--agent` | string | flagship | Run a registered agent instead, such as a custom agent in `~/.gaia/agents/<id>/`. Ids come from `gaia agent status`. The agent keeps its own default model; only an explicit `--model` overrides it, and `default_model` from config does not. An unknown id exits `2` and lists the registered ids. The flagship-only flags (`--index`, `--watch`, `--chunk-size`, `--max-chunks`, `--max-indexed-files`, `--max-total-chunks`, `--mcp-tool-limit`, `--allowed-paths`, `--no-learned-skills`, `--ui`) are rejected with it. See [Custom agents](/guides/custom-agent#running-it-from-the-cli) |
 | `--model` | string | auto-selected by agent | Override the model the GAIA agent uses (`None` means let the agent pick; see `GaiaAgentConfig.model_id`). Falls back to `default_model` from config — see [Configuration](#configuration) |
-| `--index, -i` | path(s) | - | PDF document(s) to index for RAG |
-| `--watch, -w` | path(s) | - | Directories to monitor for new documents |
-| `--chunk-size` | integer | 500 | Document chunk size for RAG |
-| `--max-chunks` | integer | 3 | Maximum chunks to retrieve for RAG |
-| `--max-indexed-files` | integer | 100 | Maximum number of files to keep indexed. Evicts least-recently-accessed files when LRU eviction is enabled; rejects new files when disabled. |
-| `--max-total-chunks` | integer | 10000 | Maximum total chunks across all indexed files. Same eviction behavior as `--max-indexed-files`. |
-| `--device` | `cpu`\|`gpu`\|`npu` | gpu | Inference device — selects the model and backend for this session |
-| `--mcp-tool-limit` | integer | 50 | Maximum MCP tools to register. Larger tool sets bloat the system prompt and degrade small-model tool-calling accuracy — keep as low as your workflow allows |
-| `--allowed-paths` | path(s) | - | Restrict RAG/file tools to these directories (security sandbox) |
+| `--index, -i` | path(s) | - | Documents, or folders of them, to index before the first question. They are opened for reading only |
+| `--watch, -w` | path(s) | - | Folders to index, keeping up with files added or changed while the chat runs |
+| `--chunk-size` | integer | 500 | Python agent only. Document chunk size for RAG |
+| `--max-chunks` | integer | 3 | Python agent only. Maximum chunks to retrieve for RAG |
+| `--max-indexed-files` | integer | 100 | Python agent only. Maximum number of files to keep indexed. Evicts least-recently-accessed files when LRU eviction is enabled; rejects new files when disabled. |
+| `--max-total-chunks` | integer | 10000 | Python agent only. Maximum total chunks across all indexed files. Same eviction behavior as `--max-indexed-files`. |
+| `--device` | `cpu`\|`gpu`\|`npu` | gpu | Inference device — selects the model for this session, unless `--model` names one. `cpu` works on the Python agent only |
+| `--mcp-tool-limit` | integer | 50 | Python agent only. Maximum MCP tools to register. Larger tool sets bloat the system prompt and degrade small-model tool-calling accuracy — keep as low as your workflow allows |
+| `--allowed-paths`, `--allow-dir` | path(s) | current folder | Folders the agent may work in. `gaiacpp` adds them to the current folder; the Python agent run from source uses them in its place |
+| `--dangerously-skip-permissions` | flag | false | `gaiacpp` only. Run tools that ask first without asking |
+| `--full-access` | flag | false | `gaiacpp` only. The same, and the tools may reach any folder and run any command |
 | `--no-learned-skills` | flag | false | Run with no learned skill changes applied. Skills compose exactly as authored, so the prompt is byte-identical to a build with no overlay. Not supported with `--ui` |
-| `--stats`, `--show-stats` | flag | false | Show performance statistics |
-| `--stream` | flag | false | Enable streaming responses |
-| `--show-prompts` | flag | false | Display prompts sent to LLM |
-| `--debug` | flag | false | Enable debug output, including INFO diagnostics on stderr |
-| `--list-tools` | flag | false | List available tools and exit |
+| `--stats`, `--show-stats` | flag | false | Python agent only. Show performance statistics |
+| `--stream` | flag | false | Enable streaming responses. `gaiacpp` always streams |
+| `--show-prompts` | flag | false | Python agent only. Display prompts sent to LLM |
+| `--debug` | flag | false | Enable debug output on stderr |
+| `--list-tools` | flag | false | Python agent only. List available tools and exit |
 | `--ui` | flag | false | Launch the Chat Web UI (browser-based interface on port 4200) |
 | `--ui-port` | integer | 4200 | Port for the Agent UI server (used with `--ui`) |
 | `--ui-dist` | path | - | Serve an alternative prebuilt Agent UI bundle (e.g., a PR preview) instead of the one shipped in the package |
@@ -1297,15 +1304,12 @@ gaia chat --index report.pdf --query "Summarize the report"
 ```
 
 ```bash Watch Folder
-# Auto-index every PDF in a folder, and any new ones dropped in later
+# Auto-index every supported document in a folder, and any new ones dropped in later
 gaia chat --watch ./docs
 ```
 
-```bash Custom Settings
-gaia chat \
-  --model Qwen4-35B-A3B-GGUF \
-  --stream \
-  --show-stats
+```bash Choose the Model
+gaia chat --model Qwen4-35B-A3B-GGUF
 ```
 
 ```bash Web UI (preferred)
@@ -1327,14 +1331,17 @@ During a chat session, use these special commands:
 
 | Command | Description |
 |---------|-------------|
-| `/clear` | Clear conversation history |
-| `/history` | Show conversation history |
-| `/system` | Show current system prompt configuration |
-| `/model` | Show current model information |
-| `/prompt` | Show complete formatted prompt sent to LLM |
-| `/stats` | Show performance statistics (tokens/sec, latency, token counts) |
+| `/index <path>` | Index a document, or a folder of them |
+| `/watch <folder>` | Index a folder and keep up with its changes |
+| `/documents` | List the indexed documents |
+| `/history` | List saved conversations |
+| `/resume <id>` | Carry on a saved conversation |
+| `/clear` | Save this conversation and start a new one |
+| `/model [id]` | Show or change the model |
 | `/help` | Show available commands |
-| `quit`, `exit`, `bye` | End the chat session |
+| `/exit` | Save and leave |
+
+The Python agent (`--harness gaiapy`) has [its own commands](/guides/chat#the-python-agents-commands).
 
 ### Prompt Command
 
@@ -1491,7 +1498,7 @@ gaia slack stop
 | `setup` | `--no-browser` | false | Print the pre-filled create-app URL instead of opening a browser. |
 | `setup` | `--print-url` | false | Print only the create-app URL and exit, for a caller running its own prompts (the TUI's setup panel). |
 | `start` | `--allowed-users` (required) | – | The one Slack member ID allowed to use the agent. Starting with none, or with more than one, is refused. |
-| `start` | `--agent-command` | `gaia-agent` | Command that starts the agent child. |
+| `start` | `--agent-command` | the agent chosen in GAIA (`flagship_agent`) | Command that starts the agent child. |
 | `start` | `--deny-gated-tools` | false | Refuse every tool that would ask for approval, instead of offering buttons. |
 | `start` | `--upload-root` | your home directory | Directory a written file may be uploaded from. Repeatable. |
 | `start` | `--background` | false | Record a PID file so `gaia slack stop` can find the process. |
@@ -1526,7 +1533,7 @@ gaia discord always-allowed
 | `gaia discord start` | `--detach` | false | Run as its own process that outlives the caller, and print JSON status once it reports in. Without it, runs in the foreground. |
 | `gaia discord start` / `gaia discord restart` | `--model` | the agent's default | Chat model the agent answers with. Remembered. |
 | `gaia discord start` / `gaia discord restart` | `--take-over` | false | Answer from this PC even when another PC holds this bot's lease. |
-| `gaia discord start` | `--agent-command` | the installed `gaia-agent` | Command that starts the agent child. Remembered. |
+| `gaia discord start` | `--agent-command` | the agent chosen in GAIA (`flagship_agent`) | Command that starts the agent child. Remembered. |
 | `gaia discord start` | `--deny-gated-tools`, `--upload-root` | –, home | Foreground only: refuse every gated tool; directories a file may be sent back from. |
 | `gaia discord stop` | – | – | Ask the bridge to stop, then end it and its agent if it doesn't. |
 | `gaia discord pair` | – | – | Forget the paired account and show a new code. Refused if the bridge won't stop. |

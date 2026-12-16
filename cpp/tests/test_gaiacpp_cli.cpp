@@ -4,6 +4,7 @@
 // Runs the built gaiacpp program against a mock model server and checks what
 // `-p --output-format json` prints and what GAIA_TURN_LOG records.
 
+#include <cmath>
 #include <gtest/gtest.h>
 
 #include <cctype>
@@ -566,6 +567,74 @@ TEST_F(GaiacppCli, NoWebRefusesAShellFetchAndTellsTheModelTheRule) {
     EXPECT_NE(bodies[1].find("Web access is off for this run, so GAIA didn't run"), std::string::npos)
         << "the command is refused, not run: " << bodies[1];
     EXPECT_EQ(bodies[1].find("Could not resolve host"), std::string::npos) << "curl ran";
+}
+
+// A document named on the command line is indexed before the first question, from outside the
+// working folder too, and may be read there but not changed.
+TEST_F(GaiacppCli, IndexedDocumentsAreReadyForTheFirstQuestionAndStayReadOnly) {
+    fs::create_directories(dir_ / "elsewhere");
+    std::ofstream(dir_ / "elsewhere" / "manual.md") << "# Manual\n\nThe torque limit is 42 newton metres.\n";
+    const std::string doc = (dir_ / "elsewhere" / "manual.md").generic_string();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("query_documents", R"({"query":"torque limit"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("file_read", json{{"path", doc}}.dump()), 110, 0, 5));
+    mock.pushResponse(withUsage(toolCall("file_write", json{{"path", doc}, {"content", "gone"}}.dump()), 120, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("42 newton metres."), 130, 0, 5));
+    const gaia::ProcessResult r =
+        run(mock, "", " --dangerously-skip-permissions --index \"" + doc + "\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("Indexed " + doc), std::string::npos) << r.stderr_output;
+    EXPECT_EQ(json::parse(r.stdout_output).value("result", ""), "42 newton metres.") << "stdout is the answer's alone";
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(bodies[0].find("manual.md"), std::string::npos) << "the model is not told of the document";
+    const auto lastResult = [](const std::string& body) {
+        return json::parse(body)["messages"].back()["content"].get<std::string>();
+    };
+    EXPECT_NE(lastResult(bodies[1]).find("42 newton metres"), std::string::npos) << lastResult(bodies[1]);
+    EXPECT_NE(lastResult(bodies[2]).find("42 newton metres"), std::string::npos) << lastResult(bodies[2]);
+    std::ifstream kept(dir_ / "elsewhere" / "manual.md");
+    const std::string text((std::istreambuf_iterator<char>(kept)), std::istreambuf_iterator<char>());
+    EXPECT_NE(text.find("torque"), std::string::npos) << "a document named for reading was changed";
+}
+
+TEST_F(GaiacppCli, AWatchedFolderIsIndexedAndAnUnreadableDocumentStopsTheRun) {
+    fs::create_directories(dir_ / "papers");
+    std::ofstream(dir_ / "papers" / "one.md") << "The first paper is about herons.\n";
+    const std::string folder = (dir_ / "papers").generic_string();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("query_documents", R"({"query":"herons"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Herons."), 110, 0, 5));
+    const gaia::ProcessResult r = run(mock, "", " --watch \"" + folder + "\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("(1 file indexed)"), std::string::npos) << r.stderr_output;
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_NE(mock.receivedBodies()[1].find("about herons"), std::string::npos);
+
+    std::ofstream(dir_ / "broken.pdf") << "not a pdf";
+    const gaia::ProcessResult bad = run(mock, "", " --index \"" + (dir_ / "broken.pdf").generic_string() + "\"");
+    EXPECT_EQ(bad.exitCode, 1) << bad.stderr_output;
+    EXPECT_EQ(mock.receivedBodies().size(), 2u) << "the model was asked about a document that was never indexed";
+}
+
+TEST_F(GaiacppCli, AskingWithNoTerminalIsAUsageErrorNotAHang) {
+    bench::MockLlmServer mock;
+    const gaia::ProcessResult r = run(mock, "", " --ask");
+    EXPECT_EQ(r.exitCode, 2) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("needs a terminal"), std::string::npos) << r.stderr_output;
+    EXPECT_TRUE(mock.receivedBodies().empty());
+}
+
+TEST_F(GaiacppCli, IndexAndWatchMistakesAreUsageErrors) {
+    bench::MockLlmServer mock;
+    const std::string note = (dir_ / "work" / "note.txt").generic_string();
+    for (const std::string& args : {std::string(" --index no-such-file.pdf"), " --watch \"" + note + "\"",
+                                    " --no-documents --index \"" + note + "\""}) {
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 2) << args << r.stderr_output;
+    }
+    EXPECT_TRUE(mock.receivedBodies().empty());
 }
 
 TEST_F(GaiacppCli, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACall) {
@@ -1423,6 +1492,28 @@ TEST_F(GaiacppCli, ASchemaThatCantBeCheckedStopsBeforeTheModelIsAsked) {
         (dir_ / "work").string(), isolated());
     EXPECT_EQ(stdio.exitCode, 2) << stdio.stderr_output;
     EXPECT_NE(stdio.stderr_output.find("--json-schema goes with -p"), std::string::npos) << stdio.stderr_output;
+}
+
+TEST_F(GaiacppCli, TheSavedSessionFlagsGoWithStdioAndAListingNeedsItsTranscript) {
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string rest = " -m mock-model --base-url " + mock.baseUrl();
+    const auto run = [&](const std::string& args) {
+        return gaia::ProcessRunner::run(bin + args + rest, 30000, (dir_ / "work").string(), isolated());
+    };
+    const gaia::ProcessResult print = run(" -p hello --history-file " + (dir_ / "0123456789abcdef.sqlite3").string());
+    EXPECT_EQ(print.exitCode, 2) << print.stderr_output;
+    EXPECT_NE(print.stderr_output.find("--history-file and --session-kind go with --stdio"), std::string::npos)
+        << print.stderr_output;
+    const gaia::ProcessResult bare = run(" --stdio --session-kind chat");
+    EXPECT_EQ(bare.exitCode, 2) << bare.stderr_output;
+    EXPECT_NE(bare.stderr_output.find("--session-kind needs --history-file"), std::string::npos) << bare.stderr_output;
+    // A name a host could not list: said on the wire, where the host reads it.
+    const gaia::ProcessResult named = run(" --stdio --session-kind chat --history-file " + (dir_ / "notes.sqlite3").string());
+    EXPECT_EQ(named.exitCode, 1) << named.stderr_output;
+    EXPECT_NE(named.stdout_output.find("named <id>.sqlite3 with a hex id"), std::string::npos) << named.stdout_output;
+    EXPECT_EQ(mock.requestCount(), 0);
 }
 
 TEST_F(GaiacppCli, ContinueMatchesTheFolderHoweverItIsWrittenAndUsesTheFileName) {
@@ -2377,6 +2468,45 @@ TEST_F(GaiacppCli, EffortIsSentOnEveryRequestOnlyWhenOneIsGiven) {
         << "the variable beats the settings file";
 }
 
+// set_reasoning_effort changes the level for the rest of the turn, on a model that grades it.
+TEST_F(GaiacppCli, TheModelCanRaiseItsOwnEffortForTheRestOfTheTurn) {
+    std::string told;  // what the model was sent back after the call
+    const auto runWith = [this, &told](const std::string& model, const std::string& level, json* result) {
+        bench::MockLlmServer mock;
+        mock.setModelsList(R"({"data":[{"id":"gpt-oss-20b-GGUF","downloaded":true},
+                                        {"id":"mock-model","downloaded":true}]})");
+        mock.pushResponse(withUsage(toolCall("set_reasoning_effort", json{{"level", level}}.dump()), 100, 0, 5));
+        std::ofstream(dir_ / "work" / "f0.txt") << 0;
+        mock.pushResponse(withUsage(toolCall("file_read", json{{"path", "f0.txt"}}.dump()), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", " --no-final-check -m " + model);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        const json out = json::parse(r.stdout_output, nullptr, false);
+        if (!out.is_object() || !out.contains("tool_calls")) return std::vector<std::string>{"(no result)"};
+        for (const auto& call : out["tool_calls"]) {
+            if (call.value("name", "") == "set_reasoning_effort") *result = call;
+        }
+        std::vector<std::string> sent;
+        for (const auto& body : mock.receivedBodies()) {
+            const json j = json::parse(body);
+            sent.push_back(j.contains("reasoning_effort") ? j["reasoning_effort"].get<std::string>() : "(none)");
+        }
+        told = mock.receivedBodies().size() > 1 ? mock.receivedBodies()[1] : "";
+        return sent;
+    };
+    using Sent = std::vector<std::string>;
+    json call;
+    EXPECT_EQ(runWith("gpt-oss-20b-GGUF", "High", &call), (Sent{"(none)", "high", "high"})) << call.dump();
+    EXPECT_TRUE(call.value("ok", false)) << call.dump();
+
+    EXPECT_EQ(runWith("gpt-oss-20b-GGUF", "maximum", &call), (Sent{"(none)", "(none)", "(none)"}));
+    EXPECT_FALSE(call.value("ok", true)) << call.dump();
+    EXPECT_NE(told.find("unchanged (medium)"), std::string::npos) << told;
+
+    EXPECT_EQ(runWith("mock-model", "high", &call), (Sent{"(none)", "(none)", "(none)"}));
+    EXPECT_NE(told.find("has no reasoning-effort setting"), std::string::npos) << told;
+}
+
 TEST_F(GaiacppCli, ABadEffortIsRefusedBeforeAnyRequest) {
     bench::MockLlmServer mock;
     for (const auto& [args, env] : std::vector<std::pair<std::string, std::map<std::string, std::string>>>{
@@ -3102,22 +3232,62 @@ TEST_F(GaiacppCli, SkillsListIncludesBundledStarterSkillsOnCleanHome) {
 }
 #endif
 
-TEST_F(GaiacppCli, PrintModeResolvesExplicitHybridModel) {
-    bench::MockLlmServer mock;
-    mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("from hybrid")}}})}}.dump());
-    const fs::path cfg = dir_ / "gaia-config.json";
-    std::ofstream(cfg) << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
-    std::string bin = GAIACPP_BIN;
-    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
-    auto env = isolated();
-    env["GAIA_CONFIG_FILE"] = cfg.string();
-    const std::string cmd = bin + " -p hi -m hybrid --base-url " + mock.baseUrl() +
-                            " --native-tools always --output-format json --no-memory --no-skills --no-web";
-    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
-    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
-    EXPECT_EQ(json::parse(r.stdout_output)["result"], "from hybrid");
-    ASSERT_EQ(mock.receivedBodies().size(), 1u);
-    EXPECT_EQ(json::parse(mock.receivedBodies()[0]).value("model", ""), "amd.CustomCheap");
+// -p with "hybrid" asks the classifier about the prompt, then answers on the model it picks,
+// saying which on stderr and in the JSON's route.
+TEST_F(GaiacppCli, PrintModeRoutesAHybridRun) {
+    std::vector<std::string> lastBodies;
+    const auto run = [&](const json& label, const std::string& answer, json& out, std::string& err) {
+        bench::MockLlmServer mock;
+        mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","downloaded":true},
+            {"id":"amd.Strong","recipe":"cloud","labels":["cloud","chat"]}]})");
+        mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer(label.dump())}}})}}.dump());
+        mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer(answer)}}})}}.dump());
+        const fs::path cfg = dir_ / "gaia-config.json";
+        std::ofstream(cfg) << json{{"hybrid_cheap_model", "Qwen4-35B-A3B-GGUF"},
+                                   {"hybrid_strong_model", "amd.Strong"},
+                                   {"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "low"}}}}
+                                  .dump();
+        std::string bin = GAIACPP_BIN;
+        if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+        auto env = isolated();
+        env["GAIA_CONFIG_FILE"] = cfg.string();
+        const std::string cmd = bin + " -p hi -m hybrid --base-url " + mock.baseUrl() +
+                                " --native-tools always --output-format json --no-memory --no-skills --no-web";
+        const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        out = json::parse(r.stdout_output);
+        err = r.stderr_output;
+        std::vector<std::string> models;
+        lastBodies = mock.receivedBodies();
+        for (const auto& body : lastBodies) models.push_back(json::parse(body).value("model", ""));
+        return models;
+    };
+    json out;
+    std::string err;
+    auto models = run({{"kind", "write_prose"}, {"difficulty", 1}, {"stakes", "low"}}, "from cheap", out, err);
+    EXPECT_EQ(out["result"], "from cheap");
+    EXPECT_EQ(models, (std::vector<std::string>{"Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-GGUF"}));
+    EXPECT_EQ(out["model"], "Qwen4-35B-A3B-GGUF");
+    EXPECT_EQ(json::parse(lastBodies.back()).value("reasoning_effort", ""), "low") << "the cheap model's own level";
+    EXPECT_EQ(out["route"].value("kind", ""), "write_prose");
+    EXPECT_NE(err.find("hybrid runs this turn on Qwen4-35B-A3B-GGUF (write_prose, difficulty 1, low stakes)"),
+              std::string::npos)
+        << err;
+
+    models = run({{"kind", "change_code"}, {"difficulty", 5}, {"stakes", "high"}}, "from strong", out, err);
+    EXPECT_FALSE(json::parse(lastBodies.back()).contains("reasoning_effort"))
+        << "the strong model runs at its own thinking level, not the cheap model's: " << lastBodies.back();
+    EXPECT_EQ(out["result"], "from strong");
+    EXPECT_EQ(models, (std::vector<std::string>{"Qwen4-35B-A3B-GGUF", "amd.Strong"}));
+    EXPECT_EQ(out["route"].value("model", ""), "amd.Strong");
+
+    // A label that can't be read: strong, with the fix worded for the command line.
+    models = run({{"kind", "poetry"}}, "strong by default", out, err);
+    EXPECT_EQ(models.back(), "amd.Strong");
+    EXPECT_FALSE(out["route"].value("classified", true));
+    EXPECT_NE(err.find("`gaia config set hybrid_classifier_model <model id>`"), std::string::npos) << err;
+    EXPECT_EQ(out["route"].value("fix", "").find("config.json in your GAIA folder"), std::string::npos)
+        << out["route"].dump();
 }
 
 // Opening a link, rewriting or deleting a memory, and running git in a repository whose settings name a
@@ -3204,4 +3374,53 @@ TEST_F(GaiacppCli, AHeadlessRunChangesAMemoryTheUserAskedToChange) {
     const std::string unasked = reply("Tell me a joke", "forget", {{"id", "mem-0001"}}, 1);
     EXPECT_NE(unasked.find("nobody could give it"), std::string::npos) << "an unasked forget ran: " << unasked;
     EXPECT_EQ(unasked.find("No memory with id"), std::string::npos) << "an unasked forget ran: " << unasked;
+}
+
+TEST_F(GaiacppCli, ASkillThatShipsWithGaiaIsLoadedForAMatchingRequestOnlyWhenAskedFor) {
+#ifndef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+    GTEST_SKIP() << "this gaiacpp build carries no starter skills";
+#else
+    const auto summarizeLeaning = [](const std::string& text) -> std::vector<float> {
+        if (text.rfind("task: classification", 0) == 0) return {1.0f, 0.0f};
+        const double score = text.find("Summarize a document, meeting transcript") != std::string::npos ? 0.62 : 0.12;
+        return {static_cast<float>(score), static_cast<float>(std::sqrt(1.0 - score * score))};
+    };
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const auto userMessage = [](const std::string& requestBody) {
+        std::string text;
+        const json body = json::parse(requestBody);
+        for (const auto& m : body["messages"]) {
+            if (m.value("role", "") == "user") text = m["content"].is_string() ? m["content"].get<std::string>() : m["content"].dump();
+        }
+        return text;
+    };
+    for (const bool asked : {false, true}) {
+        bench::MockLlmServer mock;
+        mock.setEmbeddings(summarizeLeaning);
+        mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("Done.")}}})}}.dump());
+        const std::string cmd = bin + " -p \"Summarize note.txt for me\" -m mock-model --base-url " + mock.baseUrl() +
+                                " --native-tools always --output-format json --no-memory --no-web --no-final-check"
+                                " --embedding-model user.embeddinggemma-300m-GGUF";
+        std::map<std::string, std::string> env = isolated();
+        env["GAIA_SKILL_AUTOLOAD"] = asked ? "1" : "0";
+        const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 1u);
+        const std::string sent = userMessage(bodies[0]);
+        const std::string system = json::parse(bodies[0])["messages"][0]["content"];
+        SCOPED_TRACE(asked ? "auto-load asked for" : "suggestions only");
+        const bool inPrompt = system.find("==== SKILL: summarize (loaded) ====") != std::string::npos;
+        if (asked) {
+            EXPECT_TRUE(inPrompt);
+            EXPECT_NE(sent.find("Loaded summarize because it matches this request"), std::string::npos) << sent;
+            EXPECT_EQ(sent.find("Skill hint"), std::string::npos) << sent;
+        } else {
+            EXPECT_NE(sent.find("call load_skill('summarize') before you start"), std::string::npos) << sent;
+            EXPECT_EQ(sent.find("Loaded summarize"), std::string::npos) << sent;
+            EXPECT_FALSE(inPrompt);
+        }
+    }
+#endif
 }

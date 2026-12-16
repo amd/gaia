@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <string>
 #include <thread>
 
@@ -200,6 +201,72 @@ ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cance
                              "waiting for is slow, stuck, or never going to happen; tell the user which. A single "
                              "wait is capped at " + std::to_string(kWaitMaxTimeout) + "s."}};
         return out;
+    };
+    return info;
+}
+
+ToolInfo sleepTool(std::function<bool()> cancelled) {
+    ToolInfo info;
+    info.name = "sleep";
+    info.description =
+        "Wait before continuing: until a rate limit resets, or because the user asked you to wait. To wait for "
+        "something to become ready, use wait_for_condition instead.";
+    info.parameters = {
+        {"seconds", ToolParamType::NUMBER, true,
+         "How long to wait, more than 0 and at most 300. For longer, tell the user when to retry; don't chain "
+         "sleeps."},
+        {"reason", ToolParamType::STRING, false, "What you are waiting for."},
+    };
+    info.policy = ToolPolicy::ALLOW;
+    info.onDemand = true;
+    info.callback = [cancelled = std::move(cancelled)](const json& args) -> json {
+        const auto given = args.find("seconds");
+        const bool isNumber = given != args.end() && given->is_number();
+        const double seconds = isNumber ? given->get<double>() : 0.0;
+        const std::string shown = given == args.end() ? std::string("nothing") : given->dump();
+        const std::string limit = std::to_string(static_cast<int>(kSleepMaxSeconds));
+        if (!isNumber || !std::isfinite(seconds) || seconds <= 0) {
+            return refusal("sleep needs seconds greater than 0 and at most " + limit + "; got " + shown +
+                           ", so nothing was waited. If what you were waiting for is already due, continue without "
+                           "sleeping.");
+        }
+        if (seconds > kSleepMaxSeconds) {
+            return refusal("sleep waits at most " + limit + " seconds; got " + shown +
+                           ", so nothing was waited. That is too long to wait in this turn, so do not chain sleep "
+                           "calls. Tell the user what you are waiting for and when to retry, then end your turn.");
+        }
+        const std::string reason = args.value("reason", "");
+        const auto start = Clock::now();
+        const auto deadline = start + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds));
+        bool stopped = false;
+        for (;;) {
+            if (cancelled && cancelled()) {
+                stopped = true;
+                break;
+            }
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            if (left <= 0) break;
+            // In short steps, so Stop lands within a moment.
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::min<long long>(250, left)));
+        }
+        const double slept = std::chrono::duration<double>(Clock::now() - start).count();
+        if (stopped) {
+            return {{"status", "cancelled"},
+                    {"cancelled", true},
+                    {"slept_seconds", slept},
+                    {"requested_seconds", seconds},
+                    {"reason", reason},
+                    {"message", "The wait was stopped early because a stop was requested."}};
+        }
+        json done = {{"status", "success"}, {"slept_seconds", slept}, {"reason", reason}};
+        // The turn's time limit cut the wait: say so, or the model retries as if it had all passed.
+        const auto wanted = args.find("requested_seconds");
+        if (wanted != args.end() && wanted->is_number() && wanted->get<double>() > seconds) {
+            done["requested_seconds"] = wanted->get<double>();
+            done["message"] = "Slept less than asked: this turn is almost out of time. What you were waiting for "
+                              "may not be ready yet.";
+        }
+        return done;
     };
     return info;
 }

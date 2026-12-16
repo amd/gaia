@@ -253,11 +253,11 @@ def test_an_agent_that_cant_take_it_is_refused_by_name(
     monkeypatch.setattr(
         session_environment,
         "workspace_refusal",
-        lambda agent: "Workspace access isn't available for the native (C++) GAIA agent yet.",
+        lambda agent: "The installed GAIA agent is too old for Workspace access.",
     )
     resp = client.put(f"/api/chat/permissions/{sid}", json={"mode": "workspace"})
     assert resp.status_code == 409
-    assert "native (C++)" in resp.json()["detail"]
+    assert "too old" in resp.json()["detail"]
     assert session_permissions.for_session(sid).mode == session_permissions.MODE_ASK
 
 
@@ -337,7 +337,8 @@ def test_a_folder_added_mid_run_that_cant_reach_it_waits_for_the_next(
     [
         ("2.35", False, None),
         ("2.34", False, "too old"),
-        ("2.27", True, "native (C++)"),
+        ("2.35", True, None),  # the native agent takes it since 2.35
+        ("2.34", True, "too old"),
     ],
 )
 def test_the_refusal_names_why_the_agent_cant_take_it(
@@ -352,3 +353,41 @@ def test_the_refusal_names_why_the_agent_cant_take_it(
         assert refusal is None
     else:
         assert expected in refusal
+
+
+class TestCommandsAsk:
+    """Why Workspace mode's commands still ask, as the chat's agent runs them."""
+
+    @pytest.fixture(autouse=True)
+    def _sandbox(self, monkeypatch):
+        from gaia.agents.base import workspace_sandbox
+
+        monkeypatch.setattr(workspace_sandbox, "unavailable_code", lambda: None)
+        monkeypatch.delenv("GAIA_TOOLHOST_PYTHON", raising=False)
+
+    def test_the_python_agent_runs_them_in_the_sandbox(self, monkeypatch):
+        monkeypatch.setattr(helpers, "_native_flagship_chosen", lambda: False)
+        assert session_environment.commands_ask() is None
+
+    def test_the_native_agent_with_a_tool_host_does_too(self, monkeypatch):
+        from gaia.gaiacpp_client import _binary
+
+        monkeypatch.setattr(helpers, "_native_flagship_chosen", lambda: True)
+        monkeypatch.setattr(_binary, "toolhost_python", lambda: "/usr/bin/python3")
+        assert session_environment.commands_ask() is None
+
+    def test_the_native_agent_without_one_asks_and_says_why(self, monkeypatch):
+        from gaia.gaiacpp_client import _binary
+
+        monkeypatch.setattr(helpers, "_native_flagship_chosen", lambda: True)
+        monkeypatch.setattr(_binary, "toolhost_python", lambda: None)
+        assert session_environment.commands_ask() == "no_toolhost"
+        monkeypatch.setenv("GAIA_TOOLHOST_PYTHON", "/opt/py/bin/python")
+        assert session_environment.commands_ask() is None
+
+    def test_a_pc_without_a_sandbox_says_so_first(self, monkeypatch):
+        from gaia.agents.base import workspace_sandbox
+
+        monkeypatch.setattr(workspace_sandbox, "unavailable_code", lambda: "blocked")
+        monkeypatch.setattr(helpers, "_native_flagship_chosen", lambda: True)
+        assert session_environment.commands_ask() == "blocked"

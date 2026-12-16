@@ -1,0 +1,96 @@
+---
+title: "gaiacpp Client"
+description: "Run the GAIA agent from Python: one-shot runs and long-lived sessions on gaiacpp, with approvals, cancel and timeouts."
+---
+
+<Info>
+  **Source Code:** [`src/gaia/gaiacpp_client/`](https://github.com/amd/gaia/blob/main/src/gaia/gaiacpp_client/) ·
+  **Protocol:** [gaiacpp wire protocols](/spec/gaiacpp-wire-protocol)
+</Info>
+
+The GAIA agent is a native program, `gaiacpp`. This client starts it and talks to
+it; it holds no agent of its own. The `gaiapy` package re-exports the same names,
+so `from gaiapy import Session, run` works too.
+
+## One task
+
+```python
+from gaia.gaiacpp_client import run
+
+result = run("How many CSV files are in this folder?", cwd="data", timeout=300)
+if result.ok:
+    print(result.answer)
+else:
+    print(result.status, result.error_kind, result.answer)
+```
+
+`run` starts `gaiacpp -p`, waits, and returns a `RunResult`:
+
+| Field | Meaning |
+|---|---|
+| `ok` | True when the run ended with an answer |
+| `answer` | The answer, or the reason there is none |
+| `status` | `success`, `incomplete`, `error` or `cancelled` |
+| `error_kind` | Why it failed, to branch on: `model_unreachable`, `model_missing`, `refused`, … |
+| `record` | gaiacpp's whole [result record](/spec/gaiacpp-wire-protocol#headless-p): steps, tokens, tool calls |
+
+A failed run is a result, not an exception. Nobody is there to approve anything,
+so a tool that needs approval is refused and the run says so.
+
+## A conversation
+
+```python
+from gaia.gaiacpp_client import Session
+
+def approve(event):
+    print("The agent wants to:", event["summary"])
+    return "allow"          # or "deny", or "always"
+
+with Session(cwd="project", on_confirmation=approve) as agent:
+    print(agent.info["model_id"])
+    print(agent.ask("Write hello.txt containing the word hello").answer)
+    print(agent.ask("Now read it back to me").answer)
+```
+
+A `Session` keeps one `gaiacpp --stdio` running, so the agent remembers the
+conversation from one `ask` to the next.
+
+- **Approvals.** Each approval is passed to `on_confirmation`. With no handler,
+  every approval is denied.
+- **Live events.** `agent.stream(text)` yields each
+  [event](/spec/gaiacpp-wire-protocol#output) as it arrives; the last is `final`
+  or `error`.
+- **Stopping.** `agent.cancel()` stops the running turn. A turn that runs past its
+  `timeout` is cancelled and raises `GaiacppTimeoutError`; the session stays usable.
+- **Starting over.** `agent.clear_history()` forgets the conversation.
+
+## Options
+
+Both `run` and `Session` take:
+
+| Argument | Meaning |
+|---|---|
+| `model` | The model id. Default: the one GAIA is set to use |
+| `base_url` | The model server. Default: GAIA's own |
+| `cwd` | The folder the agent works in |
+| `args` | Any other [gaiacpp switch](/cpp/gaiacpp-reference), for example `["--no-web", "--max-steps", "20"]` |
+| `env` | Extra environment variables for gaiacpp |
+| `binary` | The path of a gaiacpp to run instead of the installed one |
+
+## Errors
+
+| Exception | When |
+|---|---|
+| `GaiacppNotFoundError` | No gaiacpp is installed. The message says where it looked |
+| `GaiacppTimeoutError` | A run or turn outlived its `timeout` |
+| `GaiacppExitedError` | gaiacpp ended early; `.stderr` holds its last lines |
+| `GaiacppProtocolError` | gaiacpp wrote something that is not its protocol |
+
+All four are `GaiacppError`. The client never runs another program in gaiacpp's
+place.
+
+## Finding gaiacpp
+
+The client looks where the GAIA apps look: the path in `GAIA_GAIACPP_PATH`, then
+the copy GAIA installed. Installing GAIA from [amd-gaia.ai](https://amd-gaia.ai)
+puts one there. To use a build of your own, see [gaiacpp setup](/cpp/setup).

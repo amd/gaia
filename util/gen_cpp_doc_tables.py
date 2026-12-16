@@ -88,6 +88,11 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_AGENT_MAX_STEPS": EnvVar(
         "-", "Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set"
     ),
+    "GAIA_AGENT_SURFACE": EnvVar(
+        "`tui`",
+        "The front-end `--stdio` serves, so answers about the GAIA app fit it: `agent_ui`, "
+        "`cli`, `messaging` or `tui`. The Slack and Discord bridges set `messaging`",
+    ),
     "GAIA_ALLOWED_PATHS": EnvVar(
         "-",
         "Narrows every folder the tools may use to these absolute paths (`;`-separated "
@@ -184,6 +189,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "on",
         "`on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run",
     ),
+    "GAIA_HISTORY_FILE": EnvVar(
+        "unset",
+        "The SQLite file a `--stdio` session keeps its conversation in, when "
+        "`--history-file` is not passed",
+    ),
     "GAIA_HUB_URL": EnvVar(
         "`https://hub.amd-gaia.ai`", "Skill hub for `skills install`"
     ),
@@ -232,9 +242,30 @@ ENV_VARS: dict[str, EnvVar] = {
         "`1` under `-p`",
         "`0` stops a `-p` run sending a reply's reasoning back within the turn",
     ),
+    "GAIA_SESSION_KIND": EnvVar(
+        "unset",
+        "Keeps a listing beside the history file so a host can show and reopen the "
+        "`--stdio` session, when `--session-kind` is not passed",
+    ),
     "GAIA_SHELL_STATE": EnvVar(
         "-",
         "Not a setting: a `ShellSession` never carries it from one command to the next",
+    ),
+    "GAIA_SKILL_AUTOLOAD": EnvVar(
+        "off",
+        "`1` loads a built-in skill that clearly fits the request before the turn, "
+        "instead of only naming it; `0` keeps it off",
+    ),
+    "GAIA_SKILL_AUTOLOAD_MARGIN": EnvVar(
+        "`0.03`", "How far a skill must lead the rest to load before the turn"
+    ),
+    "GAIA_SKILL_AUTOLOAD_TAU": EnvVar(
+        "`0.40`", "Lowest score a skill loads before the turn at"
+    ),
+    "GAIA_SKILL_SUGGEST": EnvVar(
+        "on",
+        "`0` stops naming the skill that fits each request. Hints need an "
+        "embedding model (`--embedding-model`)",
     ),
     "GAIA_STEP_LOG": EnvVar(
         "-",
@@ -242,6 +273,14 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_STREAMING": EnvVar(
         "off", "`1` streams replies; the default for `AgentConfig::streaming`"
+    ),
+    "GAIA_TOOLHOST_PYTHON": EnvVar(
+        "-",
+        "Python with GAIA installed that runs GAIA's Python tool host "
+        "(`-I -X utf8 -m gaia.toolhost`, so `PYTHONPATH` is ignored): a loaded "
+        "skill's own tools, `run_python`, the live browser, the workspace sandbox "
+        "and memory upkeep. `gaia-agent` works too, as it runs that command line "
+        "as Python does. The Python client, GAIA's daemon and the terminal app set it",
     ),
     "GAIA_TAVILY_SEARCH_URL": EnvVar(
         "`https://api.tavily.com/search`",

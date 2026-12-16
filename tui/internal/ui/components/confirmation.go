@@ -135,6 +135,7 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"update_gaia_md":      RiskWrite,
 	"install_skill":       RiskWrite,
 	"remove_skill":        RiskWrite,
+	"capture_skill":       RiskWrite,
 	// Erases every memory and past conversation; nothing brings them back.
 	"forget_everything": RiskDestructive,
 	// Private data on screen or clipboard, or a page in the user's own browser.
@@ -142,6 +143,8 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"list_windows":         RiskRead,
 	"write_clipboard":      RiskWrite,
 	"open_url":             RiskWrite,
+	"download_file":        RiskWrite,
+	"dump_document":        RiskWrite,
 	"search_documentation": RiskExecute,
 	// gaiacpp's names for its gated tools.
 	"bash_execute":      RiskDestructive,
@@ -166,6 +169,19 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"allow_path_access": RiskAccess,
 	// Not a tool: the agent asking whether to read this folder's CLAUDE.md, AGENTS.md and skills.
 	"trust_project_folder": RiskWrite,
+
+	"generate_music":        RiskWrite,
+	"generate_sound_effect": RiskWrite,
+
+	// The live browser: each asks only when acting could change something, or a sign-in is used.
+	"browser_open":     RiskWrite,
+	"browser_click":    RiskWrite,
+	"browser_type":     RiskWrite,
+	"browser_login":    RiskWrite,
+	"browser_back":     RiskRead,
+	"browser_snapshot": RiskRead,
+	"browser_find":     RiskRead,
+	"browser_sessions": RiskRead,
 }
 
 // actionTitles is the question the prompt asks, in words. The tool name is the
@@ -187,12 +203,25 @@ var actionTitles = map[string]string{
 	"update_gaia_md":       "Update GAIA.md?",
 	"install_skill":        "Install this skill?",
 	"install_cli":          "Install this command line tool?",
+	"sign_in_cli":          "Sign in to this command line tool?",
 	"remove_skill":         "Remove this skill?",
+	"capture_skill":        "Add this skill?",
+	"browser_open":         "Open this page in the browser?",
+	"browser_click":        "Click this on the page?",
+	"browser_type":         "Type this on the page?",
+	"browser_login":        "Sign in to this site?",
+	"browser_back":         "Go back a page?",
+	"browser_snapshot":     "Read this page?",
+	"browser_find":         "Search this page?",
+	"browser_sessions":     "List your saved sign-ins?",
 	"forget_everything":    "Erase all of GAIA's memory?",
 	"read_clipboard":       "Read your clipboard?",
 	"write_clipboard":      "Replace your clipboard?",
 	"list_windows":         "List your open windows?",
+	"notify_desktop":       "Show this desktop notification?",
 	"open_url":             "Open this page in your browser?",
+	"download_file":        "Download this file?",
+	"dump_document":        "Save this document's text as a file?",
 	"search_documentation": "Search documentation online?",
 	"allow_path_access":    "Allow access to this location?",
 	"trust_project_folder": "Trust this folder's instructions and skills?",
@@ -203,6 +232,9 @@ var actionTitles = map[string]string{
 	"forward_message":      "Forward this email?",
 	"discard_draft":        "Delete this draft?",
 	"update_draft":         "Change this draft?",
+
+	"generate_music":        "Create this music?",
+	"generate_sound_effect": "Create this sound effect?",
 
 	// gaiacpp's names for its gated tools.
 	"bash_execute":      "Run this command?",

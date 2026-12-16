@@ -69,6 +69,10 @@ std::filesystem::path gaiaLemonadeDir();
 /// GAIA's config.json: GAIA_CONFIG_FILE, then GAIA_CONFIG_DIR, then GAIA_HOME, then ~/.gaia.
 std::filesystem::path gaiaConfigFile();
 
+/// The settings object in GAIA's config.json at `path`; {} when there is no file. Throws, naming
+/// the file, when it can't be read or isn't a JSON object.
+json readGaiaSettings(const std::filesystem::path& path);
+
 /// Whether a long chat's older turns are summarized instead of dropped, as the Python
 /// agent decides it: GAIA_HISTORY_COMPACTION (on or off) wins, else `history_compaction`
 /// in GAIA's config.json, on by default. Throws on any other value, naming its source.
@@ -126,7 +130,7 @@ std::string resolveHybridModel(const std::string& modelId);
 /// (the model last picked in the TUI or Agent UI) and default_model, in `order`,
 /// then kGaiaFallbackModel. "hybrid" runs on hybrid_cheap_model; a Claude id is
 /// skipped, as gaiacpp has no Claude provider.
-std::string resolveGaiaModel(ModelOrder order = ModelOrder::LastPickFirst);
+std::string resolveGaiaModel(ModelOrder order = ModelOrder::LastPickFirst, bool* pickedHybrid = nullptr);
 
 /// Fireworks' model when --provider fireworks names none: the first of GAIA's
 /// recommended cloud models (gaia.llm.recommended_models, tui/internal/lemonade/cloud.go).

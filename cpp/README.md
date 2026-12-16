@@ -196,6 +196,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `FIREWORKS_API_KEY` | gaiacpp | - | Key for `--provider fireworks` |
 | `GAIACPP_CONFIG` | library, gaiacpp | `%APPDATA%\gaiacpp\config.json`, else `~/.config/gaiacpp/config.json` | gaiacpp's settings file. The file tools refuse to write it |
 | `GAIA_AGENT_MAX_STEPS` | gaiacpp | - | Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set |
+| `GAIA_AGENT_SURFACE` | gaiacpp | `tui` | The front-end `--stdio` serves, so answers about the GAIA app fit it: `agent_ui`, `cli`, `messaging` or `tui`. The Slack and Discord bridges set `messaging` |
 | `GAIA_ALLOWED_PATHS` | library | - | Narrows every folder the tools may use to these absolute paths (`;`-separated on Windows, `:` elsewhere). A path outside is refused without an approval card. Set but empty, a relative or missing entry, or full access beside it (`--full-access`, `--yolo`, `"yolo": true`) stops gaiacpp at start; a sidecar run asking for `full_access` gets a 422. `--stdio`'s full access, which keeps the folders, is allowed |
 | `GAIA_API_KEY` | library, gaiacpp | - | Endpoint key when neither `AgentConfig::apiKey` nor `apiKeyEnv` names one |
 | `GAIA_AUTO_APPROVE_TOOLS` | gaiacpp | off | `1`, `true`, `yes` or `on` runs gated tools without asking, except installs, learned-skill changes, folders outside the allowed ones and shell commands that change anything |
@@ -218,6 +219,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_GAIA_SIDECAR_TOKEN` | gaiacpp | - | Set by the GAIA daemon: the token that starts the sidecar |
 | `GAIA_GAIA_SIDECAR_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon: a file holding the sidecar token |
 | `GAIA_HISTORY_COMPACTION` | library | on | `on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run |
+| `GAIA_HISTORY_FILE` | gaiacpp | unset | The SQLite file a `--stdio` session keeps its conversation in, when `--history-file` is not passed |
 | `GAIA_HOME` | library, gaiacpp | `~/.gaia` | GAIA's data folder: memory, sessions, skills, automations |
 | `GAIA_HOST_CUSTODY_SECRET` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_HOST_KEYCHAIN_SECRET_FILE` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it: it deletes the file at start and removes the variable from its shells' environment |
@@ -237,11 +239,17 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_REASONING_BUDGET` | library, gaiacpp | gaiacpp `-p` `16384`, otherwise `0` (none) | Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget` |
 | `GAIA_REASONING_EFFORT` | library, gaiacpp | - | Sent as `reasoning_effort` with every request, as `--effort` |
 | `GAIA_RESEND_REASONING` | gaiacpp | `1` under `-p` | `0` stops a `-p` run sending a reply's reasoning back within the turn |
+| `GAIA_SESSION_KIND` | gaiacpp | unset | Keeps a listing beside the history file so a host can show and reopen the `--stdio` session, when `--session-kind` is not passed |
 | `GAIA_SHELL_STATE` | library | - | Not a setting: a `ShellSession` never carries it from one command to the next |
+| `GAIA_SKILL_AUTOLOAD` | gaiacpp | off | `1` loads a built-in skill that clearly fits the request before the turn, instead of only naming it; `0` keeps it off |
+| `GAIA_SKILL_AUTOLOAD_MARGIN` | gaiacpp | `0.03` | How far a skill must lead the rest to load before the turn |
+| `GAIA_SKILL_AUTOLOAD_TAU` | gaiacpp | `0.40` | Lowest score a skill loads before the turn at |
+| `GAIA_SKILL_SUGGEST` | gaiacpp | on | `0` stops naming the skill that fits each request. Hints need an embedding model (`--embedding-model`) |
 | `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_TIME_LIMIT` | gaiacpp | `0` (none) | The whole task's time limit in seconds, as `--time-limit` |
+| `GAIA_TOOLHOST_PYTHON` | library | - | Python with GAIA installed that runs GAIA's Python tool host (`-I -X utf8 -m gaia.toolhost`, so `PYTHONPATH` is ignored): a loaded skill's own tools, `run_python`, the live browser, the workspace sandbox and memory upkeep. `gaia-agent` works too, as it runs that command line as Python does. The Python client, GAIA's daemon and the terminal app set it |
 | `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
 | `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
 | `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |
@@ -318,13 +326,21 @@ The public headers, and which ones are stable:
 | `gaia/automation_store.h` | Experimental | AutomationStore: scheduled reminders, summaries, alerts and triggers stored in $GAIA_HOME/automations/automations.json |
 | `gaia/chunking.h` | Experimental | Text extraction and semantic chunking for GAIA retrieval |
 | `gaia/clean_console.h` | Experimental | Clean console output handler for agent examples |
+| `gaia/clipboard_tools.h` | Experimental | read_clipboard and write_clipboard: the text on the system clipboard |
 | `gaia/console.h` | Stable | Console output system for agent display |
 | `gaia/context_eviction.h` | Experimental | Evict stale tool results from the request sent to the model, before the window fills |
 | `gaia/context_load.h` | Experimental | What a model call put on the model server, as Lemonade counted it |
+| `gaia/data_analysis.h` | Experimental | analyze_data_file: totals, groups and trends computed from a CSV, TSV or Excel file, so the model reports figures the tool counted and never adds up rows itself |
 | `gaia/database.h` | Experimental | SQLite-backed structured persistence for GAIA agents |
+| `gaia/desktop_tools.h` | Experimental | notify_desktop and list_windows: a desktop notification, and the titles of the open windows |
+| `gaia/dictation.h` | Experimental | Turn a document's text into what a text-to-speech voice should say |
 | `gaia/document_index.h` | Experimental | DocumentIndex: index documents into page-tagged chunks and retrieve the ones that answer a question |
+| `gaia/document_items.h` | Experimental | Listing every item in a long text document: the document is read in small overlapping pages, each page is asked for its items twice (the second pass looks only for what the first missed), every item must quote the page word for word, and the same item found on two pages is merged by where it sits in the source |
+| `gaia/document_summary.h` | Experimental | summarize_document: a summary of a whole indexed document, however long |
 | `gaia/egress.h` | Experimental | Ask before text a turn read from a private source leaves through a web tool |
+| `gaia/file_snapshots.h` | Experimental | Copies of the files a turn changes, so the turn can be undone |
 | `gaia/file_tools.h` | Experimental | Pre-built file I/O tool callbacks for GAIA agents |
+| `gaia/folder_tools.h` | Experimental | Tools that look at folders without reading file contents: list one folder, draw a folder tree, and describe one file or folder |
 | `gaia/git_tools.h` | Experimental | Pre-built read-only git tool callbacks for GAIA agents |
 | `gaia/history_summary.h` | Experimental | Folding a long chat's older turns into one summary instead of dropping them |
 | `gaia/http_client.h` | Experimental | General-purpose HTTP client for GAIA C++ tools and agents |
@@ -342,8 +358,10 @@ The public headers, and which ones are stable:
 | `gaia/model_registry.h` | Experimental | Model capability registry |
 | `gaia/planted_instructions.h` | Experimental | Flags text written to instruct an AI inside content a tool brought in (a file, page, command output, MCP result), the moment the result arrives |
 | `gaia/process.h` | Experimental | Cross-platform process execution utility for the GAIA C++ agent framework |
+| `gaia/render_cards.h` | Experimental | The card a tool result is drawn as in the Agent UI and the TUI: the `render` and `data` of a tool_result event (docs/spec/agent-ui-query-sse-contract.md, sections 4.2 and 4.3) |
 | `gaia/repl.h` | Experimental | Reusable interactive REPL runner for any GAIA agent |
 | `gaia/run_budget.h` | Experimental | One turn's run budget: a token limit and a deadline (AgentConfig::maxTurnTokens / maxTurnSeconds) |
+| `gaia/scratchpad.h` | Experimental | The scratchpad: SQLite tables the agent fills with rows it pulled out of documents and then queries with SQL |
 | `gaia/secrets.h` | Experimental | Detects credential-shaped text, as the Python agent's memory does |
 | `gaia/secure_random.h` | Experimental | Random bytes from the operating system, for ids that must not be guessable |
 | `gaia/security.h` | Stable | Security utilities for the GAIA C++ agent framework |
@@ -354,9 +372,16 @@ The public headers, and which ones are stable:
 | `gaia/skill_overlay.h` | Experimental | The learned overlay on an authored skill: corrections kept in agent memory (the skill_deltas table) and composed over SKILL.md when the skill loads |
 | `gaia/skill_sets.h` | Experimental | Declarative skill sets |
 | `gaia/skill_signing.h` | Experimental | Verifies a skill bundle's `SIGNATURE.json` as the Python runtime does |
+| `gaia/skill_suggester.h` | Experimental | Naming the installed skills that fit a request, at the start of a turn |
+| `gaia/skill_tool_host.h` | Experimental | A skill's own Python tools (its tools.py), run by GAIA's tool host: one `python -m gaia.toolhost` per loaded skill, spoken to over MCP on stdio (docs/plans/harness-convergence.mdx, section 4.3) |
+| `gaia/speech.h` | Experimental | GAIA's local voice: Lemonade's Kokoro speech model, and the pieces that turn a reply from it into one WAV or MP3 file |
+| `gaia/speech_to_text.h` | Experimental | transcribe_media's engine: the port of gaiapy's gaia.audio.lemonade_asr |
 | `gaia/sse_parser.h` | Experimental | SSE (Server-Sent Events) parser for OpenAI-compatible streaming endpoints |
+| `gaia/task_lessons.h` | Experimental | A turn's failed tool calls, shown with each later failure: the port of gaiapy's TaskLessons |
 | `gaia/tool_draft.h` | Experimental | Live drafts of a tool call still being written by the model |
 | `gaia/tool_registry.h` | Stable | Tool registry for agent tools |
+| `gaia/transcript.h` | Experimental | A transcript's saved timings and the files written from them: the port of the timing and subtitle half of gaiapy's gaia.audio.transcript_analysis |
+| `gaia/transcript_analysis.h` | Experimental | analyze_transcript's engine: the port of gaiapy's gaia.audio.transcript_analysis |
 | `gaia/tui_app.h` | Experimental | Interactive fullscreen TUI for a GAIA agent, built on FTXUI |
 | `gaia/tui_markdown.h` | Experimental | Markdown to FTXUI element renderer |
 | `gaia/tui_transcript.h` | Experimental | Transcript model for the interactive TUI |

@@ -12,13 +12,17 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <random>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
 #include <gaia/console.h>
+#include <gaia/context_load.h>
 #include <gaia/file_tools.h>
+#include <gaia/history_summary.h>
 #include <gaia/http_client.h>
 #include <gaia/json_event_handler.h>
 #include <gaia/json_utils.h>
@@ -31,6 +35,7 @@
 #include "delegation.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "text_util.h"
 #include "wire_util.h"
 
 namespace fs = std::filesystem;
@@ -188,6 +193,17 @@ const std::vector<std::string>& StdioServer::hostVerbs() {
     return verbs;
 }
 
+std::string StdioServer::surfaceFromEnv() {
+    const std::string given = detail::trimAllSpace(getEnvVar("GAIA_AGENT_SURFACE"));
+    if (given.empty()) return "tui";
+    for (const char* known : {"agent_ui", "cli", "messaging", "tui"}) {
+        if (given == known) return given;
+    }
+    throw std::invalid_argument("GAIA_AGENT_SURFACE='" + given +
+                                "' is not a front-end this agent serves; set it to agent_ui, cli, messaging or tui, "
+                                "or unset it for the terminal app.");
+}
+
 const std::vector<std::string>& StdioServer::decisions() {
     static const std::vector<std::string> answers = {"allow", "deny", "always", "timeout"};
     return answers;
@@ -200,8 +216,28 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       options_(std::move(options)),
       grants_(std::make_shared<AllowedToolsStore>("")),
       fullAccess_(options_.fullAccess),
-      acceptEdits_(options_.acceptEdits) {
+      acceptEdits_(options_.acceptEdits),
+      workspace_(options_.workspace) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
+    // One memory session per chat: its transcript's name when it has one, so a reopened chat goes on
+    // under the same id; otherwise one of its own, as gaiapy's stdio starts each session.
+    if (agent_.memorySessionId() == "gaiacpp") {
+        if (!options_.historyFile.empty()) {
+            agent_.setMemorySessionId("tui-" + fs::u8path(options_.historyFile).stem().u8string());
+        } else {
+            std::random_device rd;
+            std::ostringstream id;
+            id << "tui-" << std::hex << rd() << rd();
+            agent_.setMemorySessionId(id.str());
+        }
+    }
+    if (options_.hybrid) {
+        hybrid_ = std::make_unique<HybridRouter>(
+            HybridSettings::load(),
+            [this](const json& body, int timeoutSec) { return agent_.lemonade().chatCompletions(body, timeoutSec); },
+            [this](const std::string& model) { agent_.lemonade().refuseUnderLocalOnly(model); });
+        hybrid_->stopped = [this] { return cancelled_.load(); };
+    }
     if (options_.confirmTimeout.count() <= 0) {
         throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
                                     std::to_string(options_.confirmTimeout.count()));
@@ -212,8 +248,85 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
     agent_.setConfig(cfg);
 }
 
+void StdioServer::startMemoryUpkeep() {
+    if (!options_.memory || !options_.memoryUpkeep) return;
+    const std::string python = SkillToolHost::pythonFromEnv();
+    if (python.empty()) {
+        std::lock_guard<std::mutex> lock(logMutex_);
+        log() << "[gaiacpp] memory: facts from finished chats are not saved: GAIA's Python tools are not "
+                 "installed here (GAIA_TOOLHOST_PYTHON is unset)"
+              << std::endl;
+        return;
+    }
+    upkeep_ = std::make_unique<MemoryUpkeep>(python, [this] {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return inFlight_;
+    });
+    upkeep_->start([this] {
+        std::lock_guard<std::mutex> lock(upkeepServerMu_);
+        return upkeepServer_;
+    });
+    agent_.setProcedureRecall(
+        [this](const std::string& goal, const std::string& model, bool privateChat) -> std::optional<json> {
+            const std::optional<MemoryUpkeep::Server> server = chatServerForMemory();
+            if (!server) return std::nullopt;
+            return upkeep_->recall(*server, model, goal, privateChat);
+        });
+    // Memory opens now, so the first turn's recall needn't wait for it.
+    if (agent_.recallsProcedures()) {
+        if (const auto server = chatServerForMemory()) upkeep_->prepare(*server, agent_.config().modelId);
+    }
+}
+
+std::optional<MemoryUpkeep::Server> StdioServer::chatServerForMemory() {
+    const AgentConfig cfg = agent_.config();
+    // The key this chat's own calls send, so the host's model call and embedder are let in too.
+    std::string key;
+    try {
+        key = resolveApiKey(cfg);
+    } catch (const std::exception&) {
+        // A named key variable that is unset: the chat itself can't run either, and says so.
+        return std::nullopt;
+    }
+    MemoryUpkeep::Server server{cfg.baseUrl, key};
+    std::lock_guard<std::mutex> lock(upkeepServerMu_);
+    upkeepServer_ = server;
+    return server;
+}
+
+void StdioServer::keepForMemory(const std::string& query, const std::string& answer) {
+    if (!agent_.memoryUpkeepAllowed()) return;
+    try {
+        // Kept for search_past_conversations, as gaiapy's stdio keeps every turn.
+        agent_.rememberTurn(agent_.memorySessionId(), query, answer);
+    } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> lock(logMutex_);
+        log() << "[gaiacpp] could not keep the turn for past-chat search: " << e.what() << std::endl;
+    }
+    if (!upkeep_) return;
+    const AgentConfig cfg = agent_.config();
+    if (!chatServerForMemory()) return;  // the chat itself could not have run, so nothing is queued
+    const GaiaAgent::TurnMemoryFacts facts = agent_.turnMemoryFacts();
+    UpkeepTurn turn;
+    turn.sessionId = agent_.memorySessionId();
+    turn.userInput = query;
+    turn.answer = answer;
+    turn.toolCalls = facts.toolCalls;
+    turn.saidAt = facts.saidAt;
+    turn.eraseCount = facts.eraseCount;
+    turn.userForgot = facts.forgot;
+    turn.savedIds = facts.savedIds;
+    turn.procedures = facts.procedures;
+    turn.decisions = facts.decisions;
+    turn.folder = agent_.workingFolder();
+    turn.modelId = cfg.modelId;
+    turn.stillAllowed = [this] { return agent_.memoryUpkeepAllowed(); };
+    upkeep_->enqueue(std::move(turn));
+}
+
 StdioServer::~StdioServer() {
     if (reader_.joinable()) reader_.join();
+    if (sandboxProbe_.joinable()) sandboxProbe_.join();
 }
 
 std::ostream& StdioServer::log() { return options_.log ? *options_.log : std::cerr; }
@@ -224,10 +337,13 @@ void StdioServer::write(const json& event) {
     if (std::find(known.begin(), known.end(), type) == known.end()) {
         throw std::logic_error("gaiacpp --stdio tried to write a '" + type + "' event, which the TUI can't read");
     }
+    // Before the line goes out, so a host that has already left still finds the turn's outcome on disk.
+    listing([&event](SessionIndex& index) { index.observe(event); });
     if (hostGone_) return;
     bool failed = false;
     {
         std::lock_guard<std::mutex> lock(outMutex_);
+        if (type == "status" && event.contains("permission_modes")) lastStatus_ = event;
         try {
             out_ << dumps(event) << "\n";
             out_.flush();
@@ -237,6 +353,38 @@ void StdioServer::write(const json& event) {
         }
     }
     if (failed) hostLeft("a write to stdout failed");
+}
+
+void StdioServer::listing(const std::function<void(SessionIndex&)>& update) {
+    if (!index_) return;
+    try {
+        update(*index_);
+    } catch (const std::exception& e) {
+        {
+            std::lock_guard<std::mutex> lock(logMutex_);
+            log() << "[gaiacpp] could not update session listing " << index_->metaPath() << ": " << e.what() << std::endl;
+        }
+        // The notice is itself an event the listing would follow: said once per failure, not in a loop.
+        if (listingFailing_.exchange(true)) return;
+        write({{"type", "status"},
+               {"message", std::string("Could not save this session's listing (") + e.what() +
+                               "); /sessions may show it out of date."}});
+        listingFailing_ = false;
+    }
+}
+
+void StdioServer::recordTurn(size_t before) {
+    const std::vector<Message> all = agent_.history();
+    const size_t removed = agent_.messagesRemovedLastTurn();
+    std::vector<Message> turn;
+    for (size_t i = (std::min)(before - (std::min)(before, removed), all.size()); i < all.size(); ++i) {
+        Message m = all[i];
+        // Kept as said: the summary of older turns and that moment's folder and clock are rebuilt on reopening.
+        if (turn.empty() && m.role == MessageRole::USER) m.content = history_summary::userWords(m.content);
+        turn.push_back(std::move(m));
+    }
+    if (turn.empty()) transcript_->discardPending();
+    else transcript_->record(turn);
 }
 
 void StdioServer::hostLeft(const std::string& why) {
@@ -292,10 +440,11 @@ json StdioServer::statusEvent() {
                   {"agent_version", options_.agentVersion},
                   {"gaia_version", options_.agentVersion},
                   {"skills", std::move(skillCommands)},
-                  // No sandbox here, so workspace is never offered (applyControl says so if sent anyway);
-                  // commands_ask stays null because there are no sandboxed commands to explain.
-                  {"permission_modes", json::array({"ask", "accept_edits", "full_access"})},
+                  {"permission_modes", json::array({"ask", "accept_edits", "workspace", "full_access"})},
+                  // Why workspace mode's commands still ask on this PC; null when they run sandboxed.
                   {"commands_ask", nullptr}};
+    // Not asked here: starting the tool host must not hold up this line (see run()).
+    if (const auto why = agent_.commandsAskKnown(); why && !why->empty()) event["commands_ask"] = *why;
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
@@ -395,12 +544,8 @@ void StdioServer::applyControl(const json& message) {
         acceptEdits_ = controlFlag(message, "enabled");
         note(std::string("accept edits ") + (acceptEdits_ ? "ENABLED" : "disabled"));
     } else if (verb == "workspace") {
-        // The Python agent's mode (commands in an OS sandbox). gaiacpp has no
-        // sandbox, so it never offers the mode and keeps asking: a host that
-        // sends it anyway changes nothing here, and the log says so.
-        if (controlFlag(message, "enabled")) {
-            note("workspace mode is not available in gaiacpp yet: nothing changed, gated tools still ask");
-        }
+        workspace_ = controlFlag(message, "enabled");
+        note(std::string("workspace ") + (workspace_ ? "ENABLED" : "disabled"));
     } else if (verb == "cancel") {
         // A query read but not started yet is the one the host means.
         auto queued = std::find_if(queue_.begin(), queue_.end(),
@@ -533,8 +678,9 @@ bool StdioServer::askForPath(const std::string& path) {
 ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
                                       const std::function<ToolConfirmResult()>& ask) {
     const bool pathAccess = tool == kPathAccessPrompt;
-    // Judged off the lock: it reads the filesystem and PATH.
-    const bool acceptable = acceptsEdit(tool, args, options_.editRoots);
+    // Judged off the lock: it reads the filesystem and PATH. A risk note is for a person to read.
+    const bool acceptable =
+        acceptsEdit(tool, args, options_.editRoots) && !(args.is_object() && args.contains("_risk_note"));
     // Read off the lock: it looks at the files the command names.
     const bool shell = isShellTool(tool);
     const std::string command =
@@ -542,18 +688,30 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
             ? args["command"].get<std::string>()
             : "";
     const std::string unchecked = shell ? agent_.shellApprovalNote(command) : "";
+    // Only a person may approve it (a question went unanswered this turn): no mode answers for them.
+    const bool personOnly = agent_.needsPerson(tool, args);
     auto note = [this](const std::string& line) {
         std::lock_guard<std::mutex> logLock(logMutex_);
         log() << "[gaiacpp] " << line << std::endl;
     };
+    bool workspace = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
         // can't check could reach one, so its card still shows.
-        if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty()) {
+        if (fullAccess_ && !pathAccess && !personOnly && unchecked.empty()) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
-        if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
+        if ((acceptEdits_ || workspace_) && acceptable && !personOnly) return ToolConfirmResult::ALLOW_ONCE;
+        workspace = workspace_ && !fullAccess_ && shell && !personOnly;
+    }
+    // Judged off the lock: it asks the workspace sandbox where the command would run.
+    if (workspace && agent_.fenceShellCall(tool, args, options_.editRoots)) {
+        note("runs " + tool + " in the workspace sandbox without asking");
+        return ToolConfirmResult::ALLOW_ONCE;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
         if (cancelled_ || inputClosed_ || hostGone_) {
             note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
             return ToolConfirmResult::UNATTENDED;
@@ -564,6 +722,10 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     // The library gives up the NPU for a tool's card; the folder prompt is this server's own.
     if (pathAccess) agent_.releaseNpu();
     const ToolConfirmResult result = ask();
+    // A person's yes or no (UNATTENDED is nobody's), counted on the turn's recalled procedures.
+    if (!pathAccess && result != ToolConfirmResult::UNATTENDED) {
+        agent_.notePersonDecision(tool, result != ToolConfirmResult::DENY);
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     --openCards_;
     if (result == ToolConfirmResult::ALLOW_ONCE && answered_ == "always" && !pathAccess) {
@@ -639,9 +801,20 @@ json StdioServer::runModelCommand(const std::string& arg) {
         return {{"type", "error"}, {"detail", "Could not switch to " + arg + ". " + listError + " The model was not changed."}};
     }
     std::string wanted = arg;
+    std::unique_ptr<HybridRouter> router;
     if (isHybridModel(arg)) {
         try {
-            wanted = resolveHybridModel(arg);
+            router = std::make_unique<HybridRouter>(
+                HybridSettings::load(),
+                [this](const json& body, int timeoutSec) { return agent_.lemonade().chatCompletions(body, timeoutSec); },
+                [this](const std::string& model) { agent_.lemonade().refuseUnderLocalOnly(model); });
+            // As a turn would: Local only refuses a cloud model before the switch, not at the first message.
+            for (const auto& model : {router->settings().cheapModel, router->settings().strongModel,
+                                      router->settings().classifierModel}) {
+                agent_.lemonade().refuseUnderLocalOnly(model);
+            }
+            router->stopped = [this] { return cancelled_.load(); };
+            wanted = router->settings().cheapModel;
         } catch (const std::exception& e) {
             return {{"type", "error"}, {"detail", e.what()}};
         }
@@ -660,15 +833,28 @@ json StdioServer::runModelCommand(const std::string& arg) {
                 {"detail", "Unknown model '" + arg + "'. Models this server can run now: " +
                                (names.empty() ? std::string("(none downloaded)") : names) + "."}};
     }
-    std::string nextEffort = options_.launchEffort;
-    if (nextEffort.empty()) {
-        try {
-            nextEffort = savedThinkingLevel(target);
-        } catch (const std::exception& e) {
-            return {{"type", "error"}, {"detail", e.what()}};
-        }
+    try {
+        useModel(target);
+    } catch (const std::exception& e) {
+        return {{"type", "error"}, {"detail", e.what()}};
     }
-    AgentConfig cfg = current;
+    hybrid_ = std::move(router);  // a model picked by name stops routing
+    if (hybrid_) {
+        return {{"type", "final"},
+                {"answer", "Switched to **hybrid**: each turn runs on `" + hybrid_->settings().cheapModel + "` or `" +
+                               hybrid_->settings().strongModel + "`."}};
+    }
+    const AgentConfig now = agent_.config();
+    const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
+                                                                  : agent_.resolveCloudProvider(now);
+    return {{"type", "final"},
+            {"answer", "Switched to **" + target + "** " +
+                           (provider.empty() ? "(runs on this PC)." : "(cloud: chat is sent to " + provider + ").")}};
+}
+
+void StdioServer::useModel(const std::string& target) {
+    const std::string nextEffort = options_.launchEffort.empty() ? savedThinkingLevel(target) : options_.launchEffort;
+    AgentConfig cfg = agent_.config();
     cfg.modelId = target;
     cfg.reasoningEffort = nextEffort;
     const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
@@ -678,9 +864,23 @@ json StdioServer::runModelCommand(const std::string& arg) {
     agent_.setConfig(cfg);
     agent_.rebuildSystemPrompt();
     write(statusEvent());
-    return {{"type", "final"},
-            {"answer", "Switched to **" + target + "** " +
-                           (provider.empty() ? "(runs on this PC)." : "(cloud: chat is sent to " + provider + ").")}};
+}
+
+std::optional<RouteDecision> StdioServer::routeTurn(const std::string& query) {
+    if (!hybrid_) return std::nullopt;
+    const RouteDecision d = hybrid_->decide(query);
+    if (!d.notice.empty()) write({{"type", "status"}, {"message", d.notice}});
+    if (d.model != agent_.config().modelId) {
+        try {
+            useModel(d.model);
+        } catch (const std::exception& e) {
+            const std::string why = explainHybridRouteFailure(hybrid_->settings(), d.model, e);
+            if (why.empty()) throw;
+            throw HybridModelError(why);
+        }
+    }
+    hybrid_->ran(d);
+    return d;
 }
 
 void StdioServer::resizeUnsetWindow(AgentConfig& cfg, bool cloud) const {
@@ -704,6 +904,45 @@ json StdioServer::warmUp() {
                                        "first answer will take longer. ") + e.what()}};
     }
     return {{"type", "final"}, {"answer", "warmed_up"}};
+}
+
+json StdioServer::runSkillsCommand(const std::string& arg) {
+    static const std::string usage =
+        "`/skills` lists installed skills. Type `/<skill-name>` to run one. `/skills add <link>` shows what a skill or "
+        "skills library holds — a GitHub repo or folder, `owner/repo`, a skills.sh page, or an https .zip — then "
+        "`/skills add <link> confirm` adds it. Add `--allow-code` to also add skills that ship scripts.";
+    // The apps offer each installed skill as a slash command, so a new one is sent at once.
+    const auto sendSkills = [this]() -> size_t {
+        json commands = json::array();
+        for (const auto& [name, description] : agent_.rescanSkillCommands()) {
+            commands.push_back({{"name", name}, {"description", description}});
+        }
+        const size_t count = commands.size();
+        write({{"type", "status"}, {"message", ""}, {"skills", std::move(commands)}});
+        return count;
+    };
+    if (!arg.empty()) {
+        std::vector<std::string> words;
+        std::istringstream in(arg);
+        for (std::string w; in >> w;) words.push_back(w);
+        if (words.size() < 2 || words[0] != "add") return {{"type", "error"}, {"detail", usage}};
+        words.erase(words.begin());
+        const auto link = std::find_if(words.begin(), words.end(),
+                                       [](const std::string& w) { return w != "--allow-code" && w != "confirm"; });
+        if (link != words.end()) write({{"type", "status"}, {"status", "working"}, {"message", "Reading " + *link + "…"}});
+        json out = agent_.addSkillsFromLink(words);
+        if (out.value("added", false)) sendSkills();
+        out.erase("added");
+        return out;
+    }
+    const size_t count = sendSkills();
+    std::string listing;
+    for (const auto& [name, description] : agent_.availableSkillCommands()) {
+        listing += (listing.empty() ? "`" : ", `") + name + "`";
+    }
+    return {{"type", "final"},
+            {"answer", "**Installed skills (" + std::to_string(count) + "):** " + (listing.empty() ? "none" : listing) +
+                           "\n\n" + usage}};
 }
 
 // The store keeps no confidence score and no last-use time, so those keys are
@@ -745,16 +984,27 @@ json StdioServer::memoryDump() {
 // A fresh conversation starts with nothing pre-approved: the "always" answers went with the old one.
 void StdioServer::clearConversation() {
     agent_.clearHistory();
+    if (hybrid_) hybrid_->reset();  // a new conversation is routed afresh
     grants_->clearAll();
+    if (transcript_) transcript_->clear();
+    listing([](SessionIndex& index) { index.cleared(); });
 }
 
 void StdioServer::runQuery(const std::string& query, bool events) {
     json terminal;
     std::optional<json> turn;  // an agent turn's result: the library writes its terminal event
+    std::optional<RouteDecision> route;  // a hybrid session's pick for this turn
+    bool userTurn = false;               // the user's own words went to the model
     try {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            lastMeasured_ = nullptr;  // a count from an earlier turn describes another load
+        }
         if (events) {
             declinedPaths_.clear();
+            const size_t before = agent_.history().size();
             turn = agent_.processEvents();
+            if (turn && transcript_) recordTurn(before);
             if (!turn) terminal = inboxStatus("empty", "No events are waiting, so no turn was started.");
         } else if (cancelled_) {
             terminal = {{"type", "final"}, {"answer", ""}};
@@ -772,8 +1022,12 @@ void StdioServer::runQuery(const std::string& query, bool events) {
             if (trimmed == "/model" || trimmed.rfind("/model ", 0) == 0) {
                 const size_t at = trimmed.find_first_not_of(' ', 6);
                 terminal = runModelCommand(at == std::string::npos ? "" : trimmed.substr(at));
+            } else if (trimmed == "/skills" || trimmed.rfind("/skills ", 0) == 0) {
+                const size_t at = trimmed.find_first_not_of(' ', 7);
+                terminal = runSkillsCommand(at == std::string::npos ? "" : trimmed.substr(at));
             } else {
                 declinedPaths_.clear();
+                route = routeTurn(query);
                 // One turn's level never carries into the next: with none at launch, the level
                 // saved for this model in Settings.
                 if (options_.launchEffort.empty()) {
@@ -790,14 +1044,52 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                     agent_.setConfig(cfg);
                 }
                 const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
-                turn = agent_.processQuery(query);
+                const size_t before = agent_.history().size();
+                listing([&query](SessionIndex& index) { index.turnStarted(query); });
+                if (transcript_) {
+                    Message question;
+                    question.role = MessageRole::USER;
+                    question.content = query;
+                    transcript_->begin({question});
+                }
+                try {
+                    userTurn = true;
+                    turn = agent_.processQuery(query);
+                } catch (...) {
+                    // A turn that never ran must not come back as a question when the session reopens.
+                    if (transcript_) transcript_->discardPending();
+                    throw;
+                }
+                if (transcript_) recordTurn(before);
             }
         }
     } catch (const std::exception& e) {
-        terminal = {{"type", "error"}, {"detail", e.what()}};
+        const bool stopped = cancelled_.load();
+        // A stop that ended the turn before it ran (the hybrid label, say) is a stop, not a failure.
+        terminal = stopped && !turn ? json{{"type", "final"}, {"answer", ""}} : json{{"type", "error"}, {"detail", e.what()}};
     } catch (...) {
         // Anything else would end the process and the session with it.
         terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}};
+    }
+    if (userTurn && turn && turn->value("status", "success") != "error" && !cancelled_.load()) {
+        keepForMemory(query, turn->value("result", ""));
+    }
+    if (turn && turn->value("status", "success") != "error") {
+        // What the next message will find in the window, before the turn's last event. A meter never fails a turn.
+        try {
+            json measured;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                measured = lastMeasured_;
+            }
+            // The turn's last count Lemonade made stands as the load; the forecast is this estimate's.
+            json usage = withServerLoad(agent_.contextUsage(), measured);
+            usage["type"] = "context_usage";
+            write(usage);
+        } catch (const std::exception& e) {
+            std::lock_guard<std::mutex> logLock(logMutex_);
+            log() << "[gaiacpp] could not measure the context: " << e.what() << std::endl;
+        }
     }
     bool waiting;
     {
@@ -808,7 +1100,15 @@ void StdioServer::runQuery(const std::string& query, bool events) {
         waiting = waitingOwed_;
         waitingOwed_ = false;
     }
-    if (turn) events_->emitRunResult(*turn);
+    std::string routedFailure;  // a routed model's failure, naming the hybrid setting that chose it
+    if (turn && route && hybrid_ && turn->value("status", "") == "error") {
+        std::string told = turn->value("result", "");
+        const std::string llmError = "LLM error: ";
+        if (const size_t at = told.find(llmError); at != std::string::npos) told = told.substr(at + llmError.size());
+        routedFailure = explainHybridRouteFailure(hybrid_->settings(), route->model, std::runtime_error(told));
+    }
+    if (!routedFailure.empty()) events_->emitRunError(routedFailure);
+    else if (turn) events_->emitRunResult(*turn);  // the routed model went out in the status ping
     else write(terminal);
     if (waiting && agent_.eventInbox()->hasPending()) eventsWaiting();
 }
@@ -816,6 +1116,7 @@ void StdioServer::runQuery(const std::string& query, bool events) {
 int StdioServer::run() {
     int code = 0;
     std::string failure;
+    bool started = false;  // the opening status event went out
     try {
         // The events and the approval wait are the library's; this server adds gaiacpp's policy.
         JsonEventOptions wire;
@@ -832,6 +1133,10 @@ int StdioServer::run() {
         agent_.setOutputHandler(std::move(events));
         // After every model call Lemonade counted: the terminal UI's context meter.
         agent_.setContextCallback([this](const json& context) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                lastMeasured_ = context.value("measured", json());
+            }
             json event = context;
             event["type"] = "context_usage";
             write(event);
@@ -855,6 +1160,20 @@ int StdioServer::run() {
             std::lock_guard<std::mutex> lock(logMutex_);
             log() << "[gaiacpp] full access ENABLED at launch: approval prompts are off" << std::endl;
         }
+        if (!options_.historyFile.empty()) {
+            transcript_ = std::make_unique<SessionTranscript>(options_.historyFile);
+            std::vector<Message> saved;
+            for (auto& turn : transcript_->turns()) {
+                saved.insert(saved.end(), std::make_move_iterator(turn.begin()), std::make_move_iterator(turn.end()));
+            }
+            if (!saved.empty()) agent_.setHistory(std::move(saved));
+            if (!options_.sessionKind.empty()) {
+                index_ = std::make_unique<SessionIndex>(options_.historyFile, options_.sessionKind);
+            }
+        } else if (!options_.sessionKind.empty()) {
+            throw std::invalid_argument("--session-kind needs --history-file: the listing is kept beside the "
+                                        "session's transcript");
+        }
         const json status = statusEvent();
         if (status.value("model_remote", false)) {
             AgentConfig cfg = agent_.config();
@@ -865,7 +1184,25 @@ int StdioServer::run() {
             if (autoTools || cfg.contextSize != launchWindow) agent_.setConfig(cfg);
         }
         write(status);
+        started = true;
+        if (!agent_.commandsAskKnown()) {
+            // The first line said commands run sandboxed; one that says otherwise follows once the tool host answers.
+            // The newest status line again, so nothing else in it goes back; statusEvent() reads state
+            // that only this thread may.
+            sandboxProbe_ = std::thread([this] {
+                const std::string why = agent_.commandsAsk();
+                if (why.empty()) return;
+                json again;
+                {
+                    std::lock_guard<std::mutex> lock(outMutex_);
+                    again = lastStatus_;
+                }
+                again["commands_ask"] = why;
+                write(again);
+            });
+        }
         reader_ = std::thread([this] { pumpStdin(); });
+        startMemoryUpkeep();
         for (;;) {
             Item item;
             {
@@ -907,16 +1244,26 @@ int StdioServer::run() {
             owed = inFlight_;
             inFlight_ = false;
         }
-        // The query in flight still gets its one terminal event.
-        if (owed) {
+        // The query in flight still gets its one terminal event, and a host is told why a launch failed.
+        if (owed || !started) {
             try {
-                write({{"type", "error"}, {"detail", "gaiacpp stopped on an internal error: " + failure}});
+                write({{"type", "error"},
+                       {"detail", (started ? "gaiacpp stopped on an internal error: " : "gaiacpp could not start: ") + failure}});
             } catch (const std::exception& e) {
                 std::lock_guard<std::mutex> lock(logMutex_);
                 log() << "[gaiacpp] could not report it on stdout: " << e.what() << std::endl;
             }
         }
     }
+    if (upkeep_) {
+        // As gaiapy's stdio does before it exits: the last turns' memories, bounded by the host's exit grace.
+        const std::size_t left = upkeep_->drain(MemoryUpkeep::kExitWaitSeconds);
+        if (left > 0) {
+            std::lock_guard<std::mutex> lock(logMutex_);
+            log() << "[gaiacpp] memory: " << left << " finished turn(s) not saved before exit" << std::endl;
+        }
+    }
+    listing([](SessionIndex& index) { index.closed(); });
     {
         std::lock_guard<std::mutex> lock(mutex_);
         finished_ = true;
@@ -925,6 +1272,7 @@ int StdioServer::run() {
     // After an error or with the host gone, stdin may never close: the reader
     // is left to the destructor and the caller decides whether to wait for it.
     if (code == 0 && !hostGone_ && reader_.joinable()) reader_.join();
+    if (sandboxProbe_.joinable()) sandboxProbe_.join();
     return code;
 }
 

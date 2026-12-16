@@ -666,6 +666,50 @@ public:
         return data;
     }
 
+    /// A picture stream's data with every filter before its image codec undone. `codec` gets
+    /// that codec ("DCTDecode", "CCITTFaxDecode", ...) or "" when the data is plain pixels.
+    /// False when a filter this reader lacks sits before the end of the chain.
+    bool imageData(const Obj& stream, std::string& data, std::string& codec) {
+        codec.clear();
+        Obj filters = resolve(stream.get("Filter") ? *stream.get("Filter") : Obj());
+        if (filters.t == Obj::T::Null) {
+            data = rawStream(stream);
+            return true;
+        }
+        std::vector<Obj> fl;
+        if (filters.t == Obj::T::Name) fl.push_back(filters);
+        else if (filters.t == Obj::T::Arr) fl = *filters.arr;
+        size_t generic = fl.size();
+        for (size_t i = 0; i < fl.size(); ++i) {
+            const std::string f = resolve(fl[i]).s;
+            const bool known = f == "FlateDecode" || f == "Fl" || f == "LZWDecode" || f == "LZW" || f == "ASCII85Decode" ||
+                               f == "A85" || f == "ASCIIHexDecode" || f == "AHx" || f == "RunLengthDecode" || f == "RL";
+            if (known) continue;
+            if (i + 1 != fl.size()) return false;
+            codec = f == "DCT" ? "DCTDecode" : f == "CCF" ? "CCITTFaxDecode" : f;
+            generic = i;
+        }
+        if (codec.empty()) {
+            data = streamData(stream);
+            return true;
+        }
+        // Undo what wraps the codec, by reading the stream as if the codec were not listed.
+        Obj wrapped = stream;
+        wrapped.dict = std::make_shared<ObjDict>(*stream.dict);
+        if (generic == 0) {
+            wrapped.dict->erase("Filter");
+            wrapped.dict->erase("DecodeParms");
+        } else {
+            auto head = std::make_shared<ObjArray>(fl.begin(), fl.begin() + static_cast<std::ptrdiff_t>(generic));
+            Obj arr;
+            arr.t = Obj::T::Arr;
+            arr.arr = head;
+            (*wrapped.dict)["Filter"] = arr;
+        }
+        data = generic == 0 ? rawStream(wrapped) : streamData(wrapped);
+        return true;
+    }
+
 private:
     struct Entry {
         int type = 0;  // 1 in the file, 2 in an object stream
@@ -1705,6 +1749,315 @@ void collectPages(Document& doc, const Obj& node, Obj resources, std::vector<std
 }
 
 }  // namespace
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Pictures on a page
+
+constexpr size_t kMaxPixelBytes = 96u * 1024 * 1024;  // decoded pixels of one picture
+constexpr size_t kMaxSentBytes = 6u * 1024 * 1024;    // one picture as handed to the model
+constexpr int kMinPictureSide = 64;                   // smaller is a logo or a rule, not a page
+
+std::uint32_t crc32Of(const std::string& data, std::uint32_t crc = 0) {
+    static const std::array<std::uint32_t, 256> table = [] {
+        std::array<std::uint32_t, 256> t{};
+        for (std::uint32_t n = 0; n < 256; ++n) {
+            std::uint32_t c = n;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            t[n] = c;
+        }
+        return t;
+    }();
+    crc = ~crc;
+    for (unsigned char b : data) crc = table[(crc ^ b) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
+
+void putBe32(std::string& out, std::uint32_t v) {
+    for (int shift = 24; shift >= 0; shift -= 8) out += static_cast<char>((v >> shift) & 0xFF);
+}
+
+// An 8-bit gray (channels 1) or RGB (channels 3) picture as a PNG. The pixel data is stored,
+// not compressed: a few megabytes at most, and no encoder to get wrong.
+std::string pngOf(const std::string& pixels, int width, int height, int channels) {
+    const size_t row = static_cast<size_t>(width) * static_cast<size_t>(channels);
+    std::string raw;
+    raw.reserve((row + 1) * static_cast<size_t>(height));
+    for (int y = 0; y < height; ++y) {
+        raw += '\0';  // filter: none
+        raw.append(pixels, static_cast<size_t>(y) * row, row);
+    }
+    std::string z = "\x78\x01";
+    std::uint32_t a = 1, b = 0;
+    for (unsigned char c : raw) {
+        a = (a + c) % 65521;
+        b = (b + a) % 65521;
+    }
+    for (size_t at = 0; at < raw.size() || at == 0; at += 65535) {
+        const size_t n = (std::min<size_t>)(65535, raw.size() - at);
+        z += static_cast<char>(at + n >= raw.size() ? 1 : 0);
+        z += static_cast<char>(n & 0xFF);
+        z += static_cast<char>(n >> 8);
+        z += static_cast<char>(~n & 0xFF);
+        z += static_cast<char>((~n >> 8) & 0xFF);
+        z.append(raw, at, n);
+        if (raw.empty()) break;
+    }
+    putBe32(z, (b << 16) | a);
+    std::string png("\x89PNG\r\n\x1a\n", 8);
+    const auto chunk = [&png](const char* type, const std::string& body) {
+        putBe32(png, static_cast<std::uint32_t>(body.size()));
+        const std::string typed = std::string(type, 4) + body;
+        png += typed;
+        putBe32(png, crc32Of(typed));
+    };
+    std::string header;
+    putBe32(header, static_cast<std::uint32_t>(width));
+    putBe32(header, static_cast<std::uint32_t>(height));
+    header += '\x08';
+    header += static_cast<char>(channels == 1 ? 0 : 2);
+    header.append(3, '\0');
+    chunk("IHDR", header);
+    chunk("IDAT", z);
+    chunk("IEND", "");
+    return png;
+}
+
+// How a picture's samples map to colour: channels in the stored data, and a palette when indexed.
+struct ColorModel {
+    int channels = 0;      // samples a pixel, as stored
+    int outChannels = 0;   // 1 gray or 3 RGB once decoded
+    bool cmyk = false;
+    std::string palette;   // indexed: outChannels bytes an entry
+    bool ok = false;
+};
+
+ColorModel colorModelOf(Document& doc, const Obj& space, int depth = 0) {
+    ColorModel m;
+    const Obj cs = doc.resolve(space);
+    const auto plain = [&m](int channels) {
+        m.channels = channels;
+        m.outChannels = channels == 1 ? 1 : 3;
+        m.cmyk = channels == 4;
+        m.ok = true;
+    };
+    if (cs.t == Obj::T::Name) {
+        if (cs.s == "DeviceGray" || cs.s == "G" || cs.s == "CalGray") plain(1);
+        else if (cs.s == "DeviceRGB" || cs.s == "RGB" || cs.s == "CalRGB") plain(3);
+        else if (cs.s == "DeviceCMYK" || cs.s == "CMYK") plain(4);
+        return m;
+    }
+    if (cs.t != Obj::T::Arr || cs.arr->empty() || depth > 2) return m;
+    const Obj kind = doc.resolve((*cs.arr)[0]);
+    if (!kind.isName()) return m;
+    if (kind.s == "CalGray") plain(1);
+    else if (kind.s == "CalRGB" || kind.s == "Lab") plain(3);
+    else if (kind.s == "ICCBased" && cs.arr->size() >= 2) {
+        const Obj profile = doc.resolve((*cs.arr)[1]);
+        const int n = intOf(profile.get("N"), 0);
+        if (n == 1 || n == 3 || n == 4) plain(n);
+    } else if ((kind.s == "Indexed" || kind.s == "I") && cs.arr->size() >= 4) {
+        const ColorModel base = colorModelOf(doc, (*cs.arr)[1], depth + 1);
+        if (!base.ok || !base.palette.empty()) return m;
+        const Obj lookup = doc.resolve((*cs.arr)[3]);
+        const std::string table = lookup.t == Obj::T::Stream ? doc.streamData(lookup) : lookup.s;
+        const size_t entries = table.size() / static_cast<size_t>(base.channels);
+        if (entries == 0) return m;
+        m.channels = 1;
+        m.outChannels = base.outChannels;
+        for (size_t e = 0; e < entries && e < 256; ++e) {
+            const auto at = [&](int c) { return static_cast<unsigned char>(table[e * static_cast<size_t>(base.channels) + static_cast<size_t>(c)]); };
+            if (base.channels == 1) {
+                m.palette += static_cast<char>(at(0));
+            } else if (base.channels == 3) {
+                for (int c = 0; c < 3; ++c) m.palette += static_cast<char>(at(c));
+            } else {
+                for (int c = 0; c < 3; ++c) m.palette += static_cast<char>((255 - at(c)) * (255 - at(3)) / 255);
+            }
+        }
+        m.ok = true;
+    }
+    return m;
+}
+
+// Plain pixel data as an 8-bit gray or RGB PNG, or false when it is not something to decode.
+bool pixelsToPng(Document& doc, const Obj& image, const std::string& data, int width, int height, PdfImage& out) {
+    const int bits = intOf(image.get("BitsPerComponent"), 8);
+    if (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16) return false;
+    const ColorModel model = colorModelOf(doc, image.get("ColorSpace") ? *image.get("ColorSpace") : Obj());
+    if (!model.ok) return false;
+    const size_t w = static_cast<size_t>(width), h = static_cast<size_t>(height);
+    const size_t rowBytes = (w * static_cast<size_t>(model.channels) * static_cast<size_t>(bits) + 7) / 8;
+    if (data.size() < rowBytes * h) return false;
+    // [1 0] on a gray picture swaps black and white, as a fax scan often does.
+    bool invert = false;
+    const Obj decode = doc.resolve(image.get("Decode") ? *image.get("Decode") : Obj());
+    if (decode.t == Obj::T::Arr && decode.arr->size() >= 2 && model.palette.empty()) {
+        invert = doc.resolve((*decode.arr)[0]).num > doc.resolve((*decode.arr)[1]).num;
+    }
+    const int outCh = model.outChannels;
+    std::string pixels(w * h * static_cast<size_t>(outCh), '\0');
+    const int maxSample = bits >= 8 ? 255 : (1 << bits) - 1;
+    for (size_t y = 0; y < h; ++y) {
+        const auto* row = reinterpret_cast<const unsigned char*>(data.data()) + y * rowBytes;
+        size_t bit = 0;
+        for (size_t x = 0; x < w; ++x) {
+            int sample[4] = {0, 0, 0, 0};
+            for (int c = 0; c < model.channels; ++c) {
+                int v = 0;
+                if (bits == 8) {
+                    v = row[bit / 8];
+                } else if (bits == 16) {
+                    v = row[bit / 8];  // the high byte
+                } else {
+                    v = (row[bit / 8] >> (8 - bits - static_cast<int>(bit % 8))) & maxSample;
+                }
+                bit += static_cast<size_t>(bits);
+                sample[c] = v;
+            }
+            char* px = &pixels[(y * w + x) * static_cast<size_t>(outCh)];
+            if (!model.palette.empty()) {
+                const size_t entry = static_cast<size_t>(sample[0]) * static_cast<size_t>(outCh);
+                for (int c = 0; c < outCh; ++c) px[c] = entry + static_cast<size_t>(c) < model.palette.size() ? model.palette[entry + static_cast<size_t>(c)] : '\0';
+                continue;
+            }
+            const auto wide = [&](int v) {
+                int full = bits >= 8 ? v : v * 255 / maxSample;
+                return invert ? 255 - full : full;
+            };
+            if (model.cmyk) {
+                const int k = wide(sample[3]);
+                for (int c = 0; c < 3; ++c) px[c] = static_cast<char>((255 - wide(sample[c])) * (255 - k) / 255);
+            } else {
+                for (int c = 0; c < outCh; ++c) px[c] = static_cast<char>(wide(sample[c]));
+            }
+        }
+    }
+    // Scale down by whole steps until it is small enough to send: each output pixel is the mean of a block.
+    size_t factor = 1;
+    while ((w / factor) * (h / factor) * static_cast<size_t>(outCh) > kMaxSentBytes) ++factor;
+    size_t ow = w, oh = h;
+    if (factor > 1) {
+        ow = w / factor;
+        oh = h / factor;
+        std::string small(ow * oh * static_cast<size_t>(outCh), '\0');
+        for (size_t y = 0; y < oh; ++y) {
+            for (size_t x = 0; x < ow; ++x) {
+                for (int c = 0; c < outCh; ++c) {
+                    unsigned long sum = 0;
+                    for (size_t dy = 0; dy < factor; ++dy) {
+                        for (size_t dx = 0; dx < factor; ++dx) {
+                            sum += static_cast<unsigned char>(
+                                pixels[((y * factor + dy) * w + x * factor + dx) * static_cast<size_t>(outCh) + static_cast<size_t>(c)]);
+                        }
+                    }
+                    small[(y * ow + x) * static_cast<size_t>(outCh) + static_cast<size_t>(c)] =
+                        static_cast<char>(sum / (factor * factor));
+                }
+            }
+        }
+        pixels = std::move(small);
+    }
+    out.mime = "image/png";
+    out.width = static_cast<int>(ow);
+    out.height = static_cast<int>(oh);
+    out.bytes = pngOf(pixels, out.width, out.height, outCh);
+    return true;
+}
+
+struct PictureRef {
+    Obj stream;
+    long long area = 0;
+};
+
+void collectPictures(Document& doc, const Obj& resources, std::vector<PictureRef>& found, std::set<int>& seen, int depth) {
+    if (depth > 3 || found.size() > 64) return;
+    const Obj xobjs = doc.resolve(resources.get("XObject") ? *resources.get("XObject") : Obj());
+    if (!xobjs.dict) return;
+    for (const auto& [name, ref] : *xobjs.dict) {
+        if (ref.t == Obj::T::Ref && !seen.insert(ref.ref).second) continue;
+        Obj x;
+        try {
+            x = doc.resolve(ref);
+        } catch (const std::runtime_error&) {
+            continue;
+        }
+        if (x.t != Obj::T::Stream || !x.get("Subtype")) continue;
+        if (x.get("Subtype")->isName("Form")) {
+            const Obj inner = doc.resolve(x.get("Resources") ? *x.get("Resources") : Obj());
+            if (inner.dict) collectPictures(doc, inner, found, seen, depth + 1);
+            continue;
+        }
+        if (!x.get("Subtype")->isName("Image")) continue;
+        const Obj mask = doc.resolve(x.get("ImageMask") ? *x.get("ImageMask") : Obj());
+        if (mask.t == Obj::T::Bool && mask.num != 0) continue;  // a stencil, not a picture
+        const int w = intOf(x.get("Width"), 0), h = intOf(x.get("Height"), 0);
+        if (w < kMinPictureSide || h < kMinPictureSide) continue;
+        found.push_back({x, static_cast<long long>(w) * h});
+    }
+}
+
+}  // namespace
+
+std::vector<PdfPageImages> pdfPageImages(const std::string& bytes, const std::vector<size_t>& wanted) {
+    Document doc(bytes, kMaxPixelBytes);
+    const Obj catalog = doc.resolve(*doc.trailerGet("Root"));
+    const Obj root = doc.resolve(*catalog.get("Pages"));
+    std::vector<std::pair<Obj, Obj>> pages;
+    std::set<int> seenPages;
+    if (const Obj* r = catalog.get("Pages"); r->t == Obj::T::Ref) seenPages.insert(r->ref);
+    collectPages(doc, root, Obj(), pages, seenPages, 0);
+    std::vector<PdfPageImages> out(pages.size());
+    for (size_t index : wanted) {
+        if (index >= pages.size()) continue;
+        PdfPageImages& page = out[index];
+        std::vector<PictureRef> found;
+        std::set<int> seen;
+        try {
+            collectPictures(doc, pages[index].second, found, seen, 0);
+        } catch (const std::runtime_error&) {
+            continue;  // a damaged page has no pictures to offer
+        }
+        std::stable_sort(found.begin(), found.end(), [](const PictureRef& a, const PictureRef& b) { return a.area > b.area; });
+        for (const PictureRef& ref : found) {
+            if (page.images.size() >= 3) break;
+            const int w = intOf(ref.stream.get("Width"), 0), h = intOf(ref.stream.get("Height"), 0);
+            std::string data, codec;
+            PdfImage image;
+            bool read = false;
+            try {
+                if (static_cast<unsigned long long>(ref.area) * 4 > kMaxPixelBytes) {
+                    codec = "a picture too large to decode";
+                } else if (doc.imageData(ref.stream, data, codec)) {
+                    if (codec == "DCTDecode") {
+                        if (data.size() > 3 && data.compare(0, 2, "\xFF\xD8") == 0 && data.size() <= kMaxSentBytes) {
+                            image.mime = "image/jpeg";
+                            image.bytes = std::move(data);
+                            image.width = w;
+                            image.height = h;
+                            read = true;
+                        }
+                    } else if (codec.empty()) {
+                        read = pixelsToPng(doc, ref.stream, data, w, h, image);
+                        if (!read) codec = "an unsupported colour layout";
+                    }
+                } else {
+                    codec = "an unsupported filter chain";
+                }
+            } catch (const std::runtime_error&) {
+                codec = "damaged picture data";
+            }
+            if (read) {
+                page.images.push_back(std::move(image));
+            } else {
+                ++page.unreadable;
+                page.codec = codec.empty() ? "an unknown format" : codec;
+            }
+        }
+    }
+    return out;
+}
 
 std::string inflate(const std::string& data, size_t maxBytes) {
     if (data.size() < 2) throw std::runtime_error("deflate data ends early");

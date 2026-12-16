@@ -89,7 +89,7 @@ json McpStdioServer::handleMessage(const json& message) {
 json McpStdioServer::handleToolsList() {
     // The same schemas the model is sent, so both callers see one contract.
     json tools = json::array();
-    for (const auto& schema : agent_.tools().buildOpenAiToolSchemas()) {
+    for (const auto& schema : agent_.tools().buildOpenAiToolSchemas(/*includeOnDemand=*/true)) {
         const json& fn = schema.at("function");
         tools.push_back({{"name", fn.at("name")},
                          {"description", fn.value("description", "")},

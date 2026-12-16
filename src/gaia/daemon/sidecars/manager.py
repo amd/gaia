@@ -398,34 +398,16 @@ class AgentSidecarManager:
         # A binary of its own: the dev-mode source launch does not apply to it.
         self.resolved_mode = "user"
         self.mode_agnostic = True
-        from gaia.agents.base.model_features import tier_override
-
-        argv = [str(binary), "--host", self.host, "--port", str(port)]
-        try:
-            tier, locked = tier_override()
-        except ValueError as e:
-            raise SidecarSpawnError(
-                f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
-            ) from e
-        # Forward the saved developer setting; when GAIA_FEATURE_TIER is set
-        # (locked), gaiacpp reads the env var directly so it keeps precedence.
-        if tier and not locked:
-            argv.extend(["--feature-tier", tier])
-        from gaia import harness_modes
         from gaia.config import GaiaConfigError
+        from gaia.daemon.sidecars import native_launch
 
         try:
-            setup = harness_modes.current()
-            flags, left_on = harness_modes.gaiacpp_flags(setup), ()
-            if flags:
-                flags, left_on = harness_modes.gaiacpp_flags_it_takes(
-                    setup, fetch.native_flagship_flags(binary)
-                )
+            flags, left_on = native_launch.settings_flags(binary)
         except (GaiaConfigError, ValueError, PlatformError) as e:
             raise SidecarSpawnError(
                 f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
             ) from e
-        argv.extend(flags)
+        argv = [str(binary), "--host", self.host, "--port", str(port), *flags]
         if left_on:
             logger.warning(
                 "This gaiacpp (%s) is older than GAIA and cannot turn off: %s. "
@@ -433,44 +415,23 @@ class AgentSidecarManager:
                 self.installed_binary_version,
                 ", ".join(left_on),
             )
-        env = self._external_lemonade_key_env()
+        env = {**self._external_lemonade_key_env(), **native_launch.toolhost_env()}
         return argv, ({"env": env} if env else {})
 
     def _external_lemonade_key_env(self) -> dict:
-        """The saved key of the user's own Lemonade, for gaiacpp to send it.
-
-        gaiacpp can't read GAIA's credential store, and sends
-        ``LEMONADE_API_KEY`` only to a loopback server or the one
-        ``LEMONADE_BASE_URL`` names, so the address goes with the key.
-        """
-        from gaia.llm.lemonade_choice import (
-            LemonadeChoiceError,
-            external_api_key,
-            external_lemonade_url,
-            external_mode_active,
-        )
+        """The saved key of the user's own Lemonade, noted so a changed one restarts gaiacpp."""
+        from gaia.daemon.sidecars import native_launch
+        from gaia.llm.lemonade_choice import LemonadeChoiceError
 
         self._handed_external_key_for = None
-        own_export = os.environ.get("GAIA_LEMONADE_EMBEDDED", "").strip() == "1"
-        if os.environ.get("LEMONADE_API_KEY", "").strip() and not own_export:
-            return {}  # the user's own key wins, as in resolve_lemonade_api_key
         try:
-            if not external_mode_active():
-                return {}
-            url = external_lemonade_url()
-            key = external_api_key(url)
+            env = native_launch.external_key_env()
         except LemonadeChoiceError as e:
             raise SidecarSpawnError(
                 f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
             ) from e
-        if not key:
-            return {}
-        self._handed_external_key_for = url
-        return {
-            "LEMONADE_BASE_URL": url,
-            "LEMONADE_API_KEY": key,
-            "GAIA_LEMONADE_EMBEDDED": "",
-        }
+        self._handed_external_key_for = env.get("LEMONADE_BASE_URL")
+        return env
 
     def build_spawn_command(self, *, port: int):
         if port == RESERVED_PORT:
