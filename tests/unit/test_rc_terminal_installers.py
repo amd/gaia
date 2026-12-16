@@ -1078,3 +1078,15 @@ def test_the_mac_smoke_test_checks_only_its_legs_platforms():
     assert "if ! want darwin-arm64; then" in run
     # The Intel payload check comes first, so an Intel-only leg stops after it.
     assert run.index("if want darwin-x64; then") < run.index("sudo installer -pkg")
+
+
+def test_the_release_timing_is_reported_and_never_holds_a_release(publish):
+    job = publish["release-timing"]
+    assert job["continue-on-error"] is True
+    assert set(job["needs"]) == {"validate", "github-release-rc", "github-release"}
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    run = job["steps"][-1]["run"]
+    assert "gh_retry.py" in run and "GITHUB_STEP_SUMMARY" in run
+    for name, other in publish.items():
+        needs = other.get("needs", [])
+        assert "release-timing" not in ([needs] if isinstance(needs, str) else needs)
