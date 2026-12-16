@@ -11,7 +11,8 @@ Sits in front of Lemonade like evaluate/fake_pc_proxy.py (same fake small PC), b
   while nothing touches the local GPU.
 
 usage: record_proxy.py --listen PORT --upstream LEMONADE_URL --record calls.jsonl \
-    --teacher TEACHER_MODEL_ID [--student Qwen3.5-2B-GGUF] [--tag TAG]     [--teacher-url OTHER_LEMONADE_URL]   # its key is read from FT_TEACHER_KEY
+    --teacher TEACHER_MODEL_ID [--student Qwen3.5-2B-GGUF] [--tag TAG] \
+    [--teacher-url OTHER_LEMONADE_URL]  (its key is read from FT_TEACHER_KEY)
 """
 
 import argparse
