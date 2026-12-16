@@ -5,7 +5,8 @@
 Dependabot writes `src/gaia/apps/webui/package-lock.json` with npm 11. Most
 workflows that install that lockfile pin Node 22, whose bundled npm is 10, so
 those steps now install with npm 11 while keeping Node and npm caching as they
-were. The one Node 24 install is left bare because Node 24 already ships npm 11.
+were. The two Node 24 installs (the final and the release-candidate publishers)
+are left bare because Node 24 already ships npm 11.
 The headless installer journeys install the same lockfile from shell and
 PowerShell scripts, so they are pinned here too.
 """
