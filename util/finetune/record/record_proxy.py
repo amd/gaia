@@ -1,0 +1,277 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Answer a student model's chat calls with a teacher, and record every call.
+
+Sits in front of Lemonade like evaluate/fake_pc_proxy.py (same fake small PC), but:
+- a chat completion for --student is sent to --teacher instead, and the request plus
+  the reconstructed reply are appended to --record as one JSONL row;
+- /load for the student succeeds without loading anything, and /health lists the
+  student as loaded, so GAIA keeps the student's prompt, tools and thinking schedule
+  while nothing touches the local GPU.
+
+usage: record_proxy.py --listen PORT --upstream LEMONADE_URL --record calls.jsonl \
+    --teacher TEACHER_MODEL_ID [--student Qwen3.5-2B-GGUF] [--tag TAG]
+"""
+
+import argparse
+import json
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import requests
+
+HOP = {
+    "connection",
+    "keep-alive",
+    "transfer-encoding",
+    "content-length",
+    "content-encoding",
+}
+LOCK = threading.Lock()
+RECORDED_FIELDS = (
+    "messages",
+    "tools",
+    "chat_template_kwargs",
+    "max_tokens",
+    "temperature",
+)
+
+
+def merge_stream(raw: bytes) -> dict:
+    """Rebuild the assistant message from an OpenAI SSE stream."""
+    msg = {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "",
+        "tool_calls": [],
+    }
+    finish = None
+    for line in raw.decode("utf-8", "replace").splitlines():
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if not data or data == "[DONE]":
+            continue
+        chunk = json.loads(data)
+        for ch in chunk.get("choices") or []:
+            d = ch.get("delta") or {}
+            msg["content"] += d.get("content") or ""
+            msg["reasoning_content"] += (
+                d.get("reasoning_content") or d.get("reasoning") or ""
+            )
+            for tc in d.get("tool_calls") or []:
+                i = tc.get("index", len(msg["tool_calls"]))
+                while len(msg["tool_calls"]) <= i:
+                    msg["tool_calls"].append(
+                        {
+                            "id": "",
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        }
+                    )
+                slot = msg["tool_calls"][i]
+                slot["id"] = tc.get("id") or slot["id"]
+                fn = tc.get("function") or {}
+                slot["function"]["name"] += fn.get("name") or ""
+                slot["function"]["arguments"] += fn.get("arguments") or ""
+            finish = ch.get("finish_reason") or finish
+    msg["finish_reason"] = finish
+    return msg
+
+
+def to_teacher(req: dict, teacher: str) -> dict:
+    """The student's chat request, re-addressed to the teacher."""
+    out = dict(req, model=teacher)
+    out.pop("max_completion_tokens", None)
+    # Think where the student would: GAIA sets enable_thinking per call.
+    thinks = bool((req.get("chat_template_kwargs") or {}).get("enable_thinking"))
+    out["thinking"] = {"type": "enabled" if thinks else "disabled"}
+    return out
+
+
+def reply_of(raw: bytes, streamed: bool) -> dict:
+    """The teacher's assistant message, with its finish_reason, from the raw response."""
+    if streamed:
+        return merge_stream(raw)
+    ch = json.loads(raw)["choices"][0]
+    return dict(ch["message"], finish_reason=ch.get("finish_reason"))
+
+
+def record_row(req: dict, reply: dict, status: int, t0: float, secs: float, tag: str):
+    """One JSONL row: the student's request (teacher-only fields dropped) and the reply."""
+    return {
+        "t": t0,
+        "secs": round(secs, 2),
+        "status": status,
+        "tag": tag,
+        "request": {k: req[k] for k in RECORDED_FIELDS if k in req},
+        "reply": reply,
+    }
+
+
+def fake_system_info(info: dict, ram: float, carve_out: float) -> dict:
+    """/system-info rewritten to describe a small iGPU PC with no NPU."""
+    info["Physical Memory"] = f"{ram:.2f} GB"
+    devices = info.setdefault("devices", {})
+    devices["amd_gpu"] = [
+        {
+            "available": True,
+            "integrated": True,
+            "name": "AMD Radeon(TM) 860M Graphics",
+            "vram_gb": carve_out,
+            "virtual_mem_gb": (ram - carve_out) / 2,
+        }
+    ]
+    devices.pop("amd_npu", None)
+    return info
+
+
+def make_handler(a):
+    fake_health = {
+        "model_name": a.student,
+        "loaded": True,
+        "status": "ready",
+        "type": "llm",
+        "recipe": "llamacpp",
+        "device": "gpu",
+        "is_busy": False,
+        "is_streaming": False,
+        "backend_alive": True,
+        "backend_health": "ready",
+        "pinned": False,
+        "recipe_options": {"ctx_size": a.ctx},
+        "max_context_window": a.ctx,
+        "checkpoint": a.student_checkpoint,
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):
+            sys.stderr.write("rec: " + fmt % args + "\n")
+
+        def _send_json(self, code, obj):
+            payload = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def _forward(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else None
+            route = self.path.split("?")[0].rstrip("/")
+            req = None
+            if body and self.command == "POST":
+                try:
+                    req = json.loads(body)
+                except ValueError:
+                    req = None
+            if route.endswith("/load") and req and req.get("model_name") == a.student:
+                return self._send_json(
+                    200,
+                    {"status": "success", "message": f"{a.student} (teacher-backed)"},
+                )
+            if (
+                route.endswith("/unload")
+                and req
+                and req.get("model_name")
+                in (
+                    a.student,
+                    None,
+                )
+            ):
+                return self._send_json(200, {"status": "success"})
+            teach = bool(
+                route.endswith("/chat/completions")
+                and req
+                and req.get("model") == a.student
+            )
+            if teach:
+                body = json.dumps(to_teacher(req, a.teacher)).encode()
+            headers = {
+                k: v for k, v in self.headers.items() if k.lower() not in HOP | {"host"}
+            }
+            if body is not None:
+                headers["Content-Length"] = str(len(body))
+            t0 = time.time()
+            r = requests.request(
+                self.command,
+                a.upstream + self.path,
+                data=body,
+                headers=headers,
+                stream=True,
+                timeout=(10, 3600),
+            )
+            if route.endswith("/health") and r.status_code == 200:
+                info = r.json()
+                info.setdefault("all_models_loaded", []).insert(0, fake_health)
+                info["model_loaded"] = a.student
+                return self._send_json(200, info)
+            if route.endswith("/system-info") and r.status_code == 200:
+                return self._send_json(
+                    200, fake_system_info(r.json(), a.ram, a.carve_out)
+                )
+            self.send_response(r.status_code)
+            for k, v in r.headers.items():
+                if k.lower() not in HOP:
+                    self.send_header(k, v)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            raw = b""
+            for chunk in r.iter_content(chunk_size=None):
+                if chunk:
+                    if teach:
+                        raw += chunk
+                    self.wfile.write(f"{len(chunk):X}\r\n".encode() + chunk + b"\r\n")
+                    self.wfile.flush()
+            self.wfile.write(b"0\r\n\r\n")
+            if teach:
+                row = record_row(
+                    req,
+                    reply_of(raw, bool(req.get("stream"))),
+                    r.status_code,
+                    t0,
+                    time.time() - t0,
+                    self.headers.get("X-Record-Tag") or a.tag,
+                )
+                with LOCK, open(a.record, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(row) + "\n")
+            return None
+
+        do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = _forward
+
+    return Handler
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--listen", type=int, required=True)
+    ap.add_argument(
+        "--upstream",
+        required=True,
+        help="the real Lemonade, e.g. http://127.0.0.1:PORT",
+    )
+    ap.add_argument("--student", default="Qwen3.5-2B-GGUF")
+    ap.add_argument("--student-checkpoint", default="unsloth/Qwen3.5-2B-GGUF:Q4_K_M")
+    ap.add_argument("--teacher", required=True)
+    ap.add_argument("--record", required=True)
+    ap.add_argument("--tag", default="")
+    ap.add_argument("--ctx", type=int, default=65536)
+    ap.add_argument("--ram", type=float, default=8.0)
+    ap.add_argument("--carve-out", type=float, default=2.0)
+    a = ap.parse_args()
+    server = ThreadingHTTPServer(("127.0.0.1", a.listen), make_handler(a))
+    print(
+        f"recording {a.student} -> {a.teacher} on :{a.listen}, to {a.record}",
+        flush=True,
+    )
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

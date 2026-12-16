@@ -1,0 +1,144 @@
+# Fine-tuning a small model as GAIA's agent
+
+These scripts train a LoRA adapter so a small local model (Qwen3.5-2B, the bottom of
+GAIA's model ladder) works better as GAIA's agent, then measure whether it did. A
+stronger "teacher" model plays the agent on practice scenarios. The turns the eval judge
+passes become training data. The student is trained on them on a rented GPU and compared
+with the untuned model on GAIA's own evals.
+
+It is developer tooling, not part of the product. The scripts are written for Git Bash on
+Windows, where they were used. Recording and the eval queues call PowerShell, `netstat`
+and `taskkill`, so they won't run as-is elsewhere. Training runs on a Linux pod.
+
+```
+record/    1-2. record teacher trajectories, convert them to training rows
+train/     3.   train the LoRA on RunPod
+evaluate/  4.   base vs adapter: speed, GAIA smoke tier, ai-pc-evals
+env.sh     settings every script sources
+```
+
+## Cautions
+
+- **RunPod costs money.** `pod_train.sh` rents a 48 GB+ GPU, billed by the hour
+  (`train/runpod_ctl.py gpus` lists current prices). It terminates the pod on every exit path,
+  including errors and Ctrl-C. A pod created by hand with `runpod_ctl.py create` bills
+  until you run `runpod_ctl.py delete POD --yes`. Check https://console.runpod.io/pods
+  after any interrupted run.
+- **Train only on held-out `train_*` scenarios, never on eval sets.** Rows recorded from
+  the smoke tier, a CI lane or ai-pc-evals would leak the answers into the adapter and
+  make every later score meaningless. The `train_*` scenario categories are not in this
+  directory or in GAIA's eval corpus yet. Point `FT_GAIA_CHECKOUT` at a checkout that
+  has them.
+- **One local eval at a time.** Two evals on one Lemonade evict each other's model (see
+  CLAUDE.md). Run each GPU-using queue under `hold_lock.py`, which takes GAIA's
+  machine-wide eval lock and holds it across every category of the queue:
+  `python evaluate/hold_lock.py my-label -- bash evaluate/eval_queue.sh ...`.
+  Create `$FT_WORK/PAUSE` to stop a waiting queue from taking the lock.
+- While recording, the student never loads: the proxy answers its calls with the teacher,
+  and `record_queue.sh` aborts if any local model other than the teacher loads. A local
+  teacher uses the GPU, so run that recording under `hold_lock.py` too.
+
+## Prerequisites
+
+- A GAIA dev venv (`uv pip install -e ".[dev]"`) whose `python` and `gaia` are on PATH,
+  or set `FT_PYTHON`.
+- A built `gaiacpp` (on PATH, or `FT_GAIACPP`), and the `claude` CLI signed in (on PATH,
+  or `FT_CLAUDE_EXE`). It drives and judges the eval scenarios.
+- A private Lemonade Server you can reconfigure, at `FT_LEMONADE_URL`, whose directory
+  (`FT_LEMOND_DIR`) holds `lemond.log` and `config/recipe_options.json`. Load the
+  student in it once so `builtin.<student>` exists in `recipe_options.json`. Recording
+  also needs the teacher reachable through it (e.g. a Fireworks gateway).
+- For training: a RunPod account and API key in `RUNPOD_API_KEY`, `pip install runpod`
+  in `FT_RUNPOD_PYTHON`, and an SSH key pair at `FT_SSH_KEY`
+  (`ssh-keygen -t ed25519 -f ~/.ssh/runpod_gaia_ft -N ''`).
+- For ai-pc-evals: a checkout of it with its own venv at `FT_APE_DIR`, plus anything its
+  suites need on PATH.
+
+## Steps
+
+Run from the repo root. Every output lands under `FT_WORK`.
+
+**1. Record.** One round across the default `train_*` categories, or name your own:
+
+```bash
+export FT_TEACHER=fireworks.accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex
+export FT_LEMOND_DIR=/path/to/lemonade
+bash util/finetune/record/record_queue.sh 1
+# -> $FT_WORK/traj/r1.calls.jsonl, r1.scorecards.txt (one scorecard dir per category)
+```
+
+**2. Convert.** Keep the calls from judge-passed turns. Then check every row renders the
+same under the GGUF's own chat template. `check_template.py` exits 1 on any mismatch;
+`ft_train_unsloth.py` makes the same check and refuses to train.
+
+```bash
+python util/finetune/record/traj_to_sft.py train.jsonl \
+  --calls $FT_WORK/traj/r1.calls.jsonl \
+  --scorecards $(sed 's#$#/scorecard.json#' $FT_WORK/traj/r1.scorecards.txt)
+python util/finetune/record/gguf_template.py /path/to/Qwen3.5-2B-Q4_K_M.gguf > template.jinja
+python util/finetune/record/check_template.py template.jinja train.jsonl
+```
+
+**3. Train.** One unattended run: create a pod, train, download the adapter, terminate.
+Extra arguments go to `ft_train_unsloth.py` (`--epochs`, `--lr`, `--rank`, `--max-len`).
+
+```bash
+python util/finetune/train/runpod_ctl.py gpus        # prices; optional
+bash util/finetune/train/pod_train.sh run1 train.jsonl --epochs 2
+# -> $FT_WORK/ft/run1/*.gguf (the LoRA) and run.log
+```
+
+The base model is pinned in `run_pod.sh` and `ft_train_unsloth.py` (Qwen3.5-2B Q4_K_M,
+a fixed Hugging Face revision and its SHA-256). Training another student means changing
+both.
+
+**4. Evaluate.** The base model and each adapter, in turn, on a fake 8 GB PC. Each run
+gets a speed and memory probe on a recorded request, then GAIA's 30-scenario smoke tier
+on gaiacpp. An adapter that fails to load (no `--lora` in the Lemonade log) aborts the
+queue instead of scoring the base model under the adapter's name.
+
+```bash
+export FT_PERF_CALLS=$FT_WORK/traj/r1.calls.jsonl
+python util/finetune/evaluate/hold_lock.py q1 -- \
+  bash util/finetune/evaluate/eval_queue.sh 1 base $FT_WORK/ft/run1/ADAPTER.gguf
+# -> $FT_WORK/eval/q1/perf.jsonl, *.smoke.log; scorecards in $FT_WORK/eval/smoke/q1-*/
+
+python util/finetune/evaluate/hold_lock.py ape1 -- \
+  bash util/finetune/evaluate/ape_queue.sh 1 "SUITE_A SUITE_B" base $FT_WORK/ft/run1/ADAPTER.gguf
+# -> $FT_WORK/ape/ape1-<name>/
+```
+
+`ADAPTER.gguf` is the file `pod_train.sh` downloaded; results are named after its
+directory (`run1` above). The queues leave the LoRA off
+when they finish. Run `evaluate/lora_toggle.py show|on|off` to inspect or set it by hand.
+
+## Settings
+
+All of them live in `env.sh`. Set any of them in the environment to override.
+
+| Variable | Default | Used for |
+|----------|---------|----------|
+| `FT_WORK` | `~/.cache/gaia-finetune` | All outputs |
+| `FT_PYTHON` | `python` on PATH | GAIA venv python; its directory is put on PATH |
+| `FT_GAIA_CHECKOUT` | this repo | Checkout the evals run from and GAIA is imported from |
+| `FT_LEMONADE_URL` | `http://127.0.0.1:13305` | The real Lemonade |
+| `FT_LEMOND_DIR` | **required** (record, evaluate) | Holds `lemond.log` and `config/recipe_options.json` |
+| `FT_STUDENT` | `Qwen3.5-2B-GGUF` | Model being tuned |
+| `FT_TEACHER` | **required** (record) | Lemonade model id that answers for the student |
+| `FT_CTX` | `65536` | Context window the student loads with |
+| `FT_GAIACPP` | `gaiacpp` on PATH | Harness binary for record and evaluate |
+| `FT_CLAUDE_EXE` | `claude` on PATH | Eval driver and judge |
+| `FT_RECORD_PORT` | `13397` | `record_proxy.py` listen port |
+| `FT_FAKE_PC_PORT` | `13398` | `fake_pc_proxy.py` listen port |
+| `FT_RECORD_UI_PORT` / `FT_EVAL_UI_PORT` | `4212` / `4211` | Eval backend port while recording / evaluating |
+| `FT_FAKE_RAM_GB` / `FT_FAKE_CARVE_OUT_GB` | `8` / `2` | The fake PC's RAM and iGPU carve-out |
+| `FT_HIDE_MODEL` | `Gemma-4-E4B-it-GGUF` | Model the fake PC reports as not downloaded |
+| `FT_MIN_FREE_GB` | `8` | Recording pauses below this much free RAM |
+| `FT_PERF_CALLS` | **required** (eval_queue) | A recorded calls file for the speed probe |
+| `FT_APE_DIR` | **required** (ai-pc-evals) | ai-pc-evals checkout |
+| `FT_APE_PYTHON` | `$FT_APE_DIR/venv` python | ai-pc-evals' venv python |
+| `FT_RUNPOD_PYTHON` | `$FT_PYTHON` | Python with the `runpod` package |
+| `FT_SSH_KEY` | `~/.ssh/runpod_gaia_ft` | Private key for the pod; `.pub` is sent to RunPod |
+| `RUNPOD_API_KEY` | **required** (train) | RunPod API key; never printed |
+
+A required variable that is unset stops the script with an error naming it.
