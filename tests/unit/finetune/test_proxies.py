@@ -34,6 +34,34 @@ def test_to_teacher_readdresses_and_mirrors_thinking(rp):
     assert rp.to_teacher({"model": "m"}, "t")["thinking"] == {"type": "disabled"}
 
 
+def test_teacher_target_defaults_to_the_upstream(rp):
+    headers = {"Authorization": "Bearer upstream-key"}
+    url, sent = rp.teacher_target(
+        "http://127.0.0.1:1", "/api/v1/chat/completions", headers, "", ""
+    )
+    assert url == "http://127.0.0.1:1/api/v1/chat/completions"
+    assert sent is headers
+
+
+def test_teacher_target_swaps_in_the_other_servers_key(rp):
+    headers = {"authorization": "Bearer upstream-key", "Accept": "text/event-stream"}
+    url, sent = rp.teacher_target(
+        "http://127.0.0.1:1",
+        "/api/v1/chat/completions",
+        headers,
+        "http://t/api/v1/",
+        "k2",
+    )
+    assert url == "http://t/api/v1/chat/completions"
+    assert sent == {"Accept": "text/event-stream", "Authorization": "Bearer k2"}
+    assert headers["authorization"] == "Bearer upstream-key"
+
+
+def test_teacher_target_refuses_a_teacher_url_without_its_key(rp):
+    with pytest.raises(SystemExit, match="FT_TEACHER_KEY"):
+        rp.teacher_target("http://127.0.0.1:1", "/x", {}, "http://t/api/v1", "")
+
+
 def test_record_row_keeps_only_student_fields(rp):
     req = {
         "model": "s",

@@ -11,11 +11,12 @@ Sits in front of Lemonade like evaluate/fake_pc_proxy.py (same fake small PC), b
   while nothing touches the local GPU.
 
 usage: record_proxy.py --listen PORT --upstream LEMONADE_URL --record calls.jsonl \
-    --teacher TEACHER_MODEL_ID [--student Qwen3.5-2B-GGUF] [--tag TAG]
+    --teacher TEACHER_MODEL_ID [--student Qwen3.5-2B-GGUF] [--tag TAG]     [--teacher-url OTHER_LEMONADE_URL]   # its key is read from FT_TEACHER_KEY
 """
 
 import argparse
 import json
+import os
 import sys
 import threading
 import time
@@ -90,6 +91,20 @@ def to_teacher(req: dict, teacher: str) -> dict:
     thinks = bool((req.get("chat_template_kwargs") or {}).get("enable_thinking"))
     out["thinking"] = {"type": "enabled" if thinks else "disabled"}
     return out
+
+
+def teacher_target(upstream: str, path: str, headers: dict, teacher_url: str, key: str):
+    """Where a teacher call goes: the upstream Lemonade, or another one with its own key."""
+    if not teacher_url:
+        return upstream + path, headers
+    if not key:
+        raise SystemExit(
+            "--teacher-url is set but FT_TEACHER_KEY is empty: export the API key of "
+            "the Lemonade at " + teacher_url
+        )
+    sent = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+    sent["Authorization"] = "Bearer " + key
+    return teacher_url.rstrip("/") + "/chat/completions", sent
 
 
 def reply_of(raw: bytes, streamed: bool) -> dict:
@@ -198,10 +213,15 @@ def make_handler(a):
             }
             if body is not None:
                 headers["Content-Length"] = str(len(body))
+            url = a.upstream + self.path
+            if teach:
+                url, headers = teacher_target(
+                    a.upstream, self.path, headers, a.teacher_url, a.teacher_key
+                )
             t0 = time.time()
             r = requests.request(
                 self.command,
-                a.upstream + self.path,
+                url,
                 data=body,
                 headers=headers,
                 stream=True,
@@ -259,12 +279,19 @@ def main():
     ap.add_argument("--student", default="Qwen3.5-2B-GGUF")
     ap.add_argument("--student-checkpoint", default="unsloth/Qwen3.5-2B-GGUF:Q4_K_M")
     ap.add_argument("--teacher", required=True)
+    ap.add_argument(
+        "--teacher-url",
+        default="",
+        help="another Lemonade's /api/v1 serving --teacher; key in FT_TEACHER_KEY",
+    )
     ap.add_argument("--record", required=True)
     ap.add_argument("--tag", default="")
     ap.add_argument("--ctx", type=int, default=65536)
     ap.add_argument("--ram", type=float, default=8.0)
     ap.add_argument("--carve-out", type=float, default=2.0)
     a = ap.parse_args()
+    a.teacher_key = os.environ.get("FT_TEACHER_KEY", "")
+    teacher_target(a.upstream, "", {}, a.teacher_url, a.teacher_key)
     server = ThreadingHTTPServer(("127.0.0.1", a.listen), make_handler(a))
     print(
         f"recording {a.student} -> {a.teacher} on :{a.listen}, to {a.record}",

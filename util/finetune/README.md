@@ -125,6 +125,8 @@ All of them live in `env.sh`. Set any of them in the environment to override.
 | `FT_LEMOND_DIR` | **required** (record, evaluate) | Holds `lemond.log` and `config/recipe_options.json` |
 | `FT_STUDENT` | `Qwen3.5-2B-GGUF` | Model being tuned |
 | `FT_TEACHER` | **required** (record) | Lemonade model id that answers for the student |
+| `FT_TEACHER_URL` | unset | Another Lemonade's `/api/v1` that serves the teacher, when `FT_LEMONADE_URL` doesn't |
+| `FT_TEACHER_KEY` | unset | That Lemonade's API key; required with `FT_TEACHER_URL`, never written to disk |
 | `FT_CTX` | `65536` | Context window the student loads with |
 | `FT_GAIACPP` | `gaiacpp` on PATH | Harness binary for record and evaluate |
 | `FT_CLAUDE_EXE` | `claude` on PATH | Eval driver and judge |

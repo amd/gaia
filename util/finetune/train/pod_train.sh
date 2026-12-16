@@ -48,7 +48,8 @@ for attempt in 1 2 3 4 5 6 7 8; do
 done
 [ -n "$HOST" ] || { echo "pod never came up"; exit 3; }
 echo "$(date) ssh root@$HOST -p $PORT"
-S=(ssh -i "$KEY" -o StrictHostKeyChecking=no -p "$PORT" "root@$HOST")
+# Keepalive: a dropped link otherwise leaves this waiting while the pod bills idle.
+S=(ssh -i "$KEY" -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -p "$PORT" "root@$HOST")
 CP=(scp -q -i "$KEY" -o StrictHostKeyChecking=no -P "$PORT")
 "${S[@]}" "mkdir -p /workspace/ft/harness"
 "${CP[@]}" "$FT_HOME/train/run_pod.sh" "root@$HOST:/workspace/ft/"

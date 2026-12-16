@@ -36,7 +36,7 @@ local_loads() {
 kill_proxy
 "$FT_PYTHON" -u "$FT_HOME/record/record_proxy.py" --listen "$FT_RECORD_PORT" --upstream "$FT_LEMONADE_URL" \
   --record "$T/r$R.calls.jsonl" --tag "r$R" --student "$FT_STUDENT" --teacher "$FT_TEACHER" \
-  --ctx "$FT_CTX" --ram "$FT_FAKE_RAM_GB" --carve-out "$FT_FAKE_CARVE_OUT_GB" > "$T/r$R.proxy.log" 2>&1 &
+  ${FT_TEACHER_URL:+--teacher-url "$FT_TEACHER_URL"} --ctx "$FT_CTX" --ram "$FT_FAKE_RAM_GB" --carve-out "$FT_FAKE_CARVE_OUT_GB" > "$T/r$R.proxy.log" 2>&1 &
 sleep 4
 MARK=$(wc -l < "$LOG")
 for cat in $CATS; do
