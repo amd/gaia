@@ -1718,14 +1718,18 @@ ToolInfo FileIOTools::fileWrite() {
     info.name = "file_write";
     info.description =
         "Write content to a file. Creates parent directories if they do not "
-        "exist. Overwrites the file if it already exists. Rejected if the file "
-        "changed on disk after the last file_read — re-read it first.";
+        "exist. Overwrites the file if it already exists, unless append is true: "
+        "then the content is added at its end, so a long file can be written in "
+        "parts. Rejected if the file changed on disk after the last file_read — "
+        "re-read it first.";
     info.policy = ToolPolicy::CONFIRM;
     info.parameters = {
         {"path", ToolParamType::STRING, /*required=*/true,
          "Absolute or relative path to the file to write"},
         {"content", ToolParamType::STRING, /*required=*/true,
          "The text content to write to the file"},
+        {"append", ToolParamType::BOOLEAN, /*required=*/false,
+         "Add the content at the end of the file instead of replacing it (default false)"},
     };
     info.callback = doFileWrite;
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
@@ -1749,6 +1753,7 @@ json FileIOTools::doFileWrite(const json& args) {
             return json{{"error", "content is required and must be a string"}};
         }
         const std::string& given = args["content"].get_ref<const std::string&>();
+        const bool append = args.value("append", false);
 
         const std::string notAFile = notAFileReason(path);
         if (!notAFile.empty()) return json{{"error", notAFile}};
@@ -1769,7 +1774,7 @@ json FileIOTools::doFileWrite(const json& args) {
             if (divergence.diverged) {
                 return staleRejection(path, "file_write", divergence);
             }
-            if (given.find("[redacted]") != std::string::npos) {
+            if (!append && given.find("[redacted]") != std::string::npos) {
                 std::string current;
                 if (!readWholeFile(path, current)) {
                     return json{{"error", "Cannot read " + path +
@@ -1809,17 +1814,24 @@ json FileIOTools::doFileWrite(const json& args) {
         const std::string converted = keepCrlf ? lfToCrlf(given) : std::string();
         const std::string& content = keepCrlf ? converted : given;
 
-        const std::string writeError = replaceFileContents(path, content);
+        std::string whole;
+        std::error_code readEc;
+        if (append && fs::exists(filePath, readEc) && !readEc && !readWholeFile(path, whole)) {
+            return json{{"error", "Cannot read " + path + " to add to its end. Nothing was written."}};
+        }
+        whole += content;
+        const std::string writeError = replaceFileContents(path, whole);
         if (!writeError.empty()) return json{{"error", writeError}};
 
-        tracker.recordWrite(path, content);
+        tracker.recordWrite(path, whole);
 
         json result{
             {"success", true},
             {"path", absoluteResultPath(path)},
             {"bytes_written", static_cast<int>(content.size())},
-            {"content_hash", shortHash(FileStateTracker::hashContent(content))},
+            {"content_hash", shortHash(FileStateTracker::hashContent(whole))},
         };
+        if (append) result["file_bytes"] = static_cast<int>(whole.size());
         if (keepCrlf) result["line_endings"] = "crlf";
         if (recreated) result["recreated"] = true;
         return result;

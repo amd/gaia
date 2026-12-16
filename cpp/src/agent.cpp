@@ -4670,12 +4670,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!llmResult.toolCalls.empty() && llmResult.finishReason == "length") {
             const size_t sent = llmResult.toolCalls.size();
             bool pastingRows = false;
+            bool writingFile = false;
             while (!llmResult.toolCalls.empty()) {
                 try {
                     llmResult.toolCalls.back().parsedArgs();
                     break;
                 } catch (const std::exception&) {
                     pastingRows = pastingRows || looksLikePastedRows(llmResult.toolCalls.back().arguments);
+                    writingFile = writingFile || llmResult.toolCalls.back().name == "file_write";
                     llmResult.toolCalls.pop_back();
                 }
             }
@@ -4688,6 +4690,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                             " unfinished tool call(s) at the end did not run. Send fewer calls "
                             "per reply and keep arguments short; write long content in parts, and refer to "
                             "a file by its path instead of pasting its contents.]";
+                if (writingFile) {
+                    batchNote += " [The cut-off call was a file_write too long for one reply. Write the file in "
+                                 "parts: file_write its first part (a few hundred lines at most), then add each "
+                                 "next part with file_write and append set to true.]";
+                }
                 if (pastingRows) {
                     batchNote += " [The cut-off call was pasting rows of data. Don't copy a file's rows into a "
                                  "command: a short script that opens the file is enough, for example python -c "
