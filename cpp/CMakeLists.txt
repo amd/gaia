@@ -46,9 +46,11 @@ endif()
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     option(GAIA_BUILD_TESTS    "Build gaia_core tests"   ON)
     option(GAIA_BUILD_EXAMPLES "Build gaia_core examples" ON)
+    option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" ON)
 else()
     option(GAIA_BUILD_TESTS    "Build gaia_core tests"   OFF)
     option(GAIA_BUILD_EXAMPLES "Build gaia_core examples" OFF)
+    option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" OFF)
 endif()
 
 # Integration tests require a running Lemonade server -- always OFF by default.
@@ -511,7 +513,6 @@ endif()
 # ---------------------------------------------------------------------------
 # gaiacpp: the general-purpose GAIA agent (headless, serve, interactive)
 # ---------------------------------------------------------------------------
-option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" ON)
 if(GAIA_BUILD_GAIA_AGENT OR GAIA_BUILD_TESTS)
     # GAIA's voice rules: the Python agent's always-on gaia-voice skill, compiled in.
     set(GAIA_VOICE_SKILL "${CMAKE_CURRENT_SOURCE_DIR}/../hub/agents/gaia/python/gaiapy/skills/gaia-voice/SKILL.md")

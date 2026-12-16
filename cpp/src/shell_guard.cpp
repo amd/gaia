@@ -12,6 +12,7 @@
 #include <set>
 #include <utility>
 
+#include "gaia/process.h"
 #include "gaia/types.h"
 #include "gaia/workspace.h"
 #include "long_option.h"
@@ -986,7 +987,10 @@ private:
         if (mine != env_.end()) return {{mine->second}, false};
         // Not set anywhere this check can see: the shell or the command may give it a value.
         std::string inherited;
-        return readEnvVar(name.c_str(), inherited) ? Value{{inherited}, false} : Value{{}, true};
+        if (readEnvVar(name.c_str(), inherited)) return {{inherited}, false};
+        // A Windows app usually has no HOME; the session gives the shell this one.
+        if (name == "HOME") inherited = shellHomeFallback();
+        return inherited.empty() ? Value{{}, true} : Value{{inherited}, false};
     }
 
     // True when evaluating arithmetic text could run a command: a substitution in it, or in a variable it names.

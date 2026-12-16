@@ -409,6 +409,19 @@ TEST(HistoryFolding, ATimedOutSummaryIsAFailureNotAHang) {
     EXPECT_NE(rig.warnings[0].find("Couldn't summarize earlier messages"), std::string::npos) << rig.warnings[0];
 }
 
+TEST(HistoryFolding, ATimeLimitCountsTheSummaryAndLeavesTimeToAnswer) {
+    Rig rig([](AgentConfig& cfg) { cfg.timeLimitSec = 8; });
+    rig.turn("My locker code is 4719.");
+    rig.turn(rig.sized(0.5));
+    rig.mock.pushDelayedResponse(answer("- late"), 200, 12000);
+    const auto t0 = std::chrono::steady_clock::now();
+    const json r = rig.agent->processQuery(rig.sized(1.3));
+    EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(8)) << "the summary is inside the limit";
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    ASSERT_EQ(rig.warnings.size(), 1u);
+    EXPECT_NE(rig.warnings[0].find("Couldn't summarize earlier messages"), std::string::npos) << rig.warnings[0];
+}
+
 TEST(HistoryFolding, OffMeansTheOldestTurnsAreDroppedAsBefore) {
     Rig rig([](AgentConfig& cfg) { cfg.historyCompaction = false; });
     rig.turn("My locker code is 4719.");

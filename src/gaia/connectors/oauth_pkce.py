@@ -17,6 +17,7 @@ it before calling any handler method.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -180,14 +181,16 @@ class OAuthPkceHandler:
                         f"setting one on {spec.id!r} would silently narrow "
                         "which accounts can sign in."
                     )
-                save_provider_credentials(
+                await asyncio.to_thread(
+                    save_provider_credentials,
                     provider_id,
                     client_id=client_id,
                     client_secret=client_secret,
                     tenant=tenant_id,
                 )
             else:
-                save_provider_credentials(
+                await asyncio.to_thread(
+                    save_provider_credentials,
                     provider_id,
                     client_id=client_id,
                     client_secret=client_secret,
@@ -275,13 +278,13 @@ class OAuthPkceHandler:
             from gaia.connectors.activations import revoke_all_activations_for
             from gaia.connectors.grants import revoke_all_grants_for
 
-            revoke_all_grants_for(spec.id)
+            await asyncio.to_thread(revoke_all_grants_for, spec.id)
             # Defensive sweep: OAuth connectors never accept activation writes
             # (rejected at the api layer — see
             # ``_require_mcp_server_for_activation``), so this is a no-op
             # today. Kept so re-adding the same connector_id never silently
             # inherits prior state.
-            revoke_all_activations_for(spec.id)
+            await asyncio.to_thread(revoke_all_activations_for, spec.id)
 
         logger.info(
             "oauth_pkce: disconnected connector_id=%s accounts=%s remaining=%d "

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/process.h"
+#include "gaia/types.h"
 #include "gaia/utf8.h"
 
 #include <algorithm>
@@ -1198,6 +1199,10 @@ struct ShellSession::Impl {
                  "    awk 'BEGIN { for (k in ENVIRON) printf \"%s=%s%c\", k, ENVIRON[k], 0 }'\n"
                  "  fi\n"
                  "}\n";
+            // Given to the shell, so `~` is the folder judgeShellCommand checked. PWD is the shell's own spelling of it.
+            if (const std::string home = shellHomeFallback(); !home.empty()) {
+                s << "export HOME=" << posixQuote(home) << "; cd \"$HOME\" 2>/dev/null && HOME=$PWD && cd \"$OLDPWD\"\n";
+            }
             s << "cd " << posixQuote(genericPath(cwd)) << " || exit 127\n";
             if (!baselineFile.empty()) {
                 s << "__gaia_env > " << posixQuote(genericPath(baselineFile)) << " 2>/dev/null\n";
@@ -1587,6 +1592,19 @@ void ShellSession::reset() {
 }
 
 #ifdef _WIN32
+std::string shellHomeFallback() {
+    if (!getEnvVar("HOME").empty()) return "";
+    const std::string drive = getEnvVar("HOMEDRIVE");
+    const std::string path = getEnvVar("HOMEPATH");
+    for (const std::string& home : {drive.empty() || path.empty() ? std::string() : drive + path,
+                                    getEnvVar("USERPROFILE")}) {
+        std::error_code ec;
+        const sfs::path folder = sfs::u8path(home);
+        if (!home.empty() && folder.is_absolute() && sfs::is_directory(folder, ec)) return folder.generic_u8string();
+    }
+    return "";
+}
+
 std::string findProgramOnPath(const std::string& program) {
     const std::vector<std::string> all = findProgramsOnPath(program);
     return all.empty() ? std::string() : all.front();
@@ -1637,6 +1655,7 @@ std::string systemProgramPath(const std::string& relative) {
     return (std::filesystem::path(std::wstring(systemDir, len)) / widen(relative)).u8string();
 }
 #else
+std::string shellHomeFallback() { return ""; }
 std::string findProgramOnPath(const std::string&) { return ""; }
 std::vector<std::string> findProgramsOnPath(const std::string&) { return {}; }
 std::string systemProgramPath(const std::string&) { return ""; }

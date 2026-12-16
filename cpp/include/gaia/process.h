@@ -257,6 +257,11 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+/// Windows: the home folder a ShellSession gives a POSIX shell when HOME is not set, chosen as
+/// Git Bash chooses it: HOMEDRIVE and HOMEPATH when that folder exists, else USERPROFILE. Forward
+/// slashes. "" when HOME is set or neither folder exists, and always "" off Windows.
+GAIA_API std::string shellHomeFallback();
+
 /// Windows: the full path of a bare program name found in an absolute PATH folder, trying
 /// .com, .exe, .bat and .cmd in each folder unless the name has an extension. Never the working
 /// folder, which may hold a planted copy. "" when absent, and always "" off Windows.
