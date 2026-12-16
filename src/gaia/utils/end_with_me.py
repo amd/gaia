@@ -35,7 +35,9 @@ _STARTED_SH = """started() {
     shift 19
     echo "$1"
   else
-    ps -o lstart= -p "$1"
+    # macOS pads the date, and it follows the time zone the PC is in now.
+    set -- $(LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1")
+    echo "$*"
   fi
 }
 """

@@ -140,6 +140,25 @@ def test_an_owner_that_exits_normally_takes_the_server_with_it():
         _clean_up(owner, procs)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX guard")
+def test_a_padded_start_time_is_still_the_same_process(tmp_path):
+    """macOS pads ``ps -o lstart=`` with spaces, which read as another process."""
+    from gaia.utils.end_with_me import _STARTED_SH
+
+    ps = tmp_path / "ps"
+    ps.write_text("#!/bin/sh\necho 'Wed Dec 16 17:00:00 2026    '\n", encoding="utf-8")
+    ps.chmod(0o755)
+    script = _STARTED_SH.replace("/proc/self/stat", "/nowhere")
+    mark = subprocess.run(
+        ["/bin/sh", "-c", script + 'started "$1"', "sh", "1"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+    ).stdout
+    assert mark == "Wed Dec 16 17:00:00 2026\n"
+
+
 def test_a_process_that_is_gone_is_an_error():
     from gaia.utils.end_with_me import end_with_me
 
