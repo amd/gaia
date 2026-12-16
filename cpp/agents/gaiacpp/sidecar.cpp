@@ -723,6 +723,7 @@ private:
             for (const auto& r : open) r->cancel();
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         } while (turnsOpen());
+        if (learnerThread_.joinable()) learnerThread_.join();
         decltype(sessions_) closing;
         {
             std::lock_guard<std::mutex> lock(sessionsMu_);

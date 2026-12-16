@@ -185,6 +185,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "on",
         "`on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run",
     ),
+    "GAIA_DAEMON_PID": EnvVar(
+        "-",
+        "Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends",
+    ),
     "GAIA_HUB_URL": EnvVar(
         "`https://hub.amd-gaia.ai`", "Skill hub for `skills install`"
     ),
