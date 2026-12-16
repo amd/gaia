@@ -1197,6 +1197,22 @@ TEST(AllowedPathsTest, KeepsOnlyThePartOfARootInsideTheSetting) {
     }
 }
 
+TEST(AllowedPathsTest, AChatLeftWithNoFolderIsRefusedPlainly) {
+    Dirs d;
+    AllowedPathsEnv env(envValue({d.other}));
+    Workspace ws({u8(d.work)});
+    ASSERT_TRUE(ws.roots().empty());
+    const std::string why = ws.noFolderRefusal();
+    EXPECT_NE(why.find("no folder is open to GAIA"), std::string::npos) << why;
+    EXPECT_NE(why.find("GAIA_ALLOWED_PATHS limits GAIA to"), std::string::npos) << why;
+    EXPECT_EQ(ws.checkPath(u8(d.work / "a.txt")).find("()"), std::string::npos) << "an empty list reads as a bug";
+    for (const std::string& cwd : {std::string(), u8(d.work), u8(d.other)}) {
+        EXPECT_FALSE(staysInside(ws, "ls", cwd)) << "'" << cwd << "'";
+        EXPECT_FALSE(staysInside(ws, "pwd", cwd)) << "'" << cwd << "'";
+    }
+    EXPECT_EQ(Workspace({u8(d.other)}).noFolderRefusal(), "");
+}
+
 TEST(AllowedPathsTest, AWiderSettingNarrowsNothingAndGrantsNothing) {
     Dirs d;
     AllowedPathsEnv env(envValue({d.base}));

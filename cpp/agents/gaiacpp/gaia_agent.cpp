@@ -603,6 +603,7 @@ void GaiaAgent::registerTools() {
         // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
         ToolCallback runShell = std::move(sh.callback);
         sh.callback = [ws, shell, runShell](const json& args) -> json {
+            if (const std::string why = ws->noFolderRefusal(); !why.empty()) return json{{"error", why}, {"executed", false}};
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
             returnShellInside(*ws, session);
             json result = runShell(args);
@@ -782,7 +783,8 @@ void GaiaAgent::registerTools() {
         std::string why;
         bool redirected = false;  // GAIA pointed the model to a better tool: a skipped step, not a failure
         if (isShellTool(tool.name)) {
-            if (tool.name == "wait_for_condition" && args.contains("working_directory") &&
+            why = ws->noFolderRefusal();
+            if (why.empty() && tool.name == "wait_for_condition" && args.contains("working_directory") &&
                 args["working_directory"].is_string() && !args["working_directory"].get<std::string>().empty()) {
                 why = openOutside([&] { return ws->judgePath(args["working_directory"].get<std::string>()); });
             }
@@ -1096,8 +1098,10 @@ void GaiaAgent::registerLoopControlTools() {
 std::string GaiaAgent::returnShellInside(const Workspace& ws, ShellSession& session) {
     const std::string at = session.cwd();
     if (ws.locate(at, "").allowed || !ws.attachedFileFolder(at).empty()) return "";
+    const std::vector<std::string> roots = ws.roots();
+    if (roots.empty()) return "";
     const std::string start = session.startCwd();
-    session.setCwd(ws.locate(start, "").allowed ? start : ws.roots().front());
+    session.setCwd(ws.locate(start, "").allowed ? start : roots.front());
     return at;
 }
 
