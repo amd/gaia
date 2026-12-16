@@ -114,8 +114,7 @@ def _paging_files() -> Tuple[PagingFile, ...]:
 
 def commit_room_gb() -> float:
     """Memory Windows can still hand out, in GB, graphics memory included."""
-    info = _PerformanceInformation()
-    info.cb = ctypes.sizeof(info)
+    info = _PerformanceInformation(cb=ctypes.sizeof(_PerformanceInformation))
     psapi = ctypes.WinDLL("psapi", use_last_error=True)
     if not psapi.GetPerformanceInfo(ctypes.byref(info), info.cb):
         raise WindowsCommitError(
