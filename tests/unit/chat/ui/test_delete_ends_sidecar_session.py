@@ -18,6 +18,7 @@ from gaia.ui import session_environment
 from gaia.ui.routers import sessions as sessions_router
 from gaia.ui.server import create_app
 from gaia.ui.sidecar import daemon_client
+from gaia.ui.sidecar.proxy import END_SESSION_TIMEOUT
 
 
 class _Proxy:
@@ -39,7 +40,11 @@ class _Proxy:
 
 
 def _handle(proxy, api_version="2.30"):
-    return SimpleNamespace(api_version=api_version, proxy=lambda: proxy)
+    def make(timeout=None):
+        proxy.timeout = timeout
+        return proxy
+
+    return SimpleNamespace(api_version=api_version, proxy=make)
 
 
 @pytest.fixture
@@ -87,6 +92,7 @@ def test_gaiacpp_is_asked_because_it_lists_the_route(running):
     running(_handle(proxy, api_version="2.27"))
     sessions_router._end_sidecar_session("chat-1", "gaia")
     assert proxy.ended == ["chat-1"]
+    assert proxy.timeout == END_SESSION_TIMEOUT, "a stuck agent must not hold the delete"
 
 
 def test_an_unreachable_agent_does_not_fail_the_delete(running, caplog):
@@ -413,7 +419,7 @@ def test_a_delete_goes_through_the_relay_never_ensure(monkeypatch, live_daemon):
     assert deletes == [
         (
             f"http://127.0.0.1:1/v1/gaia/sessions/{sid}",
-            proxy_mod._END_SESSION_TIMEOUT,
+            proxy_mod.END_SESSION_TIMEOUT,
             "Bearer dt",
         )
     ]
@@ -422,8 +428,8 @@ def test_a_delete_goes_through_the_relay_never_ensure(monkeypatch, live_daemon):
 def test_end_session_timeout_matches_the_other_best_effort_calls():
     from gaia.ui.sidecar import proxy as proxy_mod
 
-    assert proxy_mod._END_SESSION_TIMEOUT == proxy_mod._CANCEL_TIMEOUT
-    assert proxy_mod._END_SESSION_TIMEOUT == proxy_mod._SWITCH_TIMEOUT
+    assert proxy_mod.END_SESSION_TIMEOUT == proxy_mod._CANCEL_TIMEOUT
+    assert proxy_mod.END_SESSION_TIMEOUT == proxy_mod._SWITCH_TIMEOUT
 
 
 def test_an_agent_that_exits_before_the_call_is_not_restarted(
@@ -516,7 +522,7 @@ def test_a_hung_agent_cannot_stall_the_delete(monkeypatch, live_daemon, caplog):
         # The real transport, so only the timeout can end the call.
         reply=lambda self, url, **k: requests.Session.request(self, "DELETE", url, **k),
     )
-    monkeypatch.setattr(proxy_mod, "_END_SESSION_TIMEOUT", 0.5)
+    monkeypatch.setattr(proxy_mod, "END_SESSION_TIMEOUT", 0.5)
     client, sid = _relayed_app(monkeypatch)
 
     try:

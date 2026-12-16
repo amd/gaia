@@ -575,7 +575,7 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
 
     from ..sidecar import daemon_client
     from ..sidecar.profiles import end_session_supported, profile_for
-    from ..sidecar.proxy import SidecarTimeoutError
+    from ..sidecar.proxy import END_SESSION_TIMEOUT, SidecarTimeoutError
 
     profile = profile_for(agent_type)
     if profile is None or profile.min_end_session_api_version is None:
@@ -585,7 +585,7 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
         handle = daemon_client.running_handle(profile.agent_id)
         if handle is None:
             return
-        proxy = handle.proxy()
+        proxy = handle.proxy(timeout=END_SESSION_TIMEOUT)
         # gaiacpp's contract version is older than the route, so it lists it apart.
         if not (
             end_session_supported(profile, handle.api_version)
