@@ -4439,7 +4439,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const bool budget = budgetStop != RunBudget::Stop::None;
         const std::string why =
             budget ? RunBudget::describe(budgetStop, cfg.maxTurnTokens, cfg.maxTurnSeconds) : "Cancelled";
-        if (warn) console_->printWarning(budget ? why : "Cancelled by user");
+        // With nobody watching, a stop is more often a refused approval than a person cancelling.
+        if (warn) console_->printWarning(budget ? why : cfg.headless ? "Stopped early" : "Cancelled by user");
         finalAnswer = "[" + why + " after " + std::to_string(stepsTaken) + " step(s)]";
     };
 
