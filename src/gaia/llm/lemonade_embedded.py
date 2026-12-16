@@ -2544,11 +2544,12 @@ class EmbeddedLemonade:
                 log.debug("Backend pid %s already gone", child.pid)
         os.kill(pid, signal.SIGTERM)
 
-    def unload_models(self, timeout: float = 30.0) -> bool:
-        """Unload every model from the running instance; the server stays up.
+    def unload_models(self, name: Optional[str] = None, timeout: float = 30.0) -> bool:
+        """Unload *name*, or every model, from the running instance.
 
         Returns:
-            True if the instance unloaded, False if none is running.
+            True if the instance unloaded, False if none is running or *name*
+            is not loaded.
 
         Raises:
             EmbeddedLemonadeError: The instance refused or did not answer.
@@ -2559,19 +2560,30 @@ class EmbeddedLemonade:
             return False
         request = urllib.request.Request(
             f"http://127.0.0.1:{current.port}/api/v1/unload",
+            data=None if name is None else json.dumps({"model_name": name}).encode(),
             method="POST",
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
         )
+        what = name or "its models"
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 response.read()
         except (urllib.error.URLError, OSError) as e:
+            if name and getattr(e, "code", None) == 404:
+                return False
             raise EmbeddedLemonadeError(
-                f"GAIA's Lemonade Server on port {current.port} did not unload its "
-                f"models: {e}. Read {self.log_path}; `gaia lemonade embedded stop` "
+                f"GAIA's Lemonade Server on port {current.port} did not unload "
+                f"{what}: {e}. Read {self.log_path}; `gaia lemonade embedded stop` "
                 "frees the memory by stopping it."
             ) from e
-        log.info("Unloaded every model from embedded Lemonade (port %s)", current.port)
+        log.info(
+            "Unloaded %s from embedded Lemonade (port %s)",
+            name or "every model",
+            current.port,
+        )
         return True
 
     def _terminate(self, process: subprocess.Popen) -> None:

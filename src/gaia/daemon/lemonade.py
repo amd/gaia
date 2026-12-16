@@ -61,6 +61,17 @@ class EnsuredLemonade:
 
 
 @dataclass(frozen=True)
+class LoadedModel:
+    """One model in GAIA's server. ``kind`` is Lemonade's, e.g. ``image``."""
+
+    name: str
+    kind: str
+    last_use: str
+    busy: bool = False
+    pinned: bool = False
+
+
+@dataclass(frozen=True)
 class LemonadeActivity:
     """What GAIA's server is doing right now, from its ``/health``.
 
@@ -73,6 +84,7 @@ class LemonadeActivity:
     busy: bool
     marker: Tuple
     detail: str = ""
+    models: Tuple[LoadedModel, ...] = ()
 
 
 def activity_from_health(health: dict) -> LemonadeActivity:
@@ -93,6 +105,16 @@ def activity_from_health(health: dict) -> LemonadeActivity:
         busy=bool(busy),
         marker=marker,
         detail=f"serving {', '.join(busy)}" if busy else "",
+        models=tuple(
+            LoadedModel(
+                name=str(m.get("model_name")),
+                kind=str(m.get("type")),
+                last_use=str(m.get("last_use")),
+                busy=bool(m.get("is_busy") or m.get("is_streaming")),
+                pinned=bool(m.get("pinned")),
+            )
+            for m in models
+        ),
     )
 
 
@@ -475,6 +497,23 @@ class EmbeddedLemonadeOwner:
         if self.configured_url() or not still_wanted():
             return False
         return self._factory().unload_models()
+
+    def unload_model(self, name: str, still_wanted: Callable[[], bool]) -> bool:
+        """Unload one model from GAIA's own server; the others stay.
+
+        Args:
+            name: The model, as ``/health`` names it.
+            still_wanted: Checked last, so a request that just landed wins.
+
+        Returns:
+            True if this call unloaded it.
+
+        Raises:
+            EmbeddedLemonadeError: The server refused the unload.
+        """
+        if self.configured_url() or not still_wanted():
+            return False
+        return self._factory().unload_models(name)
 
     def stop(
         self,
