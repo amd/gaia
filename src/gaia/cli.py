@@ -809,9 +809,14 @@ async def async_main(action, **kwargs):
         try:
             stats = client.get_stats()
         except (LemonadeClientError, ConnectionError) as e:
+            down = isinstance(e, ConnectionError) or _probe_error_is_unreachable(e)
+            hint = (
+                " It isn't running; stats cover its last request, so start a chat first."
+                if down
+                else ""
+            )
             print(
-                "❌ Error: Couldn't read stats from the LLM server. They cover its "
-                "last request, so start a chat first if it isn't running.\n"
+                f"❌ Error: Couldn't read stats from the LLM server.{hint}\n"
                 f"   Details: {_cli_wording(e)}",
                 file=sys.stderr,
             )
