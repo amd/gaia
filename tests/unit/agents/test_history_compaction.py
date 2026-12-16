@@ -1421,3 +1421,24 @@ def test_one_long_paragraph_of_notes_is_shortened_not_dropped():
     fitted = hc._fit_notes("The code is 4719. " + "word " * 900, 308)
     assert fitted.startswith("The code is 4719. word")
     assert turn_metrics.count_tokens(fitted) <= 308
+
+
+def test_the_newest_note_is_kept_even_when_it_is_the_longest():
+    facts = [f"- Fact {i}: the file number {i} was read" for i in range(1, 31)]
+    newest = "- The user said the launch moved to 14 March 2027 at the Austin office"
+    fitted = hc._fit_notes("\n".join([*facts, newest]), 150)
+    assert turn_metrics.count_tokens(fitted) <= 150
+    assert newest in fitted
+
+
+@pytest.mark.parametrize(
+    "text", ["日" * 900, "日" * 900 + "\n" + "日" * 900, "4719 " * 900]
+)
+def test_dense_notes_stay_within_the_limit(monkeypatch, text):
+    monkeypatch.setattr(
+        turn_metrics,
+        "_TOKENIZER",
+        SimpleNamespace(name="test:chars", count=lambda t: len(t)),
+    )
+    fitted = hc._fit_notes(text, 308)
+    assert 150 < turn_metrics.count_tokens(fitted) <= 308

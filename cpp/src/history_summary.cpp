@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <numeric>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -31,6 +32,8 @@ constexpr double kRequestsShare = 0.4;
 constexpr size_t kRequestChars = 300;
 // A request quoted when the list runs short of room; a fact the user states fits.
 constexpr size_t kClippedRequestChars = 100;
+// A note line shortened to fit keeps at least this, about 100 characters.
+constexpr long kMinNoteLineTokens = 34;
 constexpr const char* kRequestsHeader = "What the user asked, in their own words (oldest first):";
 constexpr const char* kNotesHeader = "What happened:";
 constexpr const char* kMemoryHeader = "[GAIA Memory Context]\n";
@@ -294,43 +297,78 @@ std::string renderBlock(const std::string& summary) {
     return std::string(kSummaryOpen) + "\n" + cleanSummary(summary) + "\n" + breakAfterBlock();
 }
 
+namespace {
+
+// `s` cut to at most `tokens` as tokensOf counts them, never inside a character.
+std::string clipToTokens(const std::string& s, long tokens) {
+    if (tokensOf(s.size()) <= tokens) return s;
+    size_t end = static_cast<size_t>(std::max(tokens * 3 - 3, 0L));  // the ellipsis is three bytes
+    while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0) == 0x80) --end;
+    return rstrip(s.substr(0, end)) + "\xE2\x80\xA6";
+}
+
+}  // namespace
+
 std::string fitNotes(const std::string& notes, int capTokens) {
     if (tokensOf(notes.size()) <= capTokens) return notes;
     const std::string cut = "- (notes cut to fit)";
-    const long room = capTokens - tokensOf(cut.size()) - 1;
+    const long room = std::max(capTokens - tokensOf(cut.size()) - 1, 1L);
     std::vector<std::string> lines;
-    std::vector<size_t> byLength;
-    long total = 0;
+    std::vector<long> costs;
     std::istringstream in(notes);
     for (std::string line; std::getline(in, line);) {
         line = rstrip(line);
         if (line.empty() || line == cut) continue;
-        byLength.push_back(lines.size());
-        total += tokensOf(line.size()) + 1;
+        costs.push_back(tokensOf(line.size()) + 1);
         lines.push_back(line);
     }
-    // New facts are written last, so the longest lines give way, never the last ones.
-    const auto longestFirst = [&lines](size_t a, size_t b) { return charCount(lines[a]) > charCount(lines[b]); };
-    const long share = lines.empty() ? 0 : 3 * room / static_cast<long>(lines.size()) - 4;
-    const size_t limit = std::max<size_t>(kClippedRequestChars, static_cast<size_t>(std::max(share, 0L)));
-    std::stable_sort(byLength.begin(), byLength.end(), longestFirst);
-    for (const size_t i : byLength) {
+    long total = std::accumulate(costs.begin(), costs.end(), 0L);
+    const auto longestFirst = [&costs](size_t count) {
+        std::vector<size_t> order(count);
+        std::iota(order.begin(), order.end(), size_t{0});
+        std::stable_sort(order.begin(), order.end(), [&costs](size_t a, size_t b) { return costs[a] > costs[b]; });
+        return order;
+    };
+    // New facts are written last, so long lines give way and the newest ones stay.
+    const long share = room / std::max<long>(static_cast<long>(lines.size()), 1) - 1;
+    const long limit = std::min(std::max(share, kMinNoteLineTokens), room - 1);
+    for (const size_t i : longestFirst(lines.size())) {
         if (total <= room) break;
-        total -= tokensOf(lines[i].size());
-        lines[i] = clipRequest(lines[i], limit);
-        total += tokensOf(lines[i].size());
+        lines[i] = clipToTokens(lines[i], limit);
+        total -= costs[i];
+        costs[i] = tokensOf(lines[i].size()) + 1;
+        total += costs[i];
     }
-    std::sort(byLength.begin(), byLength.end());
-    std::stable_sort(byLength.begin(), byLength.end(), longestFirst);
-    for (size_t n = 0; n + 1 < byLength.size() && total > room; ++n) {
-        total -= tokensOf(lines[byLength[n]].size()) + 1;
-        lines[byLength[n]].clear();
+    size_t newest = lines.size();
+    for (long kept = 0; newest > 0 && (kept == 0 || kept + costs[newest - 1] <= room / 3);) kept += costs[--newest];
+    for (const size_t i : longestFirst(newest)) {
+        if (total <= room) break;
+        total -= costs[i];
+        lines[i].clear();
     }
     std::string kept;
     for (const auto& line : lines) {
         if (!line.empty()) kept += line + "\n";
     }
     return kept + cut;
+}
+
+std::string shrinkBlock(const std::string& block, size_t maxBytes) {
+    if (block.size() <= maxBytes) return block;
+    const auto parts = readSummary(block);
+    const size_t frame = renderBlock(std::string()).size();
+    if (!parts || maxBytes <= frame) return std::string();
+    const int cap = static_cast<int>((maxBytes - frame) / 3);
+    const std::string notes = fitNotes(parts->notes, cap - static_cast<int>(cap * kRequestsShare));
+    const std::string smaller = renderBlock(composeSummary(parts->requests, notes, cap));
+    // The headings come on top of the cap, so a very small room leaves no summary at all.
+    if (smaller.size() <= maxBytes) return smaller;
+    const size_t over = (smaller.size() - maxBytes) / 3 + 1;
+    if (static_cast<size_t>(cap) < over + kMinNoteLineTokens * 2) return std::string();
+    const int less = cap - static_cast<int>(over);
+    const std::string smallest = renderBlock(
+        composeSummary(parts->requests, fitNotes(parts->notes, less - static_cast<int>(less * kRequestsShare)), less));
+    return smallest.size() <= maxBytes ? smallest : std::string();
 }
 
 std::string transcriptOf(const std::vector<Message>& messages, size_t excerptChars) {

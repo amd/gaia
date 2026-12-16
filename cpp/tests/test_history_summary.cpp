@@ -399,9 +399,44 @@ TEST(HistorySummaryText, NotesTooLongLoseTheirLongestLinesNotTheirNewest) {
     EXPECT_EQ(paragraph.rfind("The code is 4719. ", 0), 0u) << "one long line is shortened, not dropped";
     EXPECT_LE(hs::tokensOf(paragraph.size()), 308);
 
-    std::string accents;
-    for (int i = 0; i < 40; ++i) accents += "- \xD8\xA7\xD9\x84\xD8\xA5\xD8\xB3 " + std::string(60, 'y') + "\n";
-    EXPECT_LE(hs::tokensOf(hs::fitNotes(accents, 308).size()), 308);
+    std::string facts;
+    for (int i = 1; i <= 30; ++i) {
+        facts += "- Fact " + std::to_string(i) + ": the report file number " + std::to_string(i) + " was read and saved\n";
+    }
+    facts += "- The user said the launch moved to 14 March 2027 at the Austin office";
+    const std::string newest = hs::fitNotes(facts, 308);
+    EXPECT_LE(hs::tokensOf(newest.size()), 308);
+    EXPECT_NE(newest.find("14 March 2027 at the Austin office"), std::string::npos) << "the newest line is the longest";
+
+    std::string japanese;
+    for (int i = 0; i < 900; ++i) japanese += "\xE6\x97\xA5";
+    for (const std::string& text : {japanese, japanese + "\n" + japanese}) {
+        const std::string fitted2 = hs::fitNotes(text, 308);
+        EXPECT_LE(hs::tokensOf(fitted2.size()), 308);
+        EXPECT_GT(hs::tokensOf(fitted2.size()), 200) << "the room is used";
+        EXPECT_EQ(fitted2.rfind("\xE6\x97\xA5", 0), 0u);
+        EXPECT_NO_THROW(json(fitted2).dump()) << "no character is cut in half";
+    }
+}
+
+TEST(HistorySummaryText, ABlockShrinksToTheRoomThereIs) {
+    std::vector<std::string> requests{"My locker code is 4719."};
+    std::string notes;
+    for (int i = 1; i <= 40; ++i) {
+        requests.push_back("Please go over the quarterly numbers for region " + std::to_string(i) + " again.");
+        notes += "- Region " + std::to_string(i) + " was checked and its totals match the ledger\n";
+    }
+    notes += "- The launch is on 14 March";
+    const std::string block = hs::renderBlock(hs::composeSummary(requests, notes, 2048));
+    ASSERT_GT(block.size(), 4000u);
+    EXPECT_EQ(hs::shrinkBlock(block, block.size()), block);
+    const std::string smaller = hs::shrinkBlock(block, 1600);
+    EXPECT_LE(smaller.size(), 1600u);
+    EXPECT_TRUE(hs::carriesSummary(smaller));
+    EXPECT_NE(smaller.find("\"My locker code is 4719.\""), std::string::npos) << smaller;
+    EXPECT_NE(smaller.find("The launch is on 14 March"), std::string::npos) << smaller;
+    EXPECT_EQ(hs::shrinkBlock(block, 100), "");
+    for (size_t room = 0; room < 2500; room += 7) EXPECT_LE(hs::shrinkBlock(block, room).size(), room);
 }
 
 TEST(HistoryFolding, AFactFromTheFirstTurnSurvivesFiftyTurns) {
@@ -651,6 +686,27 @@ TEST(HistoryFolding, AWindowTheInstructionsNearlyFillKeepsAnsweringShortMessages
     }
     EXPECT_EQ(summaryCalls(rig.mock), 0u);
     EXPECT_EQ(rig.warnings.size(), 1u) << "the user is told once";
+}
+
+TEST(HistoryFolding, ASummaryFromALargerWindowDoesNotFillASmallOne) {
+    std::string notes;
+    for (int i = 1; i <= 90; ++i) notes += "- Region " + std::to_string(i) + " was checked and its totals match the ledger\n";
+    const std::string block = hs::renderBlock(hs::composeSummary({"My locker code is 4719."}, notes, 2048));
+    ASSERT_GT(block.size(), 4500u);
+    Rig rig;
+    useLongPrompt(rig, 60000, 16384);
+    loadedAt(rig, 16384);
+    Message question, reply;
+    question.role = MessageRole::USER;
+    question.content = block + "Thanks.";
+    reply.role = MessageRole::ASSISTANT;
+    reply.content = "You're welcome.";
+    rig.agent->setHistory({question, reply});
+    for (int i = 1; i <= 3; ++i) {
+        rig.turn("ok");
+        EXPECT_LE(lastTurnBytes(rig.mock) / 4, 16384u - 1024u) << "turn " << i << " leaves no reply room";
+        EXPECT_FALSE(firstUserOfLastTurn(rig.mock).empty());
+    }
 }
 
 TEST(HistoryFolding, AHostThatResendsTheWholeChatStillFitsAWindowTooSmallToSummarizeIn) {

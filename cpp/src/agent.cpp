@@ -1965,7 +1965,7 @@ constexpr long kMinReplyRoom = 1024;
 constexpr double kFoldFraction = 0.9;
 constexpr double kTargetFraction = 0.5;
 constexpr double kRequestsShare = 0.4;
-// Words asked for per token of notes: notes over the cap lose their newest lines.
+// Words asked for per token of notes, so most notes fit their cap without being shortened.
 constexpr double kNotesWordsShare = 0.4;
 // Until the server has counted this chat: text can cost a third of a token per byte, while GAIA's own
 // English instructions and tool schemas cost a quarter.
@@ -2108,13 +2108,28 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
 
 void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnStart, const std::vector<Message>& raw,
                                   size_t rawOffset, double roomBytes, size_t& removed) {
-    if (turnStart == 0 || static_cast<double>(historyBytes(messages)) <= roomBytes) return;
+    if (static_cast<double>(historyBytes(messages)) <= roomBytes) return;
+    // A summary written for a larger window can fill a small one by itself.
+    const size_t blockRoom = static_cast<size_t>((std::max)(roomBytes, 0.0) / 2);
+    const std::string written = hs::blockOf(openingText(messages.front()));
+    std::string block = hs::shrinkBlock(written, blockRoom);
+    if (block != written) {
+        stripOpening(messages.front());
+        openWith(messages.front(), block.empty() ? std::string(hs::kHiddenTurnsNote) + "\n\n" : block);
+        if (block.empty()) {
+            const double cost = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
+            const auto parts = hs::readSummary(written);
+            tellHistoryDropped(parts ? static_cast<int>(parts->requests.size()) : 1,
+                               std::lround(static_cast<double>(written.size()) * cost));
+        }
+        if (static_cast<double>(historyBytes(messages)) <= roomBytes) return;
+    }
+    if (turnStart == 0) return;
     size_t drop = 0;
-    std::string block = hs::blockOf(openingText(messages.front()));
     if (failedPrefix_ && failedPrefix_->drop > rawOffset && failedPrefix_->drop <= raw.size() &&
         failedPrefix_->count == failedPrefix_->drop && prefixHash(raw, failedPrefix_->count) == failedPrefix_->hash) {
         // A resent chat carries no summary, so the one kept at the last cut is put back.
-        if (block.empty()) block = failedPrefix_->block;
+        if (block.empty()) block = hs::shrinkBlock(failedPrefix_->block, blockRoom);
         // Cut where the last turn did while that still fits, so the prompt cache holds.
         const size_t same = failedPrefix_->drop - rawOffset;
         if (static_cast<double>(bytesBetween(messages, same, messages.size()) + block.size()) <= roomBytes) drop = same;
