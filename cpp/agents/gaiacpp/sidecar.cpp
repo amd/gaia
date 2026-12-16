@@ -47,6 +47,7 @@
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "model_turns.h"
+#include "path_utils.h"
 #include "stdio_server.h"
 #include "wire_util.h"
 #include "text_util.h"
@@ -493,16 +494,9 @@ void dropDetachedReads(std::vector<Message>& history, const std::set<std::string
     const fs::path base = workingFolder.empty() ? fs::path() : fs::u8path(workingFolder);
     auto key = [&base](const std::string& p) {
         std::error_code ec;
-        const fs::path raw = fs::u8path(p);
-        fs::path abs;
-        if (raw.is_absolute()) {
-            abs = raw;
-        } else if (!base.empty()) {
-            abs = base / raw;
-        } else {
-            abs = fs::absolute(raw, ec);
-        }
-        return (ec ? raw : abs).lexically_normal().u8string();
+        const fs::path raw = fs::u8path(paths::expandUser(p));
+        const fs::path abs = base.empty() ? fs::absolute(raw, ec) : base / raw;
+        return pathKey(ec ? raw : abs);
     };
     std::set<std::string> gone;
     for (const auto& p : detached) gone.insert(key(p));
@@ -2160,8 +2154,12 @@ private:
                     return std::any_of(roots.begin(), roots.end(),
                                        [&](const std::string& f) { return sameOrInside(p, f); });
                 };
+                std::set<std::string> attachedKeys;
+                for (const auto& p : s->docRoots) attachedKeys.insert(pathKey(fs::u8path(p)));
+                for (const auto& p : s->fileRoots) attachedKeys.insert(pathKey(fs::u8path(p)));
                 std::set<std::string> gone;
                 for (const auto& p : s->detached) {
+                    if (attachedKeys.count(pathKey(fs::u8path(p)))) continue;  // still attached by another name
                     if (!under(p, s->folderRoots) && !under(p, s->approved)) gone.insert(p);
                 }
                 s->agent->setRemovedDocuments({gone.begin(), gone.end()});

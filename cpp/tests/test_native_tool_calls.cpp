@@ -28,6 +28,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "support/mock_llm_server.h"
@@ -2387,6 +2388,44 @@ TEST(ModelLoadTest, ACloudModelMissingAfterARestartNamesTheLostProvider) {
                                              " in the TUI provider settings, then send your message again.");
         EXPECT_EQ(mock.requestCount(), 0);
     }
+}
+
+TEST(ModelLoadTest, ACloudModelMissingWhileTheProviderListsOthersSaysTheProviderLacksIt) {
+    for (const auto& [model, where, other] :
+         {std::tuple<std::string, std::string, std::string>{"amd.no-such-model", "the AMD LLM Gateway",
+                                                            "amd.DeepSeek-V4.1-Flash"},
+          {"fireworks.no-such-model", "Fireworks AI", "fireworks.glm-5p3-flash"}}) {
+        bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+        mock.setLoadStatus(404);
+        mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model not found.","type":"model_not_found"}})");
+        mock.setModelsList(R"({"data":[{"id":"mock-model"},{"id":")" + other + R"(","recipe":"cloud"}]})");
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.llmRetries = 0;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("hello");
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        // Python's LemonadeCloudModelUnavailableError, with TUI_MODEL_SWITCH_HINT.
+        EXPECT_EQ(r.value("result", ""), "`" + model + "` isn't available on " + where +
+                                             " (HTTP 404): it isn't deployed there, was renamed, or your account "
+                                             "has no access to it. Trying again won't help. Pick another model "
+                                             "with /model in the TUI.");
+        EXPECT_EQ(mock.requestCount(), 0);
+    }
+}
+
+TEST(ModelLoadTest, ACloudModelMissingWithAnUnreadableCatalogNamesTheLostProvider) {
+    bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+    mock.setLoadStatus(404);
+    mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model not found.","type":"model_not_found"}})");
+    mock.setModelsList("not json");
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "fireworks.glm-5p3-flash");
+    cfg.llmRetries = 0;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("hello");
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("result", "").find("lost its connection to Fireworks AI"), std::string::npos) << r.dump();
 }
 
 TEST(NativeToolCallsTest, ACompactToolCallingModelDropsTheProseToolList) {

@@ -123,6 +123,8 @@ Elements are addressed by **ref** (`e1`, `e7`) from the last snapshot, never by
 screen coordinates:
 
 ```
+To act on an element below, pass its ref to browser_click or browser_type.
+
 Page: Example Store
 URL: https://example.com/cart
 
@@ -193,7 +195,10 @@ metadata endpoints outside them (`100.100.100.200`, `168.63.129.16`,
 addresses, blocked ports and non-`http(s)` schemes stay refused. GAIA logs a warning once when it is set.
 
 Every top-level navigation is screened, not just the URL the agent names — so a
-redirect, or a link the model clicks, is checked too. Subresources are not:
+redirect, or a link the model clicks, is checked too. Each redirect is checked
+before anything is sent to it, and the browser then follows it the way it
+normally does, so a sign-in that moves between sites ends on the right page;
+after 10 redirects GAIA gives up and says so. Subresources are not checked:
 they inherit the document's origin, and validating each image would put a DNS
 lookup in front of every asset on the page. If the check itself fails, the
 navigation is refused, not let through, and the agent is told what happened.

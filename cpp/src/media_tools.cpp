@@ -25,6 +25,7 @@
 #include "gaia/process.h"
 #include "gaia/security.h"
 #include "gaia/types.h"
+#include "path_utils.h"
 #include "text_util.h"
 
 namespace fs = std::filesystem;
@@ -291,7 +292,7 @@ ToolInfo MediaTools::screenshotTool(std::function<std::string(const std::string&
                      "Where to save the .png (default: screenshot-<time>.png here)."}};
     t.policy = ToolPolicy::CONFIRM;
     t.callback = [checkPath](const json& a) -> json {
-        std::string out = a.value("output_path", "");
+        std::string out = paths::expandUser(a.value("output_path", ""));
         if (out.empty()) out = "screenshot-" + std::to_string(std::time(nullptr)) + ".png";
         if (checkPath) {
             const std::string why = checkPath(out);
@@ -373,7 +374,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                         {"language", ToolParamType::STRING, false, "ISO code, e.g. en (optional)."}};
         t.policy = ToolPolicy::ALLOW;
         t.callback = [opts](const json& a) -> json {
-            const std::string path = a.value("path", "");
+            const std::string path = paths::expandUser(a.value("path", ""));
             if (opts->checkPath) {
                 const std::string why = opts->checkPath(path);
                 if (!why.empty()) return {{"status", "error"}, {"error", why}};
@@ -512,8 +513,9 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
             }
 
             const std::string explicitOut =
-                a.contains("output_path") && a["output_path"].is_string() ? trim(a["output_path"].get<std::string>())
-                                                                          : std::string();
+                a.contains("output_path") && a["output_path"].is_string()
+                    ? paths::expandUser(trim(a["output_path"].get<std::string>()))
+                    : std::string();
             fs::path explicitOutPath;
             if (!explicitOut.empty()) {
                 if (explicitOut.find('\0') != std::string::npos) {

@@ -268,6 +268,28 @@ def test_settings_marks_models_that_leave_other_apps_little_memory():
     assert not any(m["tight"] for m in out)
 
 
+def test_settings_charges_a_loom_model_what_it_holds():
+    """45 GB holds Qwen4's 38.2 GB Loom download, not the ~49 GB it runs in."""
+    pool = MachineCapacity(memory_gb=45.0, memory_source="AMD iGPU", disk_free_gb=500.0)
+    models = [
+        {
+            "id": "Qwen4-35B-A3B-Loom",
+            "recipe": "loom",
+            "downloaded": False,
+            "size_gb": 38.2,
+        }
+    ]
+    (row,) = annotate_local_models(
+        models,
+        health={"all_models_loaded": []},
+        system_info=system_info(npu=False),
+        capacity=pool,
+        preferred_backend=None,
+        speeds={},
+    )
+    assert row["fits"] is False and "needs about" in row["unavailable_reason"]
+
+
 @pytest.mark.parametrize(
     "state,offered",
     [("installed", True), ("installable", True), ("unsupported", False)],
