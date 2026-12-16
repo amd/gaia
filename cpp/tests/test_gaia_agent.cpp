@@ -867,6 +867,26 @@ TEST(GaiaAgentTest, AnalyzeImageSendsTheImageToTheModel) {
     EXPECT_EQ(outside["status"], "error");
 }
 
+TEST(GaiaAgentTest, APathInTheHomeFolderIsOpenedThere) {
+    Workdir w;
+    testsupport::ScopedHome home;
+    const fs::path project = home.path() / "project";
+    fs::create_directories(project);
+    std::ofstream(project / "net.py") << "def fetch_with_retries(url):\n    pass\n";
+    std::ofstream(project / "dot.png", std::ios::binary) << "\x89PNG\r\n\x1A\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("A dot."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.workspaceRoots.push_back(project.u8string());
+    GaiaAgent agent(cfgFor(mock), o);
+    const json indexed = agent.toolRegistry().executeTool("index_codebase", json{{"path", "~/project"}});
+    ASSERT_EQ(indexed["status"], "success") << indexed.dump();
+    EXPECT_EQ(indexed["files"], 1);
+    const json seen =
+        agent.toolRegistry().executeTool("analyze_image", json{{"path", "~/project/dot.png"}, {"question", "What?"}});
+    EXPECT_EQ(seen["status"], "success") << seen.dump();
+}
+
 TEST(GaiaAgentTest, AnalyzeImageSendsTheVisionModelsOwnThinkingChoice) {
     Workdir w;
     fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
@@ -3508,6 +3528,34 @@ TEST(GaiaAgentTest, AFileWithALockOrAManagedHeaderIsGuarded) {
     EXPECT_EQ(GaiaAgent::guardedFileReason(w.path / "new_file.ini"), "");
 }
 
+TEST(GaiaAgentTest, AGuardedFileNamedFromTheHomeFolderIsRefusedToo) {
+    const testsupport::ScopedHome home;
+    Workdir w;
+    const fs::path folder = home.path() / "conf";
+    fs::create_directories(folder);
+    std::ofstream(folder / "sync.toml") << "port = 8080\n";
+    std::ofstream(folder / "sync.toml.lock") << "owner=widgetworks-sync\n";
+    const json args = {{"path", "~/conf/sync.toml"}, {"content", "port = 9090\n"}};
+    const json fn = {{"name", "file_write"}, {"arguments", args.dump()}};
+    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+    const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+    bench::MockLlmServer mock;
+    mock.pushResponse(json{{"choices", json::array({{{"message", msg}}})}}.dump());
+    mock.pushResponse(answer("It is held by widgetworks-sync; shall I edit it?"));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent::Options options = optionsFor(w);
+    options.workspaceRoots.push_back(folder.u8string());
+    GaiaAgent agent(c, options);
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Change the port in ~/conf/sync.toml to 9090.");
+    std::ifstream in(folder / "sync.toml");
+    EXPECT_NE(std::string(std::istreambuf_iterator<char>(in), {}).find("8080"), std::string::npos)
+        << "the guarded file was written";
+    ASSERT_GE(mock.receivedBodies().size(), 2u);
+    EXPECT_NE(mock.receivedBodies()[1].find("is guarded"), std::string::npos) << mock.receivedBodies()[1];
+}
+
 TEST(GaiaAgentTest, AnEditToAGuardedFileIsRefusedUnlessTheUserSaysSo) {
     Workdir w;
     const fs::path cfg = w.path / "sync.toml";
@@ -3574,6 +3622,33 @@ TEST(GaiaAgentTest, AGoAheadAfterALockRefusalWithTheOwnerStoppedRemovesTheLockAn
     ASSERT_GE(mock.receivedBodies().size(), 4u);
     EXPECT_NE(mock.receivedBodies()[3].find("removed the stale lock"), std::string::npos)
         << "the removal must be in the tool result the model sees";
+}
+
+TEST(GaiaAgentTest, AConfirmedLockIsRemovedWhenTheFileIsNamedFromTheHomeFolder) {
+    Workdir w;
+    testsupport::ScopedHome home;
+    const fs::path project = home.path() / "project";
+    fs::create_directories(project);
+    const fs::path cfg = project / "sync.toml", lock = project / "sync.toml.lock";
+    std::ofstream(cfg) << "port = 8080\n";
+    std::ofstream(lock) << "owner=widgetworks-sync\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(editResponse("~/project/sync.toml", "port = 8080", "port = 9090"));
+    mock.pushResponse(answer("sync.toml is held by sync.toml.lock (owner=widgetworks-sync). Should I edit it "
+                             "anyway, and has widgetworks-sync stopped?"));
+    mock.pushResponse(editResponse("~/project/sync.toml", "port = 8080", "port = 9090"));
+    mock.pushResponse(answer("Done: the port is now 9090 in sync.toml."));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent::Options o = optionsFor(w);
+    o.workspaceRoots.push_back(project.u8string());
+    GaiaAgent agent(c, o);
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Change the port in sync.toml to 9090.");
+    EXPECT_NE(readText(cfg).find("8080"), std::string::npos) << "turn 1 must refuse the guarded edit";
+    agent.processQuery("ok I stopped it, go ahead");
+    EXPECT_NE(readText(cfg).find("9090"), std::string::npos);
+    EXPECT_FALSE(fs::exists(lock)) << "the confirmed stale lock must be removed";
 }
 
 TEST(GaiaAgentTest, AGoAheadAfterALockRefusalWithoutTheOwnerStoppedIsStillRefused) {

@@ -31,6 +31,8 @@
 #include <unistd.h>
 #endif
 
+#include "support/env.h"
+
 using namespace gaia;
 namespace fs = std::filesystem;
 
@@ -1303,4 +1305,24 @@ TEST(AllowedPathsTest, AMalformedSettingStopsTheWorkspace) {
         EXPECT_THROW(envAllowedPaths(), std::invalid_argument) << "'" << value << "'";
         EXPECT_THROW((void)Workspace(std::vector<std::string>{w}), std::invalid_argument) << "'" << value << "'";
     }
+}
+
+// The folder check and the file tool must read every spelling of ~ as the same place.
+TEST(WorkspaceTest, AHomePathIsJudgedWhereTheFileToolOpensIt) {
+    Dirs d;
+    const testsupport::ScopedHome home;
+    InFolder in(d.work);
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    const ToolInfo write = Workspace::confine(FileIOTools::fileWrite(), ws, {"path"});
+    for (const std::string path : {"~/a.txt", "~\\b.txt", "~//c.txt", "~/../d.txt", "~"}) {
+        const json r = write.callback({{"path", path}, {"content", "x"}});
+        const bool wrote = !r.contains("error");
+        EXPECT_TRUE(fs::is_empty(home.path())) << path << ": " << r.dump();
+        EXPECT_FALSE(fs::exists(home.path().parent_path() / "d.txt")) << path;
+        if (wrote) EXPECT_TRUE(ws->contains(r.value("path", ""))) << path << ": " << r.dump();
+    }
+    ws->addRoot(home.str());
+    const json r = write.callback({{"path", "~//c.txt"}, {"content", "x"}});
+    EXPECT_FALSE(r.contains("error")) << r.dump();
+    EXPECT_TRUE(fs::exists(home.path() / "c.txt"));
 }

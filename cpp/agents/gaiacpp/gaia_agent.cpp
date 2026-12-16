@@ -39,6 +39,7 @@
 #include "gaia_voice.h"
 #include "embedded_skills.h"
 #include "learning.h"
+#include "path_utils.h"
 #include "tool_search.h"
 #include "wait_condition.h"
 #include "text_util.h"
@@ -944,7 +945,7 @@ void GaiaAgent::registerTools() {
                                                  std::regex::icase);
             if (why.empty() && (tool.name == "file_write" || tool.name == "file_edit") &&
                 !std::regex_search(withoutPaths(turnRequest()), mentionsLock)) {
-                const std::string targetArg = args["path"].get<std::string>();
+                const std::string targetArg = paths::expandUser(args["path"].get<std::string>());
                 const GuardedFileInfo info = guardedFileInfo(fs::u8path(targetArg));
                 if (!info.reason.empty()) {
                     const std::string target = guardTargetKey(fs::u8path(targetArg));
@@ -1694,7 +1695,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     // and the tool result says so, so the reply's claim about it is backed by the removal.
     if ((name == "file_write" || name == "file_edit") && args.is_object() && args.contains("path") &&
         args["path"].is_string()) {
-        const std::string target = guardTargetKey(fs::u8path(args["path"].get<std::string>()));
+        const std::string target = guardTargetKey(fs::u8path(paths::expandUser(args["path"].get<std::string>())));
         std::optional<PendingGuardRemoval> pending;
         {
             std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -2119,7 +2120,7 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
     index.policy = ToolPolicy::ALLOW;
     index.callback = [this, ws](const json& a) -> json {
         std::error_code ec;
-        const std::string root = a.value("path", workingFolder());
+        const std::string root = paths::expandUser(a.value("path", workingFolder()));
         if (ws) {
             const std::string why = ws->checkPath(root);
             if (!why.empty()) return {{"status", "error"}, {"error", why}};
@@ -2245,7 +2246,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                        {"question", ToolParamType::STRING, true, "What to find out from it."}};
     info.policy = ToolPolicy::ALLOW;
     info.callback = [this, ws](const json& args) -> json {
-        const std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (ws) {
             const std::string why = ws->checkPath(path);
             if (!why.empty()) return {{"status", "error"}, {"error", why}};
