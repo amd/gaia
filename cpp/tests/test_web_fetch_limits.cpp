@@ -973,6 +973,34 @@ TEST(WebAllowedHosts, ARedirectFromAnAllowedHostToABlockedAddressIsRefused) {
     }
 }
 
+TEST(WebAllowedHosts, ARelativeRedirectIsResolvedAgainstThePage) {
+    LocalServer page;
+    const auto send = [&page](const char* from, const char* to) {
+        page.srv.Get(from, [to](const httplib::Request& req, httplib::Response& res) {
+            if (req.params.empty()) res.set_redirect(to);
+            else res.set_content(req.target, "text/plain");
+        });
+    };
+    send("/docs/list", "?page=2");
+    send("/", "?page=2");
+    page.srv.Get("/docs/other", [](const httplib::Request& req, httplib::Response& res) {
+        res.set_content(req.target, "text/plain");
+    });
+    page.srv.Get("/docs/old", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("other?x=1"); });
+    page.srv.Get("/docs/swap", [](const httplib::Request& req, httplib::Response& res) {
+        if (req.has_param("a")) res.set_redirect("?b=2");
+        else res.set_content(req.target, "text/plain");
+    });
+    page.start();
+    AllowedHosts allowed("127.0.0.1");
+    for (const auto& [from, landed] : std::vector<std::pair<std::string, std::string>>{
+             {"/docs/list", "/docs/list?page=2"}, {"/", "/?page=2"}, {"/docs/old", "/docs/other?x=1"},
+             {"/docs/swap?a=1", "/docs/swap?b=2"}}) {
+        const json r = fetch("http" + page.at(from));
+        EXPECT_EQ(r.value("text", ""), landed) << from << ": " << r.dump();
+    }
+}
+
 TEST(WebAllowedHosts, WebSearchReachesAListedLoopbackEndpointAndRefusesAnUnlistedOne) {
     LocalServer page;
     page.srv.Post("/html/", [](const httplib::Request&, httplib::Response& res) {

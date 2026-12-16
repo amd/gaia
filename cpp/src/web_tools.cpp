@@ -78,6 +78,7 @@ std::string resolveLocation(const std::string& origin, const std::string& path,
     if (location.rfind("//", 0) == 0) return origin.substr(0, origin.find("://") + 1) + location;
     if (!location.empty() && location[0] == '/') return origin + location;
     const std::string base = path.substr(0, path.find('?'));
+    if (!location.empty() && location[0] == '?') return origin + base + location;
     return origin + base.substr(0, base.rfind('/') + 1) + location;
 }
 
