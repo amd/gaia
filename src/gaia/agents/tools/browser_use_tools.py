@@ -37,6 +37,7 @@ from typing import (
     Optional,
     Tuple,
 )
+from urllib.parse import urlparse
 
 from gaia.agents.base.call_risk import RISK_NOTE_ARG
 from gaia.agents.base.tool_grants import (
@@ -235,6 +236,7 @@ class BrowserUseToolsMixin:
     #: Origin of the page currently open. Tracked on navigation so the
     #: confirmation gate never costs a round trip to the browser.
     _browser_current_origin: Optional[str] = None
+    _browser_current_url: str = ""
     #: ref -> accessible name, from the last snapshot.
     _browser_last_elements: Optional[dict] = None
     #: The pane serving this chat, or None for headless; read once (see _pane).
@@ -794,10 +796,27 @@ class BrowserUseToolsMixin:
         from gaia.browser.errors import SessionStoreError
 
         url = (snap or {}).get("url") or ""
+        self._browser_current_url = url
         try:
             self._browser_current_origin = session_store.origin_of(url)
         except SessionStoreError:
             self._browser_current_origin = None
+
+    def open_page_hint(self, url: str) -> str:
+        """What to do instead when ``fetch_page`` refuses the site the browser has open, or ""."""
+        # Origins leave out the port, and two local servers can share a host.
+        asked, current = urlparse(url), urlparse(self._browser_current_url)
+        if (
+            self._browser_driver is None
+            or not current.netloc
+            or (asked.scheme, asked.netloc.lower())
+            != (current.scheme, current.netloc.lower())
+        ):
+            return ""
+        return (
+            " That site is already open in the browser: read the page with "
+            "browser_snapshot, and act on it with browser_click or browser_type."
+        )
 
     def _element_label(self, ref: str) -> str:
         """Accessible name of ``ref`` from the last snapshot, or ""."""

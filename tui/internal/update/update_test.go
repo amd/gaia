@@ -318,9 +318,14 @@ func TestScriptRollbackStopsAtTheFirstScriptThatHonoursTheTag(t *testing.T) {
 	}
 	for _, tag := range []string{"v0.25.1-rc2", "v0.25.0", "v0.25.0-rc19", "v0.20.0"} {
 		_, err := NewPlan(Release{Tag: tag, Assets: assets}, true)
-		if err == nil || !strings.Contains(err.Error(), "v0.25.1-rc3 is the oldest") {
+		if err == nil || !strings.Contains(err.Error(), "v0.28.0 is the oldest") {
 			t.Errorf("%s: err = %v; its install script would install the latest release", tag, err)
 		}
+	}
+	unlisted := []Asset{{Name: "gaia-linux-amd64"}, {Name: tuiSums}, {Name: installerSums}}
+	_, err := NewPlan(Release{Tag: "v0.27.2", Assets: unlisted}, true)
+	if err == nil || !strings.Contains(err.Error(), "pick v0.28.0 or newer, or install v0.27.2 by hand") {
+		t.Errorf("v0.27.2: err = %v; want it to say which releases it can switch to", err)
 	}
 }
 

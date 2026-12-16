@@ -126,8 +126,10 @@ class PlaywrightDriver:
         self._last_blocked: Optional[str] = None
         #: Why the guard itself failed on the last navigation; it then aborts.
         self._guard_failure: Optional[str] = None
-        #: Why the site itself could not be fetched on the last navigation.
+        #: Why the guard gave up on the last navigation's redirects.
         self._fetch_failure: Optional[str] = None
+        #: Paused request id -> redirects that led to it.
+        self._redirects: Dict[str, int] = {}
         #: Bumped per snapshot so refs from an older page cannot resolve.
         self._generation = 0
         #: Snapshots older than this one read a page that has since closed.
@@ -325,6 +327,7 @@ class PlaywrightDriver:
             self._last_blocked = None
             self._guard_failure = None
             self._fetch_failure = None
+            self._redirects.clear()
             try:
                 self._page.goto(url, wait_until="domcontentloaded")
             except Exception as e:  # noqa: BLE001 — re-raised with the URL
@@ -607,98 +610,74 @@ class PlaywrightDriver:
         the model clicks, a redirect the server sends, and a script-driven
         navigation all reach the network without passing that check — so a page
         could walk the browser to a private address and hand its body back as
-        page text. Routing at the context level screens all of them once,
-        instead of bolting a check onto each entry point and missing the next.
+        page text. Screening in the browser covers all of them once, instead of
+        bolting a check onto each entry point and missing the next.
 
-        Only top-level document requests are screened: subresources inherit the
+        Uses the DevTools ``Fetch`` domain because it pauses at each redirect
+        hop before the request is sent; Playwright's ``route`` only sees the
+        first. Chromium follows the redirect itself, so method, body, cookies
+        and the page's final address are the browser's own. The session is
+        browser-wide, which covers popups and iframes from their first request.
+
+        Only document requests are screened: subresources inherit the
         document's origin, and validating every image would put a DNS lookup in
         front of every asset on the page.
         """
         if self._allow_navigation is None:
             return
+        cdp = self._browser.new_browser_cdp_session()
+        cdp.on("Fetch.requestPaused", lambda event: self._screen_hop(cdp, event))
+        cdp.send(
+            "Fetch.enable",
+            {"patterns": [{"resourceType": "Document", "requestStage": "Request"}]},
+        )
 
-        def _guard(route, request):
-            try:
-                is_nav = (
-                    request.resource_type == "document"
-                    and request.is_navigation_request()
+    def _screen_hop(self, cdp, event: Dict[str, Any]) -> None:
+        """Let one paused document request go out, or refuse it."""
+        request_id = event["requestId"]
+        refusal = self._hop_refusal(event)
+        try:
+            if refusal is None:
+                cdp.send("Fetch.continueRequest", {"requestId": request_id})
+            else:
+                cdp.send(
+                    "Fetch.failRequest",
+                    {"requestId": request_id, "errorReason": refusal},
                 )
-                if not is_nav:
-                    route.continue_()
-                    return
+        except Exception as e:  # noqa: BLE001 — an unanswered request is never sent
+            logger.debug("Paused request %s went away: %s", request_id, e)
 
-                if not self._allow_navigation(request.url):
-                    logger.warning("Blocked navigation to %s", request.url)
-                    self._last_blocked = request.url
-                    route.abort("blockedbyclient")
-                    return
-
-                # Follow the redirect chain by hand, screening every hop. Left
-                # to the network stack, the guard never sees the destination —
-                # a public URL could 302 to a private one and the request would
-                # already be made before anything could object.
-                self._fetch_screened(route, request)
-                return
-            except Exception as e:  # noqa: BLE001 — a check that fails refuses
-                logger.error(
-                    "Navigation guard failed for %s (%s); refusing the request.",
-                    request.url,
-                    e,
-                )
-                self._guard_failure = f"{type(e).__name__}: {e}"
-                try:
-                    route.abort("blockedbyclient")
-                except Exception as abort_error:  # noqa: BLE001 — already handled
-                    logger.debug(
-                        "Could not abort %s after a guard failure: %s",
-                        request.url,
-                        abort_error,
-                    )
-
-        self._context.route("**/*", _guard)
-
-    def _fetch_screened(self, route, request) -> None:
-        """Resolve a navigation one hop at a time, screening every Location."""
-        from urllib.parse import urljoin
-
-        url = request.url
-        for _ in range(MAX_REDIRECT_HOPS):
-            try:
-                response = route.fetch(url=url, max_redirects=0)
-            except Exception as e:  # noqa: BLE001 — the site, not the check, failed
-                self._fetch_failure = (
-                    str(e).splitlines()[0] if str(e) else type(e).__name__
-                )
-                route.abort("failed")
-                return
-            if response.status not in (301, 302, 303, 307, 308):
-                route.fulfill(response=response)
-                return
-            location = (response.headers or {}).get("location")
-            if not location:
-                route.fulfill(response=response)
-                return
-            url = urljoin(url, location)
-            if not self._allow_navigation(url):
-                logger.warning("Blocked redirect to %s", url)
-                self._last_blocked = url
-                route.abort("blockedbyclient")
-                return
-        self._fetch_failure = f"more than {MAX_REDIRECT_HOPS} redirects"
-        route.abort("failed")
+    def _hop_refusal(self, event: Dict[str, Any]) -> Optional[str]:
+        """The DevTools error reason this request must fail with, or None to allow it."""
+        url = event["request"]["url"]
+        previous = event.get("redirectedRequestId")
+        hops = self._redirects.pop(previous, 0) + 1 if previous else 0
+        if hops:
+            self._redirects[event["requestId"]] = hops
+        if hops > MAX_REDIRECT_HOPS:
+            self._fetch_failure = f"more than {MAX_REDIRECT_HOPS} redirects"
+            return "Failed"
+        try:
+            allowed = self._allow_navigation(url)
+        except Exception as e:  # noqa: BLE001 — a check that fails refuses
+            logger.error(
+                "Navigation guard failed for %s (%s); refusing the request.", url, e
+            )
+            self._guard_failure = f"{type(e).__name__}: {e}"
+            return "BlockedByClient"
+        if allowed:
+            return None
+        logger.warning("Blocked navigation to %s", url)
+        self._last_blocked = url
+        return "BlockedByClient"
 
     def _assert_landed_somewhere_allowed(self, requested: str) -> None:
         """Refuse to hand back a page that ended up off the public internet.
 
-        The route guard sees the request the browser makes, but a server-side
-        302 is followed inside the network stack without re-entering the
-        handler — so a public URL can still land on a private one. This checks
-        where the page actually ended up and blanks it rather than snapshotting
-        it, so the body never reaches the model.
-
-        It cannot un-send the request: for a redirect chain the private address
-        was already contacted. What it prevents is the response becoming
-        context, which is the part an attacker is after.
+        The navigation guard screens each request before it is sent; this is
+        the second check. It looks at where the page actually ended up and
+        blanks it rather than snapshotting it, so the body never reaches the
+        model.
         """
         if self._allow_navigation is None:
             return
