@@ -4065,8 +4065,10 @@ server's memory when GAIA is not in use:
 - **`gaia daemon stop` stops the server, whoever started it,** including the one
   first-time setup starts. If the daemon is not running, it still stops GAIA's
   server.
-- **A server a crashed daemon left behind** is taken over by the next daemon
-  while it still answers, and stopped and replaced when it does not.
+- **A daemon that crashes or is killed takes the server with it,** so no model
+  stays loaded with nothing using it. Your next message starts both again. If a
+  server is left behind anyway, the next daemon takes it over while it still
+  answers, and stops and replaces it when it does not.
 
 Before stopping anything, GAIA checks that the process is its own server: the
 `lemond` binary under `~/.gaia/lemonade/dist/`, on the recorded port, with the

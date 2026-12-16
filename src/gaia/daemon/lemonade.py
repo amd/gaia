@@ -15,7 +15,8 @@ The daemon owns every instance of GAIA's own server, whoever started it. One
 that ``gaia init`` or ``gaia lemonade embedded start`` brought up is claimed the
 first time the daemon finds it healthy, and stops with the daemon. One a
 crashed daemon left behind is adopted while it still answers on the right
-version, and reaped otherwise. Nothing is signalled until
+version, and reaped otherwise; normally there is none, because the OS ends the
+server with the daemon (:mod:`gaia.utils.end_with_me`). Nothing is signalled until
 :meth:`~gaia.llm.lemonade_embedded.EmbeddedLemonade.stop` has confirmed the pid
 is GAIA's lemond, so a user's Lemonade or a recycled pid is never touched.
 
@@ -25,6 +26,7 @@ whoever started it.
 """
 
 import os
+import subprocess
 import threading
 from dataclasses import asdict, dataclass
 from typing import Callable, Optional, Tuple
@@ -181,6 +183,8 @@ class EmbeddedLemonadeOwner:
             owner. Defaults to the current process.
         owner_alive: Whether a recorded owner ``(pid, start time)`` still runs.
             Injected so tests can stage a crashed daemon.
+        tie: Has the OS end the server's process when this one ends, so a
+            killed daemon does not leave a loaded model behind.
     """
 
     def __init__(
@@ -189,8 +193,10 @@ class EmbeddedLemonadeOwner:
         owner_pid: Optional[int] = None,
         owner_alive: Optional[Callable[[int, Optional[float]], bool]] = None,
         restore_keys: Callable[[], None] = lambda: None,
+        tie: Callable[[int], None] = lambda pid: None,
     ):
         self._factory = factory
+        self._tie = tie
         self._restore_keys = restore_keys
         self._lock = threading.Lock()
         self._owner_pid = owner_pid if owner_pid is not None else os.getpid()
@@ -227,10 +233,28 @@ class EmbeddedLemonadeOwner:
         for what is raised.
         """
         ensured = self._ensure_running()
+        self._tie_to_daemon(ensured.pid)
         if ensured.started:
             # Outside the lock: the replay finds the server through this daemon.
             self._restore_keys()
         return ensured
+
+    def _tie_to_daemon(self, pid: Optional[int]) -> None:
+        """Have the server end with this daemon; a failure is logged, as it still serves."""
+        import psutil
+
+        if pid is None:
+            return
+        try:
+            self._tie(pid)
+        except (OSError, subprocess.SubprocessError, psutil.Error) as e:
+            logger.warning(
+                "daemon: could not tie embedded Lemonade (pid %s) to this daemon: "
+                "%s. If the daemon is killed, the server keeps running until GAIA "
+                "starts again or `gaia daemon stop` is run.",
+                pid,
+                e,
+            )
 
     def _ensure_running(self) -> EnsuredLemonade:
         """Return the running embedded server, starting it if it is stopped.

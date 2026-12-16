@@ -67,6 +67,31 @@ def _owner(embedded, alive=()):
     )
 
 
+class TestTiedToTheDaemon:
+    """A killed daemon must not leave the server, and its model, running."""
+
+    def _ensure(self, status, tie):
+        return EmbeddedLemonadeOwner(
+            factory=lambda: _embedded(status),
+            owner_pid=OWNER,
+            owner_alive=lambda pid, started: pid == OWNER,
+            tie=tie,
+        ).ensure()
+
+    @pytest.mark.parametrize(
+        "status", [_status(), _running(), _running(owner_pid=CRASHED)]
+    )
+    def test_a_started_claimed_or_taken_over_server_is_tied(self, status):
+        tie = mock.Mock()
+        self._ensure(status, tie)
+        tie.assert_called_once_with(7)
+
+    def test_a_server_that_cannot_be_tied_still_serves_and_says_so(self, caplog):
+        tie = mock.Mock(side_effect=OSError("access denied"))
+        assert self._ensure(_running(), tie).pid == 7
+        assert "could not tie" in caplog.text and "access denied" in caplog.text
+
+
 class TestEnsure:
     def test_running_server_is_returned_untouched(self):
         embedded = _embedded(_running())
