@@ -830,12 +830,19 @@ namespace {
 class ScriptedTransport : public MCPTransport {
 public:
     std::vector<std::pair<std::string, json>> calls;
+    json lastCursor;  // sent as "nextCursor" on the last page when set
     bool connect() override { return true; }
     void disconnect() override {}
     bool isConnected() const override { return true; }
     void sendNotification(const std::string&, const json& = json::object()) override {}
     json sendRequest(const std::string& method, const json& params = json::object()) override {
         calls.emplace_back(method, params);
+        if (!lastCursor.is_null() && (method == "resources/list" || method == "prompts/list")) {
+            const bool resources = method == "resources/list";
+            return json{{"jsonrpc", "2.0"}, {"id", 1},
+                        {"result", {{resources ? "resources" : "prompts", json::array({{{"name", "only"}}})},
+                                    {"nextCursor", lastCursor[0]}}}};
+        }
         auto ok = [](json r) { return json{{"jsonrpc", "2.0"}, {"id", 1}, {"result", r}}; };
         if (method == "initialize") {
             return ok({{"protocolVersion", "2025-06-18"},
@@ -877,6 +884,18 @@ TEST(MCPResourcesTest, ListFollowsPaginationAndReadReturnsContents) {
     EXPECT_EQ(all[1]["uri"], "file:///b.md");
     json contents = client.readResource("file:///a.md");
     EXPECT_EQ(contents[0]["text"], "hello");
+}
+
+// Some servers send "nextCursor": null on the last page instead of leaving it out.
+TEST(MCPResourcesTest, ACursorThatIsNotTextEndsTheList) {
+    for (const json& cursor : {json(nullptr), json(7), json::object(), json("")}) {
+        auto t = std::make_unique<ScriptedTransport>();
+        t->lastCursor = json::array({cursor});
+        MCPClient client("s", std::move(t));
+        ASSERT_TRUE(client.connect());
+        EXPECT_EQ(client.listResources().size(), 1u) << cursor.dump();
+        EXPECT_EQ(client.listPrompts().size(), 1u) << cursor.dump();
+    }
 }
 
 TEST(MCPResourcesTest, PromptsFillArguments) {

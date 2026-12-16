@@ -1888,7 +1888,7 @@ json MCPClient::listResources() {
         if (!cursor.empty()) params["cursor"] = cursor;
         json r = request("resources/list", params);
         for (auto& item : r.value("resources", json::array())) all.push_back(item);
-        cursor = r.value("nextCursor", "");
+        cursor = stringField(r, "nextCursor");
         if (cursor.empty()) break;
     }
     return all;
@@ -1906,7 +1906,7 @@ json MCPClient::listPrompts() {
         if (!cursor.empty()) params["cursor"] = cursor;
         json r = request("prompts/list", params);
         for (auto& item : r.value("prompts", json::array())) all.push_back(item);
-        cursor = r.value("nextCursor", "");
+        cursor = stringField(r, "nextCursor");
         if (cursor.empty()) break;
     }
     return all;
