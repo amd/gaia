@@ -16,6 +16,7 @@ import asyncio
 import http.server
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -33,13 +34,17 @@ MODEL = os.environ.get("GAIA_TELEGRAM_LIVE_MODEL") or "Gemma-4-E4B-it-GGUF"
 USER = 424242
 #: A model load and one short answer.
 ANSWER_SECONDS = 10 * 60
-ASK = "Reply with only this code word:"
+ASK = "Reply with only these three words:"
+#: Plain words: a small model miscopies a random code often enough to fail the run.
+WORDS = "apple bridge candle dolphin forest garden hammer island".split()
+WORDS += "kettle lemon mirror orange pencil river saddle window".split()
 
 
 def answers(text: str, word: str) -> bool:
-    """Whether *text* gives the word in any case, not the question sent back."""
+    """Whether *text* gives the words in any case, not the question sent back."""
     said = strip_reasoning(text).casefold()
-    return word in said and ASK.casefold() not in said
+    in_order = " ".join(re.findall(r"[a-z]+", said))
+    return word in in_order and ASK.casefold() not in said
 
 
 class FakeBotAPI:
@@ -99,9 +104,7 @@ class FakeBotAPI:
 
 @pytest.fixture
 def bot_api():
-    word = secrets.token_hex(4)
-    while not any(c.isalpha() for c in word):
-        word = secrets.token_hex(4)
+    word = " ".join(secrets.SystemRandom().sample(WORDS, 3))
     fake = FakeBotAPI(f"{ASK} {word}")
 
     class Handler(http.server.BaseHTTPRequestHandler):
