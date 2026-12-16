@@ -61,6 +61,8 @@ export interface StreamEvent {
     text?: string;
     /** On `draft`: the file the text is for, when the tool names one. */
     target?: string;
+    /** On `draft`: true when the write adds to the end of the file, so `text` is only the new part. */
+    append?: boolean;
     /** On `followup_returned`: messages the turn ended without taking. */
     texts?: string[];
     // Agent-specific fields
