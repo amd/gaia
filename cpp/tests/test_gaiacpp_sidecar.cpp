@@ -463,6 +463,7 @@ TEST_F(GaiacppSidecar, EveryTokenRouteRefusesAMissingOrWrongToken) {
         {"GET", "/v1/gaia/sessions/s1/grants"},
         {"DELETE", "/v1/gaia/sessions/s1/grants"},
         {"GET", "/v1/gaia/sessions/s1/tools"},
+        {"DELETE", "/v1/gaia/sessions/s1"},
     };
     const std::vector<std::pair<std::string, httplib::Headers>> badAuth = {
         {"none", {}},
@@ -2643,6 +2644,44 @@ TEST_F(GaiacppSidecar, AnAgentUiUnattendedRunExplainsApprovalInPlainWords) {
     for (const auto& e : t.events()) EXPECT_NE(e.value("type", ""), "needs_confirmation") << e.dump();
 }
 
+TEST_F(GaiacppSidecar, ADeletedChatIsForgottenButNotWhileItAnswers) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto status = [&](const std::string& method, const std::string& path) {
+        auto r = send(method, "/v1/gaia/sessions/" + path, bearer());
+        return r ? r->status : -1;
+    };
+    EXPECT_EQ(status("DELETE", "never-seen"), 404);
+    EXPECT_EQ(status("DELETE", "~r1"), 400);
+
+    Hold& held = hold();
+    mock().pushResponse(answerReply("one"));
+    Turn busy(port_, queryBody("r1", "hi", {{"session_id", "chat-gone"}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << busy.describe();
+    EXPECT_EQ(status("DELETE", "chat-gone"), 409);
+    held.release();
+    ASSERT_TRUE(busy.waitDone()) << busy.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(busy.events(), "final"));
+
+    mock().pushResponse(answerReply("other"));
+    Turn other(port_, queryBody("r2", "hi", {{"session_id", "chat-kept"}}));
+    ASSERT_TRUE(other.waitDone()) << other.describe();
+
+    // The answer is out, so a delete straight after it must not find the chat still busy.
+    auto gone = send("DELETE", "/v1/gaia/sessions/chat-gone", bearer());
+    ASSERT_TRUE(gone);
+    EXPECT_EQ(gone->status, 200) << gone->body;
+    EXPECT_EQ(json::parse(gone->body), (json{{"session_id", "chat-gone"}, {"deleted", true}}));
+    EXPECT_EQ(status("GET", "chat-gone/tools"), 404);
+    EXPECT_EQ(status("DELETE", "chat-gone"), 404);
+    EXPECT_EQ(status("GET", "chat-kept/tools"), 200);
+
+    // The id can be used again: a new chat, not the forgotten one left claimed.
+    mock().pushResponse(answerReply("again"));
+    Turn again(port_, queryBody("r3", "hi", {{"session_id", "chat-gone"}}));
+    ASSERT_TRUE(again.waitDone()) << again.describe();
+    EXPECT_NO_FATAL_FAILURE(expectSingleTerminal(again.events(), "final"));
+}
+
 TEST_F(GaiacppSidecar, ATurnWithoutASessionIsAddressedByItsRunIdWhileItRuns) {
     Hold& held = hold();
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -3958,6 +3997,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
         EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
         EXPECT_EQ(v["capabilities"]["turns_complete"], true) << path;
+        EXPECT_EQ(v["capabilities"]["end_session"], true) << path;
     }
 }
 

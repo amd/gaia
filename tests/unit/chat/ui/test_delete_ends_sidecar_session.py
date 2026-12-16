@@ -10,6 +10,7 @@ idled out, hours after the chat was gone.
 from types import SimpleNamespace
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
@@ -20,9 +21,15 @@ from gaia.ui.sidecar import daemon_client
 
 
 class _Proxy:
-    def __init__(self, raises=None):
+    def __init__(self, raises=None, capabilities=None):
         self.ended = []
         self.raises = raises
+        self._capabilities = capabilities or {}
+
+    def capabilities(self):
+        if isinstance(self._capabilities, Exception):
+            raise self._capabilities
+        return self._capabilities
 
     def end_session(self, session_id):
         self.ended.append(session_id)
@@ -72,6 +79,22 @@ def test_an_older_sidecar_is_not_asked(running):
     running(_handle(proxy, api_version="2.29"))
     sessions_router._end_sidecar_session("chat-1", "gaia")
     assert proxy.ended == []
+
+
+def test_gaiacpp_is_asked_because_it_lists_the_route(running):
+    """Its contract version stays at 2.27, so deleted chats stayed in its memory."""
+    proxy = _Proxy(capabilities={"end_session": True})
+    running(_handle(proxy, api_version="2.27"))
+    sessions_router._end_sidecar_session("chat-1", "gaia")
+    assert proxy.ended == ["chat-1"]
+
+
+def test_an_unreachable_agent_does_not_fail_the_delete(running, caplog):
+    proxy = _Proxy(capabilities=requests.exceptions.ConnectionError("refused"))
+    running(_handle(proxy, api_version="2.27"))
+    sessions_router._end_sidecar_session("chat-1", "gaia")
+    assert proxy.ended == []
+    assert "Could not end deleted chat chat-1" in caplog.text
 
 
 def test_an_agent_without_the_route_is_not_looked_up(running):
