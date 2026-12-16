@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -42,6 +43,7 @@
 
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "daemon_watch.h"
 #include "delegation.h"
 #include "embedded_skills.h"
 #include "gaia_agent.h"
@@ -139,6 +141,7 @@ constexpr int kStreamWorkers = 64;
 thread_local bool holdingFolder = false;
 // Every open turn's stream holds a worker; the rest stay free for approvals and cancels.
 constexpr size_t kMaxOpenTurns = 32;
+constexpr std::chrono::seconds kOrphanExitGrace{10};  // for open turns to stop once the daemon is gone
 constexpr size_t kMaxSessions = 256;      // idle chats beyond this are forgotten, oldest first
 constexpr size_t kMaxEarlyCancels = 256;
 constexpr size_t kMaxBodyBytes = 64u * 1024 * 1024;
@@ -635,11 +638,12 @@ public:
         token_ = loadToken();
         dropKeychainSecret();
         lemonadeKey_ = gaia::setting(gaia::Setting::LemonadeApiKey);
-        // Shells the agent starts inherit this environment; keep the secrets out of it.
+        const std::string daemonPid = gaia::setting(gaia::Setting::DaemonPid);
+        // Shells the agent starts inherit this environment; keep the secrets, and the tie to the daemon, out of it.
         for (const char* secret : {"GAIA_GAIA_SIDECAR_TOKEN", "GAIA_GAIA_SIDECAR_TOKEN_FILE", "LEMONADE_API_KEY",
                                    "GAIA_HOST_CUSTODY_SECRET", "GAIA_HOST_KEYCHAIN_SECRET_FILE",
                                    "GAIA_MODEL_BROKER_TOKEN", "GAIA_MODEL_BROKER_TOKEN_FILE",
-                                   "GAIA_ENGINEERING_TOKEN"}) {
+                                   "GAIA_ENGINEERING_TOKEN", "GAIA_DAEMON_PID"}) {
 #ifdef _WIN32
             _putenv_s(secret, "");
 #else
@@ -681,6 +685,7 @@ public:
         }
         std::cerr << "gaiacpp " GAIACPP_VERSION " sidecar (api " << kApiVersion << ") on http://" << opts_.host
                   << ":" << port << std::endl;
+        DaemonWatch daemon(daemonPid, [this, daemonPid] { exitWithoutDaemon(daemonPid); });
         if (opts_.learning) learnerThread_ = std::thread([this] { learnLoop(); });
         const auto stopLearner = [this] {
             stopLearning_ = true;
@@ -699,6 +704,33 @@ public:
 
 private:
     // ---- startup ----
+
+    // Open turns are stopped and chats closed first, so their commands and MCP servers end too.
+    [[noreturn]] void exitWithoutDaemon(const std::string& pid) {
+        logLine("The GAIA daemon (pid " + pid + ") that started this agent is gone; shutting down so nothing is left "
+                "running without it.");
+        std::thread([] {
+            std::this_thread::sleep_for(kOrphanExitGrace);
+            std::_Exit(1);
+        }).detach();
+        stopLearning_ = true;
+        do {
+            std::vector<std::shared_ptr<Run>> open;
+            {
+                std::lock_guard<std::mutex> lock(runsMu_);
+                for (const auto& r : runs_) open.push_back(r.second);
+            }
+            for (const auto& r : open) r->cancel();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        } while (turnsOpen());
+        decltype(sessions_) closing;
+        {
+            std::lock_guard<std::mutex> lock(sessionsMu_);
+            closing.swap(sessions_);
+        }
+        closing.clear();
+        std::_Exit(0);
+    }
 
     static std::string loadToken() {
         const std::string file = gaia::setting(gaia::Setting::SidecarTokenFile);
