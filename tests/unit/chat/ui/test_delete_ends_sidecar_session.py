@@ -92,7 +92,9 @@ def test_gaiacpp_is_asked_because_it_lists_the_route(running):
     running(_handle(proxy, api_version="2.27"))
     sessions_router._end_sidecar_session("chat-1", "gaia")
     assert proxy.ended == ["chat-1"]
-    assert proxy.timeout == END_SESSION_TIMEOUT, "a stuck agent must not hold the delete"
+    assert (
+        proxy.timeout == END_SESSION_TIMEOUT
+    ), "a stuck agent must not hold the delete"
 
 
 def test_an_unreachable_agent_does_not_fail_the_delete(running, caplog):
