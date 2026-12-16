@@ -471,15 +471,14 @@ class TestUnusedSeconds:
         for _ in range(12):
             world.now += 5
             clients.sweep()
-        snap = clients.snapshot()
-        assert snap["clients"] == [] and snap["idle_seconds"] == 60
-        assert snap["unused_seconds"] == 0
+        assert clients.snapshot()["idle_seconds"] == 60
+        assert clients.unused_seconds(30) == 0
 
         world.activity = LemonadeActivity(busy=False, marker=("idle",))
         clients.sweep()
         world.now += 40
         clients.sweep()
-        assert clients.snapshot()["unused_seconds"] == 40
+        assert clients.unused_seconds(30) == 40
 
     def test_a_request_between_two_looks_is_use(self, world):
         clients = self._closed_app(world)
@@ -487,18 +486,35 @@ class TestUnusedSeconds:
         world.activity = LemonadeActivity(busy=False, marker=("served",))
         clients.sweep()
         world.now += 10
-        assert clients.snapshot()["unused_seconds"] == 10
+        assert clients.unused_seconds(30) == 10
+
+    @pytest.mark.parametrize("busy", [True, False])
+    def test_a_request_since_the_last_sweep_is_use(self, world, busy):
+        """The exit check and the sweep run on separate clocks."""
+        clients = self._closed_app(world)
+        world.now += 25
+        clients.sweep()
+        world.now += 5
+        world.activity = LemonadeActivity(busy=busy, marker=("served",))
+        assert clients.unused_seconds(30) == 0
+
+    def test_the_server_is_read_only_once_the_limit_is_near(self, world):
+        clients = self._closed_app(world)
+        world.now += 5
+        world.activity = LemonadeActivity(busy=True, marker=("idle",))
+        assert clients.unused_seconds(30) == 5
+        assert clients.unused_seconds(None) == 5
 
     def test_a_quiet_server_counts_from_the_last_client(self, world):
         clients = self._closed_app(world)
         world.now += 35
         clients.sweep()
-        assert clients.snapshot()["unused_seconds"] == 35
+        assert clients.unused_seconds(30) == 35
 
     def test_a_connected_client_is_use(self, world):
         clients = world.clients()
         clients.register("cli", [world.spawn(30)], "gaia llm")
-        assert clients.snapshot()["unused_seconds"] is None
+        assert clients.unused_seconds(30) is None
 
 
 class TestAncestorPids:
