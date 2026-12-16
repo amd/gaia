@@ -62,6 +62,13 @@ CASES = [
         "npm ci --omit=dev --ignore-scripts",
         None,
     ),
+    (
+        ".github/workflows/publish.yml",
+        "publish-npm-rc",
+        "24",
+        "npm ci --omit=dev --ignore-scripts",
+        None,
+    ),
     # The phone app type-checks against the Agent UI's source; it installs its own lockfile too.
     (
         ".github/workflows/test_mobile.yml",
