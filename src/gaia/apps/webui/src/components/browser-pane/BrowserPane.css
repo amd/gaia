@@ -160,6 +160,10 @@
     gap: 2px;
 }
 
+.bp-nav .btn-icon-sm {
+    width: 26px;
+}
+
 .bp-nav .btn-icon-sm:disabled {
     color: var(--text-muted);
     opacity: 0.5;
