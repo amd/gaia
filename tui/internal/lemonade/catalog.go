@@ -216,7 +216,11 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 		if e.Recommended != nil {
 			kv = e.Recommended.KVCacheGB()
 		}
-		kv += RuntimeExtraGB(e.Model.Recipe, size)
+		engine := e.Model.Recipe
+		if engine == "" && e.Recommended != nil {
+			engine = e.Recommended.Engine
+		}
+		kv += RuntimeExtraGB(engine, size)
 		pool := capacity
 		if e.OnNPU() {
 			npuMem, ok := capacity.NPU()
@@ -253,6 +257,11 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 		for i, m := range models {
 			if !used[i] && rec.Matches(m.ID) {
 				used[i], matched = true, true
+				if rec.Engine != "" && !capacity.RunsEngine(rec.Engine) {
+					// Lemonade lists it but reports no usable backend for its
+					// engine here: not an option, as an absent NPU is not.
+					continue
+				}
 				e := Entry{Model: m, Recommended: &rec, Listed: true}
 				judge(&e)
 				place(e)
@@ -280,6 +289,10 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 			// installs it. A PC whose NPU is not ready, or whose verdict is
 			// unknown, keeps the row so the reason stays visible.
 			judge(&e)
+		case rec.Engine != "" && !rec.Custom:
+			// An engine-specific built-in this Lemonade does not list: an older
+			// Lemonade, or a PC its engine does not run on.
+			continue
 		case rec.RegisterAs == "":
 			// A built-in this Lemonade does not ship: it cannot be pulled by name.
 			e.Reason = "this Lemonade server does not offer it; update Lemonade with `gaia init`"

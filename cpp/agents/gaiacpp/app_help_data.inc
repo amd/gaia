@@ -3549,7 +3549,7 @@ constexpr SectionEntry kSections[] = {
      "**Experimental backends**, below it, is off by default. Turned on (GAIA asks first),\n"
          "the list also offers the backends GAIA hasn't tested, such as ROCm and the CPU, and\n"
          "every model picker offers models on Lemonade engines GAIA hasn't tested, such as gufo\n"
-         "and Loom. Each is tagged **Untested backend**. Turning it off hides them again; a\n"
+         "and Loom (Qwen4-35B-A3B-Loom is tested, so always shown). Each is tagged **Untested backend**. Turning it off hides them again; a\n"
          "backend or model you already chose keeps working. See\n"
          "Try backends GAIA hasn't tested.\n"
          "\n"
@@ -5418,7 +5418,8 @@ constexpr SectionEntry kSections[] = {
          "Model server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI\n"
          "NPU, chosen by picking that model. It applies the next time the chat model\n"
          "loads. With `gaia config set experimental_backends true`, the model pickers also\n"
-         "list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom, tagged\n"
+         "list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom (Qwen4-35B-A3B-Loom is\n"
+         "tested and listed without it where Loom runs), tagged\n"
          "**Untested backend**, and `llamacpp_backend` accepts any runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`).",
      "",
      "settings.advanced"},

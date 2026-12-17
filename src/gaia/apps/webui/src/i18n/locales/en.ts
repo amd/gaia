@@ -4081,7 +4081,7 @@ export const enMessages = {
     'settings.server.backendHint': 'The backends GAIA has tested on this PC. Applies the next time a chat model loads; the embedding model keeps its own backend. NPU models run on FastFlowLM: choose one in Change model.',
     'settings.server.backendHintExperimental': "The backends this PC can run; GAIA hasn't tested the ones tagged Untested backend. Applies the next time a chat model loads; the embedding model keeps its own backend. NPU models run on FastFlowLM: choose one in Change model.",
     'settings.server.experimental': 'Experimental backends',
-    'settings.server.experimentalHint': "Also offer Lemonade backends GAIA hasn't tested, such as gufo, Loom, and llama.cpp on ROCm or the CPU. Their models show an Untested backend tag. A backend or model you choose keeps working if you turn this off.",
+    'settings.server.experimentalHint': "Also offer Lemonade backends GAIA hasn't tested, such as gufo and llama.cpp on ROCm or the CPU. Their models show an Untested backend tag. A backend or model you choose keeps working if you turn this off.",
     'settings.server.experimentalConfirmTitle': "Offer backends GAIA hasn't tested?",
     'settings.server.experimentalConfirmBody': "GAIA hasn't tested these backends. Models on them may fail to load, and tools, documents or images may not work well. If a load fails, GAIA says which backend it was.",
     'settings.server.experimentalConfirm': 'Turn on',

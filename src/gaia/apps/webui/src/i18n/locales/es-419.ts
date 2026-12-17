@@ -4007,7 +4007,7 @@ const messages: Messages = {
     'settings.server.backendHint': 'Los backends que GAIA probó en esta PC. Se aplica la próxima vez que se cargue un modelo de chat; el modelo de embeddings mantiene su propio backend. Los modelos de NPU se ejecutan en FastFlowLM: elige uno en Cambiar modelo.',
     'settings.server.backendHintExperimental': 'Los backends que esta PC puede ejecutar; GAIA no probó los que tienen la etiqueta Backend sin probar. Se aplica la próxima vez que se cargue un modelo de chat; el modelo de embeddings mantiene su propio backend. Los modelos de NPU se ejecutan en FastFlowLM: elige uno en Cambiar modelo.',
     'settings.server.experimental': 'Backends experimentales',
-    'settings.server.experimentalHint': 'Ofrece también backends de Lemonade que GAIA no probó, como gufo, Loom y llama.cpp en ROCm o la CPU. Sus modelos llevan la etiqueta Backend sin probar. Un backend o modelo que elijas sigue funcionando si desactivas esto.',
+    'settings.server.experimentalHint': 'Ofrece también backends de Lemonade que GAIA no probó, como gufo y llama.cpp en ROCm o la CPU. Sus modelos llevan la etiqueta Backend sin probar. Un backend o modelo que elijas sigue funcionando si desactivas esto.',
     'settings.server.experimentalConfirmTitle': '¿Ofrecer backends que GAIA no probó?',
     'settings.server.experimentalConfirmBody': 'GAIA no probó estos backends. Es posible que sus modelos no carguen y que las herramientas, los documentos o las imágenes no funcionen bien. Si una carga falla, GAIA dice qué backend fue.',
     'settings.server.experimentalConfirm': 'Activar',
