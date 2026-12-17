@@ -58,6 +58,7 @@ from gaia.env import child_env
 from gaia.llm.display_adapters import iter_display_adapters
 from gaia.logger import get_logger
 from gaia.utils.archive import ArchiveError, safe_extract
+from gaia.utils.file_lock import replace_retrying
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
@@ -1258,7 +1259,7 @@ class EmbeddedLemonade:
         tmp = path.with_name(path.name + ".tmp")
         try:
             tmp.write_text(json.dumps(merged, indent=2), encoding="utf-8")
-            os.replace(tmp, path)
+            replace_retrying(tmp, path)
         except OSError:
             tmp.unlink(missing_ok=True)
             raise
@@ -1312,14 +1313,12 @@ class EmbeddedLemonade:
                     path,
                 )
                 del entry["llamacpp_backend"]
-            args = str(entry.get("llamacpp_args") or "")
-            if entry.get("llamacpp_backend") != "vulkan":
-                # The token-table override names a Vulkan device.
-                args = without_gpu_token_embd(args)
-                if args:
-                    entry["llamacpp_args"] = args
+            # Always strip GAIA's Vulkan token-table override from saved embedder
+            # options: embedders no longer use it, and an older RC may have saved it.
+            args = without_gpu_token_embd(str(entry.get("llamacpp_args") or ""))
             if "--ubatch-size" not in args:
-                entry["llamacpp_args"] = f"{args} {EMBEDDER_LLAMACPP_ARGS}".strip()
+                args = f"{args} {EMBEDDER_LLAMACPP_ARGS}".strip()
+            entry["llamacpp_args"] = args
             options[model] = entry
         path.write_text(json.dumps(options, indent=2), encoding="utf-8")
 
@@ -2545,11 +2544,12 @@ class EmbeddedLemonade:
                 log.debug("Backend pid %s already gone", child.pid)
         os.kill(pid, signal.SIGTERM)
 
-    def unload_models(self, timeout: float = 30.0) -> bool:
-        """Unload every model from the running instance; the server stays up.
+    def unload_models(self, name: Optional[str] = None, timeout: float = 30.0) -> bool:
+        """Unload *name*, or every model, from the running instance.
 
         Returns:
-            True if the instance unloaded, False if none is running.
+            True if the instance unloaded, False if none is running or *name*
+            is not loaded.
 
         Raises:
             EmbeddedLemonadeError: The instance refused or did not answer.
@@ -2563,16 +2563,26 @@ class EmbeddedLemonade:
             method="POST",
             headers={"Authorization": f"Bearer {api_key}"},
         )
+        if name is not None:
+            request.data = json.dumps({"model_name": name}).encode()
+            request.add_header("Content-Type", "application/json")
+        what = name or "its models"
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 response.read()
         except (urllib.error.URLError, OSError) as e:
+            if name and getattr(e, "code", None) == 404:
+                return False
             raise EmbeddedLemonadeError(
-                f"GAIA's Lemonade Server on port {current.port} did not unload its "
-                f"models: {e}. Read {self.log_path}; `gaia lemonade embedded stop` "
+                f"GAIA's Lemonade Server on port {current.port} did not unload "
+                f"{what}: {e}. Read {self.log_path}; `gaia lemonade embedded stop` "
                 "frees the memory by stopping it."
             ) from e
-        log.info("Unloaded every model from embedded Lemonade (port %s)", current.port)
+        log.info(
+            "Unloaded %s from embedded Lemonade (port %s)",
+            name or "every model",
+            current.port,
+        )
         return True
 
     def _terminate(self, process: subprocess.Popen) -> None:

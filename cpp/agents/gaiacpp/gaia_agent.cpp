@@ -39,6 +39,7 @@
 #include "gaia_voice.h"
 #include "embedded_skills.h"
 #include "learning.h"
+#include "path_utils.h"
 #include "tool_search.h"
 #include "wait_condition.h"
 #include "text_util.h"
@@ -124,7 +125,7 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
     if (checkSkillConfig(cfg.skillManifest, cfg.skillSet)) {
         if (!skills_) {
             // Skills are off: nothing is listed for the model to pick, only the named set loads.
-            std::vector<SkillRoot> roots = SkillLibrary::defaultRoots();
+            std::vector<SkillRoot> roots = gaiacppSkillRoots(/*configuredSetOnly=*/true);
             for (SkillRoot& root : roots) root.listed = false;
             skills_ = std::make_unique<SkillLibrary>(std::move(roots));
             setSkillLoader(skills_.get());
@@ -569,8 +570,7 @@ void GaiaAgent::registerTools() {
         };
         readStaysInside = [ws, shell](const std::string& command) {
             const bool posix = !BashTools::detectShell().empty();
-            std::string cmd = " " + command + " ";
-            if (!isReadOnlyShellCommand(cmd, posix)) return false;
+            if (!isReadOnlyShellCommand(command, posix)) return false;
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
             const std::shared_ptr<const Workspace> view = ws->forReading();  // a read may also open a loaded skill
             if (posix && !judgeShellCommand(command, session.cwd(), session.environment(), view.get()).inside()) {
@@ -586,11 +586,8 @@ void GaiaAgent::registerTools() {
                                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
                 if (steering.count(upper)) return false;
             }
-            for (const char* q : {" 2>/dev/null ", " >/dev/null ", " 2>nul ", " >nul ", " 2>&1 "}) {
-                for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");
-            }
             std::vector<std::vector<std::string>> segments;
-            if (!splitShellCommand(cmd, posix, segments)) return false;
+            if (!splitShellCommand(dropQuietRedirects(command, posix), posix, segments)) return false;
             return view->readsStayInside(segments, session.cwd(), posix);
         };
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
@@ -603,6 +600,7 @@ void GaiaAgent::registerTools() {
         // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
         ToolCallback runShell = std::move(sh.callback);
         sh.callback = [ws, shell, runShell](const json& args) -> json {
+            if (const std::string why = ws->noFolderRefusal(); !why.empty()) return json{{"error", why}, {"executed", false}};
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
             returnShellInside(*ws, session);
             json result = runShell(args);
@@ -782,7 +780,8 @@ void GaiaAgent::registerTools() {
         std::string why;
         bool redirected = false;  // GAIA pointed the model to a better tool: a skipped step, not a failure
         if (isShellTool(tool.name)) {
-            if (tool.name == "wait_for_condition" && args.contains("working_directory") &&
+            why = ws->noFolderRefusal();
+            if (why.empty() && tool.name == "wait_for_condition" && args.contains("working_directory") &&
                 args["working_directory"].is_string() && !args["working_directory"].get<std::string>().empty()) {
                 why = openOutside([&] { return ws->judgePath(args["working_directory"].get<std::string>()); });
             }
@@ -942,7 +941,7 @@ void GaiaAgent::registerTools() {
                                                  std::regex::icase);
             if (why.empty() && (tool.name == "file_write" || tool.name == "file_edit") &&
                 !std::regex_search(withoutPaths(turnRequest()), mentionsLock)) {
-                const std::string targetArg = args["path"].get<std::string>();
+                const std::string targetArg = paths::expandUser(args["path"].get<std::string>());
                 const GuardedFileInfo info = guardedFileInfo(fs::u8path(targetArg));
                 if (!info.reason.empty()) {
                     const std::string target = guardTargetKey(fs::u8path(targetArg));
@@ -1096,8 +1095,10 @@ void GaiaAgent::registerLoopControlTools() {
 std::string GaiaAgent::returnShellInside(const Workspace& ws, ShellSession& session) {
     const std::string at = session.cwd();
     if (ws.locate(at, "").allowed || !ws.attachedFileFolder(at).empty()) return "";
+    const std::vector<std::string> roots = ws.roots();
+    if (roots.empty()) return "";
     const std::string start = session.startCwd();
-    session.setCwd(ws.locate(start, "").allowed ? start : ws.roots().front());
+    session.setCwd(ws.locate(start, "").allowed ? start : roots.front());
     return at;
 }
 
@@ -1630,12 +1631,7 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
         }
         try {
             const Skill loaded = skills_->activateSkill(cmd->name);
-            std::string note;
-            if (!loaded.isInstructionOnly()) {
-                note = "This skill also ships Python tools (" + json(loaded.toolNames()).dump() +
-                       "), which need the Python GAIA runtime. Follow the instructions with the tools you have.";
-            }
-            *textField = skillCommandMessage(*cmd, true, loaded.directory(), note);
+            *textField = skillCommandMessage(*cmd, true, loaded.directory(), "");
             rebuildSystemPrompt();
         } catch (const std::exception& e) {
             *textField = skillCommandMessage(*cmd, false, "", e.what());
@@ -1690,7 +1686,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     // and the tool result says so, so the reply's claim about it is backed by the removal.
     if ((name == "file_write" || name == "file_edit") && args.is_object() && args.contains("path") &&
         args["path"].is_string()) {
-        const std::string target = guardTargetKey(fs::u8path(args["path"].get<std::string>()));
+        const std::string target = guardTargetKey(fs::u8path(paths::expandUser(args["path"].get<std::string>())));
         std::optional<PendingGuardRemoval> pending;
         {
             std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -2115,7 +2111,7 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
     index.policy = ToolPolicy::ALLOW;
     index.callback = [this, ws](const json& a) -> json {
         std::error_code ec;
-        const std::string root = a.value("path", workingFolder());
+        const std::string root = paths::expandUser(a.value("path", workingFolder()));
         if (ws) {
             const std::string why = ws->checkPath(root);
             if (!why.empty()) return {{"status", "error"}, {"error", why}};
@@ -2241,7 +2237,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                        {"question", ToolParamType::STRING, true, "What to find out from it."}};
     info.policy = ToolPolicy::ALLOW;
     info.callback = [this, ws](const json& args) -> json {
-        const std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (ws) {
             const std::string why = ws->checkPath(path);
             if (!why.empty()) return {{"status", "error"}, {"error", why}};
@@ -5301,33 +5297,137 @@ std::vector<std::string> GaiaAgent::namedFiles(const std::string& text) {
     return names;
 }
 
+namespace {
+// Plain scans, in step with the command's length: a pattern over one costs the square of its longest
+// word, and a newer MSVC throws on a word of 600 characters.
+bool wordChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+bool spaceChar(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+size_t wordEnd(const std::string& text, size_t at) {
+    while (at < text.size() && wordChar(text[at])) ++at;
+    return at;
+}
+
+size_t spaceEnd(const std::string& text, size_t at) {
+    while (at < text.size() && spaceChar(text[at])) ++at;
+    return at;
+}
+
+// Whether a shell word can start at `at`.
+bool startsShellWord(const std::string& text, size_t at) {
+    return at == 0 || spaceChar(text[at - 1]) || (text[at - 1] != '\0' && std::strchr(";&|(", text[at - 1]));
+}
+
+// A Python statement with a block after a ';' on one line, as its keyword; "" when there is none.
+std::string blockAfterSemicolon(const std::string& script) {
+    static const std::set<std::string> blocks = {"try", "for", "while", "if", "with", "def", "class"};
+    for (size_t i = script.find(';'); i != std::string::npos; i = script.find(';', i + 1)) {
+        const size_t from = spaceEnd(script, i + 1), to = wordEnd(script, from);
+        const size_t end = script.find_first_of(";:", to);
+        if (end == std::string::npos || script[end] != ':') continue;
+        const std::string keyword = script.substr(from, to - from);
+        if (blocks.count(keyword)) return keyword;
+    }
+    return "";
+}
+
+// Where the script of the first `python -c "…"` starts, past its quote; npos when there is none.
+size_t inlinePythonAt(const std::string& command) {
+    const std::string low = detail::lowerAscii(command);
+    for (size_t at = low.find("python"); at != std::string::npos; at = low.find("python", at + 1)) {
+        if (at > 0 && wordChar(low[at - 1])) continue;
+        size_t end = at + 6;
+        while (end < low.size() && ((low[end] >= '0' && low[end] <= '9') || low[end] == '.')) ++end;
+        if (low[end - 1] == '.' && low.compare(end, 3, "exe") == 0) end += 3;
+        const size_t flag = spaceEnd(low, end);
+        if (flag == end || low.compare(flag, 2, "-c") != 0) continue;
+        const size_t quote = spaceEnd(low, flag + 2);
+        if (quote > flag + 2 && quote < low.size() && (low[quote] == '"' || low[quote] == '\'')) return quote + 1;
+    }
+    return std::string::npos;
+}
+}  // namespace
+
 std::string GaiaAgent::oneLineBlockRefusal(const std::string& command) {
-    static const std::regex inline_(R"(\bpython[\d.]*(?:\.exe)?\s+-c\s+(["']))", std::regex::icase);
-    std::smatch m;
-    if (!std::regex_search(command, m, inline_)) return "";
-    const std::string script = m.suffix().str();
+    const size_t from = inlinePythonAt(command);
+    if (from == std::string::npos) return "";
+    const std::string script = command.substr(from);
     if (script.find('\n') != std::string::npos) return "";
-    static const std::regex block(R"(;\s*(try|for|while|if|with|def|class)\b[^;]*:)");
-    std::smatch b;
-    if (!std::regex_search(script, b, block)) return "";
-    return "Not run: this is a Python syntax error. A '" + b[1].str() +
-           "' block cannot follow a ';' on one line. Write the script on several lines, or drop the '" + b[1].str() +
+    const std::string block = blockAfterSemicolon(script);
+    if (block.empty()) return "";
+    return "Not run: this is a Python syntax error. A '" + block +
+           "' block cannot follow a ';' on one line. Write the script on several lines, or drop the '" + block +
            "' and let any error show.";
 }
+
+namespace {
+// The word right after the '.' at `dot`, lowercase.
+std::string extensionAt(const std::string& text, size_t dot) {
+    return detail::lowerAscii(text.substr(dot + 1, wordEnd(text, dot + 1) - dot - 1));
+}
+
+bool tableExtension(const std::string& ext) { return ext == "csv" || ext == "tsv"; }
+
+// The .csv and .tsv paths in a command, each up to the last such extension in its word.
+std::vector<std::string> tablesNamed(const std::string& text) {
+    const auto inPath = [](char c) { return wordChar(c) || (c != '\0' && std::strchr(".&~:/\\-", c)); };
+    std::vector<std::string> names;
+    for (size_t at = 0, end; at < text.size(); at = end) {
+        for (end = at; end < text.size() && inPath(text[end]);) ++end;
+        size_t stop = std::string::npos;
+        for (size_t i = at + 1; i < end; ++i) {
+            if (text[i] == '.' && tableExtension(extensionAt(text, i))) stop = i + 4;
+        }
+        if (stop != std::string::npos) names.push_back(text.substr(at, stop - at));
+        if (end == at) ++end;
+    }
+    return names;
+}
+
+// Whether a command names a file of another kind: `.` and one to five characters that start with a letter.
+bool namesOtherFile(const std::string& text) {
+    const auto inPath = [](char c) { return wordChar(c) || (c != '\0' && std::strchr(".*~/\\-", c)); };
+    for (size_t i = text.find('.'); i != std::string::npos; i = text.find('.', i + 1)) {
+        if (i == 0 || !inPath(text[i - 1])) continue;
+        const std::string ext = extensionAt(text, i);
+        if (!ext.empty() && ext.size() <= 5 && std::isalpha(static_cast<unsigned char>(ext[0])) && !tableExtension(ext)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether a command names a program that runs a script or works on tables, as a word of its own.
+bool runsScriptProgram(const std::string& text) {
+    static const std::set<std::string> names = {"py",  "node", "perl",    "ruby",   "rscript",
+                                                "awk", "gawk", "sqlite3", "duckdb", "mlr"};
+    const auto among = [](char c, const char* chars) { return spaceChar(c) || (c != '\0' && std::strchr(chars, c)); };
+    for (size_t at = 0; at < text.size(); ++at) {
+        if (!wordChar(text[at]) || (at > 0 && !among(text[at - 1], ";&|(`'\""))) continue;
+        size_t end = at;
+        while (end < text.size() && (wordChar(text[end]) || text[end] == '.')) ++end;
+        const size_t from = at;
+        at = end;
+        if (end < text.size() && !among(text[end], ";&|)'\"")) continue;
+        std::string name = detail::lowerAscii(text.substr(from, end - from));
+        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
+        if (names.count(name)) return true;
+        if (name.rfind("python", 0) == 0 && name.find_first_not_of("0123456789.", 6) == std::string::npos) return true;
+        // csvkit's programs: csvcut, csvstat and the rest.
+        if (name.rfind("csv", 0) == 0 && name.size() > 3 && name.find('.') == std::string::npos) return true;
+    }
+    return false;
+}
+}  // namespace
 
 std::string GaiaAgent::unreadTable(const std::string& command, const std::vector<CallSeen>& calls,
                                    const std::vector<std::string>& roots, fs::file_time_type turnBegan) {
     constexpr std::uintmax_t kWholeRead = 32 * 1024;  // what file_read returns in one piece
-    static const std::regex table(R"([\w.&~:/\\-]+\.(?:csv|tsv)\b)", std::regex::icase);
-    static const std::regex script(
-        R"((?:^|[\s;&|(`'"])(?:python[\d.]*|py|node|perl|ruby|Rscript|g?awk|sqlite3|duckdb|mlr|csv\w+)(?:\.exe)?(?=[\s;&|)'"]|$))",
-        std::regex::icase);
-    static const std::regex otherFile(R"([\w.*~/\\-]+\.(?!(?:csv|tsv)\b)[A-Za-z]\w{0,4}\b)", std::regex::icase);
     // Printing the table beside other files is a look around the folder, not work on the table.
-    if (!std::regex_search(command, script) && std::regex_search(command, otherFile)) return "";
+    if (!runsScriptProgram(command) && namesOtherFile(command)) return "";
     std::error_code ec;
-    for (auto it = std::sregex_iterator(command.begin(), command.end(), table); it != std::sregex_iterator(); ++it) {
-        const fs::path named = fs::u8path(it->str());
+    for (const std::string& table : tablesNamed(command)) {
+        const fs::path named = fs::u8path(table);
         const std::string name = named.filename().u8string();
         const bool read = std::any_of(calls.begin(), calls.end(), [&name](const CallSeen& c) {
             return c.name == "file_read" && c.args.is_object() && c.args.contains("path") && c.args["path"].is_string() &&
@@ -5341,7 +5441,7 @@ std::string GaiaAgent::unreadTable(const std::string& command, const std::vector
             // One this turn wrote is the agent's own output: checking it is not analysis.
             const fs::file_time_type written = fs::last_write_time(place, ec);
             if (!ec && written >= turnBegan && turnBegan != fs::file_time_type::min()) continue;
-            return it->str();
+            return table;
         }
     }
     return "";
@@ -5394,42 +5494,134 @@ std::string GaiaAgent::pastedDataRefusal(const std::string& command, const std::
     return "";
 }
 
-std::string GaiaAgent::keepScriptDollars(const std::string& command, const std::string& earlier) {
-    static const std::string interpreter = R"((?:^|[\s;&|(])(?:python3?|py|node|perl|ruby)(?:\.exe)?\s)";
-    static const std::regex inlineScript(interpreter + R"((?:[^|;&\n"]*?\s)?(?:-[A-Za-z]*[cep]|--eval)\s*")");
-    static const std::regex hereScript(interpreter + R"([^|;&\n]*?<<(-?)\s*([A-Za-z_]\w*)[^\n]*\n)");
+namespace {
+// Where the arguments start when a script interpreter is named at `at`; npos when none is.
+size_t interpreterArgs(const std::string& text, size_t at) {
+    static const std::set<std::string> names = {"python", "python3", "py", "node", "perl", "ruby"};
+    size_t end = wordEnd(text, at);
+    if (end - at > 7 || !names.count(text.substr(at, end - at)) || !startsShellWord(text, at)) return std::string::npos;
+    if (text.compare(end, 4, ".exe") == 0) end += 4;
+    return end < text.size() && spaceChar(text[end]) ? end + 1 : std::string::npos;
+}
 
-    // The spans of a command the shell expands as script text.
-    const auto scriptSpans = [](const std::string& command) {
-        std::vector<std::pair<size_t, size_t>> scripts;
-        for (auto it = std::sregex_iterator(command.begin(), command.end(), inlineScript);
-             it != std::sregex_iterator(); ++it) {
-            const size_t from = static_cast<size_t>(it->position(0) + it->length(0));
-            size_t to = from;
-            while (to < command.size() && command[to] != '"') to += command[to] == '\\' ? 2 : 1;
-            scripts.emplace_back(from, std::min(to, command.size()));
+// The next of `chars` from a position that only moves forward, so a whole pass reads the text once.
+struct NextOf {
+    const std::string& text;
+    const char* chars;
+    size_t at = 0;
+    bool found = false;
+    size_t from(size_t pos) {
+        if (!found || (at != std::string::npos && at < pos)) at = text.find_first_of(chars, pos);
+        found = true;
+        return at;
+    }
+};
+
+// Script text a command hands to an interpreter, which the shell still expands: [from, to).
+using Span = std::pair<size_t, size_t>;
+
+// `python -c "…"` and the like.
+void addQuotedScripts(const std::string& text, std::vector<Span>& spans) {
+    NextOf quotes{text, "\""}, cuts{text, "|;&\n"};
+    size_t quote = 0, flag = 0;
+    bool runs = false;  // the word before the quote says to run it
+    for (size_t at = 0; at < text.size(); at = (std::max)(at + 1, wordEnd(text, at))) {
+        const size_t args = interpreterArgs(text, at);
+        if (args == std::string::npos) continue;
+        const size_t next = quotes.from(args);
+        if (next == std::string::npos) return;
+        if (next != quote) {
+            quote = next;
+            size_t end = quote;
+            while (end > args && spaceChar(text[end - 1])) --end;
+            for (flag = end; flag > 0 && !spaceChar(text[flag - 1]);) --flag;
+            const std::string word = text.substr(flag, end - flag);
+            runs = word == "--eval" ||
+                   (word.size() > 1 && word[0] == '-' && std::strchr("cep", word.back()) &&
+                    std::all_of(word.begin() + 1, word.end(), [](unsigned char c) { return std::isalpha(c); }));
         }
-        for (auto it = std::sregex_iterator(command.begin(), command.end(), hereScript);
-             it != std::sregex_iterator(); ++it) {
-            const size_t from = static_cast<size_t>(it->position(0) + it->length(0));
-            // The closing line is the delimiter alone; <<- lets tabs come before it.
-            const std::string delimiter = (*it)[2].str();
-            size_t close = std::string::npos;
-            for (size_t line = from; line < command.size();) {
-                size_t text = line;
-                if ((*it)[1].length()) {
-                    while (text < command.size() && command[text] == '\t') ++text;
-                }
-                const size_t eol = std::min(command.find('\n', text), command.size());
-                if (command.compare(text, eol - text, delimiter) == 0) {
-                    close = line;
-                    break;
-                }
-                line = eol + 1;
+        if (!runs || flag < args || (flag > args && cuts.from(args) < flag - 1)) continue;
+        size_t to = quote + 1;
+        while (to < text.size() && text[to] != '"') to += text[to] == '\\' ? 2 : 1;
+        spans.emplace_back(quote + 1, (std::min)(to, text.size()));
+        at = quote;
+    }
+}
+
+// `python - <<EOF` up to the line that closes it. A quoted <<'EOF' is left alone by the shell.
+void addHereScripts(const std::string& text, std::vector<Span>& spans) {
+    NextOf cuts{text, "|;&\n"}, lineEnds{text, "\n"};
+    size_t arrow = std::string::npos, name = 0, nameEnd = 0;
+    const auto findArrow = [&](size_t from) {
+        for (arrow = text.find("<<", from); arrow != std::string::npos; arrow = text.find("<<", arrow + 1)) {
+            name = spaceEnd(text, arrow + (text.compare(arrow + 2, 1, "-") == 0 ? 3 : 2));
+            nameEnd = wordEnd(text, name);
+            if (nameEnd > name && !std::isdigit(static_cast<unsigned char>(text[name]))) return;
+        }
+    };
+    findArrow(0);
+    for (size_t at = 0; at < text.size(); at = (std::max)(at + 1, wordEnd(text, at))) {
+        const size_t args = interpreterArgs(text, at);
+        if (args == std::string::npos) continue;
+        if (arrow < args) findArrow(args);
+        if (arrow == std::string::npos) return;
+        if (cuts.from(args) < arrow) continue;
+        const size_t lineEnd = lineEnds.from(nameEnd);
+        if (lineEnd == std::string::npos) return;
+        const bool tabs = text[arrow + 2] == '-';  // <<- lets tabs come before the closing line
+        const std::string delimiter = text.substr(name, nameEnd - name);
+        size_t close = text.size();
+        for (size_t line = lineEnd + 1; line < text.size();) {
+            size_t from = line;
+            while (tabs && from < text.size() && text[from] == '\t') ++from;
+            const size_t eol = (std::min)(text.find('\n', from), text.size());
+            if (text.compare(from, eol - from, delimiter) == 0) {
+                close = line;
+                break;
             }
-            scripts.emplace_back(from, close == std::string::npos ? command.size() : close);
+            line = eol + 1;
         }
-        return scripts;
+        spans.emplace_back(lineEnd + 1, close);
+        at = lineEnd + 1;  // the script's first word is not a command
+    }
+}
+
+// The variables shell text sets: `x=`, `for x ` and `read -r x y`.
+std::set<std::string> shellSets(const std::string& text) {
+    std::set<std::string> names;
+    size_t readDone = 0;  // a `read` before here was one of another read's names
+    for (size_t at = 0; at < text.size(); at = (std::max)(at + 1, wordEnd(text, at))) {
+        const size_t end = wordEnd(text, at);
+        if (end == at || end == text.size() || !startsShellWord(text, at)) continue;
+        if (text[end] == '=') names.insert(text.substr(at, end - at));
+        if (!spaceChar(text[end])) continue;
+        size_t next = spaceEnd(text, end);
+        if (text.compare(at, end - at, "for") == 0) {
+            const size_t to = wordEnd(text, next);
+            if (to < text.size() && spaceChar(text[to])) names.insert(text.substr(next, to - next));
+        } else if (text.compare(at, end - at, "read") == 0 && at >= readDone) {
+            while (next < text.size() && text[next] == '-') {
+                const size_t to = wordEnd(text, next + 1);
+                if (to == next + 1 || to == text.size() || !spaceChar(text[to])) break;
+                next = spaceEnd(text, to);
+            }
+            for (size_t to; (to = wordEnd(text, next)) > next; next = spaceEnd(text, to)) {
+                names.insert(text.substr(next, to - next));
+                readDone = next;
+                if (to == text.size() || !spaceChar(text[to])) break;
+            }
+        }
+    }
+    return names;
+}
+}  // namespace
+
+std::string GaiaAgent::keepScriptDollars(const std::string& command, const std::string& earlier) {
+    const auto scriptSpans = [](const std::string& text) {
+        std::vector<Span> spans;
+        addQuotedScripts(text, spans);
+        addHereScripts(text, spans);
+        return spans;
     };
     const auto shellOnly = [&scriptSpans](std::string text) {
         for (const auto& span : scriptSpans(text)) {
@@ -5442,7 +5634,7 @@ std::string GaiaAgent::keepScriptDollars(const std::string& command, const std::
     if (scripts.empty()) return command;
 
     // Shell text only: an assignment inside a script, this one or an earlier one, is not the shell's.
-    const std::string shellText = shellOnly(command) + "\n" + shellOnly(earlier);
+    const std::set<std::string> sets = shellSets(shellOnly(command) + "\n" + shellOnly(earlier));
 
     std::vector<size_t> blanked;  // each $ the shell would turn into nothing
     for (const auto& span : scripts) {
@@ -5468,9 +5660,7 @@ std::string GaiaAgent::keepScriptDollars(const std::string& command, const std::
                 const char op = command[end] == ':' && end + 1 < command.size() ? command[end + 1] : command[end];
                 if (std::strchr("-=+?%#/", op)) continue;
             }
-            const std::regex sets("(^|[\\s;&|(])(?:(?:export\\s+|local\\s+)?" + name + "=|for\\s+" + name +
-                                  "\\s|read\\s+(?:-\\w+\\s+)*(?:\\w+\\s+)*" + name + "\\b)");
-            if (std::regex_search(shellText, sets)) continue;
+            if (sets.count(name)) continue;
             blanked.push_back(i);
             i = end ? end - 1 : i;
         }
@@ -5850,6 +6040,19 @@ size_t cargoTestAt(const std::string& s) {
 
 }  // namespace
 
+// True when `text` is one word of 6 or more characters with a digit in it, blanks around it aside:
+// a hash, an id, a version. Scanned by hand: std::regex recurses once per character of a saved file.
+static bool isBareValue(const std::string& text) {
+    static const char* const blanks = " \t\r\n\f\v";
+    const size_t begin = text.find_first_not_of(blanks);
+    if (begin == std::string::npos) return false;
+    const size_t end = text.find_last_not_of(blanks) + 1;
+    const bool word = std::all_of(text.begin() + begin, text.begin() + end, [](unsigned char c) {
+        return std::isalnum(c) || c == '_' || c == '.' || c == '-';
+    });
+    return word && end - begin >= 6 && text.find_first_of("0123456789", begin) != std::string::npos;
+}
+
 std::optional<std::string> GaiaAgent::unsavedFiguresNote(const std::string& answer, const std::string& request,
                                                          const std::string& saved) {
     // Figures the answer says it took out of a file are rightly absent from it.
@@ -5863,8 +6066,7 @@ std::optional<std::string> GaiaAgent::unsavedFiguresNote(const std::string& answ
         std::regex::icase);
     if (std::regex_search(answer, leftOut)) return std::nullopt;
     // A file holding one bare value (a hash, an id, a version) was never a report of figures.
-    static const std::regex bareValue(R"(^\s*(?=[\w.-]*\d)[\w.-]{6,}\s*$)");
-    if (std::regex_match(saved, bareValue)) return std::nullopt;
+    if (isBareValue(saved)) return std::nullopt;
     const std::set<std::string> given = figuresIn(request, false);
     const std::set<std::string> held = figuresIn(saved, false, true);
     std::vector<std::string> absent;

@@ -4,7 +4,7 @@
 """The context window a user chose for a local model, and what they may choose.
 
 GAIA picks a window automatically (``lemonade_client.context_for_capacity``).
-A user may pick another in Settings › Agent & model, from the model's floor up to the
+A user may pick another in Settings › Agent, from the model's floor up to the
 largest window that fits this PC (``model_fit.largest_context``); a model with
 no MODELS entry is offered 32K up to the window it was trained for. The choice is
 kept per model in ``config.json``'s ``context_sizes`` and used for every load of
@@ -86,7 +86,7 @@ def describe_cap(cap: int) -> List[str]:
 
     lines = [
         f"GAIA gives no model a window above {cap:,} tokens on its own. A size "
-        "chosen for one model in Settings › Agent & model, and GAIA_CTX_SIZE, "
+        "chosen for one model in Settings › Agent, and GAIA_CTX_SIZE, "
         "still win over it."
     ]
     above: Dict[str, int] = {}
@@ -197,20 +197,20 @@ def check_saved_size(model_id: str, tokens: int, capacity) -> None:
             raise ContextChoiceError(
                 f"The context size you chose for {model_id} ({_k(tokens)} tokens) "
                 f"is below the {_k(UNREGISTERED_MIN_CTX)} minimum. Choose another "
-                "size, or Automatic, in Settings › Agent & model."
+                "size, or Automatic, in Settings › Agent."
             )
         return
     if tokens > span["max_fit"]:
         raise ContextChoiceError(
             f"The context size you chose for {model_id} ({_k(tokens)} tokens) does "
             f"not fit this PC, which holds at most {_k(span['max_fit'])} for it. "
-            "Choose a smaller size, or Automatic, in Settings › Agent & model."
+            "Choose a smaller size, or Automatic, in Settings › Agent."
         )
     if tokens < span["min"]:
         raise ContextChoiceError(
             f"The context size you chose for {model_id} ({_k(tokens)} tokens) is "
             f"below its {_k(span['min'])} minimum. Choose another size, or "
-            "Automatic, in Settings › Agent & model."
+            "Automatic, in Settings › Agent."
         )
 
 

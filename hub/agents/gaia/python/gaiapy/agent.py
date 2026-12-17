@@ -140,6 +140,7 @@ _URL = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
 #: Tools that read a web address; any of them this turn is enough.
 _FETCHES = frozenset(
     {"fetch_page", "fetch_webpage", "download_file", "open_url", "browse_page"}
+    | {"browser_open", "browser_login"}
 )
 #: The request says what not to do; any of these holds back a call GAIA would make.
 _SAYS_NO = re.compile(

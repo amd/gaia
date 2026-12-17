@@ -548,16 +548,6 @@ def create_app(
                 preload=False,
             )
 
-        def _import_modules():
-            """Pre-import heavy pure-library modules so first-message imports are cached.
-
-            ChatAgent/RAGSDK/MCPClientManager are intentionally excluded: their
-            import trees pull in gaia.apps.* modules that instantiate AgentSDK
-            at module level, which calls LemonadeManager.ensure_ready() and can
-            trigger a model switch.
-            """
-            import numpy  # noqa: F401  # pylint: disable=unused-import
-
         def _restore_model():
             """Record the model the TUI may have picked since this app last ran.
 
@@ -577,12 +567,6 @@ def create_app(
         # A visible job's `step` needs banner.boot.<step> in every UI locale.
         lemonade_id = queue.dispatch(
             "Checking LLM server", _check_lemonade, visible=True, step="check_server"
-        )
-        queue.dispatch(
-            "Loading ML libraries",
-            _import_modules,
-            visible=True,
-            step="load_libraries",
         )
         queue.dispatch(
             "Restoring the last model", _restore_model, depends_on=lemonade_id

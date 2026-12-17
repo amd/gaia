@@ -16,6 +16,7 @@ import asyncio
 import http.server
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -33,6 +34,17 @@ MODEL = os.environ.get("GAIA_TELEGRAM_LIVE_MODEL") or "Gemma-4-E4B-it-GGUF"
 USER = 424242
 #: A model load and one short answer.
 ANSWER_SECONDS = 10 * 60
+ASK = "Reply with only these three words:"
+#: Plain words: a small model miscopies a random code often enough to fail the run.
+WORDS = "apple bridge candle dolphin forest garden hammer island".split()
+WORDS += "kettle lemon mirror orange pencil river saddle window".split()
+
+
+def answers(text: str, word: str) -> bool:
+    """Whether *text* gives the words in any case, not the question sent back."""
+    said = strip_reasoning(text).casefold()
+    in_order = " ".join(re.findall(r"[a-z]+", said))
+    return word in in_order and ASK.casefold() not in said
 
 
 class FakeBotAPI:
@@ -92,10 +104,8 @@ class FakeBotAPI:
 
 @pytest.fixture
 def bot_api():
-    word = secrets.token_hex(4)
-    while not any(c.isalpha() for c in word):
-        word = secrets.token_hex(4)
-    fake = FakeBotAPI(f"Reply with only this code word in capital letters: {word}")
+    word = " ".join(secrets.SystemRandom().sample(WORDS, 3))
+    fake = FakeBotAPI(f"{ASK} {word}")
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):  # noqa: N802
@@ -135,10 +145,7 @@ async def _serve_until_answered(adapter, fake: FakeBotAPI, word: str) -> list:
             shown = fake.shown()
             # The adapter edits a failed turn's reply to "Error: ..." and stops.
             # Reasoning that repeats the word is not the answer: wait past it.
-            if any(
-                word.upper() in strip_reasoning(t) or t.startswith("Error")
-                for t in shown
-            ):
+            if any(answers(t, word) or t.startswith("Error") for t in shown):
                 # Let the stream's last edit land before reading the chat.
                 await asyncio.sleep(3)
                 break
@@ -171,7 +178,7 @@ def test_a_telegram_message_is_answered_by_a_real_model(bot_api, monkeypatch):
     assert shown, "the adapter never replied in the chat"
     final = shown[-1]
     assert "think>" not in final, f"the model's reasoning reached the chat: {final!r}"
-    assert word.upper() in final and not final.startswith("Error"), (
+    assert answers(final, word) and not final.startswith("Error"), (
         f"the chat was left showing {final!r}, not the model's answer "
-        f"{word.upper()}; every message: {shown}"
+        f"{word}; every message: {shown}"
     )

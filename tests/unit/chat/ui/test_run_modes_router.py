@@ -284,7 +284,7 @@ def test_quick_pick_refuses_a_model_from_the_other_place(client, db):
 def test_an_unknown_mode_is_404(client):
     resp = client.post("/api/run-modes/select", json={"mode": "hybrid"})
     assert resp.status_code == 404
-    assert "local, cloud" in resp.json()["detail"]
+    assert "local, gateway, cloud" in resp.json()["detail"]
 
 
 def test_mutations_need_the_ui_header(db, lemonade, keys):
@@ -430,3 +430,80 @@ def test_a_pick_is_not_refused_when_the_model_being_left_cannot_be_checked(
     assert resp.status_code == 200, resp.text
     assert _config()["last_model"] == QWEN
     assert _config()["run_mode"] == "local"
+
+
+# ── The AMD LLM Gateway, its own mode beside Cloud ─────────────────────────
+
+GATEWAY = "amd.gpt-oss"
+
+
+def test_a_gateway_model_reads_as_the_gateway_not_cloud(client, db):
+    db.set_setting("custom_model", GATEWAY)
+    view = client.get("/api/run-modes").json()
+    assert [m["id"] for m in view["modes"]] == ["local", "gateway", "cloud"]
+    assert view["active"] == "gateway"
+    gateway, cloud = _mode(view, "gateway"), _mode(view, "cloud")
+    assert gateway["chat"]["model"] == GATEWAY
+    assert gateway["chat"]["provider_name"] == "AMD LLM Gateway"
+    # Cloud never offers a gateway model as its own.
+    assert cloud["chat"]["model"] == DEEPSEEK and not cloud["active"]
+
+
+def test_switching_between_gateway_and_cloud_keeps_each_model(client, db):
+    db.set_setting("custom_model", QWEN)
+    assert (
+        client.post(
+            "/api/run-modes/select", json={"mode": "cloud", "chat": GLM}
+        ).status_code
+        == 200
+    )
+    resp = client.post(
+        "/api/run-modes/select", json={"mode": "gateway", "chat": GATEWAY}
+    )
+    assert resp.status_code == 200, resp.text
+    assert db.get_setting("custom_model") == GATEWAY
+    # On disk it is still the cloud run mode, as the TUI and older GAIA read it.
+    assert _config()["run_mode"] == "cloud"
+    assert _config()["remote_profiles"] == {"cloud": {"chat": GLM}}
+    back = client.post("/api/run-modes/select", json={"mode": "cloud"}).json()
+    assert back["active"] == "cloud"
+    assert db.get_setting("custom_model") == GLM
+    assert _mode(back, "gateway")["chat"]["model"] == GATEWAY
+    again = client.post("/api/run-modes/select", json={"mode": "gateway"}).json()
+    assert again["active"] == "gateway"
+    assert db.get_setting("custom_model") == GATEWAY
+    assert _mode(again, "cloud")["chat"]["model"] == GLM
+
+
+def test_going_local_keeps_both_remote_models(client, db):
+    db.set_setting("custom_model", QWEN)
+    client.post("/api/providers/select", json={"model": GLM})
+    client.post("/api/run-modes/select", json={"mode": "gateway", "chat": GATEWAY})
+    view = client.post(
+        "/api/run-modes/select", json={"mode": "local", "chat": QWEN}
+    ).json()
+    assert view["active"] == "local"
+    assert _mode(view, "gateway")["chat"]["model"] == GATEWAY
+    assert _mode(view, "cloud")["chat"]["model"] == GLM
+
+
+def test_each_remote_mode_refuses_the_others_models(client, db):
+    db.set_setting("custom_model", QWEN)
+    resp = client.put("/api/run-modes/cloud", json={"chat": GATEWAY})
+    assert resp.status_code == 422
+    assert "Set it under AMD LLM Gateway instead" in resp.json()["detail"]
+    resp = client.put("/api/run-modes/gateway", json={"chat": GLM})
+    assert resp.status_code == 422
+    assert "Set it under Cloud instead" in resp.json()["detail"]
+
+
+def test_customizing_and_resetting_the_gateway_not_in_use(client, db):
+    db.set_setting("custom_model", GLM)
+    resp = client.put("/api/run-modes/gateway", json={"chat": GATEWAY})
+    assert resp.status_code == 200, resp.text
+    assert db.get_setting("custom_model") == GLM
+    assert _mode(resp.json(), "gateway")["chat"]["customized"] is True
+    assert _config()["remote_profiles"] == {"gateway": {"chat": GATEWAY}}
+    reset = client.post("/api/run-modes/gateway/reset").json()
+    assert _mode(reset, "gateway")["chat"]["customized"] is False
+    assert "remote_profiles" not in _config()

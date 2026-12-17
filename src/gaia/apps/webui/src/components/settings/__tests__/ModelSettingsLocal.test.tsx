@@ -9,6 +9,7 @@
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentSettings } from '../AgentSettings';
 import { ModelSettings } from '../ModelSettings';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
@@ -82,6 +83,14 @@ async function renderLocal() {
     return screen.findByText('Gemma 4 E4B', ROW_NAME);
 }
 
+/** Settings › Agent, where the model in use, its context size and thinking level live. */
+async function renderAgent() {
+    render(<AgentSettings />);
+    const card = await screen.findByRole('region', { name: 'Model in use' });
+    await within(card).findByText('Loaded');
+    return card;
+}
+
 describe('ModelSettings local models', () => {
     it('has no CPU/GPU/NPU switch', async () => {
         await renderLocal();
@@ -110,9 +119,8 @@ describe('ModelSettings local models', () => {
         expect(within(section).queryByRole('button', { name: /^Use / })).not.toBeInTheDocument();
     });
 
-    it('leads with the model in use, what it runs on, and its context size', async () => {
-        await renderLocal();
-        const card = screen.getByRole('region', { name: 'Model in use' });
+    it('leads Settings › Agent with the model in use, what it runs on, and its context size', async () => {
+        const card = await renderAgent();
         expect(within(card).getByText('Qwen3.6 35B A3B', { selector: '.model-in-use-name' })).toBeInTheDocument();
         expect(within(card).getByText('GPU')).toBeInTheDocument();
         expect(within(card).getByText('Loaded')).toBeInTheDocument();
@@ -121,27 +129,22 @@ describe('ModelSettings local models', () => {
 
     it('says when the model in use is one this PC cannot run yet', async () => {
         useModelStore.setState({ active: { ...ACTIVE, model: 'gemma4-it-e2b-FLM', display_name: 'Gemma 4 E2B' } });
+        render(<AgentSettings />);
+        const card = await screen.findByRole('region', { name: 'Model in use' });
+        expect(await within(card).findByRole('alert')).toHaveTextContent('it can’t run on this PC yet');
+    });
+
+    it('marks a model in use that cannot run yet in the list of models this PC cannot run', async () => {
+        useModelStore.setState({ active: { ...ACTIVE, model: 'gemma4-it-e2b-FLM', display_name: 'Gemma 4 E2B' } });
         await renderLocal();
-        const card = screen.getByRole('region', { name: 'Model in use' });
-        expect(within(card).getByRole('alert')).toHaveTextContent('it can’t run on this PC yet');
         const section = screen.getByText('Not available on this PC').closest('details') as HTMLElement;
         expect(within(section).getByText('In use · can’t run yet')).toBeInTheDocument();
         expect(within(section).queryByText('In use')).not.toBeInTheDocument();
     });
 
     it('does not warn about a model in use that runs', async () => {
-        await renderLocal();
-        const card = screen.getByRole('region', { name: 'Model in use' });
+        const card = await renderAgent();
         expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
-    });
-
-    it('switches model from the top of the page, among models ready to use', async () => {
-        mockedApi.selectModel.mockResolvedValue({ ...ACTIVE, model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B' });
-        await renderLocal();
-        const select = screen.getByLabelText('Switch model');
-        expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Qwen3.6 35B A3B', 'Gemma 4 E4B']);
-        fireEvent.change(select, { target: { value: 'Gemma-4-E4B-it-GGUF' } });
-        await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith('Gemma-4-E4B-it-GGUF'));
     });
 
     it('groups models and keeps the download group closed until it is needed', async () => {
@@ -213,13 +216,13 @@ describe('ModelSettings local models', () => {
 
     it("names a 1M window the user's server loaded as 1M under Automatic", async () => {
         mockedApi.getContextChoice.mockResolvedValue({ ...CTX, automatic: 1048576, loaded_ctx: 1048576 });
-        await renderLocal();
+        await renderAgent();
         const select = await screen.findByLabelText('Context size');
         expect(within(select).getAllByRole('option')[0]).toHaveTextContent('Automatic (1M)');
     });
 
     it('offers context sizes up to what fits, with Automatic first', async () => {
-        await renderLocal();
+        await renderAgent();
         const select = await screen.findByLabelText('Context size');
         const options = within(select).getAllByRole('option').map((o) => o.textContent);
         expect(options).toEqual(['Automatic (256K)', '64K tokens', '128K tokens', '256K tokens']);
@@ -227,7 +230,7 @@ describe('ModelSettings local models', () => {
     });
 
     it('saves a size; the backend reloads the model through its checked path', async () => {
-        await renderLocal();
+        await renderAgent();
         fireEvent.change(await screen.findByLabelText('Context size'), { target: { value: '131072' } });
         await waitFor(() => expect(mockedApi.setContextChoice).toHaveBeenCalledWith(QWEN, 131072));
         expect(await screen.findByText(/Reloading Qwen3.6 35B A3B at 128K/)).toBeInTheDocument();
@@ -236,14 +239,14 @@ describe('ModelSettings local models', () => {
 
     it('waits for a running reply instead of reloading under it', async () => {
         mockedApi.setContextChoice.mockResolvedValue({ ...CTX, chosen: 131072, reload: { started: false, reason: 'busy' } });
-        await renderLocal();
+        await renderAgent();
         fireEvent.change(await screen.findByLabelText('Context size'), { target: { value: '131072' } });
         expect(await screen.findByText(/GAIA is answering right now/)).toBeInTheDocument();
     });
 
     it('waits for the new-chat warm-up too', async () => {
         mockedApi.setContextChoice.mockResolvedValue({ ...CTX, chosen: 131072, reload: { started: false, reason: 'warm_up' } });
-        await renderLocal();
+        await renderAgent();
         fireEvent.change(await screen.findByLabelText('Context size'), { target: { value: '131072' } });
         expect(await screen.findByText(/getting the model ready for a new chat/)).toBeInTheDocument();
     });
@@ -251,13 +254,13 @@ describe('ModelSettings local models', () => {
     it('says nothing reloads when the model is already at that size', async () => {
         mockedApi.setContextChoice.mockResolvedValue({ ...CTX, chosen: null, reload: { started: false, reason: 'already_loaded' } });
         mockedApi.getContextChoice.mockResolvedValue({ ...CTX, chosen: 131072 });
-        await renderLocal();
+        await renderAgent();
         fireEvent.change(await screen.findByLabelText('Context size'), { target: { value: 'auto' } });
         expect(await screen.findByText(/is already loaded at the automatic size, so nothing reloads/)).toBeInTheDocument();
     });
 
     it('offers no thinking level for a model that takes none', async () => {
-        await renderLocal();
+        await renderAgent();
         await screen.findByLabelText('Context size');
         expect(screen.queryByLabelText('Thinking level')).not.toBeInTheDocument();
     });
@@ -266,7 +269,7 @@ describe('ModelSettings local models', () => {
         const THINK = { model: QWEN, display_name: 'Qwen', chosen: null, options: ['low', 'xhigh'] };
         mockedThinking.getThinkingChoice.mockResolvedValue(THINK);
         mockedThinking.setThinkingChoice.mockImplementation(async (_m, level) => ({ ...THINK, chosen: level }));
-        await renderLocal();
+        await renderAgent();
         const select = await screen.findByLabelText('Thinking level') as HTMLSelectElement;
         expect(Array.from(select.options).map((o) => o.text)).toEqual(['Automatic', 'Low', 'Extra high']);
         fireEvent.change(select, { target: { value: 'xhigh' } });
@@ -278,7 +281,7 @@ describe('ModelSettings local models', () => {
     it('Automatic clears the saved thinking level', async () => {
         mockedThinking.getThinkingChoice.mockResolvedValue({ model: QWEN, display_name: 'Qwen', chosen: 'low', options: ['low', 'xhigh'] });
         mockedThinking.setThinkingChoice.mockResolvedValue({ model: QWEN, display_name: 'Qwen', chosen: null, options: ['low', 'xhigh'] });
-        await renderLocal();
+        await renderAgent();
         fireEvent.change(await screen.findByLabelText('Thinking level'), { target: { value: 'auto' } });
         await waitFor(() => expect(mockedThinking.setThinkingChoice).toHaveBeenCalledWith(QWEN, null));
     });
@@ -286,7 +289,7 @@ describe('ModelSettings local models', () => {
     it('offers a reset when the model no longer takes the saved level', async () => {
         mockedThinking.getThinkingChoice.mockResolvedValue({ model: QWEN, display_name: 'Qwen', chosen: null, stale: 'medium', options: [] });
         mockedThinking.setThinkingChoice.mockResolvedValue({ model: QWEN, display_name: 'Qwen', chosen: null, stale: null, options: [] });
-        await renderLocal();
+        await renderAgent();
         expect(await screen.findByText(/no longer takes the thinking level saved for it \(medium\)/)).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Reset to Automatic' }));
         await waitFor(() => expect(mockedThinking.setThinkingChoice).toHaveBeenCalledWith(QWEN, null));
@@ -296,14 +299,14 @@ describe('ModelSettings local models', () => {
     it('shows why a thinking level could not be saved', async () => {
         mockedThinking.getThinkingChoice.mockResolvedValue({ model: QWEN, display_name: 'Qwen', chosen: null, options: ['low'] });
         mockedThinking.setThinkingChoice.mockRejectedValue(new Error("'low' is not a thinking level Qwen takes."));
-        await renderLocal();
+        await renderAgent();
         fireEvent.change(await screen.findByLabelText('Thinking level'), { target: { value: 'low' } });
         expect(await screen.findByText("'low' is not a thinking level Qwen takes.")).toBeInTheDocument();
     });
 
     it('Automatic clears the saved size', async () => {
         mockedApi.getContextChoice.mockResolvedValue({ ...CTX, chosen: 131072 });
-        await renderLocal();
+        await renderAgent();
         fireEvent.change(await screen.findByLabelText('Context size'), { target: { value: 'auto' } });
         await waitFor(() => expect(mockedApi.setContextChoice).toHaveBeenCalledWith(QWEN, null));
         expect(await screen.findByText(/Reloading Qwen3.6 35B A3B at the automatic size/)).toBeInTheDocument();
@@ -311,7 +314,7 @@ describe('ModelSettings local models', () => {
 
     it('shows a refusal from the server', async () => {
         mockedApi.setContextChoice.mockRejectedValue(new Error('256K is not offered for this model on this PC.'));
-        await renderLocal();
+        await renderAgent();
         fireEvent.change(await screen.findByLabelText('Context size'), { target: { value: '262144' } });
         expect(await screen.findByRole('alert')).toHaveTextContent('not offered');
     });

@@ -6,6 +6,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "path_utils.h"
 #include "text_util.h"
 #include "tool_limits.h"
 
@@ -284,7 +285,7 @@ json GitTools::doGitDiff(const json& args) {
 
     // Optional path
     if (args.contains("path") && args["path"].is_string()) {
-        std::string path = args["path"].get<std::string>();
+        const std::string path = gaia::paths::expandUser(args["path"].get<std::string>());
         if (!isSafeGitArg(path)) {
             return json{{"error", "Invalid path argument: contains unsafe characters or starts with '-'."}};
         }
@@ -307,7 +308,7 @@ json GitTools::doGitDiff(const json& args) {
         statCmd += " " + args["ref"].get<std::string>();
     }
     if (args.contains("path") && args["path"].is_string()) {
-        statCmd += " -- " + args["path"].get<std::string>();
+        statCmd += " -- " + gaia::paths::expandUser(args["path"].get<std::string>());
     }
 
     std::string statOutput = runGit(statCmd, failure);
@@ -363,7 +364,7 @@ json GitTools::doGitLog(const json& args) {
 
     // Optional path filter
     if (args.contains("path") && args["path"].is_string()) {
-        std::string path = args["path"].get<std::string>();
+        const std::string path = gaia::paths::expandUser(args["path"].get<std::string>());
         if (!isSafeGitArg(path)) {
             return json{{"error", "Invalid path argument: contains unsafe characters or starts with '-'."}};
         }
