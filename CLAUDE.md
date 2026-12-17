@@ -876,7 +876,7 @@ The parser is built in [`src/gaia/cli.py`](src/gaia/cli.py); some command groups
 - `gaia chat` - Interactive chat with RAG
 - `gaia chat --ui` - Launch Agent UI (browser-based, requires `[ui]` extras)
 - `gaia chat --ui --ui-port 8080` - Agent UI on custom port
-- `gaia -p "<prompt>"` - One headless agent run on gaiacpp (`--harness gaiapy` or `gaiapy -p` for the Python agent): answer (or `--output-format json`) on stdout, exit 0/1; gated tools denied without `--dangerously-skip-permissions`
+- `gaia -p "<prompt>"` - One headless agent run on gaiacpp (`--harness gaiapy` or `gaiapy -p` for the Python agent): answer (or `--output-format json`) on stdout, exit 0/1; gaiacpp runs with full access (every tool, any path, no prompts; `--allow-dir` and `--accept-edits` narrow it), while the Python agent denies gated tools on the Python agent without `--dangerously-skip-permissions`
 - `gaia talk` - Voice interaction
 - `gaia prompt "<text>"` - Single prompt to LLM (with system-prompt support)
 - `gaia llm "<text>"` - Simple LLM queries

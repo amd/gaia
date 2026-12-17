@@ -814,7 +814,8 @@ void GaiaAgent::registerTools() {
                                                   judged.outsidePath};
                     });
                     if (why.empty() && !judged.opaque.empty() && options_.unattended &&
-                        !options_.operatorApproved && !preApprovalActive()) {
+                        !options_.operatorApproved &&
+                        (options_.uncheckedNeedsFullAccess || !preApprovalActive())) {
                         // The part that can't be checked: a leading cd is not what was refused.
                         const std::string command =
                             judged.opaqueAt.empty() ? args["command"].get<std::string>() : judged.opaqueAt;

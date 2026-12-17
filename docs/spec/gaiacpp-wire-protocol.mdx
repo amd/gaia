@@ -35,6 +35,8 @@ When the turn stopped short, `stop_reason` says why: `step_limit`, `loop`, `empt
 gaiacpp -p "How many CSV files are in this folder?" --output-format json
 ```
 
+A `-p` run has full access by default: it uses every tool, runs any shell command and reaches any path the user can, without asking; starting it is the operator's yes, and `--full-access`, `--dangerously-skip-permissions` and `--yolo` add nothing. `--allow-dir DIR` or `GAIA_ALLOWED_PATHS` holds it to the working folder plus those folders with the shell guardrails back on (a command GAIA can't check still runs). `--accept-edits` restricts it to file edits in the working folder: the first other gated tool is refused (stderr `[gaiacpp] denied <tool> (headless run started with --accept-edits)`), and the run ends with exit code 1 and `error_kind` `refused`.
+
 With `--output-format text` (the default), stdout is the answer. With `json` it is one line:
 
 ```json

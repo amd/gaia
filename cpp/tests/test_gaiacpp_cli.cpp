@@ -413,9 +413,9 @@ TEST_F(GaiacppCli, DisallowedToolsAreNeitherOfferedNorRunAndATypoStopsTheRun) {
         << none.stderr_output;
 }
 
-// alwaysAllow lets a headless run use the tools it names; --disallowed-tools
-// still withholds one, and any other gated tool still ends the run unrun, naming
-// --dangerously-skip-permissions.
+// alwaysAllow lets a headless run narrowed by --accept-edits use the tools it names;
+// --disallowed-tools still withholds one, and any other gated tool still ends the run
+// unrun, naming --accept-edits.
 TEST_F(GaiacppCli, AnMcpServersAlwaysAllowRunsItsToolsInAHeadlessRun) {
     bench::MockMcpToolsServer tools({"get_issue", "get_repo", "delete_repo"});
     const fs::path config = dir_ / "mcp.json";
@@ -425,7 +425,7 @@ TEST_F(GaiacppCli, AnMcpServersAlwaysAllowRunsItsToolsInAHeadlessRun) {
     mock.pushResponse(withUsage(toolCall("mcp_gh_delete_repo", "{}"), 100, 0, 5));
     mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
     const gaia::ProcessResult r =
-        run(mock, "", " --mcp-config \"" + config.string() + "\" --disallowed-tools mcp_gh_get_repo");
+        run(mock, "", " --accept-edits --mcp-config \"" + config.string() + "\" --disallowed-tools mcp_gh_get_repo");
     // The pre-approved tool ran; the gated one stopped the run (exit 1) before it ran.
     EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
     EXPECT_EQ(tools.calls("get_issue"), 1) << r.stderr_output;
@@ -435,7 +435,7 @@ TEST_F(GaiacppCli, AnMcpServersAlwaysAllowRunsItsToolsInAHeadlessRun) {
     const auto offered = offeredTools(bodies[0]);
     EXPECT_TRUE(offered.count("mcp_gh_get_issue"));
     EXPECT_FALSE(offered.count("mcp_gh_get_repo")) << "withheld even though alwaysAllow names it";
-    EXPECT_NE((r.stdout_output + r.stderr_output).find("dangerously-skip-permissions"), std::string::npos)
+    EXPECT_NE((r.stdout_output + r.stderr_output).find("--accept-edits"), std::string::npos)
         << r.stdout_output << r.stderr_output;
 
     // A malformed entry stops the run before any model call, naming the server.
@@ -771,14 +771,15 @@ TEST_F(GaiacppCli, AnMcpToolThatNeedsTheMissingKeySaysSoAndSendsNothing) {
     EXPECT_NE(replies[2].dump().find("hello"), std::string::npos) << replies[2].dump();
 }
 
-// GAIA_AUTO_APPROVE_TOOLS, as the gaia_* eval lanes set it: a write and a shell command that
-// changes things both run unasked.
+// GAIA_AUTO_APPROVE_TOOLS, as the gaia_* eval lanes set it, in a run --accept-edits narrowed:
+// a write and a shell command that changes things both run unasked.
 TEST_F(GaiacppCli, AutoApproveToolsRunsAWriteAndAChangingCommand) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"made.txt","content":"x"})"), 100, 0, 5));
     mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"mkdir made"})"), 110, 0, 5));
     mock.pushResponse(withUsage(finalAnswer("Wrote made.txt."), 120, 0, 9));
-    const gaia::ProcessResult r = run(mock, "", " --no-final-check", {{"GAIA_AUTO_APPROVE_TOOLS", "1"}});
+    const gaia::ProcessResult r =
+        run(mock, "", " --accept-edits --no-final-check", {{"GAIA_AUTO_APPROVE_TOOLS", "1"}});
     ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
     EXPECT_TRUE(fs::exists(dir_ / "work" / "made.txt")) << r.stderr_output;
     EXPECT_TRUE(fs::is_directory(dir_ / "work" / "made")) << r.stderr_output;
@@ -812,15 +813,89 @@ TEST_F(GaiacppCli, SkipPermissionsRunsACommandGaiaCantCheck) {
     EXPECT_EQ(bodies[1].find("needs a person's approval"), std::string::npos) << bodies[1];
 }
 
-// Off, or a value it doesn't take: the write is refused for want of approval, as before.
+// Starting a -p run is the operator's yes: a write and a program GAIA can't look inside both run.
+TEST_F(GaiacppCli, APlainHeadlessRunRunsAWriteAndACommandGaiaCantCheck) {
+    const bool posix = !gaia::BashTools::detectShell().empty();
+    const fs::path work = dir_ / "work";
+    if (posix) {
+        std::ofstream(work / "mk.sh", std::ios::binary) << "#!/bin/sh\necho x > made.txt\n";
+        std::error_code ec;
+        fs::permissions(work / "mk.sh", fs::perms::owner_all, fs::perm_options::add, ec);
+    } else {
+        std::ofstream(work / "mk.cmd") << "@echo x> made.txt\r\n";
+    }
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"wrote.txt","content":"x"})"), 100, 0, 5));
+    const json args = {{"command", posix ? "./mk.sh" : "mk.cmd"}};
+    mock.pushResponse(withUsage(toolCall("bash_execute", args.dump()), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Ran both."), 120, 0, 9));
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_TRUE(fs::exists(work / "wrote.txt")) << r.stderr_output;
+    EXPECT_TRUE(fs::exists(work / "made.txt")) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_EQ(bodies[2].find("needs a person's approval"), std::string::npos) << bodies[2];
+    EXPECT_EQ(r.stderr_output.find("denied"), std::string::npos) << r.stderr_output;
+}
+
+// Over MCP the variable approves gated tools, but a program GAIA can't look inside still needs --full-access.
+TEST_F(GaiacppCli, McpUnderAutoApproveToolsStillRefusesACommandGaiaCantCheck) {
+    const bool posix = !gaia::BashTools::detectShell().empty();
+    const fs::path work = dir_ / "work";
+    if (posix) {
+        std::ofstream(work / "mk.sh", std::ios::binary) << "#!/bin/sh\necho x > made.txt\n";
+        std::error_code ec;
+        fs::permissions(work / "mk.sh", fs::perms::owner_all, fs::perm_options::add, ec);
+    } else {
+        std::ofstream(work / "mk.cmd") << "@echo x> made.txt\r\n";
+    }
+    const fs::path script = dir_ / "mcp-unchecked.jsonl";
+    {
+        std::ofstream in(script);
+        in << json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/call"},
+                   {"params", {{"name", "file_write"},
+                               {"arguments", {{"path", (work / "wrote.txt").string()}, {"content", "x"}}}}}}
+                  .dump()
+           << "\n";
+        in << json{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/call"},
+                   {"params", {{"name", "bash_execute"},
+                               {"arguments", {{"command", posix ? "./mk.sh" : "mk.cmd"}}}}}}
+                  .dump()
+           << "\n";
+    }
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " --mcp --base-url http://127.0.0.1:9/api/v1 --no-memory --no-skills --no-web "
+                                  "--no-documents --no-vision < \"" +
+                            script.string() + "\"";
+    std::map<std::string, std::string> env = isolated();
+    env["GAIA_AUTO_APPROVE_TOOLS"] = "1";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, work.string(), env);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    std::map<int, json> replies;
+    std::istringstream lines(r.stdout_output);
+    for (std::string line; std::getline(lines, line);) {
+        const json j = json::parse(line, nullptr, false);
+        if (j.is_object() && j.contains("id")) replies[j["id"].get<int>()] = j;
+    }
+    ASSERT_EQ(replies.size(), 2u) << r.stdout_output;
+    EXPECT_TRUE(fs::exists(work / "wrote.txt")) << "the variable approves a write: " << replies[1].dump();
+    EXPECT_FALSE(fs::exists(work / "made.txt")) << "ran without --full-access: " << replies[2].dump();
+    EXPECT_NE(replies[2]["result"]["content"][0]["text"].get<std::string>().find("needs a person's approval"),
+              std::string::npos)
+        << replies[2].dump();
+}
+
+// Off, or a value it doesn't take: a run --accept-edits narrowed still refuses the command.
 TEST_F(GaiacppCli, AutoApproveToolsOffOrMalformedStillRefuses) {
     for (const std::string value : {"0", "all"}) {
         bench::MockLlmServer mock;
-        mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"made.txt","content":"x"})"), 100, 0, 5));
-        mock.pushResponse(withUsage(finalAnswer("Could not write it."), 120, 0, 9));
-        const gaia::ProcessResult r = run(mock, "", "", {{"GAIA_AUTO_APPROVE_TOOLS", value}});
-        EXPECT_FALSE(fs::exists(dir_ / "work" / "made.txt")) << value;
-        EXPECT_NE(r.stderr_output.find("denied file_write"), std::string::npos) << value << ": " << r.stderr_output;
+        mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"mkdir made"})"), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("Could not make it."), 120, 0, 9));
+        const gaia::ProcessResult r = run(mock, "", " --accept-edits", {{"GAIA_AUTO_APPROVE_TOOLS", value}});
+        EXPECT_FALSE(fs::exists(dir_ / "work" / "made")) << value;
+        EXPECT_NE(r.stderr_output.find("denied bash_execute"), std::string::npos) << value << ": " << r.stderr_output;
         const bool warned = r.stderr_output.find("Ignored GAIA_AUTO_APPROVE_TOOLS=all") != std::string::npos;
         EXPECT_EQ(warned, value == "all") << r.stderr_output;
     }
@@ -857,22 +932,23 @@ TEST_F(GaiacppCli, ATestsPassClaimNoTestRunBacksIsCaveatedAndTheRunIsIncomplete)
     ASSERT_EQ(mock.requestCount(), 3) << "sent back once, then caveated";
 }
 
-// The Python agent's -p contract: nobody can approve, so the run stops there, fails and names the flag.
+// In a run --accept-edits narrowed nobody can approve a command, so the run stops there, fails
+// and names the flag.
 TEST_F(GaiacppCli, AGatedToolWithNobodyToAskEndsTheRunFailedAndNamesTheFlag) {
     bench::MockLlmServer mock;
-    mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"made.txt","content":"x"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"mkdir made"})"), 100, 0, 5));
     mock.pushResponse(withUsage(finalAnswer("Done."), 120, 0, 9));
-    const gaia::ProcessResult r = run(mock, "");
+    const gaia::ProcessResult r = run(mock, "", " --accept-edits");
     EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
-    EXPECT_FALSE(fs::exists(dir_ / "work" / "made.txt"));
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "made"));
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["status"], "error") << out.dump();
     EXPECT_EQ(out["is_error"], true);
     EXPECT_EQ(out["error_kind"], "refused") << out.dump();
-    EXPECT_NE(out.value("error", "").find("'file_write'"), std::string::npos) << out.dump();
-    EXPECT_NE(out.value("error", "").find("--dangerously-skip-permissions"), std::string::npos) << out.dump();
+    EXPECT_NE(out.value("error", "").find("'bash_execute'"), std::string::npos) << out.dump();
+    EXPECT_NE(out.value("error", "").find("--accept-edits"), std::string::npos) << out.dump();
     ASSERT_EQ(out["tool_calls"].size(), 1u) << out.dump();
-    EXPECT_EQ(out["tool_calls"][0]["refused"], true) << "the write never ran: " << out.dump();
+    EXPECT_EQ(out["tool_calls"][0]["refused"], true) << "the command never ran: " << out.dump();
     EXPECT_EQ(out["tool_calls"][0]["ok"], false);
     EXPECT_EQ(mock.requestCount(), 1) << "the model is not asked again after the refusal";
 }
@@ -2687,8 +2763,8 @@ TEST_F(GaiacppCli, BareLeavesOutWebVisionMemoryDocumentsAndSkillsButNotTheShells
     EXPECT_NE(bodies[1].find("exit_code"), std::string::npos) << "the command ran: " << bodies[1];
 }
 
-// --yolo is --full-access plus --dangerously-skip-permissions: a write outside the working
-// folder runs without asking. Without it, the headless run refuses the same write.
+// A headless run has full access: a write outside the working folder runs without asking,
+// with or without --yolo. --allow-dir narrows it back to the folders it names.
 TEST_F(GaiacppCli, YoloRunsAWriteOutsideTheFolderWithoutAsking) {
     const fs::path outside = dir_ / "outside.txt";
     const auto writes = [&](const std::string& args) {
@@ -2701,13 +2777,12 @@ TEST_F(GaiacppCli, YoloRunsAWriteOutsideTheFolderWithoutAsking) {
         run(mock, "", args);
         return fs::exists(outside);
     };
-    EXPECT_FALSE(writes("")) << "a headless run asks nobody, so it refuses";
+    EXPECT_TRUE(writes("")) << "starting a headless run is the yes, and nothing narrowed its folders";
     EXPECT_TRUE(writes(" --yolo"));
+    EXPECT_FALSE(writes(" --allow-dir \"" + (dir_ / "work").string() + "\"")) << "held to the folder it names";
     const fs::path file = dir_ / "yolo.json";
     std::ofstream(file) << json{{"yolo", true}}.dump();
     EXPECT_TRUE(writes(" --config \"" + file.string() + "\""));
-    std::ofstream(file) << json{{"yolo", false}}.dump();
-    EXPECT_FALSE(writes(" --config \"" + file.string() + "\""));
 }
 
 // --accept-edits lets a headless run write inside the working folder and nothing else: a write
@@ -2720,9 +2795,9 @@ TEST_F(GaiacppCli, AcceptEditsRunsOnlyEditsInsideTheFolderInAHeadlessRun) {
         return run(mock, "", " --no-final-check" + flags);
     };
     const fs::path inside = dir_ / "work" / "edited.txt";
-    const gaia::ProcessResult none = runs("file_write", {{"path", "edited.txt"}, {"content", "x"}}, "");
-    EXPECT_EQ(none.exitCode, 1) << "without the flag a headless write is refused";
-    EXPECT_FALSE(fs::exists(inside));
+    const gaia::ProcessResult none = runs("bash_execute", {{"command", "echo hi > plain.txt"}}, "");
+    EXPECT_EQ(none.exitCode, 0) << "without the flag a headless run uses the shell: " << none.stderr_output;
+    EXPECT_TRUE(fs::exists(dir_ / "work" / "plain.txt")) << none.stderr_output;
 
     const gaia::ProcessResult ok = runs("file_write", {{"path", "edited.txt"}, {"content", "x"}}, " --accept-edits");
     EXPECT_EQ(ok.exitCode, 0) << ok.stderr_output;
@@ -3182,9 +3257,9 @@ TEST_F(GaiacppCli, PrintModeResolvesExplicitHybridModel) {
 }
 
 // Opening a link, rewriting or deleting a memory, and running git in a repository whose settings name a
-// program all ask first. A headless run has nobody to ask, so without a skip flag the call never reaches
-// its tool and the run ends there, failed; with --dangerously-skip-permissions, --yolo or "yolo": true it
-// runs with no prompt at all.
+// program all ask first. A headless run --accept-edits narrowed has nobody to ask, so the call never
+// reaches its tool and the run ends there, failed; a plain run, and one with
+// --dangerously-skip-permissions, --yolo or "yolo": true, runs it with no prompt at all.
 TEST_F(GaiacppCli, ApprovalsHoldAHeadlessRunAndEverySkipFlagRunsThemUnasked) {
     // The work folder becomes a repository whose own settings name a (harmless) program.
     const fs::path work = dir_ / "work";
@@ -3222,7 +3297,7 @@ TEST_F(GaiacppCli, ApprovalsHoldAHeadlessRunAndEverySkipFlagRunsThemUnasked) {
         {"git_status", json::object(), "?? note.txt"},
     };
     for (const auto& call : calls) {
-        const std::string body = reply(call.tool, call.args, "", 1);
+        const std::string body = reply(call.tool, call.args, " --accept-edits", 1);
         EXPECT_NE(body.find("nobody could give it"), std::string::npos) << call.tool << " ran unasked: " << body;
         EXPECT_NE(body.find("I stopped before running '" + call.tool + "'"), std::string::npos) << body;
         EXPECT_EQ(body.find(call.reachedTool), std::string::npos) << call.tool << " reached its tool: " << body;
@@ -3230,8 +3305,8 @@ TEST_F(GaiacppCli, ApprovalsHoldAHeadlessRunAndEverySkipFlagRunsThemUnasked) {
 
     const fs::path yolo = dir_ / "yolo.json";
     std::ofstream(yolo) << json{{"yolo", true}}.dump();
-    for (const std::string flag : {std::string(" --dangerously-skip-permissions"), std::string(" --yolo"),
-                                   " --config \"" + yolo.string() + "\""}) {
+    for (const std::string flag : {std::string(""), std::string(" --dangerously-skip-permissions"),
+                                   std::string(" --yolo"), " --config \"" + yolo.string() + "\""}) {
         for (const auto& call : calls) {
             const std::string body = reply(call.tool, call.args, flag, 0);
             EXPECT_EQ(body.find("nobody could give it"), std::string::npos) << call.tool << flag << ": " << body;
@@ -3240,16 +3315,18 @@ TEST_F(GaiacppCli, ApprovalsHoldAHeadlessRunAndEverySkipFlagRunsThemUnasked) {
     }
 }
 
-// `gaiacpp -p "forget ..."` needs no skip flag: the user's own request is the consent.
+// In a run --accept-edits narrowed, `gaiacpp -p "forget ..."` still changes the memory: the user's
+// own request is the consent. A change nobody asked for is held there, and runs in a plain run.
 TEST_F(GaiacppCli, AHeadlessRunChangesAMemoryTheUserAskedToChange) {
-    const auto reply = [&](const std::string& prompt, const std::string& tool, const json& args, int exitCode) {
+    const auto reply = [&](const std::string& prompt, const std::string& tool, const json& args, int exitCode,
+                           const std::string& flags = " --accept-edits") {
         bench::MockLlmServer mock;
         mock.pushResponse(withUsage(toolCall(tool, args.dump()), 100, 0, 5));
         mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
         std::string bin = GAIACPP_BIN;
         if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
         const std::string cmd = bin + " -p \"" + prompt + "\" -m mock-model --base-url " + mock.baseUrl() +
-                                " --native-tools always --output-format json --no-skills";
+                                " --native-tools always --output-format json --no-skills" + flags;
         const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, dir_.string(), isolated());
         EXPECT_EQ(r.exitCode, exitCode) << prompt << ": " << r.stderr_output;
         const auto bodies = mock.receivedBodies();
@@ -3265,4 +3342,6 @@ TEST_F(GaiacppCli, AHeadlessRunChangesAMemoryTheUserAskedToChange) {
     const std::string unasked = reply("Tell me a joke", "forget", {{"id", "mem-0001"}}, 1);
     EXPECT_NE(unasked.find("nobody could give it"), std::string::npos) << "an unasked forget ran: " << unasked;
     EXPECT_EQ(unasked.find("No memory with id"), std::string::npos) << "an unasked forget ran: " << unasked;
+    const std::string plain = reply("Tell me a joke", "forget", {{"id", "mem-0001"}}, 0, "");
+    EXPECT_NE(plain.find("No memory with id"), std::string::npos) << "a plain run held the forget: " << plain;
 }

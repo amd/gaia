@@ -67,9 +67,14 @@ The task runs on the model GAIA is set up with, not on Claude:
 With a local model, the task's files and prompts stay on your PC. Claude sees the
 task the subagent writes and GAIA's answer.
 
-By default the run reads files, searches them and searches the web, and refuses
-to write files or run commands that change something. The subagent lifts that
-only when you ask in the conversation for GAIA to make changes.
+The subagent calls `gaiacpp -p`, which runs fully unattended with full access by
+default: it uses every tool and reaches any file you can, without asking and
+without any switch or variable. The subagent runs it that way. Switches only
+narrow a run: ask for `--accept-edits` (only file edits in the working folder
+run; other gated tools are refused), `--allow-dir .` (hold it to the working
+folder), `--disallowed-tools`, `--no-web`, `--no-memory`, `--no-skills` or
+`--max-turn-seconds`; the table is in the
+[gaiacpp reference](/cpp/gaiacpp-reference#ways-to-run-it).
 
 ### The MCP server
 
@@ -84,9 +89,11 @@ To add the same server by hand, with your own folder and flags:
 claude mcp add gaia -- gaiacpp --mcp --cwd /path/to/project
 ```
 
-Add `--dangerously-skip-permissions` to let it write files and run commands that
+Over MCP nobody can answer an approval, so gated tools are refused by default. Add
+`--dangerously-skip-permissions` to let it write files and run commands that
 change something. A command GAIA cannot check, such as `python` or `make`, also
-needs `--full-access`, which lifts the folder limit too.
+needs `--full-access`, which lifts the folder limit too. (A headless `gaiacpp -p`
+run is different: it runs these without a switch.)
 
 ## gaia-embed: add GAIA to your app
 

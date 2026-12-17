@@ -53,9 +53,11 @@ public:
         // Approvals are answered by a switch, not a person (a headless run, MCP, serve). A shell
         // command GAIA can't check then doesn't run, unless fullAccess or operatorApproved is set.
         bool unattended = false;
-        // The operator's own yes to every approval (--dangerously-skip-permissions on a -p run or
+        // The operator's own yes to every approval (a -p run, or --dangerously-skip-permissions on
         // the REPL): an unattended run then runs a command GAIA can't check too.
         bool operatorApproved = false;
+        // --mcp: a pre-approval switch never runs a command GAIA can't check; only fullAccess does.
+        bool uncheckedNeedsFullAccess = false;
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         std::string embeddingModel;  // empty = keyword-only retrieval

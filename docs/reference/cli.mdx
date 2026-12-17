@@ -204,15 +204,15 @@ gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 | `--max-steps <n>` | Cap on agent steps for this run, at least 1. Default: the agent's own limit ([Agent step limit](#agent-step-limit)) |
 | `--time-limit <seconds>` | Wall-clock seconds the turn may take, at least 1. On `gaiacpp` this is its own `--time-limit`: the model is told the limit, hears at half and 80% of it, its tools are cut to the time left, and it stops just before the limit for a closing answer; a turn the limit ended reports `status: incomplete` and `stop_reason` `time` and exits 1. On the Python agent: the agent is told the limit with the request, and to write a first version of any requested file early. At 25% and 50% it is told the time used. At 70% it is told to write what was asked for and not yet written, to leave a finished file alone, and to keep caveats in its answer rather than in the file; it is always told before it stops, even when one long step jumps past 70%. Near the limit it stops working, keeping back two of its typical steps (three while a requested file is missing, never less than 5% and never more than 25% of the limit): it writes any requested file still missing, may make one last tool call that runs (a final write, say), and answers. Each model call is capped to the output the time left allows at the model's measured speed; the reply that may carry the last tool call gets half of the time left, and the final answer is short (at most 2,048 tokens), a summary of where the work stands and the next steps that names files rather than repeating them. A shell or Python command, a wait or a sleep the agent starts gets a timeout no longer than the time left before that stop, and one with no time left is refused; the one last tool call may run for half of what is left of the limit. A turn still busy at the limit is stopped there: a running shell or Python command ends, a model call still running 5 seconds past the limit is abandoned, and the answer says the time limit stopped the turn, followed by the agent's latest findings. A turn the limit ended reports `status: incomplete` and exits 1, even when it wrote its file and answered. Counted from the start of the turn, after server start-up, so give a wrapper's own timeout some headroom above it. Can't be combined with `--attempts` yet (a usage error). Default: no limit |
 | `--attempts <n>` | Run `n` (up to 4) independent attempts, then one turn that checks and combines them ([below](#independent-attempts)). Default: 1 |
-| `--dangerously-skip-permissions` | Run confirmation-gated tools (shell commands, file writes) without asking. A request that only hands over quoted text to translate, reword or proofread still has them refused |
-| `--accept-edits` | `gaiacpp` only. File edits inside the working folder run without asking; every other gated tool (the shell, the web, an edit outside the folder or under `.git`, a dotfile or dot-folder) is still refused. The narrow choice when a run only needs to change files |
-| `--full-access` | Full access, as the TUI's `/full-access`: the shell runs any command and Python runs any code, with nothing asked and nothing refused, on any path. Implies `--dangerously-skip-permissions` |
+| `--dangerously-skip-permissions` | Run confirmation-gated tools (shell commands, file writes) without asking. On `gaiacpp` a `-p` run already does this, so the flag changes nothing there; it matters on the Python agent (`--harness gaiapy`). A request that only hands over quoted text to translate, reword or proofread still has them refused |
+| `--accept-edits` | `gaiacpp` only. Restricts the run: file edits inside the working folder run without asking; every other gated tool (the shell, the web, an edit outside the folder or under `.git`, a dotfile or dot-folder) is refused, and the first refusal ends the run with exit 1. The narrow choice when a run only needs to change files |
+| `--full-access` | Full access, as the TUI's `/full-access`: the shell runs any command and Python runs any code, with nothing asked and nothing refused, on any path. Implies `--dangerously-skip-permissions`. On `gaiacpp -p` it adds nothing: a plain run already has full access |
 | `--base-url <url>` | Use a remote Lemonade server instead of the local one. On `gaiacpp` it may be any OpenAI-compatible endpoint ([Another model server](#one-shot-headless-run-gaia-p)) |
 | `--disallowed-tools <tools>` | Tools the agent may neither see nor call, comma- or space-separated, with `*` globs (`search_web,browser_*`). Repeatable. `search_tools` never finds a withheld tool, and a tool a skill adds mid-turn is withheld too when a pattern matches it. Each pattern must match a tool the agent has when the turn starts, or the run fails (exit 1) before it begins, so a typo can't leave a tool on |
 | `--no-web` | Withhold GAIA's tools that search, read, download or install from the internet: `search_web`, `fetch_page`, `fetch_webpage`, `download_file`, `open_url`, `browser_*`, `search_documentation`, `search_skill_hub`, `install_skill`, `install_cli` and `transcribe_media`. The shell and connector (MCP) tools stay available; withhold those with `--disallowed-tools`. The agent is also told not to search or fetch from the web through the shell or a script, and to say it can't look an answer up rather than search this PC for it. That is an instruction, not a block: cut the network to enforce it |
 | `--no-skills` | No skill catalogue or suggestions in the prompt, no learned skill changes, and no tools to find, load, install or learn skills. A prompt that names a skill as `/<skill-name>` does not load that skill either: the answer says skills are off. `--disallowed-tools load_skill` does the same. A skill the agent always loads stays loaded. The agent is told skills are off, so it doesn't search the disk for skills to load; files the user names are still read |
 | `--prompt-file <file>` | `gaiacpp` only. Read the prompt from `<file>`. Not with a prompt after `-p` (a usage error) |
-| `--cwd <dir>` | `gaiacpp` only. The folder the agent works in, and the one its file, git and shell tools are confined to. Default: the current folder |
+| `--cwd <dir>` | `gaiacpp` only. The folder the agent works in. It is not a limit on a `-p` run, which has full access; add `--allow-dir .` to hold the run to it. Default: the current folder |
 | `--config <file>` | `gaiacpp` only. The [`gaiacpp` settings file](/cpp/gaia-agent) to use in place of its default one |
 | `--mcp-config <file>` | `gaiacpp` only. Connect the MCP servers in `<file>` (an `mcp.json` with an `mcpServers` object) instead of the ones connected in GAIA |
 | `--api-key-env <var>` | `gaiacpp` only. The environment variable that holds the model endpoint's key. Default: `GAIA_API_KEY`, then `LEMONADE_API_KEY` |
@@ -322,7 +322,26 @@ catches what the first missed.
 gaiapy -p "Review the change on this branch against main" --attempts 2 --full-access
 ```
 
-**Permissions and file access.** With nobody at the terminal to approve them,
+`gaiacpp -p` runs fully unattended with full access by default: it uses every tool and reaches any file you can, without asking and without any switch or variable. Switches only narrow it. The table of switches that narrow it is in the [gaiacpp reference](/cpp/gaiacpp-reference#ways-to-run-it).
+
+**Permissions and file access.** `gaiacpp` (the default) treats starting a `-p` run as
+your yes: shell commands that change things, file writes, web and memory changes run
+without asking, and so do shell commands GAIA can't check (`python`, scripts, `make`,
+`unzip`, `pip`). Nothing is held to the working folder: the run can read and write any
+path you can and run any command, with the shell guardrails (credential-file and
+protected-folder checks) off, as with `--full-access`. `--full-access`,
+`--dangerously-skip-permissions` and `--yolo` add nothing to such a run. Name
+`--allow-dir DIR` (repeatable) or set `GAIA_ALLOWED_PATHS` to hold it to the working
+folder plus those folders with the guardrails back on (`--allow-dir .` for the
+working folder alone); a command GAIA can't check still runs and is not held to the
+folders. `install_cli`, learned-skill changes, email sends and calendar changes that
+need a person, and a call a person declined are refused under every switch. Pass
+`--accept-edits` to restrict the run to file edits in the working folder; the first
+other gated tool or unchecked command it meets is refused and ends the run with
+exit 1.
+
+The Python agent (`--harness gaiapy`, `gaiapy -p`) differs. With nobody at the
+terminal to approve them, its
 confirmation-gated tools are **denied** unless you pass
 `--dangerously-skip-permissions` (or the launching environment sets
 `GAIA_AUTO_APPROVE_TOOLS=1` — see [Confirming dangerous tools](#confirming-dangerous-tools)).
