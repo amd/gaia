@@ -146,7 +146,9 @@ _PANE_SITE_TOOLS = frozenset(
 )
 
 #: Pane tools that act on one element, which may sit in a frame from another site.
-_PANE_ELEMENT_TOOLS = frozenset({"browser_click", "browser_type", "browser_upload", "browser_press"})
+_PANE_ELEMENT_TOOLS = frozenset(
+    {"browser_click", "browser_type", "browser_upload", "browser_press"}
+)
 
 #: The longest browser_eval script; the prompt shows every character of one.
 MAX_EVAL_SCRIPT_CHARS = 500
@@ -834,7 +836,9 @@ class BrowserUseToolsMixin:
             raw_paths = args.get("paths")
             if not isinstance(raw_paths, (list, tuple)):
                 return "Upload files"
-            names = [Path(p).name for p in raw_paths[:3] if isinstance(p, str) and p.strip()]
+            names = [
+                Path(p).name for p in raw_paths[:3] if isinstance(p, str) and p.strip()
+            ]
             suffix = f" (+{len(raw_paths) - 3} more)" if len(raw_paths) > 3 else ""
             return f"Upload {', '.join(names)}{suffix}" if names else "Upload files"
         if tool_name == "browser_dialog":
@@ -1440,10 +1444,14 @@ class BrowserUseToolsMixin:
             resolved: List[str] = []
             for raw in paths:
                 if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
-                    raise BrowserError("Each upload path must be a non-empty file path.")
+                    raise BrowserError(
+                        "Each upload path must be a non-empty file path."
+                    )
                 p = Path(raw.strip()).expanduser().resolve()
                 if not p.is_file():
-                    raise BrowserError(f"Upload file does not exist or is not a regular file: {raw}")
+                    raise BrowserError(
+                        f"Upload file does not exist or is not a regular file: {raw}"
+                    )
                 blocked, cred_reason = read_block(str(p))
                 if blocked:
                     raise BrowserError(f"Upload blocked for {raw}: {cred_reason}")
@@ -1453,11 +1461,15 @@ class BrowserUseToolsMixin:
                     )
                 allowed, reason = validator.validate_read(str(p))
                 if not allowed:
-                    raise BrowserError(f"Upload blocked by workspace policy for {raw}: {reason}")
+                    raise BrowserError(
+                        f"Upload blocked by workspace policy for {raw}: {reason}"
+                    )
                 resolved.append(str(p))
             with mixin._reading("browser_upload") as driver:
                 if not hasattr(driver, "upload"):
-                    raise BrowserError("File upload is supported in the GAIA desktop browser pane.")
+                    raise BrowserError(
+                        "File upload is supported in the GAIA desktop browser pane."
+                    )
                 try:
                     snap = driver.upload(ref, resolved)
                 except PageDialogOpen as e:
