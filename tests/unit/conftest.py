@@ -196,6 +196,15 @@ def _forget_crashed_loads(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _forget_machine_memory(monkeypatch):
+    """One test's memory reading must not size the next test's context window."""
+    from gaia.llm import lemonade_client
+
+    monkeypatch.setattr(lemonade_client, "_CAPACITY_CACHE", {})
+    monkeypatch.setattr(lemonade_client, "_SYSTEM_INFO_CACHE", {})
+
+
+@pytest.fixture(autouse=True)
 def _isolate_learned_reasoning(tmp_path, monkeypatch):
     """Start each test with nothing learned about cloud reasoning, and keep
     probes off the developer's real ``~/.gaia/gateway.json``."""
