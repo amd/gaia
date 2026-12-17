@@ -207,6 +207,27 @@ class TestOffered:
             lc.NPU_DEFAULT_MODEL_NAME
         ]
 
+    def test_gaia_init_refuses_a_saved_qwen4_npu_where_the_pickers_hide_it(
+        self, monkeypatch
+    ):
+        """Lemonade lists the 25 GB it loads; init must judge the 45 GB too."""
+        from unittest.mock import MagicMock
+
+        from gaia.installer.init_command import _refuse_if_it_does_not_fit
+        from gaia.llm.model_fit import ModelFitError
+
+        client = MagicMock()
+        client.list_models.return_value = {
+            "data": [{"id": lc.NPU_LARGE_MODEL_NAME, "size": 25.0}]
+        }
+        client.get_system_info.return_value = {
+            **STRIX_HALO_128,
+            "Physical Memory": "48.00 GB",
+        }
+        monkeypatch.setattr("gaia.llm.model_fit.npu_not_ready_reason", lambda c: None)
+        with pytest.raises(ModelFitError, match="needs ~50 GB"):
+            _refuse_if_it_does_not_fit(client, lc.NPU_LARGE_MODEL_NAME)
+
     def test_qwen4_npu_loads_against_the_25gb_it_holds_in_ram(self):
         """Half the download is read from disk, so a busy 64 GB PC still loads it."""
         mr = lc.find_model_requirement(lc.NPU_LARGE_MODEL_NAME)

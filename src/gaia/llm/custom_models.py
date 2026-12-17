@@ -783,6 +783,7 @@ def _inspect_npu_repo(
         ModelFitError,
         capacity_from_system_info,
         check_fit,
+        kv_cache_gb,
         npu_capacity,
     )
 
@@ -850,7 +851,9 @@ def _inspect_npu_repo(
         (m for m in NPU_OFFERED_MODELS if _model_ids_match(m, build["model_id"])), None
     )
     # GAIA's own figure counts what the model reads from disk as well.
-    size = (find_model_requirement(offered).size_gb if offered else None) or size
+    known = find_model_requirement(offered) if offered else None
+    size = (known.size_gb if known else None) or size
+    kv = kv_cache_gb(known.kv_bytes_per_token, known.min_ctx_size) if known else 0.0
     report.update(
         {
             "model_id": build["model_id"],
@@ -869,7 +872,7 @@ def _inspect_npu_repo(
             "context_length": build["context_length"],
         }
     )
-    fit = check_fit(size, npu)
+    fit = check_fit(size, npu, kv)
     if not fit.fits:
         return fail("fit", "Fits this PC", f"{size} GB {fit.reason}.")
     _check(checks, "fit", "Fits this PC", True, f"{size} GB, in system RAM")
