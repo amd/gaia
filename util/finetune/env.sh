@@ -78,6 +78,12 @@ ft_fake_pc_proxy() {
   fi
 }
 
+# "on", "off" or "none": whether the student's running llama-server was started with --lora.
+# Lemonade restarts a crashed llama-server on its own, so check after a run, not only before.
+ft_adapter_state() {
+  powershell -NoProfile -Command "\$p = Get-CimInstance Win32_Process -Filter \"Name='llama-server.exe'\" | Where-Object { \$_.CommandLine -match [regex]::Escape('${FT_STUDENT%-GGUF}') }; if (-not \$p) { 'none' } elseif (\$p.CommandLine -match '--lora') { 'on' } else { 'off' }" | tr -d '\r'
+}
+
 # Put condition COND (base, or an adapter .gguf) on the student, reload it, and print the
 # `--lora` llama-server got; the /load reply goes to LOAD_JSON. Fails (status 3) when an
 # adapter was asked for and did not load, so call it as `x=$(ft_load_condition ...) || exit 3`.

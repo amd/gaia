@@ -19,5 +19,11 @@ for cond in "$@"; do
   bash "$FT_HOME/evaluate/run_ape.sh" "ape$R-$name" $SUITES
   n=$(tail -n +$((mark + 1)) "$(ft_lemond_log)" | grep -c "Loading model: $FT_STUDENT")
   echo "$name: $FT_STUDENT loads during run = $n (1 expected)"
+  state=$(ft_adapter_state)
+  echo "$name: adapter at end of run = $state"
+  if [ "$cond" != base ] && [ "$state" != on ]; then
+    echo "ABORT: $name finished without its adapter loaded; part of this run scored the base model" >&2
+    exit 3
+  fi
 done
 "$FT_PYTHON" "$FT_HOME/evaluate/lora_toggle.py" off >/dev/null

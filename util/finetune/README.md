@@ -34,6 +34,10 @@ env.sh     settings every script sources
   machine-wide eval lock and holds it across every category of the queue:
   `python evaluate/hold_lock.py my-label -- bash evaluate/eval_queue.sh ...`.
   Create `$FT_WORK/PAUSE` to stop a waiting queue from taking the lock.
+- **Record and evaluate on the same `gaiacpp` build, one that can run commands
+  unattended.** A build that refuses `python` in a headless run teaches the student to
+  explain refusals and makes every benchmark score a measure of the build.
+  `.claude/skills/finetuning-gaia-models/SKILL.md` has the full list of such traps.
 - While recording, the student never loads: the proxy answers its calls with the teacher,
   and `record_queue.sh` aborts if any local model other than the teacher loads. A local
   teacher uses the GPU, so run that recording under `hold_lock.py` too.
@@ -75,9 +79,14 @@ same under the GGUF's own chat template. `check_template.py` exits 1 on any mism
 python util/finetune/record/traj_to_sft.py train.jsonl \
   --calls $FT_WORK/traj/r1.calls.jsonl \
   --scorecards $(sed 's#$#/scorecard.json#' $FT_WORK/traj/r1.scorecards.txt)
+python util/finetune/record/screen_rows.py train.jsonl r1.jsonl r2.jsonl   # merge rounds, screen rows
 python util/finetune/record/gguf_template.py /path/to/Qwen3.5-2B-Q4_K_M.gguf > template.jinja
 python util/finetune/record/check_template.py template.jinja train.jsonl
 ```
+
+`screen_rows.py` merges several rounds and drops duplicates, rows whose conversation holds
+a shell command the harness refused for want of approval, and final answers that claim a
+check no tool call in that turn made. It prints how many rows each rule dropped.
 
 **3. Train.** One unattended run: create a pod, train, download the adapter, terminate.
 Extra arguments go to `ft_train_unsloth.py` (`--epochs`, `--lr`, `--rank`, `--max-len`).
@@ -95,7 +104,8 @@ both.
 **4. Evaluate.** The base model and each adapter, in turn, on a fake 8 GB PC. Each run
 gets a speed and memory probe on a recorded request, then GAIA's 30-scenario smoke tier
 on gaiacpp. An adapter that fails to load (no `--lora` in the Lemonade log) aborts the
-queue instead of scoring the base model under the adapter's name.
+queue instead of scoring the base model under the adapter's name. `ape_queue.sh` checks
+again after each run, because Lemonade restarts a crashed llama-server by itself.
 
 ```bash
 export FT_PERF_CALLS=$FT_WORK/traj/r1.calls.jsonl
