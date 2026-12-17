@@ -45,6 +45,9 @@ std::string outcomeOf(const std::string& tool, const json& r) {
     if (tool == "file_edit" && number("replacements")) {
         return "Changed " + counted(r["replacements"].get<long long>(), "place", "places") + " in " + name;
     }
+    if (tool == "file_write" && number("bytes_written") && number("file_bytes")) {
+        return "Added " + counted(r["bytes_written"].get<long long>(), "byte", "bytes") + " to " + name;
+    }
     if (tool == "file_write" && number("bytes_written")) {
         return "Saved " + name + " (" + counted(r["bytes_written"].get<long long>(), "byte", "bytes") + ")";
     }
@@ -150,7 +153,10 @@ std::string promptSummary(const std::string& tool, const json& args) {
     }
     if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
     if (tool == "file_write") {
-        return one("path") + "\n\nWhat will be saved:\n" + shownBlock(argOf(args, "content"));
+        const auto append = args.is_object() ? args.find("append") : args.end();
+        const bool adds = append != args.end() && append->is_boolean() && append->get<bool>();
+        return one("path") + (adds ? "\n\nWhat will be added to the end:\n" : "\n\nWhat will be saved:\n") +
+               shownBlock(argOf(args, "content"));
     }
     if (tool == "file_edit") {
         return one("path") + "\n\nBefore:\n" + shownBlock(argOf(args, "old_string")) + "\n\nAfter:\n" +

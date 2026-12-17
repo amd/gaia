@@ -32,6 +32,7 @@ constexpr SettingInfo kSettings[] = {
     {Setting::ConfirmTimeoutMs, "GAIA_CONFIRM_TIMEOUT_MS", "", false, "How long a tool approval waits, in ms"},
     {Setting::GaiacppConfig, "GAIACPP_CONFIG", "", false, "gaiacpp's config.json path"},
     {Setting::SidecarTokenFile, "GAIA_GAIA_SIDECAR_TOKEN_FILE", "", false, "File holding the sidecar's bearer token"},
+    {Setting::DaemonPid, "GAIA_DAEMON_PID", "", false, "The daemon's process id; its agent stops when that ends"},
     {Setting::HostKeychainSecretFile, "GAIA_HOST_KEYCHAIN_SECRET_FILE", "", false,
      "Keychain secret file the daemon hands over"},
     {Setting::LemonadeEmbedded, "GAIA_LEMONADE_EMBEDDED", "", false,

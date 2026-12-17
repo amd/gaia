@@ -711,6 +711,20 @@ std::vector<std::string> Skill::toolNames() const {
     return names;
 }
 
+std::string Skill::missingToolsNotice() const {
+    if (isInstructionOnly()) return "";
+    std::string names;
+    for (const auto& tool : gaia.tools) names += (names.empty() ? "" : ", ") + tool.name;
+    return "IMPORTANT: this skill's own tools do not exist in this agent: " + names +
+           ". Where the instructions below call one, that step can't run. Don't search for these "
+           "tools, and don't read or run the skill's tools.py to get at them. Use the rest of the "
+           "instructions with the tools you do have, and give the user whatever part you can without "
+           "the missing ones, such as the answer in plain text instead of a card. If the request "
+           "itself needs them, stop there and say in a sentence or two what you can't do here, and "
+           "that GAIA's Full-featured agent can: they can switch to it from the agent menu under "
+           "the message box in the app, or with /agent in the terminal app.";
+}
+
 std::string Skill::namespacedToolName(const std::string& toolName) const {
     return name + "/" + toolName;
 }

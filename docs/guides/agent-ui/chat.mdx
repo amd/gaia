@@ -26,7 +26,7 @@ Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Us
   session panel.
 - **Fast and light:** shown beside the run-mode chip while the Fast and
   light agent (`gaiacpp`) answers, so you know which agent you're talking to.
-  Click it to open **Settings › Agent & model**. Full-featured shows no chip.
+  Click it to open **Settings › Agent**. Full-featured shows no chip.
 - **Research:** the telescope chip next to the message box. While it is on,
   each message in that chat is researched: GAIA searches the web, reads the
   sources and writes a report that cites each page it read. Turned on before a
@@ -399,16 +399,17 @@ When a chat gets long, GAIA folds its oldest turns into a short summary instead 
 Once a chat nears the model's history budget, GAIA folds its oldest turns into one
 summary instead of dropping them: your questions quoted in your own words, then a
 short account of what was found, decided and changed. The chat says "Summarized N
-earlier turns so this conversation can keep going; the full messages are still
-saved." The summary stays the same until the next fold, many turns later, so the
+earlier turns so this conversation can keep going", and the full messages stay
+saved. The summary stays the same until the next fold, many turns later, so the
 turns in between stay fast. If a summary can't be written, the summary the chat
 already has stays in view; only the turns after it that still don't fit drop out
 of view, and the chat says why.
 
 This is on by default. Turn it off under Settings › Memory (**Summarize long
-chats**). It runs in every mode, Light included, except when the history budget is
-under 4K tokens (a context window under about 8K), where the oldest turns drop as
-before.
+chats**). It runs in every mode, Light included, except in a context window too
+small for it, since GAIA's own instructions take part of the window: under about
+20K tokens with the Fast and light agent, or about 28K with Full-featured. There the
+oldest turns drop as before.
 A smaller context window, including one you set, makes it fold sooner.
 
 </Accordion>
@@ -421,7 +422,7 @@ A smaller context window, including one you set, makes it fold sooner.
 
 **Context size** sits at the top of the session panel's **Context &
 performance** section, and the meter's breakdown links to it with **Change
-context size**. It lists the same sizes as Settings › Agent & model:
+context size**. It lists the same sizes as Settings › Agent:
 **Automatic** and every size up to the largest that fits this PC, 1M tokens
 included where it fits. Under it, the panel says how many tokens this chat's
 history takes and how much of it the model keeps in view at the current size.

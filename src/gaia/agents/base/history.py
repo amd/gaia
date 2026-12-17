@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from gaia.agents.base.turn_metrics import count_tokens
+from gaia.folder_note import without_folder_note
 from gaia.llm.context_choice import cloud_context_window
 from gaia.logger import get_logger
 
@@ -904,13 +905,13 @@ def user_text_of(content: str) -> str:
     """The user's own words in a message GAIA framed.
 
     Drops the note GAIA puts before a huge message, then the per-turn memory
-    block ``frame_user_message`` adds.
+    block ``frame_user_message`` adds, then the Agent UI's folder note.
     """
     if content.startswith(LONG_MESSAGE_NOTE_HEAD) and _LONG_MESSAGE_BREAK in content:
         content = content.partition(_LONG_MESSAGE_BREAK)[2]
     if content.startswith(MEMORY_CONTEXT_HEADER) and _FOOTER_BREAK in content:
-        return content.partition(_FOOTER_BREAK)[2]
-    return content
+        content = content.partition(_FOOTER_BREAK)[2]
+    return without_folder_note(content)
 
 
 def _turn_preview(turn: list[dict[str, Any]], limit: int = 60) -> str:

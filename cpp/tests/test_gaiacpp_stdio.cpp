@@ -607,7 +607,8 @@ TEST_F(GaiacppStdio, EachCallLemonadeCountedMovesTheContextMeter) {
         used.push_back(e["used"].get<int>());
         EXPECT_EQ(e["window"], 262144) << e.dump();
         EXPECT_EQ(e["measured"]["source"], "lemonade") << e.dump();
-        for (const auto& f : wireFixture()["events"]["context_usage"]["fields"]) {
+        const json fields = wireFixture()["events"]["context_usage"]["fields"];
+        for (const auto& f : fields) {
             EXPECT_TRUE(e.contains(f.get<std::string>())) << f;
         }
     }
@@ -911,6 +912,22 @@ TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {
     decide("deny", second["confirm_id"]);
     ASSERT_TRUE(waitTerminal(2).is_object());
     EXPECT_FALSE(fs::exists(again));
+}
+
+TEST_F(GaiacppStdio, AnAppendIsShownAsAddedToTheEnd) {
+    const fs::path out = work_ / "long.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "second"}, {"append", true}}));
+    mock_.pushResponse(answer("Added."));
+    start();
+    ask("add the next part");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    EXPECT_EQ(prompt["summary"], out.string() + "\n\nWhat will be added to the end:\n    second") << prompt.dump();
+
+    decide("allow", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    std::ifstream in(out, std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), "second") << "append creates a missing file";
 }
 
 TEST_F(GaiacppStdio, AnEditPromptShowsBeforeAndAfterAndItsResultReadsInWords) {

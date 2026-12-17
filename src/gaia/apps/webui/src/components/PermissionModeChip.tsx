@@ -14,6 +14,9 @@ import { useT } from '../i18n/useT';
 import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
 import { announcePermissionMode, usePermissionModeEvents } from '../utils/permissionModeEvents';
 
+/** The menu scrolls in a short window, and the confirmation is added below its last item. */
+const showConfirm = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'nearest' });
+
 export const MODES: Array<{ mode: PermissionMode; label: MessageKey; note: MessageKey }> = [
     { mode: 'ask', label: 'perm.ask', note: 'perm.askNote' },
     { mode: 'auto', label: 'perm.auto', note: 'perm.autoNote' },
@@ -170,7 +173,7 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                     </button>
                 ))}
                 {confirming && (
-                    <div className="popover-message" role="alert">
+                    <div className="popover-message" role="alert" ref={showConfirm}>
                         {t('env.fullAccessWarn')}{' '}
                         <button type="button" className="link-btn" onClick={() => apply('full_access')}>{t('env.turnOn')}</button>
                     </div>

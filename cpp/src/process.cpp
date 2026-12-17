@@ -58,6 +58,7 @@ extern char** environ;
 #   endif
 #endif
 
+#include "path_utils.h"
 #include "pipe_write.h"
 #include "process_tree.h"
 #include "win_utf8.h"
@@ -1171,6 +1172,9 @@ struct ShellSession::Impl {
     /// and measured against the process's own environment every command would
     /// seem to have changed those variables.
     bool baselineFromShell = false;
+    /// HOME the session gives a POSIX shell on Windows when none is set, so ~ means the same folder
+    /// to the shell and to the command check. Empty when HOME was set or a cmd.exe script runs.
+    std::string seededHome;
 
     /// Generate the per-command script that restores state, invokes the
     /// command file, and reports the resulting cwd + environment to
@@ -1313,6 +1317,9 @@ struct ShellSession::Impl {
                 overrides[kv.first] = kv.second;
             }
         }
+        // Kept even when the shell's own pick matches: the command check reads HOME from overrides.
+        const auto home = captured.find("HOME");
+        if (!seededHome.empty() && home != captured.end()) overrides["HOME"] = home->second;
         for (const auto& kv : baselineEnv) {
             if (volatileEnvNames().count(kv.first)) continue;
             if (captured.find(kv.first) == captured.end()) {
@@ -1343,6 +1350,14 @@ ShellSession::ShellSession(const std::string& startCwd, const std::string& shell
     // Bash / MSYS / WSL); otherwise commands run as a cmd.exe batch script.
     impl_->shell = shell;
     impl_->posixScript = !shell.empty();
+    // Git Bash works out its own HOME when none is set; the session names it so the check can follow ~.
+    if (impl_->posixScript && !paths::isSet("HOME")) {
+        const std::string home = paths::homeDir();
+        if (!home.empty()) {
+            impl_->seededHome = genericPath(home);
+            impl_->overrides["HOME"] = impl_->seededHome;
+        }
+    }
 #else
     impl_->shell = shell.empty() ? std::string("/bin/sh") : shell;
     impl_->posixScript = true;
@@ -1589,6 +1604,7 @@ void ShellSession::reset() {
     impl_->cwd = impl_->startCwd;
     impl_->overrides.clear();
     impl_->unset.clear();
+    if (!impl_->seededHome.empty()) impl_->overrides["HOME"] = impl_->seededHome;
 }
 
 #ifdef _WIN32

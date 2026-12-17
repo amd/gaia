@@ -759,7 +759,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     }
     ```
 
-    **Response (400):** the model cannot be pulled — it is hosted on a gateway (no weights to download), it is a `user.` model GAIA has no checkpoint and recipe for and Lemonade doesn't list either, or Lemonade's model list couldn't be read to check such a model (`detail` asks the user to try again). A `user.` model Lemonade already lists is pulled by name instead. `detail` says which case applies, and for an unknown model tells the user to add it from its Hugging Face link: **Settings > Agent & model > Add a model from Hugging Face** in the Agent UI, or `/provider` → **Local** → `ctrl+a` in the terminal app. The Agent UI shows `detail` next to the Download button that was pressed.
+    **Response (400):** the model cannot be pulled — it is hosted on a gateway (no weights to download), it is a `user.` model GAIA has no checkpoint and recipe for and Lemonade doesn't list either, or Lemonade's model list couldn't be read to check such a model (`detail` asks the user to try again). A `user.` model Lemonade already lists is pulled by name instead. `detail` says which case applies, and for an unknown model tells the user to add it from its Hugging Face link: **Settings > Model provider > Add a model from Hugging Face** in the Agent UI, or `/provider` → **Local** → `ctrl+a` in the terminal app. The Agent UI shows `detail` next to the Download button that was pressed.
   </Accordion>
 
   <Accordion title="POST /api/system/download-progress/dismiss">
@@ -3879,19 +3879,24 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
 
 ### Run modes
 
-Local or Cloud, the composer's choice of where chat runs. A mode is its chat
-model: every other capability runs on this PC in both.
+Local, AMD LLM Gateway or Cloud, the composer's choice of where chat runs. A
+mode is its chat model: every other capability runs on this PC in each. The
+gateway (`amd.` models) and Cloud (third-party providers) are both the `cloud`
+run mode in `~/.gaia/config.json`, so the terminal UI and the CLI see two modes;
+`remote_profiles` keeps the model of whichever of the two `run_profiles` doesn't
+hold, so each reopens on its own.
 
 <AccordionGroup>
   <Accordion title="GET /api/run-modes">
-    Returns `{"active": "local" | "cloud", "modes": [...]}`. Each mode carries
+    Returns `{"active": "local" | "gateway" | "cloud", "modes": [...]}`, the
+    modes in that order. Each mode carries
     `id`, `active`, `chat` (`model`, `display_name`, `provider`, `provider_name`,
     `default_model`, `default_display_name`, `customized`) and `capabilities`:
     one row each for `vision`, `speech_to_text`, `read_aloud`, `images` and
     `documents`, with `place` (always `local`), `model` and `display_name`
     (null when off), `unavailable` (`platform`, `npu` or `chat_model`),
-    `cloud_note` (`not_offered` or `not_tested`: why Cloud leaves it on this
-    PC) and `settings` (the settings section that changes it). The active mode
+    `cloud_note` (`not_offered` or `not_tested`: why the gateway or Cloud
+    leaves it on this PC) and `settings` (the settings section that changes it). The active mode
     is read off the model new turns run, so it follows a pick made anywhere.
   </Accordion>
 
@@ -3901,7 +3906,8 @@ model: every other capability runs on this PC in both.
     the mode's chat model, with every check `POST /api/providers/select` makes:
     **409** when it cannot run (no working key, Local only, not downloaded),
     **503** while the model server starts, and the mode stays as it was.
-    **422** when `chat` runs in the other place; **404** for an unknown mode.
+    **422** when `chat` belongs to another mode (a gateway model under `cloud`,
+    say); **404** for an unknown mode.
   </Accordion>
 
   <Accordion title="PUT /api/run-modes/{mode}">
@@ -3912,7 +3918,8 @@ model: every other capability runs on this PC in both.
 
   <Accordion title="POST /api/run-modes/{mode}/reset">
     Puts the mode back on its default chat model: the local default for
-    `local`, GAIA's first recommended Fireworks model for `cloud`. For the mode
+    `local`, `amd.DeepSeek-V4.1-Flash` for `gateway`, GAIA's first recommended
+    Fireworks model for `cloud`. For the mode
     in use the default has to be able to run, or **409** and nothing changes.
   </Accordion>
 </AccordionGroup>
