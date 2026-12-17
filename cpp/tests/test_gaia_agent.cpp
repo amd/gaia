@@ -248,6 +248,24 @@ TEST(GaiaAgentTest, ThePromptAsksForRequestedFilesToBeCheckedBeforeAnswering) {
         << prompt;
 }
 
+// A link the user gives is opened with web_fetch, not looked for on disk or curled (#10843).
+TEST(GaiaAgentTest, ThePromptOpensAGivenLinkWithWebFetchFirst) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    const std::string prompt = agent.systemPrompt();
+    const std::string rule = "If the request gives a web link, open it with web_fetch first";
+    const size_t at = prompt.find(rule);
+    ASSERT_NE(at, std::string::npos) << prompt;
+    EXPECT_LT(at, prompt.find("\n2. Use tools")) << "the rule belongs in step 1, before the file steps run";
+    EXPECT_NE(prompt.find("fetch it with curl or another shell command"), std::string::npos);
+
+    GaiaAgent offline(cfgFor(mock), optionsFor(w));
+    EXPECT_EQ(offline.systemPrompt().find(rule), std::string::npos) << "no web_fetch, no rule naming it";
+}
+
 TEST(GaiaAgentTest, ThePromptSaysWhereTheSessionIsProcessed) {
     Workdir w;
     bench::MockLlmServer mock;
