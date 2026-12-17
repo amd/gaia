@@ -13,7 +13,7 @@ from typing import Dict, Optional, Tuple
 __version__ = "0.28.1"
 
 # Lemonade version used across CI and installer
-LEMONADE_VERSION = "2026.50.10"
+LEMONADE_VERSION = "2026.51.5"
 
 # Oldest Lemonade Server GAIA runs against. Anything older is refused, and
 # GAIA's own embedded server is upgraded on start. Raised by hand, never by a
@@ -125,6 +125,9 @@ def build_info() -> Dict[str, Optional[str]]:
     except PackageNotFoundError:
         # No package metadata at all: running straight from a checkout.
         recorded, kind = None, "source"
+    if getattr(sys, "frozen", False):
+        # A packaged build carries the build machine's own install record.
+        recorded, kind = None, "release"
     if recorded:
         origin = json.loads(recorded)
         if (origin.get("dir_info") or {}).get("editable"):

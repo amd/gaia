@@ -19,6 +19,7 @@ from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
+    NPU_LARGE_MODEL_NAME,
     SMALL_DEFAULT_MODEL_NAME,
     TINY_DEFAULT_MODEL_NAME,
     LemonadeClient,
@@ -934,6 +935,45 @@ class _LemonadeWithFlm(_FakeLemonade):
         self.downloaded.discard(model_name)
 
 
+class _LemonadeWithQwen4Npu(_FakeLemonade):
+    """Lemonade 2026.51.5 with its NPU backend in: it lists Qwen4's NPU build."""
+
+    def list_models(self, show_all=False):
+        data = super().list_models(show_all)["data"]
+        data.append(
+            {
+                "id": NPU_LARGE_MODEL_NAME,
+                "downloaded": False,
+                "size": 25.0,
+                "recipe": "flm",
+                "labels": ["chat", "vision", "tool-calling"],
+            }
+        )
+        return {"data": data}
+
+
+def test_setup_offers_qwen4_npu_untested_and_never_picks_it(monkeypatch):
+    fake = _LemonadeWithQwen4Npu(BIG_GPU, version="2026.51.5")
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+    plan = sp.build_plan()
+    qwen = _entry(plan, NPU_LARGE_MODEL_NAME)
+    assert qwen["chat_choice"] and qwen["gaia_model"] and qwen["recipe"] == "flm"
+    assert qwen["support"] == "untested"
+    # GAIA's 45 GB download, not the 25 GB Lemonade lists.
+    assert qwen["full_size_gb"] == 45.0 and qwen["size_gb"] == 45.0
+    assert not (qwen["planned"] or qwen["recommended"] or qwen["selected"])
+
+
+def test_setup_does_not_offer_qwen4_npu_a_lemonade_does_not_list(running):
+    running(BIG_GPU)
+    assert NPU_LARGE_MODEL_NAME not in [e["id"] for e in sp.build_plan()["catalog"]]
+    # This PC has an NPU, so the refusal must not say it has none.
+    with pytest.raises(sp.CantRunHere) as raised:
+        sp.choose_chat_model(NPU_LARGE_MODEL_NAME, acknowledge_no_fit=True)
+    assert "Lemonade Server that lists it" in str(raised.value)
+    assert "has none" not in str(raised.value)
+
+
 @pytest.fixture
 def flm_box(monkeypatch):
     def use(capacity=SMALL_GPU, downloaded=(FLM,), free_gb=None):
@@ -1080,14 +1120,19 @@ def test_a_listed_image_model_is_removed_like_any_other_model(
         ({"id": "fireworks.glm-5p3-flash", "labels": ["chat"]}, False),
         ({"id": "openrouter.some-model", "labels": ["chat", "cloud"]}, False),
         ({"id": "user.My-Local-GGUF", "labels": ["chat"], "device": "none"}, True),
-        # Engines GAIA hasn't evaluated chat on are not offered (#10110).
+        # Engines GAIA hasn't evaluated chat on are not offered (#10110)...
+        (
+            {"id": "Flint-Loom", "labels": ["chat"], "recipe": "loom"},
+            False,
+        ),
+        # ...except a model GAIA's evals cover on that engine.
         (
             {
                 "id": "Qwen4-35B-A3B-Loom",
                 "labels": ["chat", "vision"],
                 "recipe": "loom",
             },
-            False,
+            True,
         ),
         (
             {"id": "Some-Model-Hybrid", "labels": ["chat"], "recipe": "ryzenai-llm"},

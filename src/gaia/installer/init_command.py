@@ -451,25 +451,29 @@ def resolve_init_chat_model(
 
 def _retired_default_upgrade(client, configured: str) -> Optional[ChatModelChoice]:
     """Qwen4 for a PC whose saved ``default_model`` is the retired Qwen3.6, where
-    the ladder picks Qwen4 now; else None, which keeps Qwen3.6.
+    the ladder picks Qwen4 now, on llama.cpp or Loom; else None, which keeps
+    Qwen3.6.
 
     GAIA records nothing about who set ``default_model``, and `gaia init` saved
     Qwen3.6 there on every PC it picked it for, so it reads as the hardware's
     pick. A PC Qwen4 does not fit keeps Qwen3.6, which already runs there. Once
-    Qwen4 is downloaded the move has happened, so a Qwen3.6 picked after it stays.
+    either Qwen4 build is downloaded the move has happened, so a Qwen3.6 picked
+    after it stays.
     """
     from gaia.llm.lemonade_client import (
         LARGE_DEFAULT_MODEL_NAME,
+        LOOM_DEFAULT_MODEL_NAME,
         RETIRED_LARGE_DEFAULT_MODEL_NAME,
         recommend_default_chat_model,
     )
 
     if not model_choice.ids_match(configured, RETIRED_LARGE_DEFAULT_MODEL_NAME):
         return None
-    if client.check_model_available(LARGE_DEFAULT_MODEL_NAME):
+    qwen4 = (LARGE_DEFAULT_MODEL_NAME, LOOM_DEFAULT_MODEL_NAME)
+    if any(client.check_model_available(m) for m in qwen4):
         return None
     model_id, skipped, capacity = recommend_default_chat_model(client)
-    if model_id != LARGE_DEFAULT_MODEL_NAME:
+    if model_id not in qwen4:
         return None
     return ChatModelChoice(
         model_id=model_id,
@@ -563,6 +567,9 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
             break
     mr = find_model_requirement(model_id)
     size = size or (mr.size_gb if mr else None)
+    if mr and mr.ram_gb:
+        # Lemonade lists what such a model loads; the pickers judge its download.
+        size = mr.size_gb
     if size:
         capacity = capacity_from_system_info(client.get_system_info(timeout=15))
         if runs_on_npu(model_id):
@@ -608,8 +615,9 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
             sizes[model_id] = 0.0
             continue
         size = entry.get("size") if entry else None
-        if not isinstance(size, (int, float)):
-            mr = find_model_requirement(model_id)
+        mr = find_model_requirement(model_id)
+        # Lemonade lists what a model loads, which is less than some download.
+        if not isinstance(size, (int, float)) or (mr and mr.ram_gb):
             size = mr.size_gb if mr else None
         sizes[model_id] = float(size) if isinstance(size, (int, float)) else None
     return sizes
@@ -4149,6 +4157,10 @@ class InitCommand:
                     )
                     vision_tested = True
                     if success:
+                        self.console.print(
+                            f"   [green]✓[/green]  [cyan]{vision}[/cyan] "
+                            "[dim]- reads images[/dim]"
+                        )
                         models_passed += 1
                     else:
                         self.console.print(
@@ -4285,7 +4297,7 @@ class InitCommand:
                 names = ", ".join(m for m, _ in extras_failed)
                 self._print_warning(f"Optional models that failed their test: {names}")
             if not models_failed:
-                self._print_success(f"All {models_passed} model(s) verified")
+                self._print_success(f"All {models_passed} check(s) passed")
 
             if models_ctx_unverified:
                 self.console.print()

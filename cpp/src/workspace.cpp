@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -20,10 +21,13 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <map>
+#include <mutex>
 #include <random>
 #include <regex>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -520,6 +524,141 @@ std::string stableScratchDir(const std::string& anchor) {
     return "";
 }
 
+namespace {
+
+constexpr const char* kScratchDirPrefix = "gaia-scratch-";
+
+std::mutex& scratchMu() {
+    static std::mutex mu;
+    return mu;
+}
+
+// How many agents in this process hold each scratch folder, keyed by spelled().
+std::map<std::string, int>& scratchHolders() {
+    static std::map<std::string, int> holders;
+    return holders;
+}
+
+bool scratchSwept = false;
+
+bool isScratchFolderName(const fs::path& dir) {
+    return dir.filename().u8string().rfind(kScratchDirPrefix, 0) == 0;
+}
+
+void touchFolder(const fs::path& dir) {
+    std::error_code ec;
+    fs::last_write_time(dir, fs::file_time_type::clock::now(), ec);
+    if (ec) std::cerr << "gaiacpp: could not mark scratch folder " << dir.u8string() << " in use: " << ec.message() << "\n";
+}
+
+// The newest change time of @p dir and the entries directly in it.
+fs::file_time_type lastActivity(const fs::path& dir, std::error_code& ec) {
+    fs::file_time_type newest = fs::last_write_time(dir, ec);
+    if (ec) return newest;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entryEc;
+        const fs::file_time_type t = fs::last_write_time(it->path(), entryEc);
+        if (!entryEc && t > newest) newest = t;
+    }
+    return newest;
+}
+
+}  // namespace
+
+int sweepStaleScratchDirs(std::chrono::seconds staleAfter) {
+    std::error_code ec;
+    const fs::path tempRoot = fs::temp_directory_path(ec);
+    if (ec || tempRoot.empty()) return 0;
+    const fs::file_time_type cutoff = fs::file_time_type::clock::now() - staleAfter;
+    std::vector<fs::path> candidates;
+    for (fs::directory_iterator it(tempRoot, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code stEc;
+        const fs::file_status st = it->symlink_status(stEc);
+        if (!stEc && st.type() == fs::file_type::directory && isScratchFolderName(it->path())) {
+            candidates.push_back(it->path());
+        }
+    }
+    int removed = 0;
+    for (const fs::path& dir : candidates) {
+        {
+            std::lock_guard<std::mutex> lock(scratchMu());
+            if (scratchHolders().count(spelled(dir)) || scratchHolders().count(spelled(fs::u8path(canonicalOrRaw(dir))))) {
+                continue;
+            }
+        }
+#ifndef _WIN32
+        struct stat st {};
+        if (::lstat(dir.c_str(), &st) != 0 || st.st_uid != ::getuid()) continue;
+#endif
+        std::error_code ageEc;
+        const fs::file_time_type last = lastActivity(dir, ageEc);
+        if (ageEc || last > cutoff) continue;
+        std::error_code rmEc;
+        fs::remove_all(dir, rmEc);
+        if (rmEc) {
+            std::cerr << "gaiacpp: could not remove stale scratch folder " << dir.u8string() << ": " << rmEc.message()
+                      << "\n";
+        } else {
+            ++removed;
+        }
+    }
+    return removed;
+}
+
+std::string acquireScratchDir(const std::string& anchor) {
+    const std::string dir = stableScratchDir(anchor);
+    if (dir.empty()) return dir;
+    // A folder in use must not look stale to another process's sweep.
+    touchFolder(fs::u8path(dir));
+    bool sweep = false;
+    {
+        std::lock_guard<std::mutex> lock(scratchMu());
+        ++scratchHolders()[spelled(fs::u8path(dir))];
+        sweep = !scratchSwept;
+        scratchSwept = true;
+    }
+    if (sweep) sweepStaleScratchDirs(std::chrono::hours(24));
+    return dir;
+}
+
+bool releaseScratchDir(const std::string& dir) {
+    if (dir.empty()) return false;
+    const fs::path path = fs::u8path(dir);
+    {
+        std::lock_guard<std::mutex> lock(scratchMu());
+        auto& holders = scratchHolders();
+        const auto it = holders.find(spelled(path));
+        if (it != holders.end() && it->second > 1) {
+            --it->second;
+            return false;
+        }
+        if (it != holders.end()) holders.erase(it);
+    }
+    // Only ever a folder this code made in temp, whatever the caller passed.
+    if (!isScratchFolderName(path)) return false;
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    if (ec) {
+        std::cerr << "gaiacpp: could not remove scratch folder " << dir << ": " << ec.message() << "\n";
+        return false;
+    }
+    return true;
+}
+
+bool ensureScratchDir(const std::string& dir) {
+    if (dir.empty()) return false;
+    const fs::path path = fs::u8path(dir);
+    std::error_code ec;
+    const fs::file_status st = fs::symlink_status(path, ec);
+    if (!ec && st.type() == fs::file_type::directory) return false;
+    std::string err;
+    if (!makePrivateDir(path, err)) {
+        throw std::runtime_error("scratch folder " + dir + " was deleted and could not be re-created: " + err);
+    }
+    std::cerr << "gaiacpp: scratch folder " << dir << " had been deleted; re-created it\n";
+    return true;
+}
+
 // The folder of the virtual environment whose python `path` is (<venv>/bin/python* or, on
 // Windows, <venv>\Scripts\python*, beside <venv>/pyvenv.cfg), or "" when it is not one.
 std::string venvRootOf(const std::string& path) {
@@ -778,6 +917,73 @@ bool looksLikeCmdSwitch(const std::string& token) {
 
 // No network-share host holds these, so a "host" that does is a regex (`\\S+`, `/\d{3}`).
 const char* const kRegexSyntax = "+*{}()[]|^$";
+
+// The /g or //g closing a lone s command of sed; anything it can't prove from the text stays a path.
+bool closesPlainSedSubstitution(const std::string& command, size_t at, const std::string& token) {
+    const size_t slashes = token.find_first_not_of('/');
+    if (slashes != 1 && slashes != 2) return false;
+    if (slashes + 1 != token.size() || std::string("gpiIMm").find(token.back()) == std::string::npos) return false;
+    const size_t end = at + token.size();
+    if (end >= command.size()) return false;
+    if (end + 1 < command.size() && std::string(" \t\n;|&<>").find(command[end + 1]) == std::string::npos) return false;
+    static const std::string kPlain = "-_./,:+@%";
+    static const std::set<std::string> kOptions = {"-n", "-E", "-r", "-i", "-e", "-s", "-u", "-z"};
+    std::vector<std::pair<std::string, bool>> words;  // the segment's finished words, and whether quoted
+    std::string word;
+    bool inWord = false, quotedWord = false, scriptOpensWord = false;
+    char quote = '\0';
+    size_t scriptStart = 0;
+    const auto flush = [&] {
+        if (inWord) words.emplace_back(word, quotedWord);
+        word.clear();
+        inWord = quotedWord = false;
+    };
+    for (size_t i = 0; i < at; ++i) {
+        const char c = command[i];
+        if (quote != '\0') {
+            if (c == quote) {
+                quote = '\0';
+            } else if (quote == '"') {
+                // Only what bash leaves as written inside double quotes.
+                if (c == '$' || c == '`') return false;
+                if (c == '\\' && !std::isalnum(static_cast<unsigned char>(command[i + 1]))) return false;
+            }
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            quote = c;
+            scriptStart = i + 1;
+            scriptOpensWord = !inWord;
+            inWord = quotedWord = true;
+        } else if (c == ' ' || c == '\t') {
+            flush();
+        } else if (c == '|' || c == ';' || c == '&' || c == '\n') {
+            flush();
+            words.clear();
+        } else if (std::isalnum(static_cast<unsigned char>(c)) || kPlain.find(c) != std::string::npos) {
+            word += c;
+            inWord = true;
+        } else {
+            return false;
+        }
+    }
+    if (quote == '\0' || command[end] != quote || !scriptOpensWord) return false;
+    if (words.empty() || words[0].second || words[0].first != "sed") return false;
+    bool sawExpression = false;
+    for (size_t i = 1; i < words.size(); ++i) {
+        if (words[i].second) {
+            // A quoted word before the script is an earlier -e script, never a bare argument.
+            if (words[i - 1].second || words[i - 1].first != "-e") return false;
+            continue;
+        }
+        if (!kOptions.count(words[i].first)) return false;
+        sawExpression = sawExpression || words[i].first == "-e";
+    }
+    if (sawExpression && (words.back().second || words.back().first != "-e")) return false;
+    const std::string script = command.substr(scriptStart, at - scriptStart);
+    if (script.rfind("s/", 0) != 0 || script.find('\n') != std::string::npos) return false;
+    return std::count(script.begin(), script.end(), '/') == (slashes == 1 ? 2 : 1);
+}
 } // namespace
 
 bool Workspace::isGitBashDevicePath(const std::string& path) {
@@ -950,6 +1156,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         if (!posixShell && looksLikeCmdSwitch(token)) continue;
         // A size is not the files' contents: a folder df or du -s names gets a run card, never a grant of it.
         if (reportsOnlySizes(programBefore(tokenAt), argsAround(tokenAt))) continue;
+        if (posixShell && closesPlainSedSubstitution(command, tokenAt, token)) continue;
         if (token.rfind("//", 0) == 0) {
             // After a colon it is the tail of a URL (https://…).
             const size_t at = tokenAt;
@@ -983,6 +1190,8 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             const std::string host =
                 from == std::string::npos ? "" : token.substr(from, token.find_first_of("\\/", from) - from);
             if (host.find_first_of(kRegexSyntax) != std::string::npos) continue;
+            // sed's s/x/\n/ or s/x/\1/: a one-letter name with nothing after it is an escape.
+            if (host.size() == 1 && from + 1 == token.size()) continue;
         }
         if (token == "/") {
             // The root only as a standalone word (find / …), not a regex
@@ -1342,7 +1551,7 @@ constexpr size_t kMaxCredentialScan = 20000;
 
 // Programs that print what is in the files they are given.
 bool printsFileContents(const std::string& program) {
-    static const std::set<std::string> printers = {"cat", "head", "tail", "grep", "type"};
+    static const std::set<std::string> printers = {"cat", "head", "tail", "grep", "type", "sort", "uniq", "sed"};
     return printers.count(program) != 0;
 }
 

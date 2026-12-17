@@ -1704,21 +1704,51 @@ void DocumentIndex::clear() {
     chunks_.clear();
     termFreq_.clear();
     lengths_.clear();
-    docFreq_.clear();
+    terms_.clear();
+    termText_.clear();
+    freeTerms_.clear();
     fileChunks_.clear();
     if (vectors_) vectors_->clear();
+}
+
+std::vector<DocumentIndex::TermCount> DocumentIndex::countTermsLocked(const std::vector<std::string>& toks) {
+    std::unordered_map<std::string_view, uint32_t> counts;
+    for (const auto& t : toks) ++counts[t];
+    std::vector<TermCount> out;
+    out.reserve(counts.size());
+    for (const auto& [text, count] : counts) {
+        const auto [it, added] = terms_.try_emplace(std::string(text));
+        if (added) {
+            if (freeTerms_.empty()) {
+                it->second.id = static_cast<uint32_t>(termText_.size());
+                termText_.push_back(&it->first);
+            } else {
+                it->second.id = freeTerms_.back();
+                freeTerms_.pop_back();
+                termText_[it->second.id] = &it->first;
+            }
+        }
+        ++it->second.chunks;
+        out.push_back({it->second.id, count});
+    }
+    std::sort(out.begin(), out.end(), [](const TermCount& a, const TermCount& b) { return a.term < b.term; });
+    return out;
 }
 
 void DocumentIndex::removeFileLocked(const std::string& file) {
     // A file not yet indexed has nothing to move; scanning would make a fresh index quadratic.
     if (fileChunks_.erase(file) == 0) return;
     std::vector<DocumentChunk> chunks;
-    std::vector<std::map<std::string, int>> tf;
+    std::vector<std::vector<TermCount>> tf;
     std::vector<size_t> lens;
     for (size_t i = 0; i < chunks_.size(); ++i) {
         if (chunks_[i].file == file) {
-            for (const auto& [term, _] : termFreq_[i]) {
-                if (--docFreq_[term] <= 0) docFreq_.erase(term);
+            for (const auto& [id, _] : termFreq_[i]) {
+                const auto term = terms_.find(*termText_[id]);
+                if (--term->second.chunks > 0) continue;
+                termText_[id] = nullptr;
+                freeTerms_.push_back(id);
+                terms_.erase(term);
             }
             if (vectors_) vectors_->remove(std::to_string(i));
             continue;
@@ -1785,13 +1815,12 @@ size_t DocumentIndex::indexFile(const std::string& path) {
     }
     removeFileLocked(file);
     for (size_t j = 0; j < fresh.size(); ++j) {
-        std::map<std::string, int> tf;
         const auto toks = tokens(fresh[j].text);
-        for (const auto& t : toks) ++tf[t];
-        for (const auto& [t, _] : tf) ++docFreq_[t];
+        auto tf = countTermsLocked(toks);
         if (vectors_) vectors_->add(std::to_string(chunks_.size()), vecs[j]);
         termFreq_.push_back(std::move(tf));
         lengths_.push_back(toks.size());
+        fresh[j].text.shrink_to_fit();
         chunks_.push_back(std::move(fresh[j]));
     }
     if (!fresh.empty()) fileChunks_[file] = fresh.size();
@@ -1839,16 +1868,21 @@ std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
     for (auto l : lengths_) avgLen += static_cast<double>(l);
     avgLen = std::max(1.0, avgLen / static_cast<double>(lengths_.size()));
     const double n = static_cast<double>(chunks_.size());
+    std::vector<Term> wanted;
+    for (const auto& t : std::set<std::string>(qt.begin(), qt.end())) {
+        if (const auto it = terms_.find(t); it != terms_.end()) wanted.push_back(it->second);
+    }
     std::vector<std::pair<double, size_t>> bm25;
     for (size_t i = 0; i < chunks_.size(); ++i) {
         if (!allowed(i)) continue;
         double s = 0;
-        for (const auto& t : std::set<std::string>(qt.begin(), qt.end())) {
-            auto tf = termFreq_[i].find(t);
-            if (tf == termFreq_[i].end()) continue;
-            const double df = static_cast<double>(docFreq_.at(t));
+        for (const Term& t : wanted) {
+            const auto tf = std::lower_bound(termFreq_[i].begin(), termFreq_[i].end(), t.id,
+                                             [](const TermCount& c, uint32_t id) { return c.term < id; });
+            if (tf == termFreq_[i].end() || tf->term != t.id) continue;
+            const double df = static_cast<double>(t.chunks);
             const double idf = std::log(1.0 + (n - df + 0.5) / (df + 0.5));
-            const double f = tf->second;
+            const double f = tf->count;
             s += idf * f * (kBm25K1 + 1) /
                  (f + kBm25K1 * (1 - kBm25B + kBm25B * static_cast<double>(lengths_[i]) / avgLen));
         }

@@ -615,6 +615,24 @@ json excerptAround(const std::string& content, int centerLine) {
 
 } // namespace
 
+namespace {
+thread_local std::function<void()>* t_folderRelease = nullptr;
+}  // namespace
+
+WorkingFolderHandoff::WorkingFolderHandoff(std::function<void()> release)
+    : release_(std::move(release)), previous_(t_folderRelease) {
+    t_folderRelease = &release_;
+}
+
+WorkingFolderHandoff::~WorkingFolderHandoff() { t_folderRelease = previous_; }
+
+void WorkingFolderHandoff::release() {
+    if (!t_folderRelease || !*t_folderRelease) return;
+    const std::function<void()> once = std::move(*t_folderRelease);
+    *t_folderRelease = nullptr;
+    once();
+}
+
 // ---------------------------------------------------------------------------
 // registerAll
 // ---------------------------------------------------------------------------
@@ -2058,7 +2076,7 @@ json FileIOTools::doFileEdit(const json& args) {
 // fileSearch
 // ---------------------------------------------------------------------------
 
-ToolInfo FileIOTools::fileSearch() {
+ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     ToolInfo info;
     info.name = "file_search";
     info.description =
@@ -2080,11 +2098,12 @@ ToolInfo FileIOTools::fileSearch() {
         {"max_results", ToolParamType::INTEGER, /*required=*/false,
          "Maximum number of results to return (default: 50)"},
     };
-    info.callback = doFileSearch;
+    info.callback = [timeLimit](const json& args) { return doFileSearch(args, timeLimit); };
     return info;
 }
 
-json FileIOTools::doFileSearch(const json& args) {
+json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeLimit) {
+    const auto deadline = std::chrono::steady_clock::now() + timeLimit;
     try {
         static constexpr size_t kMaxPatternBytes = 512;
 
@@ -2117,13 +2136,25 @@ json FileIOTools::doFileSearch(const json& args) {
             return json{{"error", "Search path is not a directory: " + searchPath}};
         }
 
+        // The walk never reads the working folder, so another chat may move it once it starts.
+        std::error_code absEc;
+        const fs::path walkDir = fs::absolute(searchDir, absEc);
+        if (absEc) {
+            return json{{"error", "Cannot resolve search path " + searchPath + ": " + absEc.message()}};
+        }
+        // Matches are shown as the path was written: "src/a.cpp" for a search of "src".
+        const auto shownPath = [&](const fs::path& entry) {
+            if (searchDir.is_absolute()) return entry.generic_u8string();
+            return (searchDir / entry.lexically_relative(walkDir)).generic_u8string();
+        };
+
         // Rules governing the root are resolved up front; each subdirectory's
         // own .gitignore is folded in as the walk reaches it. Rules are scoped
         // to their own directory, so a nested file cannot affect a sibling.
-        GitignoreMatcher ignore = GitignoreMatcher::forDirectory(searchPath);
+        GitignoreMatcher ignore = GitignoreMatcher::forDirectory(walkDir.u8string());
 
         std::error_code rootEc;
-        const fs::path root = fs::canonical(searchDir, rootEc);
+        const fs::path root = fs::canonical(walkDir, rootEc);
         if (rootEc) {
             return json{{"error", "Cannot resolve search path " + searchPath + ": " + rootEc.message()}};
         }
@@ -2147,16 +2178,22 @@ json FileIOTools::doFileSearch(const json& args) {
         int credentialSkipped = 0;
         int tooLargeSkipped = 0;
         bool stopped = false;
+        bool outOfTime = false;
+        const auto ended = [&] {
+            if (!stopped && !outOfTime) {
+                stopped = CommandCancelScope::requested();
+                outOfTime = !stopped && std::chrono::steady_clock::now() >= deadline;
+            }
+            return stopped || outOfTime;
+        };
         // getline reads a file with no line breaks into one string.
         constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
 
+        WorkingFolderHandoff::release();
         std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(searchDir, fs::directory_options::skip_permission_denied, ec);
+        for (auto it = fs::recursive_directory_iterator(walkDir, fs::directory_options::skip_permission_denied, ec);
              it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (stopped || CommandCancelScope::requested()) {
-                stopped = true;
-                break;
-            }
+            if (ended()) break;
             if (ec) {
                 ec.clear();
                 continue;
@@ -2238,15 +2275,12 @@ json FileIOTools::doFileSearch(const json& args) {
                 int lineNum = 0;
                 while (std::getline(file, line)) {
                     ++lineNum;
-                    if (lineNum % 4096 == 0 && CommandCancelScope::requested()) {
-                        stopped = true;
-                        break;
-                    }
+                    if (lineNum % 4096 == 0 && ended()) break;
                     if (line.find(contentPattern) != std::string::npos) {
                         ++total;
                         if (static_cast<int>(matches.size()) < maxResults) {
                             json match;
-                            match["path"] = entryPath.generic_u8string();
+                            match["path"] = shownPath(entryPath);
                             match["line"] = lineNum;
                             // Trim context to reasonable length
                             std::string context = line;
@@ -2263,7 +2297,7 @@ json FileIOTools::doFileSearch(const json& args) {
                 ++total;
                 if (static_cast<int>(matches.size()) < maxResults) {
                     json match;
-                    match["path"] = entryPath.generic_u8string();
+                    match["path"] = shownPath(entryPath);
                     matches.push_back(std::move(match));
                 }
             }
@@ -2279,6 +2313,12 @@ json FileIOTools::doFileSearch(const json& args) {
         if (stopped) {
             result["incomplete"] = true;
             result["note"] = "The search was stopped before it finished, so there may be more matches.";
+        } else if (outOfTime) {
+            result["incomplete"] = true;
+            result["note"] = "The search reached its " +
+                             std::to_string(std::chrono::duration_cast<std::chrono::seconds>(timeLimit).count()) +
+                             "-second time limit before every folder was read, so there may be more matches. "
+                             "Search a smaller folder with path.";
         }
         return result;
     } catch (const std::exception& e) {

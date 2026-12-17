@@ -442,6 +442,27 @@ class LemonadeClients:
             "idle_timeout_error": self._timeout_error,
         }
 
+    def unused_seconds(self, limit: Optional[float] = None) -> Optional[float]:
+        """Seconds with no client and no request, or None while a client is
+        connected. A program that never leased still shows up as requests.
+
+        Once the answer would reach *limit*, the server is read again first: a
+        request that landed since the last sweep counts.
+        """
+        unused = self._unused()
+        if unused is None or limit is None or unused < limit:
+            return unused
+        self._observe()
+        return self._unused()
+
+    def _unused(self) -> Optional[float]:
+        with self._lock:
+            if self._empty_since is None:
+                return None
+            return self._clock() - max(
+                self._empty_since, self._active_at or self._empty_since
+            )
+
     # -- the two rules -----------------------------------------------------
 
     def _users(self) -> List[_Client]:

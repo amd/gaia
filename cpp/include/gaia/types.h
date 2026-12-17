@@ -46,6 +46,10 @@ using json = nlohmann::json;
 /// the caller to supply an explicit mimeType.
 GAIA_API std::string detectImageMimeType(const std::uint8_t* data, std::size_t size);
 
+/// Why a FastFlowLM (NPU) model can't be sent an image of this MIME type, or "".
+/// FastFlowLM 1.0.15 takes PNG, JPEG and WebP only.
+GAIA_API std::string npuImageRefusal(const std::string& modelId, const std::string& mimeType);
+
 /// A single piece of message content — either text or a base64 data-URI image.
 struct ContentPart {
     enum class Kind { TEXT, IMAGE_URL };

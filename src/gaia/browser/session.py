@@ -230,6 +230,35 @@ def load(url: str) -> Optional[Dict[str, Any]]:
     return json.loads(plaintext.decode("utf-8"))
 
 
+def merge_states(
+    live: Dict[str, Any], saved: Dict[str, Any], url: str
+) -> Dict[str, Any]:
+    """``live``, the open browser's state, with ``url``'s ``saved`` sign-in added.
+
+    Where both hold the same cookie or storage, the saved one wins on ``url``'s
+    own site and the live one everywhere else, so no other site is signed out.
+    """
+    host = urlparse(origin_of(url)).hostname or ""
+
+    def own(domain: str) -> bool:
+        domain = domain.lstrip(".").lower()
+        return host == domain or host.endswith("." + domain)
+
+    cookies = {_cookie_key(c): c for c in saved.get("cookies") or []}
+    origins = {o["origin"]: o for o in saved.get("origins") or []}
+    for c in live.get("cookies") or []:
+        if _cookie_key(c) not in cookies or not own(c["domain"]):
+            cookies[_cookie_key(c)] = c
+    for o in live.get("origins") or []:
+        if o["origin"] not in origins or not own(urlparse(o["origin"]).hostname or ""):
+            origins[o["origin"]] = o
+    return {"cookies": list(cookies.values()), "origins": list(origins.values())}
+
+
+def _cookie_key(cookie: Dict[str, Any]) -> tuple:
+    return tuple(cookie.get(k) for k in ("name", "domain", "path", "partitionKey"))
+
+
 def has_saved(url: str) -> bool:
     """Whether a sign-in is saved for ``url``'s origin. Decrypts and creates nothing."""
     origin = origin_of(url)

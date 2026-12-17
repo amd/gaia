@@ -198,6 +198,12 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_LEARNING_IDLE_SECONDS": EnvVar(
         "`60`", "Daemon sidecar: quiet seconds before a skill-learning review starts"
     ),
+    "GAIA_MCP_IDLE_SECONDS": EnvVar(
+        "`900`",
+        "Daemon sidecar: seconds a chat goes unused before the MCP servers it started "
+        "on this PC stop. The next call to one starts it again. The Python agent "
+        "reads it too",
+    ),
     "GAIA_LEMONADE_EMBEDDED": EnvVar(
         "-",
         "`1` marks `LEMONADE_BASE_URL` and `LEMONADE_API_KEY` as GAIA's own export, so "

@@ -248,6 +248,24 @@ TEST(GaiaAgentTest, ThePromptAsksForRequestedFilesToBeCheckedBeforeAnswering) {
         << prompt;
 }
 
+// A link the user gives is opened with web_fetch, not looked for on disk or curled (#10843).
+TEST(GaiaAgentTest, ThePromptOpensAGivenLinkWithWebFetchFirst) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    const std::string prompt = agent.systemPrompt();
+    const std::string rule = "If the request gives a web link, open it with web_fetch first";
+    const size_t at = prompt.find(rule);
+    ASSERT_NE(at, std::string::npos) << prompt;
+    EXPECT_LT(at, prompt.find("\n2. Use tools")) << "the rule belongs in step 1, before the file steps run";
+    EXPECT_NE(prompt.find("fetch it with curl or another shell command"), std::string::npos);
+
+    GaiaAgent offline(cfgFor(mock), optionsFor(w));
+    EXPECT_EQ(offline.systemPrompt().find(rule), std::string::npos) << "no web_fetch, no rule naming it";
+}
+
 TEST(GaiaAgentTest, ThePromptSaysWhereTheSessionIsProcessed) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -861,6 +879,7 @@ TEST(GaiaAgentTest, AnalyzeImageSendsTheImageToTheModel) {
     }
     EXPECT_TRUE(hasImage);
     EXPECT_FALSE(body.contains("chat_template_kwargs")) << "Gemma has no thinking switch";
+    EXPECT_FALSE(body.contains("reasoning_effort")) << "only Venice models get thinking turned off";
 
     json outside = agent.toolRegistry().executeTool(
         "analyze_image", json{{"path", "/etc/hostname"}, {"question", "?"}});
@@ -920,6 +939,26 @@ TEST(GaiaAgentTest, AnalyzeImageSendsTheVisionModelsOwnThinkingChoice) {
             EXPECT_EQ(body["chat_template_kwargs"], c.want) << label;
         }
     }
+}
+
+TEST(GaiaAgentTest, AnalyzeImageTurnsThinkingOffOnAVeniceModel) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.setModelsList(
+        R"({"data":[{"id":"venice.deepseek-fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat","vision"]}]})");
+    mock.pushResponse(answer("A pixel."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "venice.deepseek-fast";
+    GaiaAgent::Options o = optionsFor(w);
+    o.visionModel = "venice.deepseek-fast";
+    GaiaAgent agent(cfg, o);
+    json r = agent.toolRegistry().executeTool(
+        "analyze_image", json{{"path", (w.path / "dot.png").string()}, {"question", "What is this?"}});
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    const json body = json::parse(mock.receivedBodies().back());
+    EXPECT_EQ(body.value("reasoning_effort", ""), "none") << body.dump();
+    EXPECT_FALSE(body.contains("chat_template_kwargs"));
 }
 
 TEST(GaiaAgentTest, ClaimingTestsRanWithoutRunningThemIsSentBack) {
@@ -2832,6 +2871,25 @@ TEST(GaiaAgentTest, TheFilesARequestAsksToBeWrittenAreFound) {
     EXPECT_TRUE(GaiaAgent::requestedOutputs("fix the bug in app.py").empty());
     EXPECT_TRUE(GaiaAgent::requestedOutputs("which region had the highest revenue in sales.csv?").empty());
     EXPECT_TRUE(GaiaAgent::requestedOutputs("Don't run any tools yet. Plan how to create fib.py.").empty());
+}
+
+// MSVC's std::regex up to VS 2022 matches ^ and $ at every line, not only at the ends of the text.
+TEST(GaiaAgentTest, AQuestionOrCommandOnALaterLineDoesNotSpeakForTheWholeRequest) {
+    using V = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::requestedOutputs("create fib.py with the 20th number\nhow long is it?"), V{"fib.py"});
+    EXPECT_EQ(GaiaAgent::requestedOutputs("can I save it as out.csv?\ncreate fib.py"), (V{"out.csv", "fib.py"}));
+    EXPECT_EQ(GaiaAgent::liveLookup("check the weather in seattle\nexplain it briefly", {}),
+              GaiaAgent::LiveLookup::None);
+    EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile("What else reads this file?\nSure looks odd."));
+    EXPECT_FALSE(GaiaAgent::asksForNoAction("The free tier covers the basic\nplan only. Fix the pricing page."));
+    EXPECT_TRUE(GaiaAgent::asksForNoAction("Plan only. Cover the pricing page."));
+    EXPECT_FALSE(GaiaAgent::asksForNoAction("Plan only. Then create it."));
+}
+
+TEST(GaiaAgentTest, AScriptThatEndsByPrintingStillRanItsTests) {
+    const std::vector<GaiaAgent::CallSeen> ran = {
+        shellRun("bash -c \"pytest -q\necho done\"", 0, "4 passed in 0.10s\ndone")};
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("All tests pass.", ran));
 }
 
 TEST(GaiaAgentTest, ARequestedFileThatWasNeverWrittenIsSentBack) {
@@ -6553,6 +6611,29 @@ TEST(GaiaAgentScratchDir, PrivateScratchWorksWhileSharedTmpStaysRefused) {
         agent.toolRegistry().executeTool("file_write", json{{"path", canary.u8string()}, {"content", "canary"}});
     EXPECT_TRUE(refused.contains("error")) << refused.dump();
     EXPECT_FALSE(fs::exists(canary));
+}
+
+TEST(GaiaAgentScratchDir, ScratchFolderGoesWhenTheLastChatOnTheProjectEnds) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto first = std::make_unique<GaiaAgent>(cfgFor(mock), optionsFor(w));
+    auto second = std::make_unique<GaiaAgent>(cfgFor(mock), optionsFor(w));
+    ASSERT_FALSE(first->scratchDir().empty());
+    ASSERT_EQ(second->scratchDir(), first->scratchDir());
+    const fs::path scratch = fs::u8path(first->scratchDir());
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{scratch};
+    std::ofstream(scratch / "draft.txt") << "x";
+
+    first.reset();
+    EXPECT_TRUE(fs::exists(scratch / "draft.txt"));
+    second.reset();
+    EXPECT_FALSE(fs::exists(scratch));
 }
 
 TEST(GaiaAgentScratchDir, NoFolderChatGetsNoScratchAndRefusesTmp) {
