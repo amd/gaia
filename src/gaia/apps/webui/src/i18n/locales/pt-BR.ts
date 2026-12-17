@@ -533,8 +533,6 @@ const messages: Messages = {
     'msg.cutOff.ranCommands': 'O que os comandos dela iniciaram pode ainda estar em execução. Continuar retoma do que ela já fez, e Tentar novamente começa do zero.',
     'request.gaiaUnreachable': 'Não é possível acessar o GAIA agora.',
     'turnChanges.loadError': 'Não foi possível verificar as alterações de arquivos desta etapa: {error}',
-    'turnChanges.nativeNoUndo': 'Desfazer não está disponível no Rápido e leve: ele ainda não registra alterações de arquivos. A versão Completa registra.',
-    'turnChanges.nativeNoUndoShort': 'Sem desfazer no Rápido e leve',
     'turnChanges.label': 'Alterações de arquivos desta etapa',
     'turnChanges.changed.one': '{n} arquivo alterado',
     'turnChanges.changed.other': '{n} arquivos alterados',
