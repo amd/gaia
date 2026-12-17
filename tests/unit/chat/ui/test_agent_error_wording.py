@@ -72,7 +72,7 @@ def test_the_rc8_bubble_text_is_now_a_sentence():
         )
     )
     said = plain_error(exc)
-    assert said.startswith("the model server closed the connection before it answered")
+    assert said == "the connection was closed before an answer came"
     assert not looks_like_raw_exception(said)
 
 
@@ -83,11 +83,11 @@ def test_a_timeout_and_a_generic_request_failure_are_plain_too():
                 "HTTPConnectionPool(host=x): Read timed out."
             )
         )
-        == "the model server did not answer in time"
+        == "the request timed out"
     )
     assert (
         plain_error(requests.exceptions.InvalidURL("No host supplied"))
-        == "the request to the model server failed"
+        == "the request failed"
     )
 
 
@@ -145,12 +145,26 @@ def test_a_repr_only_exception_is_described_by_kind_and_logged(caplog):
     assert "KeyError" in caplog.text
 
 
-def test_a_stopped_server_says_it_could_not_be_reached_and_what_to_do():
-    refused = requests.exceptions.ConnectionError(
+def _refused():
+    return requests.exceptions.ConnectionError(
         "HTTPConnectionPool(host='127.0.0.1', port=13305): Max retries exceeded "
         "(Caused by NewConnectionError('Connection refused'))"
     )
-    said = plain_error(refused)
-    assert said.startswith("the model server could not be reached")
-    assert "running" in said and "again" in said
+
+
+def test_a_refused_connection_is_told_apart_from_a_dropped_one():
+    said = plain_error(_refused())
+    assert said == "the connection was refused"
     assert not looks_like_raw_exception(said)
+
+
+def test_a_sidecar_bubble_names_the_agent_not_the_model_server_and_advises_once():
+    """The formatter stays neutral about which process failed: the emit says that."""
+    from gaia.ui.sidecar.profiles import GAIA_PROFILE
+    from gaia.ui.sidecar.relay import _full_access_error
+
+    bubble = _full_access_error(GAIA_PROFILE, True, _refused())["content"]
+    assert "model server" not in bubble.lower()
+    assert "agent" in bubble and "the connection was refused" in bubble
+    assert bubble.lower().count("send the message again") == 1
+    assert not looks_like_raw_exception(bubble)

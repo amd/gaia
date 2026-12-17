@@ -47,20 +47,15 @@ def plain_error(exc: BaseException) -> str:
     except ImportError:  # pragma: no cover - requests is a core dependency
         requests = None  # type: ignore[assignment]
     if requests is not None:
+        # Neutral about which process was called: the emit names it, and says what to do.
         if isinstance(exc, requests.exceptions.Timeout):
-            return "the model server did not answer in time"
+            return "the request timed out"
         if isinstance(exc, requests.exceptions.ConnectionError):
             if _was_dropped(exc):
-                return (
-                    "the model server closed the connection before it answered; "
-                    "it may be busy or restarting"
-                )
-            return (
-                "the model server could not be reached; check that it is running, "
-                "then send the message again"
-            )
+                return "the connection was closed before an answer came"
+            return "the connection was refused"
         if isinstance(exc, requests.exceptions.RequestException):
-            return "the request to the model server failed"
+            return "the request failed"
 
     text = str(exc).strip()
     if text and not looks_like_raw_exception(text):
