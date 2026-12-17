@@ -2631,7 +2631,7 @@ std::string clippedArgs(const json& args) {
 
 namespace {
 // A tool's own deadline cut to the time left, less the room kept for the closing answer. Only the
-// tools whose units are known: bash_execute's timeout_ms (default 30 s), and wait_for_condition's
+// tools whose units are known: bash_execute's timeout_ms (default 120 s), and wait_for_condition's
 // and index_codebase's timeout in seconds (default 120 s each). A default counts as given, so a
 // tool left at its default can't run past the limit either. Any other tool's arguments are untouched.
 json withinTimeLimit(const std::string& tool, const json& args,
@@ -2659,7 +2659,7 @@ json withinTimeLimit(const std::string& tool, const json& args,
     };
     json out = args;
     if (shell) {
-        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(30000));
+        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(120000));
         if (given && *given > leftSec * 1000) out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
     } else {
         const auto given = seconds(out.contains("timeout") ? out["timeout"] : json(120));

@@ -2283,8 +2283,11 @@ private:
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 GaiaAgent* liveAgent = s->agent.get();
                 liveAgent->setToolRunner([this, s, run](const ToolInfo* tool, const std::function<json()>& runTool) -> json {
-                    if (!tool || !tool->enabled || !tool->usesWorkingFolder) return runTool();
-                    if (holdingFolder) return runTool();  // a tool another tool runs
+                    if (!tool || !tool->enabled || !tool->usesWorkingFolder || holdingFolder) {
+                        // Only the call that took the folder may give it back, not a tool it runs.
+                        const WorkingFolderHandoff keep(nullptr);
+                        return runTool();
+                    }
                     std::unique_lock<std::timed_mutex> lock(folderMu_, std::defer_lock);
                     if (!takeFolder(*run, lock)) throw std::runtime_error("stopped before the tool ran");
                     struct Release {
@@ -2305,6 +2308,12 @@ private:
                                                      " as the working folder: " + ec.message());
                         }
                     }
+                    // A long file_search gives the folder back once its paths are absolute.
+                    const WorkingFolderHandoff handoff([&lock, s] {
+                        s->turnLock = nullptr;
+                        holdingFolder = false;
+                        lock.unlock();
+                    });
                     return runTool();
                 });
                 // Chats on one model reply side by side; a chat on another model waits for them to finish.

@@ -483,6 +483,12 @@ DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 # gaia.llm.model_fit says it fits, and records the pick as ``default_model``.
 LARGE_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-GGUF"
 
+# The same Qwen4 compiled for Loom, AMD's HRX runtime: the pick above the GGUF
+# build where Lemonade runs Loom (Strix Halo and Radeon gfx120X) and the ~49 GB
+# it holds fits beside other apps, which takes a 128 GB Strix Halo. Lemonade
+# 2026.50.10 is the first to serve it.
+LOOM_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-Loom"
+
 # The large default before Qwen4: out of the ladder, still offered as an
 # option. `gaia init` moves a saved ``default_model`` of it to Qwen4 once, where
 # Qwen4 is the pick (``gaia.installer.init_command._retired_default_upgrade``).
@@ -516,6 +522,10 @@ FLASH_OPTION_MODEL_NAME = "user.Qwen3.8-Flash-Next-GGUF"
 # that RAM (``model_fit.npu_capacity``). Qwen3.6's FLM build was too slow per
 # agent turn to ship.
 NPU_DEFAULT_MODEL_NAME = "gemma4-it-e4b-FLM"
+
+# Qwen4 built for the NPU, in FastFlowLM 1.0.15 (Lemonade 2026.51.5). An option
+# beside Gemma, never the NPU pick: no agent evals have run on it yet.
+NPU_LARGE_MODEL_NAME = "qwen4-35b-a3b-FLM"
 
 # Meta's agent-tuned 30B: dense, so it decodes slower than a 3B-active MoE such
 # as Qwen4 on Strix Halo, but needs ~24 GB where Qwen4 needs ~42. A Lemonade built-in
@@ -575,12 +585,14 @@ VISION_CHAT_MODELS = frozenset(
     {
         DEFAULT_MODEL_NAME,
         LARGE_DEFAULT_MODEL_NAME,
+        LOOM_DEFAULT_MODEL_NAME,
         RETIRED_LARGE_DEFAULT_MODEL_NAME,
         FLASH_OPTION_MODEL_NAME,
         MUSE_GLIMMER_MODEL_NAME,
         SMALL_DEFAULT_MODEL_NAME,
         TINY_DEFAULT_MODEL_NAME,
         NPU_DEFAULT_MODEL_NAME,
+        NPU_LARGE_MODEL_NAME,
     }
 )
 
@@ -715,6 +727,7 @@ def downloaded_vision_model(
         for name in (
             DEFAULT_MODEL_NAME,
             LARGE_DEFAULT_MODEL_NAME,
+            LOOM_DEFAULT_MODEL_NAME,
             RETIRED_LARGE_DEFAULT_MODEL_NAME,
             FLASH_OPTION_MODEL_NAME,
             MUSE_GLIMMER_MODEL_NAME,
@@ -1560,8 +1573,8 @@ def _footprint_gb(requirement: "ModelRequirement", ctx: int) -> float:
     from gaia.llm.model_fit import kv_cache_gb, required_memory_gb
 
     return required_memory_gb(
-        requirement.size_gb or 0.0,
-        kv_cache_gb(requirement.kv_bytes_per_token, ctx),
+        requirement.loaded_gb or 0.0,
+        kv_cache_gb(requirement.kv_bytes_per_token, ctx) + requirement.engine_extra_gb,
     )
 
 
@@ -1618,8 +1631,9 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
         return None
     free = _with_own_memory(free, resident, requirement)
     return check_free_memory(
-        requirement.size_gb or 0.0,
-        kv_cache_gb(requirement.kv_bytes_per_token, window),
+        requirement.loaded_gb or 0.0,
+        kv_cache_gb(requirement.kv_bytes_per_token, window)
+        + requirement.engine_extra_gb,
         free.limit_gb,
     )
 
@@ -1778,9 +1792,9 @@ def fit_ctx_to_free_memory(
                 and not _model_ids_match(co.model_id, requirement.model_id)
                 and not any(_model_ids_match(n, co.model_id) for n in resident)
             ):
-                reserve += required_memory_gb(co.size_gb)
+                reserve += required_memory_gb(co.size_gb, co.engine_extra_gb)
         fitted = context_for_free_memory(
-            size_gb=requirement.size_gb,
+            size_gb=requirement.loaded_gb,
             kv_bytes_per_token=requirement.kv_bytes_per_token,
             ctx=ctx,
             free_gb=free.free_gb,
@@ -1861,19 +1875,24 @@ def co_resident_reserve_gb(_capacity) -> float:
     for model_id in CO_RESIDENT_MODELS:
         mr = find_model_requirement(model_id)
         if mr is not None and mr.size_gb:
-            total += required_memory_gb(mr.size_gb)
+            total += required_memory_gb(mr.size_gb, mr.engine_extra_gb)
     return total
 
 
 def kv_cache_for(requirement: "ModelRequirement", capacity) -> float:
-    """KV cache, in GB, at the window *requirement*'s model loads with here.
+    """KV cache, in GB, at the window *requirement*'s model loads with here,
+    plus what its engine holds beyond that (``engine_extra_gb``).
 
     What the fit check charges, so a model is judged at the window it gets.
     """
     from gaia.llm.model_fit import kv_cache_gb
 
-    return kv_cache_gb(
-        requirement.kv_bytes_per_token, context_for_capacity(requirement, capacity)
+    return (
+        kv_cache_gb(
+            requirement.kv_bytes_per_token,
+            context_for_capacity(requirement, capacity),
+        )
+        + requirement.engine_extra_gb
     )
 
 
@@ -2332,6 +2351,9 @@ class ModelRequirement:
     # Download size in GB, vision projector included, for the fit check and
     # memory sizing (gaia.llm.model_fit).
     size_gb: Optional[float] = None
+    # RAM the loaded model holds, where it is less than the download (part of
+    # the model is read from disk). Unset: ``size_gb``.
+    ram_gb: Optional[float] = None
     # The model's native context. With ``kv_bytes_per_token`` and ``size_gb``
     # it makes the window grow from ``min_ctx_size`` toward this as memory
     # allows (``context_for_capacity``). None keeps the window at the floor.
@@ -2360,6 +2382,18 @@ class ModelRequirement:
     # A capability of the model, not the device: Gemma gets "compact" on the
     # GPU and the NPU alike.
     feature_tier: str = "full"
+
+    @property
+    def engine_extra_gb(self) -> float:
+        """Memory the engine holds beyond the weights and window (Loom's runtime)."""
+        from gaia.llm.model_fit import runtime_extra_gb
+
+        return runtime_extra_gb(self.recipe, self.size_gb or 0.0)
+
+    @property
+    def loaded_gb(self) -> Optional[float]:
+        """Memory the weights hold once loaded, for the free-memory checks."""
+        return self.ram_gb or self.size_gb
 
     @property
     def scales_with_memory(self) -> bool:
@@ -2571,6 +2605,23 @@ MODELS = {
         # 1.7 GB at 64K, 6.7 GB at 256K.
         kv_bytes_per_token=25600,
     ),
+    # --- Qwen4 35B A3B on Loom: the default where Loom runs and it fits ---
+    # The same model as above, compiled for Loom and pulled by name. Its bundle
+    # fixes the window (1M) and Loom sizes its own cache: Lemonade ignores the
+    # ctx_size GAIA sends, and the fit check charges Loom's runtime instead
+    # (model_fit.runtime_extra_gb).
+    "qwen4-35b-a3b-loom": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=LOOM_DEFAULT_MODEL_NAME,
+        display_name="Qwen4 35B A3B on Loom (Multimodal)",
+        min_ctx_size=GPU_CTX_SIZE,
+        tool_calling=True,
+        thinking=True,
+        thinking_levels=("low", "high", "xhigh"),
+        recipe="loom",
+        # As Lemonade lists it.
+        size_gb=38.2,
+    ),
     # --- Qwen3.6 35B A3B: the retired large default, never picked now ---
     # 35B MoE (3B active), a Lemonade built-in on llama.cpp (UD-Q4_K_XL +
     # vision projector), so it is pulled by name. The "-MTP" variant is left
@@ -2706,6 +2757,23 @@ MODELS = {
         vision=True,
         size_gb=9.1,
         feature_tier="compact",
+    ),
+    # --- Qwen4 35B A3B on the NPU (FastFlowLM build, a Lemonade built-in) ---
+    # 45 GB on disk: FastFlowLM loads about 25 GB and reads a 22 GB token table
+    # from disk. Offering it by the 45 keeps it to the 64 GB PCs FastFlowLM asks for.
+    "qwen4-35b-a3b-npu": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=NPU_LARGE_MODEL_NAME,
+        display_name="Qwen4 35B A3B NPU",
+        min_ctx_size=GPU_CTX_SIZE,
+        max_ctx_size=131072,
+        kv_bytes_per_token=25600,
+        tool_calling=True,
+        vision=True,
+        reasoning=True,
+        thinking=True,
+        size_gb=45.0,
+        ram_gb=25.0,
     ),
     # --- Legacy Qwen models: kept so existing pinned sessions/configs don't break ---
     "qwen3.5-35b": ModelRequirement(
@@ -2965,6 +3033,7 @@ MODEL_SAMPLING_PROFILES: Dict[str, CardSampling] = {
         },
     ),
     LARGE_DEFAULT_MODEL_NAME: _QWEN4_35B_A3B,
+    LOOM_DEFAULT_MODEL_NAME: _QWEN4_35B_A3B,
     # The MTP build is the same weights plus a speculative-decoding head.
     "Qwen3.6-35B-A3B-GGUF": _QWEN3_6_35B_A3B,
     "Qwen3.6-35B-A3B-MTP-GGUF": _QWEN3_6_35B_A3B,
@@ -3328,7 +3397,10 @@ def lemonade_server_version(client: "LemonadeClient") -> Optional[str]:
 
 #: The oldest Lemonade that can download and load each ladder model it names.
 #: An older server is not offered it, so setup never fails at the download.
-MIN_LEMONADE_FOR_MODEL = {LARGE_DEFAULT_MODEL_NAME: "2026.50.3"}
+MIN_LEMONADE_FOR_MODEL = {
+    LARGE_DEFAULT_MODEL_NAME: "2026.50.3",
+    LOOM_DEFAULT_MODEL_NAME: "2026.50.10",
+}
 
 
 def lemonade_too_old_for(client, model_id: str) -> Optional[str]:
@@ -3355,6 +3427,7 @@ def lemonade_too_old_for(client, model_id: str) -> Optional[str]:
 
 #: Largest-first default chat models; the last is the floor every machine gets.
 DEFAULT_MODEL_LADDER = (
+    LOOM_DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
     DEFAULT_MODEL_NAME,
     SMALL_DEFAULT_MODEL_NAME,
@@ -3364,6 +3437,13 @@ DEFAULT_MODEL_LADDER = (
 #: NPU chat models the pickers offer. Only models whose agent evals ran on the
 #: NPU belong here.
 NPU_MODEL_LADDER = (NPU_DEFAULT_MODEL_NAME,)
+
+#: NPU chat models offered beside the ladder, labelled Untested until their
+#: evals run. Never picked for the user, and offered only once Lemonade lists them.
+NPU_OPTIONAL_CHAT_MODELS = (NPU_LARGE_MODEL_NAME,)
+
+#: Every NPU chat model the pickers may offer, the pick first.
+NPU_OFFERED_MODELS = (*NPU_MODEL_LADDER, *NPU_OPTIONAL_CHAT_MODELS)
 
 #: Models GAIA's evals cover; setup labels every other chat or vision model Untested.
 VERIFIED_MODELS = frozenset(
@@ -3428,9 +3508,12 @@ def npu_runtime_not_ready(backend: Dict[str, Any]) -> str:
     )
 
 
-def optional_chat_models_that_fit(capacity: Any) -> List[str]:
+def optional_chat_models_that_fit(
+    capacity: Any, listed: Optional[Iterable[str]] = None
+) -> List[str]:
     """``OPTIONAL_CHAT_MODELS`` that fit *capacity*, KV cache at their floor
-    included, then the NPU models that fit its NPU memory."""
+    included, then the NPU models that fit its NPU memory. *listed* is the ids
+    Lemonade lists (:func:`npu_chat_models_that_fit`)."""
     from gaia.llm.model_fit import check_fit, kv_cache_gb
 
     out = []
@@ -3439,12 +3522,18 @@ def optional_chat_models_that_fit(capacity: Any) -> List[str]:
         kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, capacity, kv).fits:
             out.append(model_id)
-    return out + npu_chat_models_that_fit(capacity)
+    return out + npu_chat_models_that_fit(capacity, listed)
 
 
-def npu_chat_models_that_fit(capacity: Any) -> List[str]:
-    """``NPU_MODEL_LADDER`` models this PC's NPU memory holds, KV cache at their
-    floor included; none without an NPU, or one not set up to run them yet."""
+def npu_chat_models_that_fit(
+    capacity: Any, listed: Optional[Iterable[str]] = None
+) -> List[str]:
+    """``NPU_OFFERED_MODELS`` this PC's NPU memory holds, KV cache at their
+    floor included; none without an NPU, or one not set up to run them yet.
+
+    An optional one needs its id in *listed*, the ids Lemonade lists: an older
+    Lemonade cannot pull it. A ladder model is offered unlisted, since its
+    download installs the NPU backend that lists it."""
     from gaia.llm.model_fit import (
         check_fit,
         kv_cache_gb,
@@ -3455,8 +3544,13 @@ def npu_chat_models_that_fit(capacity: Any) -> List[str]:
     npu = npu_capacity(capacity)
     if npu is None or npu_not_ready_reason(npu):
         return []
+    listed = list(listed or ())
     out = []
-    for model_id in NPU_MODEL_LADDER:
+    for model_id in NPU_OFFERED_MODELS:
+        if model_id in NPU_OPTIONAL_CHAT_MODELS and not any(
+            _model_ids_match(model_id, m) for m in listed
+        ):
+            continue
         mr = find_model_requirement(model_id)
         kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, npu, kv).fits:
@@ -3548,6 +3642,39 @@ def free_memory_shortfall(client, requirement, capacity) -> Optional[str]:
     )
 
 
+def _engine_unavailable_for(client, requirement) -> Optional[str]:
+    """Why this PC can't run *requirement*'s engine, for a ladder model off llama.cpp.
+
+    Lemonade's ``/system-info`` says which GPUs each engine runs on; Loom's
+    lists Strix Halo and Radeon gfx120X only. A default needs a backend
+    Lemonade reports as usable here, not merely none reported as unusable.
+    """
+    from gaia.llm.model_device import recipe_unavailable_reason
+    from gaia.llm.model_server_info import _USABLE_STATES
+
+    recipe = requirement.recipe if requirement else None
+    if recipe in (None, "llamacpp"):
+        return None
+    if client is None:
+        return f"Lemonade has not said whether this PC runs {recipe} models"
+    try:
+        info = client.get_system_info()
+    except LemonadeClientError as e:
+        return f"Lemonade did not say whether this PC runs {recipe} models: {e}"
+    reason = recipe_unavailable_reason(recipe, info)
+    if reason:
+        return reason
+    recipes = info.get("recipes") if isinstance(info, dict) else None
+    entry = recipes.get(recipe) if isinstance(recipes, dict) else None
+    backends = entry.get("backends") if isinstance(entry, dict) else None
+    if isinstance(backends, dict) and any(
+        isinstance(b, dict) and b.get("state") in _USABLE_STATES
+        for b in backends.values()
+    ):
+        return None
+    return f"this Lemonade reports no {recipe} backend for this PC"
+
+
 def ladder_verdict(
     client, model_id: str, capacity, judge_free_memory: bool = True
 ) -> Tuple[Optional[bool], Optional[str]]:
@@ -3570,6 +3697,9 @@ def ladder_verdict(
     too_old = lemonade_too_old_for(client, model_id)
     if too_old:
         return False, too_old
+    engine = _engine_unavailable_for(client, mr)
+    if engine:
+        return False, engine
     if above_gemma(model_id) and not capacity.on_gpu:
         # A product rule, not a fit rule: a CPU-only PC could hold it in RAM
         # but runs it too slowly to be the default.
@@ -11015,7 +11145,7 @@ class LemonadeClient:
         call_ledger.note_memory_check(
             model_name,
             window=window,
-            size_gb=requirement.size_gb,
+            size_gb=requirement.loaded_gb,
             fits=None if verdict is None else verdict.fits,
             reason=None if verdict is None else verdict.reason,
         )

@@ -34,8 +34,8 @@ _FIREWORKS_PATH = "accounts/fireworks/models/"
 #: The models developer mode runs on, by Fireworks name. A model joins this
 #: list when it passes the ``gaia-fixes`` eval; the terminal UI's gate.go
 #: carries the same names.
-DEVELOPER_MODELS = frozenset({"deepseek-v4p1-flash", "deepseek-v4-pro-0813"})
-#: What the apps offer to switch to; the top pick in ``recommended_models``.
+DEVELOPER_MODELS = frozenset({"deepseek-v4p1-flash"})
+#: What the apps offer to switch to for developer mode, not the Cloud default.
 RECOMMENDED_MODEL = "fireworks.deepseek-v4p1-flash"
 REQUIRED_MODEL_LABEL = "DeepSeek on Fireworks"
 

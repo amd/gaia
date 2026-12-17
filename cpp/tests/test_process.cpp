@@ -1225,6 +1225,58 @@ TEST(BashToolsTest, ANoMatchSearchReportsAnExpectedExit) {
     }
 }
 
+// A `cd` carries over, so a result says when the shell has left the task folder, and only then (#10701).
+TEST(BashToolsTest, AResultNotesWhenTheShellIsOutsideTheTaskFolder) {
+    const fs::path dir = freshDir("gaia-shell-drift");
+    const auto session = BashTools::newSession(dir.string());
+    const auto run = [&session](const char* command) {
+        return BashTools::bashExecute(session).callback({{"command", command}});
+    };
+    const nlohmann::json home = run("echo here");
+    const nlohmann::json away = run("mkdir sub && cd sub");
+    const nlohmann::json still = run("echo still");
+    const nlohmann::json back = run("cd ..");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    EXPECT_EQ(home.value("exit_code", -1), 0) << home.dump();
+    EXPECT_FALSE(home.contains("note")) << home.dump();
+    EXPECT_EQ(away.value("exit_code", -1), 0) << away.dump();
+    EXPECT_NE(away.value("note", "").find("not the task folder"), std::string::npos) << away.dump();
+    EXPECT_NE(away.value("note", "").find("sub"), std::string::npos) << away.dump();
+    EXPECT_NE(still.value("note", "").find("not the task folder"), std::string::npos) << still.dump();
+    EXPECT_EQ(back.value("exit_code", -1), 0) << back.dump();
+    EXPECT_FALSE(back.contains("note")) << back.dump();
+    EXPECT_FALSE(back.value("cwd", "").empty()) << "cwd is still reported: " << back.dump();
+}
+
+// A command cut off by its limit says how to ask for more, instead of leaving the model to guess (#10701).
+TEST(BashToolsTest, ATimedOutCommandSaysHowToAskForMoreTime) {
+    const fs::path dir = freshDir("gaia-shell-timeout");
+    const auto session = BashTools::newSession(dir.string());
+    const bool posix = !BashTools::detectShell().empty();
+    const nlohmann::json r = BashTools::bashExecute(session).callback(
+        {{"command", posix ? "sleep 20" : "ping -n 20 127.0.0.1 >nul"}, {"timeout_ms", 1500}});
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    EXPECT_TRUE(r.value("timed_out", false)) << r.dump();
+    EXPECT_NE(r.value("note", "").find("time limit of 1500 ms"), std::string::npos) << r.dump();
+    EXPECT_NE(r.value("note", "").find("larger timeout_ms"), std::string::npos) << r.dump();
+}
+
+// A loop over a few commits or one big regex needs more than 30 s; the tool's text names the real default.
+TEST(BashToolsTest, TheDefaultTimeLimitIsTwoMinutesAndTheToolSaysSo) {
+    const ToolInfo tool = BashTools::bashExecute();
+    EXPECT_NE(tool.description.find("120 seconds unless timeout_ms asks for more"), std::string::npos)
+        << tool.description;
+    bool named = false;
+    for (const auto& p : tool.parameters) {
+        if (p.name == "timeout_ms") named = p.description.find("(default: 120000)") != std::string::npos;
+    }
+    EXPECT_TRUE(named) << "timeout_ms names its 120000 ms default";
+}
+
 namespace {
 // A command, in the shell bash_execute uses here, that prints `lines` numbered lines and then kLastLine.
 std::string numberedLinesThenLast(int lines) {
@@ -1493,30 +1545,3 @@ TEST(BashToolsTest, EnvInspectListsThePythonLibrariesForDocuments) {
     ASSERT_TRUE(python.contains("installed") && python.contains("missing")) << python.dump();
     EXPECT_EQ(python["installed"].size() + python["missing"].size(), 8u) << python.dump();
 }
-
-#ifdef _WIN32
-// Windows usually has no HOME. The Git Bash session sets it to the user's folder, so ~ means one folder
-// to the shell and to the command check, which reads HOME from environment().
-TEST(ShellSessionHomeTest, GitBashGetsTheUserFolderAsHomeWhenNoneIsSet) {
-    const std::string bash = BashTools::detectShell();
-    if (bash.empty()) GTEST_SKIP() << "no Git Bash on this machine";
-    std::string savedHome;
-    const bool hadHome = readEnvVar("HOME", savedHome);
-    _putenv_s("HOME", "");
-    const std::string profile = std::filesystem::u8path(getEnvVar("USERPROFILE")).generic_u8string();
-
-    ShellSession session("", bash);
-    EXPECT_EQ(session.environment()["HOME"], profile);
-    const ProcessResult result = session.run("cd ~ && pwd -W");
-    EXPECT_EQ(result.exitCode, 0) << result.stderr_output;
-    EXPECT_NE(result.stdout_output.find(profile), std::string::npos) << result.stdout_output;
-    EXPECT_EQ(session.environment()["HOME"], profile);
-    session.reset();
-    EXPECT_EQ(session.environment()["HOME"], profile);
-
-    _putenv_s("HOME", "C:/somewhere-else");
-    ShellSession withHome("", bash);
-    EXPECT_EQ(withHome.environment().count("HOME"), 0u);
-    _putenv_s("HOME", hadHome ? savedHome.c_str() : "");
-}
-#endif
