@@ -77,7 +77,21 @@ MIN_DWELL_S = 3.0
 #: an email-first page still on step one).
 NO_PASSWORD_DWELL_S = 10.0
 
+#: Feature switches that stop Chromium loading pages ahead of a click: no
+#: prefetch may run, and a prerender may not fall back to one. Playwright
+#: already turns prerendering itself off.
+NO_SPECULATIVE_LOADS = {
+    "--enable-features": (
+        "PrefetchMultipleActiveSetSizeLimitForBase:"
+        "prefetch_multiple_active_set_size_limit_for_base_value/0"
+    ),
+    "--disable-features": "Prerender2FallbackPrefetchSpecRules",
+}
+
 _SHUTDOWN = object()
+
+# Playwright's own launch switches: they only change with its version, so read them once.
+_playwright_switches: Optional[List[str]] = None
 
 
 def _headless_default() -> bool:
@@ -202,7 +216,7 @@ class PlaywrightDriver:
             pw = sync_playwright().start()
             self._pw = pw
             try:
-                self._browser = pw.chromium.launch(headless=self._headless)
+                self._browser = self._launch(pw)
             except Exception as e:  # noqa: BLE001 — re-raised as an actionable error
                 msg = str(e)
                 if "Executable doesn't exist" in msg or "playwright install" in msg:
@@ -250,6 +264,36 @@ class PlaywrightDriver:
                     logger.debug("Browser %s teardown: %s", what, e)
             self._pw = self._browser = self._context = self._page = None
             logger.info("Browser stopped")
+
+    def _launch(self, pw):
+        """Launch Chromium, with speculative loading off when navigation is screened.
+
+        Chromium does not pause a speculative load for the guard, so the guard
+        cannot screen one.
+        """
+        if self._allow_navigation is None:
+            return pw.chromium.launch(headless=self._headless)
+        global _playwright_switches
+        if _playwright_switches is None:
+            # Chromium reports its command line only under --enable-automation.
+            # Always headless, so no second window shows; the lists are the same.
+            probe = pw.chromium.launch(headless=True, args=["--enable-automation"])
+            try:
+                _playwright_switches = probe.new_browser_cdp_session().send(
+                    "Browser.getBrowserCommandLine"
+                )["arguments"]
+            finally:
+                probe.close()
+        # Only the last list of each switch counts, so extend Playwright's.
+        args = []
+        for switch, features in NO_SPECULATIVE_LOADS.items():
+            defaults = [
+                arg.partition("=")[2]
+                for arg in _playwright_switches
+                if arg.startswith(f"{switch}=")
+            ]
+            args.append(f"{switch}={','.join(defaults[-1:] + [features])}")
+        return pw.chromium.launch(headless=self._headless, args=args)
 
     def _pump(self) -> None:
         """Run submitted jobs until shutdown."""
