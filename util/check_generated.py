@@ -40,6 +40,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 WEBUI = REPO_ROOT / "src" / "gaia" / "apps" / "webui"
 MOBILE = REPO_ROOT / "src" / "gaia" / "apps" / "mobile"
 HUB_PY = REPO_ROOT / "hub" / "agents" / "gaia" / "python"
+#: One generator's check; the slowest (the TS type generation) takes well under a minute.
+CHECK_TIMEOUT_S = 600
 TUI_HARNESSES = REPO_ROOT / "tui" / "internal" / "catalog" / "harnesses.json"
 
 
@@ -193,12 +195,23 @@ def run(gen: Generator) -> "tuple[bool, str]":
     # This checkout's code, whichever one is pip-installed (as the root conftest does).
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(
-        [str(REPO_ROOT / "src"), str(HUB_PY)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
+        [str(REPO_ROOT / "src"), str(HUB_PY)]
+        + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
     )
-    proc = subprocess.run(
-        argv, cwd=gen.cwd, env=env, capture_output=True, text=True, encoding="utf-8",
-        errors="replace", check=False,
-    )
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=gen.cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=CHECK_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"gave no answer within {CHECK_TIMEOUT_S}s"
     output = (proc.stdout + proc.stderr).strip()
     return proc.returncode == 0, output
 
