@@ -63,6 +63,7 @@ from gaia.stream_timeout import (
     STREAM_TIMEOUT_ENV,
     stream_timeout_from_env,
 )
+from gaia.ui.error_wording import plain_error
 from gaia.ui.memory_settings import memory_enabled
 from gaia.ui.security import FLAGSHIP_AGENT_ID
 from gaia.ui.sidecar.profiles import (
@@ -3347,7 +3348,7 @@ def _refuse_cloud_under_local_only(sse_handler: Any, model_id: str | None) -> bo
         sse_handler._emit(
             {
                 "type": "agent_error",
-                "content": _agent_ui_wording(str(exc)),
+                "content": _agent_ui_wording(plain_error(exc)),
                 "fatal": True,
                 "failure": MODEL_UNAVAILABLE,
             }
@@ -3612,7 +3613,7 @@ def _dispatch_sidecar_query(
         sse_handler._emit(
             {
                 "type": "agent_error",
-                "content": profile.start_failed_text(exc.kind, str(exc)),
+                "content": profile.start_failed_text(exc.kind, plain_error(exc)),
                 # Ends the turn, so the saved reply carries the cause and its buttons.
                 "fatal": True,
                 "failure": AGENT_FAILED,
@@ -3682,7 +3683,7 @@ def _dispatch_sidecar_query(
             # In process, the agent's validator raises this same error. The
             # sidecar may not see this environment, so say it here instead of
             # sending a scope that refuses every file without saying why.
-            sse_handler._emit({"type": "agent_error", "content": str(exc)})
+            sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
             return
 
     relayed_working_directory = None
@@ -3730,7 +3731,7 @@ def _dispatch_sidecar_query(
     try:
         status_code, init_body = proxy.init()
     except SidecarError as exc:
-        sse_handler._emit({"type": "agent_error", "content": str(exc)})
+        sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
         return
     except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
         # The agent stopped answering (crashed, hung or shutting down): not the model server.
@@ -3843,7 +3844,7 @@ def _dispatch_sidecar_query(
                 "type": "agent_error",
                 "content": (
                     "Could not size this chat's earlier messages to the model's "
-                    f"context window: {exc}"
+                    f"context window: {plain_error(exc)}"
                 ),
             }
         )
@@ -3868,7 +3869,7 @@ def _dispatch_sidecar_query(
                     "content": (
                         f"Couldn't check what the {profile.display_name} agent "
                         f"may do without asking in this chat, so this turn was "
-                        f"stopped: {exc}. Send the message again; if it keeps "
+                        f"stopped: {plain_error(exc)}. Send the message again; if it keeps "
                         "failing, restart the agent from its card."
                     ),
                 }
@@ -3885,7 +3886,7 @@ def _dispatch_sidecar_query(
                 "type": "agent_error",
                 "content": (
                     f"Couldn't ask the {profile.display_name} agent which model "
-                    f"reads pictures, so this turn was stopped: {exc}. Send the "
+                    f"reads pictures, so this turn was stopped: {plain_error(exc)}. Send the "
                     "message again; if it keeps failing, restart the agent from "
                     "its card."
                 ),
@@ -3896,7 +3897,7 @@ def _dispatch_sidecar_query(
     try:
         thinking_level = _relayed_thinking_level(proxy, agent_type, model_id)
     except ThinkingChoiceError as exc:
-        sse_handler._emit({"type": "agent_error", "content": str(exc)})
+        sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
         return
     except (SidecarError, requests.exceptions.RequestException) as exc:
         sse_handler._emit(
@@ -3904,7 +3905,7 @@ def _dispatch_sidecar_query(
                 "type": "agent_error",
                 "content": (
                     f"Couldn't ask the {profile.display_name} agent whether it "
-                    f"takes a thinking level, so this turn was stopped: {exc}. "
+                    f"takes a thinking level, so this turn was stopped: {plain_error(exc)}. "
                     "Send the message again; if it keeps failing, restart the "
                     "agent from its card."
                 ),
@@ -3926,7 +3927,7 @@ def _dispatch_sidecar_query(
                 "type": "agent_error",
                 "content": (
                     f"Could not work out the context window for {model_id}, so "
-                    f"this turn was stopped: {exc}"
+                    f"this turn was stopped: {plain_error(exc)}"
                 ),
             }
         )
