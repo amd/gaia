@@ -84,7 +84,7 @@ function drawKpis(){var g=D.growth;if(!g){el('ov').innerHTML='<div class="card e
   var ac=p&&p.active?c.active/p.active-1:null;
   h+=kpi('g-active','Contributor growth',signed(ac),fmt(c.active)+' active'+(p?', were '+fmt(p.active):'')+' · '+rt,level(ac,{good:T.activeRatio.good-1,warn:T.activeRatio.warn-1}),ac==null?'':'active contributors '+signed(ac)+' against the window before');
   var n30=c.newContributors*30/g.days;
-  h+=kpi('g-new','Newcomers',fmt(mo?Math.round(n30):c.newContributors),(mo?'a month · '+fmt(c.newContributors)+' first-time contributors · ':'first-time contributors · ')+rt+(p?', were '+fmt(p.newContributors):''),mo?rl(n30,T.newPer30):'',Math.round(n30)+' new contributors a month (target '+T.newPer30.good+')');
+  h+=kpi('g-new','Newcomers',fmt(mo?Math.round(n30):c.newContributors),(mo?'a month · '+fmt(c.newContributors)+' first-time contributors · ':'first-time contributors · ')+rt+(p?', were '+fmt(p.newContributors):''),mo&&g.hasItems?rl(n30,T.newPer30):'',Math.round(n30)+' new contributors a month (target '+T.newPer30.good+')');
   var d=g.downloads;
   if(d){var dl=function(key,label,w){var ok=w.growth!=null;
       return kpi(key,label,signed(w.growth),ok?fmt(w.total)+' vs '+fmt(w.previous)+' · to '+shortLab(w.through,'day'):w.previous===0?fmt(w.total)+', none in the window before':w.first?'collecting since '+shortLab(w.first,'day')+'; needs two full windows':'no data yet',ok&&!short?level(w.growth,rule(T.downloads)):'',ok?label+' '+signed(w.growth)+' against the window before':'');};

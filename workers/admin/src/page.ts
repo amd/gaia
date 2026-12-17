@@ -11,6 +11,8 @@
  * no template literals, so they are emitted exactly as written.
  */
 
+import { TH } from "./thresholds";
+
 const CSS = String.raw`
 :root{color-scheme:light;
 --bg:#f5f2ec;--bg2:#eae5dc;--surface:rgba(0,0,0,.022);--surface2:rgba(0,0,0,.045);
@@ -120,6 +122,10 @@ td.trunc.wide{white-space:normal;max-width:none!important;overflow:visible;word-
 .attn{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0 0 10px;background:var(--surface);font-size:13px;display:flex;gap:8px 18px;flex-wrap:wrap;align-items:center}
 .attn b{font-family:"JetBrains Mono",monospace;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);font-weight:500}
 .attn a{text-decoration:none;display:inline-flex;align-items:center;gap:2px}.attn a:hover{text-decoration:underline}
+.bell-n{font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600;min-width:17px;height:17px;line-height:17px;padding:0 5px;border-radius:9px;margin-left:6px;text-align:center;background:var(--surface2);color:var(--ink2)}
+.hstrip{display:flex;gap:3px;flex-wrap:wrap;padding:8px 10px 4px}.hstrip a{width:13px;height:26px;border-radius:3px;display:block}.hstrip a:hover,.hstrip a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.hgrid td,.hgrid th{padding:3px 2px}.hgrid td.hc{width:16px;text-align:center}.hgrid th.hc{font-size:9px;letter-spacing:0;writing-mode:vertical-rl;height:52px;cursor:pointer}.hgrid i{display:inline-block;width:11px;height:11px;border-radius:2px;vertical-align:middle}
+.bell-n:empty{display:none}.bell-n.bad{background:var(--bad);color:var(--bg)}.bell-n.warn{background:var(--warn);color:var(--bg)}
 .legend span{cursor:pointer;user-select:none;border-radius:6px;padding:1px 4px;margin:-1px -4px}.legend span:hover{background:var(--surface2)}
 .legend span.off{opacity:.45;text-decoration:line-through}
 .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
@@ -334,13 +340,28 @@ function drawAttention(){var box=el('attn');if(!box)return;
   box.innerHTML=h;}
 
 function setUrl(extra){var p=new URLSearchParams();p.set('range',S.range);if(S.gran!=='auto')p.set('gran',S.gran);if(S.labels)p.set('labels','1');
-  Object.keys(extra||{}).forEach(function(k){if(extra[k])p.set(k,extra[k]);});history.replaceState(null,'','?'+p.toString());}
+  Object.keys(extra||{}).forEach(function(k){if(extra[k])p.set(k,extra[k]);});history.replaceState(null,'','?'+p.toString()+location.hash);}
 function api(path){return fetch('/admin'+path+(path.indexOf('?')<0?'?':'&')+'range='+S.range).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j;});});}
 /* Only the newest request may update the page: a slow older response is dropped, never shown under newer labels. */
 var GEN=0;
 function load(jobs,render){var g=++GEN,got={},errs=[];
   return Promise.all(jobs.map(function(j){return api(j[1]).then(function(r){got[j[0]]=r;}).catch(function(e){got[j[0]]=null;errs.push('<div class="banner">Could not load '+esc(j[0])+': '+esc(e.message)+'</div>');});}))
-    .then(function(){if(g!==GEN)return;Object.keys(got).forEach(function(k){D[k]=got[k];});Z={};el('errors').innerHTML=errs.join('');render();});}
+    .then(function(){if(g!==GEN)return;Object.keys(got).forEach(function(k){D[k]=got[k];});Z={};el('errors').innerHTML=errs.join('');render();
+      if(!load.h&&location.hash.length>1){load.h=1;var t=el(location.hash.slice(1));if(t)t.scrollIntoView({behavior:'instant'});}});}
+/* Alerts: the count beside the Alerts tab on every page, and this page's own alerts that no card already shows. */
+var SEVC={bad:'var(--bad)',warn:'var(--warn)'};
+function drawBell(){var a=D.alerts,b=el('bell-n');if(!b)return;if(!a){b.textContent='?';b.className='bell-n warn';b.parentNode.title='Could not load alerts';return;}
+  var bad=0,warn=0;a.open.forEach(function(x){if(x.mutedUntil)return;if(x.severity==='bad')bad++;else warn++;});
+  var broken=a.stale||(a.check&&!a.check.ok);
+  b.textContent=broken?'!':bad+warn?String(bad+warn):'';b.className='bell-n'+(bad||broken?' bad':warn?' warn':'');
+  b.parentNode.title=broken?(!a.check?'Alerts have not been checked yet':a.stale?'Alerts were last checked '+a.check.finished_at.slice(0,16).replace('T',' ')+' UTC; the nightly check has stopped':'The last alert check could not finish'):bad+warn?bad+' red and '+warn+' amber alerts open':'No open alerts';}
+function drawPageAlerts(){var box=el('alerts-here'),a=D.alerts;if(!box||!a)return;
+  /* A card covers an alert only while it shows the same thing: on Evals, the suite the alert is about. */
+  var carded=function(x){return x.card&&!(x.page==='evals'&&typeof P!=='undefined'&&P.suite&&x.key.slice(-P.suite.length-1)!==':'+P.suite);};
+  var mine=a.open.filter(function(x){return !x.mutedUntil&&!carded(x)&&(x.page===PAGE||x.page==='data');});
+  box.innerHTML=mine.length?'<div class="attn"><b>Alerts</b>'+mine.map(function(x){return '<a href="'+esc(x.href)+'" title="'+esc(x.detail)+'"><span class="lvdot" style="background:'+SEVC[x.severity]+'"></span>'+esc(x.title)+'</a>';}).join('')+'<a href="/admin/alerts" style="color:var(--mute)">All alerts →</a></div>':'';}
+function loadAlerts(){return fetch('/admin/api/alerts').then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));D.alerts=j;});}).catch(function(){D.alerts=null;}).then(function(){drawBell();drawPageAlerts();});}
+var ALERTS_READY=loadAlerts();
 function syncShell(){document.querySelectorAll('[data-range]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.range===S.range));});
   document.querySelectorAll('[data-gran]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.gran===S.gran));});el('labels').setAttribute('aria-pressed',String(S.labels));}
 function drawStatus(){var o=D.status;if(!o||!o.log.length){el('status').innerHTML='No data collected yet.';el('fresh').textContent='';return;}
@@ -380,7 +401,7 @@ var OS=['Windows','Linux','macOS','Cross-platform','Unclassified'],PROD=['Instal
 var COL={Release:'var(--s1)','Release candidate':'var(--s2)',Windows:'var(--s1)',Linux:'var(--s2)',macOS:'var(--s3)','Cross-platform':'var(--s4)',
 Installer:'var(--s1)','Agent UI':'var(--s2)','CLI / TUI':'var(--s3)','Python package':'var(--s4)',Agents:'var(--s5)',Unclassified:'var(--neutral)','Update checks':'var(--mute)'};
 var P={mode:qs.get('mode')||'os',install:qs.get('install')!=='0',rc:qs.get('rc')!=='0'};
-var TREND={good:.9,warn:.6},DL_TREND={good:.9,warn:.7};
+var DL_TREND=TH.packageTrend;
 function relSeries(r){if(P.mode==='os')return OS.map(function(k){return [k,r.byOs[k]||0];}).concat(P.install?[]:[['Update checks',r.meta]]);
   if(P.mode==='product')return PROD.map(function(k){return [k,r.byProduct[k]||0];}).concat(P.install?[]:[['Update checks',r.meta]]);
   return [[r.rc?'Release candidate':'Release',P.install?r.install:r.install+r.meta]];}
@@ -410,12 +431,12 @@ function drawOverview(){var d=D.downloads,t=D.traction,h='';
   var ld=last&&d.latestDaily&&d.latestDaily.tag===last.tag?d.latestDaily.daily:[],lbest=ld.reduce(function(b,p){return !b||p.install>b.install?p:b;},null),
       wd=function(p){var k=shift(p.day,-1);return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][new Date(k+'T00:00:00Z').getUTCDay()]+' '+shortLab(k,'day')+': <b class="num">'+fmt(p.install)+'</b>';},
       lsub=ld.length?'<br>'+ld.slice(-2).reverse().map(wd).join(' · ')+(ld.length>2&&ld.slice(-2).indexOf(lbest)<0?' · best '+wd(lbest):''):'';
-  h+=kpi('latest','Latest release',last?esc(last.tag):'—',last?'<b class="num">'+fmt(last.install)+'</b> installs · '+ago(last.publishedAt)+lsub:'',level(age,{good:35,warn:60,higher:false}),age==null?'':Math.round(age)+' days since the last final release');
+  h+=kpi('latest','Latest release',last?esc(last.tag):'—',last?'<b class="num">'+fmt(last.install)+'</b> installs · '+ago(last.publishedAt)+lsub:'',level(age,TH.releaseAgeDays),age==null?'':Math.round(age)+' days since the last final release');
   var rr2=d.releases.filter(function(r){return r.main&&Date.parse(r.publishedAt)>=sinceMs();});
   var fin=rr2.filter(function(r){return !r.rc;}).map(function(r){return r.tag;}),rcs=rr2.filter(function(r){return r.rc;}),shipped=rcs.filter(function(r){return fin.indexOf(r.tag.replace(/-rc\.?\d+$/i,''))>=0;}).length;
   var base=function(r){return r.tag.replace(/-rc\.?\d+$/i,'');},withRc=fin.filter(function(t){return rcs.some(function(r){return base(r)===t;});}).length;
   var nf=fin.length,nrc=rcs.length,open=nrc-shipped,rcp=withRc?shipped/withRc:null;
-  h+=kpi('rels','Releases',fmt(nf),'plus '+plural(nrc,'release candidate')+(rcp!=null?' (<b>'+(Math.round(rcp*10)/10)+' per release</b>'+(withRc<nf?' across the '+plural(withRc,'release')+' that used them':'')+(open?', '+open+' for a version not yet released':'')+')':'')+' · '+rangeText(),level(rcp,{good:3,warn:6,higher:false}),rcp==null?'':(Math.round(rcp*10)/10)+' release candidates per final release');
+  h+=kpi('rels','Releases',fmt(nf),'plus '+plural(nrc,'release candidate')+(rcp!=null?' (<b>'+(Math.round(rcp*10)/10)+' per release</b>'+(withRc<nf?' across the '+plural(withRc,'release')+' that used them':'')+(open?', '+open+' for a version not yet released':'')+')':'')+' · '+rangeText(),level(rcp,TH.rcPerRelease),rcp==null?'':(Math.round(rcp*10)/10)+' release candidates per final release');
   if(rcp!=null)attnValue('rels',(Math.round(rcp*10)/10)+' RCs per release'+(withRc<nf?' (the '+withRc+' that used them)':''));
   el('ov').innerHTML=h+'</div></div>';}
 
@@ -534,31 +555,31 @@ function hist(id,vals,name,color,what,cap){var c=HB.map(function(){return 0;});v
   chart(id,{keys:HB.map(function(b){return b[2];}),cats:HB.map(function(b){return b[2];}),catName:'Took',type:'bar',title:name,h:210,series:[{name:what,color:color,vals:c}],note:cap});}
 function wk(n){var d=S.range==='all'?0:Number(S.range);return d>=7?fmt(Math.round(n*7/d))+' a week':'';}
 function pace(c,p){return p?c/p-1:null;}
-var PACE={good:-.2,warn:-.4},MERGE_MED={good:25/24,warn:3,higher:false},MERGE_P90={good:3,warn:161/24,higher:false};
+var PACE=TH.mergePace,MERGE_MED=TH.mergeMedianDays,MERGE_P90=TH.mergeP90Days;
 /* The card shows the median; when the P90 sets the colour, the attention bar names the P90. */
 function p90Led(key,lm,lp,p90){var o={'':0,good:1,warn:2,bad:3};if(o[lp]<=o[lm])return;var e=ATTN.filter(function(x){return x.key===key;})[0];if(e)e.value='P90 '+ddur(p90);}
 function drawKpis(){var m=D.momentum;if(!m){el('ov').innerHTML='';return;}var s=m.summary,p=m.previous,rt=rangeText(),h='';
   var mr=s.prsOpened?s.prsMerged/s.prsOpened:null,mp=p&&p.prsMerged>=20?pace(s.prsMerged,p.prsMerged):null;
-  h+=kpi('k-merged','PRs merged',fmt(s.prsMerged),(wk(s.prsMerged)?wk(s.prsMerged)+(p?' (was '+wk(p.prsMerged).replace(' a week','')+')':'')+' · ':'')+fmt(s.prsOpened)+' opened · '+rt,worst(level(mr,{good:.8,warn:.6}),level(mp,PACE)),(mr==null?'':Math.round(mr*100)+'% as many merged as opened')+(mp==null?'':', pace '+(mp>=0?'up ':'down ')+Math.abs(Math.round(mp*100))+'%'));
-  (function(){var o={'':0,good:1,warn:2,bad:3},lr=level(mr,{good:.8,warn:.6}),lp=level(mp,PACE);if(o[lp]>o[lr])attnValue('k-merged','pace '+(mp>=0?'+':'')+Math.round(mp*100)+'%');else if(o[lr]>1)attnValue('k-merged',Math.round(mr*100)+'% of opened merged');})();
+  h+=kpi('k-merged','PRs merged',fmt(s.prsMerged),(wk(s.prsMerged)?wk(s.prsMerged)+(p?' (was '+wk(p.prsMerged).replace(' a week','')+')':'')+' · ':'')+fmt(s.prsOpened)+' opened · '+rt,worst(level(mr,TH.mergedVsOpened),level(mp,PACE)),(mr==null?'':Math.round(mr*100)+'% as many merged as opened')+(mp==null?'':', pace '+(mp>=0?'up ':'down ')+Math.abs(Math.round(mp*100))+'%'));
+  (function(){var o={'':0,good:1,warn:2,bad:3},lr=level(mr,TH.mergedVsOpened),lp=level(mp,PACE);if(o[lp]>o[lr])attnValue('k-merged','pace '+(mp>=0?'+':'')+Math.round(mp*100)+'%');else if(o[lr]>1)attnValue('k-merged',Math.round(mr*100)+'% of opened merged');})();
   var cr=s.issuesOpened?s.issuesClosed/s.issuesOpened:null;
-  h+=kpi('k-closed','Issues closed',fmt(s.issuesClosed),(wk(s.issuesClosed)?wk(s.issuesClosed)+(p?' (was '+wk(p.issuesClosed).replace(' a week','')+')':'')+' · ':'')+fmt(s.issuesOpened)+' opened · '+(cr==null?'':Math.round(cr*100)+'% closure · ')+rt,level(cr,{good:.9,warn:.7}),cr==null?'':'closed '+Math.round(cr*100)+'% of the issues opened');
+  h+=kpi('k-closed','Issues closed',fmt(s.issuesClosed),(wk(s.issuesClosed)?wk(s.issuesClosed)+(p?' (was '+wk(p.issuesClosed).replace(' a week','')+')':'')+' · ':'')+fmt(s.issuesOpened)+' opened · '+(cr==null?'':Math.round(cr*100)+'% closure · ')+rt,level(cr,TH.issuesClosedVsOpened),cr==null?'':'closed '+Math.round(cr*100)+'% of the issues opened');
   var start=p?p.openIssues:null,gr=start?(s.openIssues-start)/start:null;
-  h+=kpi('k-open','Open issues',fmt(s.openIssues),(start==null?'now':(s.openIssues>=start?'+':'')+fmt(s.openIssues-start)+' over '+rt)+(m.botOpenIssues&&P.bots?' · '+fmt(m.botOpenIssues)+' filed by bots':''),level(gr!=null&&Math.abs(gr)<.01?0:gr,{good:0,warn:.1,higher:false}),gr==null?'':Math.abs(gr)<.01?'backlog flat over the window':'backlog '+(gr>=0?'grew ':'shrank ')+Math.abs(Math.round(gr*100))+'% over the window');
+  h+=kpi('k-open','Open issues',fmt(s.openIssues),(start==null?'now':(s.openIssues>=start?'+':'')+fmt(s.openIssues-start)+' over '+rt)+(m.botOpenIssues&&P.bots?' · '+fmt(m.botOpenIssues)+' filed by bots':''),level(gr!=null&&Math.abs(gr)<.01?0:gr,TH.backlogGrowth),gr==null?'':Math.abs(gr)<.01?'backlog flat over the window':'backlog '+(gr>=0?'grew ':'shrank ')+Math.abs(Math.round(gr*100))+'% over the window');
   var stale=s.openPrs?s.staleOpenPrs/s.openPrs:null;
-  h+=kpi('k-prs','Open PRs',fmt(s.openPrs),fmt(s.staleOpenPrs)+' open more than 14 days',level(stale,{good:.1,warn:.25,higher:false}),stale==null?'':Math.round(stale*100)+'% of open PRs are older than 14 days');
+  h+=kpi('k-prs','Open PRs',fmt(s.openPrs),fmt(s.staleOpenPrs)+' open more than 14 days',level(stale,TH.stalePrShare),stale==null?'':Math.round(stale*100)+'% of open PRs are older than 14 days');
   var ac=p&&p.contributors?s.contributors/p.contributors:null;
-  h+=kpi('k-commits','Commits',fmt(s.commits),fmt(s.contributors)+' commit authors'+(p?' (were '+fmt(p.contributors)+')':'')+' · '+rt,level(ac,{good:.75,warn:.5}),ac==null?'':fmt(s.contributors)+' commit authors against '+fmt(p.contributors)+' in the window before');
+  h+=kpi('k-commits','Commits',fmt(s.commits),fmt(s.contributors)+' commit authors'+(p?' (were '+fmt(p.contributors)+')':'')+' · '+rt,level(ac,TH.commitAuthors),ac==null?'':fmt(s.contributors)+' commit authors against '+fmt(p.contributors)+' in the window before');
   var lm=worst(level(s.medianDaysToMerge,MERGE_MED),level(s.p90DaysToMerge,MERGE_P90));
   h+=kpi('k-ttm','Time to merge',ddur(s.medianDaysToMerge),'P90 '+ddur(s.p90DaysToMerge)+' · '+fmt(s.prsMerged)+' merged PRs',lm,'median '+ddur(s.medianDaysToMerge)+', 90th percentile '+ddur(s.p90DaysToMerge));
   p90Led('k-ttm',level(s.medianDaysToMerge,MERGE_MED),level(s.p90DaysToMerge,MERGE_P90),s.p90DaysToMerge);
-  var ttcLv=worst(level(s.medianDaysToClose,{good:14,warn:30,higher:false}),level(s.p90DaysToClose,{good:90,warn:180,higher:false}));
+  var ttcLv=worst(level(s.medianDaysToClose,TH.closeMedianDays),level(s.p90DaysToClose,TH.closeP90Days));
   if(ttcLv==='bad'&&cr!=null&&cr>=1&&gr!=null&&gr<0)ttcLv='warn';
   h+=kpi('k-ttc','Time to close',ddur(s.medianDaysToClose),'P90 '+ddur(s.p90DaysToClose)+' · '+fmt(s.issuesClosed)+' closed issues',ttcLv,'median '+ddur(s.medianDaysToClose)+', P90 '+ddur(s.p90DaysToClose)+' (healthy: median within 14 days)');
-  p90Led('k-ttc',level(s.medianDaysToClose,{good:14,warn:30,higher:false}),level(s.p90DaysToClose,{good:90,warn:180,higher:false}),s.p90DaysToClose);
+  p90Led('k-ttc',level(s.medianDaysToClose,TH.closeMedianDays),level(s.p90DaysToClose,TH.closeP90Days),s.p90DaysToClose);
   var pd=m.pending;if(pd){var out=pd.people.filter(function(r){return !r.core;}),wp=out.filter(function(r){return r.openPrs;}),old=wp.filter(function(r){return ageDays(r.oldestPr)>14;}).length,sh=wp.length?old/wp.length:null,at=sinceDay(),was=null;
     pd.daily.forEach(function(r){if(r.day<at)was=r.outsidePr+r.outsideIssue;});
-    h+=kpi('k-pending','Pending contributors',fmt(out.length),fmt(wp.length)+' with an open PR · '+fmt(out.length-wp.length)+' with issues only'+(was==null?'':' · '+(out.length>=was?'+':'')+fmt(out.length-was)+' over '+rt),level(sh,{good:.1,warn:.25,higher:false}),sh==null?'':old+' of '+wp.length+' outside people with an open PR have waited more than 14 days');}
+    h+=kpi('k-pending','Pending contributors',fmt(out.length),fmt(wp.length)+' with an open PR · '+fmt(out.length-wp.length)+' with issues only'+(was==null?'':' · '+(out.length>=was?'+':'')+fmt(out.length-was)+' over '+rt),level(sh,TH.pendingWaitShare),sh==null?'':old+' of '+wp.length+' outside people with an open PR have waited more than 14 days');}
   el('ov').innerHTML='<div class="strip">'+h+'</div>';drawSplit();}
 var WAITB=[[0,1,'<1d'],[1,3,'1–3d'],[3,7,'3–7d'],[7,14,'1–2w'],[14,30,'2–4w'],[30,90,'1–3mo'],[90,1e9,'3mo+']],PR_WAIT={good:3,warn:14,higher:false};
 function ageDays(iso){return iso?Math.max(0,(asOfMs()-Date.parse(iso))/864e5):null;}
@@ -681,15 +702,15 @@ function covText(ci){var f=ci.coverage.first.slice(0,10);return f>sinceDay()?'si
 function drawKpis(){var ci=D.ci,t=D.tests,ct=D.citime,h='';if(!ci||!ci.coverage||!ci.coverage.first){el('ov').innerHTML='<div class="card empty">No workflow runs collected yet.</div>';return;}
   var w=ci.main.workflows,ok=0,tot=0,fl=0,below=0,shas=0;w.forEach(function(x){ok+=x.passed;tot+=x.passed+x.failed;fl+=x.flaky;if(x.passRate!=null&&x.passed+x.failed>=5&&x.passRate<.9)below++;});
   var pr=tot?ok/tot:null;
-  h+=kpi('k-pass','Pass rate on main',pct(pr),fmt(ok)+' of '+fmt(tot)+' runs passed · '+covText(ci),level(pr,{good:.9,warn:.8}),pct(pr)+' of push and nightly runs passed');
-  h+=kpi('k-below','Workflows below 90%',fmt(below),'of '+w.length+' that ran on main',level(below,{good:0,warn:3,higher:false}),below+' workflows pass less than 90% of the time');
+  h+=kpi('k-pass','Pass rate on main',pct(pr),fmt(ok)+' of '+fmt(tot)+' runs passed · '+covText(ci),level(pr,TH.passRate),pct(pr)+' of push and nightly runs passed');
+  h+=kpi('k-below','Workflows below 90%',fmt(below),'of '+w.length+' that ran on main',level(below,TH.workflowsBelow),below+' workflows pass less than 90% of the time');
   var fc=ci.main.flakyCommits,fr=ci.main.commits?fc/ci.main.commits:null;
-  h+=kpi('k-flaky','Flaky commits',fmt(fc),(fr==null?'':pct(fr,1)+' of '+fmt(ci.main.commits)+' commits · ')+'failed, then passed',level(fr,{good:.02,warn:.05,higher:false}),plural(fc,'commit')+' had a workflow fail and then pass');
+  h+=kpi('k-flaky','Flaky commits',fmt(fc),(fr==null?'':pct(fr,1)+' of '+fmt(ci.main.commits)+' commits · ')+'failed, then passed',level(fr,TH.flakyShare),plural(fc,'commit')+' had a workflow fail and then pass');
   var tr=t&&t.rows.length?t.rows:null,tl=tr?tr[tr.length-1]:null,tf=tr?tr[0]:null;
   var tlv=!tl?'':tl.failed+tl.errors>0?'bad':tl.total<tf.total?'warn':'good';
   h+=kpi('k-tests','Unit tests',tl?fmt(tl.total):'—',tl?(tr.length>1?(tl.total-tf.total>=0?'+':'')+fmt(tl.total-tf.total)+' since '+shortLab(tf.day,'day'):'latest run '+shortLab(tl.day,'day'))+(tl.failed+tl.errors?' · '+fmt(tl.failed+tl.errors)+' failing':''):'not collected yet',tlv,tl?(tl.failed+tl.errors?fmt(tl.failed+tl.errors)+' unit tests failing on main':tl.total<tf.total?'the unit-test count went down':''):'');
   if(ct){var cs=0,ps=0,lr=0;ct.current.forEach(function(r){cs+=r.seconds;lr+=r.long;});(ct.previous||[]).forEach(function(r){ps+=r.seconds;});var g=ct.previous&&ps?(cs-ps)/ps:null;
-    h+=kpi('k-time','CI time',fmt(Math.round(cs/3600))+' h',(g==null?'':(g>=0?'+':'')+Math.round(g*100)+'% vs the window before · ')+'all runs'+(lr?' · '+plural(lr,'waiting run')+' left out':''),level(g,{good:.1,warn:.3,higher:false}),g==null?'':'CI time '+(g>=0?'up ':'down ')+Math.abs(Math.round(g*100))+'% against the window before');}
+    h+=kpi('k-time','CI time',fmt(Math.round(cs/3600))+' h',(g==null?'':(g>=0?'+':'')+Math.round(g*100)+'% vs the window before · ')+'all runs'+(lr?' · '+plural(lr,'waiting run')+' left out':''),level(g,TH.ciTimeGrowth),g==null?'':'CI time '+(g>=0?'up ':'down ')+Math.abs(Math.round(g*100))+'% against the window before');}
   el('ov').innerHTML='<div class="strip">'+h+'</div>';}
 function drawOutcomes(){var t=D.citrend;
   document.querySelectorAll('[data-om]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.om===P.om));});
@@ -731,7 +752,7 @@ function drawTime(){var ct=D.citime;
     chart('time',{keys:K,gran:x.g,type:'area',ymax:1,yfmt:function(v){return Math.round(v*100)+'%';},title:'Share of CI time',series:se,cover:coverNote(x,'runs')});}
   else chart('time',{keys:K,gran:x.g,type:'bar',stacked:true,title:'CI time',yfmt:function(v){return cmp(v)+' h';},totalFmt:function(v){return v.toFixed(1)+' h';},series:se,cover:coverNote(x,'runs')});
   var prev={};(ct.previous||[]).forEach(function(r){prev[r.workflow]=r.seconds;});var all=names.reduce(function(a,n){return a+tot[n];},0);
-  var rowsH=names.slice(0,P.allTime?names.length:12).map(function(n){var p=prev[n],g=p?(tot[n]-p)/p:null,lv=level(g,{good:.1,warn:.3,higher:false});
+  var rowsH=names.slice(0,P.allTime?names.length:12).map(function(n){var p=prev[n],g=p?(tot[n]-p)/p:null,lv=level(g,TH.ciTimeGrowth);
     return '<tr><td class="trunc" style="max-width:340px">'+esc(n)+'</td><td class="n">'+(tot[n]/3600).toFixed(1)+' h</td><td class="n"><span class="pb"><i style="width:'+(all?tot[n]/all*100:0)+'%;background:var(--s1)"></i></span>'+(all?pct(tot[n]/all,0):'—')+'</td><td class="n">'+fmt(runs[n])+'</td><td class="n">'+(runs[n]?dur(Math.round(tot[n]/runs[n])):'—')+'</td><td class="n">'+(waits[n]||'')+'</td><td class="n '+(lv==='bad'?'bad':lv==='warn'?'warnc':lv==='good'?'good':'')+'">'+(!ct.previous?'—':g==null?'new':(g>=0?'+':'')+Math.round(g*100)+'%')+'</td></tr>';}).join('');
   el('time-table').innerHTML='<div class="scroll" style="max-height:none"><table><tr><th>Workflow</th><th class="n">Total</th><th class="n">Share</th><th class="n">Runs</th><th class="n">Avg per run</th><th class="n">Waiting</th><th class="n">vs before</th></tr>'+rowsH+'</table></div>'+(names.length>12?'<button class="more" id="more-time">'+(P.allTime?'Show fewer':'Show all '+names.length+' workflows')+'</button>':'');
   var mt=el('more-time');if(mt)mt.onclick=function(){P.allTime=!P.allTime;drawTime();};}
@@ -791,13 +812,14 @@ export const card = (id: string, title: string, desc: string, controls = ""): st
 export const seg = (attr: string, opts: [string, string][], label: string): string =>
   `<div class="seg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button type="button" data-${attr}="${v}">${l}</button>`).join("")}</div>`;
 
-export type PageId = "users" | "growth" | "developers" | "ci" | "evals";
+export type PageId = "users" | "growth" | "developers" | "ci" | "evals" | "alerts";
 const TABS: [PageId, string, string][] = [
   ["users", "Users", "/admin"],
   ["growth", "Growth", "/admin/growth"],
   ["developers", "Developers", "/admin/developers"],
   ["ci", "CI", "/admin/ci"],
   ["evals", "Evals", "/admin/evals"],
+  ["alerts", "Alerts", "/admin/alerts"],
 ];
 
 export function shell(active: PageId, title: string, lede: string, body: string, js: string): string {
@@ -809,18 +831,18 @@ export function shell(active: PageId, title: string, lede: string, body: string,
 <script>${THEME_BOOT}</script><style>${CSS}</style></head><body>
 <div class="top">
 <div class="row row1"><a class="brand" href="/admin"><span class="wm">GAIA</span><span class="sm">/ ADMIN</span><span class="badge">Private</span></a>
-<nav class="tabs" aria-label="Dashboards">${TABS.map(([id, label, href]) => `<a href="${href}"${id === active ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>
+<nav class="tabs" aria-label="Dashboards">${TABS.map(([id, label, href]) => `<a href="${href}"${id === active ? ' aria-current="page"' : ""}>${label}${id === "alerts" ? '<span class="bell-n" id="bell-n" aria-live="polite"></span>' : ""}</a>`).join("")}</nav>
 <span class="spacer"></span><span class="sm" id="fresh"></span>
 <button type="button" class="icon" id="theme" aria-label="Toggle light and dark theme" title="Toggle theme">&#9680;</button></div>
-<div class="row row2">
+${active === "alerts" ? "" : `<div class="row row2">
 <div class="ctl"><span>Range</span>${seg("range", ranges, "Time range")}${infoBtn("range", "the time range")}</div>
 ${active === "evals" || active === "growth" ? "" : `<div class="ctl"><span>Group by</span>${seg("gran", [["auto", "Auto"], ["day", "Day"], ["week", "Week"], ["month", "Month"]], "Group by")}</div>`}
 <span class="spacer"></span>
 <button type="button" class="toggle" id="labels" aria-pressed="false" title="Show values on the charts; otherwise hover to see them">Value labels</button>
-</div></div>
-<main><h1>${title}</h1><p class="lede">${lede}</p><div id="errors"></div><div id="attn"></div>${body}
-<footer id="status">Loading&hellip;</footer>
-</main><div id="tip" role="tooltip"></div><script>${CORE_JS.replace("__GLYPH__", GLYPH)}${js}</script></body></html>`;
+</div>`}</div>
+<main><h1>${title}</h1><p class="lede">${lede}</p><div id="errors"></div>${active === "alerts" ? "" : '<div id="alerts-here"></div><div id="attn"></div>'}${body}
+${active === "alerts" ? "" : '<footer id="status">Loading&hellip;</footer>'}
+</main><div id="tip" role="tooltip"></div><script>var TH=${JSON.stringify(TH)},PAGE=${JSON.stringify(active)};${CORE_JS.replace("__GLYPH__", GLYPH)}${js}</script></body></html>`;
 }
 
 export function renderUsersPage(): string {

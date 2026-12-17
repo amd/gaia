@@ -22,13 +22,18 @@ import {
   configKey,
   hardware,
   filterRuns,
+  gateRows,
   isSweBench,
   matchesTrigger,
   parseFilter,
+  rowsForSuite,
+  runHealth,
   runKind,
   scenarioDetails,
   scenarioReliability,
+  emptyRunInSuite,
   summarizeRuns,
+  taskHistory,
   tierLabel,
   type BaselineInfo,
   type EvalRunRow,
@@ -204,6 +209,8 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
       current: { ...current, starRate30: per30(current.starGrowth, span), forkRate30: per30(current.forkGrowth, span) },
       previous: previous && { ...previous, starRate30: per30(previous.starGrowth, span), forkRate30: per30(previous.forkGrowth, span) },
       // People whose first PR was 90 to 180 days ago, so every one has had the full 90 days.
+      // False before the first collection of issues and PRs: nobody to count is not "no newcomers".
+      hasItems: allItems.length > 0,
       newcomers: newcomerRetention(activity(items, [], alias), shift(today, -2 * RETURN_DAYS), shift(today, -RETURN_DAYS), today),
       periods: growthPeriods(stars, forks, items, commits, maintainers, gran, today, allTime ? from : baseFrom, alias),
       downloads: allTime ? null : downloadWindows(dlDays, span, end, firsts),
@@ -364,35 +371,44 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     base = (await collectedAt("evals")) ?? base;
     const f = parseFilter(url.searchParams);
     const SCEN_COLS =
-      "s.run_id, s.category, s.scenario_id, s.status, s.score, s.elapsed_s, s.cost_usd, s.tps, s.ttft_s, s.input_tokens, s.output_tokens, s.tool_calls, s.turns, s.root_cause, s.kind";
-    const RUN_COLS = "run_id, workflow, event, ref, is_tag, sha, created_at, conclusion, tier, agent_model, harness, judge_model, minutes, html_url";
+      "s.run_id, s.category, s.scenario_id, s.status, s.score, s.elapsed_s, s.cost_usd, s.tps, s.ttft_s, s.input_tokens, s.output_tokens, s.tool_calls, s.turns, s.root_cause, s.kind, s.cap_s, s.judge_tokens, s.attempt, s.fingerprint";
+    const RUN_COLS =
+      "r.run_id, r.workflow, r.event, r.ref, r.is_tag, r.sha, r.created_at, r.conclusion, r.tier, r.agent_model, r.harness, r.judge_model, r.minutes, r.html_url, " +
+      "p.bench_version, p.tasks_fingerprint, p.tier AS pc_tier, p.isolation, p.audit, p.skipped AS skip_reason, p.legs, p.queue_min, p.setup_min, p.agent_min, p.grading_min, p.verdict, p.enforced, p.verdict_reasons, p.waiver_by";
+    type Counted = EvalRunRow & { scen: number; tasks: number; pc: number; scenPassed: number; tasksPassed: number; pcPassed: number };
+    const n = (kind: string, extra = "") => `(SELECT COUNT(*) FROM eval_scenarios s WHERE s.run_id = r.run_id AND s.kind = '${kind}' AND s.status NOT LIKE 'SKIPPED%'${extra})`;
     // Every run, with just enough counted to classify it; the comparison to "the previous run" must not depend on the range.
-    const allRuns = await all<EvalRunRow & { scen: number; tasks: number }>(
-      `SELECT ${RUN_COLS},
-         (SELECT COUNT(*) FROM eval_scenarios s WHERE s.run_id = r.run_id AND s.kind != 'task' AND s.status NOT LIKE 'SKIPPED%') AS scen,
-         (SELECT COUNT(*) FROM eval_scenarios s WHERE s.run_id = r.run_id AND s.kind = 'task' AND s.status NOT LIKE 'SKIPPED%') AS tasks
-       FROM eval_runs r ORDER BY created_at`,
+    const allRuns = await all<Counted>(
+      `SELECT ${RUN_COLS}, ${n("scenario")} AS scen, ${n("task")} AS tasks, ${n("pc-evals")} AS pc,
+         ${n("scenario", " AND s.status = 'PASS'")} AS scenPassed, ${n("task", " AND s.status = 'PASS'")} AS tasksPassed, ${n("pc-evals", " AND s.status = 'PASS'")} AS pcPassed
+       FROM eval_runs r LEFT JOIN pc_eval_runs p ON p.run_id = r.run_id ORDER BY r.created_at`,
     );
-    const comparable = (r: EvalRunRow & { scen: number; tasks: number }) =>
-      r.scen + r.tasks > 0 &&
+    // What the suite measured in a run, and how much of it passed.
+    const results = (r: Counted) => (f.suite === "pcevals" ? r.pc : r.scen || r.tasks);
+    const passed = (r: Counted) => (f.suite === "pcevals" ? r.pcPassed : r.scen ? r.scenPassed : r.tasksPassed);
+    const inSuite = (r: Counted) => (results(r) > 0 ? f.suite === "pcevals" || (f.suite === "swebench") === isSweBench(r) : emptyRunInSuite(r, f.suite));
+    const comparable = (r: Counted) =>
+      results(r) > 0 &&
+      inSuite(r) &&
       r.conclusion !== "cancelled" &&
-      (f.suite === "swebench") === isSweBench(r) &&
       matchesTrigger(runKind(r), f.trig) &&
-      (!f.tier || tierLabel(r, r.scen || r.tasks) === f.tier);
+      (!f.tier || tierLabel(r, results(r), f.suite) === f.tier) &&
+      (!f.harness || r.harness === f.harness) &&
+      (!f.model || r.agent_model === f.model);
     const since = sinceIso(days);
     const inRange = allRuns.filter((r) => r.created_at >= since);
-    const rows = await all<EvalScenarioRow>(
-      `SELECT ${SCEN_COLS} FROM eval_scenarios s JOIN eval_runs r ON r.run_id = s.run_id WHERE r.created_at >= ?`,
-      since,
+    const rows = rowsForSuite(
+      await all<EvalScenarioRow>(`SELECT ${SCEN_COLS} FROM eval_scenarios s JOIN eval_runs r ON r.run_id = s.run_id WHERE r.created_at >= ?`, since),
+      f.suite,
     );
-    const everyRun = summarizeRuns(inRange, rows);
+    const everyRun = summarizeRuns(inRange, rows, "", f.suite).filter((r) => f.suite === "pcevals" || (f.suite === "swebench") === isSweBench(r));
     // A run's tier is a property of the whole run, so a category filter must not change it.
     const tierOf = new Map(everyRun.map((r) => [r.run_id, r.tierLabel]));
     const baselines = await all<BaselineInfo>(
       "SELECT harness, model, dir, scorecards, eval_model, source_run, commit_sha, captured_on, checked_at FROM eval_baselines ORDER BY harness, model",
     );
     const shown = filterRuns(
-      summarizeRuns(inRange, rows, f.category).map((r) => ({ ...r, tierLabel: tierOf.get(r.run_id) ?? r.tierLabel })),
+      summarizeRuns(inRange, rows, f.category, f.suite).map((r) => ({ ...r, tierLabel: tierOf.get(r.run_id) ?? r.tierLabel })),
       f,
     ).map((r) => ({ ...r, hardware: hardware(r), baselineScorecards: baselineFor(r, baselines)?.scorecards ?? null }));
     const shownIds = new Set(shown.map((r) => r.run_id));
@@ -402,20 +418,35 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     const byCat = (xs: EvalScenarioRow[]) => (f.category ? xs.filter((x) => x.category === f.category) : xs);
     let scenarios: ReturnType<typeof scenarioDetails> = [];
     let categories: ReturnType<typeof categoryBreakdown> = [];
+    let stability: unknown = null;
     if (selRun) {
-      const selRows = byCat(await all<EvalScenarioRow>(`SELECT ${SCEN_COLS} FROM eval_scenarios s WHERE s.run_id = ?`, selected));
+      const selRows = byCat(rowsForSuite(await all<EvalScenarioRow>(`SELECT ${SCEN_COLS} FROM eval_scenarios s WHERE s.run_id = ?`, selected), f.suite));
       // Up to 40 earlier comparable runs of the same harness and model, whatever the range: enough to find each scenario's last result.
       const earlier = allRuns.filter((r) => r.created_at < selRun.created_at && comparable(r) && configKey(r) === configKey(selRun)).slice(-40);
       const earlierRows = earlier.length
         ? byCat(
-            await all<EvalScenarioRow>(
-              `SELECT ${SCEN_COLS} FROM eval_scenarios s WHERE s.run_id IN (${earlier.map(() => "?").join(",")})`,
-              ...earlier.map((r) => r.run_id),
+            rowsForSuite(
+              await all<EvalScenarioRow>(
+                `SELECT ${SCEN_COLS} FROM eval_scenarios s WHERE s.run_id IN (${earlier.map(() => "?").join(",")})`,
+                ...earlier.map((r) => r.run_id),
+              ),
+              f.suite,
             ),
           )
         : [];
       scenarios = scenarioDetails(selRows, earlier, earlierRows);
-      categories = categoryBreakdown(selRows.filter((r) => r.kind !== "task" || selRows.every((x) => x.kind === "task")), earlier, earlierRows);
+      // A category's pass rate is only comparable against the same version of the benchmark's tasks.
+      const sameBench = earlier.filter((r) => (r.tasks_fingerprint ?? null) === (selRun.tasks_fingerprint ?? null));
+      const sameIds = new Set(sameBench.map((r) => r.run_id));
+      categories = categoryBreakdown(
+        selRows.filter((r) => r.kind !== "task" || selRows.every((x) => x.kind === "task")),
+        sameBench,
+        earlierRows.filter((r) => sameIds.has(r.run_id)),
+      );
+      if (f.suite === "pcevals") {
+        const s = await db.prepare("SELECT stability FROM pc_eval_runs WHERE run_id = ?").bind(selected).first<{ stability: string | null }>();
+        stability = s?.stability ? JSON.parse(s.stability) : null;
+      }
     }
     const shownRows = byCat(rows.filter((r) => shownIds.has(r.run_id)));
     const measuredRows = shownRows.filter((r) => r.kind !== "task" || f.suite === "swebench");
@@ -435,6 +466,9 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     // Categories to offer as filter buttons: those measured by the runs the other filters select.
     const baseIds = new Set(filterRuns(everyRun, f).map((r) => r.run_id));
     const catList = [...new Set(rows.filter((r) => baseIds.has(r.run_id) && r.kind !== "task").map((r) => r.category))].sort();
+    // Every run of the suite and trigger, with or without results: a night that measured nothing must show.
+    const member = (r: Counted) => inSuite(r) && matchesTrigger(runKind(r), f.trig);
+    const lastMeasured = allRuns.filter((r) => member(r) && results(r) > 0 && r.conclusion !== "cancelled").at(-1);
     return json({
       filter: f,
       allRuns: everyRun.map((r) => ({ run_id: r.run_id, workflow: r.workflow, kind: r.kind, tierLabel: r.tierLabel, agent_model: r.agent_model, harness: r.harness, hardware: hardware(r) })),
@@ -443,11 +477,17 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
       selected,
       scenarios,
       categories,
+      stability,
       reliability: scenarioReliability(shown, measuredRows).slice(0, 300),
       focus: focus ? { harness: focus.harness, agent_model: focus.agent_model } : null,
       medianScenarioSeconds: median(measuredRows.filter((r) => focusIds.has(r.run_id)).map((r) => r.elapsed_s).filter((x): x is number => x != null)),
       baselines,
       issues,
+      health: runHealth(inRange.filter(member).map((r) => ({ ...r, results: results(r), passed: passed(r) })), f.suite),
+      lastMeasuredAt: lastMeasured?.created_at ?? null,
+      history: taskHistory(shown, measuredRows),
+      // Only verdicts of runs with the chosen trigger: a hand-dispatched experiment's is not the release's.
+      gate: f.suite === "pcevals" ? gateRows(inRange.filter(member)) : [],
     });
   }
 

@@ -314,9 +314,10 @@ describe("collectEvals against real SQLite", () => {
       calls.push(url);
       const wf = Object.keys(runs).find((w) => url.includes(`/workflows/${w}/runs`));
       if (url.includes("/actions/workflows/")) {
-        // GitHub filters by conclusion when `status` names one.
-        const status = new URL(url).searchParams.get("status");
-        return new Response(JSON.stringify({ workflow_runs: (wf ? runs[wf]! : []).filter((r) => r.conclusion === status) }));
+        // GitHub filters by conclusion when `status` names one, and by trigger when `event` does.
+        const q = new URL(url).searchParams;
+        const event = q.get("event");
+        return new Response(JSON.stringify({ workflow_runs: (wf ? runs[wf]! : []).filter((r) => r.conclusion === q.get("status") && (!event || r.event === event)) }));
       }
       const art = url.match(/runs\/(\d+)\/artifacts/);
       if (art) {
@@ -424,10 +425,13 @@ describe("collectEvals against real SQLite", () => {
     const { collectEvals } = await import("../src/evals");
     const db = memoryD1();
     const calls: string[] = [];
-    await collectEvals(evalEnv(db), await github({ "eval_swebench.yml": [ghRun(1, 1, "skipped"), ghRun(2, 1, "action_required"), ghRun(3, 1, "timed_out")] }, { 3: await zipWith("PASS") }, calls), 14, new Date());
-    const listed = calls.filter((c) => c.includes("/workflows/eval_swebench.yml/runs")).map((c) => new URL(c).searchParams.get("status"));
-    expect(listed).toEqual(["success", "failure", "cancelled", "timed_out"]);
-    expect((await db.prepare("SELECT run_id FROM eval_runs").all()).results).toEqual([{ run_id: 3 }]);
+    const prSkip = { ...ghRun(1, 1, "skipped"), event: "pull_request" };
+    const nightSkip = ghRun(4, 1, "skipped");
+    await collectEvals(evalEnv(db), await github({ "eval_swebench.yml": [prSkip, ghRun(2, 1, "action_required"), ghRun(3, 1, "timed_out"), nightSkip] }, { 3: await zipWith("PASS") }, calls), 14, new Date());
+    const listed = calls.filter((c) => c.includes("/workflows/eval_swebench.yml/runs")).map((c) => new URL(c).searchParams);
+    expect(listed.map((q) => [q.get("status"), q.get("event")])).toEqual([["success", null], ["failure", null], ["cancelled", null], ["timed_out", null], ["skipped", "schedule"]]);
+    // A skipped night is recorded so it shows as a gap; a skipped pull-request run is never listed.
+    expect((await db.prepare("SELECT run_id, conclusion FROM eval_runs ORDER BY run_id").all()).results).toEqual([{ run_id: 3, conclusion: "timed_out" }, { run_id: 4, conclusion: "skipped" }]);
   });
 
   it("downloads only eval artifacts, so a release run's large binaries never block its scorecards", async () => {
