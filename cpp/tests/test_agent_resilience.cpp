@@ -3567,6 +3567,21 @@ TEST(AgentHeadlessChecks, AToolDeadlineIsCutToTheTimeLeft) {
     }
 }
 
+// bash_execute's own default is 120 s (#10701), so a call left at it is cut to the 70 s left too.
+TEST(AgentHeadlessChecks, AShellCallAtItsDefaultIsCutToTheTimeLeft) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "bash_execute", R"({"command":"x"})"));
+    mock.pushResponse(answerReply("Ran."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.timeLimitSec = 100;
+    TimedAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("run it");
+    ASSERT_TRUE(agent.argsOf["bash_execute"].contains("timeout_ms")) << agent.argsOf["bash_execute"].dump();
+    EXPECT_LE(agent.argsOf["bash_execute"]["timeout_ms"].get<long long>(), 70000);
+    EXPECT_GE(agent.argsOf["bash_execute"]["timeout_ms"].get<long long>(), 60000);
+}
+
 // A limit sent as text is cut like a number, since the registry reads "3600" as 3600 afterwards.
 TEST(AgentHeadlessChecks, ALimitSentAsTextIsCutToo) {
     bench::MockLlmServer mock;
