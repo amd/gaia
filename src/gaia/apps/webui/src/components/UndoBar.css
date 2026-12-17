@@ -5,7 +5,7 @@
     position: fixed;
     inset-inline: 0;
     bottom: 20px;
-    z-index: 60;
+    z-index: 300;
     display: flex;
     justify-content: center;
     pointer-events: none;

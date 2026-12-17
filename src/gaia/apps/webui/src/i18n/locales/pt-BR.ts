@@ -478,6 +478,8 @@ const messages: Messages = {
     'undo.chatDeleted': "Chat excluído",
     'undo.attachmentRemoved': "{name} removido",
     'undo.queuedRemoved': "Removida da fila",
+    'undo.grantRemoved': "{name} removida",
+    'undo.grantsRemoved': "Todas removidas",
     'undo.action': "Desfazer",
     'undo.deleteFailed': "Não foi possível excluir este chat: {reason}",
     'msg.tryAgain': 'Tentar novamente',
