@@ -21,6 +21,7 @@
 #include <gaia/web_tools.h>
 
 #include "gaia_agent.h"
+#include "path_utils.h"
 #include "text_util.h"
 
 namespace gaia {
@@ -250,7 +251,7 @@ std::vector<std::string> piecesOf(const std::string& quote) {
 std::string fullPath(const std::string& path, const std::string& cwd) {
     if (path.empty()) return {};
     std::error_code ec;
-    fs::path p = fs::u8path(path);
+    fs::path p = fs::u8path(paths::expandUser(path));
     if (p.is_relative() && !cwd.empty()) p = fs::u8path(cwd) / p;
     const fs::path canon = fs::weakly_canonical(p, ec);
     return (ec ? p.lexically_normal() : canon).u8string();
@@ -560,6 +561,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                        std::to_string(kMaxHelperTasks) +
                        " one call takes. Group the work into fewer tasks, or call again for the rest.");
     }
+    // Read once: another chat in the same process may change the working folder while helpers run.
     const std::string baseFolder = workingFolder();
     const ToolRunner runner = toolRunner();
     const ModelGate gate = modelGate();
@@ -720,12 +722,6 @@ json GaiaAgent::delegateTasks(const json& args) {
     releaseNpu();
 
     const std::string request = turnRequest();
-    // Read once: another chat in the same process may change the working folder while helpers run.
-    std::string cwd;
-    {
-        std::error_code ec;
-        cwd = fs::current_path(ec).u8string();
-    }
     const std::vector<std::string> withheld = tools().withheldPatterns();
     const std::vector<std::vector<std::string>> allowed = tools().allowedPatternSets();
     const auto began = std::chrono::steady_clock::now();
@@ -810,7 +806,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                 const bool answeredFirst = r.value("status", "error") == "success";
                 if (answeredFirst) {
                     const std::string first = detail::trim(stripReasoning(r.value("result", "")));
-                    evidence = checkHelperEvidence(first, tasks[i].paths, calls, cwd, brief);
+                    evidence = checkHelperEvidence(first, tasks[i].paths, calls, baseFolder, brief);
                     // One more go when the answer quotes words its files lack or says "not found" unlooked.
                     if ((evidence.contains("unmatched") || evidence.contains("unlooked_absence") ||
                          evidence.contains("unread")) && stopReason().empty()) {
@@ -843,7 +839,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                         r = std::move(merged);
                         if (answered) {
                             evidence = checkHelperEvidence(detail::trim(stripReasoning(r.value("result", ""))),
-                                                           tasks[i].paths, calls, cwd, brief);
+                                                           tasks[i].paths, calls, baseFolder, brief);
                         }
                         evidence["asked_again"] = true;
                     }

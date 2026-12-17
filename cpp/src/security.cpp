@@ -20,6 +20,7 @@
 
 #include "gaia/clean_console.h"
 #include "gaia/secrets.h"
+#include "long_option.h"
 #include "text_util.h"
 #include "path_utils.h"
 
@@ -716,7 +717,13 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
                 // curl -F f=@x, -d @x, --data-binary @x, -T x
                 const size_t mark = w.find('@');
                 if (mark != std::string::npos && mark + 1 < w.size()) operands.push_back(w.substr(mark + 1));
-                if ((w == "-T" || w == "--upload-file") && i + 1 < seg.size()) operands.push_back(seg[i + 1]);
+                // curl -T x, wget --post-file=x
+                const bool sends = w == "-T" || detail::mayBeLongOption(w, "--upload-file") ||
+                                   detail::mayBeLongOption(w, "--post-file") || detail::mayBeLongOption(w, "--body-file");
+                const size_t eq = w.find('=');
+                if (sends && eq != std::string::npos) operands.push_back(w.substr(eq + 1));
+                else if (sends && i + 1 < seg.size()) operands.push_back(seg[i + 1]);
+                else if (w.size() > 2 && w.rfind("-T", 0) == 0) operands.push_back(w.substr(2));
                 continue;
             }
             if (w == "--") continue;
@@ -857,19 +864,14 @@ std::string oneCommandScope(const std::string& cmd) {
 #endif
             if (w[0] != '-') continue;
             const bool longOpt = w[1] == '-';
-            const std::string name = w.substr(0, w.find('='));
-            // GNU tools accept any unambiguous prefix of a long option.
-            const auto abbreviates = [&](const std::string& option) {
-                return longOpt && name.size() > 2 && option.compare(0, name.size(), name) == 0;
-            };
             bool risky = false;
             if (program == "rg") {
                 risky = w.rfind("--pre", 0) == 0 || w.rfind("--hostname-bin", 0) == 0;
             } else if (program == "sort") {
-                risky = (!longOpt && w.find('o') != std::string::npos) || abbreviates("--output") ||
-                        abbreviates("--compress-program");
+                risky = (!longOpt && w.find('o') != std::string::npos) || detail::mayBeLongOption(w, "--output") ||
+                        detail::mayBeLongOption(w, "--compress-program");
             } else if (program == "tree") {
-                risky = (!longOpt && w.find('o') != std::string::npos) || abbreviates("--output");
+                risky = (!longOpt && w.find('o') != std::string::npos) || detail::mayBeLongOption(w, "--output");
             } else if (program == "cmake") {
                 risky = !longOpt && (w[1] == 'P' || w[1] == 'E' || w[1] == 'C');
             } else if (compilers.count(program)) {

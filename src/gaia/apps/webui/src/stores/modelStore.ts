@@ -10,6 +10,7 @@ import { useChatStore } from './chatStore';
 import { log } from '../utils/logger';
 import { distinctLabels, sameModelId, shortModelName } from '../utils/modelList.core';
 import { tEn, useT, type Translate } from '../i18n/useT';
+import { GATEWAY_PROVIDER } from '../utils/providerText';
 import type { ActiveModel, Session, WarmUpStatus } from '../types';
 import type { RestoreFailure } from '../utils/restoreNotice';
 
@@ -294,7 +295,7 @@ export function displayModelName(model: string): string {
 /** The backend's answer to where a session's chat is answered (`inference_remote: null` = unknown). */
 export type InferenceLocation = Pick<
     Session,
-    'inference_remote' | 'inference_provider_name' | 'inference_description' | 'effective_model'
+    'inference_remote' | 'inference_provider' | 'inference_provider_name' | 'inference_description' | 'effective_model'
 >;
 
 /**
@@ -311,6 +312,8 @@ export function selectInferenceLocation(
 /** Where new turns are answered, for the place-of-inference indicators. */
 export interface InferencePlace {
     remote: boolean;
+    /** Chat runs on the AMD LLM Gateway: remote, but never shown as Cloud. */
+    gateway?: boolean;
     /** "Local" or the cloud provider's name. */
     label: string;
     /** The backend's full sentence, when it applies to the picked model. */
@@ -342,6 +345,7 @@ export function inferencePlace(
     if (active?.remote && !(pickIsStale && location?.inference_remote !== undefined)) {
         return {
             remote: true,
+            ...(active.provider === GATEWAY_PROVIDER ? { gateway: true } : {}),
             label: active.provider_name || 'a cloud provider',
             description: null,
         };
@@ -349,6 +353,7 @@ export function inferencePlace(
     if (location?.inference_remote === true) {
         return {
             remote: true,
+            ...(location.inference_provider === GATEWAY_PROVIDER ? { gateway: true } : {}),
             label: location.inference_provider_name || 'a cloud provider',
             description: location.inference_description ?? null,
         };

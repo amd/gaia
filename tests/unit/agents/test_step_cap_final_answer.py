@@ -295,9 +295,14 @@ def test_answer_before_the_cap_is_untouched(agent):
 def test_failed_step_cap_call_returns_the_note_and_why(agent, caplog, reply, reason):
     retry = () if isinstance(reply, BaseException) else (reply,)
     _stub_chat(agent, _tool_call(1), _tool_call(2), _tool_call(3), reply, *retry)
+    agent.console.print_final_answer = MagicMock()
 
     with caplog.at_level(logging.WARNING, logger="gaia.agents.base.agent"):
         result = agent.process_query("summarize issue 42", max_steps=3)
+
+    # A terminal chat shows only what is printed, so the note is printed, once.
+    (printed,) = agent.console.print_final_answer.call_args_list
+    assert printed.args[0] == result["result"]
 
     answer = result["result"]
     assert "I ran out of steps before I could finish — I used 3 of the 3" in answer

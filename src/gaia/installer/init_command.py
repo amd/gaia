@@ -1494,12 +1494,14 @@ class _DownloadProgress:
 
 def _failure_kind(exc: BaseException) -> str:
     """``transient`` when running setup again may get past *exc*, ``no_release``
-    when this GAIA release has no gaiacpp to download, else ``other``."""
-    from gaia.daemon.sidecars.errors import KIND_NO_RELEASE
+    when this GAIA release has no gaiacpp to download, ``custom_build`` when
+    GAIA is a build of your own with none, else ``other``."""
+    from gaia.daemon.sidecars.errors import KIND_CUSTOM_BUILD, KIND_NO_RELEASE
     from gaia.hub import prerelease
 
-    if getattr(exc, "kind", None) == KIND_NO_RELEASE:
-        return KIND_NO_RELEASE
+    kind = getattr(exc, "kind", None)
+    if kind in (KIND_NO_RELEASE, KIND_CUSTOM_BUILD):
+        return kind
     return "transient" if prerelease.is_transient_failure(exc) else "other"
 
 
@@ -2147,7 +2149,7 @@ class InitCommand:
                     "   Skipped the llama.cpp backend: chat runs in the cloud and the "
                     "memory model is turned off, so nothing runs on this PC. Memory "
                     "and document search stay off until you add the memory model "
-                    "(Agent UI: Settings > Agent & model)."
+                    "(Agent UI: Settings > Model provider)."
                 )
             else:
                 self._component("backend", "active")
@@ -4431,14 +4433,25 @@ class InitCommand:
         setup ends incomplete unless a working older copy stays.
         """
         from gaia.daemon.sidecars import fetch, gaiacpp_fetch
-        from gaia.daemon.sidecars.errors import SidecarError
+        from gaia.daemon.sidecars.errors import (
+            KIND_CUSTOM_BUILD,
+            KIND_NO_RELEASE,
+            SidecarError,
+        )
 
         self._native_problem = None
         if fetch.saved_flagship() != fetch.NATIVE_FLAGSHIP:
+            if self._custom_build_defaulted_to_gaiapy():
+                self._print("   No gaiacpp for this custom build. Using Full-featured.")
             return
         installed = fetch.native_flagship()
         if installed is not None and not gaiacpp_fetch.update_available(installed):
-            self._print_success("gaiacpp agent is installed")
+            if installed in fetch.checkout_native_flagships():
+                self._print_success(
+                    "gaiacpp agent is installed, built from this checkout"
+                )
+            else:
+                self._print_success("gaiacpp agent is installed")
             return
         self._print(
             "   Updating gaiacpp, the GAIA agent..."
@@ -4457,18 +4470,40 @@ class InitCommand:
                     "to retry."
                 )
                 return
+            kind = _failure_kind(e)
+            if kind == "transient":
+                remedy = f"Run `{self._flagship_install_command()}` again."
+            elif kind in (KIND_NO_RELEASE, KIND_CUSTOM_BUILD):
+                # The reason already says to use the Full-featured agent.
+                remedy = "To switch: gaia config set flagship_agent gaiapy"
+            else:
+                remedy = (
+                    "Use the Full-featured agent: gaia config set flagship_agent gaiapy"
+                )
             self._native_problem = (
-                f"gaiacpp, the GAIA agent, could not be downloaded: "
-                f"{str(e).rstrip('.')}. Run "
-                f"`{self._flagship_install_command()}` again, or use the "
-                "Full-featured agent instead: gaia config set flagship_agent gaiapy"
+                f"gaiacpp could not be downloaded: {str(e).rstrip('.')}. {remedy}"
             )
             self._agent_problem = self._native_problem
-            self._agent_problem_kind = _failure_kind(e)
+            self._agent_problem_kind = kind
             self._agent_kept = False
             self._print_error(self._native_problem)
             return
         self._print_success(f"Installed gaiacpp at {target}")
+
+    @staticmethod
+    def _custom_build_defaulted_to_gaiapy() -> bool:
+        """True when nobody chose an agent and GAIA from source has no gaiacpp to run."""
+        from gaia.config import GaiaConfig
+        from gaia.daemon.sidecars import fetch, gaiacpp_fetch
+        from gaia.daemon.sidecars import platform as plat
+        from gaia.harnesses import NATIVE_DEFAULT_PLATFORMS
+
+        return (
+            not GaiaConfig.load().flagship_agent
+            and plat.current_platform_key() in NATIVE_DEFAULT_PLATFORMS
+            and gaiacpp_fetch.runs_from_source()
+            and fetch.native_flagship() is None
+        )
 
     def _ensure_hub_agent_package(self) -> None:
         """Install this profile's hub agent from the Agent Hub catalog if it

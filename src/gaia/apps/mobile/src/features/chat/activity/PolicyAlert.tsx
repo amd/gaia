@@ -31,8 +31,8 @@ export function PolicyAlert({ step }: { step: ActivityRow }) {
                             {t('activity.policy.title')}
                         </Text>
                     </Row>
-                    <Text role="caption" tone="danger" dir="ltr">
-                        {step.decision || 'BLOCK'}
+                    <Text role="caption" tone="danger">
+                        {!step.decision || step.decision === 'BLOCK' ? t('activity.blocked') : step.decision}
                     </Text>
                 </Row>
                 <Line label={t('activity.policy.tool')}>
