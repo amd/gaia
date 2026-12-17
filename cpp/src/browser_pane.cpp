@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/browser_pane.h"
-#include "lower_ascii.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>

@@ -1588,6 +1588,7 @@ class TestSnapshotHrefRendering:
         import json as _json
         import shutil
         import subprocess
+
         from gaia.browser.snapshot import _SNAPSHOT_JS, render, snapshot_args
 
         assert "aria-disabled" in _SNAPSHOT_JS
@@ -1609,6 +1610,7 @@ const makeEl = (opts) => {{
     innerText: opts.text || '',
     textContent: opts.text || '',
     children: opts.children || [],
+    childNodes: opts.children || [],
     shadowRoot: opts.shadowRoot || null,
     parentElement: null,
     _root: null,
@@ -1639,17 +1641,19 @@ const prod = makeEl({{ tag: 'LI', text: 'Productivity', attrs: {{ role: 'option'
 const tools = makeEl({{ tag: 'LI', text: 'Developer Tools', attrs: {{ role: 'option', 'aria-disabled': 'false' }} }});
 const shadowBtn = makeEl({{ tag: 'BUTTON', text: 'Shadow Action' }});
 const host = makeEl({{ tag: 'DIV' }});
-const shadowRoot = {{ host, querySelectorAll: () => [shadowBtn], children: [shadowBtn] }};
+const shadowRoot = {{ host, querySelectorAll: () => [shadowBtn], children: [shadowBtn], childNodes: [shadowBtn] }};
 shadowBtn._root = shadowRoot;
 host.shadowRoot = shadowRoot;
 const fieldset = makeEl({{ tag: 'FIELDSET', disabled: true, children: [host] }});
 host.parentElement = fieldset;
 
+global.Node = {{ TEXT_NODE: 3, ELEMENT_NODE: 1 }};
 global.window = {{
   location: {{ href: 'https://chrome.google.com/webstore/devconsole/edit' }},
   getComputedStyle: () => ({{ display: 'block', visibility: 'visible', opacity: '1' }}),
 }};
 global.location = global.window.location;
+global.getComputedStyle = global.window.getComputedStyle;
 global.document = {{
   title: 'Store Listing',
   body: {{ innerText: 'Productivity Developer Tools Shadow Action', children: [prod, tools, fieldset] }},
@@ -1676,14 +1680,23 @@ process.stdout.write(JSON.stringify(snap));
 
     def test_pane_driver_upload_sends_upload_action(self, tmp_path):
         from unittest.mock import MagicMock
+
         from gaia.browser.pane_driver import PaneDriver
 
         img = tmp_path / "shot.png"
         img.write_bytes(b"png")
         driver = PaneDriver.__new__(PaneDriver)
         driver._act = MagicMock()
-        driver._target = MagicMock(return_value={"frameId": None, "selector": '[data-gaia-ref="g9e29"]'})
-        driver.snapshot = MagicMock(return_value={"url": "https://chrome.google.com", "elements": [], "text": ""})
+        driver._target = MagicMock(
+            return_value={"frameId": None, "selector": '[data-gaia-ref="g9e29"]'}
+        )
+        driver.snapshot = MagicMock(
+            return_value={
+                "url": "https://chrome.google.com",
+                "elements": [],
+                "text": "",
+            }
+        )
 
         snap = driver.upload("g9e29", [str(img)])
         driver._act.assert_called_once_with(
