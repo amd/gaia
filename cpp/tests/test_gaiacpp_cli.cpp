@@ -2785,6 +2785,35 @@ TEST_F(GaiacppCli, YoloRunsAWriteOutsideTheFolderWithoutAsking) {
     EXPECT_TRUE(writes(" --config \"" + file.string() + "\""));
 }
 
+// A full-path pattern is where file_search looks, so --allow-dir judges that place, not path.
+TEST_F(GaiacppCli, AllowDirJudgesTheFolderAFullPathSearchPatternNames) {
+    fs::create_directories(dir_ / "private");
+    std::ofstream(dir_ / "private" / "secret.txt") << "s";
+    const auto search = [&](const fs::path& pattern) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(
+            toolCall("file_search", json{{"pattern", pattern.generic_string()}, {"path", "."}}.dump()), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+        const gaia::ProcessResult r =
+            run(mock, "", " --no-final-check --allow-dir \"" + (dir_ / "work").string() + "\"");
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        const auto bodies = mock.receivedBodies();
+        return bodies.size() == 2 ? bodies[1] : std::string();
+    };
+    for (const fs::path& outside : {dir_ / "private" / "*.txt", dir_ / "private" / "secret.txt"}) {
+        const std::string body = search(outside);
+        ASSERT_FALSE(body.empty());
+        EXPECT_EQ(body.find("ignored_skipped"), std::string::npos) << "searched outside --allow-dir: " << body;
+        EXPECT_NE(body.find("Refused"), std::string::npos) << body;
+    }
+    for (const fs::path& inside : {dir_ / "work" / "*.txt", dir_ / "work" / "note.txt"}) {
+        const std::string body = search(inside);
+        EXPECT_EQ(body.find("Refused"), std::string::npos) << body;
+        EXPECT_NE(body.find("note.txt"), std::string::npos) << "found inside --allow-dir: " << body;
+        EXPECT_NE(body.find("ignored_skipped"), std::string::npos) << "the search ran: " << body;
+    }
+}
+
 // --accept-edits lets a headless run write inside the working folder and nothing else: a write
 // outside it or into a hidden folder, and a shell command, still don't run.
 TEST_F(GaiacppCli, AcceptEditsRunsOnlyEditsInsideTheFolderInAHeadlessRun) {

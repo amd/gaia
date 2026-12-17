@@ -33,6 +33,18 @@ GAIA_API std::string decodeLegacyText(const std::string& raw);
 /// Rewrites bytes that are not UTF-8 as the Windows-1252 characters they most likely are. Returns how many.
 GAIA_API size_t repairLegacyBytes(std::string& text);
 
+/// Where one file_search call looks. A full-path pattern names its own place and overrides
+/// `path`: the folders before its first wildcard are walked, and a full path to one file with
+/// no wildcard is that file, checked without a walk. The permission gate judges `target`.
+struct FileSearchScope {
+    std::string target;           ///< The folder walked, or the one file checked.
+    std::string pattern;          ///< The glob matched under `target` (empty for one file).
+    bool absolutePattern = false; ///< The pattern was a full path, so `path` was not used.
+    bool singleFile = false;      ///< `target` is one file named without wildcards.
+    std::string error;            ///< Set when the pattern names a folder rather than files.
+};
+GAIA_API FileSearchScope fileSearchScope(const std::string& path, std::string pattern);
+
 /// A path as a comparable key: the filesystem's own spelling, case-folded on Windows.
 GAIA_API std::string pathKey(const std::filesystem::path& p);
 

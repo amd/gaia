@@ -493,7 +493,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › While GAIA works › The timeline, step by step",
-        '- **While GAIA works** the reply builds up as a timeline. Short notes GAIA\n  writes before a tool call ("I\'ll check the forecast first") appear in full,\n  each step shows as one line with its own timer, and live reasoning scrolls\n  by under **Thinking**. A line at the end says what the model is doing between\n  steps. Picking up a skill gets its own highlighted line.\n- **Once the answer is in**, the steps between two notes fold into one line\n  ("Read web page, read file") you can open for the detail, and reasoning\n  folds to "Thought for 8s".',
+        '- **While GAIA works** the reply builds up as a timeline. Short notes GAIA\n  writes before a tool call ("I\'ll check the forecast first") appear in full,\n  each step shows as one line with its own timer, and live reasoning scrolls\n  by under **Thinking**. A line at the end says what the model is doing between\n  steps. Picking up a skill gets its own highlighted line. If a local model\n  spends a whole reply thinking without answering, the line reads "Trying\n  again without extended reasoning" while GAIA asks it once more with\n  thinking off.\n- **Once the answer is in**, the steps between two notes fold into one line\n  ("Read web page, read file") you can open for the detail, and reasoning\n  folds to "Thought for 8s".',
     ),
     (
         "agent_ui",
@@ -667,6 +667,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Chatting with GAIA › Long responses › When the model thinks without answering",
+        "If a short message still gets no answer after GAIA tries again without extended reasoning, GAIA says it couldn't make sense of the message and asks you to rephrase it.",
+    ),
+    (
+        "agent_ui",
         "Chatting with GAIA › Long responses › If the PC sleeps mid-reply",
         "**If the PC sleeps mid-reply** (S3 sleep or hibernation), that time doesn't count toward this limit, the model-stall check, a running tool's time limit or the retry budget, so the reply isn't cut off the moment the PC wakes. A local model and a running tool pick up where they left off. A hosted model's connection may have dropped during the sleep; that is handled like any other dropped connection. A model that stays silent after the PC wakes is still caught. Modern Standby, the sleep most current Windows laptops use, counts as running time.",
     ),
@@ -803,7 +808,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn › What Undo does, and when it refuses",
-        "- **Review changes** shows what the turn did to each file, as a diff.\n- **Undo this turn** puts the files GAIA edited back as they were before the\n  turn, after you confirm: edited and deleted files get their old contents,\n  new files are removed. It works after GAIA restarts too.\n\nUndo is all or nothing. If you, or a later turn, changed one of those files\nsince, GAIA names it and changes nothing; you can then undo anyway and lose\nthat later change. Undo the later turn first to keep it. To undo every turn at once, use\n**Undo all** in the session panel's Changes section.\n\nUndo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file\nchanges yet, so under an answer whose turn wrote a file or ran a command it\nshows one line, \"Undo isn't available on Fast and light\", in place of the two\nbuttons. For the same kind of reason, **Context & performance** says that Fast\nand light doesn't report what fills its context, unless Lemonade counted its\nrequests: then it shows Lemonade's own count.\n\nOn macOS, undoing a change in Documents, Desktop or Downloads can need its own\npermission, separate from the one the agent got for making the change. If macOS\nis asking, Undo says so: answer the dialog, then undo again. If access was\ndenied, allow GAIA in **System Settings > Privacy & Security > Files and\nFolders**.",
+        "- **Review changes** shows what the turn did to each file, as a diff.\n- **Undo this turn** puts the files GAIA edited back as they were before the\n  turn, after you confirm: edited and deleted files get their old contents,\n  new files are removed. It works after GAIA restarts too.\n\nUndo is all or nothing. If you, or a later turn, changed one of those files\nsince, GAIA names it and changes nothing; you can then undo anyway and lose\nthat later change. Undo the later turn first to keep it. To undo every turn at once, use\n**Undo all** in the session panel's Changes section.\n\nUndo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file\nchanges yet, so its answers show no Undo or Review changes buttons. For the\nsame kind of reason, **Context & performance** says that Fast\nand light doesn't report what fills its context, unless Lemonade counted its\nrequests: then it shows Lemonade's own count.\n\nOn macOS, undoing a change in Documents, Desktop or Downloads can need its own\npermission, separate from the one the agent got for making the change. If macOS\nis asking, Undo says so: answer the dialog, then undo again. If access was\ndenied, allow GAIA in **System Settings > Privacy & Security > Files and\nFolders**.",
     ),
     (
         "agent_ui",
@@ -1103,7 +1108,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Answering from the keyboard › Keyboard details",
-        "When GAIA asks permission, the prompt takes focus and `Enter` does nothing, so a message you were typing can't approve it. `Escape` denies (it takes priority over stopping the reply); `Tab` to **Allow once** or **Always allow** and press `Enter` or `Space` to approve. The prompt counts down the time the agent will wait, and GAIA denies when it runs out.",
+        'When GAIA asks permission, the prompt takes focus and `Enter` does nothing, so a message you were typing can\'t approve it. `Escape` denies (it takes priority over stopping the reply); `Tab` to **Allow once** or **Always allow** and press `Enter` or `Space` to approve. The prompt counts down the time the agent will wait in its top corner (for example "9:40 left"), and GAIA denies when it runs out.',
     ),
     (
         "agent_ui",

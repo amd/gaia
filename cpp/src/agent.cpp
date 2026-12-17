@@ -764,7 +764,8 @@ struct UnreadableLlmReply : std::runtime_error {
 
 /// The whole reply limit went by with no answer. Sent again, the request would end the same way.
 struct ReplyLimitReached : std::runtime_error {
-    using std::runtime_error::runtime_error;
+    ReplyLimitReached(const std::string& what, bool reasoned) : std::runtime_error(what), reasoned(reasoned) {}
+    bool reasoned;  // the reasoning used the whole limit
 };
 
 /// A model call kept failing and the time limit leaves no room for another try: the turn stops
@@ -833,6 +834,12 @@ bool providerListsOtherModels(LemonadeClient& client, const std::string& modelId
     }
     return false;
 }
+
+// A request of at most this many characters that the model only reasons about, never answers, is
+// one to rephrase: "break it into smaller steps" fits a long one.
+constexpr size_t kShortRequestChars = 400;
+// Shown while a reply that spent its whole limit reasoning is asked for again with thinking off.
+constexpr const char* kNoThinkingRetryStatus = "Trying again without extended reasoning";
 
 std::string raiseLimit(const AgentConfig& cfg) {
     return cfg.replyLimitRemedy.empty()
@@ -1346,7 +1353,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 "The model reached its reply limit of " + std::to_string(cfg.replyTokenLimit()) +
                 " tokens before giving an answer" +
                 (summary.reasoned ? " (its reasoning used the whole limit)" : "") + ". " + raiseLimit(cfg) +
-                " or ask for a shorter answer.");
+                " or ask for a shorter answer.",
+                summary.reasoned);
         }
         if (summary.reasoned && !cfg.useNativeToolCalls()) {
             throw UnreadableLlmReply("Empty reply: " + reasoningOnlyHint(cfg));
@@ -1824,11 +1832,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 return cut;
             }
             // A streamed reply that thought to the reply limit: unattended, it is asked again like a
-            // non-streamed one; with someone watching, it ends the turn as before.
-            if (cfg.headless && dynamic_cast<const ReplyLimitReached*>(&e)) {
+            // non-streamed one; with someone watching, the loop asks once more with thinking off, then
+            // ends the turn.
+            if (const auto* limit = dynamic_cast<const ReplyLimitReached*>(&e); limit && cfg.headless) {
                 LlmResult cut;
                 cut.finishReason = "length";
-                cut.reasoned = true;
+                cut.reasoned = limit->reasoned;
                 return cut;
             }
             // Text that streamed and then broke off is not sent again where someone saw it. Unattended,
@@ -4119,6 +4128,34 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool firstReplyDone = false;
     bool errorRecoveryThought = false;
     bool thinkingCutOff = false;
+    // A reply that spent its whole limit reasoning with no answer is asked for once more with
+    // extended reasoning off, within this many tokens, so a second runaway think costs seconds,
+    // not minutes. Only a local model: a cloud provider may refuse the switch.
+    constexpr int kNoThinkingRetryTokens = 4096;
+    bool retriedWithoutThinking = false;  // once a turn
+    bool retryWithoutThinking = false;    // the next call runs with thinking off
+    const auto canRetryWithoutThinking = [&] {
+        return !retriedWithoutThinking && resolveCloudProvider(cfg).empty() &&
+               knownThinking(cfg.modelId, cfg.reasoningEffort) != std::optional<bool>(false);
+    };
+    const auto startNoThinkingRetry = [&] {
+        retriedWithoutThinking = true;
+        retryWithoutThinking = true;
+        console_->printInfo(kNoThinkingRetryStatus);
+        if (stepLogger_) stepLogger_({{"kind", "no_thinking_retry"}, {"step", stepsTaken}});
+    };
+    // A request this short that the model only reasons about is one to rephrase, not to break
+    // into smaller steps; a tool that ran means the model did read it.
+    const auto unreadableRequest = [&] {
+        size_t chars = 0;
+        for (const unsigned char c : userInput) chars += (c & 0xC0) != 0x80;
+        return chars <= kShortRequestChars && !anyToolSucceeded;
+    };
+    const auto unreadableRequestFailure = [&] {
+        return "The model couldn't make sense of that message: its reasoning used its whole reply limit of " +
+               std::to_string(cfg.replyTokenLimit()) + " tokens without an answer" +
+               (retriedWithoutThinking ? ", even without extended reasoning" : "") + ". Try rephrasing it.";
+    };
     std::vector<std::string> autoStages;
     size_t autoStageIdx = 0;
     bool modelUpdatedPlan = false;
@@ -4650,6 +4687,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             firstReplyDone = true;
             AgentConfig stepCfg = shortNext ? shortCfg : cfg;
             if (thinkFirst) stepCfg.maxTokens = std::min(stepCfg.maxTokens, kFirstReplyThinkingTokens);
+            std::optional<bool> thinkingFor = thinkFirst ? std::optional<bool>(true) : std::nullopt;
+            if (retryWithoutThinking) {
+                retryWithoutThinking = false;
+                thinkingFor = false;
+                stepCfg.reasoningEffort.clear();  // Qwen4's template refuses the switch beside an effort
+                stepCfg.maxTokens = std::min(stepCfg.maxTokens, kNoThinkingRetryTokens);
+            }
             // The budget stays as set after stops: a derivation that needs 24K tokens can't finish in
             // less, and the stopped reasoning is handed back. But one at or past the reply limit could
             // never fire (the limit ends the reply first, and nothing is handed back): three quarters of it.
@@ -4673,9 +4717,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             lastBudget = stepCfg.reasoningBudget;
             lastLimit = stepCfg.replyTokenLimit();
             shortNext = false;
-            llmResult = callLlmResilient(
-                messages, evictedOriginals, turnSystemPrompt, stepCfg, true,
-                thinkFirst ? std::optional<bool>(true) : std::nullopt);
+            llmResult = callLlmResilient(messages, evictedOriginals, turnSystemPrompt, stepCfg, true, thinkingFor);
             if (thinkFirst && llmResult.finishReason == "length") thinkingCutOff = true;
         } catch (const std::exception& e) {
             if (!cfg.streaming) console_->stopProgress();
@@ -4690,10 +4732,23 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 stopReason = "time";
                 break;
             }
-            console_->printError(std::string("LLM error: ") + e.what());
-            llmError = e.what();
+            // A streamed reply that thought to the reply limit with someone watching: once more
+            // with thinking off before the turn ends on it.
+            const auto* limit = dynamic_cast<const ReplyLimitReached*>(&e);
+            if (limit && limit->reasoned && canRetryWithoutThinking()) {
+                startNoThinkingRetry();
+                continue;
+            }
+            llmError = limit && limit->reasoned && unreadableRequest() ? unreadableRequestFailure()
+                       : limit && limit->reasoned && retriedWithoutThinking
+                           ? "The model reached its reply limit of " + std::to_string(cfg.replyTokenLimit()) +
+                                 " tokens before giving an answer (its reasoning used the whole limit, even "
+                                 "without extended reasoning). " +
+                                 raiseLimit(cfg) + " or ask for a shorter answer."
+                           : std::string(e.what());
+            console_->printError("LLM error: " + llmError);
             llmErrorKind = errorKindOf(e);
-            atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
+            atReplyLimit = limit != nullptr;
             modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
             if (stepLogger_) {
                 stepLogger_({{"kind", "llm_error"},
@@ -5003,6 +5058,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const bool thoughtToALimit = capped || atLimit;
             cutOffsInARow = thoughtToALimit ? cutOffsInARow + 1 : 0;
             cutOffsThisTurn += thoughtToALimit ? 1 : 0;
+            if (atLimit && llmResult.reasoned && canRetryWithoutThinking()) {
+                startNoThinkingRetry();
+                continue;
+            }
             // Unattended, the run keeps going while steps remain, up to ten in a row (each costs at most
             // the budget); with someone watching, one ask, as before. In one set of runs, 6 of 10
             // tasks ended after 2-3 cut-offs with most of their time left.
@@ -5420,6 +5479,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                            ". Raise "
                                            "--reasoning-budget (0 turns it off), lower --effort, or pick a model "
                                            "that reasons less."
+                                 : endedBy == "limit" && emptyReasoned && unreadableRequest()
+                                     ? unreadableRequestFailure()
                                  : endedBy == "limit"
                                      ? "Task stopped: the model used its whole reply limit of " +
                                            std::to_string(lastLimit) + " tokens without giving an answer" +

@@ -688,7 +688,7 @@ models, its 37.1 GB of weights and vision projector plus the context cache at it
 smallest, 64K window, so a 64 GB+ Strix Halo or a 48 GB GPU, but not a 32 GB card or a
 CPU-only PC — `gaia init` also sets up `Qwen4-35B-A3B-GGUF` (a 37 GB Lemonade
 built-in MoE, run with thinking on; it needs Lemonade 2026.50.3 or later) as the chat
-model, prints why, and records it as `default_model`. Where Lemonade runs AMD's Loom runtime (a Strix Halo or a Radeon gfx120X GPU, Lemonade 2026.50.10 or later) and its ~49 GB fits beside other apps, such as a 128 GB Strix Halo, the pick is `Qwen4-35B-A3B-Loom` instead: the same model compiled for Loom, writing about 1.6 times as fast. Elsewhere Loom is never picked or offered untagged. A PC that `gaia init` set up on
+model, prints why, and records it as `default_model`. Where Lemonade runs AMD's Loom runtime (a Strix Halo or a Radeon gfx120X GPU, Lemonade 2026.50.10 or later) and its ~49 GB fits beside other apps, such as a 128 GB Strix Halo, the pick is `Qwen4-35B-A3B-Loom` instead: the same model compiled for Loom, writing about 1.6 times as fast. Setup installs Loom's engine before downloading it; when Lemonade can't install the engine (GitHub can refuse a busy shared network), setup says so and uses `Qwen4-35B-A3B-GGUF`, the next model that fits, or stops with the reason if you chose the Loom model yourself. Elsewhere Loom is never picked or offered untagged. A PC that `gaia init` set up on
 the previous large default, `Qwen3.6-35B-A3B-GGUF`, moves to Qwen4 on its next run where
 Qwen4 fits, and keeps Qwen3.6 where it does not. It must also fit the memory free when
 setup runs, so a PC busy with other apps keeps Gemma and says why: close them and
@@ -1347,14 +1347,22 @@ During a chat session, use these special commands:
 
 | Command | Description |
 |---------|-------------|
-| `/clear` | Clear conversation history |
-| `/history` | Show conversation history |
-| `/system` | Show current system prompt configuration |
-| `/model` | Show current model information |
-| `/prompt` | Show complete formatted prompt sent to LLM |
-| `/stats` | Show performance statistics (tokens/sec, latency, token counts) |
-| `/help` | Show available commands |
-| `quit`, `exit`, `bye` | End the chat session |
+| `/resume [id]` | Resume a saved session (lists sessions when no id is given) |
+| `/save` | Save the current session |
+| `/sessions` | List saved sessions |
+| `/reset` | Clear the conversation and start fresh |
+| `/index <path>` | Index a document or directory |
+| `/watch <dir>` | Watch a directory and index files as they change |
+| `/list` | List indexed documents |
+| `/status` | Show system status |
+| `/chunks <file>` | Show all chunks for a document |
+| `/chunk <n>` | Show one chunk's content |
+| `/test <query>` | Test retrieval for a query, with scores |
+| `/dump <file\|#>` | Export a document and its chunks to markdown (`#` is its number in `/list`) |
+| `/clear-cache` | Clear the RAG cache to force re-indexing |
+| `/search-debug` | Toggle RAG debug mode |
+| `/help` or `/?` | Show available commands |
+| `/quit` | Save the session and exit (Ctrl-C exits without saving) |
 
 ### Prompt Command
 
