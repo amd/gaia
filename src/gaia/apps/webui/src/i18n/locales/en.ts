@@ -503,6 +503,8 @@ export const enMessages = {
     'undo.chatDeleted': "Chat deleted",
     'undo.attachmentRemoved': "Removed {name}",
     'undo.queuedRemoved': "Removed from the queue",
+    'undo.grantRemoved': "Removed {name}",
+    'undo.grantsRemoved': "Removed all of them",
     'undo.action': "Undo",
     'undo.deleteFailed': "Couldn't delete this chat: {reason}",
     'msg.tryAgain': 'Try again',

@@ -1,12 +1,13 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
 import { useT } from '../../i18n/useT';
 import { announce } from '../LiveAnnouncer';
+import { holdUndo } from '../../stores/undoStore';
 import type { DefaultPermissionMode, PermissionMode, SessionPermissions } from '../../types';
 import type { SavedGrant } from '../../services/chatTurnApi';
 import { announcePermissionMode } from '../../utils/permissionModeEvents';
@@ -38,9 +39,9 @@ export function PermissionsSettings() {
     const [defaultMode, setDefaultMode] = useState<DefaultPermissionMode | null>(null);
     const [confirming, setConfirming] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [revokedAll, setRevokedAll] = useState(false);
-    const revokedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-    useEffect(() => () => { if (revokedTimer.current) clearTimeout(revokedTimer.current); }, []);
+    // Rows taken out while their Undo hold is open; the server call waits for the hold to end.
+    const [hidden, setHidden] = useState<string[]>([]);
+    const isShown = (id: string) => !hidden.includes(id);
 
     const load = useCallback(async () => {
         setError(null);
@@ -69,14 +70,35 @@ export function PermissionsSettings() {
         }
     }, [load]);
 
-    const revokeAll = useCallback(async (sessionId: string) => {
-        if (!(await act(() => api.revokeGrants(sessionId)))) return;
-        if (revokedTimer.current) clearTimeout(revokedTimer.current);
-        setRevokedAll(true);
-        // Every success is read, even a second one while the first toast still shows.
-        announce(t('settings.permissions.revokedAll'));
-        revokedTimer.current = setTimeout(() => setRevokedAll(false), 4000);
-    }, [act, t]);
+    const removeWithUndo = useCallback((
+        ids: string[],
+        message: { key: MessageKey; params?: Record<string, string | number> },
+        run: () => Promise<unknown>,
+        done?: () => void,
+    ) => {
+        const unhide = () => setHidden((h) => h.filter((x) => !ids.includes(x)));
+        setHidden((h) => [...h, ...ids]);
+        holdUndo({
+            message,
+            onUndo: unhide,
+            onCommit: async () => {
+                try {
+                    if (await act(run)) done?.();
+                } finally {
+                    unhide();
+                }
+            },
+        });
+    }, [act]);
+
+    const revokeAll = useCallback((sessionId: string, grants: Array<{ key: string }>) => {
+        removeWithUndo(
+            grants.map((g) => `c:${sessionId}:${g.key}`),
+            { key: 'undo.grantsRemoved' },
+            () => api.revokeGrants(sessionId),
+            () => announce(t('settings.permissions.revokedAll')),
+        );
+    }, [removeWithUndo, t]);
 
     const saveDefault = useCallback(async (mode: DefaultPermissionMode) => {
         setConfirming(false);
@@ -91,6 +113,7 @@ export function PermissionsSettings() {
     };
     const hint = DEFAULT_MODES.find((m) => m.mode === defaultMode)?.hint;
 
+    const savedShown = (saved ?? []).filter((g) => isShown(`s:${g.key}`));
     const title = (id: string) => sessions.find((s) => s.id === id)?.title ?? id;
 
     return (
@@ -140,17 +163,21 @@ export function PermissionsSettings() {
                 <section className="settings-card" aria-label={t('settings.permissions.saved')} data-testid="saved-grants">
                     <h3 className="settings-label">{t('settings.permissions.saved')}</h3>
                     <p className="settings-hint">
-                        {saved.length ? t('settings.permissions.savedLede') : t('settings.permissions.savedNone')}
+                        {savedShown.length ? t('settings.permissions.savedLede') : t('settings.permissions.savedNone')}
                     </p>
-                    {saved.length > 0 && (
+                    {savedShown.length > 0 && (
                         <ul className="grant-list">
-                            {saved.map((g) => (
+                            {savedShown.map((g) => (
                                 <li key={g.key} className="grant-row">
                                     <code dir="ltr">{visibleStrict(g.label)}</code>
                                     <button
                                         type="button"
                                         className="link-btn"
-                                        onClick={() => act(() => api.removeSavedGrants(g.key))}
+                                        onClick={() => removeWithUndo(
+                                            [`s:${g.key}`],
+                                            { key: 'undo.grantRemoved', params: { name: visibleStrict(g.label) } },
+                                            () => api.removeSavedGrants(g.key),
+                                        )}
                                         aria-label={t('settings.permissions.removeAria', { name: visibleStrict(g.label) })}
                                     >
                                         {t('settings.permissions.remove')}
@@ -159,8 +186,16 @@ export function PermissionsSettings() {
                             ))}
                         </ul>
                     )}
-                    {saved.length > 1 && (
-                        <button type="button" className="link-btn" onClick={() => act(() => api.removeSavedGrants())}>
+                    {savedShown.length > 1 && (
+                        <button
+                            type="button"
+                            className="link-btn"
+                            onClick={() => removeWithUndo(
+                                savedShown.map((g) => `s:${g.key}`),
+                                { key: 'undo.grantsRemoved' },
+                                () => api.removeSavedGrants(),
+                            )}
+                        >
                             {t('settings.permissions.removeAll')}
                         </button>
                     )}
@@ -174,7 +209,9 @@ export function PermissionsSettings() {
             )}
             {!!rows?.length && (
                 <SettingsDisclosure title={t('settings.permissions.chats')} count={rows.length} defaultOpen>
-                {rows.map((r) => (
+                {rows.map((r) => {
+                    const grants = r.grants.filter((g) => isShown(`c:${r.session_id}:${g.key}`));
+                    return (
                     <section key={r.session_id} className="settings-field permission-chat" aria-label={title(r.session_id)}>
                         <div className="settings-row settings-row-between">
                             <bdi className="settings-label">{title(r.session_id)}</bdi>
@@ -191,15 +228,19 @@ export function PermissionsSettings() {
                                 </button>
                             )}
                         </div>
-                        {r.grants.length > 0 && (
+                        {grants.length > 0 && (
                             <ul className="grant-list">
-                                {r.grants.map((g) => (
+                                {grants.map((g) => (
                                     <li key={g.key} className="grant-row">
                                         <code>{g.label}</code>
                                         <button
                                             type="button"
                                             className="link-btn"
-                                            onClick={() => act(() => api.revokeGrants(r.session_id, g.key))}
+                                            onClick={() => removeWithUndo(
+                                                [`c:${r.session_id}:${g.key}`],
+                                                { key: 'undo.grantRemoved', params: { name: g.label } },
+                                                () => api.revokeGrants(r.session_id, g.key),
+                                            )}
                                             aria-label={t('settings.permissions.revokeAria', { name: g.label })}
                                         >
                                             {t('settings.permissions.revoke')}
@@ -208,16 +249,16 @@ export function PermissionsSettings() {
                                 ))}
                             </ul>
                         )}
-                        {r.grants.length > 1 && (
-                            <button type="button" className="link-btn" onClick={() => void revokeAll(r.session_id)}>
+                        {grants.length > 1 && (
+                            <button type="button" className="link-btn" onClick={() => revokeAll(r.session_id, grants)}>
                                 {t('settings.permissions.revokeAll')}
                             </button>
                         )}
                     </section>
-                ))}
+                    );
+                })}
                 </SettingsDisclosure>
             )}
-            {revokedAll && <div className="toast app-restore-toast">{t('settings.permissions.revokedAll')}</div>}
         </div>
     );
 }

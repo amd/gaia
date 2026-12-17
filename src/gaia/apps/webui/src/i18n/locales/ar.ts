@@ -502,6 +502,8 @@ const messages: Messages = {
     'undo.chatDeleted': "تم حذف المحادثة",
     'undo.attachmentRemoved': "تمت إزالة {name}",
     'undo.queuedRemoved': "تمت إزالتها من قائمة الانتظار",
+    'undo.grantRemoved': "تمت إزالة {name}",
+    'undo.grantsRemoved': "تمت إزالة الكل",
     'undo.action': "تراجع",
     'undo.deleteFailed': "تعذّر حذف هذه المحادثة: {reason}",
     'msg.tryAgain': 'حاول مجددًا',

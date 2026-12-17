@@ -475,6 +475,8 @@ const messages: Messages = {
     'undo.chatDeleted': "Chat gelöscht",
     'undo.attachmentRemoved': "{name} entfernt",
     'undo.queuedRemoved': "Aus der Warteschlange entfernt",
+    'undo.grantRemoved': "{name} entfernt",
+    'undo.grantsRemoved': "Alle entfernt",
     'undo.action': "Rückgängig",
     'undo.deleteFailed': "Dieser Chat konnte nicht gelöscht werden: {reason}",
     'msg.tryAgain': 'Erneut versuchen',
