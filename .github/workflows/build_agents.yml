@@ -32,6 +32,7 @@ on:
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaia_p_other_model_server.py'
+      - 'tests/integration/test_gaiacpp_memory_contract.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       # The suite reads the Agent UI's title prompt from here.
@@ -49,6 +50,7 @@ on:
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaia_p_other_model_server.py'
+      - 'tests/integration/test_gaiacpp_memory_contract.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       # The suite reads the Agent UI's title prompt from here.
@@ -263,6 +265,7 @@ jobs:
       # model server's address: they find GAIA's own from ~/.gaia. Linux on a
       # pull request; every platform once the commit is on main. A release
       # build called from publish.yml skips it, so it never holds a release.
+      # The memory contract adds a few seconds: memory across chats, on gaiacpp.
       - name: Harness contract suite
         if: >-
           !inputs.version &&
@@ -281,7 +284,8 @@ jobs:
           uv pip install --system --quiet -e ".[ui]" pytest pytest-timeout
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \
             tests/integration/test_harness_surface_contract.py \
-            tests/integration/test_gaia_p_other_model_server.py -q --timeout=300
+            tests/integration/test_gaia_p_other_model_server.py \
+            tests/integration/test_gaiacpp_memory_contract.py -q --timeout=300
 
       - name: Package agents for ${{ matrix.platform }}
         run: >-

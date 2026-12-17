@@ -1921,6 +1921,7 @@ const messages: Messages = {
     'prompt.unchecked.why.cmdExe': 'lo ejecuta cmd.exe, y GAIA solo lee comandos de bash',
     'prompt.codeRisk': 'Puede ejecutar cualquier código con tus permisos. GAIA revisa el texto del código, no lo que hace al ejecutarse.',
     'prompt.timer': 'Se rechaza automáticamente cuando se acaba el tiempo',
+    'prompt.timeLeft': 'faltan {time}',
     'prompt.expired': 'Se agotó el tiempo sin respuesta. No se ejecutó nada.',
     'prompt.repeated.one': 'Ya permitiste esto una vez.',
     'prompt.repeated.other': 'Ya permitiste esto {n} veces.',

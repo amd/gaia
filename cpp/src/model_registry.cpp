@@ -140,6 +140,17 @@ std::optional<nlohmann::json> knownSampling(const std::string& modelId, std::opt
     return std::nullopt;
 }
 
+double knownDownloadGb(const std::string& modelId) {
+    static const std::vector<std::pair<std::string, double>> kDownloadGb = {
+        {"qwen4-35b-a3b-FLM", 45.0},
+    };
+    const std::string wanted = normalizedModelId(modelId);
+    for (const auto& [id, gb] : kDownloadGb) {
+        if (normalizedModelId(id) == wanted) return gb;
+    }
+    return 0;
+}
+
 int knownMinContext(const std::string& modelId) {
     static const std::vector<std::pair<std::string, int>> kMinContext = {
         {"kokoro-v1",                        4096},

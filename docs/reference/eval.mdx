@@ -223,7 +223,7 @@ failed scenarios and compares against the first pass, repeating until
 The evals on the self-hosted AMD runners (`eval_flagship.yml`, `eval_retrieval.yml`,
 `eval_code_retrieval.yml`) run on release and release-candidate tags (`v0.24.1`,
 `v0.25.0-rc14`) and on manual dispatch, never on pull requests. The flagship eval also
-runs one weekly backlog lane (below). The offline retrieval `pr` suite is the exception:
+runs one weekly backlog lane and the memory benchmark (below). The offline retrieval `pr` suite is the exception:
 it is part of the RAG tests in `test_rag.yml`. None of them blocks publishing. A flagship
 tag run compares with the committed baseline in report mode. It files an `eval-failure`
 issue only when it measured a regression: a scenario in the stable smoke set (each passed
@@ -249,7 +249,16 @@ each scenario is in one live in [`eval/ci_tiers.json`](https://github.com/amd/ga
 | RC tag with `[full eval]` in its annotation | full | Every lane except the weekly backlog's scenarios. Nominate the RC you will promote |
 | Final tag (`v0.25.0`) | verify | Nothing re-runs. The run checks that a full sweep measured this commit or one of its RCs, and says in its summary if none did (no issue: nothing was measured) |
 | Weekly, Sunday 06:17 UTC | backlog | Scenarios that always fail or flip on most runs, on 3 machines, with a trend artifact |
-| Dispatch | `tier` input | `smoke` by default; `full` or `backlog` on request |
+| Nightly, 07:41 UTC | memory | The cross-chat memory scenarios listed in `ci_tiers.json`'s `memory` block, on one machine |
+| Weekly, Saturday 06:53 UTC | memory-full | Every `gaia_memory` and `memory` scenario |
+| Dispatch | `tier` input | `smoke` by default; `full`, `backlog`, `memory` or `memory-full` on request |
+
+The two memory tiers run on gaiacpp, as tag runs do, and are the only ones that fail on
+their own: a category whose pass rate, over the scenarios the run scored, is more than
+`max_pass_rate_drop` (10 points) below its committed baseline fails the run, and so does a
+category with no baseline (`util/memory_eval_gate.py`). The margin absorbs the flips of a
+single run; a real regression moves several scenarios. Capture the baseline from a
+`memory-full` dispatch and commit its `scorecard_<category>.json` files unedited.
 
 The Strix Halo pool scores Qwen4-35B-A3B, the model `gaia init` installs on a 64 GB+
 Strix Halo. Each category's GAIA home pins it, and a scenario that ran another model is
@@ -605,6 +614,14 @@ under **Fixed since the baseline**.
 embedder. It measures what a real user gets, including what the model gets
 wrong, and is too noisy to gate on. It needs Lemonade and holds the
 [eval lock](#one-eval-at-a-time).
+
+This benchmark drives the Python memory store. gaiacpp, the flagship, is gated
+twice: on every pull request that touches `cpp/`, by
+`tests/integration/test_gaiacpp_memory_contract.py` (the real binary against a
+scripted model, in seconds: a saved fact reaches the next chat, forget clears
+the prompt, recall and past-chat search, and planted text or a password is not
+saved), and every night by the [memory tiers](#when-ci-runs-it) of the agent
+eval on a real model.
 
 ## Flagship Agent Tasks
 

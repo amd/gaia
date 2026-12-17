@@ -548,6 +548,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
         _model_ids_match,
         find_model_requirement,
         kv_cache_for,
+        listed_download_gb,
         runs_on_npu,
     )
     from gaia.llm.model_fit import (
@@ -566,10 +567,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
             size = entry.get("size")
             break
     mr = find_model_requirement(model_id)
-    size = size or (mr.size_gb if mr else None)
-    if mr and mr.ram_gb:
-        # Lemonade lists what such a model loads; the pickers judge its download.
-        size = mr.size_gb
+    size = listed_download_gb(model_id, size) or (mr.size_gb if mr else None)
     if size:
         capacity = capacity_from_system_info(client.get_system_info(timeout=15))
         if runs_on_npu(model_id):
@@ -603,7 +601,11 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
     when neither Lemonade's catalog nor GAIA's registry knows its size.
 
     *full* gives a downloaded model's size instead of 0.0."""
-    from gaia.llm.lemonade_client import _model_ids_match, find_model_requirement
+    from gaia.llm.lemonade_client import (
+        _model_ids_match,
+        find_model_requirement,
+        listed_download_gb,
+    )
 
     catalog = client.list_models(show_all=True).get("data", [])
     sizes = {}
@@ -614,10 +616,9 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
         if entry and entry.get("downloaded") and not full:
             sizes[model_id] = 0.0
             continue
-        size = entry.get("size") if entry else None
-        mr = find_model_requirement(model_id)
-        # Lemonade lists what a model loads, which is less than some download.
-        if not isinstance(size, (int, float)) or (mr and mr.ram_gb):
+        size = listed_download_gb(model_id, entry.get("size") if entry else None)
+        if not isinstance(size, (int, float)):
+            mr = find_model_requirement(model_id)
             size = mr.size_gb if mr else None
         sizes[model_id] = float(size) if isinstance(size, (int, float)) else None
     return sizes
@@ -3126,6 +3127,60 @@ class InitCommand:
                 )
         return self._chat_choice.model_id
 
+    def _ready_chat_engine(self, client) -> bool:
+        """Install the engine the chat model runs on before downloading it.
+
+        When that fails on a model GAIA picked, setup says so and moves to the
+        next model on the ladder; on a model the user chose, setup stops.
+        False when setup should stop.
+        """
+        from dataclasses import replace
+
+        from gaia.llm.lemonade_client import (
+            EngineBackendError,
+            recommend_default_chat_model,
+        )
+
+        if self.profile not in HARDWARE_CHAT_PROFILES:
+            return True
+        choice = self._chat_model_choice(client)
+        if client.check_model_available(choice.model_id):
+            return True
+        try:
+            client.ensure_engine_backend(choice.model_id)
+            return True
+        except EngineBackendError as e:
+            failed, why = choice.model_id, str(e)
+        if choice.user_set:
+            message = (
+                f"{why} You chose {failed} as default_model; run "
+                f"`{self._rerun_command()}` again later, or choose another model "
+                "with `gaia init --use-model <id>`."
+            )
+            self._print_error(message)
+            self.events.emit("error", model=failed, message=message)
+            return False
+        ruled_out = {failed: why}
+        model_id, skipped, capacity = recommend_default_chat_model(
+            client, ruled_out=ruled_out
+        )
+        capacity_pick = recommend_default_chat_model(
+            client, judge_free_memory=False, ruled_out=ruled_out
+        )[0]
+        self._chat_choice = replace(
+            choice,
+            model_id=model_id,
+            skipped=skipped,
+            capacity=capacity,
+            capacity_pick=capacity_pick,
+        )
+        self._print_warning(
+            f"{why} Using {model_id} instead, the next model that fits this PC. "
+            f"To try {failed} again later: `gaia init --use-model {failed}`."
+        )
+        self._print(f"   Chat model: {model_id} (in place of {failed})")
+        return True
+
     def _models_to_ensure(self, client) -> list:
         """The profile's models plus this PC's chat model, minus the user's skips."""
         profile_config = INIT_PROFILES[self.profile]
@@ -3319,6 +3374,8 @@ class InitCommand:
             client = LemonadeClient(verbose=self.verbose)
 
             profile_config = INIT_PROFILES[self.profile]
+            if not self.skip_chat_model and not self._ready_chat_engine(client):
+                return False
             model_ids = self._models_to_ensure(client)
             if not model_ids:
                 self.events.emit(

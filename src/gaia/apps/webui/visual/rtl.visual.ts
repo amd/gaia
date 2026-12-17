@@ -2816,6 +2816,8 @@ async function expectClearOfPanel(page: Page): Promise<void> {
             const left = Math.max(x, rowBox.x);
             width = Math.max(0, Math.min(x + width, rowBox.x + rowBox.width) - left);
             x = left;
+            // Scrolled wholly out of the row, so not drawn at all.
+            if (width === 0) continue;
         }
         expect(x + width <= panel.x || x >= panel.x + panel.width).toBe(true);
     }
@@ -2838,6 +2840,24 @@ test('resource usage strip', async ({ page }) => {
     expect(await audit(page)).toEqual([]);
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar.png' });
 });
+
+for (const lang of ['en', 'de', 'es-419', 'ar'] as const) {
+    test(`a network reading changing length moves no tile (${lang})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, lang, withResourceStrip);
+        const strip = page.locator('section.resource-strip');
+        await expect(strip.locator('li[data-kind]')).toHaveCount(10);
+        const detail = strip.locator('.kind-network .resource-detail');
+        const reading = (await detail.textContent())!;
+        const boxes = () => strip.locator('li[data-kind]').evaluateAll((items) =>
+            items.map((li) => { const r = li.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width)]; }));
+        const show = (text: string) => detail.evaluate((el, s) => { el.textContent = s; }, text);
+        await show(reading.replace(/\d+(\.\d+)?/g, '0'));
+        const narrow = await boxes();
+        // The widest a rate gets: formatRate gives "99.9" below 100 and "160" above.
+        await show(reading.replace(/\d+(\.\d+)?/g, '99.9').replace(/[KG]bps/, 'Mbps'));
+        expect(await boxes()).toEqual(narrow);
+    });
+}
 
 /** Each stat label the strip cuts short or its close button covers, as "label: why". */
 const hiddenStatLabels = (page: Page): Promise<string[]> =>
@@ -8706,6 +8726,24 @@ for (const locale of ['ar', 'en']) {
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'bdi, pre')).toEqual([]);
         await shot(page, `permission-python-${locale}`);
+    });
+}
+
+for (const [locale, left] of [['en', /^10:00 left$|^9:5\d left$/], ['de', /^noch (10:00|9:5\d)$/], ['ar', /^يتبقى (10:00|9:5\d)( \(.*\))?$/]] as const) {
+    test(`a permission prompt's countdown says it is time left, not a clock time (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{ ...PYTHON_PROMPT[0], timeout_seconds: 600 }]);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('count the characters in my notes');
+        await page.keyboard.press('Enter');
+        const timer = page.locator('.perm-card-timer');
+        await expect(timer).toBeVisible();
+        expect((await timer.textContent())!.replace(/[\u2066-\u2069]/g, '')).toMatch(left);
+        // On one line, inside the card's head.
+        const [box, head] = [(await timer.boundingBox())!, (await page.locator('.perm-card-head').boundingBox())!];
+        expect(box.height).toBeLessThan(24);
+        expect(box.x >= head.x && box.x + box.width <= head.x + head.width + 0.5).toBe(true);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.perm-card').screenshot({ path: `visual/test-results/permission-countdown-${locale}.png` });
     });
 }
 

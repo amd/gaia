@@ -337,6 +337,7 @@ Output format: Clean markdown with the ACTUAL text from the image."""
             LemonadeClientError,
             _model_ids_match,
             cloud_model_provider,
+            listed_download_gb,
         )
         from gaia.llm.surface_hints import VISION_DOWNLOAD_HINT
 
@@ -367,7 +368,7 @@ Output format: Clean markdown with the ACTUAL text from the image."""
         if self._use_downloaded_tested_model(entries):
             return
 
-        size = entry.get("size")
+        size = listed_download_gb(self.vlm_model, entry.get("size"))
         size_hint = f" (about {size:g} GB)" if isinstance(size, (int, float)) else ""
         raise VisionModelMissingError(
             f"Vision model '{self.vlm_model}' is not downloaded{size_hint}, so "

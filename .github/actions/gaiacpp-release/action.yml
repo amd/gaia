@@ -1,0 +1,54 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+name: 'gaiacpp as a release folder'
+description: >-
+  Uploads the gaiacpp build_agents.yml built, laid out as a release, as the
+  artifact gaiacpp-release. `gaia init` downloads gaiacpp from the release
+  version.py names, which does not exist until that version ships; point
+  GAIA_GAIACPP_ASSETS_URL at this folder instead. A tag takes its own build,
+  anything else main's newest. Run it on ubuntu, after checkout, in a job with
+  `actions: read`.
+
+inputs:
+  platforms:
+    description: 'Space-separated platforms: win-x64, linux-x64, darwin-arm64'
+    required: true
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Fetch gaiacpp and lay it out as a release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PLATFORMS: ${{ inputs.platforms }}
+        TAG_SHA: ${{ github.ref_type == 'tag' && github.sha || '' }}
+      run: |
+        set -euo pipefail
+        from=()
+        if [ -n "$TAG_SHA" ]; then from=(--sha "$TAG_SHA" --wait-minutes 120); fi
+        version="$(sed -n 's/^__version__ = "\([0-9][0-9.]*\)"$/\1/p' src/gaia/version.py)"
+        [ -n "$version" ] || { echo "::error::could not read an X.Y.Z __version__ from src/gaia/version.py"; exit 1; }
+        out="$RUNNER_TEMP/gaiacpp-release"
+        mkdir -p "$out"
+        for platform in $PLATFORMS; do
+          case "$platform" in
+            win-x64) asset=gaiacpp-windows-x64.exe ;;
+            linux-x64 | darwin-arm64) asset="gaiacpp-$platform" ;;
+            *) echo "::error::no gaiacpp release asset for '$platform'"; exit 1 ;;
+          esac
+          binary="$(python3 util/fetch_ci_gaiacpp.py --platform "$platform" --out "$RUNNER_TEMP/fetched-$platform" "${from[@]}")"
+          cp "$binary" "$out/$asset"
+          python3 -c 'import sys; sys.path.insert(0, "util"); from pathlib import Path; from gaiacpp_release_assets import is_stamped; sys.exit(0 if is_stamped(Path(sys.argv[1]), sys.argv[2]) else 1)' "$out/$asset" "$version" \
+            || { echo "::error::$asset is not stamped 'gaiacpp $version', so setup would refuse it. The build_agents.yml run it came from built another version; dispatch build_agents.yml on main, then re-run this."; exit 1; }
+        done
+        (cd "$out" && sha256sum gaiacpp-* > "$RUNNER_TEMP/sums" && mv "$RUNNER_TEMP/sums" gaiacpp-SHA256SUMS.txt)
+        cat "$out/gaiacpp-SHA256SUMS.txt"
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: gaiacpp-release
+        path: ${{ runner.temp }}/gaiacpp-release
+        if-no-files-found: error
+        retention-days: 3
