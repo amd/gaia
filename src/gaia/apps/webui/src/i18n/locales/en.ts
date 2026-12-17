@@ -561,8 +561,6 @@ export const enMessages = {
     'msg.cutOff.ranCommands': 'What its commands started may still be running. Continue picks up from what it already did, and Try again starts over.',
     'request.gaiaUnreachable': 'GAIA can\'t be reached right now.',
     'turnChanges.loadError': 'Could not check this turn\'s file changes: {error}',
-    'turnChanges.nativeNoUndo': "Undo isn't available on Fast and light: it doesn't record file changes yet. Full-featured does.",
-    'turnChanges.nativeNoUndoShort': 'No undo on Fast and light',
     'turnChanges.label': 'File changes from this turn',
     'turnChanges.changed.one': 'Changed {n} file',
     'turnChanges.changed.other': 'Changed {n} files',

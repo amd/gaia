@@ -560,8 +560,6 @@ const messages: Messages = {
     'msg.cutOff.ranCommands': 'ربما لا يزال ما بدأته أوامرها يعمل. «متابعة» تكمل مما أنجزته بالفعل، و«حاول مجددًا» تبدأ من جديد.',
     'request.gaiaUnreachable': 'تعذّر الوصول إلى GAIA حاليًا.',
     'turnChanges.loadError': 'تعذّر التحقق من تغييرات الملفات في هذا الدور: {error}',
-    'turnChanges.nativeNoUndo': 'التراجع غير متاح مع «سريع وخفيف»: فهو لا يسجّل تغييرات الملفات بعد. «كامل الميزات» يسجّلها.',
-    'turnChanges.nativeNoUndoShort': 'لا تراجع مع «سريع وخفيف»',
     'turnChanges.label': 'تغييرات الملفات في هذا الدور',
     'turnChanges.changed.one': 'الملفات المُغيَّرة: {n}',
     'turnChanges.changed.other': 'الملفات المُغيَّرة: {n}',
