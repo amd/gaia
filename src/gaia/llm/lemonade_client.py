@@ -1507,10 +1507,13 @@ def _free_memory_snapshot(url: str):
             if leaving is not None and leaving.size_gb and runs_on_npu(name):
                 npu_gb += _footprint_gb(leaving, resident[name] or leaving.min_ctx_size)
         if npu_gb and free is not None:
+            room = os_memory.commit_room_gb
             resident.free_without_npu_chat = free_memory(
                 _system_info(url),
                 dataclasses.replace(
-                    os_memory, ram_available_gb=os_memory.ram_available_gb + npu_gb
+                    os_memory,
+                    ram_available_gb=os_memory.ram_available_gb + npu_gb,
+                    commit_room_gb=None if room is None else room + npu_gb,
                 ),
             )
     return free, resident
