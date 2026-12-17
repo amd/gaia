@@ -3240,27 +3240,24 @@ std::string summarizeUserInput(const std::vector<Message>& userMessages) {
     return "";
 }
 
-// The same fence the Python harness puts around its per-turn context (history.py).
+// After the user's text: an app resends it without the note next turn, and a note in front would
+// make the model server read the whole message again.
 void frameTurnContext(std::vector<Message>& messages, size_t turnStart, const std::string& context) {
     if (context.empty()) return;
     for (size_t i = messages.size(); i > turnStart; --i) {
         Message& m = messages[i - 1];
         if (m.role != MessageRole::USER) continue;
         const bool event = EventInbox::isFramed(m.content);
-        const std::string fence = "[GAIA Memory Context]\n" + context +
-                                  (event ? "\n[End GAIA Memory Context]\n\n"
-                                         : "\n[End GAIA Memory Context \xE2\x80\x94 the rest of this message is from the user]\n\n");
+        const std::string fence =
+            std::string(event ? "\n\n[GAIA Memory Context]\n"
+                              : "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, whose message "
+                                "ends above]\n") +
+            context + "\n[End GAIA Memory Context]";
         if (!m.parts) {
-            m.content = fence + m.content;
+            m.content += fence;
             return;
         }
-        for (auto& part : *m.parts) {
-            if (part.kind == ContentPart::Kind::TEXT) {
-                part.text = fence + part.text;
-                return;
-            }
-        }
-        m.parts->insert(m.parts->begin(), ContentPart::makeText(fence));
+        m.parts->push_back(ContentPart::makeText(fence));
         return;
     }
 }

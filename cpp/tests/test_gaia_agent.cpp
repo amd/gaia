@@ -578,10 +578,42 @@ TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     // "What time is it" is answered without a command: the question arrives with the time, fenced off from it.
     const std::string asked = second.back()["content"];
     EXPECT_TRUE(std::regex_match(
-        asked, std::regex("\\[GAIA Memory Context\\]\nCurrent time: \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}"
-                          "[+-]\\d{4} \\(\\w+\\)\n\\[End GAIA Memory Context \xE2\x80\x94 the rest of this message is "
-                          "from the user\\]\n\nWhat time is it\\?")))
+        asked, std::regex("What time is it\\?\n\n\\[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, "
+                          "whose message ends above\\]\nCurrent time: \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}"
+                          "[+-]\\d{4} \\(\\w+\\)\n\\[End GAIA Memory Context\\]")))
         << asked;
+}
+
+// The app resends a chat with the user's own words, without the turn's note: the long first message
+// must then read the same as when it was sent, or a local model reads it all again.
+TEST(GaiaAgentTest, AFollowUpLeavesTheFirstMessageAsTheModelReadIt) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("A summary."));
+    mock.pushResponse(answer("Yes."));
+    const std::string pasted = "Please summarize this report.\n" + std::string(4000, 'x');
+    {
+        CwdGuard cwd(w.path);
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery(pasted);
+        Message user;
+        user.role = MessageRole::USER;
+        user.content = pasted;
+        Message reply;
+        reply.role = MessageRole::ASSISTANT;
+        reply.content = "A summary.";
+        agent.setHistory({user, reply});
+        agent.processQuery("Is it finished?");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const json first = json::parse(mock.receivedBodies()[0])["messages"];
+    const json second = json::parse(mock.receivedBodies()[1])["messages"];
+    ASSERT_GE(first.size(), 2u);
+    ASSERT_GE(second.size(), 4u);
+    const std::string sent = first[1]["content"];
+    EXPECT_EQ(sent.rfind(pasted, 0), 0u) << sent.substr(0, 200);
+    EXPECT_EQ(second[1]["content"], pasted);
+    EXPECT_EQ(second.back()["content"].get<std::string>().rfind("Is it finished?\n\n[GAIA Memory Context", 0), 0u);
 }
 
 TEST(GaiaAgentTest, WhatDiffersBetweenFoldersComesLastInTheSystemPrompt) {
@@ -5320,11 +5352,10 @@ TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) 
 
     const auto hist = agent.history();
     ASSERT_GE(hist.size(), 2u);
-    // The turn's time goes ahead of the user's words, fenced off from them.
-    const std::string fence = "the rest of this message is from the user]\n\n";
-    const size_t words = hist[0].content.find(fence);
-    ASSERT_NE(words, std::string::npos) << hist[0].content;
-    EXPECT_EQ(hist[0].content.substr(words + fence.size()), "RISC-V vector extensions")
+    // The turn's time follows the user's words, fenced off from them.
+    const size_t note = hist[0].content.rfind("\n\n[GAIA Memory Context");
+    ASSERT_NE(note, std::string::npos) << hist[0].content;
+    EXPECT_EQ(hist[0].content.substr(0, note), "RISC-V vector extensions")
         << "history keeps clean topic without /research";
 
     GaiaAgent::Options noWeb = optionsFor(w);

@@ -290,6 +290,8 @@ TEST(HistorySummaryText, TheAgentUisFolderNoteIsNeverQuotedAsTheUsersWords) {
         EXPECT_EQ(hs::userWords(sent), words) << c["id"].get<std::string>();
         const std::string memory = "[GAIA Memory Context]\n- likes tea\n[End GAIA Memory Context]\n\n";
         EXPECT_EQ(hs::userWords(memory + sent), words) << c["id"].get<std::string>();
+        const std::string trailing = "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA]\n- likes tea\n[End GAIA Memory Context]";
+        EXPECT_EQ(hs::userWords(sent + trailing), words) << c["id"].get<std::string>();
         EXPECT_EQ(hs::userWords(hs::renderBlock("- notes") + sent), words) << c["id"].get<std::string>();
     }
 }

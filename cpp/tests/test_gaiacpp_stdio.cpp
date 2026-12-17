@@ -230,12 +230,11 @@ std::string toolCall(const std::string& name, const json& args) {
 
 std::string answer(const std::string& text) { return reply({{"role", "assistant"}, {"content", text}}); }
 
-// A user message as the user typed it: the turn's time goes ahead of it, fenced off.
+// A user message as the user typed it: the turn's time follows it, fenced off.
 std::string typed(const json& content) {
     const std::string text = content.get<std::string>();
-    const std::string fence = "the rest of this message is from the user]\n\n";
-    const size_t at = text.find(fence);
-    return at == std::string::npos ? text : text.substr(at + fence.size());
+    const size_t at = text.rfind("\n\n[GAIA Memory Context");
+    return at == std::string::npos ? text : text.substr(0, at);
 }
 
 // A folder link at `link` to `target`, which may not exist. A junction on Windows: it needs no privilege.
