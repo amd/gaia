@@ -1453,7 +1453,7 @@ std::string lastFolderNote(const std::vector<Message>& history) {
                 if (part.kind == ContentPart::Kind::TEXT) text += part.text;
             }
         }
-        const size_t fence = text.find("[GAIA Memory Context]\n");
+        const size_t fence = text.rfind("[GAIA Memory Context");
         if (fence == std::string::npos) continue;
         std::string note;
         std::istringstream lines(text.substr(fence, text.find("[End GAIA Memory Context", fence) - fence));
