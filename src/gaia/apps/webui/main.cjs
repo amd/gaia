@@ -1132,6 +1132,7 @@ function initializeServices() {
     session: session.fromPartition(PANE_PARTITION),
     shell,
     safeStorage,
+    isPackaged: app.isPackaged,
     userDataDir: app.getPath("userData"),
     savePathFor: saveFolderFor,
     // GAIA's backend, the bridge and GAIA's other local services: no pane page may reach any.

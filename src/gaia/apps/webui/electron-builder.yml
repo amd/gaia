@@ -90,6 +90,11 @@ asarUnpack:
 # electron-builder only loads hooks from inside this app's own folder.
 afterPack: ./scripts/after-pack.cjs
 
+# Encrypt Electron cookies at rest via OS credential storage (Keychain / DPAPI / libsecret)
+# so imported browser-pane logins are never stored in plain text on disk.
+electronFuses:
+  enableCookieEncryption: true
+
 # Auto-update provider — R2-primary generic feed (#1724).
 #
 # The forward-update channel is a generic provider pointing at the R2 channel

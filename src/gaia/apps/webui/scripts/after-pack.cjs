@@ -31,53 +31,6 @@ const fs = require("fs");
 const path = require("path");
 const { launchWrapper } = require("./linux-launch-wrapper.cjs");
 
-/**
- * Resolve the packaged Electron app/binary path passed to `@electron/fuses`.
- * Runs in `afterPack` before code signing and before the Linux launch wrapper
- * renames the binary.
- */
-function resolveElectronFuseTarget(context) {
-  const root = context.appOutDir;
-  const platform = context.electronPlatformName;
-  if (platform === "darwin") {
-    const productFilename =
-      context.packager && context.packager.appInfo && context.packager.appInfo.productFilename;
-    if (!productFilename) return null;
-    return path.join(root, `${productFilename}.app`);
-  }
-  if (platform === "win32") {
-    const productFilename =
-      context.packager && context.packager.appInfo && context.packager.appInfo.productFilename;
-    if (!productFilename) return null;
-    return path.join(root, `${productFilename}.exe`);
-  }
-  if (platform === "linux") {
-    const execName = context.packager && context.packager.executableName;
-    if (!execName) return null;
-    return path.join(root, execName);
-  }
-  return null;
-}
-
-/**
- * Enable Electron's EnableCookieEncryption fuse so Chromium encrypts cookies
- * (including imported browser-pane logins) at rest using OS credential storage.
- */
-async function enableCookieEncryptionFuse(context, fusesModule) {
-  const target = resolveElectronFuseTarget(context);
-  if (!target || !fs.existsSync(target)) {
-    throw new Error(
-      `[after-pack] cannot flip EnableCookieEncryption fuse: Electron target not found (${target || "unknown"})`
-    );
-  }
-  const { flipFuses, FuseVersion, FuseV1Options } = fusesModule || require("@electron/fuses");
-  await flipFuses(target, {
-    version: FuseVersion.V1,
-    [FuseV1Options.EnableCookieEncryption]: true,
-  });
-  console.log(`[after-pack] enabled EnableCookieEncryption fuse on ${target}`);
-}
-
 // Windows/Linux Chromium ships one .pak per locale. Keep en-US.pak only.
 const KEEP_PAK = new Set(["en-US.pak"]);
 
@@ -266,9 +219,6 @@ module.exports = async function afterPack(context) {
     )}`
   );
 
-  // Encrypt Electron cookies at rest (must run before Linux renames gaia-ui → .gaia-ui-bin).
-  await enableCookieEncryptionFuse(context);
-
   // ─── Delete chrome-sandbox for AppImage (issue #782) ─────────────────
   //
   // Chromium's SUID sandbox helper (`chrome-sandbox`) requires root-owned
@@ -348,6 +298,3 @@ module.exports = async function afterPack(context) {
     }
   }
 };
-
-module.exports.resolveElectronFuseTarget = resolveElectronFuseTarget;
-module.exports.enableCookieEncryptionFuse = enableCookieEncryptionFuse;

@@ -349,6 +349,7 @@ function parseViewportChoice(choice) {
  *   session: Electron.Session,
  *   shell: Electron.Shell,
  *   safeStorage?: Electron.SafeStorage,
+ *   isPackaged?: boolean,
  *   userDataDir: string,
  *   savePathFor: (filename: string) => string,
  *   blockedPorts: () => number[],
@@ -360,6 +361,7 @@ function createBrowserPaneService({
   session,
   shell,
   safeStorage = null,
+  isPackaged = true,
   userDataDir,
   savePathFor,
   blockedPorts,
@@ -430,6 +432,11 @@ function createBrowserPaneService({
         allowEmptySites
           ? "Browser pane: sites must be an array of non-empty strings."
           : "Browser pane: sites must be a non-empty array of strings."
+      );
+    }
+    if (sites.length > 0 && !isPackaged) {
+      throw new Error(
+        "Browser pane: importing logins requires a packaged GAIA app so cookies are stored encrypted."
       );
     }
     return h.importChromeLogins(sites, optionalString(profileDir, "profileDir"), parsedOptions);

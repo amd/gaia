@@ -1760,63 +1760,50 @@ describe("BrowserImportStatus persistence, IPC, and clear reset", () => {
     }
   });
 
-  test("after-pack enables Electron EnableCookieEncryption fuse on macOS, Windows, and Linux", async () => {
-    const afterPack = require(path.join(WEBUI, "scripts/after-pack.cjs"));
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "after-pack-fuses-"));
-    try {
-      const macApp = path.join(dir, "GAIA.app");
-      const winExe = path.join(dir, "GAIA.exe");
-      const linuxBin = path.join(dir, "gaia-ui");
-      fs.mkdirSync(macApp);
-      fs.writeFileSync(winExe, "");
-      fs.writeFileSync(linuxBin, "");
+  test("electron-builder.yml enables EnableCookieEncryption fuse and unpackaged runs refuse cookie import", async () => {
+    const builderYml = fs.readFileSync(path.join(WEBUI, "electron-builder.yml"), "utf8");
+    expect(builderYml).toMatch(/^\s*electronFuses:\s*\n(?:\s+#.*\n)*\s+enableCookieEncryption:\s*true\b/m);
 
-      const flipFuses = jest.fn(async () => 1);
-      const fakeFuses = {
-        flipFuses,
-        FuseVersion: { V1: "1" },
-        FuseV1Options: { EnableCookieEncryption: 1 },
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-unpackaged-"));
+    try {
+      const safeStorage = {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(Buffer.from(plain, "utf8").reverse()),
+        decryptString: (buf) => Buffer.from(buf).reverse().toString("utf8"),
+      };
+      const { ses } = makeMockSession();
+      const win = new BrowserWindow();
+      const service = createBrowserPaneService({
+        ipcMain,
+        session: ses,
+        shell: { openExternal: jest.fn(() => Promise.resolve()) },
+        safeStorage,
+        isPackaged: false,
+        userDataDir: dir,
+        savePathFor: (name) => path.join("/dl", name),
+        blockedPorts: () => [],
+        devServers: { list: () => [], stop: jest.fn() },
+      });
+      const host = service.attach(win);
+      host.chromeImporter = {
+        listImportableChromeSites: jest.fn(),
+        importChromeSites: jest.fn(),
+        readImportableHistory: jest.fn(() => [
+          { url: "https://amd.com/", title: "AMD", visitCount: 1, lastVisitedAt: 1000 },
+        ]),
       };
 
-      await afterPack.enableCookieEncryptionFuse(
-        {
-          appOutDir: dir,
-          electronPlatformName: "darwin",
-          packager: { appInfo: { productFilename: "GAIA" } },
-        },
-        fakeFuses
+      const invoke = (channel, sender, ...args) => ipcMain._handlers.get(channel)({ sender }, ...args);
+      expect(() => invoke(CHANNELS.importChromeLogins, win.webContents, ["github.com"], "Default")).toThrow(
+        /packaged GAIA app so cookies are stored encrypted/
       );
-      await afterPack.enableCookieEncryptionFuse(
-        {
-          appOutDir: dir,
-          electronPlatformName: "win32",
-          packager: { appInfo: { productFilename: "GAIA" } },
-        },
-        fakeFuses
-      );
-      await afterPack.enableCookieEncryptionFuse(
-        {
-          appOutDir: dir,
-          electronPlatformName: "linux",
-          packager: { executableName: "gaia-ui" },
-        },
-        fakeFuses
-      );
+      expect(host.chromeImporter.importChromeSites).not.toHaveBeenCalled();
 
-      expect(flipFuses).toHaveBeenNthCalledWith(1, macApp, { version: "1", 1: true });
-      expect(flipFuses).toHaveBeenNthCalledWith(2, winExe, { version: "1", 1: true });
-      expect(flipFuses).toHaveBeenNthCalledWith(3, linuxBin, { version: "1", 1: true });
-
-      await expect(
-        afterPack.enableCookieEncryptionFuse(
-          {
-            appOutDir: dir,
-            electronPlatformName: "darwin",
-            packager: { appInfo: { productFilename: "Missing" } },
-          },
-          fakeFuses
-        )
-      ).rejects.toThrow(/EnableCookieEncryption/);
+      // History-only import still works when unpackaged because safeStorage encrypts history at runtime.
+      const historyRes = await invoke(CHANNELS.importChromeLogins, win.webContents, [], "Default", {
+        includeHistory: true,
+      });
+      expect(historyRes.importedHistoryCount).toBe(1);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
