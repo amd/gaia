@@ -1219,9 +1219,10 @@ constexpr SectionEntry kSections[] = {
          "of view, and the chat says why.\n"
          "\n"
          "This is on by default. Turn it off under Settings \342\200\272 Memory (**Summarize long\n"
-         "chats**). It runs in every mode, Light included, except when the history budget is\n"
-         "under 4K tokens (a context window under about 28K, since GAIA's own instructions\n"
-         "take part of it), where the oldest turns drop as before.\n"
+         "chats**). It runs in every mode, Light included, except in a context window too\n"
+         "small for it, since GAIA's own instructions take part of the window: under about\n"
+         "20K tokens with the Fast and light agent, or about 28K with Full-featured. There the\n"
+         "oldest turns drop as before.\n"
          "A smaller context window, including one you set, makes it fold sooner.",
      "",
      "settings.memory"},

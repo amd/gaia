@@ -607,7 +607,8 @@ TEST_F(GaiacppStdio, EachCallLemonadeCountedMovesTheContextMeter) {
         used.push_back(e["used"].get<int>());
         EXPECT_EQ(e["window"], 262144) << e.dump();
         EXPECT_EQ(e["measured"]["source"], "lemonade") << e.dump();
-        for (const auto& f : wireFixture()["events"]["context_usage"]["fields"]) {
+        const json fields = wireFixture()["events"]["context_usage"]["fields"];
+        for (const auto& f : fields) {
             EXPECT_TRUE(e.contains(f.get<std::string>())) << f;
         }
     }

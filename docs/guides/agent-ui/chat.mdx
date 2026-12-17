@@ -406,9 +406,10 @@ already has stays in view; only the turns after it that still don't fit drop out
 of view, and the chat says why.
 
 This is on by default. Turn it off under Settings › Memory (**Summarize long
-chats**). It runs in every mode, Light included, except when the history budget is
-under 4K tokens (a context window under about 28K, since GAIA's own instructions
-take part of it), where the oldest turns drop as before.
+chats**). It runs in every mode, Light included, except in a context window too
+small for it, since GAIA's own instructions take part of the window: under about
+20K tokens with the Fast and light agent, or about 28K with Full-featured. There the
+oldest turns drop as before.
 A smaller context window, including one you set, makes it fold sooner.
 
 </Accordion>
