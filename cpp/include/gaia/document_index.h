@@ -17,11 +17,13 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "gaia/chunking.h"
@@ -112,7 +114,18 @@ public:
                        std::function<std::string(const std::string&)> checkPath = {});
 
 private:
+    struct Term {
+        uint32_t id = 0;
+        uint32_t chunks = 0;  // how many chunks contain it
+    };
+    struct TermCount {
+        uint32_t term = 0;
+        uint32_t count = 0;
+    };
+
     void removeFileLocked(const std::string& file);
+    /// How often each term occurs in one chunk, sorted by term id; counts the chunk in `terms_`.
+    std::vector<TermCount> countTermsLocked(const std::vector<std::string>& toks);
     std::vector<std::string> tokens(const std::string& text) const;
 
     EmbedFunction embed_;
@@ -121,9 +134,12 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<DocumentChunk> chunks_;
-    std::vector<std::map<std::string, int>> termFreq_;
+    // Each term's text is stored once, in `terms_`; chunks refer to it by id.
+    std::vector<std::vector<TermCount>> termFreq_;
     std::vector<size_t> lengths_;
-    std::map<std::string, int> docFreq_;
+    std::unordered_map<std::string, Term> terms_;
+    std::vector<const std::string*> termText_;  // by id; null for an id in `freeTerms_`
+    std::vector<uint32_t> freeTerms_;
     std::map<std::string, size_t> fileChunks_;
     std::unique_ptr<VectorIndex> vectors_;
 };
