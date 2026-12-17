@@ -259,6 +259,7 @@ protected:
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
+    bool turnMayHaveChangedFiles() const override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 
@@ -350,6 +351,17 @@ public:
     static std::optional<TestClaimGap> unsupportedTestClaim(
         const std::string& answer, const std::vector<CallSeen>& calls,
         const std::string& request = "");
+
+    /// Whether a turn had code in it, so a claim that tests pass needs a test run: a change to
+    /// code, a test runner, code words in the request (or a fix or bug in the answer), or a
+    /// project, test folder or source file in roots. A log read or a folder tidied has nothing to test.
+    static bool looksLikeCodeTask(const std::string& request, const std::string& answer,
+                                  const std::vector<CallSeen>& calls,
+                                  const std::vector<std::filesystem::path>& roots);
+
+    /// Whether any of calls may have changed a file: a write or edit, a shell command that
+    /// writes, moves, deletes or installs, or a tool that isn't a lookup.
+    static bool mayChangeFiles(const std::vector<CallSeen>& calls);
 
     /// The answer claims a shell command, script, or test ran, but no bash_execute call succeeded.
     static std::optional<std::string> unrunCommandNote(const std::string& request,
@@ -520,6 +532,11 @@ private:
     /// The answer checks. With factsOnly, just what can be read off the disk (a saved file
     /// that isn't there, figures the saved file lacks), worded for the user.
     std::optional<std::string> reviewAnswer(const std::string& answer, bool factsOnly);
+
+    /// The folders the answer checks look in: those in use, else the working folder.
+    std::vector<std::filesystem::path> checkRoots() const;
+    /// unsupportedTestClaim() for this turn, without "no tests were run" on a turn with no code in it.
+    std::optional<TestClaimGap> turnTestClaimGap(const std::string& answer, const std::vector<CallSeen>& calls) const;
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;

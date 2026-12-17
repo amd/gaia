@@ -4385,6 +4385,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             stepsTaken + 5 > stepsLimit) {
             return std::nullopt;
         }
+        if (turnToolCalls_.size() <= 1 && !turnMayHaveChangedFiles()) return std::nullopt;
         if (turnDeadline_ && turnClock() >
                                  *turnDeadline_ - std::chrono::seconds((std::max)(60, cfg.timeLimitSec / 4))) {
             return std::nullopt;
