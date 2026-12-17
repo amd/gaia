@@ -840,22 +840,56 @@ bool sameSubjectEntity(const std::optional<std::string>& target, const std::opti
     return userTagName(gaia::detail::trimAllSpace(low.substr(colon + 1)));
 }
 
-// Whether a fact the user stated as a correction replaces `existing`: the same subject, at
-// least two shared stems covering half of the shorter statement, and a word of its own (the
-// new value), so a correction that only restates part of an entry leaves it standing.
-// Mirrors Python's MemoryStore.retire_corrected.
-std::optional<std::pair<size_t, double>> correctionScore(const std::set<std::string>& fact,
-                                                         const std::set<std::string>& existing) {
-    if (fact.empty() || existing.empty()) return std::nullopt;
-    size_t shared = 0, added = 0;
-    for (const auto& w : fact) {
-        if (existing.count(w)) ++shared;
-        else ++added;
+// Python's _negates: `text` denies the fact its `shared` stems state when a negation comes
+// before those stems have all been said ("ochre, not teal" denies teal; "allergic to mango,
+// so no mango lassi" does not).
+bool deniesShared(const std::string& text, const std::set<std::string>& shared) {
+    static const std::set<std::string> negation = {"not", "no", "never", "none", "neither", "nor", "without"};
+    std::string low = gaia::detail::lowerAscii(text);
+    for (const char* curly : {"\xE2\x80\x99", "\xE2\x80\x98"}) {
+        for (auto at = low.find(curly); at != std::string::npos; at = low.find(curly, at + 1)) low.replace(at, 3, "'");
     }
-    const size_t smaller = std::min(fact.size(), existing.size());
-    if (shared < 2 || 2 * shared < smaller || added == 0) return std::nullopt;
-    const double larger = static_cast<double>(std::max(fact.size(), existing.size()));
-    return std::make_pair(shared, static_cast<double>(shared) / larger);
+    std::set<std::string> left = shared;
+    const auto wordChar = [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '\'' || c >= 0x80;
+    };
+    for (size_t i = 0; i < low.size();) {
+        if (!wordChar(static_cast<unsigned char>(low[i]))) {
+            ++i;
+            continue;
+        }
+        size_t j = i;
+        while (j < low.size() && wordChar(static_cast<unsigned char>(low[j]))) ++j;
+        const std::string word = low.substr(i, j - i);
+        i = j;
+        if (left.empty()) return false;
+        if (negation.count(word) || gaia::detail::endsWith(word, "n't")) return true;
+        for (const auto& stem : contentStems(word)) left.erase(stem);
+    }
+    return false;
+}
+
+// Whether a fact the user stated as a correction replaces `existing`: the same subject, at
+// least two shared stems covering half of the shorter statement, a word of its own (the new
+// value), and either a word of the entry's it drops (the old value) or a denial of what they
+// share ("ochre, not teal"). So a correction that only restates part of an entry leaves it
+// standing, and so does a fact that extends one ("my daughter is allergic to peanuts too" for
+// "allergic to peanuts"). Mirrors Python's correction_score.
+std::optional<std::pair<size_t, double>> correctionScore(const std::string& fact, const std::string& existing) {
+    const std::set<std::string> fresh = contentStems(fact), old = contentStems(existing);
+    if (fresh.empty() || old.empty()) return std::nullopt;
+    std::set<std::string> shared;
+    for (const auto& w : fresh) {
+        if (old.count(w)) shared.insert(w);
+    }
+    const size_t smaller = std::min(fresh.size(), old.size());
+    if (shared.size() < 2 || 2 * shared.size() < smaller) return std::nullopt;
+    if (shared.size() == fresh.size()) return std::nullopt;  // says no more than the entry
+    if (shared.size() == old.size() && !(deniesShared(fact, shared) && !deniesShared(existing, shared))) {
+        return std::nullopt;  // extends the entry, it corrects nothing
+    }
+    const double larger = static_cast<double>(std::max(fresh.size(), old.size()));
+    return std::make_pair(shared.size(), static_cast<double>(shared.size()) / larger);
 }
 
 // Retires the live entries a correction replaces: the best-overlapping ones about the same
@@ -874,14 +908,13 @@ std::vector<MemoryEntry> retireCorrected(Database& db, const std::string& newId,
     s.bindText(1, newId);
     int param = 2;
     for (const auto& kind : kinds) s.bindText(param++, kind);
-    const std::set<std::string> stems = contentStems(content);
     const std::optional<std::string> subject = entity.empty() ? std::nullopt : std::optional<std::string>(entity);
     std::vector<std::pair<std::pair<size_t, double>, MemoryEntry>> scored;
     while (s.step()) {
         MemoryEntry e = rowToEntry(s);
         const std::optional<std::string> tag = e.entity.empty() ? std::nullopt : std::optional<std::string>(e.entity);
         if (!sameSubjectEntity(subject, tag)) continue;
-        if (const auto score = correctionScore(stems, contentStems(e.content))) {
+        if (const auto score = correctionScore(content, e.content)) {
             scored.emplace_back(*score, std::move(e));
         }
     }

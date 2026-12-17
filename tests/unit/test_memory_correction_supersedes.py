@@ -19,11 +19,7 @@ from typing import List
 import pytest
 
 from gaia.agents.base.memory import MemoryMixin, asks_to_change_memory
-from gaia.agents.base.memory_store import (
-    MemoryStore,
-    content_stems,
-    correction_score,
-)
+from gaia.agents.base.memory_store import MemoryStore, correction_score
 from gaia.agents.base.tools import _TOOL_REGISTRY
 
 TEAL = "My favourite colour is teal"
@@ -110,19 +106,21 @@ def test_other_messages_are_not_corrections(text):
     assert not asks_to_change_memory(text)
 
 
-def test_the_score_needs_shared_words_and_a_new_value():
-    teal, ochre = content_stems(TEAL), content_stems(OCHRE)
-    assert correction_score(ochre, teal) == (3, 0.75)
-    assert correction_score(content_stems("My favourite food is pizza"), teal) is None
+def test_the_score_needs_shared_words_a_new_value_and_a_dropped_one():
+    assert correction_score(OCHRE, TEAL) == (3, 0.75)
+    assert correction_score("Favourite colour is ochre", TEAL) == (2, 2 / 3)
+    assert correction_score("My favourite food is pizza", TEAL) is None
     # The same words again carry no new value: dedup's job, not a correction.
-    assert correction_score(teal, teal) is None
+    assert correction_score(TEAL, TEAL) is None
     # A fact that says less than the entry corrects nothing.
-    sister = content_stems("Sister Ana lives in Porto")
-    assert correction_score(content_stems("Sister is Ana"), sister) is None
-    assert correction_score(content_stems("Sister Ana moved to Braga"), sister) == (
-        2,
-        0.5,
-    )
+    sister = "Sister Ana lives in Porto"
+    assert correction_score("Sister is Ana", sister) is None
+    assert correction_score("Sister Ana moved to Braga", sister) == (2, 0.5)
+    # A fact that says everything the entry says, and more, extends it ...
+    peanuts = "Allergic to peanuts"
+    assert correction_score("Daughter is allergic to peanuts", peanuts) is None
+    # ... unless it denies what they share.
+    assert correction_score("Not allergic to peanuts anymore", peanuts) == (2, 2 / 3)
 
 
 def test_a_correction_retires_the_fact_it_corrects(store):
@@ -209,6 +207,33 @@ def test_a_correction_that_says_less_than_an_entry_leaves_it_standing(store):
     # Dedup folds the shorter statement into the fuller one; either way the
     # Porto fact stands.
     assert _live(store) == ["Sister Ana lives in Porto"]
+
+
+def test_a_fact_that_extends_an_entry_leaves_it_standing(store):
+    host = _Host(store)
+    _remember(host, "Remember I'm allergic to peanuts", "Allergic to peanuts")
+    result = _remember(
+        host,
+        "Oh actually, my daughter is allergic to peanuts too",
+        "Daughter is allergic to peanuts",
+    )
+    assert "replaced" not in result
+    assert sorted(_live(store)) == [
+        "Allergic to peanuts",
+        "Daughter is allergic to peanuts",
+    ], "a fact that says everything the entry says adds to it; it corrects nothing"
+
+
+def test_a_denial_corrects_the_entry_it_repeats(store):
+    host = _Host(store)
+    _remember(host, "Remember I'm allergic to peanuts", "Allergic to peanuts")
+    result = _remember(
+        host,
+        "Correction: I'm not allergic to peanuts anymore",
+        "Not allergic to peanuts anymore",
+    )
+    assert [r["content"] for r in result["replaced"]] == ["Allergic to peanuts"]
+    assert _live(store) == ["Not allergic to peanuts anymore"]
 
 
 def test_only_the_users_own_correction_retires_a_fact(store):

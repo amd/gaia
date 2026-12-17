@@ -6954,14 +6954,13 @@ class MemoryMixin(ProceduralMemoryMixin):
         ) -> dict:
             """Store a fact, preference, or learning in persistent memory.
 
-            Store the user's statement verbatim, one call per distinct fact,
-            never a concatenated blob. Never store a detail the user says to
-            leave out: skip it and tell them you left it out. Credentials and
-            transient observations are refused. Allergies and dietary
-            restrictions are ordinary facts, not private, so later chats can
-            apply them to food suggestions. When the user corrects a stored
-            fact, remember the corrected statement: the entry it corrects is
-            retired for you and named in the result, so never keep both.
+            Store the user's statement verbatim, one call per distinct fact.
+            Never store a detail the user says to leave out: skip it and
+            tell them you left it out. Credentials and transient observations
+            are refused. Allergies and dietary restrictions are ordinary
+            facts, not private. When the user corrects a stored fact, remember
+            the corrected statement: the entry it corrects is retired and
+            named in the result.
 
             Args:
                 fact: The statement to store, in the user's own words.

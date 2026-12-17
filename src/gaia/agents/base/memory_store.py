@@ -419,23 +419,30 @@ def _as_datetime(iso: str) -> datetime:
     return dt if dt.tzinfo is not None else dt.astimezone()
 
 
-def correction_score(fact: set, existing: set) -> Optional[Tuple[int, float]]:
+def correction_score(fact: str, existing: str) -> Optional[Tuple[int, float]]:
     """How closely a fact the user stated as a correction replaces *existing*.
 
     ``(shared stems, share of the larger set)`` when it does: at least two
-    shared stems covering half of the shorter statement, and a stem of its
-    own (the new value), so a correction that only restates part of an entry
-    ("my sister is Ana" for "my sister Ana lives in Porto") leaves it
-    standing. None otherwise. gaiacpp's ``correctionScore`` is the same rule.
+    shared stems covering half of the shorter statement, a stem of its own
+    (the new value), and either a stem of the entry's it drops (the old
+    value) or a denial of what they share ("ochre, not teal"). So a
+    correction that only restates part of an entry ("my sister is Ana" for
+    "my sister Ana lives in Porto") leaves it standing, and so does a fact
+    that extends one ("my daughter is allergic to peanuts too" for
+    "allergic to peanuts"). None otherwise. gaiacpp's ``correctionScore`` is
+    the same rule.
     """
-    if not fact or not existing:
+    new, old = content_stems(fact), content_stems(existing)
+    if not new or not old:
         return None
-    shared = len(fact & existing)
-    if shared < 2 or 2 * shared < min(len(fact), len(existing)):
+    shared = new & old
+    if len(shared) < 2 or 2 * len(shared) < min(len(new), len(old)):
         return None
-    if not (fact - existing):
+    if new <= old:
         return None
-    return shared, shared / max(len(fact), len(existing))
+    if old <= new and not (_negates(fact, shared) and not _negates(existing, shared)):
+        return None
+    return len(shared), len(shared) / max(len(new), len(old))
 
 
 def _same_memory(a: set, b: set) -> bool:
@@ -2988,11 +2995,10 @@ class MemoryStore:
                 """,
                 (new_id, *kinds, *subject_params),
             ).fetchall()
-            stems = content_stems(content)
             scored = []
             for cand in candidates:
                 item = self._row_to_knowledge_dict(cand)
-                score = correction_score(stems, content_stems(item["content"]))
+                score = correction_score(content, item["content"])
                 if score is not None:
                     scored.append((score, item))
             if not scored:

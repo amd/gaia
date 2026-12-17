@@ -1072,6 +1072,25 @@ TEST(MemoryStoreTest, ACorrectionThatSaysLessThanAnEntryLeavesItStanding) {
     EXPECT_EQ(h.m.count(), 2u) << "a fact with no new value of its own corrects nothing";
 }
 
+TEST(MemoryStoreTest, AFactThatExtendsAnEntryLeavesItStanding) {
+    CorrectionHost h;
+    h.remember("Remember I'm allergic to peanuts", "Allergic to peanuts");
+    const json r = h.remember("Oh actually, my daughter is allergic to peanuts too",
+                              "Daughter is allergic to peanuts");
+    EXPECT_FALSE(r.contains("replaced")) << r.dump();
+    EXPECT_EQ(h.m.count(), 2u) << "a fact that says everything the entry says adds to it, it corrects nothing";
+    EXPECT_EQ(h.live("peanuts").size(), 2u);
+}
+
+TEST(MemoryStoreTest, ADenialCorrectsTheEntryItRepeats) {
+    CorrectionHost h;
+    h.remember("Remember I'm allergic to peanuts", "Allergic to peanuts");
+    const json r = h.remember("Correction: I'm not allergic to peanuts anymore", "Not allergic to peanuts anymore");
+    ASSERT_EQ(r["replaced"].size(), 1u) << r.dump();
+    EXPECT_EQ(r["replaced"][0]["content"], "Allergic to peanuts");
+    EXPECT_EQ(h.m.count(), 1u);
+}
+
 TEST(MemoryStoreTest, OnlyTheUsersOwnCorrectionRetiresAFact) {
     CorrectionHost h;
     h.remember("My favourite colour is teal", "My favourite colour is teal");
