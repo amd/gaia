@@ -2956,10 +2956,15 @@ json Agent::callMcpTool(const std::string& serverName, const std::string& toolNa
     if (cancelRequested()) {
         return stoppedResult(MCPCancelledError("MCP tool call cancelled before reconnecting to '" + serverName + "'."));
     }
-    console_->printWarning("MCP server '" + serverName + "' disconnected -- attempting reconnect");
+    if (!pausedMcpServers_.count(serverName)) {
+        console_->printWarning("MCP server '" + serverName + "' disconnected -- attempting reconnect");
+    }
 
     // Reconnect once and retry
     if (!reconnectMcpServer(serverName)) {
+        if (cancelRequested()) {
+            return stoppedResult(MCPCancelledError("MCP tool call cancelled while starting '" + serverName + "' again."));
+        }
         return json{{"error", "MCP server '" + serverName + "' disconnected and reconnect failed"}};
     }
 
@@ -2982,21 +2987,24 @@ bool Agent::reconnectMcpServer(const std::string& name) {
         debugMode = config_.debug;
     }
 
-    // Drop the old (dead) client
-    mcpClients_.erase(name);
+    // A paused server stays known until it is back, so a failed start can be tried again; a lost one frees its name.
+    const bool paused = pausedMcpServers_.count(name) > 0;
+    if (!paused) mcpClients_.erase(name);
 
     try {
         auto client = std::make_unique<MCPClient>(
             MCPClient::fromConfig(name, cfgIt->second, 30, debugMode));
+        client->setCancelCheck([this] { return cancelRequested(); });
         if (!client->connect()) {
+            if (cancelRequested()) return false;  // stopped, not failed
             console_->printError("MCP reconnect failed for '" + name + "': " + client->lastError());
             return false;
         }
-        client->setCancelCheck([this] { return cancelRequested(); });
         client->setProgressLineCallback(
             [this](const std::string& line) { console_->printToolProgress("mcp", line); });
-        mcpClients_.emplace(name, std::move(client));
-        console_->printInfo("Reconnected to MCP server '" + name + "'");
+        mcpClients_[name] = std::move(client);
+        pausedMcpServers_.erase(name);
+        if (!paused) console_->printInfo("Reconnected to MCP server '" + name + "'");
         return true;
     } catch (const std::exception& e) {
         console_->printError("MCP reconnect exception for '" + name + "': " + e.what());
@@ -3015,7 +3023,26 @@ void Agent::dropMcpServerTools(const std::string& name) {
     if (!gone.empty()) rebuildSystemPrompt();
 }
 
+std::vector<std::string> Agent::pauseMcpServers() {
+    std::vector<std::string> stopped;
+    for (const auto& [name, client] : mcpClients_) {
+        const auto config = mcpServerConfigs_.find(name);
+        if (config == mcpServerConfigs_.end() || !config->second.contains("command") || !client->isConnected()) continue;
+        client->disconnect();
+        pausedMcpServers_.insert(name);
+        stopped.push_back(name);
+    }
+    return stopped;
+}
+
+MCPClient* Agent::mcpClient(const std::string& name) {
+    if (pausedMcpServers_.count(name)) reconnectMcpServer(name);
+    const auto it = mcpClients_.find(name);
+    return it == mcpClients_.end() ? nullptr : it->second.get();
+}
+
 void Agent::disconnectMcpServer(const std::string& name) {
+    pausedMcpServers_.erase(name);
     auto it = mcpClients_.find(name);
     if (it != mcpClients_.end()) {
         it->second->disconnect();
@@ -3029,6 +3056,7 @@ void Agent::disconnectAllMcp() {
         client->disconnect();
     }
     mcpClients_.clear();
+    pausedMcpServers_.clear();
     std::set<std::string> servers;
     for (const auto& [name, config] : mcpServerConfigs_) servers.insert(name);
     for (const auto& name : servers) dropMcpServerTools(name);
@@ -3038,10 +3066,7 @@ void Agent::disconnectAllMcp() {
 // a server with hundreds of resources adds two tools, not hundreds.
 void Agent::registerMcpResourceTools() {
     if (tools_.hasTool("list_mcp_resources")) return;
-    auto serverArg = [this](const json& a) -> MCPClient* {
-        auto it = mcpClients_.find(a.value("server", ""));
-        return it == mcpClients_.end() ? nullptr : it->second.get();
-    };
+    auto serverArg = [this](const json& a) { return mcpClient(a.value("server", "")); };
     auto servers = [this] {
         std::string s;
         for (const auto& [n, c] : mcpClients_) {
@@ -3086,10 +3111,7 @@ void Agent::registerMcpResourceTools() {
 
 void Agent::registerMcpPromptTools() {
     if (tools_.hasTool("list_mcp_prompts")) return;
-    auto serverArg = [this](const json& a) -> MCPClient* {
-        auto it = mcpClients_.find(a.value("server", ""));
-        return it == mcpClients_.end() ? nullptr : it->second.get();
-    };
+    auto serverArg = [this](const json& a) { return mcpClient(a.value("server", "")); };
 
     ToolInfo list;
     list.name = "list_mcp_prompts";

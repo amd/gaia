@@ -338,6 +338,7 @@ struct Session {
     std::unique_lock<std::timed_mutex>* turnLock = nullptr;  // the working-folder lock while this chat holds it
     SidecarConsole* console = nullptr;  // owned by agent
     std::atomic<bool> busy{false};
+    std::mutex startMu;  // held to start a turn, and while an idle chat's MCP servers are stopped
     std::shared_ptr<Run> holder;  // the run that last took `busy`, under currentMu
     std::atomic<bool> bypass{false};
     std::shared_ptr<Run> current;
@@ -689,9 +690,11 @@ public:
                   << ":" << port << std::endl;
         DaemonWatch daemon(daemonPid, [this, daemonPid] { exitWithoutDaemon(daemonPid); });
         if (opts_.learning) learnerThread_ = std::thread([this] { learnLoop(); });
+        mcpIdleThread_ = std::thread([this] { mcpIdleLoop(); });
         const auto stopLearner = [this] {
             stopLearning_ = true;
             if (learnerThread_.joinable()) learnerThread_.join();
+            if (mcpIdleThread_.joinable()) mcpIdleThread_.join();
         };
         try {
             server_.listen_after_bind();
@@ -1087,7 +1090,12 @@ private:
         const auto deadline = std::chrono::steady_clock::now() + kStoppedTurnWait;
         for (;;) {
             bool expected = false;
-            const bool took = s.busy.compare_exchange_strong(expected, true);
+            bool took = false;
+            {
+                // An idle chat's MCP servers are stopped under this lock, so the claim waits for that.
+                std::lock_guard<std::mutex> starting(s.startMu);
+                took = s.busy.compare_exchange_strong(expected, true);
+            }
             {
                 std::lock_guard<std::mutex> lock(s.currentMu);
                 if (took) {
@@ -2800,6 +2808,49 @@ private:
         return text;
     }
 
+    /// Each chat starts its own copy of every MCP server; stop those of chats nobody is using.
+    void mcpIdleLoop() {
+        const auto idle = std::chrono::seconds(opts_.mcpIdleSeconds);
+        const auto every = std::min<std::chrono::milliseconds>(std::chrono::seconds(30), idle / 2);
+        auto next = std::chrono::steady_clock::now() + every;
+        while (!stopLearning_.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            const auto now = std::chrono::steady_clock::now();
+            if (now < next) continue;
+            next = now + every;
+            std::vector<std::shared_ptr<Session>> unused;
+            {
+                std::lock_guard<std::mutex> lock(sessionsMu_);
+                for (auto& [id, s] : sessions_) {
+                    if (s->busy.load()) s->lastUsed = now;
+                    else if (now - s->lastUsed >= idle) unused.push_back(s);
+                }
+            }
+            for (const auto& s : unused) {
+                // A message that arrives now waits here instead of being told the chat is busy.
+                std::lock_guard<std::mutex> starting(s->startMu);
+                {
+                    // Stopping the chats before this one takes time; it may have been used meanwhile.
+                    std::lock_guard<std::mutex> lock(sessionsMu_);
+                    if (std::chrono::steady_clock::now() - s->lastUsed < idle) continue;
+                }
+                std::unique_lock<std::mutex> agentLock(s->agentMu, std::try_to_lock);
+                if (s->busy.load() || !agentLock.owns_lock() || !s->agent) continue;
+                std::string names;
+                try {
+                    for (const auto& name : s->agent->pauseMcpServers()) names += (names.empty() ? "" : ", ") + name;
+                } catch (const std::exception& e) {
+                    // Uncaught, it would end the process and every chat with it.
+                    std::cerr << "chat " << s->id << ": can't stop its unused MCP servers: " << e.what() << std::endl;
+                }
+                if (!names.empty()) {
+                    std::cerr << "chat " << s->id << " unused for " << idle.count() << " s: stopped its MCP servers ("
+                              << names << "); the next call to one starts it again" << std::endl;
+                }
+            }
+        }
+    }
+
     void learnLoop() {
         const auto quiet = std::chrono::seconds(opts_.learningIdleSeconds);
         auto lastBusy = std::chrono::steady_clock::now();
@@ -2896,6 +2947,7 @@ private:
     }
     SkillLearner learner_;
     std::thread learnerThread_;
+    std::thread mcpIdleThread_;
     std::atomic<bool> stopLearning_{false};
     std::mutex announcedMu_;
     std::set<std::string> announced_;  // suggestions the user has been told are waiting
