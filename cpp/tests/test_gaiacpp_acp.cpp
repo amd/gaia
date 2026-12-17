@@ -475,6 +475,9 @@ TEST_F(GaiacppAcp, AnApprovalIsAskedOverRequestPermissionAndAllowRunsTheTool) {
     const json& p = ask["params"];
     EXPECT_EQ(p["sessionId"], session);
     EXPECT_EQ(p["toolCall"]["kind"], "edit");
+    EXPECT_EQ(p["toolCall"]["title"], updates("tool_call").at(0)["title"])
+        << "the card's header is the step, and what will be saved goes in its body";
+    EXPECT_EQ(p["toolCall"]["title"].get<std::string>().find('\n'), std::string::npos);
     EXPECT_EQ(p["toolCall"]["rawInput"]["path"], out.string());
     EXPECT_TRUE(mentions(p["toolCall"]["content"], "What will be saved")) << p.dump();
     EXPECT_EQ(p["toolCall"]["toolCallId"], updates("tool_call").at(0)["toolCallId"]) << "the card is the step's own";

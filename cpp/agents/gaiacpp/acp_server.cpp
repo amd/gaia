@@ -22,6 +22,7 @@
 #include <gaia/approval_text.h>
 #include <gaia/http_client.h>
 #include <gaia/json_utils.h>
+#include <gaia/utf8.h>
 #include <gaia/media_tools.h>
 #include <gaia/session.h>
 #include <gaia/types.h>
@@ -147,6 +148,13 @@ json textContent(const std::string& text) {
 
 json chunk(const char* kind, const std::string& text) {
     return {{"sessionUpdate", kind}, {"content", {{"type", "text"}, {"text", text}}}};
+}
+
+// A card's title: the first line of a longer text, short enough for a header.
+std::string firstLine(const std::string& text) {
+    std::string line = text.substr(0, text.find('\n'));
+    if (line.size() > 120) line = utf8Clip(line, 117) + "...";
+    return line;
 }
 
 std::string imageExtension(const std::string& mime) {
@@ -524,7 +532,7 @@ struct AcpServer::Impl {
         json id;
     };
     struct Call {
-        std::string id, tool;
+        std::string id, tool, title;
         json args;
         bool done = false;
     };
@@ -559,10 +567,10 @@ struct AcpServer::Impl {
     }
 
     Call& startCall(const std::string& tool, const json& args, const std::string& title) {
-        calls_.push_back({"call-" + std::to_string(++callCount_), tool, args});
+        calls_.push_back({"call-" + std::to_string(++callCount_), tool, title.empty() ? tool : title, args});
         json body = {{"sessionUpdate", "tool_call"},
                      {"toolCallId", calls_.back().id},
-                     {"title", title.empty() ? tool : title},
+                     {"title", calls_.back().title},
                      {"kind", toolKind(tool)},
                      {"status", "in_progress"},
                      {"rawInput", args}};
@@ -604,7 +612,7 @@ struct AcpServer::Impl {
         const std::string action = e.value("action", "");
         // The card belongs to the call that asked: the tool's own, or the one asking to open a folder.
         Call* call = openCall(action == kPathAccessPrompt ? "" : action);
-        if (!call) call = &startCall(action, json::object(), e.value("summary", action));
+        if (!call) call = &startCall(action, json::object(), firstLine(e.value("summary", action)));
         const std::string request = "gaia-approval-" + std::to_string(++requestCount_);
         permissions_[request] = e.value("confirm_id", "");
         const std::string summary = e.value("full_summary", e.value("summary", ""));
@@ -621,7 +629,7 @@ struct AcpServer::Impl {
                {{"sessionId", sessionId_},
                 {"toolCall",
                  {{"toolCallId", call->id},
-                  {"title", e.value("summary", action)},
+                  {"title", call->title},
                   {"kind", toolKind(call->tool)},
                   {"status", "pending"},
                   {"rawInput", call->args},
