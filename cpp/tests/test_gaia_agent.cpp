@@ -248,6 +248,21 @@ TEST(GaiaAgentTest, ThePromptAsksForRequestedFilesToBeCheckedBeforeAnswering) {
         << prompt;
 }
 
+// "Open that file" after a listing of several is asked about, not guessed (#10803).
+TEST(GaiaAgentTest, ThePromptAsksWhichFileAVagueReferenceMeans) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string prompt = agent.systemPrompt();
+    EXPECT_NE(prompt.find("could mean more than one file from the chat, ask which one and list them"),
+              std::string::npos)
+        << prompt;
+    EXPECT_NE(prompt.find("never pick one yourself"), std::string::npos);
+    EXPECT_NE(prompt.find("When only one fits, or the user named it, go ahead"), std::string::npos);
+    EXPECT_NE(prompt.find("To open a file is to show its contents in your reply, not to launch it"),
+              std::string::npos);
+}
+
 // A link the user gives is opened with web_fetch, not looked for on disk or curled (#10843).
 TEST(GaiaAgentTest, ThePromptOpensAGivenLinkWithWebFetchFirst) {
     Workdir w;
