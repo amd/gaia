@@ -432,7 +432,7 @@ def run(host: str = HOST) -> None:
         return math.inf if ago is None else ago
 
     idle = DaemonIdle(
-        clients_idle=lambda: lemonade_clients.snapshot()["idle_seconds"],
+        clients_idle=lambda: lemonade_clients.unused_seconds(idle_limit),
         slots_idle=_slots_idle,
         jobs_pending=lambda: bool(clock.job_counts()["pending"]),
         limit=idle_limit,
@@ -452,7 +452,7 @@ def run(host: str = HOST) -> None:
         )
 
     idle_after_apps = DaemonIdle(
-        clients_idle=lambda: lemonade_clients.snapshot()["idle_seconds"],
+        clients_idle=lambda: lemonade_clients.unused_seconds(APPS_CLOSED_GRACE_SECONDS),
         slots_idle=_slots_idle,
         jobs_pending=_work_without_apps,
         limit=APPS_CLOSED_GRACE_SECONDS,
