@@ -12,7 +12,12 @@ import pytest
 import gaia.ui._chat_helpers as helpers
 from gaia.ui.models import ChatRequest
 from gaia.ui.sidecar import daemon_client
-from gaia.ui.sidecar.profiles import GAIA_PROFILE, reply_style_supported
+from gaia.ui.sidecar.profiles import (
+    GAIA_PROFILE,
+    VOICE_NEEDS_FULL_FEATURED_MESSAGE,
+    VOICE_NEEDS_NEWER_AGENT_MESSAGE,
+    reply_style_supported,
+)
 from gaia.ui.sse_handler import SSEOutputHandler
 
 
@@ -36,9 +41,9 @@ class _Proxy:
         pass
 
 
-def _dispatch(monkeypatch, version, reply_style):
+def _dispatch(monkeypatch, version, reply_style, program="gaiapy"):
     proxy = _Proxy()
-    handle = SimpleNamespace(api_version=version, proxy=lambda: proxy)
+    handle = SimpleNamespace(api_version=version, program=program, proxy=lambda: proxy)
     monkeypatch.setattr(daemon_client, "acquire_handle", lambda _id: handle)
     monkeypatch.setattr(helpers, "_replay_cloud_key_for_relay", lambda *_a: True)
     handler = SSEOutputHandler()
@@ -84,10 +89,20 @@ def test_a_text_turn_sends_nothing(monkeypatch):
 
 
 def test_a_voice_turn_stops_before_an_old_flagship(monkeypatch):
-    bodies, events = _dispatch(monkeypatch, "2.27", "voice")
+    bodies, events = _dispatch(monkeypatch, "2.35", "voice")
     assert bodies == []
     [error] = [e for e in events if e["type"] == "agent_error"]
-    assert "newer GAIA agent" in error["content"]
+    assert error["content"] == VOICE_NEEDS_NEWER_AGENT_MESSAGE
+
+
+def test_a_voice_turn_on_fast_and_light_names_full_featured(monkeypatch):
+    # Updating never helps here, so the refusal must not say to update.
+    bodies, events = _dispatch(monkeypatch, "2.27", "voice", program="gaiacpp")
+    assert bodies == []
+    [error] = [e for e in events if e["type"] == "agent_error"]
+    assert error["content"] == VOICE_NEEDS_FULL_FEATURED_MESSAGE
+    assert "Settings › Agent & model" in error["content"]
+    assert "Update" not in error["content"]
 
 
 def test_chat_request_refuses_unknown_style():

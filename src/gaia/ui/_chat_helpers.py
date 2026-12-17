@@ -38,6 +38,7 @@ from gaia.agents.base.history_compaction import compaction_enabled
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
+from gaia.harnesses import harness
 from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
 from gaia.llm.inference_location import InferenceLocation, resolve_inference_location
@@ -68,6 +69,8 @@ from gaia.ui.security import FLAGSHIP_AGENT_ID
 from gaia.ui.sidecar.profiles import (
     _NO_PROFILE,
     SIDECAR_AGENT_IDS,
+    VOICE_NEEDS_FULL_FEATURED_MESSAGE,
+    VOICE_NEEDS_NEWER_AGENT_MESSAGE,
     api_version_supported,
     changes_supported,
     complete_turns_supported,
@@ -3668,17 +3671,20 @@ def _dispatch_sidecar_query(
     if getattr(request, "reply_style", "text") == "voice":
         if not reply_style_supported(profile, handle.api_version):
             logger.warning(
-                "%s agent at contract %s can't take reply_style (needs %s)",
+                "%s agent (%s) at contract %s can't take reply_style (needs %s)",
                 agent_type,
+                handle.program,
                 handle.api_version,
                 profile.min_reply_style_api_version,
             )
+            program = harness(handle.program) if handle.program else None
             sse_handler._emit(
                 {
                     "type": "agent_error",
                     "content": (
-                        "Voice mode needs a newer GAIA agent. Update GAIA to the "
-                        "latest version, then try again."
+                        VOICE_NEEDS_FULL_FEATURED_MESSAGE
+                        if program is not None and program.native
+                        else VOICE_NEEDS_NEWER_AGENT_MESSAGE
                     ),
                 }
             )

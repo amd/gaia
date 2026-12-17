@@ -960,8 +960,10 @@ The microphone pauses while GAIA speaks, since the service has no echo
 cancellation; that is why a key, not your voice, interrupts it. Spoken replies
 are English-only for now: with another voice language GAIA answers on screen.
 The first time, voice mode asks to download the speech models it needs
-(`d` downloads them). Voice mode needs a GAIA agent new enough to give spoken
-replies, and says so if yours is older. The voice and speed are `/voice`'s;
+(`d` downloads them). Voice mode needs Full-featured, the Python agent: Fast
+and light doesn't give spoken replies yet, so on it `/talk` says so and
+`/agent gaiapy` switches. An older Full-featured agent is told to update.
+Dictation works on both. The voice and speed are `/voice`'s;
 the other settings are the `voice_*` keys in [Configuration](/reference/cli#configuration),
 shared with the Agent UI.
 

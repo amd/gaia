@@ -397,6 +397,25 @@ func TestVoiceModeRefusesAnOldAgent(t *testing.T) {
 	}
 }
 
+// On gaiacpp, /talk names the switch to Full-featured: updating never helps.
+func TestTalkOnGaiacppNamesFullFeatured(t *testing.T) {
+	m := gaiacppChat(t).WithAgentPrograms()
+	updated, _ := m.submit("/talk")
+	next := updated.(ChatModel)
+	if next.voice != nil || next.streaming {
+		t.Fatalf("/talk on gaiacpp opened voice mode or sent a turn: voice=%v streaming=%v", next.voice != nil, next.streaming)
+	}
+	got := gateError(next)
+	for _, want := range []string{"/talk needs Full-featured (the Python agent)", "spoken replies", "Type /agent gaiapy to switch."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("refusal %q does not say %q", got, want)
+		}
+	}
+	if strings.Contains(got, "newer") || strings.Contains(got, "Update") {
+		t.Errorf("refusal tells a gaiacpp user to update: %q", got)
+	}
+}
+
 func TestVoiceModeOffersTheMissingModels(t *testing.T) {
 	useVoiceServer(t)
 	st := readyStatus()

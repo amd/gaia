@@ -4340,6 +4340,7 @@ const messages: Messages = {
     'server.serverDown': 'خادم النماذج لا يستجيب، لذلك لم يتمكن GAIA من الرد.',
     'server.serverDownHint': 'أرسل رسالتك مرة أخرى وسيبدأ GAIA تشغيل خادم النماذج الخاص به. إذا تكرر ذلك، فأغلق GAIA وافتحه مرة أخرى.',
     'server.otherServerDownHint': 'GAIA لا يشغّل خادم النماذج هذا، لذلك لا يستطيع بدء تشغيله. شغّله بالطريقة التي تعتادها، ثم أرسل رسالتك مرة أخرى.',
+    'server.voiceNeedsFullFeatured': 'يحتاج وضع الصوت إلى الوكيل «كامل الميزات»: وكيل «سريع وخفيف» لا يقدّم ردودًا منطوقة بعد. انتقل إلى «كامل الميزات» من الإعدادات › الوكيل والنموذج، ثم حاول مرة أخرى.',
     'server.reply.subject.local': 'خادم النماذج المحلي',
     'server.reply.subject.model': 'خادم النماذج',
     'server.reply.subject.gaiaEngine': 'محرك الذكاء الاصطناعي في GAIA',

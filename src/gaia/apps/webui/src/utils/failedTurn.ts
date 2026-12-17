@@ -68,12 +68,13 @@ export function describeFailedTurn(content: string): FailedTurn {
     return { kind, raw, sections, targets };
 }
 
-/** The backend's outage sentences (`relay.py`, `surface_hints.py`), each with its key; a test pins the English. */
+/** The backend's outage and refusal sentences (`relay.py`, `surface_hints.py`, `profiles.py`), each with its key; a test pins the English. */
 export const SERVER_SENTENCES: ReadonlyArray<readonly [string, MessageKey]> = [
     ["The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.", 'server.engineStartFailed'], // english: matched against the backend's text
     ["The model server isn't answering, so GAIA couldn't reply.", 'server.serverDown'], // english: matched against the backend's text
     ["Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.", 'server.serverDownHint'], // english: matched against the backend's text
     ["GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.", 'server.otherServerDownHint'], // english: matched against the backend's text
+    ["Voice mode needs the Full-featured agent: Fast and light doesn't give spoken replies yet. Switch to Full-featured in Settings › Agent & model, then try again.", 'server.voiceNeedsFullFeatured'], // english: matched against the backend's text
 ];
 
 /** *text* in the app's language when it is only the backend's outage sentences, else as written. */

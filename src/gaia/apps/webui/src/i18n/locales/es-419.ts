@@ -4280,6 +4280,7 @@ const messages: Messages = {
     'server.serverDown': 'El servidor de modelos no responde, así que GAIA no pudo responder.',
     'server.serverDownHint': 'Envía tu mensaje otra vez y GAIA iniciará su servidor de modelos. Si sigue pasando, cierra GAIA y ábrelo de nuevo.',
     'server.otherServerDownHint': 'GAIA no administra este servidor de modelos, así que no puede iniciarlo. Inícialo como lo haces normalmente y luego envía tu mensaje otra vez.',
+    'server.voiceNeedsFullFeatured': 'El modo de voz necesita el agente Completo: Rápido y ligero todavía no da respuestas habladas. Cambia a Completo en Configuración › Agente y modelo y vuelve a intentarlo.',
     'server.reply.subject.local': 'El servidor de modelos local',
     'server.reply.subject.model': 'El servidor de modelos',
     'server.reply.subject.gaiaEngine': 'El motor de IA de GAIA',
