@@ -128,9 +128,11 @@ public:
     virtual void printReasoningDelta(const std::string& /*piece*/) {}
 
     /// The text a tool call will save, as written so far while the model is still writing
-    /// the call. `target` is the file it is for, "" while that is not known. Default: nothing.
+    /// the call. `target` is the file it is for, "" while that is not known. `append` is true
+    /// when the write adds to the end of that file, so `text` is only the new part.
+    /// Default: nothing.
     virtual void printToolDraft(const std::string& /*tool*/, const std::string& /*text*/,
-                                const std::string& /*target*/) {}
+                                const std::string& /*target*/, bool /*append*/ = false) {}
 
     // === Completion Methods ===
     virtual void printFinalAnswer(const std::string& answer,

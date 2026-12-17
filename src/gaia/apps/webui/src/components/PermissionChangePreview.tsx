@@ -40,7 +40,9 @@ export function ChangePreview({ args }: { args: Record<string, unknown> }) {
     const hidden = change.kind === 'edit' ? fileUnseen(args.old_content) || fileUnseen(args.new_content) : fileUnseen(change.text);
     return (
         <div className="perm-card-change">
-            <p className="perm-card-change-label">{t(change.kind === 'edit' ? 'prompt.willChange' : 'prompt.willWrite')}</p>
+            <p className="perm-card-change-label">
+                {t(change.kind === 'edit' ? 'prompt.willChange' : change.kind === 'append' ? 'prompt.willAppend' : 'prompt.willWrite')}
+            </p>
             {change.kind === 'edit'
                 ? <EditDiff lines={change.lines} />
                 : change.text
