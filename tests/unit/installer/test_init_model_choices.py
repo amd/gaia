@@ -37,7 +37,7 @@ from gaia.llm.lemonade_client import (
 from gaia.ui import setup_plan as sp
 
 GB = 1_000_000_000
-FLM = "gemma4-it-e2b-FLM"
+FLM = "gemma4-it-e4b-FLM"  # the tested NPU build; the E2B one is withheld
 EMBEDDER = DEFAULT_EMBEDDING_MODEL.removeprefix("user.")
 # Not this PC, so no probe reads this machine's real free memory.
 URL = "http://lemonade.test:13305/api/v1"
