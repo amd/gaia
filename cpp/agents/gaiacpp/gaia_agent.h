@@ -509,6 +509,10 @@ public:
 
     /// text with every path-like token (one holding a slash) blanked out.
     static std::string withoutPaths(const std::string& text);
+    /// True when the request asks what to buy, give, say or choose in the user's life.
+    static bool asksForAdvice(const std::string& request);
+    /// True when a saved preference asks for short answers.
+    static bool prefersShortAnswers(const std::string& preference);
 
     /// The answer says something is absent while files under roots that could
     /// hold it were never opened: names them.
@@ -622,6 +626,7 @@ private:
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     /// True when a connected tool (an MCP mail server) reads or sends mail.
     bool hasMailTool() const;
+    bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     Options options_;

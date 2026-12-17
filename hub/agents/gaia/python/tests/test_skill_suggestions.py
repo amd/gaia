@@ -255,6 +255,66 @@ def test_the_line_joins_this_turns_context(monkeypatch):
     assert agent.skill_suggester.calls[0][0] == "sum up this spreadsheet"
 
 
+def test_an_advice_request_is_told_beside_the_question_to_answer_in_full(monkeypatch):
+    from gaiapy.agent import ADVICE_NOTE
+
+    agent = _wired(monkeypatch, [], memory_store=_Preferences(["Prefers metric units"]))
+    asked = "what gift would you recommend for my son's two coaches?"
+    assert _with_turn_context(monkeypatch, agent, asked).splitlines() == [
+        "Current time: now",
+        ADVICE_NOTE,
+    ]
+    assert (
+        _with_turn_context(monkeypatch, agent, "why is the sky blue?")
+        == "Current time: now"
+    )
+
+
+class _Preferences:
+    def __init__(self, saved):
+        self.saved = saved
+
+    def get_by_category(self, category, limit=10):
+        assert category == "preference"
+        return [{"content": text} for text in self.saved][:limit]
+
+
+def test_a_saved_preference_for_short_answers_withholds_the_advice_note(monkeypatch):
+    saved = _Preferences(["User prefers short answers, two sentences at most"])
+    agent = _wired(monkeypatch, [], memory_store=saved)
+    asked = "what gift would you recommend for my son's two coaches?"
+    assert _with_turn_context(monkeypatch, agent, asked) == "Current time: now"
+
+
+def test_with_memory_off_the_advice_note_still_comes(monkeypatch):
+    from gaiapy.agent import ADVICE_NOTE
+
+    agent = _wired(monkeypatch, [], memory_store=None)
+    asked = "what gift would you recommend for my son's two coaches?"
+    assert ADVICE_NOTE in _with_turn_context(monkeypatch, agent, asked)
+
+
+def test_advice_requests_match_the_cases_shared_with_gaiacpp():
+    # The C++ GaiaVoiceTest reads the same file, so both harnesses match alike.
+    import json
+    from pathlib import Path
+
+    from gaiapy.agent import asks_for_advice, prefers_short_answers
+
+    shared = (
+        Path(__file__).resolve().parents[5] / "cpp/tests/fixtures/advice_requests.json"
+    )
+    cases = json.loads(shared.read_text(encoding="utf-8"))
+    requests = cases["requests"]
+    assert requests
+    assert {asked: asks_for_advice(asked) for asked in requests} == requests
+    brief = "what gift would you recommend" + " word" * 80
+    assert not asks_for_advice(brief)
+    preferences = cases["preferences"]
+    assert preferences
+    assert {saved: prefers_short_answers(saved) for saved in preferences} == preferences
+
+
 def test_no_match_leaves_the_turn_context_alone(monkeypatch):
     agent = _wired(monkeypatch, [])
     assert _with_turn_context(monkeypatch, agent, "thanks") == "Current time: now"
