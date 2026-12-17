@@ -22,10 +22,10 @@ Before using Agent Memory, make sure you have the following in place:
   cd gaia
   uv venv .venv --python 3.12
   source .venv/bin/activate        # Windows: .venv\Scripts\activate
-  uv pip install -e ".[dev,rag]"
+  uv pip install -e ".[dev,rag,ui]"
   ```
 
-- **Extras required:** `[dev,rag]` — `[rag]` adds document indexing (memory recall needs only the core install); `[dev]` adds the developer toolchain
+- **Extras required:** `[dev,rag,ui]` — `[ui]` adds the Agent UI and the GAIA daemon that `gaia chat` starts; `[rag]` adds document indexing (memory recall needs only the core install); `[dev]` adds the developer toolchain
 
 - **Model server:** nothing to start — `gaia daemon` resolves and supervises it. If Lemonade isn't installed yet, run `gaia init`
 
