@@ -3890,7 +3890,6 @@ const messages: Messages = {
     'model.restore.reason.not_listed': 'el modelo ya no está en la lista',
     'model.restore.reason.not_downloaded': 'el modelo no está descargado',
     'banner.boot.check_server': 'Revisando el servidor de modelos',
-    'banner.boot.load_libraries': 'Preparando la búsqueda en documentos',
     'banner.boot.load_model': 'Cargando el modelo',
     'banner.boot.generic': 'Preparando GAIA',
     'banner.retry': 'Reintentar',

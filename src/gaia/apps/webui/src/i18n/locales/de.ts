@@ -3779,7 +3779,6 @@ const messages: Messages = {
     'model.restore.reason.not_listed': 'das Modell wird nicht mehr aufgeführt',
     'model.restore.reason.not_downloaded': 'das Modell ist nicht heruntergeladen',
     'banner.boot.check_server': 'Modellserver wird geprüft',
-    'banner.boot.load_libraries': 'Dokumentsuche wird vorbereitet',
     'banner.boot.load_model': 'Modell wird geladen',
     'banner.boot.generic': 'GAIA wird vorbereitet',
     'banner.retry': 'Wiederholen',
