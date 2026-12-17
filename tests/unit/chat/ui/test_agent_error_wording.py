@@ -22,7 +22,9 @@ from gaia.ui.error_wording import looks_like_raw_exception, plain_error
 UI = Path(__file__).resolve().parents[4] / "src" / "gaia" / "ui"
 
 # The ways an emit quotes an exception without going through the formatter.
-_RAW_QUOTE = re.compile(r"\{(exc|e|err|error)\}|\bstr\((exc|e|err|error)\)")
+_RAW_QUOTE = re.compile(
+    r"\{(exc|e|err|error|detail)(![rs])?\}|\b(str|repr)\((exc|e|err|error)\)|\b(exc|e|err|error)\.args\b"
+)
 
 
 def _agent_error_emits(text: str):
@@ -49,7 +51,10 @@ def test_every_agent_error_that_quotes_an_exception_uses_plain_error(path):
     offending = [
         f"{path.relative_to(UI.parents[2])}:{line}"
         for line, block in _agent_error_emits(text)
-        if _RAW_QUOTE.search(block) and "plain_error(" not in block
+        if _RAW_QUOTE.search(block)
+        and "plain_error(" not in block
+        and "start_detail"
+        not in block  # parsed by start_failed_text, never shown whole
     ]
     assert not offending, (
         f"{offending} put an exception's text straight into a chat bubble. Wrap it: "
@@ -67,7 +72,7 @@ def test_the_rc8_bubble_text_is_now_a_sentence():
         )
     )
     said = plain_error(exc)
-    assert said == "the connection was closed before it answered"
+    assert said.startswith("the model server closed the connection before it answered")
     assert not looks_like_raw_exception(said)
 
 
@@ -78,11 +83,11 @@ def test_a_timeout_and_a_generic_request_failure_are_plain_too():
                 "HTTPConnectionPool(host=x): Read timed out."
             )
         )
-        == "it did not answer in time"
+        == "the model server did not answer in time"
     )
     assert (
         plain_error(requests.exceptions.InvalidURL("No host supplied"))
-        == "the request to it failed"
+        == "the request to the model server failed"
     )
 
 
@@ -135,5 +140,17 @@ def test_a_repr_only_exception_is_described_by_kind_and_logged(caplog):
 
     with caplog.at_level("WARNING", logger="gaia.ui.error_wording"):
         said = plain_error(Odd("('a', KeyError('b'))"))
-    assert said == "an unexpected error (Odd); the details are in GAIA's log"
+    assert said == "an unexpected error; the details are in GAIA's log"
+    assert "Odd" not in said  # no Python type name in the bubble
     assert "KeyError" in caplog.text
+
+
+def test_a_stopped_server_says_it_could_not_be_reached_and_what_to_do():
+    refused = requests.exceptions.ConnectionError(
+        "HTTPConnectionPool(host='127.0.0.1', port=13305): Max retries exceeded "
+        "(Caused by NewConnectionError('Connection refused'))"
+    )
+    said = plain_error(refused)
+    assert said.startswith("the model server could not be reached")
+    assert "running" in said and "again" in said
+    assert not looks_like_raw_exception(said)

@@ -3610,10 +3610,12 @@ def _dispatch_sidecar_query(
     except SidecarError as exc:
         # The daemon's text names its internals and can carry a traceback.
         logger.error("chat: could not start the %s agent: %s", agent_type, exc)
+        # Parsed for the agent's own last line and its log folder; never shown whole.
+        start_detail = str(exc)
         sse_handler._emit(
             {
                 "type": "agent_error",
-                "content": profile.start_failed_text(exc.kind, plain_error(exc)),
+                "content": profile.start_failed_text(exc.kind, start_detail),
                 # Ends the turn, so the saved reply carries the cause and its buttons.
                 "fatal": True,
                 "failure": AGENT_FAILED,

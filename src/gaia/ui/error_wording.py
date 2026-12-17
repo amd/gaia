@@ -48,14 +48,47 @@ def plain_error(exc: BaseException) -> str:
         requests = None  # type: ignore[assignment]
     if requests is not None:
         if isinstance(exc, requests.exceptions.Timeout):
-            return "it did not answer in time"
+            return "the model server did not answer in time"
         if isinstance(exc, requests.exceptions.ConnectionError):
-            return "the connection was closed before it answered"
+            if _was_dropped(exc):
+                return (
+                    "the model server closed the connection before it answered; "
+                    "it may be busy or restarting"
+                )
+            return (
+                "the model server could not be reached; check that it is running, "
+                "then send the message again"
+            )
         if isinstance(exc, requests.exceptions.RequestException):
-            return "the request to it failed"
+            return "the request to the model server failed"
 
     text = str(exc).strip()
     if text and not looks_like_raw_exception(text):
         return text
-    logger.warning("chat error shown as its kind only: %r", exc)
-    return f"an unexpected error ({type(exc).__name__}); the details are in GAIA's log"
+    logger.warning("chat error shown without its text: %r", exc)
+    return "an unexpected error; the details are in GAIA's log"
+
+
+def _was_dropped(exc: BaseException) -> bool:
+    """True when a connection was made and then closed, not refused or unresolved."""
+    seen = set()
+    stack = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if (
+            "RemoteDisconnected" in type(cur).__name__
+            or "ConnectionReset" in type(cur).__name__
+        ):
+            return True
+        # urllib3 wraps the cause as ("Connection aborted.", RemoteDisconnected(...)).
+        for arg in cur.args:
+            for item in arg if isinstance(arg, tuple) else (arg,):
+                if isinstance(item, BaseException):
+                    stack.append(item)
+        for link in (cur.__cause__, cur.__context__):
+            if link is not None:
+                stack.append(link)
+    return False
