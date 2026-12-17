@@ -396,6 +396,7 @@ class FileChangeHandler(FileSystemEventHandler):
         if not os.path.isdir(root):
             raise FileNotFoundError(f"Cannot watch {directory}: not a directory")
         depth = _RESCAN_ALL if recursive else _RESCAN_FILES
+        logger.info("Scanning %s before watching it", directory)
         found, dirs = self._list_files(str(directory), depth, set())
         with self._cond:
             prefix = root + os.sep
