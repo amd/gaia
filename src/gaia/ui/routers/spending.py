@@ -222,10 +222,6 @@ def cloud_prices(provider: str) -> Dict[str, Any]:
         "provider": provider,
         "models": models,
         "source": spending.PRICE_SOURCE if models else None,
-        # The gateway bills through the organization that runs it.
-        "note": (
-            None
-            if models
-            else "Prices are set by the organization that runs the gateway; GAIA doesn't know them."
-        ),
+        # A provider with no known prices (the gateway) gets no line at all.
+        "note": None,
     }

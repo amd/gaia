@@ -796,5 +796,5 @@ def model_now(model_id: Optional[str]) -> Dict[str, Any]:
         logger.warning("context: free memory unknown: %s", exc)
         free = None
     if free is not None:
-        out["free_gb"] = round(free.free_gb, 1)
+        out["free_gb"] = round(free.total_free_gb, 1)
     return out

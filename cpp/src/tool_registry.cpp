@@ -1164,6 +1164,24 @@ json ToolRegistry::coerceArgsToSchema(const std::vector<ToolParameter>& params,
     return out;
 }
 
+namespace {
+bool allowsNull(const json& schema) {
+    if (!schema.is_object()) return false;
+    const auto type = schema.find("type");
+    if (type != schema.end()) {
+        return type->is_array() ? std::find(type->begin(), type->end(), "null") != type->end() : *type == "null";
+    }
+    for (const char* key : {"anyOf", "oneOf"}) {
+        const auto branches = schema.find(key);
+        if (branches != schema.end() && branches->is_array() &&
+            std::any_of(branches->begin(), branches->end(), allowsNull)) {
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace
+
 std::string ToolRegistry::validateArgsAgainstSchema(
     const std::vector<ToolParameter>& params, const json& args) {
     // args should be an object (or null/missing treated as empty object)
@@ -1217,7 +1235,7 @@ std::string ToolRegistry::validateArgsAgainstSchema(
                     typeOk = true;  // accept anything
                     break;
             }
-            if (!typeOk) {
+            if (!typeOk && !(val.is_null() && allowsNull(param.schema))) {
                 return "parameter '" + param.name + "' should be " +
                        paramTypeToString(param.type) + ", got " +
                        std::string(val.type_name());

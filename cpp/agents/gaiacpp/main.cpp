@@ -1486,6 +1486,23 @@ bool stdoutHasReader() {
 #endif
 }
 
+// GAIA_STEP_LOG: one flushed line per model or tool call, so a turn that is killed still leaves a
+// record. Opened before the first turn, so a bad path fails at launch. `log` must outlive the agent's runs.
+void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log) {
+    const std::string& path = startupEnv()[gaia::Setting::StepLog];
+    if (path.empty()) return;
+    log.open(fs::u8path(path), std::ios::app);
+    if (!log) {
+        throw std::runtime_error("Cannot write the step log at " + path +
+                                 ". Point GAIA_STEP_LOG at a writable file, or unset it.");
+    }
+    agent.setStepLogger([&log](const gaia::json& step) {
+        gaia::json line = step;
+        line["schema"] = "gaiacpp.step/1";
+        log << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+    });
+}
+
 // The GAIA terminal UI's agent child: queries and controls on stdin, events on stdout.
 int runStdio(const Cli& cli) {
 #ifdef _WIN32
@@ -1505,11 +1522,13 @@ int runStdio(const Cli& cli) {
         gaia::GaiaAgent::Options options = agentOptions(cli, settings);
         // Here --full-access turns approval prompts off; it does not widen the folders.
         options.fullAccess = false;
+        std::ofstream stepLog;  // before the agent: a helper still ending may write to it
         gaia::GaiaAgent agent(cfg, options);
         agent.setAppSurface("tui");  // --stdio is the terminal app's child
         pinConfig(agent, cfg);
         connectMcpServers(agent, settings);
         applyLaunchConfig(agent, cli, settings);
+        writeStepLog(agent, stepLog);
 
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
@@ -1821,20 +1840,8 @@ int runPrint(const Cli& cli) {
                                      ". Point GAIA_TURN_LOG at a writable file, or unset it.");
         }
     }
-    // One flushed line per model or tool call, so a turn that is killed still leaves a record.
     std::ofstream stepLog;
-    if (const std::string& path = startupEnv()[gaia::Setting::StepLog]; !path.empty()) {
-        stepLog.open(fs::u8path(path), std::ios::app);
-        if (!stepLog) {
-            throw std::runtime_error(std::string("Cannot write the step log at ") + path +
-                                     ". Point GAIA_STEP_LOG at a writable file, or unset it.");
-        }
-        agent.setStepLogger([&stepLog](const gaia::json& step) {
-            gaia::json line = step;
-            line["schema"] = "gaiacpp.step/1";
-            stepLog << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
-        });
-    }
+    writeStepLog(agent, stepLog);
 
     g_agent = &agent;
     const auto t0 = std::chrono::steady_clock::now();

@@ -459,7 +459,7 @@ export function UsageDashboard() {
                                                     {m.local
                                                         ? card && t('usage.table.saved', { usd: `${m.tokens_reuse_unknown > 0 ? '≥ ' : ''}${formatUsd(localSavings(m, card).usd)}` })
                                                         : m.unpriced === m.answers
-                                                            ? t('usage.table.unpriced')
+                                                            ? null
                                                             : <bdi dir="ltr">{`${m.unpriced > 0 ? '≥ ' : ''}${formatUsd(m.usd ?? 0)}`}</bdi>}
                                                 </td>
                                             </tr>

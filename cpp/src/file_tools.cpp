@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "gaia/ignore.h"
+#include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "text_util.h"
 #include "utf8_encode.h"
@@ -738,8 +739,7 @@ std::string decodeLegacyText(const std::string& raw) {
     return raw;
 }
 
-/// Rewrites bytes that are not UTF-8 as the Windows-1252 characters they most likely are.
-static size_t repairLegacyBytes(std::string& text) {
+size_t repairLegacyBytes(std::string& text) {
     std::string out;
     size_t repaired = 0;
     for (size_t i = 0; i < text.size();) {
@@ -944,7 +944,7 @@ json FileIOTools::doFileRead(const json& args) {
     static constexpr size_t kChunkBytes = 64 * 1024;
 
     try {
-        std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
             return json{{"error", "path is required"}};
         }
@@ -1400,12 +1400,31 @@ std::string pathKey(const fs::path& p) {
     return key;
 }
 
+std::vector<std::string> searchPathFolders(const std::string& pathList) {
+    std::vector<std::string> folders;
+#ifdef _WIN32
+    for (std::string entry : gaia::detail::splitNonEmpty(pathList, kPathListSep)) {
+        entry.erase(std::remove(entry.begin(), entry.end(), '"'), entry.end());
+        if (!entry.empty()) folders.push_back(entry);
+    }
+#else
+    for (size_t from = 0; from <= pathList.size();) {
+        const size_t end = (std::min)(pathList.find(kPathListSep, from), pathList.size());
+        folders.push_back(pathList.substr(from, end - from));
+        from = end + 1;
+    }
+#endif
+    return folders;
+}
+
+std::string programExtensions() { return getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD"); }
+
 bool shadowsAProgram(const fs::path& target, const std::string& pathList, const std::string& pathext) {
     const std::string ext = gaia::detail::lowerAscii(target.extension().u8string());
     const std::vector<std::string> exts = gaia::detail::splitNonEmpty(gaia::detail::lowerAscii(pathext), ';');
     if (ext.empty() || std::find(exts.begin(), exts.end(), ext) == exts.end()) return false;
     const std::string stem = target.stem().u8string();
-    for (const auto& dir : gaia::detail::splitNonEmpty(pathList, kPathListSep)) {
+    for (const auto& dir : searchPathFolders(pathList)) {
         for (const auto& e : exts) {
             std::error_code ec;
             if (fs::exists(fs::u8path(dir) / fs::u8path(stem + e), ec)) return true;
@@ -1500,7 +1519,11 @@ std::vector<std::string> lowerParts(const fs::path& p) {
     for (const auto& part : p) {
         const std::string s = part.u8string();
         if (s.empty() || s == "/" || s == "\\") continue;
+#ifdef _WIN32
+        parts.push_back(gaia::detail::lowerAscii(detail::windowsOpenedName(s)));
+#else
         parts.push_back(gaia::detail::lowerAscii(s));
+#endif
     }
     return parts;
 }
@@ -1533,7 +1556,18 @@ std::string guardedFolder(const fs::path& p) {
 }
 
 std::string writeBlockOf(const fs::path& p) {
+#ifdef _WIN32
+    // Judged by the file Windows would open, which a name can spell in more than one way.
+    for (const auto& part : p.relative_path()) {
+        const std::string s = part.u8string();
+        if (s.find(':') != std::string::npos && !(s.size() == 2 && s[1] == ':')) {
+            return "'" + s + "' names a stream inside a file, not a file";
+        }
+    }
+    const std::string name = gaia::detail::lowerAscii(detail::windowsOpenedName(p.filename().u8string()));
+#else
     const std::string name = gaia::detail::lowerAscii(p.filename().u8string());
+#endif
     if (startupFileNames().count(name)) {
         return "'" + p.filename().u8string() + "' runs on its own when a shell, a login or a git command starts";
     }
@@ -1594,11 +1628,11 @@ bool landsWhereCodeRuns(const fs::path& resolved) {
     }
     const std::string pathList = getEnvVar("PATH");
     const std::string parent = pathKey(resolved.parent_path());
-    for (const auto& dir : gaia::detail::splitNonEmpty(pathList, kPathListSep)) {
-        if (pathKey(fs::u8path(dir)) == parent) return true;
+    for (const auto& dir : searchPathFolders(pathList)) {
+        if (pathKey(fs::u8path(dir.empty() ? "." : dir)) == parent) return true;
     }
 #ifdef _WIN32
-    if (shadowsAProgram(resolved, pathList, getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD"))) return true;
+    if (shadowsAProgram(resolved, pathList, programExtensions())) return true;
 #endif
     return false;
 }
@@ -1633,7 +1667,7 @@ bool programFile(const fs::path& target) {
 std::string FileIOTools::changeScope(const std::string& path) {
     if (path.empty()) return "";
     std::error_code ec;
-    const fs::path target = fs::absolute(fs::u8path(path), ec).lexically_normal();
+    const fs::path target = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
     if (ec || !target.has_filename()) return "";
     const fs::path parent = target.parent_path();
     if (parent.empty() || parent == parent.root_path()) return "";
@@ -1718,21 +1752,25 @@ ToolInfo FileIOTools::fileWrite() {
     info.name = "file_write";
     info.description =
         "Write content to a file. Creates parent directories if they do not "
-        "exist. Overwrites the file if it already exists. Rejected if the file "
-        "changed on disk after the last file_read — re-read it first.";
+        "exist. Overwrites the file if it already exists, unless append is true: "
+        "then the content is added at its end, so a long file can be written in "
+        "parts. Rejected if the file changed on disk after the last file_read — "
+        "re-read it first.";
     info.policy = ToolPolicy::CONFIRM;
     info.parameters = {
         {"path", ToolParamType::STRING, /*required=*/true,
          "Absolute or relative path to the file to write"},
         {"content", ToolParamType::STRING, /*required=*/true,
          "The text content to write to the file"},
+        {"append", ToolParamType::BOOLEAN, /*required=*/false,
+         "Add the content at the end of the file instead of replacing it (default false)"},
     };
     info.callback = doFileWrite;
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
     info.grantFamily = kFileChangeFamily;
     info.draftArgument = "content";
     info.draftTarget = [](const json& written) {
-        const std::string path = written.value("path", "");
+        const std::string path = paths::expandUser(written.value("path", ""));
         return path.empty() ? path : absoluteResultPath(path);
     };
     return info;
@@ -1740,7 +1778,7 @@ ToolInfo FileIOTools::fileWrite() {
 
 json FileIOTools::doFileWrite(const json& args) {
     try {
-        std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
             return json{{"error", "path is required"}};
         }
@@ -1749,6 +1787,7 @@ json FileIOTools::doFileWrite(const json& args) {
             return json{{"error", "content is required and must be a string"}};
         }
         const std::string& given = args["content"].get_ref<const std::string&>();
+        const bool append = args.value("append", false);
 
         const std::string notAFile = notAFileReason(path);
         if (!notAFile.empty()) return json{{"error", notAFile}};
@@ -1769,7 +1808,7 @@ json FileIOTools::doFileWrite(const json& args) {
             if (divergence.diverged) {
                 return staleRejection(path, "file_write", divergence);
             }
-            if (given.find("[redacted]") != std::string::npos) {
+            if (!append && given.find("[redacted]") != std::string::npos) {
                 std::string current;
                 if (!readWholeFile(path, current)) {
                     return json{{"error", "Cannot read " + path +
@@ -1809,17 +1848,24 @@ json FileIOTools::doFileWrite(const json& args) {
         const std::string converted = keepCrlf ? lfToCrlf(given) : std::string();
         const std::string& content = keepCrlf ? converted : given;
 
-        const std::string writeError = replaceFileContents(path, content);
+        std::string whole;
+        std::error_code readEc;
+        if (append && fs::exists(filePath, readEc) && !readEc && !readWholeFile(path, whole)) {
+            return json{{"error", "Cannot read " + path + " to add to its end. Nothing was written."}};
+        }
+        whole += content;
+        const std::string writeError = replaceFileContents(path, whole);
         if (!writeError.empty()) return json{{"error", writeError}};
 
-        tracker.recordWrite(path, content);
+        tracker.recordWrite(path, whole);
 
         json result{
             {"success", true},
             {"path", absoluteResultPath(path)},
             {"bytes_written", static_cast<int>(content.size())},
-            {"content_hash", shortHash(FileStateTracker::hashContent(content))},
+            {"content_hash", shortHash(FileStateTracker::hashContent(whole))},
         };
+        if (append) result["file_bytes"] = static_cast<int>(whole.size());
         if (keepCrlf) result["line_endings"] = "crlf";
         if (recreated) result["recreated"] = true;
         return result;
@@ -1858,7 +1904,7 @@ ToolInfo FileIOTools::fileEdit() {
 
 json FileIOTools::doFileEdit(const json& args) {
     try {
-        std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
             return json{{"error", "path is required"}};
         }
@@ -2057,7 +2103,7 @@ json FileIOTools::doFileSearch(const json& args) {
                              "pass content_pattern for a substring search."}};
         }
 
-        std::string searchPath = args.value("path", ".");
+        const std::string searchPath = paths::expandUser(args.value("path", "."));
         std::string contentPattern = args.value("content_pattern", "");
         int maxResults = args.value("max_results", 50);
         if (maxResults <= 0) maxResults = 50;
@@ -2100,12 +2146,17 @@ json FileIOTools::doFileSearch(const json& args) {
         int ignoredSkipped = 0;
         int credentialSkipped = 0;
         int tooLargeSkipped = 0;
+        bool stopped = false;
         // getline reads a file with no line breaks into one string.
         constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
 
         std::error_code ec;
         for (auto it = fs::recursive_directory_iterator(searchDir, fs::directory_options::skip_permission_denied, ec);
              it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (stopped || CommandCancelScope::requested()) {
+                stopped = true;
+                break;
+            }
             if (ec) {
                 ec.clear();
                 continue;
@@ -2187,6 +2238,10 @@ json FileIOTools::doFileSearch(const json& args) {
                 int lineNum = 0;
                 while (std::getline(file, line)) {
                     ++lineNum;
+                    if (lineNum % 4096 == 0 && CommandCancelScope::requested()) {
+                        stopped = true;
+                        break;
+                    }
                     if (line.find(contentPattern) != std::string::npos) {
                         ++total;
                         if (static_cast<int>(matches.size()) < maxResults) {
@@ -2221,6 +2276,10 @@ json FileIOTools::doFileSearch(const json& args) {
         };
         if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
         if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
+        if (stopped) {
+            result["incomplete"] = true;
+            result["note"] = "The search was stopped before it finished, so there may be more matches.";
+        }
         return result;
     } catch (const std::exception& e) {
         return json{{"error", std::string("file_search failed: ") + e.what()}};

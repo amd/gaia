@@ -113,6 +113,16 @@ def test_epub_text_follows_the_spine_with_chapter_headings(tmp_path):
     assert "color: red" not in text
 
 
+def test_epub_text_keeps_words_whole_and_cells_apart():
+    markup = (
+        "<body><h2><span>T</span>he Raven<br/>Part <i>1</i>.</h2>"
+        "<table><tr><td>Total</td><td>$5</td></tr></table></body>"
+    )
+    assert epub_utils._chapter_text(markup.encode()) == (
+        "## The Raven Part 1.\n\nTotal $5"
+    )
+
+
 def test_epub_is_dispatched_and_reports_chapters(rag, tmp_path):
     text, metadata = rag._extract_text_from_file(
         str(_make_epub(tmp_path / "book.epub"))

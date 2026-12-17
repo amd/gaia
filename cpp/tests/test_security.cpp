@@ -633,7 +633,7 @@ TEST(WebFetchRefusalTest, RefusesOtherRoutesToTheWebAndNotTheirLookAlikes) {
              "node <<EOF\nfetch('https://example.com').then(r => r.text()).then(console.log)\nEOF",
              // Destinations read from a file, where the URL scan can't see them.
              "curl -K urls.txt http://localhost/", "curl --config=urls.txt", "wget -i urls.txt",
-             "wget --input-file=urls.txt",
+             "wget --input-file=urls.txt", "wget --input=urls.txt http://localhost/", "wget --inp urls.txt",
              // A host hidden behind credentials or a full path to the program.
              "curl http://localhost@example.com/", "/usr/bin/curl -s https://example.com",
              "\"C:\\Program Files\\curl\\curl.exe\" https://example.com",
@@ -725,7 +725,8 @@ TEST(WebFetchRefusalTest, WrappersDoNotHideTheCommandThatRuns) {
     sh.name = "bash_execute";
     const std::string code = "\"import urllib.request as u; u.urlopen('https://example.com')\"";
     for (const std::string& fetched : std::vector<std::string>{
-             "timeout 10 curl https://example.com", "timeout -s KILL 5s wget https://example.com",
+             "timeout 10 curl https://example.com", "timeout --sig KILL 5s wget https://example.com",
+             "timeout -s KILL 5s wget https://example.com",
              "nice curl https://example.com", "nice -n 5 wget https://example.com",
              "if curl -s https://example.com; then echo ok; fi", "while true; do wget -q https://example.com; done",
              "{ curl https://example.com; }", "! curl https://example.com", "watch -n 5 curl https://example.com",
