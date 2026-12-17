@@ -513,7 +513,11 @@ constexpr SectionEntry kSections[] = {
          "model and the models on this PC under **Manage downloads and disk space**\n"
          "(tick a skipped model and **Apply** to download it; **Remove** deletes one\n"
          "only after you confirm), **GPU memory** on integrated-GPU PCs, and the\n"
-         "downloads in progress, which also show in the sidebar while they run.",
+         "downloads in progress, which also show in the sidebar while they run.\n"
+         "\n"
+         "The **Default chat model** list offers the same models as the **Models** list on\n"
+         "that page: NPU builds GAIA hasn't tested stay out unless one is already your chat\n"
+         "model, and a model on a backend GAIA hasn't tested is tagged **Untested backend**.",
      "",
      "settings.setup|settings.model"},
     {"agent_ui",
