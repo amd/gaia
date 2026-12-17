@@ -7,6 +7,7 @@
 //   gaiacpp -p "prompt" [--output-format json]   One headless run (prompt from stdin when omitted)
 //   gaiacpp serve [--host H] [--port N]      OpenAI-compatible server (for Lemonade / apps)
 //   gaiacpp --stdio                          The GAIA terminal UI's agent child (JSON Lines)
+//   gaiacpp --acp                            An Agent Client Protocol agent (Open WebUI, Zed)
 
 #include <algorithm>
 #include <atomic>
@@ -53,6 +54,7 @@
 #include "learning.h"
 #include "result_schema.h"
 #include "sidecar.h"
+#include "acp_server.h"
 #include "stdio_server.h"
 #include "text_util.h"
 #include "settings.h"
@@ -128,7 +130,7 @@ double selfPeakRssMb() {
 constexpr const char* kFireworksUrl = "https://api.fireworks.ai/inference/v1";
 
 struct Cli {
-    enum class Mode { Interactive, Print, Serve, Mcp, Stdio } mode = Mode::Interactive;
+    enum class Mode { Interactive, Print, Serve, Mcp, Stdio, Acp } mode = Mode::Interactive;
     std::optional<std::string> prompt;
     std::string promptFile;
     std::optional<std::string> appendSystemPrompt;  // --append-system-prompt
@@ -203,6 +205,8 @@ void printUsage() {
         "                                        for another program's agent to call\n"
         "  gaiacpp --stdio [options]            Agent child of the GAIA terminal UI:\n"
         "                                        queries in, JSON Lines events out\n"
+        "  gaiacpp --acp [options]              Agent Client Protocol agent on stdin/stdout,\n"
+        "                                        for Open WebUI, Zed and other ACP clients\n"
         "  gaiacpp skills list|install DIR|NAME[@VER] [--allow-experimental]|remove NAME\n"
         "                                        Manage installed skills (hub or folder)\n"
         "  gaiacpp models list|pull NAME [--checkpoint C --recipe R]\n"
@@ -326,9 +330,9 @@ void printUsage() {
         "                            Run gated tools (shell, writes, web) without asking.\n"
         "                            Without it, headless runs deny them. A shell command\n"
         "                            GAIA can't check still needs --full-access.\n"
-        "  --accept-edits            With -p or --stdio: file edits inside the working\n"
+        "  --accept-edits            With -p, --stdio or --acp: file edits inside the working\n"
         "                            directory run without asking. Every other gated tool\n"
-        "                            still asks (with --stdio) or is refused (with -p)\n"
+        "                            still asks (with --stdio or --acp) or is refused (with -p)\n"
         "  --yolo                    --full-access and --dangerously-skip-permissions:\n"
         "                            nothing asks and nothing is confined (with --stdio:\n"
         "                            only a command GAIA can't check asks; the tools stay\n"
@@ -346,8 +350,8 @@ void printUsage() {
         "  --server-key-env VAR      Require 'Authorization: Bearer $VAR' from clients (required)\n"
         "  --allow-origin ORIGIN     Allow a browser origin (repeatable)\n"
         "  --expose-tool-routes      Enable POST /v1/tools/:name (direct tool runs)\n"
-        "Stdio (the terminal UI passes these):\n"
-        "  --full-access             With --stdio: approval prompts off. The tools stay\n"
+        "Stdio (the terminal UI passes these) and ACP:\n"
+        "  --full-access             With --stdio or --acp: approval prompts off. The tools stay\n"
         "                            inside the working directory and --allow-dir, and a\n"
         "                            shell command GAIA can't check still asks\n"
         "  --dev                     Step-by-step status events, debug lines on stderr\n"
@@ -540,6 +544,7 @@ Cli parseArgs(int argc, char** argv) {
         }
         else if (a == "--mcp") setMode(Cli::Mode::Mcp, a);
         else if (a == "--stdio") setMode(Cli::Mode::Stdio, a);
+        else if (a == "--acp") setMode(Cli::Mode::Acp, a);
         else if (a == "--accept-edits") cli.acceptEdits = true;
         else if (a == "--dev") cli.dev = true;
         else if (a == "--use-claude" || a == "--claude-model") {
@@ -671,8 +676,8 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
         usageError("--output-format must be text or json");
     }
-    if (cli.acceptEdits && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Print) {
-        usageError("--accept-edits goes with --stdio or -p");
+    if (cli.acceptEdits && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Acp && cli.mode != Cli::Mode::Print) {
+        usageError("--accept-edits goes with --stdio, --acp or -p");
     }
     if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
     return cli;
@@ -1095,8 +1100,8 @@ Settings buildSettings(const Cli& cli) {
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
     const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
     const bool windowGiven = fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0;
-    // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
-    const bool appChild = cli.mode == Cli::Mode::Stdio;
+    // The apps' --stdio child and an ACP client's agent start on the saved default and switch models per turn.
+    const bool appChild = cli.mode == Cli::Mode::Stdio || cli.mode == Cli::Mode::Acp;
     const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;
     std::optional<gaia::GaiaServer> resolvedServer;  // resolveGaiaServer(), when already read
     if (!merged.contains("modelId") && provider == "fireworks") {
@@ -1388,7 +1393,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
         usageError(e.what());
     }
     // Full access builds no folder scope, so it could not apply the setting. --stdio keeps the scope.
-    if (allowed && cli.fullAccess && cli.mode != Cli::Mode::Stdio) {
+    if (allowed && cli.fullAccess && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Acp) {
         usageError("Full access (--full-access, --yolo, or \"yolo\": true in the settings file) and "
                    "GAIA_ALLOWED_PATHS can't be used together: full access lifts the folder scope that "
                    "GAIA_ALLOWED_PATHS narrows. Drop one of them.");
@@ -1499,6 +1504,42 @@ void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log) {
     });
 }
 
+// The agent behind a StdioServer, as the terminal UI's child and an ACP session both run it.
+gaia::AcpBackend buildStdioAgent(const Cli& cli, std::ofstream& stepLog, const char* surface) {
+    const Settings settings = buildSettings(cli);
+    gaia::AgentConfig cfg = settings.cfg;
+    cfg.silentMode = true;
+    cfg.debug = cli.debug || cli.dev;
+    const gaia::NativeToolCalls launchMode = cfg.nativeToolCalls;
+    gaia::applyStdioModel(cfg, cfg.modelId, launchMode);
+    gaia::GaiaAgent::Options options = agentOptions(cli, settings);
+    // Here --full-access turns approval prompts off; it does not widen the folders.
+    options.fullAccess = false;
+    gaia::AcpBackend b;
+    b.agent = std::make_unique<gaia::GaiaAgent>(cfg, options);
+    b.agent->setAppSurface(surface);
+    pinConfig(*b.agent, cfg);
+    connectMcpServers(*b.agent, settings);
+    applyLaunchConfig(*b.agent, cli, settings);
+    writeStepLog(*b.agent, stepLog);
+
+    gaia::StdioOptions& so = b.stdio;
+    so.fullAccess = cli.fullAccess || cli.skipPermissions;
+    so.acceptEdits = cli.acceptEdits;
+    so.preApproveTools = cli.preApproveTools;
+    so.dev = cli.dev;
+    so.agentVersion = GAIACPP_VERSION;
+    // UTF-8, as the server reads it: workspaceRoots holds the code page's spelling.
+    so.editRoots = {gaia::workingFolderUtf8()};
+    so.memory = options.memory;
+    so.nativeTools = launchMode;
+    so.launchEffort = settings.launchEffort;
+    so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
+    so.hostAlive = stdoutHasReader;
+    so.exitWhenHostGone = true;
+    return b;
+}
+
 // The GAIA terminal UI's agent child: queries and controls on stdin, events on stdout.
 int runStdio(const Cli& cli) {
 #ifdef _WIN32
@@ -1509,38 +1550,10 @@ int runStdio(const Cli& cli) {
     std::ostream wire(std::cout.rdbuf());
     std::cout.rdbuf(std::cerr.rdbuf());
     try {
-        const Settings settings = buildSettings(cli);
-        gaia::AgentConfig cfg = settings.cfg;
-        cfg.silentMode = true;
-        cfg.debug = cli.debug || cli.dev;
-        const gaia::NativeToolCalls launchMode = cfg.nativeToolCalls;
-        gaia::applyStdioModel(cfg, cfg.modelId, launchMode);
-        gaia::GaiaAgent::Options options = agentOptions(cli, settings);
-        // Here --full-access turns approval prompts off; it does not widen the folders.
-        options.fullAccess = false;
         std::ofstream stepLog;  // before the agent: a helper still ending may write to it
-        gaia::GaiaAgent agent(cfg, options);
-        agent.setAppSurface("tui");  // --stdio is the terminal app's child
-        pinConfig(agent, cfg);
-        connectMcpServers(agent, settings);
-        applyLaunchConfig(agent, cli, settings);
-        writeStepLog(agent, stepLog);
-
-        gaia::StdioOptions so;
-        so.fullAccess = cli.fullAccess || cli.skipPermissions;
-        so.acceptEdits = cli.acceptEdits;
-        so.preApproveTools = cli.preApproveTools;
-        so.dev = cli.dev;
-        so.agentVersion = GAIACPP_VERSION;
-        // UTF-8, as the server reads it: workspaceRoots holds the code page's spelling.
-        so.editRoots = {gaia::workingFolderUtf8()};
-        so.memory = options.memory;
-        so.nativeTools = launchMode;
-        so.launchEffort = settings.launchEffort;
-        so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
-        so.hostAlive = stdoutHasReader;
-        so.exitWhenHostGone = true;
-        gaia::StdioServer server(agent, std::cin, wire, so);
+        gaia::AcpBackend child = buildStdioAgent(cli, stepLog, "tui");  // --stdio is the terminal app's child
+        gaia::GaiaAgent& agent = *child.agent;
+        gaia::StdioServer server(agent, std::cin, wire, child.stdio);
         g_agent = &agent;
         const int code = server.run();
         g_agent = nullptr;
@@ -1557,6 +1570,29 @@ int runStdio(const Cli& cli) {
              << std::endl;
         throw;
     }
+}
+
+// An Agent Client Protocol agent: JSON-RPC on stdin/stdout. A session's agent is built once the
+// client names the session's folder, so nothing is set up before then.
+int runAcp(const Cli& cli) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+    std::ostream wire(std::cout.rdbuf());
+    std::cout.rdbuf(std::cerr.rdbuf());
+    std::ofstream stepLog;  // before the server: the session's agent may write to it until it ends
+    gaia::AcpOptions ao;
+    ao.agentVersion = GAIACPP_VERSION;
+    ao.exitWhenHostGone = true;
+    ao.open = [&cli, &stepLog] {
+        gaia::AcpBackend b = buildStdioAgent(cli, stepLog, "");
+        g_agent = b.agent.get();
+        return b;
+    };
+    gaia::AcpServer server(std::cin, wire, std::move(ao));
+    const int code = server.run();
+    g_agent = nullptr;
+    return code;
 }
 
 // A new -p session id. The random tail keeps two runs started in the same second apart.
@@ -2343,6 +2379,7 @@ int main(int argc, char** argv) {
             case Cli::Mode::Serve: return runServe(cli);
             case Cli::Mode::Mcp: return runMcp(cli);
             case Cli::Mode::Stdio: return runStdio(cli);
+            case Cli::Mode::Acp: return runAcp(cli);
             case Cli::Mode::Interactive: return runInteractive(cli);
         }
     } catch (const std::exception& e) {
