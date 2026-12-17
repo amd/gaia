@@ -493,7 +493,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › While GAIA works › The timeline, step by step",
-        '- **While GAIA works** the reply builds up as a timeline. Short notes GAIA\n  writes before a tool call ("I\'ll check the forecast first") appear in full,\n  each step shows as one line with its own timer, and live reasoning scrolls\n  by under **Thinking**. A line at the end says what the model is doing between\n  steps. Picking up a skill gets its own highlighted line.\n- **Once the answer is in**, the steps between two notes fold into one line\n  ("Read web page, read file") you can open for the detail, and reasoning\n  folds to "Thought for 8s".',
+        '- **While GAIA works** the reply builds up as a timeline. Short notes GAIA\n  writes before a tool call ("I\'ll check the forecast first") appear in full,\n  each step shows as one line with its own timer, and live reasoning scrolls\n  by under **Thinking**. A line at the end says what the model is doing between\n  steps. Picking up a skill gets its own highlighted line. If a local model\n  spends a whole reply thinking without answering, the line reads "Trying\n  again without extended reasoning" while GAIA asks it once more with\n  thinking off.\n- **Once the answer is in**, the steps between two notes fold into one line\n  ("Read web page, read file") you can open for the detail, and reasoning\n  folds to "Thought for 8s".',
     ),
     (
         "agent_ui",
@@ -664,6 +664,11 @@ SECTIONS = (
         "agent_ui",
         "Chatting with GAIA › Long responses › The time limit and how to change it",
         'A chat reply has no time limit while the agent is making progress: model output, a tool starting or finishing, any step. A running tool, or a question or permission prompt waiting on you, also counts, since each has its own time limit. A model that stops sending is handled by GAIA\'s model-stall check, which ends and retries the request.\n\nGAIA stops a reply only after 75 minutes with no progress at all, and the reply says so: "This turn ran for 75 minutes without progress, so GAIA stopped it." Anything finished before then is kept; send "continue" to pick up where it left off. Change the window with `GAIA_STREAM_TIMEOUT`, set before GAIA starts:\n\n```bash\nexport GAIA_STREAM_TIMEOUT=7200   # seconds without progress; whole number from 1 to 86400\ngaia chat --ui\n```\n\nAn invalid value (not a whole number, or out of range) stops the Agent UI server at startup with an error naming the variable, rather than quietly using the default.',
+    ),
+    (
+        "agent_ui",
+        "Chatting with GAIA › Long responses › When the model thinks without answering",
+        "If a short message still gets no answer after GAIA tries again without extended reasoning, GAIA says it couldn't make sense of the message and asks you to rephrase it.",
     ),
     (
         "agent_ui",

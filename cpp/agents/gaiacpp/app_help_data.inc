@@ -915,7 +915,10 @@ constexpr SectionEntry kSections[] = {
          "  writes before a tool call (\"I'll check the forecast first\") appear in full,\n"
          "  each step shows as one line with its own timer, and live reasoning scrolls\n"
          "  by under **Thinking**. A line at the end says what the model is doing between\n"
-         "  steps. Picking up a skill gets its own highlighted line.\n"
+         "  steps. Picking up a skill gets its own highlighted line. If a local model\n"
+         "  spends a whole reply thinking without answering, the line reads \"Trying\n"
+         "  again without extended reasoning\" while GAIA asks it once more with\n"
+         "  thinking off.\n"
          "- **Once the answer is in**, the steps between two notes fold into one line\n"
          "  (\"Read web page, read file\") you can open for the detail, and reasoning\n"
          "  folds to \"Thought for 8s\".",
@@ -1328,6 +1331,11 @@ constexpr SectionEntry kSections[] = {
          "```\n"
          "\n"
          "An invalid value (not a whole number, or out of range) stops the Agent UI server at startup with an error naming the variable, rather than quietly using the default.",
+     "",
+     ""},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Long responses \342\200\272 When the model thinks without answering",
+     "If a short message still gets no answer after GAIA tries again without extended reasoning, GAIA says it couldn't make sense of the message and asks you to rephrase it.",
      "",
      ""},
     {"agent_ui",
