@@ -940,6 +940,7 @@ const messages: Messages = {
     'activity.policy.defaultReason': 'Die Ausführung des Werkzeugs wurde durch eine Governance-Richtlinie blockiert.',
     'activity.chunks': 'Gefundene Abschnitte ({n})',
     'activity.chunkPage': 'S. {page}',
+    'activity.terminal': 'Terminal',
     'activity.exit': 'Exit {code}',
     'activity.copyOutput': 'Ausgabe kopieren',
     'activity.copyOutputAria': 'Befehlsausgabe kopieren',

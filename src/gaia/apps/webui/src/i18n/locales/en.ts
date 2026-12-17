@@ -1067,6 +1067,7 @@ export const enMessages = {
     'activity.policy.defaultReason': 'Tool execution was blocked by governance policy.',
     'activity.chunks': 'Retrieved Chunks ({n})',
     'activity.chunkPage': 'p.{page}',
+    'activity.terminal': 'Terminal',
     'activity.exit': 'exit {code}',
     'activity.copyOutput': 'Copy output',
     'activity.copyOutputAria': 'Copy command output',

@@ -1066,6 +1066,7 @@ const messages: Messages = {
     'activity.policy.defaultReason': 'حُظر تنفيذ الأداة بموجب سياسة الحوكمة.',
     'activity.chunks': 'المقاطع المسترجعة: {n}',
     'activity.chunkPage': 'ص {page}',
+    'activity.terminal': 'الطرفية',
     'activity.exit': 'رمز الخروج {code}',
     'activity.copyOutput': 'نسخ المخرجات',
     'activity.copyOutputAria': 'نسخ مخرجات الأمر',

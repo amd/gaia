@@ -1031,6 +1031,7 @@ const messages: Messages = {
     'activity.policy.defaultReason': 'Uma política de governança bloqueou a execução da ferramenta.',
     'activity.chunks': 'Trechos recuperados ({n})',
     'activity.chunkPage': 'p. {page}',
+    'activity.terminal': 'Terminal',
     'activity.exit': 'saída {code}',
     'activity.copyOutput': 'Copiar saída',
     'activity.copyOutputAria': 'Copiar a saída do comando',
