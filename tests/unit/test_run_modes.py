@@ -237,16 +237,16 @@ def test_picks_that_never_mix_kinds_write_no_remote_profiles():
 
 def test_each_remote_kind_falls_back_to_its_own_default():
     assert run_modes.view_chat_for({}, "gateway") == run_modes.GATEWAY_DEFAULT
-    assert run_modes.view_chat_for({}, "cloud") == DEEPSEEK
+    assert run_modes.view_chat_for({}, "cloud") == CLOUD_DEFAULT
     gateway_last = {"run_profiles": {"cloud": {"chat": GATEWAY_OTHER}}}
-    assert run_modes.view_chat_for(gateway_last, "cloud") == DEEPSEEK
+    assert run_modes.view_chat_for(gateway_last, "cloud") == CLOUD_DEFAULT
 
 
 def test_reset_clears_a_kinds_kept_model_even_with_no_shared_profile():
     doc = {"remote_profiles": {"cloud": {"chat": GLM}}}
     run_modes.save_view_chat(doc, "cloud", None)
     assert doc == {}
-    assert run_modes.view_chat_for(doc, "cloud") == DEEPSEEK
+    assert run_modes.view_chat_for(doc, "cloud") == CLOUD_DEFAULT
 
 
 def test_view_modes_are_local_gateway_cloud_but_the_saved_mode_is_not():

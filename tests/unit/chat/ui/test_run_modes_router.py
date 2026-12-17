@@ -454,7 +454,7 @@ def test_a_gateway_model_reads_as_the_gateway_not_cloud(client, db):
     assert gateway["chat"]["model"] == GATEWAY
     assert gateway["chat"]["provider_name"] == "AMD LLM Gateway"
     # Cloud never offers a gateway model as its own.
-    assert cloud["chat"]["model"] == DEEPSEEK and not cloud["active"]
+    assert cloud["chat"]["model"] == CLOUD_DEFAULT and not cloud["active"]
 
 
 def test_switching_between_gateway_and_cloud_keeps_each_model(client, db):
