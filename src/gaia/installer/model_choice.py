@@ -142,6 +142,16 @@ def is_chat_catalog_entry(entry: Dict[str, Any], *, experimental: bool) -> bool:
     return "chat" in labels or not labels & NON_CHAT_LABELS
 
 
+def withheld_npu_build(model_id: str, chosen: Iterable[str]) -> bool:
+    """True for an NPU build no list offers: not one of ``NPU_OFFERED_MODELS``
+    and not in *chosen*, the models the user already picked or added."""
+    from gaia.llm.lemonade_client import NPU_OFFERED_MODELS, runs_on_npu
+
+    return runs_on_npu(model_id) and not any(
+        ids_match(model_id, m) for m in (*NPU_OFFERED_MODELS, *chosen)
+    )
+
+
 def roles_for(model_id: str, chat_model: Optional[str]) -> List[str]:
     """What *model_id* does in this setup: chat, vision, embedding."""
     from gaia.installer.init_command import is_embedding_model_id
