@@ -489,7 +489,7 @@ export interface ActiveRunsResponse {
  * A skill loaded in the chat, and how it came to be.
  */
 export interface ActiveSkill {
-  how: "model" | "auto" | "always";
+  how: "model" | "auto" | "always" | "user";
   name: string;
   [k: string]: unknown | undefined;
 }
@@ -1657,7 +1657,7 @@ export interface DocumentStatusResponse {
  */
 export interface IndexProgressResponse {
   done: number;
-  phase: "reading" | "embedding";
+  phase: "starting" | "reading" | "embedding";
   total: number | null;
   [k: string]: unknown | undefined;
 }
