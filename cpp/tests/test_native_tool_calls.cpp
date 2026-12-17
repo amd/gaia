@@ -23,11 +23,13 @@
 #include <chrono>
 #include <deque>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "support/mock_llm_server.h"
@@ -1827,6 +1829,65 @@ TEST(NativeToolCallsTest, SetHistoryRepairsAnOrphanedToolMessage) {
         << "a tool reply with no assistant tool_calls turn must not be replayed";
 }
 
+TEST(NativeToolCallsTest, SetHistoryRepairsMalformedArgumentsAndKeepsToolResults) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(kPlainAnswer);
+    ToolAgent agent(makeCfg(mock.baseUrl(), kToolCallingModel));
+    agent.initForTest();
+
+    Message assistant;
+    assistant.role = MessageRole::ASSISTANT;
+    assistant.toolCalls = {
+        {"call_bad", "echo", R"({"message":)"},
+        {"call_empty", "echo", ""},
+        {"call_array", "echo", "[]"},
+        {"call_valid", "echo", R"({"message":"valid"})"},
+    };
+    Message badResult;
+    badResult.role = MessageRole::TOOL;
+    badResult.name = "echo";
+    badResult.toolCallId = "call_bad";
+    badResult.content = R"({"error":"invalid JSON: {\"message\":"})";
+    Message emptyResult;
+    emptyResult.role = MessageRole::TOOL;
+    emptyResult.name = "echo";
+    emptyResult.toolCallId = "call_empty";
+    emptyResult.content = "empty arguments were not a JSON object";
+    Message arrayResult;
+    arrayResult.role = MessageRole::TOOL;
+    arrayResult.name = "echo";
+    arrayResult.toolCallId = "call_array";
+    arrayResult.content = "array arguments were not a JSON object";
+    Message validResult;
+    validResult.role = MessageRole::TOOL;
+    validResult.name = "echo";
+    validResult.toolCallId = "call_valid";
+    validResult.content = R"({"echoed":"valid"})";
+
+    agent.setHistory({assistant, badResult, emptyResult, arrayResult, validResult});
+    agent.processQuery("continue", 1);
+
+    const json body = json::parse(mock.receivedBodies().back());
+    const auto& messages = body.at("messages");
+    const auto replayedAssistant = std::find_if(messages.begin(), messages.end(), [](const json& message) {
+        return message.value("role", "") == "assistant" && message.contains("tool_calls");
+    });
+    ASSERT_NE(replayedAssistant, messages.end());
+    std::map<std::string, std::string> argumentsById;
+    for (const auto& call : replayedAssistant->at("tool_calls")) {
+        argumentsById[call.at("id").get<std::string>()] =
+            call.at("function").at("arguments").get<std::string>();
+    }
+    EXPECT_EQ(argumentsById["call_bad"], "{}");
+    EXPECT_EQ(argumentsById["call_empty"], "{}");
+    EXPECT_EQ(argumentsById["call_array"], "{}");
+    EXPECT_EQ(argumentsById["call_valid"], R"({"message":"valid"})");
+
+    EXPECT_EQ(messages[2].at("content"), badResult.content);
+    EXPECT_EQ(messages[3].at("content"), emptyResult.content);
+    EXPECT_EQ(messages[4].at("content"), arrayResult.content);
+}
+
 TEST(ToolSchemaTest, ToolNameThatOpenAiWouldRejectThrowsWithGuidance) {
     ToolRegistry registry;
     // What mcp_<server>_<tool> produces when the server name has a dot.
@@ -2341,6 +2402,44 @@ TEST(ModelLoadTest, ACloudModelMissingAfterARestartNamesTheLostProvider) {
                                              " in the TUI provider settings, then send your message again.");
         EXPECT_EQ(mock.requestCount(), 0);
     }
+}
+
+TEST(ModelLoadTest, ACloudModelMissingWhileTheProviderListsOthersSaysTheProviderLacksIt) {
+    for (const auto& [model, where, other] :
+         {std::tuple<std::string, std::string, std::string>{"amd.no-such-model", "the AMD LLM Gateway",
+                                                            "amd.DeepSeek-V4.1-Flash"},
+          {"fireworks.no-such-model", "Fireworks AI", "fireworks.glm-5p3-flash"}}) {
+        bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+        mock.setLoadStatus(404);
+        mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model not found.","type":"model_not_found"}})");
+        mock.setModelsList(R"({"data":[{"id":"mock-model"},{"id":")" + other + R"(","recipe":"cloud"}]})");
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.llmRetries = 0;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("hello");
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        // Python's LemonadeCloudModelUnavailableError, with TUI_MODEL_SWITCH_HINT.
+        EXPECT_EQ(r.value("result", ""), "`" + model + "` isn't available on " + where +
+                                             " (HTTP 404): it isn't deployed there, was renamed, or your account "
+                                             "has no access to it. Trying again won't help. Pick another model "
+                                             "with /model in the TUI.");
+        EXPECT_EQ(mock.requestCount(), 0);
+    }
+}
+
+TEST(ModelLoadTest, ACloudModelMissingWithAnUnreadableCatalogNamesTheLostProvider) {
+    bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+    mock.setLoadStatus(404);
+    mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model not found.","type":"model_not_found"}})");
+    mock.setModelsList("not json");
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "fireworks.glm-5p3-flash");
+    cfg.llmRetries = 0;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("hello");
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("result", "").find("lost its connection to Fireworks AI"), std::string::npos) << r.dump();
 }
 
 TEST(NativeToolCallsTest, ACompactToolCallingModelDropsTheProseToolList) {

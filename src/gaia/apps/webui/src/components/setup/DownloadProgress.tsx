@@ -13,6 +13,7 @@ import {
     CONFIRM_CANCEL_BYTES, STATE_KEY, downloadsActive, failureText, logAddsDetail, retryingSeconds, rowDetail, sortedModels, stalledSeconds,
 } from './downloadModel';
 import { usePageVisible } from './motion';
+import { CopyPre } from './CopyPre';
 
 export { downloadsActive, logAddsDetail, sortedModels };
 
@@ -107,7 +108,7 @@ function ProgressRow({ model: m, name, estimate, now, freeGb, onRetry, onResume,
                     {(lines.length > 0 || m.error) && (
                         <details className="dl-details">
                             <summary>{t('setup.progress.details')}</summary>
-                            <pre dir="ltr">{lines.length > 0 ? lines.join('\n') : m.error}</pre>
+                            <CopyPre text={lines.length > 0 ? lines.join('\n') : m.error} />
                         </details>
                     )}
                     {retryLater ? <p className="dl-detail">{t('setup.progress.retryLater')}</p> : (

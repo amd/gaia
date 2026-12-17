@@ -70,10 +70,10 @@ def test_prices_before_connecting(client):
     assert "list price" in body["source"]
 
 
-def test_gateway_prices_are_unknown_and_say_why(client):
+def test_gateway_prices_are_unknown_and_send_no_filler(client):
     body = client.get("/api/spending/prices/amd").json()
     assert body["models"] == []
-    assert "organization" in body["note"]
+    assert body["note"] is None
 
 
 def test_unknown_provider_is_404(client):
@@ -339,7 +339,7 @@ def test_a_cloud_turn_is_refused_once_the_limit_is_reached(db):
     refusal = spending.limit_refusal(db, FLASH)
     assert "reaches your $0.01 monthly limit" in refusal
     assert "stopped before sending this to Fireworks AI" in refusal
-    assert "Settings › Agent & model" in refusal
+    assert "Settings › Model provider" in refusal
     # A model on this PC is never stopped by the cloud limit.
     assert spending.limit_refusal(db, "Gemma-4-E4B-it-GGUF") is None
 

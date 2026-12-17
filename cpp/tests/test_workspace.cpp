@@ -31,6 +31,8 @@
 #include <unistd.h>
 #endif
 
+#include "support/env.h"
+
 using namespace gaia;
 namespace fs = std::filesystem;
 
@@ -1197,6 +1199,22 @@ TEST(AllowedPathsTest, KeepsOnlyThePartOfARootInsideTheSetting) {
     }
 }
 
+TEST(AllowedPathsTest, AChatLeftWithNoFolderIsRefusedPlainly) {
+    Dirs d;
+    AllowedPathsEnv env(envValue({d.other}));
+    Workspace ws({u8(d.work)});
+    ASSERT_TRUE(ws.roots().empty());
+    const std::string why = ws.noFolderRefusal();
+    EXPECT_NE(why.find("no folder is open to GAIA"), std::string::npos) << why;
+    EXPECT_NE(why.find("GAIA_ALLOWED_PATHS limits GAIA to"), std::string::npos) << why;
+    EXPECT_EQ(ws.checkPath(u8(d.work / "a.txt")).find("()"), std::string::npos) << "an empty list reads as a bug";
+    for (const std::string& cwd : {std::string(), u8(d.work), u8(d.other)}) {
+        EXPECT_FALSE(staysInside(ws, "ls", cwd)) << "'" << cwd << "'";
+        EXPECT_FALSE(staysInside(ws, "pwd", cwd)) << "'" << cwd << "'";
+    }
+    EXPECT_EQ(Workspace({u8(d.other)}).noFolderRefusal(), "");
+}
+
 TEST(AllowedPathsTest, AWiderSettingNarrowsNothingAndGrantsNothing) {
     Dirs d;
     AllowedPathsEnv env(envValue({d.base}));
@@ -1287,4 +1305,70 @@ TEST(AllowedPathsTest, AMalformedSettingStopsTheWorkspace) {
         EXPECT_THROW(envAllowedPaths(), std::invalid_argument) << "'" << value << "'";
         EXPECT_THROW((void)Workspace(std::vector<std::string>{w}), std::invalid_argument) << "'" << value << "'";
     }
+}
+
+// A command nested deeper than anyone writes is asked about, whatever it is nested with.
+TEST(WorkspaceTest, ADeeplyNestedCommandIsAskedAbout) {
+    Dirs d;
+    const std::string ws = d.work.u8string();
+    const Workspace workspace({ws});
+    const auto repeated = [](const std::string& s, size_t times) {
+        std::string out;
+        for (size_t i = 0; i < times; ++i) out += s;
+        return out;
+    };
+    for (const std::string& asked : {repeated("{ ", 20000) + "pwd", repeated("! ", 20000) + "pwd",
+                                     repeated("time ", 12000) + "pwd", repeated("env ", 15000) + "pwd",
+                                     "touch " + repeated("{a,b}", 10000), "touch " + repeated("{a,", 15000) + repeated("}", 15000),
+                                     repeated("pwd | ( ", 7000) + "pwd",
+                                     "echo " + repeated("$(", 20000) + repeated(")", 20000)}) {
+        EXPECT_FALSE(judgeShellCommand(asked, ws, {}, &workspace).inside()) << asked.substr(0, 20);
+    }
+    // To the shell these are a word of plain braces and one command in many groups.
+    for (const std::string& plain : {"echo " + repeated("{", 60000), "echo " + repeated("{", 30000) + repeated("}", 30000),
+                                     repeated("( ", 10000) + "pwd" + repeated(" )", 10000)}) {
+        EXPECT_TRUE(judgeShellCommand(plain, ws, {}, &workspace).inside()) << plain.substr(0, 20);
+    }
+    for (const char* ordinary : {"( ( ( pwd ) ) )", "{ { pwd; }; }", "echo {a,b}{c,d}", "echo {x} {", "echo {{a,b},c}"}) {
+        EXPECT_TRUE(judgeShellCommand(ordinary, ws, {}, &workspace).inside()) << ordinary;
+    }
+}
+
+TEST(WorkspaceTest, BraceListsNameEveryFileTheShellWould) {
+    Dirs d;
+    const std::string ws = d.work.u8string();
+    const Workspace workspace({ws});
+    const auto touched = [&](const std::string& command) {
+        std::vector<std::string> names;
+        for (const auto& w : judgeShellCommand(command, ws, {}, &workspace).changed) {
+            names.push_back(fs::u8path(w).filename().u8string());
+        }
+        return names;
+    };
+    using Names = std::vector<std::string>;
+    EXPECT_EQ(touched("touch {a,b}{c,d}"), (Names{"ac", "ad", "bc", "bd"}));
+    EXPECT_EQ(touched("touch {{a,b},c}x"), (Names{"ax", "bx", "cx"}));
+    EXPECT_EQ(touched("touch {x}{a,b}"), (Names{"{x}a", "{x}b"}));
+    EXPECT_EQ(touched("touch {q{a,b}"), (Names{"{qa", "{qb"}));
+    EXPECT_EQ(touched("touch p{a,{b}"), (Names{"p{a,{b}"}));
+}
+
+// The folder check and the file tool must read every spelling of ~ as the same place.
+TEST(WorkspaceTest, AHomePathIsJudgedWhereTheFileToolOpensIt) {
+    Dirs d;
+    const testsupport::ScopedHome home;
+    InFolder in(d.work);
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    const ToolInfo write = Workspace::confine(FileIOTools::fileWrite(), ws, {"path"});
+    for (const std::string path : {"~/a.txt", "~\\b.txt", "~//c.txt", "~/../d.txt", "~"}) {
+        const json r = write.callback({{"path", path}, {"content", "x"}});
+        const bool wrote = !r.contains("error");
+        EXPECT_TRUE(fs::is_empty(home.path())) << path << ": " << r.dump();
+        EXPECT_FALSE(fs::exists(home.path().parent_path() / "d.txt")) << path;
+        if (wrote) EXPECT_TRUE(ws->contains(r.value("path", ""))) << path << ": " << r.dump();
+    }
+    ws->addRoot(home.str());
+    const json r = write.callback({{"path", "~//c.txt"}, {"content", "x"}});
+    EXPECT_FALSE(r.contains("error")) << r.dump();
+    EXPECT_TRUE(fs::exists(home.path() / "c.txt"));
 }

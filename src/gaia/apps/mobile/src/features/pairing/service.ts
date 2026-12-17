@@ -15,14 +15,15 @@ export interface PairedPc {
 /**
  * Where redeeming stands. `refused` is deliberately uniform: the PC doesn't say why (expired, used,
  * wrong, closed), and neither does the phone. `rateLimited` is the one distinct answer (HTTP 429).
- * `unreachable` is no answer at all: pairing is off on the PC, or it isn't on this network.
+ * `unreachable` is no answer at all: pairing is off on the PC, or it isn't on this network. It names the
+ * PC, and when the code stops working, while a redeemed code still waits for Allow.
  */
 export type PairingStatus =
     | { state: 'none' }
     | { state: 'pending'; pcName: string; expiresAt?: number }
     | { state: 'paired'; pc: PairedPc }
     | { state: 'refused'; rateLimited?: boolean }
-    | { state: 'unreachable' };
+    | { state: 'unreachable'; pcName?: string; expiresAt?: number };
 
 export type RedeemResult = Exclude<PairingStatus, { state: 'none' }>;
 

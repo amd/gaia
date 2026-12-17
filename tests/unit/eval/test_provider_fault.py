@@ -273,8 +273,13 @@ def test_head_and_no_content_responses_carry_no_chunked_body(proxy):
 # --- stall --------------------------------------------------------------------
 
 
+_STALL = 0.3
+# Windows' monotonic clock moves in ~16 ms steps, so a full stall can read short.
+_CLOCK_TICK = 0.02
+
+
 def test_stall_forwards_first_chunk_then_drops_bounded(proxy):
-    proxy.arm({"stall": True, "after_requests": 0, "stall_seconds": 0.3})
+    proxy.arm({"stall": True, "after_requests": 0, "stall_seconds": _STALL})
     started = time.monotonic()
     received = b""
     try:
@@ -295,16 +300,16 @@ def test_stall_forwards_first_chunk_then_drops_bounded(proxy):
     elapsed = time.monotonic() - started
     assert b"chatcmpl-fake" in received  # the first chunk reached the client
     assert b"[DONE]" not in received  # then the proxy went silent and dropped
-    assert 0.3 <= elapsed < 10
+    assert _STALL - _CLOCK_TICK <= elapsed < 10
 
 
 def test_stall_non_streaming_drops_bounded(proxy):
-    proxy.arm({"stall": True, "after_requests": 0, "stall_seconds": 0.3})
+    proxy.arm({"stall": True, "after_requests": 0, "stall_seconds": _STALL})
     started = time.monotonic()
     with pytest.raises(requests.RequestException):
         _chat(proxy.url)
     elapsed = time.monotonic() - started
-    assert 0.3 <= elapsed < 10
+    assert _STALL - _CLOCK_TICK <= elapsed < 10
 
 
 def test_https_upstream_is_refused():

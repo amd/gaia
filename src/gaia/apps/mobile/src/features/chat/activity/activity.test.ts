@@ -36,6 +36,16 @@ describe('a turn with a tool call, a declined call and an error', () => {
     });
 });
 
+describe('a status with no text', () => {
+    it('is labeled in the chosen language', () => {
+        const de = translator('de');
+        const quiet = event({ type: 'status', status: 'working', message: '' });
+        const labels = (events: StreamEvent[]) => stepsFromEvents(events, de).map((s) => s.label);
+        expect(labels([event({ type: 'status', status: 'working', message: 'Reading' }), quiet])).toEqual([de('activity.thinking')]);
+        expect(labels([event({ type: 'thinking', content: 'hm' }), quiet])).toEqual([de('activity.thinking')]);
+    });
+});
+
 describe('a model retry', () => {
     const retry = (n: number) => `The model service is busy — retrying in 3s (${n}/4)`;
     const notice = (n: number) => [

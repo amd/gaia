@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Loader2 } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Loader2 } from 'lucide-react';
 import * as api from '../../services/api';
 import { useT } from '../../i18n/useT';
 import { readLimitDraft } from '../../utils/spendingLimit.core';
@@ -112,9 +112,10 @@ export function SpendingLimit() {
             {!mayRaise && (
                 <p className="settings-hint" role="note">{t('settings.spend.phoneLowerOnly')}</p>
             )}
-            <span className="settings-hint">
-                {t('settings.spend.how')}
-            </span>
+            <details className="settings-more">
+                <summary><ChevronDown size={13} className="settings-disclosure-chevron" aria-hidden="true" /> {t('settings.model.howItWorks')}</summary>
+                <span className="settings-hint">{t('settings.spend.how')}</span>
+            </details>
             {error && <p className="settings-error" role="alert">{error}</p>}
         </section>
     );

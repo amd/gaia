@@ -60,7 +60,7 @@ export interface ModelGroups {
     /** Runnable models shown, in list order. */
     visibleRunnable: ProviderModel[];
     unavailable: ProviderModel[];
-    /** Fireworks shows its ranked picks until "Show all models". */
+    /** A remote provider shows its ranked picks until "Show all models". */
     collapsed: boolean;
     hiddenCount: number;
 }
@@ -75,7 +75,7 @@ export function groupModels(
         (m) => !q || m.id.toLowerCase().includes(q) || (m.display_name ?? '').toLowerCase().includes(q),
     );
     const runnable = filtered.filter((m) => m.available !== false);
-    const collapsed = opts.provider === 'fireworks' && !opts.showAll && !q && runnable.some((m) => m.rank !== null);
+    const collapsed = opts.provider !== 'local' && !opts.showAll && !q && runnable.some((m) => m.rank !== null);
     const inCollapsedView = (m: ProviderModel) => m.rank !== null || m.id === opts.activeModel;
     const visibleRunnable = collapsed ? runnable.filter(inCollapsedView) : runnable;
     const isCurrent = (m: ProviderModel) => sameModelId(opts.activeModel, m.id);
