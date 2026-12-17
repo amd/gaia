@@ -160,6 +160,8 @@ jobs:
           # The model this PC is offered can be tens of GB, downloaded for real.
           GAIA_E2E_TIMEOUT_MINUTES: '150'
           GAIA_E2E_STEP_MINUTES: '120'
+          # The chat after setup has to answer correctly, not only answer.
+          GAIA_E2E_REAL_MODEL: '1'
         run: |
           foreach ($cold in @($env:GAIA_HOME, $env:HF_HOME)) {
               if (Test-Path $cold) { throw "$cold already exists - this run would not start cold." }

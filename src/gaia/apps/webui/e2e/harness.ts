@@ -8,7 +8,7 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type WriteStream } from 'node:fs';
+import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, type WriteStream } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer, type Server } from 'node:net';
@@ -22,11 +22,11 @@ import { translate, type MessageKey, type Params } from '../src/i18n/registry';
 import { HUB_URL } from './hub';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const REPO = resolve(HERE, '..', '..', '..', '..', '..');
+export const REPO = resolve(HERE, '..', '..', '..', '..', '..');
 const FAKE_SERVER = join(REPO, 'installer', 'headless', 'fake_model_server.py');
 /** Holds journey_keyring.py, the keyring every GAIA process of a journey shares. */
 const JOURNEY_PYTHON = join(REPO, 'src', 'gaia', 'apps', 'webui', 'e2e', 'python');
-const PYTHON = process.env.GAIA_E2E_PYTHON || 'python';
+export const PYTHON = process.env.GAIA_E2E_PYTHON || 'python';
 const UI_DIST = process.env.GAIA_E2E_UI_DIST || resolve(HERE, '..', 'dist');
 const SCREENS = process.env.GAIA_E2E_SCREENS || join(HERE, 'test-results', 'screens');
 /** A built gaiacpp for the journeys that choose it; unset, those journeys cannot run. */
@@ -91,6 +91,17 @@ interface FakeRequest {
     llamacpp_args?: string;
     /** With a key set: whether the request carried it. */
     auth?: 'ok' | 'admin' | 'missing' | 'wrong';
+    /** A chat request's user messages, oldest first, each cut short. */
+    said?: string[];
+}
+
+/** One scripted reply of the fake model: see fake_model_server.py --script. */
+export interface Rule {
+    when: string;
+    tool_calls?: Array<{ name: string; arguments: Record<string, unknown> }>;
+    then: string;
+    echo_results?: boolean;
+    delay?: number;
 }
 
 /** The Lemonade version this GAIA targets, which its own server's record names. */
@@ -201,6 +212,7 @@ export class Journey {
     readonly home = join(this.root, 'home');
     readonly logs = join(this.root, 'logs');
     private readonly requestLog = join(this.logs, 'fake-requests.jsonl');
+    private readonly script = join(this.logs, 'fake-script.json');
     private backend: Service | null = null;
     private fake: Service | null = null;
     private usersServer: Service | null = null;
@@ -283,10 +295,42 @@ export class Journey {
         expect(run.status, `gaia init --agent-only:\n${run.error ?? ''}${run.stdout}${run.stderr}`).toBe(0);
     }
 
+    /**
+     * A home setup has finished with, run by gaiacpp: the record the Agent UI looks
+     * for, without the assistant's download. {@link GAIACPP} is the agent that runs.
+     */
+    markSetUp(settings: Record<string, unknown> = {}): void {
+        const folder = join(this.home, '.gaia', 'agents', 'gaia');
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, '.installed'), JSON.stringify({
+            id: 'gaia', version: '0.0.0', language: 'python', installed_at: '2026-01-01T00:00:00+00:00', artifact_sha256: '', artifact_kind: 'binary',
+            executable: process.platform === 'win32' ? 'gaia-agent.exe' : 'gaia-agent',
+        }));
+        writeFileSync(join(this.home, '.gaia', 'config.json'), JSON.stringify({ default_model: CHAT_MODEL, flagship_agent: 'gaiacpp', ...settings }));
+    }
+
+    /** A folder of this journey's own, outside every folder GAIA may use unasked. */
+    folder(name: string): string {
+        const path = join(this.root, name);
+        mkdirSync(path, { recursive: true });
+        // As the app will name it: a Windows temp folder can be spelled RUNNER~1.
+        return realpathSync.native(path);
+    }
+
+    /** What the fake model answers from now on. Give each turn words of its own. */
+    play(rules: Rule[]): void {
+        writeFileSync(this.script, JSON.stringify(rules));
+    }
+
+    /** The chat requests whose newest user message contains *text*: the agent's own, oldest first. */
+    turnsAsking(text: string): FakeRequest[] {
+        return this.requests().filter((r) => r.path.endsWith('/chat/completions') && r.said?.at(-1)?.includes(text));
+    }
+
     async startFake({ port, models = [], env = {}, own = false, remote = false }: FakeOptions = {}): Promise<void> {
         this.lemonadePort = port ?? (await freePort());
         this.lemonadeHost = remote ? networkAddress() : '127.0.0.1';
-        const argv = [PYTHON, FAKE_SERVER, '--catalog', '--host', this.lemonadeHost, '--port', String(this.lemonadePort), '--log', this.requestLog];
+        const argv = [PYTHON, FAKE_SERVER, '--catalog', '--host', this.lemonadeHost, '--port', String(this.lemonadePort), '--log', this.requestLog, '--script', this.script];
         for (const model of models) argv.push('--model', model);
         const pidFile = join(this.logs, 'fake.pid');
         if (own) {
@@ -598,6 +642,20 @@ export async function downloadToReady(page: Page, say: Say, shot: (name: string)
     await expect(stepTitle(page)).toHaveText(say('setup.download.title'));
     await watchDownload(page, say, shot);
     await testToReady(page, say, shot);
+}
+
+/** The answers in the open chat, oldest first. */
+export const answers = (page: Page) => page.locator('.msg-assistant');
+
+export async function send(page: Page, say: Say, text: string): Promise<void> {
+    await page.getByRole('textbox', { name: say('composer.message') }).fill(text);
+    await page.keyboard.press('Enter');
+}
+
+/** The *turn*th answer is in and nothing is running. */
+export async function finished(page: Page, say: Say, turn: number, timeout = 60_000): Promise<void> {
+    await expect(answers(page)).toHaveCount(turn, { timeout });
+    await expect(page.getByRole('button', { name: say('composer.stop'), exact: true })).toHaveCount(0, { timeout });
 }
 
 /** The overall bar must really move: seen partway, more than once, never backwards. */

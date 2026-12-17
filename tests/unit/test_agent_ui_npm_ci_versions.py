@@ -120,6 +120,13 @@ CASES = [
         "npx -y npm@11 ci",
         CACHE_PATH,
     ),
+    (
+        ".github/workflows/test_app_journey.yml",
+        "journey",
+        "22",
+        "npx -y npm@11 ci",
+        CACHE_PATH,
+    ),
 ]
 
 # workflow, job, journey script, expected install command, node version

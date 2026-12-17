@@ -1,19 +1,22 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 /**
- * First-run setup, walked for real: this checkout's backend and `gaia init`
- * against a fake Lemonade, driven through the served UI in Chromium.
+ * First-run setup (setup.journey.ts) and using the app after it (app.journey.ts),
+ * walked for real: this checkout's backend against a fake Lemonade, driven
+ * through the served UI in Chromium.
  *
  *   npx playwright test -c e2e/playwright.config.ts
  *
  * Nothing here is mocked in the browser, unlike visual/. Each test starts its
  * own backend and fake on free ports with an empty home (e2e/harness.ts), so
- * tests can run side by side. Every test runs in English and Arabic.
+ * tests can run side by side. CI walks setup in English and Arabic, the app in
+ * English.
  *
  * Environment:
  *   GAIA_E2E_PYTHON      Python with GAIA installed (default: python)
  *   GAIA_E2E_PYTHONPATH  checkout's src and hub agent, when GAIA is installed elsewhere
  *   GAIA_E2E_UI_DIST     built UI to serve (default: this checkout's dist)
+ *   GAIA_E2E_GAIACPP     the gaiacpp to run; app.journey.ts needs it
  *   GAIA_E2E_BASE_URL    run only installed.journey.ts, against an app already running
  *   GAIA_E2E_HUB_MIRROR  a folder from installer/headless/hub_mirror.py, served as the
  *                        hub so no test downloads the assistant live (unset: the live hub)
@@ -35,7 +38,7 @@ const python = process.env.GAIA_E2E_PYTHON || 'python';
 
 export default defineConfig<JourneyOptions>({
     testDir: '.',
-    testMatch: installed ? 'installed.journey.ts' : 'setup.journey.ts',
+    testMatch: installed ? 'installed.journey.ts' : ['setup.journey.ts', 'app.journey.ts'],
     outputDir: 'test-results/output',
     // A real model download takes far longer than the fake's: GAIA_E2E_TIMEOUT_MINUTES.
     timeout: Number(process.env.GAIA_E2E_TIMEOUT_MINUTES || 8) * 60_000,

@@ -451,6 +451,21 @@ class TestAsGaiasOwnServer:
         seen = [json.loads(line) for line in log.read_text().splitlines()]
         assert [r.get("opening") for r in seen] == ["x" * 80, "hi"]
 
+    def test_a_chat_is_logged_with_what_its_user_said(self, tmp_path):
+        log = tmp_path / "requests.jsonl"
+        with _server(tmp_path, "--log", str(log)) as url:
+            _chat(
+                url,
+                [
+                    {"role": "system", "content": "rules"},
+                    {"role": "user", "content": "my dog is Biscuit"},
+                    {"role": "assistant", "content": "ok"},
+                    {"role": "user", "content": "y" * 300},
+                ],
+            )
+        seen = [json.loads(line) for line in log.read_text().splitlines()]
+        assert [r.get("said") for r in seen] == [["my dog is Biscuit", "y" * 200]]
+
     def test_a_named_key_header_is_checked_in_place_of_bearer(self, tmp_path):
         log = tmp_path / "requests.jsonl"
         proc, url = _start(
@@ -532,6 +547,20 @@ class TestAsGaiasOwnServer:
         finally:
             proc.kill()
             proc.wait()
+
+    def test_the_newest_turn_picks_the_rule(self, tmp_path):
+        script = tmp_path / "script.json"
+        script.write_text(
+            json.dumps([{"when": "one", "then": "1."}, {"when": "two", "then": "2."}])
+        )
+        with _server(tmp_path, "--script", str(script)) as url:
+            chat = [{"role": "user", "content": "turn one"}]
+            assert _chat(url, chat)["content"] == "1."
+            chat += [
+                {"role": "assistant", "content": "1."},
+                {"role": "user", "content": "turn two"},
+            ]
+            assert _chat(url, chat)["content"] == "2."
 
     def test_a_scripted_delay_holds_the_reply(self, tmp_path):
         script = tmp_path / "script.json"

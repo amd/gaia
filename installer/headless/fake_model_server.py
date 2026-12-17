@@ -18,7 +18,8 @@ runs. That needs hardware and is the job of the eval and hardware lanes.
 
 Every request is appended to --log, so a turn that fails shows which endpoint
 the client wanted and what it was told. A chat request's line also carries the
-start of its first message (``opening``), so a test can tell what asked.
+start of its first message (``opening``), so a test can tell what asked, and the
+start of each user message (``said``), so it can tell what the chat remembered.
 
 With --api-key it is a server that has a key, as GAIA's own Lemonade does: a
 request without ``Authorization: Bearer <key>`` gets 401, and each log line
@@ -551,22 +552,34 @@ def _opening(body: Dict[str, Any]) -> str:
     return _text(first.get("content") if isinstance(first, dict) else None)[:80]
 
 
+def _said(body: Dict[str, Any]) -> List[str]:
+    """The first 200 characters of each user message in a chat request."""
+    return [
+        _text(m.get("content"))[:200]
+        for m in body.get("messages") or []
+        if isinstance(m, dict) and m.get("role") == "user"
+    ]
+
+
 def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The --script reply to this chat request: ``content`` or ``tool_calls``."""
     if _script_path is None or not _script_path.is_file():
         return None
     rules = json.loads(_script_path.read_text(encoding="utf-8"))
     messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
+    users = [
+        (i, _text(m.get("content")))
+        for i, m in enumerate(messages)
+        if m.get("role") == "user"
+    ]
     rule, asked = None, 0
-    for i, message in enumerate(messages):
-        if message.get("role") != "user":
-            continue
-        text = _text(message.get("content"))
+    # The newest turn decides: a chat's earlier messages are still in the request.
+    for _, text in reversed(users):
         rule = next((r for r in rules if r.get("when") and r["when"] in text), None)
         if rule is not None:
             # The first message that says it: an agent may quote the request
             # back in a later user-role note about a failed tool.
-            asked = i
+            asked = next(i for i, said in users if rule["when"] in said)
             break
     if rule is None:
         return None
@@ -695,7 +708,9 @@ class Handler(BaseHTTPRequestHandler):
                 "body_keys": sorted(body) if body else [],
                 "model": (body or {}).get("model") or (body or {}).get("model_name"),
                 **(
-                    {"opening": _opening(body)} if body and body.get("messages") else {}
+                    {"opening": _opening(body), "said": _said(body)}
+                    if body and body.get("messages")
+                    else {}
                 ),
                 **({"auth": self._auth()} if _api_key else {}),
                 **(

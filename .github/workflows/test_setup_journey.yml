@@ -14,7 +14,8 @@
 # This layer is Chromium against the UI the backend serves, not the Electron
 # shell: installers, the tray and window controls are test_installers_headless.yml's,
 # whose `setup` phase walks an installed app on each release tag. A real download
-# is test_setup_real_download.yml's, nightly.
+# is test_setup_real_download.yml's, nightly. Using the app after setup is
+# test_app_journey.yml's.
 #
 # Covered, in English and Arabic (src/gaia/apps/webui/e2e/setup.journey.ts):
 # checks finish with no click; Download and start reaches Test and Ready;
@@ -140,7 +141,7 @@ jobs:
         working-directory: src/gaia/apps/webui
         env:
           GAIA_E2E_HUB_MIRROR: ${{ runner.temp }}/hub-mirror
-        run: npx playwright test -c e2e/playwright.config.ts
+        run: npx playwright test -c e2e/playwright.config.ts setup.journey
 
       - uses: actions/upload-artifact@v7
         if: always()

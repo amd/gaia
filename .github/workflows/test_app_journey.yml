@@ -1,0 +1,120 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# Using the Agent UI after setup, driven in a browser on Windows and Linux from
+# this PR's own code: the real backend, the real gaiacpp and the real web UI.
+# Only the model is fake (installer/headless/fake_model_server.py --script plays
+# its replies and tool calls), so the agent's tools really run.
+#
+# Covered, in English (src/gaia/apps/webui/e2e/app.journey.ts): a chat's history
+# over two turns and a reload; Deny, Allow once, Always allow and Full access,
+# checked on disk; Stop; a queued message; a document added and read; a tool
+# server turned on and off. Screenshots are uploaded for each OS.
+#
+# gaiacpp is main's last build, so a pull request's own cpp/ changes are
+# build_agents.yml's to test. First-run setup is test_setup_journey.yml's.
+
+name: App journey
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - '.github/workflows/test_app_journey.yml'
+      - 'installer/headless/fake_model_server.py'
+      - 'pyproject.toml'
+      - 'setup.py'
+      - 'src/gaia/apps/webui/**'
+      - 'src/gaia/connectors/**'
+      - 'src/gaia/daemon/**'
+      - 'src/gaia/llm/**'
+      - 'src/gaia/ui/**'
+      - 'tests/fixtures/gaia/mcp_stub/**'
+      - 'util/fetch_ci_gaiacpp.py'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # gaiacpp is the binary main's last green build_agents.yml run kept.
+  actions: read
+
+concurrency:
+  group: app-journey-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  journey:
+    name: App journey (${{ matrix.os }})
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.draft == false ||
+      contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    env:
+      GAIA_E2E_SCREENS: ${{ github.workspace }}/app-screens
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/gaia/apps/webui/package-lock.json
+
+      - name: Install this checkout
+        run: python -m pip install -e ".[ui,dev]"
+
+      - name: Build the web UI
+        working-directory: src/gaia/apps/webui
+        run: |
+          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+          npx -y npm@11 ci
+          npm run build
+
+      - name: Install Chromium
+        working-directory: src/gaia/apps/webui
+        run: npx playwright install --with-deps chromium
+
+      - name: Fetch main's gaiacpp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          binary="$(python util/fetch_ci_gaiacpp.py --out "${RUNNER_TEMP}/gaiacpp")"
+          echo "GAIA_E2E_GAIACPP=${binary}" >> "${GITHUB_ENV}"
+
+      - name: Use the app
+        working-directory: src/gaia/apps/webui
+        run: npx playwright test -c e2e/playwright.config.ts --project=en app.journey
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: app-screens-${{ matrix.os }}
+          path: app-screens/
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: app-report-${{ matrix.os }}
+          path: src/gaia/apps/webui/e2e/test-results/
+          retention-days: 14
