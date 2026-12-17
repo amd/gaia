@@ -6,7 +6,7 @@ import { Loader2, Shuffle } from 'lucide-react';
 import { Popover } from './Popover';
 import * as api from '../services/api';
 import { displayModelName, distinctModelLabels, useModelStore } from '../stores/modelStore';
-import { providerName } from '../utils/providerText';
+import { providerName, shownInModelMenus } from '../utils/providerText';
 import { useT } from '../i18n/useT';
 import type { ProviderId, ProviderInfo, ProviderModel } from '../types';
 
@@ -55,7 +55,7 @@ async function retryChoices(cloudProvider: ProviderId | null): Promise<RetryChoi
     if (lemonade_error) throw new Error(lemonade_error);
     const localProviders = providers.filter((p) => !p.remote);
     const remoteProviders = providers
-        .filter((p) => p.remote && !p.blocked && (p.id === cloudProvider || p.models_discovered))
+        .filter((p) => p.remote && !p.blocked && (p.id === cloudProvider || (p.models_discovered && shownInModelMenus(p))))
         .sort((a, b) => (a.id === cloudProvider ? -1 : b.id === cloudProvider ? 1 : 0));
     const [cloudLists, localLists] = await Promise.all([
         Promise.all(remoteProviders.map(async (provider) => ({ provider, list: await api.listProviderModels(provider.id) }))),

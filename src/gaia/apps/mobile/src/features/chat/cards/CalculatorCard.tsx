@@ -26,6 +26,15 @@ const NOTICE_MS = 2500;
 // Latin digits, so what the person types and what the card shows match.
 const moneyLocale = (t: Translate): string => (t.locale === 'en' ? 'en-US' : `${t.locale}-u-nu-latn`);
 
+const decimalSign = (locale: string) => new Intl.NumberFormat(locale).format(1.5).replace(/\d/g, '');
+
+/** The number typed, where the locale may write five and a half as 5,5. A lone dot stays a decimal point: some phone keypads type only that. */
+export function readNumber(text: string, locale: string): number {
+    if (decimalSign(locale) !== ',') return Number(text);
+    const grouped = text.includes(',') || text.indexOf('.') !== text.lastIndexOf('.');
+    return Number(grouped ? text.replace(/\.(?=\d{3}(?:\D|$))/g, '').replace(',', '.') : text);
+}
+
 export function CalculatorCard({ data }: { data: unknown }) {
     if (!isCalculatorWire(data)) return <UnsupportedCard variant="invalid" render="calculator" data={data} />;
     return <Calculator wire={data} />;
@@ -115,13 +124,13 @@ function NumberField({ id, field, value, money, onChange }: NumberFieldProps) {
 
     const onType = (text: string) => {
         setDraft(text);
-        const n = Number(text);
+        const n = readNumber(text, money.locale);
         if (text.trim() === '' || !Number.isFinite(n) || n < field.min || n > field.max) return;
         if (field.integer && !Number.isInteger(n)) return;
         onChange(n);
     };
 
-    const shown = draft ?? (focused ? String(value) : new Intl.NumberFormat(money.locale, { maximumFractionDigits: 10 }).format(value));
+    const shown = draft ?? (focused ? String(value).replace('.', decimalSign(money.locale)) : new Intl.NumberFormat(money.locale, { maximumFractionDigits: 10 }).format(value));
 
     return (
         <Stack gap="xs">

@@ -1360,6 +1360,34 @@ TEST(LemonadeClientLoadParity, NoGpuTokenEmbdOnTheUsersOwnServer) {
     }
 }
 
+TEST(LemonadeClientLoadParity, NoGpuTokenEmbdWhenModelSavesNonVulkanBackend) {
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    srv.models = {
+        {"data", json::array({
+                     {{"id", "Gemma-CPU"},
+                      {"recipe", "llamacpp"},
+                      {"recipe_options", {{"llamacpp_backend", "cpu"}}}},
+                     {{"id", "Gemma-ROCm"},
+                      {"recipe", "llamacpp"},
+                      {"recipe_options", {{"llamacpp_backend", "rocm"}}}},
+                 })},
+    };
+    srv.systemInfo = {
+        {"recipes", {{"llamacpp", {{"default_backend", "vulkan"}}}}},
+        {"devices", {{"amd_igpu", {{"available", true}}}}},
+    };
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    c.loadModel("Gemma-CPU", 65536);
+    c.loadModel("Gemma-ROCm", 65536);
+
+    ASSERT_EQ(srv.loadBodies.size(), 2u);
+    for (const auto& body : srv.loadBodies) {
+        EXPECT_EQ(body.value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS) << body.dump();
+    }
+}
+
 TEST(LemonadeClientLoadParity, PreservesUserSavedLlamacppArgsAndUpgradesGaiaSavedArgs) {
     TempGaiaConfig cfg;
     LoadParityMockServer srv;

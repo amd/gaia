@@ -102,7 +102,7 @@ describe('DownloadProgress', () => {
         ];
         const { rerender } = render(<DownloadProgress status={runStatus(rows)} names={NAMES} />);
         const row = rowOf('embeddinggemma-300m');
-        expect(within(row).getByText('Downloaded. GAIA checks that it loads once the others finish.')).toBeInTheDocument();
+        expect(within(row).getByText('Downloaded', { selector: '.dl-detail bdi' })).toBeInTheDocument();
         expect(row).not.toHaveClass('is-live');
         const checking = runStatus([rows[0]], { state: 'verifying' });
         rerender(<DownloadProgress status={checking} names={NAMES} />);
@@ -339,8 +339,8 @@ describe('a run that stopped before its load check', () => {
             onRetry={onRetry}
         />);
         const qwen = rowOf('Qwen3.6-35B-A3B');
-        expect(within(qwen).getByText('Downloaded')).toBeInTheDocument();
-        expect(within(qwen).getByText('Downloaded and kept. GAIA checks that it loads when you finish setup.')).toBeInTheDocument();
+        expect(within(qwen).getByText('Downloaded', { selector: '.dl-state' })).toBeInTheDocument();
+        expect(within(qwen).getByText('Downloaded', { selector: '.dl-detail bdi' })).toBeInTheDocument();
         expect(within(qwen).queryByRole('button')).not.toBeInTheDocument();
         expect(screen.getByText(/Failed: 1/)).toBeInTheDocument();
         expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);

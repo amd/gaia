@@ -40,7 +40,7 @@ _SWITCH_TIMEOUT = 10.0
 
 # End-session DELETE timeout: it runs inside a chat delete, which a hung sidecar
 # must not stall; the session still idles out on its own.
-_END_SESSION_TIMEOUT = 10.0
+END_SESSION_TIMEOUT = 10.0
 
 
 class SidecarTimeoutError(SidecarError):
@@ -287,12 +287,12 @@ class SidecarProxy:
         path = f"{self.prefix}/sessions/{session_id}"
         try:
             resp = self._session.delete(
-                f"{self.base_url}{path}", timeout=_END_SESSION_TIMEOUT
+                f"{self.base_url}{path}", timeout=END_SESSION_TIMEOUT
             )
         except requests.exceptions.Timeout as exc:
             raise SidecarTimeoutError(
                 f"the {self.agent_id} sidecar did not answer the end-session "
-                f"request within {_END_SESSION_TIMEOUT:g} s: {exc}"
+                f"request within {END_SESSION_TIMEOUT:g} s: {exc}"
             ) from exc
         except requests.exceptions.RequestException as exc:
             raise SidecarError(

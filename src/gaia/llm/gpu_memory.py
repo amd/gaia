@@ -41,6 +41,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.logger import get_logger
+from gaia.utils.file_lock import replace_retrying
 
 log = get_logger(__name__)
 
@@ -651,7 +652,7 @@ def _save_state(state: Optional[Dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    replace_retrying(tmp, path)
 
 
 def _pending(
