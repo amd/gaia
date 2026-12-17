@@ -1347,14 +1347,22 @@ During a chat session, use these special commands:
 
 | Command | Description |
 |---------|-------------|
-| `/clear` | Clear conversation history |
-| `/history` | Show conversation history |
-| `/system` | Show current system prompt configuration |
-| `/model` | Show current model information |
-| `/prompt` | Show complete formatted prompt sent to LLM |
-| `/stats` | Show performance statistics (tokens/sec, latency, token counts) |
-| `/help` | Show available commands |
-| `quit`, `exit`, `bye` | End the chat session |
+| `/resume [id]` | Resume a saved session (lists sessions when no id is given) |
+| `/save` | Save the current session |
+| `/sessions` | List saved sessions |
+| `/reset` | Clear the conversation and start fresh |
+| `/index <path>` | Index a document or directory |
+| `/watch <dir>` | Watch a directory and index files as they change |
+| `/list` | List indexed documents |
+| `/status` | Show system status |
+| `/chunks <file>` | Show all chunks for a document |
+| `/chunk <n>` | Show one chunk's content |
+| `/test <query>` | Test retrieval for a query, with scores |
+| `/dump <file\|#>` | Export a document and its chunks to markdown (`#` is its number in `/list`) |
+| `/clear-cache` | Clear the RAG cache to force re-indexing |
+| `/search-debug` | Toggle RAG debug mode |
+| `/help` or `/?` | Show available commands |
+| `/quit` | Save the session and exit (Ctrl-C exits without saving) |
 
 ### Prompt Command
 
