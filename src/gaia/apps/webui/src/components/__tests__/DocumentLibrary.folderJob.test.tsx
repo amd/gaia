@@ -143,10 +143,13 @@ describe('adding a folder from the library', () => {
         expect(mockedApi.indexFolder).not.toHaveBeenCalled();
     });
 
-    it('does not follow a job twice when the dialog reopens while it runs', async () => {
+    it('shows the job in a reopened dialog without following it twice', async () => {
+        let report: (j: IndexJob) => void = () => {};
+        let finish: (j: IndexJob) => void = () => {};
         mockedApi.indexFolder.mockImplementation(async (_folder, _recursive, onProgress) => {
-            onProgress?.(RUNNING);
-            return new Promise<IndexJob>(() => {});
+            report = (j) => onProgress?.(j);
+            report(RUNNING);
+            return new Promise<IndexJob>((resolve) => { finish = resolve; });
         });
         const first = render(<DocumentLibrary />);
         submitPath('C:\\reports');
@@ -155,10 +158,16 @@ describe('adding a folder from the library', () => {
 
         mockedApi.listIndexJobs.mockResolvedValue({ jobs: [RUNNING] });
         render(<DocumentLibrary />);
-        await waitFor(() => expect(mockedApi.listIndexJobs).toHaveBeenCalledTimes(2));
-        await act(async () => {});
-
+        const box = await screen.findByRole('status');
+        expect(stripIsolates(box.textContent ?? '')).toContain('Adding 0 of 2 files from "reports"');
         expect(mockedApi.watchIndexJob).not.toHaveBeenCalled();
+
+        // The one poller's reports reach the reopened dialog, its end included.
+        await act(async () => { report(HALF); });
+        expect(stripIsolates(screen.getByRole('status').textContent ?? '')).toContain('Adding 1 of 2 files');
+        await act(async () => { report(DONE); finish(DONE); });
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop adding' })).toBeNull());
+        expect(stripIsolates(document.body.textContent ?? '')).toContain('Added 2 files from "reports"');
     });
 
     it('shows a toast when the server refuses the folder', async () => {

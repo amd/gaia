@@ -118,12 +118,34 @@ function DocName({ name }: { name: string }) {
     );
 }
 
-/** Folder jobs a watcher in this window follows, so a reopen doesn't start a second one. */
-const watchedFolderJobs = new Set<string>();
+type FolderJobReport = (job: IndexJob) => void;
 
-/** Forget the followed jobs: for tests, which render the library many times. */
+/** Folder jobs a watcher in this window polls, so a reopen doesn't start a second poller. */
+const watchedFolderJobs = new Set<string>();
+/** Every open dialog that shows a job: one poller's reports fan out to all of them. */
+const folderJobFollowers = new Map<string, Set<FolderJobReport>>();
+
+function reportFolderJob(job: IndexJob): void {
+    folderJobFollowers.get(job.job_id)?.forEach((report) => report(job));
+}
+
+function followFolderJob(jobId: string, report: FolderJobReport): () => void {
+    let followers = folderJobFollowers.get(jobId);
+    if (!followers) {
+        followers = new Set();
+        folderJobFollowers.set(jobId, followers);
+    }
+    followers.add(report);
+    return () => {
+        followers?.delete(report);
+        if (followers?.size === 0) folderJobFollowers.delete(jobId);
+    };
+}
+
+/** Forget the watched jobs and their followers: for tests, which render the library many times. */
 export function resetFolderJobWatchers(): void {
     watchedFolderJobs.clear();
+    folderJobFollowers.clear();
 }
 
 export function DocumentLibrary() {
@@ -465,14 +487,32 @@ export function DocumentLibrary() {
         };
     }, [setDocuments]);
 
-    /** A folder job ended: attach what it added, sum it up, and list the library again. */
-    const finishFolderJob = useCallback(async (result: IndexJob | IndexFolderResponse, folderName: string, recursive: boolean) => {
+    /**
+     * A folder job ended: attach what it added, sum it up, and list the library
+     * again. A dialog that only follows a job another one started skips the
+     * attach, which that one does.
+     */
+    const finishFolderJob = useCallback(async (result: IndexJob | IndexFolderResponse, folderName: string, recursive: boolean, attach = true) => {
         setFolderJob(null);
-        await attachIndexed(result.documents.map((d) => d.id).filter(Boolean), folderName);
+        if (attach) await attachIndexed(result.documents.map((d) => d.id).filter(Boolean), folderName);
         setFolderNotice(describeFolderResult(t, folderName, result, recursive));
         const data = await api.listDocuments();
         setDocuments(data.documents || []);
     }, [attachIndexed, setDocuments, t]);
+
+    // The jobs this dialog shows; it stops following them when it closes.
+    const unfollowRef = useRef(new Map<string, () => void>());
+    const followJob = useCallback((jobId: string, report: FolderJobReport) => {
+        if (unfollowRef.current.has(jobId)) return;
+        unfollowRef.current.set(jobId, followFolderJob(jobId, report));
+    }, []);
+    useEffect(() => {
+        const unfollow = unfollowRef.current;
+        return () => {
+            unfollow.forEach((stop) => stop());
+            unfollow.clear();
+        };
+    }, []);
 
     const reportFolderError = useCallback((err: unknown, folder: string, folderName: string) => {
         log.doc.error(`Failed to index folder "${folder}"`, err);
@@ -498,7 +538,9 @@ export function DocumentLibrary() {
         const finished = api.indexFolder(folder, includeSubfolders, (job) => {
             jobId = job.job_id;
             watchedFolderJobs.add(job.job_id);
-            show(job);
+            // This dialog owns the job's end; a follower only shows it running.
+            followJob(job.job_id, (j) => { if (j.state === 'running') show(j); });
+            reportFolderJob(job);
             onStarted();
         });
         try {
@@ -514,21 +556,33 @@ export function DocumentLibrary() {
             (err) => reportFolderError(err, folder, folderName),
         ).finally(() => { if (jobId) watchedFolderJobs.delete(jobId); });
         return true;
-    }, [finishFolderJob, includeSubfolders, reportFolderError, showFolderJob, t]);
+    }, [finishFolderJob, followJob, includeSubfolders, reportFolderError, showFolderJob, t]);
 
     // A folder still being added when the dialog last closed shows again on
-    // reopen. A job this window already follows is left to that watcher.
+    // reopen. A job this window already polls is shown from that poller's
+    // reports; any other gets a poller of its own here.
     useEffect(() => {
         let open = true;
         (async () => {
             try {
                 const jobs = (await api.listIndexJobs())?.jobs ?? [];
                 const job = jobs.find((j) => j.state === 'running');
-                if (!job || !open || watchedFolderJobs.has(job.job_id)) return;
-                watchedFolderJobs.add(job.job_id);
+                if (!job || !open) return;
                 const name = folderNameOf(job.folder);
-                api.watchIndexJob(job, showFolderJob()).then(
-                    (result) => finishFolderJob(result, name, job.recursive ?? true),
+                const show = showFolderJob();
+                const recursive = job.recursive ?? true;
+                if (watchedFolderJobs.has(job.job_id)) {
+                    followJob(job.job_id, (j) => {
+                        if (j.state === 'running') show(j);
+                        else void finishFolderJob(j, name, recursive, false);
+                    });
+                    show(job);
+                    return;
+                }
+                watchedFolderJobs.add(job.job_id);
+                followJob(job.job_id, (j) => { if (j.state === 'running') show(j); });
+                api.watchIndexJob(job, reportFolderJob).then(
+                    (result) => finishFolderJob(result, name, recursive),
                     (err) => reportFolderError(err, job.folder, name),
                 ).finally(() => watchedFolderJobs.delete(job.job_id));
             } catch (err) {
@@ -536,7 +590,7 @@ export function DocumentLibrary() {
             }
         })();
         return () => { open = false; };
-    }, [finishFolderJob, reportFolderError, showFolderJob]);
+    }, [finishFolderJob, followJob, reportFolderError, showFolderJob]);
 
     /** Stop a folder job: the file it is on and the rest are left; what it added stays. */
     const cancelFolderJob = useCallback(async (jobId: string) => {

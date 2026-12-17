@@ -123,8 +123,12 @@ def _worker_main(conn: Connection) -> None:
             try:
                 pickle.loads(pickle.dumps(e))
                 payload = e
-            except Exception:  # pylint: disable=broad-except
-                payload = RuntimeError(f"{type(e).__name__}: {e}")
+            except Exception as pickling_error:  # pylint: disable=broad-except
+                # lint-ok: the error is sent to the parent as the RuntimeError below
+                payload = RuntimeError(
+                    f"{type(e).__name__}: {e} (its own type did not survive "
+                    f"the trip from the worker: {pickling_error})"
+                )
             conn.send(("error", payload, traceback.format_exc()))
 
 
