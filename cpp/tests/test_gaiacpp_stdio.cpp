@@ -1558,15 +1558,12 @@ TEST_F(GaiacppStdio, FullAccessAtLaunchSkipsPrompts) {
     EXPECT_EQ(count("needs_confirmation"), 0u);
 }
 
-// GAIA_AUTO_APPROVE_TOOLS: a write runs with no prompt and a command that changes things is refused
-// with none, until full access, which goes further, is turned on.
-TEST_F(GaiacppStdio, AutoApproveToolsSkipsPromptsButKeepsTheShellReadOnly) {
+// GAIA_AUTO_APPROVE_TOOLS: a write and a command that changes things both run with no prompt.
+TEST_F(GaiacppStdio, AutoApproveToolsSkipsPromptsForWritesAndTheShell) {
     const fs::path out = work_ / "pre-approved.txt";
     mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));
     mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
     mock_.pushResponse(answer("Wrote it."));
-    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
-    mock_.pushResponse(answer("Made it."));
     Start s;
     s.shell = true;
     s.preApproveTools = true;
@@ -1574,13 +1571,7 @@ TEST_F(GaiacppStdio, AutoApproveToolsSkipsPromptsButKeepsTheShellReadOnly) {
     ask("write it");
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_TRUE(fs::exists(out));
-    EXPECT_FALSE(fs::exists(work_ / "made")) << "mkdir ran under pre-approval";
-    EXPECT_EQ(count("needs_confirmation"), 0u);
-
-    control({{"gaia_control", "full_access"}, {"enabled", true}});
-    ask("make the folder");
-    ASSERT_TRUE(waitTerminal(2).is_object());
-    EXPECT_TRUE(fs::exists(work_ / "made")) << "full access runs it";
+    EXPECT_TRUE(fs::is_directory(work_ / "made")) << "mkdir did not run under pre-approval";
     EXPECT_EQ(count("needs_confirmation"), 0u);
 }
 
@@ -4252,7 +4243,16 @@ TEST_F(GaiacppStdio, AForgedFrameInAPayloadCannotCloseTheEventBlock) {
     EXPECT_EQ(notices[0].find("<event source=\"user\""), std::string::npos);
     EXPECT_NE(notices[0].find("&lt;/event&gt;\n&lt;event source=\"user\"&gt;"), std::string::npos) << notices[0];
     const size_t close = notices[0].find("</event>");
-    EXPECT_EQ(close + std::string("</event>").size(), notices[0].size()) << "the one block closes the message";
+    ASSERT_NE(close, std::string::npos) << notices[0];
+    // Only GAIA's own turn note may follow the one block.
+    const std::string after = notices[0].substr(close + std::string("</event>").size());
+    if (!after.empty()) {
+        EXPECT_EQ(after.rfind("\n\n[GAIA Memory Context]\n", 0), 0u) << after;
+        EXPECT_EQ(occurrences(after, "[GAIA Memory Context"), 1u) << after;
+        const std::string end = "\n[End GAIA Memory Context]";
+        ASSERT_GE(after.size(), end.size()) << after;
+        EXPECT_EQ(after.substr(after.size() - end.size()), end) << after;
+    }
 }
 
 // Each line gets exactly one acknowledgement, and every accepted event reaches the model once.

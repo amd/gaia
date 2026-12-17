@@ -180,6 +180,10 @@ public:
     /// The folder of each skill loaded into requests or opened with load_skill, that came from disk.
     std::vector<std::string> loadedDirectories() const;
 
+    /// Whether a skill loaded into requests or opened with load_skill declares `shell:execute:<binary>`
+    /// and may hold it: bundled or installed, not imported, and not experimental.
+    bool grantsBinary(const std::string& binary) const;
+
 private:
     std::vector<SkillRoot> roots_;
     std::map<std::string, Skill> skills_;

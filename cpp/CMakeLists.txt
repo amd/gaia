@@ -298,6 +298,7 @@ add_library(gaia_core
     src/mcp_registry.cpp
     src/security.cpp
     src/shell_private_fetch.cpp
+    src/gh_policy.cpp
     src/internet_refusal.cpp
     src/sse_parser.cpp
     src/process.cpp
@@ -741,6 +742,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_native_tool_calls.cpp
         tests/test_decision.cpp
         tests/test_security.cpp
+        tests/test_gh_policy.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp
         tests/test_process_posix.cpp

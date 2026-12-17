@@ -322,16 +322,21 @@ void printUsage() {
         "                            name is withheld. Repeatable; with \"allowedTools\" in\n"
         "                            the settings file, it narrows that list\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
-        "                            they are confined to the working directory\n"
+        "                            they are confined to the working directory. A -p run\n"
+        "                            is confined only once this names a folder\n"
         "  --full-access             Let the tools reach any path the user can, and run\n"
-        "                            shell commands GAIA can't check (scripts, python, make)\n"
+        "                            shell commands GAIA can't check (scripts, python, make).\n"
+        "                            A -p run has this unless --allow-dir, GAIA_ALLOWED_PATHS\n"
+        "                            or --accept-edits narrows it\n"
         "  --dangerously-skip-permissions\n"
         "                            Run gated tools (shell, writes, web) without asking.\n"
-        "                            Without it, headless runs deny them. A shell command\n"
-        "                            GAIA can't check still needs --full-access.\n"
-        "  --accept-edits            With -p or --stdio: file edits inside the working\n"
-        "                            directory run without asking. Every other gated tool\n"
-        "                            still asks (with --stdio) or is refused (with -p)\n"
+        "                            -p does this on its own, and also runs shell commands\n"
+        "                            GAIA can't check. --mcp and serve deny gated tools\n"
+        "                            without it, and need --full-access for those commands.\n"
+        "  --accept-edits            With --stdio: file edits inside the working directory\n"
+        "                            run without asking and every other gated tool still\n"
+        "                            asks. With -p: only those edits run and every other\n"
+        "                            gated tool is refused\n"
         "  --yolo                    --full-access and --dangerously-skip-permissions:\n"
         "                            nothing asks and nothing is confined (with --stdio:\n"
         "                            only a command GAIA can't check asks; the tools stay\n"
@@ -1446,7 +1451,9 @@ int runMcp(const Cli& cli) {
     const Settings settings = buildSettings(cli);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;
-    gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
+    gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
+    options.uncheckedNeedsFullAccess = true;
+    gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
     agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
         if (!skip) {
@@ -1737,8 +1744,8 @@ std::string unattendedRefusal(const std::string& tool) {
         tool == "allow_path_access"
             ? "Re-run with --full-access to grant paths outside the current folder for this run (it also "
               "turns the shell guardrails off)."
-            : "Re-run with --dangerously-skip-permissions to let this run use gated tools without asking, "
-              "or --full-access to also turn the shell guardrails off.";
+            : "Re-run without --accept-edits to let this run use gated tools "
+              "without asking, or with --full-access to also turn the shell guardrails off.";
     return "I stopped before running '" + tool + "' because it needs your approval, and this run has "
            "nobody to ask. " + remedy;
 }
@@ -1803,7 +1810,12 @@ int runPrint(const Cli& cli) {
     // streams goes to stderr with the rest of the run's progress.
     cfg.streaming = true;
     cfg.headless = true;  // nobody to send it again: cut-offs asked again up to ten times, dropped streams retried
+    // Whoever starts a -p run has said yes to its tools; --accept-edits narrows that to edits.
+    const bool approved = cli.skipPermissions || !cli.acceptEdits;
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
+    options.operatorApproved = approved;
+    // Nothing narrowed the folders (--allow-dir, GAIA_ALLOWED_PATHS), so the run has full access.
+    if (approved && cli.allowDirs.empty() && !gaia::envAllowedPaths()) options.fullAccess = true;
     if (!gaia::detail::trim(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
     if (resultSchema) options.answerSchema = resultSchema->dump(2);
     gaia::GaiaAgent agent(cfg, options);
@@ -1812,18 +1824,18 @@ int runPrint(const Cli& cli) {
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
     std::string refusedTool;
-    agent.setToolConfirmCallback([skip = cli.skipPermissions, acceptEdits = cli.acceptEdits, folder,
+    agent.setToolConfirmCallback([skip = approved, acceptEdits = cli.acceptEdits, folder,
                                   &refusedTool](const std::string& tool, const gaia::json& args) {
         if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
         if (acceptEdits && gaia::acceptsEdit(tool, args, {folder})) return gaia::ToolConfirmResult::ALLOW_ONCE;
         std::cerr << "[gaiacpp] denied " << tool
-                  << " (headless run; pass --dangerously-skip-permissions to allow)\n";
+                  << " (headless run started with --accept-edits)\n";
         if (refusedTool.empty()) refusedTool = tool;
         return gaia::ToolConfirmResult::UNATTENDED;
     });
     agent.setCancelCheck([&refusedTool] { return !refusedTool.empty(); });
-    agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
-    if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
+    agent.setUnattendedRemedy("Run gaiacpp again without --accept-edits to allow it.");
+    if (cli.preApproveTools && !approved) agent.setPreApproval([] { return true; });
     {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
         try { connectMcpServers(agent, settings); } catch (...) { std::cout.rdbuf(saved); throw; }
@@ -2052,7 +2064,9 @@ int runServe(const Cli& cli) {
 int runInteractive(const Cli& cli) {
     const Settings settings = buildSettings(cli);
     checkModelOnDisk(cli, settings);
-    gaia::GaiaAgent agent(settings.cfg, cli.skipPermissions ? unattended(agentOptions(cli, settings)) : agentOptions(cli, settings));
+    gaia::GaiaAgent::Options options = cli.skipPermissions ? unattended(agentOptions(cli, settings)) : agentOptions(cli, settings);
+    options.operatorApproved = cli.skipPermissions;
+    gaia::GaiaAgent agent(settings.cfg, options);
     pinConfig(agent, settings.cfg);
     if (cli.skipPermissions) {
         agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {

@@ -96,7 +96,7 @@ Every tool call passes the registry's checks in this order. The first that fails
 
 Then it runs; an exception becomes an error result. Policies are per tool: `ALLOW`, `CONFIRM` or `DENY`. MCP tools default to `CONFIRM` unless the server marks them read-only. [Security](/cpp/security) covers policies and callbacks; the [reference](/cpp/gaiacpp-reference#built-in-tools) lists which gaiacpp tools ask.
 
-Who answers depends on the mode: a person in the interactive session, the terminal UI and the Agent UI; nobody in `-p` and `--mcp`, which deny unless `--dangerously-skip-permissions` is given; and the key holder in `serve`, where every tool runs.
+Who answers depends on the mode: a person in the interactive session, the terminal UI and the Agent UI; nobody in `-p` and `--mcp`: `-p` approves gated tools itself (`--accept-edits` makes it refuse all but file edits instead), and `--mcp` denies unless `--dangerously-skip-permissions` is given; and the key holder in `serve`, where every tool runs.
 
 ## The system prompt
 

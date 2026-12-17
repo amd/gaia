@@ -438,6 +438,16 @@ std::string joinNames(const std::vector<std::string>& names) {
     return out;
 }
 
+// An exported variable that decides which program a command name runs, or what it loads.
+bool steersShellPrograms(std::string name) {
+    static const std::set<std::string> steering = {
+        "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH", "GCONV_PATH", "BASH_ENV", "ENV", "PS4", "CDPATH", "PROMPT_COMMAND", "IFS"};
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return steering.count(name) > 0;
+}
+
 }  // namespace
 
 std::string GaiaAgent::connectUserMcpServers() {
@@ -584,13 +594,7 @@ void GaiaAgent::registerTools() {
             }
             // An exported PATH or preload decides which program `ls` is.
             for (const auto& [name, value] : session.environment()) {
-                static const std::set<std::string> steering = {
-                    "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES",
-                    "DYLD_LIBRARY_PATH", "GCONV_PATH", "BASH_ENV", "ENV", "PS4", "CDPATH", "PROMPT_COMMAND", "IFS"};
-                std::string upper = name;
-                std::transform(upper.begin(), upper.end(), upper.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-                if (steering.count(upper)) return false;
+                if (steersShellPrograms(name)) return false;
             }
             std::vector<std::vector<std::string>> segments;
             if (!splitShellCommand(dropQuietRedirects(command, posix), posix, segments)) return false;
@@ -618,7 +622,9 @@ void GaiaAgent::registerTools() {
             }
             return result;
         };
-        sh.needsConfirm = [proven](const json& args) { return !proven(args); };
+        sh.needsConfirm = [this, proven](const json& args) {
+            return !proven(args) && grantedGh(args.value("command", "")).access != GhAccess::Read;
+        };
         shellTool = sh;
         reg.registerTool(std::move(sh));
         reg.registerTool(BashTools::envInspect());
@@ -748,6 +754,16 @@ void GaiaAgent::registerTools() {
                             {"executed", false},
                             {"hint", "Ask the user to open the file themselves, or name only the files you need."}};
             }
+            const GhVerdict gh = grantedGh(asRun);
+            if (gh.access == GhAccess::Refused) {
+                return json{{"status", "error"},
+                            {"error", "Refused: `" + briefCommand(asRun) + "` is not allowed, because " + gh.reason +
+                                          ". No approval changes that, and nothing ran."},
+                            {"executed", false},
+                            {"hint", "Tell the user GAIA isn't permitted to do this and nothing changed, and give "
+                                     "them the exact command to run themselves. Don't offer it for approval or "
+                                     "reach it another way."}};
+            }
         }
         if (!ws) return std::nullopt;
         // Canonical/normalized spelling for comparing refused paths (follows symlinks, strips trailing slash).
@@ -844,7 +860,10 @@ void GaiaAgent::registerTools() {
             const std::string asRun = !hasCommand                          ? ""
                                       : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
                                                                           : args["command"].get<std::string>();
-            if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
+            // A gh call a loaded skill's grant lists names issues and repositories, not files here.
+            const GhAccess ghTier = hasCommand ? grantedGh(asRun).access : GhAccess::Other;
+            const bool ghListed = ghTier == GhAccess::Read || ghTier == GhAccess::Write;
+            if (why.empty() && hasCommand && !ghListed && !(readStaysInside && readStaysInside(asRun))) {
                 // Judged afresh each time: a folder the user just allowed is in the next view.
                 why = openOutside([&] {
                     return shellScope(asRun, false)->judgeCommand(asRun, !BashTools::detectShell().empty(),
@@ -863,7 +882,9 @@ void GaiaAgent::registerTools() {
                         return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
                                                   judged.outsidePath};
                     });
-                    if (why.empty() && !judged.opaque.empty() && options_.unattended) {
+                    if (why.empty() && !judged.opaque.empty() && options_.unattended &&
+                        !options_.operatorApproved &&
+                        (options_.uncheckedNeedsFullAccess || !preApprovalActive())) {
                         // The part that can't be checked: a leading cd is not what was refused.
                         const std::string command =
                             judged.opaqueAt.empty() ? args["command"].get<std::string>() : judged.opaqueAt;
@@ -878,21 +899,6 @@ void GaiaAgent::registerTools() {
                               "themselves, or to start gaiacpp with --full-access.";
                     }
                 }
-            }
-            // Pre-approval answers prompts; it does not widen the shell past its read-only commands.
-            if (why.empty() && hasCommand && preApprovalActive() && !(readStaysInside && readStaysInside(asRun)) &&
-                !preApprovableShellCommand(asRun)) {
-                const std::string command = args["command"].get<std::string>();
-                size_t cut = std::min<size_t>(command.size(), 80);
-                while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
-                std::cerr << "[gaiacpp] refused " << tool.name << ": " << kAutoApproveToolsVar
-                          << " pre-approves prompts, which does not extend to commands outside the read-only list\n";
-                why = "Not run: `" + command.substr(0, cut) + (cut < command.size() ? "…" : "") +
-                      "` needs your approval, and this run can only approve commands that are safe to run "
-                      "unattended. Nobody said no: this is not a refusal. Finish the task with file_write or "
-                      "file_edit to create or change files, or with file_read, file_search and read-only commands "
-                      "(ls, cat, grep, find) to read. If it can't be done that way, tell the user the exact command "
-                      "so they can run it themselves.";
             }
             if (args.contains("command") && args["command"].is_string()) {
                 if (why.empty()) {
@@ -1258,7 +1264,22 @@ void GaiaAgent::setGrantedPathOpener(std::function<bool(const std::string& path)
 }
 
 bool GaiaAgent::preApprovableShellCommand(const std::string& command) const {
+    const GhAccess gh = grantedGh(command).access;
+    if (gh == GhAccess::Read || gh == GhAccess::Write) return true;
     return isReadOnlyShellCommand(command, !BashTools::detectShell().empty()) && shellApprovalNote(command).empty();
+}
+
+GhVerdict GaiaAgent::grantedGh(const std::string& command) const {
+    if (!skills_ || !skills_->grantsBinary("gh")) return {};
+    const GhVerdict verdict = classifyGhCommand(command, !BashTools::detectShell().empty());
+    if (verdict.access != GhAccess::Read && verdict.access != GhAccess::Write) return verdict;
+    // An exported GH_HOST, GH_TOKEN or PATH changes where gh points or which gh runs.
+    const ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+    for (const auto& [name, value] : session.environment()) {
+        const std::string lower = detail::lowerAscii(name);
+        if (lower.rfind("gh_", 0) == 0 || lower.rfind("github_", 0) == 0 || steersShellPrograms(name)) return {};
+    }
+    return verdict;
 }
 
 void GaiaAgent::setPreApproval(std::function<bool()> active) {
@@ -1267,15 +1288,9 @@ void GaiaAgent::setPreApproval(std::function<bool()> active) {
         toolRegistry().setPreApproval({});
         return;
     }
-    toolRegistry().setPreApproval([this](const ToolInfo& tool, const json& args) {
+    // The operator's yes covers the shell too: what stays blocked is refused before this is asked.
+    toolRegistry().setPreApproval([this](const ToolInfo& tool, const json&) {
         if (!preApprovalActive() || needsPersonToApprove(tool.name)) return false;
-        if (isShellTool(tool.name)) {
-            const bool hasCommand = args.is_object() && args.contains("command") && args["command"].is_string();
-            if (!hasCommand) return false;
-            const std::string command =
-                tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>();
-            if (!preApprovableShellCommand(command)) return false;
-        }
         std::cerr << "[gaiacpp] auto-approved " << tool.name << ": " << kAutoApproveToolsVar
                   << " pre-approves gated tools for this run\n";
         return true;
@@ -3096,6 +3111,157 @@ std::string argsText(const GaiaAgent::CallSeen& c) {
     return detail::lowerAscii(c.args.dump(-1, ' ', false, json::error_handler_t::replace));
 }
 
+// A shell wildcard match of a whole lower-cased name: `*`, `?` and `[...]`.
+bool globMatches(const std::string& pattern, const std::string& name, size_t p = 0, size_t n = 0) {
+    while (p < pattern.size()) {
+        const char c = pattern[p];
+        if (c == '*') {
+            for (size_t k = n; k <= name.size(); ++k) {
+                if (globMatches(pattern, name, p + 1, k)) return true;
+            }
+            return false;
+        }
+        if (n >= name.size()) return false;
+        if (c == '[') {
+            const size_t close = pattern.find(']', p + 2);
+            if (close != std::string::npos) {
+                size_t i = p + 1;
+                const bool negate = pattern[i] == '!' || pattern[i] == '^';
+                if (negate) ++i;
+                bool hit = false;
+                for (; i < close; ++i) {
+                    if (i + 2 < close && pattern[i + 1] == '-') {
+                        hit = hit || (name[n] >= pattern[i] && name[n] <= pattern[i + 2]);
+                        i += 2;
+                    } else {
+                        hit = hit || name[n] == pattern[i];
+                    }
+                }
+                if (hit == negate) return false;
+                p = close + 1;
+                ++n;
+                continue;
+            }
+        }
+        if (c != '?' && c != name[n]) return false;
+        ++p;
+        ++n;
+    }
+    return n == name.size();
+}
+
+// Whether a search in the command opened the files it prints: `grep -rl x .`, `find … -exec grep -l x {} +`
+// and `… | xargs grep -l x` do; `ls | grep log` and `rg --files` only print names.
+bool searchOpensFilesItLists(const std::string& command) {
+    static const std::regex search(R"(\b(?:grep|egrep|fgrep|rg|ag|ack|findstr|Select-String|sls)\b)",
+                                   std::regex::icase);
+    static const std::regex passesNames(R"(^(?:sudo\s+)?(?:xargs|find)\b)", std::regex::icase);
+    static const std::regex listsOnly(R"(\s--files\b)");
+    bool opens = false, firstStage = true;
+    std::string stage;
+    const auto judge = [&] {
+        const size_t from = stage.find_first_not_of(" \t\r");
+        const std::string head = from == std::string::npos ? "" : stage.substr(from, 400);
+        if (!head.empty() && !std::regex_search(stage, listsOnly)) {
+            std::smatch m;
+            const bool searchFirst = std::regex_search(head, m, search) && m.position(0) == 0;
+            const bool handedNames = std::regex_search(head, passesNames) && std::regex_search(stage, search);
+            if ((firstStage && searchFirst) || handedNames) opens = true;
+        }
+        stage.clear();
+    };
+    char quote = 0;
+    for (size_t i = 0; i < command.size(); ++i) {
+        const char ch = command[i];
+        if (quote) {
+            if (ch == quote) quote = 0;
+        } else if (ch == '"' || ch == '\'') {
+            quote = ch;
+        } else if (ch == '&' && !stage.empty() && stage.back() == '>') {
+            // `2>&1` is a redirect, not a separator.
+        } else if (ch == '|' && (i + 1 >= command.size() || command[i + 1] != '|')) {
+            judge();
+            firstStage = false;
+            continue;
+        } else if (ch == '|' || ch == ';' || ch == '&' || ch == '\n') {
+            if (ch == '|') ++i;
+            judge();
+            firstStage = true;
+            continue;
+        }
+        stage += ch;
+    }
+    judge();
+    return opens;
+}
+
+// The wildcard words of a shell command that reads files (`grep x *.log`, `awk '…' logs/*.csv`), lower-cased.
+std::vector<std::string> shellReadGlobs(const std::string& command) {
+    static const std::regex reads(
+        R"(\b(?:cat|grep|egrep|fgrep|rg|ag|awk|gawk|sed|head|tail|less|more|wc|sort|uniq|cut|jq|diff)"
+        R"(|python3?|perl|ruby|node|Get-Content|Select-String|findstr)\b)",
+        std::regex::icase);
+    std::vector<std::string> globs;
+    // Judged part by part: `ls *.log | sort` only lists, `find . -name "*.log" -exec grep x {} +` reads.
+    std::string part, word;
+    std::vector<std::string> words;
+    const auto flushWord = [&] {
+        if (!word.empty() && word[0] != '-' && word.find_first_of("*?[") != std::string::npos) {
+            std::replace(word.begin(), word.end(), '\\', '/');
+            words.push_back(detail::lowerAscii(word));
+        }
+        word.clear();
+    };
+    const auto flushPart = [&] {
+        flushWord();
+        if (std::regex_search(part, reads)) globs.insert(globs.end(), words.begin(), words.end());
+        part.clear();
+        words.clear();
+    };
+    char quote = 0;
+    for (const char ch : command) {
+        if (!quote && (ch == '|' || ch == ';' || ch == '&' || ch == '\n')) {
+            flushPart();
+            continue;
+        }
+        part += ch;
+        if (ch == '"' || ch == '\'') {
+            if (!quote) quote = ch;
+            else if (ch == quote) quote = 0;
+            continue;
+        }
+        if (std::isspace(static_cast<unsigned char>(ch)) || std::string("<>(){}=,").find(ch) != std::string::npos) {
+            flushWord();
+        } else {
+            word += ch;
+        }
+    }
+    flushPart();
+    return globs;
+}
+
+// Whether a wildcard word names path: matched on as many trailing parts as the word has.
+// Trailing parts only, so `cd logs && grep x *.log` counts; a root `*.log` also credits `logs/a.log`.
+bool globNames(const std::string& glob, const std::filesystem::path& path) {
+    std::vector<std::string> want;
+    std::istringstream in(glob);
+    for (std::string part; std::getline(in, part, '/');) {
+        if (!part.empty() && part != ".") want.push_back(part);
+    }
+    if (want.empty()) return false;
+    std::vector<std::string> have;
+    for (const auto& part : path) {
+        const std::string s = detail::lowerAscii(part.u8string());
+        if (!s.empty() && s != "/" && s != "\\") have.push_back(s);
+    }
+    if (have.size() < want.size()) return false;
+    const size_t from = have.size() - want.size();
+    for (size_t i = 0; i < want.size(); ++i) {
+        if (!globMatches(want[i], have[from + i])) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answer,
@@ -3124,8 +3290,15 @@ std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answe
     static const std::set<std::string> readable = {".txt", ".md", ".csv", ".tsv", ".json", ".yaml", ".yml",
                                                    ".log", ".pdf", ".docx", ".xlsx", ".xls", ".pptx",
                                                    ".html", ".htm", ".eml", ".xml", ".ini", ".toml", ".rtf"};
-    std::vector<std::string> touched;
-    for (const auto& c : calls) touched.push_back(argsText(c));
+    // A shell command opens the files it names, those its wildcards name, and those a search lists as matching.
+    std::vector<std::string> touched, globs;
+    for (const auto& c : calls) {
+        touched.push_back(argsText(c));
+        if (c.name != "bash_execute") continue;
+        const std::string command = strArg(c.args, "command");
+        for (auto& g : shellReadGlobs(command)) globs.push_back(std::move(g));
+        if (searchOpensFilesItLists(command)) touched.push_back(detail::lowerAscii(c.output));
+    }
     std::vector<std::string> unopened;
     size_t candidates = 0;
     std::error_code ec;
@@ -3141,7 +3314,9 @@ std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answe
             ++candidates;
             const std::string key = detail::lowerAscii(name);
             if (std::none_of(touched.begin(), touched.end(),
-                             [&key](const std::string& t) { return t.find(key) != std::string::npos; })) {
+                             [&key](const std::string& t) { return t.find(key) != std::string::npos; }) &&
+                std::none_of(globs.begin(), globs.end(),
+                             [&it](const std::string& g) { return globNames(g, it->path()); })) {
                 unopened.push_back(fs::relative(it->path(), root, ec).generic_u8string());
             }
         }
@@ -5150,6 +5325,53 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
     return std::nullopt;
 }
 
+bool GaiaAgent::looksLikeCodeTask(const std::string& request, const std::string& answer,
+                                  const std::vector<CallSeen>& calls, const std::vector<fs::path>& roots) {
+    static const std::regex codeWords(
+        R"(\b(?:tests?|testing|suites?|pytest|unittest|jest|vitest|mocha|ctest|gtest|cargo|npm|ci|builds?|compil\w*)"
+        R"(|lint(?:er|ing)?|typecheck|specs?|regressions?|code|coding|codebase|repo(?:sitory)?|fix(?:e[sd]|ing)?)"
+        R"(|bugs?|debug\w*|implement\w*|refactor\w*|functions?|class(?:es)?|methods?|scripts?|programs?|patch\w*)\b)"
+        R"(|\w\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|go|rs|c|cc|cpp|cxx|h|hpp|java|kt|rb|php|cs|swift|sh|ps1)\b)",
+        std::regex::icase);
+    // The answer's own words decide only when it says it fixed something: a log read says "tests passed" too.
+    static const std::regex fixWords(R"(\b(?:fix(?:e[sd]|ing)?|bugs?)\b)", std::regex::icase);
+    if (std::regex_search(request, codeWords) || std::regex_search(answer, fixWords)) return true;
+    for (const auto& c : calls) {
+        if (changesCode(c)) return true;
+        if (c.name != "bash_execute" || !c.args.is_object() || !c.args.contains("command") ||
+            !c.args["command"].is_string()) {
+            continue;
+        }
+        const std::string command = c.args["command"].get<std::string>();
+        if (namesTestRunner(command) || shellChangesCode(command)) return true;
+    }
+    static const std::set<std::string> manifests = {
+        "pyproject.toml", "setup.py",     "setup.cfg",  "tox.ini",       "pytest.ini",   "requirements.txt",
+        "package.json",   "cargo.toml",   "go.mod",     "cmakelists.txt", "makefile",    "meson.build",
+        "pom.xml",        "build.gradle", "build.gradle.kts", "gemfile", "composer.json", "mix.exs",
+        "deno.json",      "tsconfig.json"};
+    static const std::set<std::string> testDirs = {"tests", "test", "__tests__", "spec", "testing"};
+    static const std::set<std::string> sources = {
+        ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".rs", ".c", ".cc", ".cpp", ".cxx", ".h",
+        ".hpp", ".java", ".kt", ".rb", ".php", ".cs", ".swift", ".scala", ".sln", ".csproj"};
+    std::error_code ec;
+    for (const auto& root : roots) {
+        fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+        for (int budget = 2000; it != end && !ec && budget-- > 0; it.increment(ec)) {
+            const std::string name = detail::lowerAscii(it->path().filename().u8string());
+            if (it->is_directory(ec)) {
+                if (testDirs.count(name)) return true;
+                if (name.empty() || name[0] == '.' || it.depth() >= 1) it.disable_recursion_pending();
+                continue;
+            }
+            if (manifests.count(name) || sources.count(detail::lowerAscii(it->path().extension().u8string()))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 std::optional<std::string> GaiaAgent::failedScriptNote(const std::string& answer, const std::vector<CallSeen>& calls) {
     static const std::regex missingModule = detail::longTextRegex(R"(ModuleNotFoundError|No module named|ImportError)");
     static const std::regex input(R"(\.(?:csv|tsv|json|xlsx?|py)\b)", std::regex::icase);
@@ -6542,13 +6764,79 @@ std::optional<std::string> GaiaAgent::unbackedChangeClaim(const std::string& req
     return std::string("the answer says a file was changed, but no file was edited or written this turn");
 }
 
+std::vector<fs::path> GaiaAgent::checkRoots() const {
+    std::vector<fs::path> roots;
+    for (const auto& r : foldersInUse()) roots.emplace_back(fs::u8path(r));
+    if (roots.empty()) roots.push_back(fs::u8path(workingFolder()));
+    return roots;
+}
+
+std::optional<GaiaAgent::TestClaimGap> GaiaAgent::turnTestClaimGap(const std::string& answer,
+                                                                   const std::vector<CallSeen>& calls) const {
+    auto gap = unsupportedTestClaim(answer, calls, turnRequest());
+    if (gap && gap->kind == ClaimGap::Kind::NoTestRun &&
+        !looksLikeCodeTask(turnRequest(), answer, calls, checkRoots())) {
+        return std::nullopt;
+    }
+    return gap;
+}
+
+bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
+    static const std::regex lookup(
+        R"(^(?:list|get|search|query|read|check|find|show|describe|analyze|web)_)"
+        R"(|^(?:file_read|file_search|recall|app_help|load_skill|take_screenshot|git_(?:status|diff|log|show))$)");
+    // A command that starts by writing, moving, deleting or installing.
+    static const std::regex writes(
+        R"((?:^|[;&|(\n]\s*|\bsudo\s+|\bxargs\s+))"
+        R"((?:rm|rmdir|mv|cp|mkdir|touch|tee|ln|chmod|chown|install|unzip|tar|dd|truncate|rsync|wget)"
+        R"(|curl\s+[^;&|\n]*\s-[a-zA-Z]*[oO])"
+        R"(|git\s+(?:commit|add|checkout|switch|reset|clean|apply|merge|rebase|stash|pull|clone|mv|rm|restore))"
+        R"(|pip3?\s+install|uv\s+(?:pip|add|sync)|npm\s+(?:install|i|ci)|yarn|pnpm|apt(?:-get)?\s+install)"
+        R"(|brew\s+install|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|Set-Content|Add-Content|Out-File)"
+        R"(|del|erase|copy|move|ren|md)\b)",
+        std::regex::icase);
+    // A command that runs a script or a build, the usual way a shell call writes files; `python -c`,
+    // `perl -ne` and `node --version` stay lookups.
+    static const std::regex runs(
+        R"((?:^\s*|[;&|(\n]\s*|\bsudo\s+|\bxargs\s+))"
+        R"((?:(?:python[\d.]*|py|node|deno|bun|ruby|perl|php|Rscript|bash|sh|zsh|pwsh|powershell)(?:\.exe)?\s+)"
+        R"((?!-[a-zA-Z]*[ce]\b|-V\b|--version\b|--help\b)\S)"
+        R"(|(?:\.{1,2}[/\\]|[\w-]+[/\\])[\w./\\-]*\.(?:sh|py|js|rb|pl|ps1|bat|cmd)\b)"
+        R"(|(?:make|ninja|gradlew?|mvn|msbuild|npx)\b)"
+        R"(|(?:cmake\s+--build|cargo\s+(?:build|run)|go\s+(?:build|run|generate)|npm\s+run)"
+        R"(|dotnet\s+(?:build|run|publish))\b))",
+        std::regex::icase);
+    // Output sent into a file: `>` or `>>`, but not 2>&1 or into the null device.
+    static const std::regex redirect(R"((?:^|[^0-9&<>-])>>?\s*(?!&|/dev/null\b|nul\b|\$null\b)[^\s&|;])",
+                                     std::regex::icase);
+    for (const auto& c : calls) {
+        if (c.name != "bash_execute") {
+            if (!std::regex_search(c.name, lookup)) return true;
+            continue;
+        }
+        if (!readShellRun(c.output).ran) continue;
+        const std::string command = c.args.is_object() ? strArg(c.args, "command") : std::string();
+        if (shellChangesCode(command) || std::regex_search(command, writes) || std::regex_search(command, runs) ||
+            std::regex_search(command, redirect)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GaiaAgent::turnMayHaveChangedFiles() const {
+    std::vector<CallSeen> seen;
+    for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    return mayChangeFiles(seen);
+}
+
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
     const std::string reviewed = reviewedPart(answer);
     std::vector<std::string> gaps;
     ClaimGap::Kind kind = ClaimGap::Kind::Unconfirmed;
-    if (const auto test = unsupportedTestClaim(reviewed, seen, turnRequest())) {
+    if (const auto test = turnTestClaimGap(reviewed, seen)) {
         gaps.push_back(test->reason);
         kind = test->kind;
     } else if (auto run = unbackedRunClaim(turnRequest(), reviewed, seen)) {
@@ -6768,7 +7056,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
 
     std::vector<CallSeen> seen;
     for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
-    const auto testClaim = unsupportedTestClaim(answer, seen, turnRequest());
+    const auto testClaim = turnTestClaimGap(answer, seen);
     if (testClaim) {
         notes.push_back("Your answer says \"" + testClaim->claim + "\", but " + testClaim->reason +
                         ". Either run the tests now with the project's test runner (for example `python -m "
