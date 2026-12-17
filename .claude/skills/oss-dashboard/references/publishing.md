@@ -11,6 +11,9 @@ pages), which GitHub shows only to people with push access. Beyond that, the ris
       message, permanently. Screenshots with real numbers stay out of public threads.
 - [ ] **No unreleased plans in docs.** Plan documents and issues get trimmed to what is being shipped; an issue's
       edit history stays visible after you edit it, so trim before posting, not after.
+- [ ] **The alert webhook address is a secret.** A Slack or Discord webhook URL lets anyone post to the channel:
+      `npx wrangler secret put ALERT_WEBHOOK_URL`, never `wrangler.toml`, a fixture or a PR. `ALERT_WEBHOOK_FORMAT`
+      and `ADMIN_URL` are not secrets.
 - [ ] **No secrets or account IDs.** `database_id`, the Access AUD tag and team domain are not secrets, but keep
       them as placeholders in the public repo if the deploy is done from a private fork or local edits.
 - [ ] **No link to the dashboard from the public site.** Not for security (Access protects it), but a public

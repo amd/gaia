@@ -35,6 +35,7 @@ function stub(): Stub {
     querySelector: () => stub(),
     querySelectorAll: () => [],
     getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }),
+    parentNode: { title: "" },
   };
   return e;
 }
@@ -58,7 +59,7 @@ export function runPage(html: string, search = "?range=30"): PageScope & { el: (
   const env = {
     document,
     window: { addEventListener() {} },
-    location: { search },
+    location: { search, hash: "" },
     history: { replaceState() {} },
     localStorage: { getItem: () => null, setItem() {} },
     matchMedia: () => ({ matches: false }),
