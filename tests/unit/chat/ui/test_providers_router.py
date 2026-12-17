@@ -2187,11 +2187,11 @@ def test_cloud_models_are_prefixed_and_ranked_first(client, lemonade):
         "fireworks.aa-model",
         "fireworks.zz-model",
     ]
-    top = models[0]
-    assert (top["rank"], top["note"]) == (1, "best overall, fastest")
-    assert top["evidence"] == RECOMMENDED_MODELS[0].evidence
-    assert top["downloaded"] is True
-    assert models[1]["rank"] == 2
+    first = models[0]
+    assert (first["rank"], first["note"]) == (2, "fastest")
+    assert first["evidence"] == RECOMMENDED_MODELS[1].evidence
+    assert first["downloaded"] is True
+    assert models[1]["rank"] == 3
     assert models[2]["note"] is None and models[2]["evidence"] is None
 
 
@@ -2556,8 +2556,8 @@ def test_provider_of_and_label(model_id, provider, label):
 
 
 def test_rank_matches_both_cloud_id_forms():
-    assert rank("fireworks.accounts/fireworks/models/deepseek-v4p1-flash")[0] == 1
-    assert rank("fireworks.deepseek-v4p1-flash")[0] == 1
+    assert rank("fireworks.accounts/fireworks/models/deepseek-v4p1-flash")[0] == 2
+    assert rank("fireworks.deepseek-v4p1-flash")[0] == 2
     assert rank("amd.deepseek-v4p1-flash") is None
     assert rank("deepseek-v4p1-flash") is None
 

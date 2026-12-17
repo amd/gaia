@@ -955,7 +955,7 @@ describe('RunModeChip in Arabic', () => {
                 })]
                 : [model('fireworks.accounts/fireworks/models/kimi-k2', {
                     rank: 1,
-                    note: 'best overall, fastest',
+                    note: 'fastest',
                     price: { input_per_million: 0.3, output_per_million: 1.2, cached_input_per_million: 0, source: 'test' },
                 })],
         }));
@@ -968,7 +968,7 @@ describe('RunModeChip in Arabic', () => {
         const cloudBubble = await screen.findByRole('tooltip');
         expect(cloudBubble.querySelector('bdi[dir="ltr"]')).toHaveTextContent('kimi-k2');
         expect(cloudBubble).toHaveTextContent('#1');
-        expect(cloudBubble).toHaveTextContent('الأفضل إجمالًا والأسرع');
+        expect(cloudBubble).toHaveTextContent('الأسرع');
         expect(cloudBubble).toHaveTextContent('للإدخال');
         expect(cloudBubble).toHaveTextContent('للإخراج');
         expect(cloudBubble.querySelector('.info-bubble-id')).toHaveAttribute('dir', 'ltr');

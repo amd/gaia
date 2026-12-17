@@ -92,9 +92,9 @@ export function groupModels(
 
 // The backend's recommendation notes and evidence (gaia/llm/recommended_models.py), in English.
 export const RANK_NOTES: Record<string, MessageKey> = {
-    'best overall, fastest': 'settings.model.note.bestFastest',
-    cheapest: 'settings.model.note.cheapest',
-    'most truthful': 'settings.model.note.mostTruthful',
+    fastest: 'settings.model.note.fastest',
+    'best quality, cheapest': 'settings.model.note.bestQualityCheapest',
+    'fast and low-cost': 'settings.model.note.fastLowCost',
 };
 const EVIDENCE = /^(\d+\/\d+) tasks · quality ([\d.]+\/5) · (\$[\d.]+) per (\d+)-task run$/;
 
