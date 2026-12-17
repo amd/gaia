@@ -85,6 +85,7 @@ FAULTS = {
     "tool_fails": 4,
     "tool_escapes": 3,
     "reasoning": 3,
+    "reasoning_only": 3,
     "slow": 2,
     "invalid_utf8": 2,
     "text_tool_call": 3,
@@ -268,6 +269,38 @@ class Handler(BaseHTTPRequestHandler):
         self._json(
             200, _message("<think>secret plan</think>Visible answer after thinking.")
         )
+
+    def _reasoning_only(self):
+        # A model that reasons until its reply limit and never answers (#10937): the run
+        # must end, and end as a failure, within a call or two.
+        if self.stream:
+            chunks = [
+                {
+                    "id": "chaos",
+                    "object": "chat.completion.chunk",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"reasoning_content": "hmm, let me think about this "},
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+                for _ in range(200)
+            ]
+            chunks.append(
+                {
+                    "id": "chaos",
+                    "object": "chat.completion.chunk",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}],
+                }
+            )
+            events = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+            return self._send(200, (events + "data: [DONE]\n\n").encode(), "text/event-stream")
+        reply = _message("")
+        reply["choices"][0]["message"]["reasoning_content"] = "hmm, let me think " * 200
+        reply["choices"][0]["finish_reason"] = "length"
+        self._send(200, json.dumps(reply).encode())
 
     def _slow(self):
         time.sleep(2.0)
@@ -532,6 +565,30 @@ def run_once(
     return broken, seen
 
 
+def _write_step_summary(
+    seeds: list[int], failures: dict[int, list[str]], flaky: dict[int, list[str]]
+) -> None:
+    """A table of the seeds that failed, in the job summary when CI provides one."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    lines = [
+        "### gaiacpp chaos run",
+        "",
+        f"Seeds {seeds[0]}..{seeds[-1]}: {len(seeds) - len(failures) - len(flaky)} passed, "
+        f"{len(failures)} failed, {len(flaky)} flaky (failed once, passed on replay).",
+        "",
+    ]
+    if failures or flaky:
+        lines += ["| seed | outcome | first violation | replay |", "|---|---|---|---|"]
+        for seed in sorted(failures):
+            lines.append(f"| {seed} | FAIL | {failures[seed][0]} | `--seed {seed}` |")
+        for seed in sorted(flaky):
+            lines.append(f"| {seed} | flaky | {flaky[seed][0]} | `--seed {seed}` |")
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument("--binary", required=True, help="path to gaiacpp")
@@ -542,6 +599,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--jobs", type=int, default=4, help="runs in parallel")
     ap.add_argument(
         "--keep", action="store_true", help="keep the working folder of a failed run"
+    )
+    ap.add_argument(
+        "--replay-failures",
+        type=int,
+        default=0,
+        help="re-run each failing seed this many times, serially; a seed that passes on "
+        "replay is reported as flaky with its replay command instead of failing the batch",
+    )
+    ap.add_argument(
+        "--max-flaky",
+        type=int,
+        default=2,
+        help="more flaky seeds than this fail the batch anyway: the binary, not one seed, is unsteady",
     )
     args = ap.parse_args(argv)
     binary = str(Path(args.binary).resolve())
@@ -583,10 +653,32 @@ def main(argv: list[str] | None = None) -> int:
         t.start()
     for t in threads:
         t.join()
+    flaky: dict[int, list[str]] = {}
+    if args.replay_failures > 0 and failures:
+        # One at a time, so a replay is never a victim of load from its neighbours.
+        for seed in sorted(failures):
+            first = failures[seed]
+            for _ in range(args.replay_failures):
+                broken, _seen = run_once(binary, seed, args.timeout, args.keep)
+                if not broken:
+                    flaky[seed] = first
+                    del failures[seed]
+                    break
     for seed in sorted(failures):
         print(f"FAIL seed {seed}  (replay: --seed {seed})")
         for line in failures[seed]:
             print(f"    {line}")
+    for seed in sorted(flaky):
+        print(f"FLAKY seed {seed}: failed once, then passed on replay  (replay: --seed {seed})")
+        for line in flaky[seed]:
+            print(f"    {line}")
+    _write_step_summary(seeds, failures, flaky)
+    if len(flaky) > args.max_flaky:
+        print(
+            f"FAIL {len(flaky)} seeds failed and then passed on replay, more than "
+            f"--max-flaky {args.max_flaky}: the binary is unsteady, not one seed"
+        )
+        return 1
     statuses: dict[str, int] = {}
     faults: dict[str, int] = {}
     for seen in outcomes:
