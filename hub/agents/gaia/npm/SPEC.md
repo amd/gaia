@@ -813,6 +813,12 @@ telling the caller that per-turn state — most visibly any loaded skill — did
 not survive and should be reloaded. That turn's `final` or `error` also carries
 `session_created: true` (§5.1).
 
+A session's MCP servers stop sooner than the session does: once it has gone
+**15 minutes** without a turn (`GAIA_MCP_IDLE_SECONDS`, in seconds), the
+servers it started are stopped to free their memory. The session, its
+conversation and its tools stay, and the next call to one of those tools starts
+its server again. Anything a server held only in memory is gone by then.
+
 A second `/query` reusing a `run_id` that is still in flight gets `409` —
 `run_id` is caller-minted, so mint a fresh UUID per request; reusing one would
 leave the earlier run with no way to be cancelled. A `/query` supplying a `model`

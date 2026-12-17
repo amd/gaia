@@ -563,8 +563,10 @@ included. `category` is a tool-mixin name (`rag`, `file_io`, `shell`, ...),
 session is a **404**: send a query on it first.
 
 **Contract ≥ 2.30 ends a session** when your user deletes the conversation, so
-its agent and the MCP servers it started stop now instead of when the session
-idles out (hours later):
+its agent stops now instead of when the session idles out (hours later), and
+the MCP servers it started stop with it. Left alone, a session's MCP servers
+stop after 15 minutes without a turn and start again on the next call to one of
+their tools, so don't count on what a server keeps only in memory:
 
 ```
 DELETE /v1/gaia/sessions/{session_id}   → { session_id, deleted: true }

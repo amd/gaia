@@ -31,6 +31,12 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Changed
 
+- **A chat unused for 15 minutes stops its MCP servers.** Every chat starts its
+  own copy of each MCP server and kept them running until the session ended.
+  Both agent programs now stop them once the chat has gone 15 minutes without a
+  turn (`GAIA_MCP_IDLE_SECONDS`, in seconds), which frees their memory, and the
+  next call to one of their tools starts its server again. Anything a server
+  held only in memory, such as an open browser page, is gone by then.
 - **A project's Claude Code skills load only in a folder you trust.** In an
   untrusted folder the agent leaves out its `.claude/skills` and ignores the
   plugins its `.claude/settings.json` or `settings.local.json` turns on, and

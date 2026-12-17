@@ -201,7 +201,8 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_MCP_IDLE_SECONDS": EnvVar(
         "`900`",
         "Daemon sidecar: seconds a chat goes unused before the MCP servers it started "
-        "on this PC stop. The next call to one starts it again",
+        "on this PC stop. The next call to one starts it again. The Python agent "
+        "reads it too",
     ),
     "GAIA_LEMONADE_EMBEDDED": EnvVar(
         "-",
