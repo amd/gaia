@@ -517,6 +517,10 @@ FLASH_OPTION_MODEL_NAME = "user.Qwen3.8-Flash-Next-GGUF"
 # agent turn to ship.
 NPU_DEFAULT_MODEL_NAME = "gemma4-it-e4b-FLM"
 
+# Qwen4 built for the NPU, in FastFlowLM 1.0.15 (Lemonade 2026.51.5). An option
+# beside Gemma, never the NPU pick: no agent evals have run on it yet.
+NPU_LARGE_MODEL_NAME = "qwen4-35b-a3b-FLM"
+
 # Meta's agent-tuned 30B: dense, so it decodes slower than a 3B-active MoE such
 # as Qwen4 on Strix Halo, but needs ~24 GB where Qwen4 needs ~42. A Lemonade built-in
 # (pulled by name). Opt-in only — choose it with `gaia config set default_model`.
@@ -581,6 +585,7 @@ VISION_CHAT_MODELS = frozenset(
         SMALL_DEFAULT_MODEL_NAME,
         TINY_DEFAULT_MODEL_NAME,
         NPU_DEFAULT_MODEL_NAME,
+        NPU_LARGE_MODEL_NAME,
     }
 )
 
@@ -1560,7 +1565,7 @@ def _footprint_gb(requirement: "ModelRequirement", ctx: int) -> float:
     from gaia.llm.model_fit import kv_cache_gb, required_memory_gb
 
     return required_memory_gb(
-        requirement.size_gb or 0.0,
+        requirement.loaded_gb or 0.0,
         kv_cache_gb(requirement.kv_bytes_per_token, ctx),
     )
 
@@ -1618,7 +1623,7 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
         return None
     free = _with_own_memory(free, resident, requirement)
     return check_free_memory(
-        requirement.size_gb or 0.0,
+        requirement.loaded_gb or 0.0,
         kv_cache_gb(requirement.kv_bytes_per_token, window),
         free.limit_gb,
     )
@@ -1780,7 +1785,7 @@ def fit_ctx_to_free_memory(
             ):
                 reserve += required_memory_gb(co.size_gb)
         fitted = context_for_free_memory(
-            size_gb=requirement.size_gb,
+            size_gb=requirement.loaded_gb,
             kv_bytes_per_token=requirement.kv_bytes_per_token,
             ctx=ctx,
             free_gb=free.free_gb,
@@ -2332,6 +2337,9 @@ class ModelRequirement:
     # Download size in GB, vision projector included, for the fit check and
     # memory sizing (gaia.llm.model_fit).
     size_gb: Optional[float] = None
+    # RAM the loaded model holds, where it is less than the download (part of
+    # the model is read from disk). Unset: ``size_gb``.
+    ram_gb: Optional[float] = None
     # The model's native context. With ``kv_bytes_per_token`` and ``size_gb``
     # it makes the window grow from ``min_ctx_size`` toward this as memory
     # allows (``context_for_capacity``). None keeps the window at the floor.
@@ -2360,6 +2368,11 @@ class ModelRequirement:
     # A capability of the model, not the device: Gemma gets "compact" on the
     # GPU and the NPU alike.
     feature_tier: str = "full"
+
+    @property
+    def loaded_gb(self) -> Optional[float]:
+        """Memory the weights hold once loaded, for the free-memory checks."""
+        return self.ram_gb or self.size_gb
 
     @property
     def scales_with_memory(self) -> bool:
@@ -2706,6 +2719,23 @@ MODELS = {
         vision=True,
         size_gb=9.1,
         feature_tier="compact",
+    ),
+    # --- Qwen4 35B A3B on the NPU (FastFlowLM build, a Lemonade built-in) ---
+    # 45 GB on disk: FastFlowLM loads about 25 GB and reads a 22 GB token table
+    # from disk. Offering it by the 45 keeps it to the 64 GB PCs FastFlowLM asks for.
+    "qwen4-35b-a3b-npu": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=NPU_LARGE_MODEL_NAME,
+        display_name="Qwen4 35B A3B NPU",
+        min_ctx_size=GPU_CTX_SIZE,
+        max_ctx_size=131072,
+        kv_bytes_per_token=25600,
+        tool_calling=True,
+        vision=True,
+        reasoning=True,
+        thinking=True,
+        size_gb=45.0,
+        ram_gb=25.0,
     ),
     # --- Legacy Qwen models: kept so existing pinned sessions/configs don't break ---
     "qwen3.5-35b": ModelRequirement(
@@ -3365,6 +3395,13 @@ DEFAULT_MODEL_LADDER = (
 #: NPU belong here.
 NPU_MODEL_LADDER = (NPU_DEFAULT_MODEL_NAME,)
 
+#: NPU chat models offered beside the ladder, labelled Untested until their
+#: evals run. Never picked for the user, and offered only once Lemonade lists them.
+NPU_OPTIONAL_CHAT_MODELS = (NPU_LARGE_MODEL_NAME,)
+
+#: Every NPU chat model the pickers may offer, the pick first.
+NPU_OFFERED_MODELS = (*NPU_MODEL_LADDER, *NPU_OPTIONAL_CHAT_MODELS)
+
 #: Models GAIA's evals cover; setup labels every other chat or vision model Untested.
 VERIFIED_MODELS = frozenset(
     {
@@ -3428,9 +3465,12 @@ def npu_runtime_not_ready(backend: Dict[str, Any]) -> str:
     )
 
 
-def optional_chat_models_that_fit(capacity: Any) -> List[str]:
+def optional_chat_models_that_fit(
+    capacity: Any, listed: Optional[Iterable[str]] = None
+) -> List[str]:
     """``OPTIONAL_CHAT_MODELS`` that fit *capacity*, KV cache at their floor
-    included, then the NPU models that fit its NPU memory."""
+    included, then the NPU models that fit its NPU memory. *listed* is the ids
+    Lemonade lists (:func:`npu_chat_models_that_fit`)."""
     from gaia.llm.model_fit import check_fit, kv_cache_gb
 
     out = []
@@ -3439,12 +3479,18 @@ def optional_chat_models_that_fit(capacity: Any) -> List[str]:
         kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, capacity, kv).fits:
             out.append(model_id)
-    return out + npu_chat_models_that_fit(capacity)
+    return out + npu_chat_models_that_fit(capacity, listed)
 
 
-def npu_chat_models_that_fit(capacity: Any) -> List[str]:
-    """``NPU_MODEL_LADDER`` models this PC's NPU memory holds, KV cache at their
-    floor included; none without an NPU, or one not set up to run them yet."""
+def npu_chat_models_that_fit(
+    capacity: Any, listed: Optional[Iterable[str]] = None
+) -> List[str]:
+    """``NPU_OFFERED_MODELS`` this PC's NPU memory holds, KV cache at their
+    floor included; none without an NPU, or one not set up to run them yet.
+
+    An optional one needs its id in *listed*, the ids Lemonade lists: an older
+    Lemonade cannot pull it. A ladder model is offered unlisted, since its
+    download installs the NPU backend that lists it."""
     from gaia.llm.model_fit import (
         check_fit,
         kv_cache_gb,
@@ -3455,8 +3501,13 @@ def npu_chat_models_that_fit(capacity: Any) -> List[str]:
     npu = npu_capacity(capacity)
     if npu is None or npu_not_ready_reason(npu):
         return []
+    listed = list(listed or ())
     out = []
-    for model_id in NPU_MODEL_LADDER:
+    for model_id in NPU_OFFERED_MODELS:
+        if model_id in NPU_OPTIONAL_CHAT_MODELS and not any(
+            _model_ids_match(model_id, m) for m in listed
+        ):
+            continue
         mr = find_model_requirement(model_id)
         kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, npu, kv).fits:
@@ -11015,7 +11066,7 @@ class LemonadeClient:
         call_ledger.note_memory_check(
             model_name,
             window=window,
-            size_gb=requirement.size_gb,
+            size_gb=requirement.loaded_gb,
             fits=None if verdict is None else verdict.fits,
             reason=None if verdict is None else verdict.reason,
         )

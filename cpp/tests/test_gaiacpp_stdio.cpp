@@ -2409,7 +2409,8 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesListsAndRefuses) {
         {"id":"other-model","downloaded":true},
         {"id":"fireworks.fast","recipe":"cloud","downloaded":false},
         {"id":"not-downloaded","downloaded":false},
-        {"id":"Whisper-Base","downloaded":true,"labels":["transcription"]}]})");
+        {"id":"Whisper-Base","downloaded":true,"labels":["transcription"]},
+        {"id":"Wan2.1-T2V","downloaded":true,"labels":["image-to-video","video"]}]})");
     mock_.pushResponse(answer("From the other model."));
     start();
     ASSERT_TRUE(waitFor("status").is_object());
@@ -2423,6 +2424,7 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesListsAndRefuses) {
     EXPECT_NE(text.find("`other-model`"), std::string::npos);
     EXPECT_NE(text.find("`fireworks.fast`"), std::string::npos);
     EXPECT_EQ(text.find("not-downloaded"), std::string::npos);
+    EXPECT_EQ(text.find("Wan2.1-T2V"), std::string::npos);
     EXPECT_EQ(text.find("Whisper-Base"), std::string::npos);
 
     for (const std::string bad : {"nope", "not-downloaded", "Whisper-Base"}) {

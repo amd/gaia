@@ -357,7 +357,7 @@ constexpr SectionEntry kSections[] = {
      "**Customize**, at the bottom left of Your setup, opens the model choices; the steps beside the screen stay\n"
          "the same. **Run on** comes first: **Graphics (GPU)**, which uses llama.cpp\n"
          "on Vulkan, or **Ryzen AI NPU**, which uses FastFlowLM, on a PC whose NPU has\n"
-         "the memory for GAIA's NPU model or already has an NPU model. These are the\n"
+         "the memory for one of GAIA's NPU models or already has an NPU model. These are the\n"
          "two GAIA has tested. **Experimental backends**, under it, also offers models\n"
          "on Lemonade backends GAIA hasn't tested, tagged **Untested backend**; GAIA asks\n"
          "before it turns on. Picking a device picks that device's chat model, and the\n"

@@ -2287,6 +2287,9 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                                   "you could not see."}};
             }
         }
+        if (const std::string why = npuImageRefusal(model, img->mimeType()); !why.empty()) {
+            return {{"status", "error"}, {"error", why}};
+        }
         visionClient_->setBaseUrl(c.baseUrl);
         visionClient_->setApiKey(resolveApiKey(c), c.apiKeyHeader);
         Message m = Message::fromUser(args.value("question", ""), {*img});

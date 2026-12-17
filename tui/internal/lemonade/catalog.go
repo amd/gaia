@@ -72,6 +72,10 @@ func (v NPUVerdict) Blocks() (reason string, blocked bool) {
 
 // SizeGB is the download size, from the catalog or the recommendation.
 func (e Entry) SizeGB() float64 {
+	// Lemonade lists only the part of such a model the NPU loads.
+	if e.Recommended != nil && e.Recommended.ListedOnly && e.Recommended.SizeGB > 0 {
+		return e.Recommended.SizeGB
+	}
 	if e.Model.Size > 0 {
 		return e.Model.Size
 	}
@@ -136,7 +140,8 @@ func isChatModel(m Model) bool {
 	chat, other := false, false
 	for _, label := range m.Labels {
 		switch label {
-		case "embeddings", "image", "reranker", "reranking", "audio", "tts", "stt", "transcription", "classification":
+		case "embeddings", "image", "reranker", "reranking", "audio", "tts", "stt", "transcription", "classification",
+			"video", "image-to-video", "3d", "audio-generation":
 			other = true
 		case "single-turn":
 			// FLM builds that answer one message at a time cannot hold a conversation.
@@ -266,6 +271,9 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 		case rec.Device == "npu" && !rec.Custom && !npu.Known && (capErr != nil || !hasNPUMemory):
 			// An unknown verdict cannot vouch for an NPU, and with no NPU memory
 			// reported the row could never be selected. Hide it as before.
+			continue
+		case rec.ListedOnly:
+			// An older Lemonade does not have it, so the pull could only fail.
 			continue
 		case rec.Device == "npu":
 			// Lemonade lists FLM models only once its NPU backend is in; Pull

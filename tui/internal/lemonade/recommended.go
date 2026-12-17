@@ -28,6 +28,10 @@ type Recommended struct {
 	// with the other models, never under "Recommended" (Gemma on the NPU is
 	// slower than on the GPU, so it is only ever the user's pick).
 	Option bool `json:"option"`
+	// ListedOnly marks a model offered only once Lemonade lists it: an
+	// untested NPU model an older Lemonade cannot pull. Its SizeGB wins over
+	// Lemonade's, which leaves out what the model reads from disk.
+	ListedOnly bool `json:"listed_only"`
 	// Floor marks the smallest default (DEFAULT_MODEL_LADDER[-1]): never shown
 	// as tight, since there is no smaller model to suggest instead.
 	Floor bool `json:"floor"`
