@@ -7,10 +7,12 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <set>
 #include <utility>
 
+#include "gaia/file_tools.h"
 #include "gaia/process.h"
 #include "gaia/types.h"
 #include "gaia/workspace.h"
@@ -24,6 +26,7 @@ namespace {
 
 constexpr size_t kMaxCommandBytes = 64 * 1024;
 constexpr int kMaxDepth = 6;
+constexpr int kMaxNesting = 64;  // { ! and commands that run their own words, inside one another
 constexpr size_t kMaxAlternatives = 32;
 constexpr size_t kMaxMatches = 4096;
 constexpr size_t kMaxDirEntries = 20000;
@@ -486,49 +489,50 @@ bool matches(const std::string& p, size_t pi, const std::string& s, size_t si) {
 }
 
 // {a,b} alternatives of a pattern (live braces only). False when there are too many.
-bool expandBraces(const std::string& pattern, std::vector<std::string>& out) {
-    size_t open = std::string::npos;
+bool expandBraces(const std::string& pattern, std::vector<std::string>& out, size_t depth = 0) {
+    // Each list adds an alternative, so a pattern with more lists than this has too many.
+    if (depth > kMaxAlternatives) return false;
+    struct Brace {
+        size_t open;
+        size_t close = std::string::npos;
+        std::vector<size_t> commas;
+    };
+    std::vector<Brace> braces;
+    std::vector<size_t> unclosed;
     for (size_t i = 0; i < pattern.size(); ++i) {
         if (pattern[i] == '\\') {
             ++i;
         } else if (pattern[i] == '{') {
-            open = i;
-            break;
+            unclosed.push_back(braces.size());
+            braces.push_back({i});
+        } else if (pattern[i] == ',' && !unclosed.empty()) {
+            braces[unclosed.back()].commas.push_back(i);
+        } else if (pattern[i] == '}' && !unclosed.empty()) {
+            braces[unclosed.back()].close = i;
+            unclosed.pop_back();
         }
     }
-    if (open == std::string::npos) {
-        out.push_back(pattern);
-        return out.size() <= kMaxAlternatives;
-    }
-    int depth = 0;
-    std::vector<size_t> commas;
-    size_t close = std::string::npos;
-    for (size_t i = open; i < pattern.size(); ++i) {
-        if (pattern[i] == '\\') {
-            ++i;
-        } else if (pattern[i] == '{') {
-            ++depth;
-        } else if (pattern[i] == '}' && --depth == 0) {
-            close = i;
-            break;
-        } else if (pattern[i] == ',' && depth == 1) {
-            commas.push_back(i);
+    // A brace that opens no list is a letter.
+    std::string before;
+    size_t from = 0;
+    for (const Brace& brace : braces) {
+        before.append(pattern, from, brace.open - from);
+        from = brace.open + 1;
+        if (brace.close == std::string::npos || brace.commas.empty()) {
+            before += "\\{";
+            continue;
         }
-    }
-    if (close == std::string::npos || commas.empty()) {
-        // Not a list: the brace is a letter. Step past it and keep looking.
-        std::vector<std::string> rest;
-        if (!expandBraces(pattern.substr(open + 1), rest)) return false;
-        for (const auto& r : rest) out.push_back(pattern.substr(0, open) + "\\{" + r);
+        std::vector<size_t> ends = brace.commas;
+        ends.push_back(brace.close);
+        for (const size_t end : ends) {
+            if (!expandBraces(before + pattern.substr(from, end - from) + pattern.substr(brace.close + 1), out, depth + 1)) {
+                return false;
+            }
+            from = end + 1;
+        }
         return out.size() <= kMaxAlternatives;
     }
-    commas.push_back(close);
-    size_t from = open + 1;
-    for (const size_t comma : commas) {
-        const std::string candidate = pattern.substr(0, open) + pattern.substr(from, comma - from) + pattern.substr(close + 1);
-        if (!expandBraces(candidate, out)) return false;
-        from = comma + 1;
-    }
+    out.push_back(before + pattern.substr(from));
     return out.size() <= kMaxAlternatives;
 }
 
@@ -904,12 +908,12 @@ public:
     Judge(const Workspace* ws, const std::map<std::string, std::string>& env, ShellJudgement& out)
         : ws_(ws), env_(env), out_(out) {
         // The folders programs are looked up in, as this process will hand them to the shell.
-        const std::string path = getEnvVar("PATH");
-        for (size_t from = 0; from <= path.size();) {
-            const size_t colon = (std::min)(path.find(':', from), path.size());
-            searchPath_.push_back(path.substr(from, colon - from));
-            from = colon + 1;
-        }
+        searchPath_ = searchPathFolders(getEnvVar("PATH"));
+#ifdef _WIN32
+        // Git Bash adds .exe whatever PATHEXT says.
+        endings_.push_back(".exe");
+        for (auto& ending : gaia::detail::splitNonEmpty(programExtensions(), ';')) endings_.push_back(std::move(ending));
+#endif
     }
 
     void script(const std::string& text, State& st, int depth) {
@@ -1173,24 +1177,57 @@ private:
 
     // True when `folder` is one the shell looks programs up in.
     bool onSearchPath(const std::string& folder, const std::string& base) const {
+#ifdef _WIN32
+        // PATH is long on Windows and a command can write many files, so each folder is opened once.
+        std::set<std::string>& keys = searchPathKeys_[base];
+        if (keys.empty()) {
+            for (const auto& entry : searchPath_) {
+                keys.insert(pathKey(isAbsolute(entry) ? fs::u8path(entry) : fs::u8path(base) / fs::u8path(entry)));
+            }
+        }
+        return keys.count(pathKey(fs::u8path(folder))) > 0;
+#else
         std::error_code ec;
         for (const auto& entry : searchPath_) {
             const fs::path dir = entry.empty() || !isAbsolute(entry) ? fs::u8path(base) / fs::u8path(entry) : fs::u8path(entry);
             if (fs::equivalent(dir, fs::u8path(folder), ec) && !ec) return true;
         }
         return false;
+#endif
+    }
+
+    // True when `dir` holds a file called `name`.
+    bool holdsFile(const fs::path& dir, const std::string& name) const {
+        std::error_code ec;
+#ifdef _WIN32
+        // Listed once, since a long command looks up many programs in every folder on PATH.
+        const auto key = [](std::wstring s) {
+            for (wchar_t& c : s) c = c >= L'A' && c <= L'Z' ? c + 32 : c;
+            return s;
+        };
+        const auto [at, added] = filesIn_.try_emplace(dir.native());
+        if (added) {
+            for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+                at->second.insert(key(it->path().filename().native()));
+            }
+        }
+        return at->second.count(key(fs::u8path(name).native())) > 0;
+#else
+        return fs::exists(dir / fs::u8path(name), ec);
+#endif
     }
 
     // True when the shell would run a file inside the allowed folders for this bare program name.
     bool runsFromWorkspace(const std::string& program, const State& st) const {
-        std::error_code ec;
         for (const auto& entry : searchPath_) {
             const bool relative = entry.empty() || !isAbsolute(entry);
             for (const auto& base : relative ? st.folders : std::vector<std::string>{""}) {
                 const fs::path dir = relative ? fs::u8path(base) / fs::u8path(entry) : fs::u8path(entry);
-                if (!fs::exists(dir / fs::u8path(program), ec)) continue;
-                const Workspace::Place where = ws_->locate((dir / fs::u8path(program)).u8string(), "");
-                return where.allowed && !where.system;
+                for (const auto& ending : endings_) {
+                    if (!holdsFile(dir, program + ending)) continue;
+                    const Workspace::Place where = ws_->locate((dir / fs::u8path(program + ending)).u8string(), "");
+                    return where.allowed && !where.system;
+                }
             }
         }
         return false;
@@ -1538,6 +1575,11 @@ private:
         if (fields.size() <= from) return;
         if (++words_ > 4000) {
             opaque("it is too long to check");
+            return;
+        }
+        const Nested level(nesting_);
+        if (nesting_ > kMaxNesting) {
+            hide("it nests commands too deep to read");
             return;
         }
         const Field& first = fields[from];
@@ -2455,6 +2497,13 @@ private:
 
     // --- grammar ----------------------------------------------------------
 
+    // Counts how deep the command being read is nested. Each level uses stack.
+    struct Nested {
+        int& depth;
+        explicit Nested(int& d) : depth(d) { ++depth; }
+        ~Nested() { --depth; }
+    };
+
     static bool isOp(const std::vector<Token>& t, size_t i, const char* op) {
         return i < t.size() && t[i].kind == Token::Op && t[i].text == op;
     }
@@ -2518,6 +2567,12 @@ private:
 
     void command(const std::vector<Token>& t, size_t& i, State& st, bool pipedIn) {
         if (i >= t.size()) return;
+        const Nested level(nesting_);
+        if (nesting_ > kMaxNesting) {
+            hide("it nests commands too deep to read");
+            i = t.size();
+            return;
+        }
         if (isOp(t, i, "(")) {
             ++i;
             out_.compound = true;
@@ -2760,6 +2815,7 @@ private:
     const std::map<std::string, std::string>& env_;
     ShellJudgement& out_;
     int depth_ = 0;
+    int nesting_ = 0;
     int commands_ = 0;
     size_t words_ = 0;
     size_t entriesSeen_ = 0;
@@ -2770,6 +2826,11 @@ private:
     bool alters_ = false;    // ...and every file it names is made, moved or deleted
     bool reader_ = true;     // the program being judged only reads (pureReaders()), so may read a read-only folder
     std::vector<std::string> searchPath_;
+    std::vector<std::string> endings_{""};  // what the shell may add to a program's name
+#ifdef _WIN32
+    mutable std::map<std::string, std::set<std::string>> searchPathKeys_;  // by the folder relative entries start from
+    mutable std::map<std::wstring, std::set<std::wstring>> filesIn_;  // lower-cased names, by folder
+#endif
     std::optional<std::string> outText_, pipeText_;
     std::optional<Field> outFile_, pipeFile_;
     std::string current_;  // the command being judged, roughly as written

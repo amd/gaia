@@ -102,6 +102,21 @@ TEST(WindowsFileNames, AReadOrEditSpelledWithATrailingDotOrStreamIsRefused) {
     fs::remove_all(dir);
 }
 
+TEST(WindowsFileNames, AStartupFileIsJudgedByTheNameWindowsOpens) {
+    const fs::path dir = freshDir("startup");
+    for (const std::string spelling : {".gitconfig", ".gitconfig.", ".bashrc ", ".bashrc::$DATA", "Profile.PS1. ",
+                                       ".profile:x", "notes.txt:extra", ".git./config", ".git::$INDEX_ALLOCATION/config"}) {
+        const std::string path = (dir / spelling).u8string();
+        EXPECT_NE(protectedWriteReason(path), "") << spelling;
+        const json r = FileIOTools::fileWrite().callback({{"path", path}, {"content", "x"}});
+        EXPECT_TRUE(r.contains("error")) << spelling << " was written: " << r.dump();
+        EXPECT_TRUE(fs::is_empty(dir)) << spelling << " created a file";
+    }
+    EXPECT_EQ(protectedWriteReason((dir / "notes.txt").u8string()), "");
+    EXPECT_EQ(protectedWriteReason((dir / "notes.txt.").u8string()), "");
+    fs::remove_all(dir);
+}
+
 TEST(WindowsFileNames, AnOrdinaryFileWithATrailingDotIsStillWritten) {
     const fs::path dir = freshDir("ordinary");
     const json r = FileIOTools::fileWrite().callback({{"path", (dir / "notes.txt.").string()}, {"content", "x"}});

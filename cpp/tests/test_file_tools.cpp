@@ -526,6 +526,29 @@ TEST_F(FileToolsTest, FileWriteAndEdit_AlwaysCoversTheFilesFolderOnlyWhereThatIs
 #endif
 }
 
+// The shell check and the file tools read one PATH: an entry means the same folder to both.
+TEST_F(FileToolsTest, AFolderOnPathIsFoundHoweverPathSpellsIt) {
+    const fs::path bin = fs::path(writeFile("bin/notes.txt", "n")).parent_path();
+    const fs::path work = fs::path(writeFile("work/notes.txt", "n")).parent_path();
+    testsupport::EnvGuard path("PATH");
+#ifdef _WIN32
+    path.set(";;\"" + bin.string() + "\";");
+    EXPECT_EQ(searchPathFolders(getEnvVar("PATH")), std::vector<std::string>{bin.string()});
+    EXPECT_TRUE(shadowsAProgram(work / "tool.bat", "\"" + fs::path(writeFile("bin/tool.exe", "")).parent_path().string() + "\"",
+                                ".EXE;.BAT"));
+#else
+    path.set(bin.string() + "::/usr/bin");
+    EXPECT_EQ(searchPathFolders(getEnvVar("PATH")), (std::vector<std::string>{bin.string(), "", "/usr/bin"}));
+    const fs::path before = fs::current_path();
+    fs::current_path(work);
+    const bool here = landsWhereCodeRuns(work / "tool");
+    fs::current_path(before);
+    EXPECT_TRUE(here) << "an empty entry is the working folder";
+#endif
+    EXPECT_TRUE(landsWhereCodeRuns(bin / "new.txt"));
+    EXPECT_FALSE(landsWhereCodeRuns(work / "sub" / "new.txt"));
+}
+
 // The check that rule runs on Windows, testable anywhere: every PATHEXT extension counts.
 TEST_F(FileToolsTest, AScriptNamedAfterAProgramOnPathShadowsIt) {
     const fs::path bin = fs::path(writeFile("bin/gaiatool.exe", "")).parent_path();
