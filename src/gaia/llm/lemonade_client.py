@@ -3508,6 +3508,24 @@ def npu_runtime_not_ready(backend: Dict[str, Any]) -> str:
     )
 
 
+#: Engines Lemonade installs on a model's first load unless GAIA installs them
+#: first. Installing before the pull means a refused install costs no download.
+PREINSTALLED_ENGINE_RECIPES = frozenset({"loom"})
+
+#: How long one engine install may take; it downloads a release from GitHub.
+ENGINE_BACKEND_INSTALL_TIMEOUT = 900  # seconds
+
+
+def engine_download_hint(recipe: str) -> str:
+    """What to do when Lemonade couldn't download its *recipe* engine."""
+    return (
+        f"Lemonade downloads its {recipe} engine from GitHub. Check that this PC "
+        "can reach github.com and try again later: GitHub limits how often one "
+        "network may ask, so a shared office, campus or CI network can be refused "
+        "for up to an hour."
+    )
+
+
 def optional_chat_models_that_fit(
     capacity: Any, listed: Optional[Iterable[str]] = None
 ) -> List[str]:
@@ -3734,7 +3752,9 @@ def ladder_verdict(
 
 
 def recommend_default_chat_model(
-    client: "LemonadeClient", judge_free_memory: bool = True
+    client: "LemonadeClient",
+    judge_free_memory: bool = True,
+    ruled_out: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, list, Any]:
     """Pick the default chat model this machine can run, from Lemonade's view of it.
 
@@ -3745,6 +3765,8 @@ def recommend_default_chat_model(
     the model every PC ran before this choice existed — with that as the
     reason, and ``capacity`` is None. ``judge_free_memory=False`` judges
     capacity alone, a pick that does not move as apps open and close.
+    ``ruled_out`` maps a model to why it can't be picked now, such as an
+    engine Lemonade couldn't install.
     """
     from gaia.llm.model_fit import (
         ModelFitError,
@@ -3763,6 +3785,9 @@ def recommend_default_chat_model(
     candidates, unsupported = [], []
     for model_id in DEFAULT_MODEL_LADDER:
         mr = find_model_requirement(model_id)
+        if model_id != floor and model_id in (ruled_out or {}):
+            unsupported.append((model_id, ruled_out[model_id]))
+            continue
         if model_id != floor:
             fits, reason = ladder_verdict(client, model_id, capacity, judge_free_memory)
             if not fits:
@@ -4726,12 +4751,20 @@ def _chosen_backend_hint(backend: Optional[str]) -> str:
     )
 
 
-def _untested_engine_hint(recipe: Optional[str]) -> str:
-    """Names an engine GAIA hasn't tested, appended to a failed load on it."""
+def _untested_engine_hint(
+    recipe: Optional[str], model_name: Optional[str] = None
+) -> str:
+    """Names an engine GAIA hasn't tested, appended to a failed load on it.
+
+    A model GAIA's evals cover is tested on its own engine (Qwen4 on Loom), so
+    its failure points at the engine's download instead.
+    """
     from gaia.llm.backend_support import TESTED_CHAT_RECIPES
 
     if not recipe or recipe.lower() in TESTED_CHAT_RECIPES or recipe == CLOUD_RECIPE:
         return ""
+    if any(_model_ids_match(m, model_name) for m in VERIFIED_MODELS):
+        return f" {engine_download_hint(recipe)}"
     return (
         f" This model runs on Lemonade's {recipe} backend, which GAIA hasn't "
         "tested (it is offered under Settings → Advanced → Model server → "
@@ -5024,6 +5057,10 @@ class ModelDownloadCancelledError(LemonadeClientError):
 
 class InsufficientDiskSpaceError(LemonadeClientError):
     """Raised when there's not enough disk space for model download."""
+
+
+class EngineBackendError(LemonadeClientError):
+    """Lemonade could not install the engine a model runs on, before its download."""
 
 
 class InsufficientMemoryError(LemonadeClientError):
@@ -9770,6 +9807,7 @@ class LemonadeClient:
             )
         self.log.info(f"Installing {model_name}")
         self.ensure_npu_backend(model_name)
+        self.ensure_engine_backend(model_name)
 
         model_name, registration = _pull_registration(
             model_name,
@@ -9899,6 +9937,69 @@ class LemonadeClient:
                 f"{model_name} can't download: {npu_runtime_not_ready(backend)}"
             )
 
+    def ensure_engine_backend(self, model_name: str) -> None:
+        """Install the engine *model_name* runs on, before its download.
+
+        Lemonade installs Loom only on a model's first load, after the download;
+        when GitHub refuses that install, the download was wasted. Installing it
+        first fails in seconds instead. Raises :class:`EngineBackendError` when
+        no backend for the engine ends up installed.
+        """
+        from gaia.llm.model_device import recipe_unavailable_reason
+
+        mr = find_model_requirement(model_name)
+        recipe = (mr.recipe or "").lower() if mr else ""
+        if recipe not in PREINSTALLED_ENGINE_RECIPES:
+            return
+        info = self.get_system_info()
+        reason = recipe_unavailable_reason(recipe, info)
+        if reason:
+            raise EngineBackendError(f"{model_name} can't download: {reason}.")
+        recipes = info.get("recipes") if isinstance(info, dict) else None
+        entry = recipes.get(recipe) if isinstance(recipes, dict) else None
+        backends = entry.get("backends") if isinstance(entry, dict) else None
+        backends = backends if isinstance(backends, dict) else {}
+        if any(
+            isinstance(b, dict) and b.get("state") == "installed"
+            for b in backends.values()
+        ):
+            return
+        name = next(
+            (
+                n
+                for n, b in backends.items()
+                if isinstance(b, dict) and b.get("state") in _BACKEND_FIXABLE_STATES
+            ),
+            None,
+        )
+        if name is None:
+            raise EngineBackendError(
+                f"{model_name} can't download: this Lemonade reports no {recipe} "
+                "backend it can install on this PC. Update Lemonade, or choose "
+                "another model."
+            )
+        spec = f"{recipe}:{name}"
+        try:
+            status = self.install_backend_current(
+                spec, timeout=ENGINE_BACKEND_INSTALL_TIMEOUT
+            )
+        except LemonadeClientError as e:
+            raise EngineBackendError(
+                f"Lemonade couldn't install its {recipe} engine ({spec}), which "
+                f"{model_name} runs on, so nothing was downloaded: {e}. "
+                f"{engine_download_hint(recipe)}"
+            ) from e
+        if status.get("state") != "installed":
+            detail = str(status.get("message") or "").strip().rstrip(".")
+            said = str(status.get("state") or "not reported") + (
+                f": {detail}" if detail else ""
+            )
+            raise EngineBackendError(
+                f"Lemonade's {recipe} engine ({spec}), which {model_name} runs on, "
+                f"isn't ready after installing it ({said}), so nothing was "
+                f"downloaded. {engine_download_hint(recipe)}"
+            )
+
     def get_recipe_status(self, recipe: str) -> Optional[Dict[str, Any]]:
         """Get the status of a specific recipe from system-info.
 
@@ -9978,6 +10079,7 @@ class LemonadeClient:
             )
         self.log.info(f"Installing {model_name} with streaming progress")
         self.ensure_npu_backend(model_name)
+        self.ensure_engine_backend(model_name)
 
         model_name, registration = _pull_registration(
             model_name,
@@ -11555,7 +11657,7 @@ class LemonadeClient:
                 ):
                     # Deterministic CLI arg rejection: lead with the flag hint, not GPU-crash advice.
                     engine_hint = _untested_engine_hint(
-                        recipe or self._known_recipe(model_name)
+                        recipe or self._known_recipe(model_name), model_name
                     )
                     message = (
                         f"Failed to load {model_name}: {original_error}."
@@ -11571,7 +11673,7 @@ class LemonadeClient:
                 if self._is_transient_load_error(e):
                     # Outlived any retries, so name the likely cause.
                     engine_hint = _untested_engine_hint(
-                        recipe or self._known_recipe(model_name)
+                        recipe or self._known_recipe(model_name), model_name
                     )
                     message = (
                         f"Failed to load {model_name}: {original_error}. "
@@ -11594,7 +11696,9 @@ class LemonadeClient:
                 engine_hint = (
                     ""
                     if isinstance(e, LemonadeAuthError)
-                    else _untested_engine_hint(recipe or self._known_recipe(model_name))
+                    else _untested_engine_hint(
+                        recipe or self._known_recipe(model_name), model_name
+                    )
                 )
                 if engine_hint and (
                     e.__class__ is LemonadeClientError

@@ -13,7 +13,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   writing about 1.6 times as fast, on a PC whose Lemonade (2026.50.10+) runs Loom and has
   ~49 GB to spare beside other apps, such as a 128 GB Strix Halo. Elsewhere
   the pick is unchanged, and it is never offered where Lemonade reports no
-  Loom backend.
+  Loom backend. Setup installs Loom's engine before the download; when
+  Lemonade can't install it, setup says so and uses `Qwen4-35B-A3B-GGUF`.
 - **`GET /health` reports `active_runs`.** The number of turns running or
   waiting on an answer, so GAIA's background service never restarts the agent
   on another program in the middle of someone's answer.
