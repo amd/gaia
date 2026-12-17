@@ -31,6 +31,7 @@
 #include "delegation.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "path_utils.h"
 #include "wire_util.h"
 
 namespace fs = std::filesystem;
@@ -168,7 +169,7 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
 bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots) {
     if (tool != "file_write" && tool != "file_edit") return false;
     if (!args.is_object() || !args.contains("path") || !args["path"].is_string()) return false;
-    return editIsInside(args["path"].get<std::string>(), roots);
+    return editIsInside(paths::expandUser(args["path"].get<std::string>()), roots);
 }
 
 const std::vector<std::string>& StdioServer::eventTypes() {

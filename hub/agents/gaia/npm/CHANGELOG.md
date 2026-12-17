@@ -52,6 +52,11 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Fixed
 
+- **A chat that opens a page in the live browser can click on it.** On a local model
+  the agent could be given the tool that opens a page but not the ones that click and
+  type, so it said it had no way to press a button. They now come together. A page read
+  in the browser is also no longer fetched a second time, which replaced a good answer
+  with a refusal on a local address.
 - **gaiacpp gives a hosted model its provider's context window.** A cloud model
   (`fireworks.…`, `amd.…`, or one Lemonade routes to a provider) now runs at the
   window Lemonade's catalogue lists for it, so a 200K model gets 200K and a 32K

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/process.h"
+#include "gaia/types.h"
 #include "gaia/utf8.h"
 
 #include <algorithm>
@@ -57,6 +58,7 @@ extern char** environ;
 #   endif
 #endif
 
+#include "path_utils.h"
 #include "pipe_write.h"
 #include "process_tree.h"
 #include "win_utf8.h"
@@ -1170,6 +1172,9 @@ struct ShellSession::Impl {
     /// and measured against the process's own environment every command would
     /// seem to have changed those variables.
     bool baselineFromShell = false;
+    /// HOME the session gives a POSIX shell on Windows when none is set, so ~ means the same folder
+    /// to the shell and to the command check. Empty when HOME was set or a cmd.exe script runs.
+    std::string seededHome;
 
     /// Generate the per-command script that restores state, invokes the
     /// command file, and reports the resulting cwd + environment to
@@ -1198,6 +1203,10 @@ struct ShellSession::Impl {
                  "    awk 'BEGIN { for (k in ENVIRON) printf \"%s=%s%c\", k, ENVIRON[k], 0 }'\n"
                  "  fi\n"
                  "}\n";
+            // Given to the shell, so `~` is the folder judgeShellCommand checked. PWD is the shell's own spelling of it.
+            if (const std::string home = shellHomeFallback(); !home.empty()) {
+                s << "export HOME=" << posixQuote(home) << "; cd \"$HOME\" 2>/dev/null && HOME=$PWD && cd \"$OLDPWD\"\n";
+            }
             s << "cd " << posixQuote(genericPath(cwd)) << " || exit 127\n";
             if (!baselineFile.empty()) {
                 s << "__gaia_env > " << posixQuote(genericPath(baselineFile)) << " 2>/dev/null\n";
@@ -1308,6 +1317,9 @@ struct ShellSession::Impl {
                 overrides[kv.first] = kv.second;
             }
         }
+        // Kept even when the shell's own pick matches: the command check reads HOME from overrides.
+        const auto home = captured.find("HOME");
+        if (!seededHome.empty() && home != captured.end()) overrides["HOME"] = home->second;
         for (const auto& kv : baselineEnv) {
             if (volatileEnvNames().count(kv.first)) continue;
             if (captured.find(kv.first) == captured.end()) {
@@ -1338,6 +1350,14 @@ ShellSession::ShellSession(const std::string& startCwd, const std::string& shell
     // Bash / MSYS / WSL); otherwise commands run as a cmd.exe batch script.
     impl_->shell = shell;
     impl_->posixScript = !shell.empty();
+    // Git Bash works out its own HOME when none is set; the session names it so the check can follow ~.
+    if (impl_->posixScript && !paths::isSet("HOME")) {
+        const std::string home = paths::homeDir();
+        if (!home.empty()) {
+            impl_->seededHome = genericPath(home);
+            impl_->overrides["HOME"] = impl_->seededHome;
+        }
+    }
 #else
     impl_->shell = shell.empty() ? std::string("/bin/sh") : shell;
     impl_->posixScript = true;
@@ -1584,9 +1604,23 @@ void ShellSession::reset() {
     impl_->cwd = impl_->startCwd;
     impl_->overrides.clear();
     impl_->unset.clear();
+    if (!impl_->seededHome.empty()) impl_->overrides["HOME"] = impl_->seededHome;
 }
 
 #ifdef _WIN32
+std::string shellHomeFallback() {
+    if (!getEnvVar("HOME").empty()) return "";
+    const std::string drive = getEnvVar("HOMEDRIVE");
+    const std::string path = getEnvVar("HOMEPATH");
+    for (const std::string& home : {drive.empty() || path.empty() ? std::string() : drive + path,
+                                    getEnvVar("USERPROFILE")}) {
+        std::error_code ec;
+        const sfs::path folder = sfs::u8path(home);
+        if (!home.empty() && folder.is_absolute() && sfs::is_directory(folder, ec)) return folder.generic_u8string();
+    }
+    return "";
+}
+
 std::string findProgramOnPath(const std::string& program) {
     const std::vector<std::string> all = findProgramsOnPath(program);
     return all.empty() ? std::string() : all.front();
@@ -1637,6 +1671,7 @@ std::string systemProgramPath(const std::string& relative) {
     return (std::filesystem::path(std::wstring(systemDir, len)) / widen(relative)).u8string();
 }
 #else
+std::string shellHomeFallback() { return ""; }
 std::string findProgramOnPath(const std::string&) { return ""; }
 std::vector<std::string> findProgramsOnPath(const std::string&) { return {}; }
 std::string systemProgramPath(const std::string&) { return ""; }

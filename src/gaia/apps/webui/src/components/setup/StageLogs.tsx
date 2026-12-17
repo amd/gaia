@@ -7,6 +7,7 @@ import { useT } from '../../i18n/useT';
 import type { SetupLogStage, SetupRunStatus } from '../../types';
 import { TroubleshootingReport, type ReportClasses } from '../TroubleshootingReport';
 import { FollowLog } from './FollowLog';
+import { CopyButton } from './CopyButton';
 
 const STAGES: SetupLogStage[] = ['check', 'download', 'test'];
 
@@ -68,9 +69,12 @@ export function StageLogs({ run, before = {}, failed = false }: { run: SetupRunS
                         const shown = open.has(stage);
                         return (
                             <div key={stage} className="setup-log">
-                                <button type="button" className="setup-log-toggle" onClick={() => toggle(stage)} aria-expanded={shown}>
-                                    <ChevronRight size={13} className={shown ? 'is-open' : ''} aria-hidden="true" /> {t(`setup.logs.${stage}`)}
-                                </button>
+                                <div className="setup-log-head">
+                                    <button type="button" className="setup-log-toggle" onClick={() => toggle(stage)} aria-expanded={shown}>
+                                        <ChevronRight size={13} className={shown ? 'is-open' : ''} aria-hidden="true" /> {t(`setup.logs.${stage}`)}
+                                    </button>
+                                    {shown && <CopyButton text={() => lines.join('\n')} label={t('setup.logs.copy')} />}
+                                </div>
                                 {shown && <FollowLog lines={lines} className="setup-log-pre" />}
                             </div>
                         );

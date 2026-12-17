@@ -62,7 +62,11 @@ def list_skills() -> Dict[str, Any]:
     """Installed skills, and any folder that failed to parse."""
     from gaia.skills.errors import SkillError
     from gaia.skills.listing import skills_listing_for_agent
+    from gaia.ui._chat_helpers import _native_flagship_chosen
 
+    # The Python package may be installed beside gaiacpp; only the running agent's list is true.
+    if _native_flagship_chosen():
+        return _skills_from_agent()
     try:
         from gaiapy.agent import ENGINEERING_SKILL, GaiaAgent
     except ImportError:
@@ -311,7 +315,10 @@ def _preference_schema(name: str) -> Any:
     from gaia.skills.errors import SkillError
     from gaia.skills.manager import SkillManager
     from gaia.skills.preferences import load_schema
+    from gaia.ui._chat_helpers import _native_flagship_chosen
 
+    if _native_flagship_chosen():
+        return _preference_schema_beside_the_agent_binary(name)
     try:
         from gaiapy.agent import GaiaAgent
     except ImportError:

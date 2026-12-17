@@ -992,7 +992,7 @@ for (const locale of ['en', 'ar']) {
             await shot(page, `${hash ? 'chat' : 'new-chat'}-agent-menu-${width}-${locale}`);
             if (width > 480) expect(await audit(page)).toEqual([]);
             await menu.getByRole('button', { name: locale === 'ar' ? 'إعدادات الوكيل…' : 'Agent settings…' }).click();
-            await expect(page.locator('.settings-pane-title')).toHaveText(locale === 'ar' ? /الوكيل والنموذج/ : /^Agent & model$/);
+            await expect(page.locator('.settings-pane-title')).toHaveText(locale === 'ar' ? /^\u2067?الوكيل/ : /^Agent$/);
         });
     }
 }
@@ -4766,9 +4766,11 @@ interface ModelPageOptions {
     fireworks?: Record<string, unknown>;
     localOnly?: boolean;
     agent?: AgentProgramsAnswers;
+    /** Settings › Agent (the agent, the model in use, its context and thinking) or Model provider. */
+    section?: 'agent' | 'model';
 }
 
-async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, status, theme = 'light', fireworks, localOnly = false, agent }: ModelPageOptions = {}): Promise<void> {
+async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, status, theme = 'light', fireworks, localOnly = false, agent, section = 'model' }: ModelPageOptions = {}): Promise<void> {
     await open(page, '', locale, async (p) => {
         await withModelPage(p, models, SETUP_PLAN, status, fireworks, localOnly);
         if (agent) await withAgentPrograms(p, agent);
@@ -4776,8 +4778,8 @@ async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, 
     const sidebar = page.getByRole('button', { name: /Open sidebar/ });
     if (await sidebar.isVisible()) await sidebar.click();
     await page.getByRole('button', { name: /Settings/ }).first().click();
-    await page.getByRole('dialog').locator('[data-section="model"]').click();
-    await expect(page.locator('.model-in-use-name')).toBeVisible();
+    await page.getByRole('dialog').locator(`[data-section="${section}"]`).click();
+    await expect(page.locator(section === 'agent' ? '.model-in-use-name' : '.run-mode-card').first()).toBeVisible();
 }
 
 const scrollPane = (page: Page, to: 'top' | 'bottom') =>
@@ -4789,7 +4791,7 @@ for (const locale of ['ar', 'en']) {
     test.describe(`settings model page (${locale})`, () => {
         // A terminal session put the GAIA agent on gaiacpp while gaiapy is saved: the card says which answers.
         test('the agent choice while the other program answers', async ({ page }) => {
-            await openModelPage(page, locale, { agent: { running: 'gaiacpp' } });
+            await openModelPage(page, locale, { agent: { running: 'gaiacpp' }, section: 'agent' });
             const agent = page.locator('.agent-choice');
             const note = agent.locator('.agent-choice-why[role="status"]');
             await expect(note).toBeVisible();
@@ -4807,7 +4809,7 @@ for (const locale of ['ar', 'en']) {
             for (const expanded of [false, true]) {
                 const state = `${noGaiacpp ? 'unavailable-' : ''}${expanded ? 'expanded' : 'collapsed'}`;
                 test(`the agent choice (${state})`, async ({ page }) => {
-                    await openModelPage(page, locale, noGaiacpp ? { agent: { gaiacpp: 'unavailable' } } : {});
+                    await openModelPage(page, locale, { ...(noGaiacpp ? { agent: { gaiacpp: 'unavailable' as const } } : {}), section: 'agent' });
                     const agent = page.locator('.agent-choice');
                     await expect(agent.locator('[role="radio"]')).toHaveCount(2);
                     await expect(agent.locator('.agent-choice-off')).toHaveCount(noGaiacpp ? 1 : 0);
@@ -4842,8 +4844,7 @@ for (const locale of ['ar', 'en']) {
                         expect(await name.evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
                     }
                     await expectSnugTags(agent);
-                    // The section is named for both: the nav and the pane's title.
-                    await expect(page.locator('.settings-pane-title')).toHaveText(locale === 'ar' ? /الوكيل والنموذج/ : /^Agent & model$/);
+                    await expect(page.locator('.settings-pane-title')).toHaveText(locale === 'ar' ? /^\u2067?الوكيل/ : /^Agent$/);
                     await shot(page, `model-${locale}-agent-${state}`);
                     expect(await audit(page)).toEqual([]);
                 });
@@ -4851,7 +4852,7 @@ for (const locale of ['ar', 'en']) {
         }
 
         test('gaiacpp not on this PC: a Download button on its row, and Download shows a bar', async ({ page }) => {
-            await openModelPage(page, locale, { agent: { gaiacpp: 'downloadable', poll: AGENT_DOWNLOADING } });
+            await openModelPage(page, locale, { agent: { gaiacpp: 'downloadable', poll: AGENT_DOWNLOADING }, section: 'agent' });
             const agent = page.locator('.agent-choice');
             const button = agent.locator('.agent-choice-download');
             await expect(button).toBeVisible();
@@ -4879,7 +4880,7 @@ for (const locale of ['ar', 'en']) {
         });
 
         test('a gaiacpp from another GAIA release is marked out of date, with Update on its row', async ({ page }) => {
-            await openModelPage(page, locale, { agent: { gaiacpp: 'outdated', poll: AGENT_DOWNLOADING } });
+            await openModelPage(page, locale, { agent: { gaiacpp: 'outdated', poll: AGENT_DOWNLOADING }, section: 'agent' });
             const agent = page.locator('.agent-choice');
             const row = agentRow(agent, 'gaiacpp');
             // Still pickable: an older copy is flagged, not blocked.
@@ -4915,7 +4916,7 @@ for (const locale of ['ar', 'en']) {
         });
 
         test('a failed gaiacpp download says so in the card, with Retry', async ({ page }) => {
-            await openModelPage(page, locale, { agent: { gaiacpp: 'downloadable', download: AGENT_DOWNLOADING, poll: AGENT_DOWNLOAD_FAILED } });
+            await openModelPage(page, locale, { agent: { gaiacpp: 'downloadable', download: AGENT_DOWNLOADING, poll: AGENT_DOWNLOAD_FAILED }, section: 'agent' });
             const failed = page.locator('.agent-choice .dl-fail');
             await expect(failed).toBeVisible();
             await expect(failed.getByRole('button')).toBeVisible();
@@ -4924,14 +4925,13 @@ for (const locale of ['ar', 'en']) {
             expect(await audit(page)).toEqual([]);
         });
 
-        test('the model in use and its controls sit above the list', async ({ page }) => {
-            await openModelPage(page, locale);
+        test('Settings › Agent shows the model in use with its context and thinking controls in view', async ({ page }) => {
+            await openModelPage(page, locale, { section: 'agent' });
             await expect(page.locator('#ctx-size')).toBeVisible();
             await expect(page.locator('#thinking-level')).toBeVisible();
             const pane = await page.locator('.settings-scroll').boundingBox();
             const context = await page.locator('#ctx-size').boundingBox();
             expect(context!.y + context!.height).toBeLessThan(pane!.y + pane!.height);
-            await expect(page.locator('.settings-disclosure', { hasText: /Available to download/ }).locator('.model-row').first()).toBeHidden();
             await shot(page, `model-${locale}-top`);
             expect(await audit(page)).toEqual([]);
         });
@@ -5006,12 +5006,11 @@ for (const locale of ['ar', 'en']) {
             expect(await audit(page)).toEqual([]);
         });
 
-        test('cloud tab keeps the local model in use on screen', async ({ page }) => {
+        test('the cloud tab lists its models under the run modes, Local still in use', async ({ page }) => {
             await openModelPage(page, locale);
-            await expect(page.locator('.model-in-use .is-device')).toHaveText('GPU');
             await page.getByRole('radio', { name: /Fireworks AI/ }).click();
             await expect(page.locator('.settings-card .model-row').first()).toBeVisible();
-            await expect(page.locator('.model-in-use .is-device')).toHaveText('GPU');
+            await expect(page.locator('.run-mode-card').first()).toHaveClass(/is-active/);
             await shot(page, `model-${locale}-cloud`);
             expect(await audit(page)).toEqual([]);
         });
@@ -5726,7 +5725,7 @@ for (const locale of ['en', 'ar']) {
         await open(page, '', locale, (p) => withModelPage(p, MODEL_LIST, null, undefined, { models_discovered: false, key_source: null, key_hint: null }));
         await modeChip(page).click();
         const menu = page.getByRole('dialog');
-        await expect(menu.getByRole('option').nth(1)).toContainText('Fireworks AI');
+        await expect(menu.getByRole('option').nth(1)).toContainText(locale === 'ar' ? 'غير متصل' : 'Not connected');
         await menu.getByRole('option').nth(1).click();
         await expect(menu.locator('.run-mode-models').getByRole('option')).toHaveCount(1);
         await shot(page, `run-mode-menu-no-key-${locale}`);
@@ -5747,7 +5746,56 @@ for (const locale of ['en', 'ar']) {
     });
 }
 
-/** Settings › Run mode, opened from the run-mode menu's Customize (the way in at every width). */
+/** The AMD LLM Gateway reachable beside a Fireworks key: the menu's three choices. */
+async function withGatewayReachable(page: Page): Promise<void> {
+    await withModelPage(page, MODEL_LIST, null);
+    await page.route('**/api/providers', (route) => route.fulfill({
+        json: {
+            providers: [
+                { id: 'local', name: 'Local', remote: false, privacy_notice: 'Runs on this PC. Nothing leaves your machine.' },
+                { id: 'amd', name: 'AMD LLM Gateway', remote: true, models_discovered: true, key_source: 'stored', key_hint: 'c3d4', network: { reachable: true }, privacy_notice: 'Chat history is sent to the AMD LLM Gateway.' },
+                { id: 'fireworks', name: 'Fireworks AI', remote: true, models_discovered: true, key_source: 'stored', key_hint: 'a1b2', env_var: 'FIREWORKS_API_KEY', privacy_notice: 'Chat history is sent to Fireworks AI.' },
+            ],
+        },
+    }));
+    await page.route('**/api/providers/amd/models', (route) => route.fulfill({
+        json: { provider: 'amd', models: [{ id: 'amd.DeepSeek-V4.1-Flash', context_length: 131072, downloaded: true, labels: [], rank: 1, note: null, evidence: null, price: null }] },
+    }));
+    const view = runModes('local') as { active: string; modes: Array<Record<string, unknown>> };
+    const gateway = {
+        id: 'gateway', active: false, capabilities: (view.modes[1] as { capabilities: unknown }).capabilities,
+        chat: { model: 'amd.DeepSeek-V4.1-Flash', display_name: 'DeepSeek-V4.1-Flash', provider: 'amd', provider_name: 'AMD LLM Gateway', default_model: 'amd.DeepSeek-V4.1-Flash', default_display_name: 'DeepSeek-V4.1-Flash', customized: false },
+    };
+    await page.route('**/api/run-modes', (route) => route.fulfill({ json: { ...view, modes: [view.modes[0], gateway, view.modes[1]] } }));
+}
+
+for (const locale of ['en', 'ar']) {
+    test(`the run-mode menu offers Local, the AMD LLM Gateway and Cloud, each with its own models (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withGatewayReachable);
+        await modeChip(page).click();
+        const menu = page.getByRole('dialog');
+        await expect(menu.getByRole('option')).toHaveCount(3);
+        if (locale === 'en') {
+            await expect(menu.getByRole('option').nth(0)).toContainText('On this PC');
+            await expect(menu.getByRole('option').nth(1)).toContainText('AMD LLM Gateway');
+            await expect(menu.getByRole('option').nth(1)).toContainText("AMD's network");
+            await expect(menu.getByRole('option').nth(2)).toContainText('Third-party providers');
+        }
+        await shot(page, `run-mode-menu-gateway-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        // The gateway's model sits under its own choice, and Cloud lists none of its models.
+        const modelRows = (name: RegExp) => menu.locator('[role="option"]:not([data-row^="mode:"])', { hasText: name });
+        await menu.locator('.run-mode-expand').nth(1).click();
+        await expect(modelRows(/DeepSeek-V4\.1-Flash/)).toHaveCount(1);
+        await menu.locator('.run-mode-expand').nth(2).click();
+        await expect(modelRows(/glm-5p3-flash/).first()).toBeVisible();
+        await expect(modelRows(/DeepSeek-V4\.1-Flash/)).toHaveCount(1);
+        await shot(page, `run-mode-menu-gateway-open-${locale}`);
+        expect((await audit(page)).filter((p) => !p.startsWith('popover opens scrolled'))).toEqual([]);
+    });
+}
+
+/** Settings › Model provider's run-mode cards, opened from the run-mode menu's Customize (the way in at every width). */
 async function openRunModes(page: Page, locale: string, before: (page: Page) => Promise<void>, theme: 'light' | 'dark' = 'light'): Promise<void> {
     await open(page, '', locale, before, theme);
     await modeChip(page).click();
@@ -6537,7 +6585,7 @@ for (const locale of ['ar', 'en']) {
         if (await sidebar.isVisible()) await sidebar.click();
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await page.getByRole('dialog').locator('[data-section="model"]').click();
-        await expect(page.locator('.model-in-use-name')).toBeVisible();
+        await expect(page.locator('.run-mode-card').first()).toBeVisible();
         await expect(page.getByText(/downloaded yet/)).toHaveCount(0);
         await shot(page, `model-${locale}-cloud-from-lemonade-list`);
         expect(await audit(page)).toEqual([]);
@@ -7126,9 +7174,10 @@ for (const locale of ['ar', 'en']) {
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await page.getByRole('dialog').locator('[data-section="model"]').click();
-        await expect(page.locator('.settings-notice')).toHaveCount(1);
+        const notice = page.locator('.settings-notice:not(.run-mode-card .settings-notice)');
+        await expect(notice).toHaveCount(1);
         await expect(page.getByText('HTTPConnectionPool')).toBeHidden();
-        await expect(page.locator('.settings-notice .btn-secondary')).toBeVisible();
+        await expect(notice.locator('.btn-secondary')).toBeVisible();
         await shot(page, `model-${locale}-server-down`);
         expect(await audit(page)).toEqual([]);
     });
@@ -8487,7 +8536,7 @@ test.describe('labels once left in English are in Arabic', () => {
         expect(aria.split('Engineering workflows').length - 1).toBeLessThanOrEqual(1);
     });
 
-    test("the AMD gateway's offline tooltip", async ({ page }) => {
+    test("the AMD gateway is left out of Settings off the network", async ({ page }) => {
         await open(page, '', 'ar', async (p) => {
             await withModelPage(p, MODEL_LIST, SETUP_PLAN);
             await p.route(/\/api\/providers(\?|$)/, (route) => route.fulfill({ json: { providers: [
@@ -8497,7 +8546,8 @@ test.describe('labels once left in English are in Arabic', () => {
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await page.getByRole('dialog').locator('[data-section="model"]').click();
-        await expect(page.getByRole('radio', { name: /AMD/ })).toHaveAttribute('title', arabicText);
+        await expect(page.getByRole('radio').first()).toBeVisible();
+        await expect(page.getByRole('radio', { name: /AMD/ })).toHaveCount(0);
     });
 
     test("a memory's context and source in the Advanced table", async ({ page }) => {

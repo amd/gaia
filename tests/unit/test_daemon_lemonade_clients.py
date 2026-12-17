@@ -13,7 +13,11 @@ from unittest import mock
 
 import pytest
 
-from gaia.daemon.lemonade import EmbeddedLemonadeOwner, LemonadeActivity
+from gaia.daemon.lemonade import (
+    EmbeddedLemonadeOwner,
+    LemonadeActivity,
+    activity_from_health,
+)
 from gaia.daemon.lemonade_clients import ClientRejected, LemonadeClients
 from gaia.llm.lemonade_embedded import EmbeddedLemonadeError, EmbeddedStatus
 
@@ -1464,3 +1468,123 @@ class TestLeases:
         clients.sweep()
         assert len(clients.snapshot()["clients"]) == 1
         assert lemonade.unloaded == 0
+
+
+class TestDoneWithMedia:
+    """Rule 4: a voice or picture model does not stay for the whole session."""
+
+    IDLE = 5 * 60.0
+
+    @pytest.fixture
+    def server(self, world):
+        """``/health`` as Lemonade 2026.50 reports it, by model name."""
+        loaded = {}
+
+        def use(name, kind, **extra):
+            loaded[name] = {
+                "model_name": name,
+                "type": kind,
+                "last_use": int(world.now * 1000),
+                **extra,
+            }
+            self._read(world, loaded)
+
+        def unload_model(name, still_wanted):
+            if not still_wanted():
+                return False
+            del loaded[name]
+            self._read(world, loaded)
+            return True
+
+        world.owner.unload_model.side_effect = unload_model
+        use.loaded = loaded
+        return use
+
+    @staticmethod
+    def _read(world, loaded):
+        newest = max(loaded.values(), key=lambda m: m["last_use"], default={})
+        world.activity = activity_from_health(
+            {
+                "model_loaded": newest.get("model_name"),
+                "all_models_loaded": list(loaded.values()),
+            }
+        )
+
+    @staticmethod
+    def _pass(world, clients, seconds):
+        for _ in range(int(seconds // 5)):
+            world.now += 5
+            for c in clients.snapshot()["clients"]:
+                clients.register(c["kind"], c["pids"], c["name"], c["client_id"])
+            clients.sweep()
+
+    def _open(self, world, hidden=False):
+        clients = world.clients()
+        clients.register("app", [world.spawn(10)], "agent-ui", hidden=hidden)
+        return clients
+
+    def test_unused_media_models_go_while_the_window_is_open(self, world, server):
+        clients = self._open(world)
+        server("Qwen4", "llm")
+        server("embed", "embedding")
+        for name, kind in [
+            ("kokoro-v1", "tts"),
+            ("Whisper", "transcription"),
+            ("SDXL-Turbo", "image"),
+            ("music", "audio-generation"),
+        ]:
+            server(name, kind)
+        self._pass(world, clients, self.IDLE - 30)
+        assert len(server.loaded) == 6, "unloaded too soon"
+        self._pass(world, clients, 90)
+        assert set(server.loaded) == {"Qwen4", "embed"}
+        world.owner.unload_models.assert_not_called()
+
+    def test_each_use_restarts_that_models_wait(self, world, server):
+        clients = self._open(world)
+        server("kokoro-v1", "tts")
+        server("SDXL-Turbo", "image")
+        for _ in range(4):
+            self._pass(world, clients, self.IDLE - 60)
+            server("kokoro-v1", "tts")
+        assert set(server.loaded) == {"kokoro-v1"}
+
+    @pytest.mark.parametrize("held", [{"is_busy": True}, {"pinned": True}])
+    def test_a_model_at_work_or_pinned_stays(self, world, server, held):
+        clients = self._open(world)
+        server("Whisper", "transcription", **held)
+        self._pass(world, clients, 4 * self.IDLE)
+        assert set(server.loaded) == {"Whisper"}
+
+    def test_a_request_landing_mid_decision_wins(self, world, server):
+        clients = self._open(world)
+        server("SDXL-Turbo", "image")
+        unload = world.owner.unload_model.side_effect
+
+        def late(name, still_wanted):
+            server("SDXL-Turbo", "image")
+            return unload(name, still_wanted)
+
+        world.owner.unload_model.side_effect = late
+        self._pass(world, clients, self.IDLE + 60)
+        assert world.owner.unload_model.call_count == 1
+        assert set(server.loaded) == {"SDXL-Turbo"}
+
+    def test_a_refused_unload_is_not_retried_on_every_check(self, world, server):
+        clients = self._open(world)
+        server("SDXL-Turbo", "image")
+        world.owner.unload_model.side_effect = EmbeddedLemonadeError("refused")
+        self._pass(world, clients, self.IDLE + 120)
+        assert world.owner.unload_model.call_count == 1
+
+    def test_it_does_not_put_off_unloading_a_hidden_apps_chat_model(
+        self, world, server
+    ):
+        clients = self._open(world, hidden=True)
+        server("Qwen4", "llm")
+        server("SDXL-Turbo", "image")
+        self._pass(world, clients, world.hidden_idle - 30)
+        assert set(server.loaded) == {"Qwen4"}
+        world.owner.unload_models.assert_not_called()
+        self._pass(world, clients, 90)
+        world.owner.unload_models.assert_called_once()

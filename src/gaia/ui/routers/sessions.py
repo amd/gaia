@@ -569,11 +569,13 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
     gone, so a failure is logged, not raised: the sidecar still closes the
     session once it idles out.
     """
+    import requests
+
     from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 
     from ..sidecar import daemon_client
     from ..sidecar.profiles import end_session_supported, profile_for
-    from ..sidecar.proxy import SidecarTimeoutError
+    from ..sidecar.proxy import END_SESSION_TIMEOUT, SidecarTimeoutError
 
     profile = profile_for(agent_type)
     if profile is None or profile.min_end_session_api_version is None:
@@ -581,9 +583,16 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
     agent = profile.display_name
     try:
         handle = daemon_client.running_handle(profile.agent_id)
-        if handle is None or not end_session_supported(profile, handle.api_version):
+        if handle is None:
             return
-        handle.proxy().end_session(session_id)
+        proxy = handle.proxy(timeout=END_SESSION_TIMEOUT)
+        # gaiacpp's contract version is older than the route, so it lists it apart.
+        if not (
+            end_session_supported(profile, handle.api_version)
+            or proxy.capabilities().get("end_session") is True
+        ):
+            return
+        proxy.end_session(session_id)
     except SidecarHTTPError as e:
         if e.status_code == 404:  # the sidecar never had this chat
             return
@@ -597,7 +606,7 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
             _log_unended(logger.error, session_id, agent, "the agent refused", e)
     except SidecarTimeoutError as e:
         _log_unended(logger.warning, session_id, agent, "it did not answer", e)
-    except SidecarError as e:
+    except (SidecarError, requests.exceptions.RequestException) as e:
         _log_unended(logger.error, session_id, agent, "the call failed", e)
 
 

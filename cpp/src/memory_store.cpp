@@ -375,6 +375,18 @@ std::string insertKnowledge(Database& db, const std::string& category, const std
     return id;
 }
 
+// Writes a row's search entry again after its text or domain changed.
+void refreshSearchEntry(Database& db, const std::string& id) {
+    db.prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
+        .bindAll(id)
+        .execute();
+    db.prepare(
+          "INSERT INTO knowledge_fts (rowid, content, domain, category) "
+          "SELECT rowid, content, COALESCE(domain, ''), category FROM knowledge WHERE id = ?")
+        .bindAll(id)
+        .execute();
+}
+
 void ensureSchema(Database& db) {
     if (db.tableExists("schema_version")) {
         auto v = db.prepare("SELECT MAX(version) FROM schema_version");
@@ -619,10 +631,16 @@ std::string MemoryStore::remember(const std::string& rawContent, const std::stri
         if (dup.step()) existing = dup.columnText(0);
     }
     if (!existing.empty()) {
-        auto up = db_->prepare("UPDATE knowledge SET updated_at = ?, due_at = COALESCE(?, due_at) WHERE id = ?");
+        // As the Python store does: said again as private it becomes private, and never the reverse.
+        auto up = db_->prepare(
+            "UPDATE knowledge SET updated_at = ?, due_at = COALESCE(?, due_at), domain = COALESCE(?, domain), "
+            "entity = COALESCE(?, entity), sensitive = MAX(COALESCE(sensitive, 0), ?) WHERE id = ?");
         up.bindText(1, now);
         bindTextOrNull(up, 2, dueAt);
-        up.bindText(3, existing).execute();
+        bindTextOrNull(up, 3, domain);
+        bindTextOrNull(up, 4, entity);
+        up.bindInt64(5, sensitive ? 1 : 0).bindText(6, existing).execute();
+        refreshSearchEntry(*db_, existing);
         txn.commit();
         return existing;
     }
@@ -826,14 +844,7 @@ bool MemoryStore::update(const std::string& id, const std::string& rawContent) {
     db_->prepare("UPDATE knowledge SET content = ?, updated_at = ?, embedding = NULL WHERE id = ?")
         .bindAll(content, nowIso(), id)
         .execute();
-    db_->prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
-        .bindAll(id)
-        .execute();
-    db_->prepare(
-           "INSERT INTO knowledge_fts (rowid, content, domain, category) "
-           "SELECT rowid, content, COALESCE(domain, ''), category FROM knowledge WHERE id = ?")
-        .bindAll(id)
-        .execute();
+    refreshSearchEntry(*db_, id);
     txn.commit();
     return true;
 }
@@ -1220,15 +1231,27 @@ bool sentenceAsks(const std::string& sentence, const std::regex& verb) {
     return false;
 }
 
+// The sentences of a text: what stands before a run of `.`, `!` or `?`, with that run, or before a newline.
+// A plain scan: std::regex recurses per character, and one long line overflows the stack.
+std::vector<std::string> sentencesOf(const std::string& text) {
+    std::vector<std::string> out;
+    for (std::size_t from = 0; (from = text.find_first_not_of(".!?\n", from)) != std::string::npos;) {
+        std::size_t to = (std::min)(text.find_first_of(".!?\n", from), text.size());
+        to = (std::min)(text.find_first_not_of(".!?", to), text.size());
+        out.push_back(text.substr(from, to - from));
+        from = to;
+    }
+    return out;
+}
+
 bool messageAsks(std::string text, const std::regex& verb) {
     for (const char* curly : {"\xE2\x80\x99", "\xE2\x80\x98"}) {
         for (auto at = text.find(curly); at != std::string::npos; at = text.find(curly, at + 1)) {
             text.replace(at, 3, "'");
         }
     }
-    static const std::regex sentenceRe(R"([^.!?\n]+[.!?]*)");
-    for (auto it = std::sregex_iterator(text.begin(), text.end(), sentenceRe); it != std::sregex_iterator(); ++it) {
-        if (sentenceAsks(it->str(), verb)) return true;
+    for (const std::string& sentence : sentencesOf(text)) {
+        if (sentenceAsks(sentence, verb)) return true;
     }
     return false;
 }
@@ -1349,16 +1372,16 @@ std::string userStatements(const std::string& text) {
                                                   "who's", "whom", "whose", "which", "why", "how", "how's"};
     static const std::set<std::string> firstPerson = {"i", "i'm", "im", "i've", "i'd", "i'll", "me", "my",
                                                       "mine", "myself"};
-    static const std::regex sentenceRe(R"([^.?!\n]+[.?!]*)");
-    static const std::regex wordRe(R"([a-z']+)");
     std::string kept;
-    for (auto it = std::sregex_iterator(text.begin(), text.end(), sentenceRe); it != std::sregex_iterator(); ++it) {
-        std::string sentence = it->str();
+    for (const std::string& sentence : sentencesOf(text)) {
         std::string low = sentence;
         low = gaia::detail::lowerAscii(std::move(low));
         std::vector<std::string> words;
-        for (auto w = std::sregex_iterator(low.begin(), low.end(), wordRe); w != std::sregex_iterator(); ++w) {
-            words.push_back(w->str());
+        static const char* const kWordChars = "abcdefghijklmnopqrstuvwxyz'";
+        for (std::size_t from = 0; (from = low.find_first_of(kWordChars, from)) != std::string::npos;) {
+            const std::size_t to = (std::min)(low.find_first_not_of(kWordChars, from), low.size());
+            words.push_back(low.substr(from, to - from));
+            from = to;
         }
         const auto end = sentence.find_last_not_of(" \t\r");
         bool personal = false;

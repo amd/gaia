@@ -99,7 +99,7 @@ twice as fast, with Lemonade 2026.50.10 or later. Qwen4 needs Lemonade 2026.50.3
 llama.cpp loads it. It must also fit the memory free when setup
 runs (about 41 GB at its smallest window): on a 64 GB Mac with other apps holding
 memory, setup picks Gemma and says how much Qwen4 needs and how much is free.
-GAIA keeps that pick; to use Qwen4 later, close those apps and choose it in **Settings → Agent & model**. GAIA runs Qwen4 with thinking on, so each step
+GAIA keeps that pick; to use Qwen4 later, close those apps and choose it in **Settings → Model provider**. GAIA runs Qwen4 with thinking on, so each step
 reasons before it answers or calls a tool. Qwen4 replaced Qwen3.6 35B A3B: a PC that
 setup put on Qwen3.6 moves to Qwen4 on its next `gaia init` where Qwen4 fits, and keeps
 Qwen3.6 where it does not. It records the pick as `default_model` in `~/.gaia/config.json`,
@@ -214,7 +214,7 @@ its own, if smaller): GAIA doesn't know its memory use per token, so it doesn't
 grow the window the way it does for its own models. Removing it deletes its download too, and
 if it was your saved model the next launch uses the default.
 
-- **Agent UI:** Settings › Agent & model › Local, open **Add a model from Hugging Face**.
+- **Agent UI:** Settings › Model provider › Local, open **Add a model from Hugging Face**.
   Added models have a **Remove** button.
 - **TUI:** in `/provider` › Local, press **Ctrl+A**, paste the link, and press
   **Enter** to check it, **Tab** for another quantization, **Enter** again to add.
@@ -252,7 +252,7 @@ model sends its full size again.
 Every other chat model grows the same way, up to its own native window: Gemma 4
 E4B to 131,072 tokens, and Qwen3.5 4B and 2B to 262,144. A PC that can't hold
 the full window gets the largest one that fits, never below the model's smallest.
-To use less memory, set a **Context cap** in Settings › Agent & model, or run
+To use less memory, set a **Context cap** in Settings › Model provider, or run
 `gaia config set max_context_tokens <tokens>`; it lowers the window GAIA picks
 for every model, and `0` removes it.
 
@@ -313,8 +313,11 @@ still sends conversation history to Fireworks and incurs usage charges — see
 ## Add another provider
 
 The Agent UI can add any cloud service with an OpenAI-compatible API, such as
-Venice, OpenRouter or Together AI. Open **Settings → Agent & model**, choose
-**Add provider**, and enter:
+Venice, OpenRouter or Together AI. Open **Settings → Model provider**, choose
+**Add provider**, and enter. Setup's cloud card can add one too: choose **Venice**
+or **Another OpenAI-compatible API** in its list.
+
+The form asks for:
 
 - **Name** — shown on the provider's tab, for example `Venice`.
 - **API address** — the API's base URL, which must start with `https://`, for
@@ -330,8 +333,12 @@ pick a model there and chat runs on it. The tab names the address chat history
 is sent to, and **Remove provider** forgets the address and key (a chat on one of
 its models goes back to your previous model).
 
+When GAIA uses your own Lemonade Server, adding a provider changes that server,
+so GAIA asks first and adds nothing until you say yes. The yes holds for that
+server only, and **Remove provider** takes the provider and the yes back off it.
+
 GAIA hasn't tested providers you add, so some of their models may not call tools
-reliably, and their prices show as unknown. Only chat models are listed.
+reliably, and no prices are shown for them. Only chat models are listed.
 Providers you add are saved in `~/.gaia/config.json` under `cloud_providers`
 (never the key), and GAIA registers them again on a Lemonade that lost them.
 

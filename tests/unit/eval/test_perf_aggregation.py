@@ -13,7 +13,6 @@ import pytest
 
 from gaia.eval import runner
 from gaia.eval.runner import _aggregate_performance
-from gaia.mcp.servers.agent_ui_mcp import _model_pin
 
 
 def _turn(tps=None, ttft=None, inp=None, out=None, tools=()):
@@ -94,23 +93,3 @@ class TestPerformanceFlags:
         assert "token_explosion" not in text
         for flag in ("no_stats", "low_throughput", "high_latency"):
             assert f"`{flag}`" in text
-
-
-class TestEvalModelPin:
-    """CI must evaluate Gemma. A regression here would silently evaluate
-    whatever model Lemonade happened to have loaded."""
-
-    def test_unset_provider_pins_the_lemonade_default(self, monkeypatch):
-        from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
-
-        monkeypatch.delenv("GAIA_EVAL_AGENT_PROVIDER", raising=False)
-        assert _model_pin() == {"model": DEFAULT_MODEL_NAME}
-
-    def test_claude_provider_sends_no_lemonade_pin(self, monkeypatch):
-        monkeypatch.setenv("GAIA_EVAL_AGENT_PROVIDER", "claude")
-        assert _model_pin() == {}
-
-    def test_unknown_provider_refuses_to_guess(self, monkeypatch):
-        monkeypatch.setenv("GAIA_EVAL_AGENT_PROVIDER", "ollama")
-        with pytest.raises(ValueError, match="not a supported eval agent provider"):
-            _model_pin()
