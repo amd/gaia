@@ -150,7 +150,6 @@ export function ImageSettings() {
                                         ? t('images.settings.downloading', { model: current.id, percent: ltr(`${Math.round(progress?.percent ?? 0)}%`) })
                                         : t('images.settings.notDownloaded', { model: current.id, size: ltr(`${current.size_gb ?? '?'} GB`) })}
                                 </span>
-                                {!downloading && <span className="model-action-desc">{t('images.settings.downloadHint')}</span>}
                             </div>
                             <button
                                 type="button"
