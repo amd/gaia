@@ -2090,7 +2090,8 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
          "Glob pattern to match file names or relative paths "
-         "(e.g. '*.cpp', 'test_*', 'src/**/*.h')"},
+         "(e.g. '*.cpp', 'test_*', 'src/**/*.h'), or a full path such as "
+         "'C:\\work\\notes.txt' or '/home/me/*.txt', which searches that folder"},
         {"path", ToolParamType::STRING, /*required=*/false,
          "Root directory to search in (default: current directory)"},
         {"content_pattern", ToolParamType::STRING, /*required=*/false,
@@ -2122,7 +2123,45 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                              "pass content_pattern for a substring search."}};
         }
 
-        const std::string searchPath = paths::expandUser(args.value("path", "."));
+        std::string searchPath = paths::expandUser(args.value("path", "."));
+#ifdef _WIN32
+        // On Windows `\` separates folders; the glob escape it would be elsewhere has no use here.
+        std::replace(pattern.begin(), pattern.end(), '\\', '/');
+#endif
+        // An absolute pattern names its own search root: the folders before the first wildcard.
+        const bool absolutePattern = fs::u8path(pattern).is_absolute();
+        if (absolutePattern) {
+            std::string dir;
+            std::string rest;
+            bool wild = false;
+            for (const fs::path& part : fs::u8path(pattern)) {
+                const std::string piece = part.generic_u8string();
+                if (piece.empty()) continue;
+                if (piece == "/") {
+                    if (dir.empty() || dir.back() != '/') dir += '/';
+                    continue;
+                }
+                wild = wild || piece.find_first_of("*?[") != std::string::npos;
+                std::string& side = wild ? rest : dir;
+                if (!side.empty() && side.back() != '/') side += '/';
+                side += piece;
+            }
+            if (!wild) {
+                const fs::path whole = fs::u8path(dir);
+                std::error_code dirEc;
+                if (!fs::is_directory(whole, dirEc)) {
+                    rest = whole.filename().generic_u8string();
+                    dir = whole.parent_path().generic_u8string();
+                }
+            }
+            if (rest.empty()) {
+                return json{{"error", "pattern " + pattern +
+                                          " names a folder. Pass it as path and a pattern such as * to "
+                                          "list what is in it."}};
+            }
+            searchPath = dir;
+            pattern = rest;
+        }
         std::string contentPattern = args.value("content_pattern", "");
         int maxResults = args.value("max_results", 50);
         if (maxResults <= 0) maxResults = 50;
@@ -2167,8 +2206,8 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             return !fromRoot.empty() && *fromRoot.begin() != fs::path("..");
         };
 
-        // A pattern with a separator addresses a path; otherwise a file name.
-        const bool pathPattern = pattern.find('/') != std::string::npos;
+        // A pattern with a separator, or one that began as a full path, addresses a path; otherwise a file name.
+        const bool pathPattern = absolutePattern || pattern.find('/') != std::string::npos;
         const GlobOptions globOpts{/*pathMode=*/pathPattern,
                                    /*caseInsensitive=*/false};
 

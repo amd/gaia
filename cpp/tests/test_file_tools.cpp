@@ -8,6 +8,7 @@
 #include <gaia/process.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -722,6 +723,80 @@ TEST_F(FileToolsTest, FileSearch_ByNamePattern) {
     EXPECT_FALSE(result.contains("error"));
     EXPECT_EQ(result["total"], 2);
     EXPECT_EQ(result["matches"].size(), 2u);
+}
+
+// The model writes the pattern as the user named the file: a full path, on
+// Windows with backslashes. That names its own search root (#10920).
+TEST_F(FileToolsTest, FileSearch_AbsolutePathToAFileFindsExactlyIt) {
+    writeFile("notes.txt", "9:30 standup\n");
+    writeFile("a.txt", "a\n");
+    writeFile("sub/notes.txt", "another\n");
+
+    ToolInfo tool = FileIOTools::fileSearch();
+    const std::string generic = (tempDir_ / "notes.txt").generic_string();
+    json result = tool.callback({{"pattern", generic}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 1u);
+    EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), generic);
+
+#ifdef _WIN32
+    std::string native = (tempDir_ / "notes.txt").string();
+    std::replace(native.begin(), native.end(), '/', '\\');
+    ASSERT_NE(native.find('\\'), std::string::npos);
+    result = tool.callback({{"pattern", native}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 1u);
+    EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), generic);
+#endif
+}
+
+TEST_F(FileToolsTest, FileSearch_AbsoluteFolderWithAWildcardSearchesThatFolder) {
+    writeFile("a.txt", "a\n");
+    writeFile("b.txt", "b\n");
+    writeFile("notes.txt", "n\n");
+    writeFile("c.cpp", "c\n");
+    writeFile("sub/d.txt", "d\n"); // a full path means that folder, not its subfolders
+    fs::create_directories(tempDir_ / "elsewhere");
+
+    ToolInfo tool = FileIOTools::fileSearch();
+    std::string pattern = (tempDir_ / "*.txt").string();
+#ifdef _WIN32
+    std::replace(pattern.begin(), pattern.end(), '/', '\\');
+#endif
+    json result = tool.callback({{"pattern", pattern}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 3) << result.dump();
+
+    // An absolute pattern wins over an explicit path.
+    result = tool.callback({{"pattern", pattern}, {"path", (tempDir_ / "elsewhere").string()}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 3) << result.dump();
+}
+
+#ifdef _WIN32
+TEST_F(FileToolsTest, FileSearch_RelativeBackslashPatternIsAPath) {
+    writeFile("src/x.cpp", "x\n");
+    writeFile("src/y.cpp", "y\n");
+    writeFile("z.cpp", "z\n");
+
+    json result = FileIOTools::fileSearch().callback(
+        {{"pattern", "src\\*.cpp"}, {"path", tempDir_.string()}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 2) << result.dump();
+}
+#endif
+
+TEST_F(FileToolsTest, FileSearch_AbsolutePatternInAMissingFolderSaysSo) {
+    std::string pattern = (tempDir_ / "nope" / "*.txt").string();
+#ifdef _WIN32
+    std::replace(pattern.begin(), pattern.end(), '/', '\\');
+#endif
+    json result = FileIOTools::fileSearch().callback({{"pattern", pattern}});
+    ASSERT_TRUE(result.contains("error")) << result.dump();
+    EXPECT_NE(result["error"].get<std::string>().find("does not exist"), std::string::npos)
+        << result.dump();
 }
 
 TEST_F(FileToolsTest, FileSearch_WithContentPattern) {
