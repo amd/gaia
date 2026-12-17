@@ -84,7 +84,7 @@ func TestBigNPUPCIsOfferedGemma(t *testing.T) {
 const qwen4NPU = "qwen4-35b-a3b-FLM"
 
 func qwen4NPUListed() []Model {
-	return append(flmCatalog(), Model{ID: qwen4NPU, Recipe: "flm", Size: 45.0, Labels: []string{"vision", "tool-calling", "chat"}})
+	return append(flmCatalog(), Model{ID: qwen4NPU, Recipe: "flm", Size: 25.0, Labels: []string{"vision", "tool-calling", "chat"}})
 }
 
 // Mirrors tests/unit/test_npu_twin_models.py: Qwen4 on the NPU is an option
@@ -113,10 +113,27 @@ func TestQwen4NPUIsNotOfferedUntilLemonadeListsIt(t *testing.T) {
 	}
 }
 
-func TestQwen4NPUDoesNotFitASmallNPULaptop(t *testing.T) {
-	e, ok := entriesByID(BuildEntries("local", qwen4NPUListed(), capacityOf(t, laptopNPU), nil, verdict(true, true, true)))[qwen4NPU]
-	if !ok || e.Selectable() || e.Reason == "" {
-		t.Fatalf("Qwen4 NPU must be refused with a reason on a 16 GB laptop: %+v", e)
+// Lemonade lists the 25 GB the NPU loads; the model also reads 22 GB from disk,
+// so GAIA's own 45 GB is what must fit, in memory and on disk.
+func TestQwen4NPUIsRefusedBelowA64GBPC(t *testing.T) {
+	for _, npuGB := range []float64{15.5, 32, 48} {
+		c := Capacity{MemoryGB: 16, MemorySource: "AMD iGPU", DiskFreeGB: 900, NPUMemoryGB: npuGB}
+		e, ok := entriesByID(BuildEntries("local", qwen4NPUListed(), c, nil, verdict(true, true, true)))[qwen4NPU]
+		if !ok || e.Selectable() || e.Reason == "" {
+			t.Fatalf("%.1f GB of NPU RAM: Qwen4 NPU must be refused with a reason: %+v", npuGB, e)
+		}
+	}
+}
+
+func TestQwen4NPUDownloadIsCheckedAt45GB(t *testing.T) {
+	e := entriesByID(BuildEntries("local", qwen4NPUListed(), capacityOf(t, haloNPU), nil, verdict(true, true, true)))[qwen4NPU]
+	if e.SizeGB() != 45 {
+		t.Fatalf("download size = %.1f GB, want GAIA's 45, not Lemonade's 25", e.SizeGB())
+	}
+	short := Capacity{MemoryGB: 64, MemorySource: "AMD iGPU", DiskFreeGB: 30, NPUMemoryGB: 62.4}
+	e = entriesByID(BuildEntries("local", qwen4NPUListed(), short, nil, verdict(true, true, true)))[qwen4NPU]
+	if e.Selectable() {
+		t.Fatalf("30 GB of free disk cannot take a 45 GB download: %+v", e)
 	}
 }
 

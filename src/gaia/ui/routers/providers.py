@@ -113,19 +113,6 @@ def _privacy(provider: str) -> str:
     )
 
 
-#: Model labels that are not chat models (the TUI's set, plus speech-to-text).
-_NON_CHAT_LABELS = {
-    "embeddings",
-    "embedding",
-    "image",
-    "reranker",
-    "audio",
-    "tts",
-    "stt",
-    "transcription",
-    "realtime-transcription",
-}
-
 _TIMEOUT = 60
 
 
@@ -544,12 +531,14 @@ def _with_network(view: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _is_chat_model(model: Dict[str, Any]) -> bool:
+    from gaia.installer.model_choice import NON_CHAT_LABELS
+
     labels = {str(label).lower() for label in model.get("labels") or []}
     if "single-turn" in labels:
         # FLM builds that answer one message at a time cannot hold a conversation.
         return False
     # ``chat`` wins: FLM omni models are labeled both ``chat`` and ``audio``.
-    return "chat" in labels or not labels & _NON_CHAT_LABELS
+    return "chat" in labels or not labels & NON_CHAT_LABELS
 
 
 def _suggested_local_models() -> set:

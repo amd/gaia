@@ -2674,6 +2674,8 @@ MODELS = {
         feature_tier="compact",
     ),
     # --- Qwen4 35B A3B on the NPU (FastFlowLM build, a Lemonade built-in) ---
+    # 45 GB on disk: 22 GB the NPU loads and a 22 GB token table it reads from
+    # disk. Budgeting RAM for both keeps it to the 64 GB PCs FastFlowLM asks for.
     "qwen4-35b-a3b-npu": ModelRequirement(
         model_type=ModelType.LLM,
         model_id=NPU_LARGE_MODEL_NAME,
@@ -2685,7 +2687,7 @@ MODELS = {
         vision=True,
         reasoning=True,
         thinking=True,
-        size_gb=25.0,
+        size_gb=45.0,
     ),
     # --- Legacy Qwen models: kept so existing pinned sessions/configs don't break ---
     "qwen3.5-35b": ModelRequirement(

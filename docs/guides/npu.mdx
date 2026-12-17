@@ -138,10 +138,9 @@ minutes each.
 NPU. It needs Lemonade 2026.51.5 or later (FastFlowLM 1.0.15) with its NPU backend
 installed, which `gaia init` does on a PC with an NPU. The model lists then show it
 as **Qwen4 35B A3B NPU**, marked **Untested**: GAIA's agent evals have not run on it yet,
-so `gaia init --profile npu` never picks it. It is a 45 GB download, holds about 27 GB of
-system RAM at a 64K window, sees images and calls tools natively. FastFlowLM asks for
-a PC with 64 GB of RAM or more, and the model fails to load when other apps leave too
-little of it free.
+so `gaia init --profile npu` never picks it. It is a 45 GB download that sees images and
+calls tools natively. FastFlowLM asks for a PC with 64 GB of RAM or more, so GAIA lists it
+only there, and the model fails to load when other apps leave too little of that free.
 
 The NPU trades speed for power: expect long first answers in a fresh chat. For the
 fastest replies, stay on the GPU (`gaia init`). The model lists show the NPU model

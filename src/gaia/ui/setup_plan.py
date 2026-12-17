@@ -864,6 +864,7 @@ def choose_chat_model(
     from gaia.config import GaiaConfig, GaiaConfigError
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
+        NPU_OPTIONAL_CHAT_MODELS,
         LemonadeClientError,
         below_gemma,
         recommend_default_chat_model,
@@ -887,6 +888,14 @@ def choose_chat_model(
         ),
         None,
     )
+    if entry is None and any(
+        model_choice.ids_match(model_id, m) for m in NPU_OPTIONAL_CHAT_MODELS
+    ):
+        raise CantRunHere(
+            f"{_display_name(model_id)} can't be the chat model on this PC: it needs "
+            "a Ryzen AI NPU with the memory to hold it and a Lemonade Server that "
+            "lists it. Choose another chat model."
+        )
     if entry is None and runs_on_npu(model_id):
         # The plan lists NPU models only on a PC whose NPU can run them.
         raise CantRunHere(

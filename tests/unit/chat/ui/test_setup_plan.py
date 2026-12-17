@@ -944,7 +944,7 @@ class _LemonadeWithQwen4Npu(_FakeLemonade):
             {
                 "id": NPU_LARGE_MODEL_NAME,
                 "downloaded": False,
-                "size": 45.0,
+                "size": 25.0,
                 "recipe": "flm",
                 "labels": ["chat", "vision", "tool-calling"],
             }
@@ -959,12 +959,19 @@ def test_setup_offers_qwen4_npu_untested_and_never_picks_it(monkeypatch):
     qwen = _entry(plan, NPU_LARGE_MODEL_NAME)
     assert qwen["chat_choice"] and qwen["gaia_model"] and qwen["recipe"] == "flm"
     assert qwen["support"] == "untested"
+    # GAIA's 45 GB download, not the 25 GB Lemonade lists.
+    assert qwen["full_size_gb"] == 45.0 and qwen["size_gb"] == 45.0
     assert not (qwen["planned"] or qwen["recommended"] or qwen["selected"])
 
 
 def test_setup_does_not_offer_qwen4_npu_a_lemonade_does_not_list(running):
     running(BIG_GPU)
     assert NPU_LARGE_MODEL_NAME not in [e["id"] for e in sp.build_plan()["catalog"]]
+    # This PC has an NPU, so the refusal must not say it has none.
+    with pytest.raises(sp.CantRunHere) as raised:
+        sp.choose_chat_model(NPU_LARGE_MODEL_NAME, acknowledge_no_fit=True)
+    assert "Lemonade Server that lists it" in str(raised.value)
+    assert "has none" not in str(raised.value)
 
 
 @pytest.fixture

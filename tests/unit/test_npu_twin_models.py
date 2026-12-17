@@ -18,6 +18,7 @@ from gaia.installer.init_command import (
 from gaia.llm import lemonade_client as lc
 from gaia.llm.model_fit import (
     NPU_RAM,
+    MachineCapacity,
     ModelFitError,
     capacity_from_system_info,
     npu_capacity,
@@ -197,6 +198,20 @@ class TestOffered:
         assert lc.npu_chat_models_that_fit(cap, [lc.NPU_LARGE_MODEL_NAME]) == [
             lc.NPU_DEFAULT_MODEL_NAME
         ]
+
+    @pytest.mark.parametrize("npu_gb", [32.0, 48.0])
+    def test_qwen4_npu_needs_a_64gb_pc(self, npu_gb):
+        """FastFlowLM's requirement: 22 GB loaded plus a 22 GB table read from disk."""
+        cap = MachineCapacity(16.0, "AMD iGPU", 500.0, npu_memory_gb=npu_gb)
+        assert lc.npu_chat_models_that_fit(cap, [lc.NPU_LARGE_MODEL_NAME]) == [
+            lc.NPU_DEFAULT_MODEL_NAME
+        ]
+
+    def test_qwen4_npu_needs_disk_for_its_45gb_download(self):
+        cap = MachineCapacity(16.0, "AMD iGPU", 30.0, npu_memory_gb=62.4)
+        assert lc.NPU_LARGE_MODEL_NAME not in lc.npu_chat_models_that_fit(
+            cap, [lc.NPU_LARGE_MODEL_NAME]
+        )
 
     def test_16gb_laptop_is_offered_gemma_only(self):
         cap = capacity_from_system_info(RYZEN_AI_16)

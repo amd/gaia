@@ -226,12 +226,15 @@ OPTIONAL_NPU_LABELS = ("chat", "vision", "tool-calling")
 
 def optional_npu_catalog_problems(models: Dict[str, Any]) -> List[str]:
     """Why Lemonade's ``/models?show_all=true`` cannot serve an optional NPU model."""
-    from gaia.llm.lemonade_client import NPU_OPTIONAL_CHAT_MODELS
+    from gaia.llm.lemonade_client import NPU_OPTIONAL_CHAT_MODELS, _model_ids_match
 
-    listed = {str(m.get("id")): m for m in models.get("data") or []}
+    listed = models.get("data") or []
     problems = []
     for model_id in NPU_OPTIONAL_CHAT_MODELS:
-        entry = listed.get(model_id)
+        entry = next(
+            (m for m in listed if _model_ids_match(str(m.get("id") or ""), model_id)),
+            None,
+        )
         if entry is None:
             problems.append(
                 f"Lemonade does not list {model_id}, which GAIA offers on the NPU. "
@@ -254,13 +257,15 @@ def optional_npu_catalog_problems(models: Dict[str, Any]) -> List[str]:
 
 def optional_npu_offer_problems(ui_models: Dict[str, Any]) -> List[str]:
     """Why the Agent UI's model list shows an optional NPU model as proven."""
-    from gaia.llm.lemonade_client import NPU_OPTIONAL_CHAT_MODELS
+    from gaia.llm.lemonade_client import NPU_OPTIONAL_CHAT_MODELS, _model_ids_match
 
     problems = []
     for row in ui_models.get("models") or []:
-        if row.get("id") in NPU_OPTIONAL_CHAT_MODELS and row.get("support") != (
-            "untested"
-        ):
+        optional = any(
+            _model_ids_match(str(row.get("id") or ""), m)
+            for m in NPU_OPTIONAL_CHAT_MODELS
+        )
+        if optional and row.get("support") != "untested":
             problems.append(
                 f"the Agent UI lists {row.get('id')} as {row.get('support')!r}, "
                 "not 'untested', though no agent eval has run on it"

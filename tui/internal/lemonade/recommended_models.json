@@ -76,11 +76,11 @@
       "id": "qwen4-35b-a3b-FLM",
       "provider": "local",
       "label": "Qwen4 35B A3B NPU",
-      "note": "optional: Qwen4 on the Ryzen AI NPU, in system RAM (~27 GB), with vision; untested by GAIA's evals; needs Lemonade 2026.51.5+",
+      "note": "optional: Qwen4 on the Ryzen AI NPU, for PCs with 64 GB of RAM, with vision; untested by GAIA's evals; needs Lemonade 2026.51.5+",
       "device": "npu",
       "option": true,
       "listed_only": true,
-      "size_gb": 25.0,
+      "size_gb": 45.0,
       "vision": true,
       "min_ctx_size": 65536,
       "kv_bytes_per_token": 25600

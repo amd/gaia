@@ -774,6 +774,7 @@ def _inspect_npu_repo(
     """:func:`inspect_link` for a FastFlowLM repo, which resolves to a built-in."""
     from gaia.llm.lemonade_client import (
         NPU_OFFERED_MODELS,
+        NPU_OPTIONAL_CHAT_MODELS,
         _model_ids_match,
         find_model_requirement,
     )
@@ -896,6 +897,15 @@ def _inspect_npu_repo(
                 "Not already listed",
                 f"{name} is already downloaded. Pick it from your model list.",
             )
+    if offered in NPU_OPTIONAL_CHAT_MODELS:
+        # The list shows it only where this PC and its Lemonade can run it.
+        return fail(
+            "new",
+            "Not already listed",
+            f"{name} is one of GAIA's own models, so it is not added from a link. "
+            "Your model list shows it when this PC's NPU memory holds it and its "
+            "Lemonade lists it; download it from there.",
+        )
     if offered:
         return fail(
             "new",

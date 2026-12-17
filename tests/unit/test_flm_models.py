@@ -151,6 +151,20 @@ def test_the_reported_link_points_at_the_offered_model(web, config_file):
     assert "GGUF" not in report["error"]
 
 
+def test_a_qwen4_npu_link_does_not_claim_the_model_is_listed(web, config_file):
+    """The list shows it only where this PC and its Lemonade can run it."""
+    qwen4 = _flm(
+        "Qwen4-35B-A3B-NPU2", ["vision", "reasoning", "tool-calling"], 25.0, vlm=True
+    )
+    models = {**MODEL_LIST["models"], "qwen4": {"35b-a3b": qwen4}}
+    web["list"] = (200, {**MODEL_LIST, "models": models})
+    report = _inspect("https://huggingface.co/FastFlowLM/Qwen4-35B-A3B-NPU2")
+    assert not report["ok"]
+    assert report["model_id"] == lc.NPU_LARGE_MODEL_NAME
+    assert "one of GAIA's own models" in report["error"]
+    assert "already in your model list" not in report["error"]
+
+
 def test_e2b_is_not_offered_so_its_link_adds_it(web, config_file):
     report = _inspect("FastFlowLM/Gemma4-E2B-IT-NPU2")
     assert report["ok"], report["error"]
