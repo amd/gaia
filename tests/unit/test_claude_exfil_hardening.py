@@ -297,3 +297,17 @@ def test_the_issue_triage_shell_is_limited_to_the_gh_issue_commands_it_uses():
         "Bash(gh issue list:*)",
         "Bash(gh issue edit:*)",
     ]
+
+
+def test_every_claude_run_caller_open_to_outsiders_posts_through_the_check():
+    """A job anyone can start must let claude-run.yml post its reply, after the check."""
+    jobs = yaml.safe_load((WORKFLOWS / "claude.yml").read_text(encoding="utf-8"))["jobs"]
+    open_jobs = {
+        name: job
+        for name, job in jobs.items()
+        if job.get("uses") == "./.github/workflows/claude-run.yml"
+        and job.get("with", {}).get("allowed_non_write_users") == "*"
+    }
+    assert "issue-triage" in open_jobs
+    missing = sorted(n for n, j in open_jobs.items() if not j["with"].get("comment_file"))
+    assert missing == []
