@@ -533,8 +533,6 @@ const messages: Messages = {
     'msg.cutOff.ranCommands': 'Lo que iniciaron sus comandos puede seguir en ejecución. Continuar retoma lo que ya hizo, e Intentar de nuevo empieza otra vez.',
     'request.gaiaUnreachable': 'No se puede contactar a GAIA en este momento.',
     'turnChanges.loadError': 'No se pudieron revisar los cambios de archivos de este turno: {error}',
-    'turnChanges.nativeNoUndo': 'Deshacer no está disponible en Rápido y ligero: todavía no registra los cambios de archivos. Completo sí lo hace.',
-    'turnChanges.nativeNoUndoShort': 'Sin deshacer en Rápido y ligero',
     'turnChanges.label': 'Cambios de archivos de este turno',
     'turnChanges.changed.one': 'Se cambió {n} archivo',
     'turnChanges.changed.other': 'Se cambiaron {n} archivos',

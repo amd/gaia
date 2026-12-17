@@ -532,8 +532,6 @@ const messages: Messages = {
     'msg.cutOff.ranCommands': 'Was seine Befehle gestartet haben, läuft vielleicht noch. Fortsetzen macht dort weiter, wo er war, und Erneut versuchen fängt von vorn an.',
     'request.gaiaUnreachable': 'GAIA ist gerade nicht erreichbar.',
     'turnChanges.loadError': 'Die Dateiänderungen dieser Antwort konnten nicht geprüft werden: {error}',
-    'turnChanges.nativeNoUndo': 'Rückgängig ist mit „Schnell und schlank“ nicht verfügbar: Es zeichnet Dateiänderungen noch nicht auf. „Voll ausgestattet“ tut das.',
-    'turnChanges.nativeNoUndoShort': 'Kein Rückgängig mit „Schnell und schlank“',
     'turnChanges.label': 'Dateiänderungen aus dieser Antwort',
     'turnChanges.changed.one': '{n} Datei geändert',
     'turnChanges.changed.other': '{n} Dateien geändert',
