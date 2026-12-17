@@ -1342,7 +1342,7 @@ constexpr size_t kMaxCredentialScan = 20000;
 
 // Programs that print what is in the files they are given.
 bool printsFileContents(const std::string& program) {
-    static const std::set<std::string> printers = {"cat", "head", "tail", "grep", "type"};
+    static const std::set<std::string> printers = {"cat", "head", "tail", "grep", "type", "sort", "uniq", "sed"};
     return printers.count(program) != 0;
 }
 
