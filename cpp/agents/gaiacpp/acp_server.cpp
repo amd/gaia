@@ -3,6 +3,7 @@
 
 #include "acp_server.h"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
@@ -274,12 +275,11 @@ struct AcpServer::Impl {
             if (option != "model") {
                 throw AcpError(kInvalidParams, "Unknown option '" + option + "': gaiacpp offers only 'model'.");
             }
-            switchModel(params, requiredString(params, "value"), id);
-            return std::nullopt;
+            return selectModel(params, requiredString(params, "value"));
         }
         if (method == "session/set_model") {
-            switchModel(params, requiredString(params, "modelId"), id);
-            return std::nullopt;
+            selectModel(params, requiredString(params, "modelId"));
+            return json::object();
         }
         throw AcpError(kMethodNotFound, "gaiacpp does not handle '" + method + "'.");
     }
@@ -357,6 +357,7 @@ struct AcpServer::Impl {
                                                "). Start GAIA, or run `gaia init` to set it up, then try again.");
         }
         if (!history.empty()) backend.agent->setHistory(history);
+        running_ = selected_ = backend.agent->config().modelId;
         sessionId_ = resumeId.empty() ? SessionStore::generateId() + "-" + wire::randomHex(8) : resumeId;
         saved_ = !resumeId.empty();
         folder_ = folder.u8string();
@@ -385,7 +386,7 @@ struct AcpServer::Impl {
                 else if (m.role == MessageRole::ASSISTANT) update(chunk("agent_message_chunk", m.content));
             }
         }
-        json result = {{"configOptions", configOptions(agent_->config().modelId)}};
+        json result = {{"configOptions", configOptions(selected_)}};
         if (resumeId.empty()) result["sessionId"] = sessionId_;
         return result;
     }
@@ -483,19 +484,25 @@ struct AcpServer::Impl {
         turnRunning_ = true;
         cancelRequested_ = false;
         calls_.clear();
-        waiting_.push_back({Waiter::Prompt, id});
+        if (selected_ != running_) {
+            waiting_.push_back({Waiter::SwitchThenPrompt, id, text});
+            pipe_.push(dumps({{"gaia_query", "/model " + selected_}}));
+            return;
+        }
+        waiting_.push_back({Waiter::Prompt, id, ""});
         pipe_.push(dumps({{"gaia_query", text}}));
     }
 
-    void switchModel(const json& params, const std::string& model, const json& id) {
+    // Checked against the models listed when the session opened, and switched to when the next
+    // turn starts: a client may select every model in turn just to read their options.
+    json selectModel(const json& params, const std::string& model) {
         requireSession(params);
-        if (model.find_first_of("\r\n") != std::string::npos || model.find_first_not_of(' ') == std::string::npos) {
-            throw AcpError(kInvalidParams, "'" + model + "' is not a model id.");
-        }
         std::lock_guard<std::mutex> lock(m_);
-        if (stdioDone_) throw AcpError(kInternalError, "The session's agent has stopped. Start a new chat.");
-        waiting_.push_back({Waiter::Model, id});
-        pipe_.push(dumps({{"gaia_query", "/model " + model}}));
+        if (model != running_ && std::find(models_.begin(), models_.end(), model) == models_.end()) {
+            throw AcpError(kInvalidParams, "Unknown model '" + model + "': pick one of the models this session lists.");
+        }
+        selected_ = model;
+        return {{"configOptions", configOptions(selected_)}};
     }
 
     void cancel(const json& params) {
@@ -539,8 +546,9 @@ struct AcpServer::Impl {
     // ---- the session's events ----
 
     struct Waiter {
-        enum Kind { Prompt, Model } kind;
+        enum Kind { Prompt, SwitchThenPrompt } kind;
         json id;
+        std::string text;  // SwitchThenPrompt: the turn to run once the model is switched
     };
     struct Call {
         std::string id, tool, title;
@@ -657,9 +665,21 @@ struct AcpServer::Impl {
         const Waiter w = waiting_.front();
         waiting_.pop_front();
         const bool error = e.value("type", "") == "error";
-        if (w.kind == Waiter::Model) {
-            if (error) replyError(w.id, kInvalidParams, e.value("detail", "The model was not changed."));
-            else reply(w.id, {{"configOptions", configOptions(agent_->config().modelId)}});
+        if (w.kind == Waiter::SwitchThenPrompt) {
+            if (error || cancelRequested_) {
+                turnRunning_ = false;
+                selected_ = running_;
+                if (cancelRequested_) {
+                    cancelRequested_ = false;
+                    reply(w.id, {{"stopReason", "cancelled"}});
+                } else {
+                    replyError(w.id, kInvalidParams, e.value("detail", "The model was not changed."));
+                }
+                return;
+            }
+            running_ = selected_;
+            waiting_.push_front({Waiter::Prompt, w.id, ""});
+            pipe_.push(dumps({{"gaia_query", w.text}}));
             return;
         }
         turnRunning_ = false;
@@ -709,6 +729,8 @@ struct AcpServer::Impl {
 
     // The session. Set up once, by the reader thread, before its StdioServer starts.
     std::string sessionId_, folder_;
+    std::string running_;   // the model the agent runs
+    std::string selected_;  // the model the client picked, switched to when its next turn starts
     bool saved_ = false;  // on disk, so a later process can resume it
     std::vector<std::string> models_;
     std::unique_ptr<GaiaAgent> agent_;

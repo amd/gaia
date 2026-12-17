@@ -381,6 +381,7 @@ TEST_F(GaiacppAcp, DiscoveryListsTheChatModelsAndLoadsNone) {
     EXPECT_EQ(ids, (std::vector<std::string>{"mock-model", "other-model"}))
         << "downloaded chat models only, as /model offers them";
 
+    const int listed = mock_.modelsRequestCount();
     const json switched = call("session/set_config_option",
                                {{"sessionId", session}, {"configId", "model"}, {"value", "other-model"}});
     ASSERT_TRUE(switched.contains("result")) << switched.dump();
@@ -396,10 +397,28 @@ TEST_F(GaiacppAcp, DiscoveryListsTheChatModelsAndLoadsNone) {
     ASSERT_TRUE(unknownOption.contains("error"));
     EXPECT_EQ(unknownOption["error"]["code"], -32602);
 
+    EXPECT_EQ(mock_.modelsRequestCount(), listed) << "selecting a model must not ask the server again: "
+                                                     "a client may select hundreds in turn under a time limit";
     EXPECT_EQ(mock_.loadRequestCount(), 0) << "discovery must not load a model";
     EXPECT_TRUE(mock_.receivedBodies().empty()) << "discovery must not reach the model";
     stop();
     EXPECT_FALSE(fs::exists(home_ / "sessions" / (session + ".json"))) << "a session with no turn is not saved";
+}
+
+TEST_F(GaiacppAcp, ASelectedModelAnswersTheNextTurn) {
+    mock_.pushResponse(answer("From the other model."));
+    start();
+    const std::string session = newSession();
+    const json selected = call("session/set_config_option",
+                               {{"sessionId", session}, {"configId", "model"}, {"value", "other-model"}});
+    ASSERT_TRUE(selected.contains("result")) << selected.dump();
+    EXPECT_EQ(selected["result"]["configOptions"][0]["currentValue"], "other-model");
+    const json r = prompt(session, "who answers?");
+    ASSERT_TRUE(r.contains("result")) << r.dump();
+    EXPECT_EQ(r["result"]["stopReason"], "end_turn");
+    ASSERT_EQ(mock_.receivedBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock_.receivedBodies()[0])["model"], "other-model");
+    EXPECT_EQ(updates("agent_message_chunk").at(0)["content"]["text"], "From the other model.");
 }
 
 TEST_F(GaiacppAcp, APromptAnswersWithTheAcceptedAnswerThenEndsTheTurn) {
