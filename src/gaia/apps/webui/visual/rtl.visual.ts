@@ -3163,7 +3163,7 @@ test.describe('on a touch screen', () => {
             await box.press('Enter');
             const live = page.locator('.streaming-bubble');
             await expect(live).toContainText('The action items from the Aug 28 meeting are');
-            await expect(live.locator('.flow-tool')).toHaveCount(1);
+            await expect(live.locator('.flow-live-row')).toBeVisible();
             await expect(page.locator('.composer-send.is-stop')).toBeVisible();
             const strip = page.locator('section.resource-strip');
             await expect(strip.locator('.kind-speed')).toHaveClass(/is-live/);
@@ -3173,6 +3173,8 @@ test.describe('on a touch screen', () => {
             expect(stripBox.y + stripBox.height <= bubbleBox.y || bubbleBox.y + bubbleBox.height <= stripBox.y).toBe(true);
             expect(await audit(page)).toEqual([]);
             await page.screenshot({ path: `visual/test-results/resource-strip-touch-mid-reply-${lang}.png` });
+            await live.locator('.flow-live-row').click();
+            await expect(live.locator('.flow-tool')).toHaveCount(1);
         });
     }
 });
@@ -9463,7 +9465,7 @@ for (const locale of ['ar', 'en'] as const) {
         await shot(page, `steps-live-${locale}`);
         await line.click();
         await expect(line).toHaveAttribute('aria-expanded', 'true');
-        const rows = page.locator('.agent-activity.active .flow-card > .flow-tool');
+        const rows = page.locator('.agent-activity.active .flow-steps-window .flow-tool');
         await expect(rows).toHaveCount(5);
         // The running step is last.
         await expect(rows.last()).toHaveClass(/active/);
@@ -11967,6 +11969,10 @@ for (const locale of ['en', 'ar']) {
 
         // Three calls: every row in view, nothing faded.
         await send([...shellCall(1), ...shellCall(2), shellCall(3)[0]]);
+        const line = page.locator('.agent-activity.active .flow-live-row');
+        await expect(line).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.locator('.flow-steps-window')).toHaveCount(0);
+        await line.click();
         await expect(page.locator('.flow-steps-window .flow-tool')).toHaveCount(3);
         expect(await stepsWindowBox(page)).toMatchObject({ overflows: false, faded: false, lastInside: true });
         await shot(page, `steps-window-3-${locale}`);
@@ -12023,7 +12029,7 @@ function withStoredTurn(steps: unknown[], content: string) {
 for (const locale of ['en', 'ar']) {
     test(`a finished long turn folds, and opens into the capped window (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withStoredTurn(storedShellSteps(60), 'Your inbox has 4 items that need a reply.'));
-        const group = page.locator('.flow-steps').first();
+        const group = page.locator('.agent-activity.done').first();
         await expect(group).toHaveClass(/folded/);
         await expect(page.locator('.flow-steps-window')).toHaveCount(0);
         await shot(page, `steps-window-folded-${locale}`);
@@ -12041,10 +12047,10 @@ for (const locale of ['en', 'ar']) {
     test(`a turn error stays in view below a long run's window (${locale})`, async ({ page }) => {
         const error = { id: 99, type: 'error', label: 'Error', detail: 'The model stopped responding. Send your message again.', active: false, success: false, timestamp: 99 };
         await open(page, `#${ANSWER_SESSION}`, locale, withStoredTurn([...storedShellSteps(30), error], ''));
-        const group = page.locator('.flow-steps').first();
+        const group = page.locator('.agent-activity.done').first();
         await expect(group).toHaveClass(/open/);
         await expect(page.locator('.flow-steps-window .flow-error')).toHaveCount(0);
-        await expect(group.locator(':scope > .flow-error')).toBeVisible();
+        await expect(group.locator('.flow-card > .flow-error')).toBeVisible();
         await shot(page, `steps-window-turn-error-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
@@ -12079,7 +12085,7 @@ for (const locale of ['en', 'ar'] as const) {
         await open(page, `#${ANSWER_SESSION}`, locale, withMixedSaves);
         const summary = page.locator('.flow-steps-text').first();
         await expect(summary).toBeVisible();
-        await expect(summary).toHaveText(locale === 'en' ? 'Saved to memory (1 not saved)' : /\(لم يُحفظ 1\)/);
+        await expect(summary).toHaveText(locale === 'en' ? 'Saved 1 thing to memory (1 not saved)' : /\(لم يُحفظ 1\)/);
         await shot(page, `memory-mixed-saves-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
