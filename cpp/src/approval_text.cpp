@@ -231,7 +231,10 @@ std::string forwardingNote(const std::string& url) {
 
 std::string toolRisk(const std::string& tool) {
     if (isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
-    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
+    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot" ||
+        tool == "browser_open" || tool == "browser_snapshot" || tool == "browser_scroll" ||
+        tool == "browser_batch" || tool == "browser_find" || tool == "browser_back" ||
+        tool == "browser_tabs" || tool == "browser_wait_for_login") return "read";
     return "write";
 }
 
@@ -248,7 +251,14 @@ std::string grantLabel(const std::string& key) {
         const std::string folder = key.substr(family.size(), key.size() - family.size() - 2);
         return "changes to files in " + visible(std::filesystem::u8path(folder).make_preferred().u8string(), Shown::Name);
     }
-    return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
+    const size_t colon = key.find(':');
+    if (colon != std::string::npos) {
+        const std::string scope = key.substr(colon + 1);
+        if (scope.rfind("site:", 0) == 0) {
+            return "Use GAIA Browser on " + visible(scope.substr(5), Shown::Name);
+        }
+    }
+    return "Use " + visible(key.substr(0, colon), Shown::Name);
 }
 
 std::string toolNarration(const std::string& tool, const json& args) {

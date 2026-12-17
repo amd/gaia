@@ -33,6 +33,9 @@ const CHANNELS = Object.freeze({
   history: "pane:history",
   toggleDevTools: "pane:toggle-devtools",
   clearData: "pane:clear-data",
+  listSignedInSites: "pane:list-signed-in-sites",
+  signOutSite: "pane:sign-out-site",
+  signedInSitesChanged: "pane:signed-in-sites-changed",
   openExternal: "pane:open-external",
   setControl: "pane:set-control",
   setViewport: "pane:set-viewport",
@@ -177,6 +180,8 @@ function createBrowserPaneService({ ipcMain, session, shell, userDataDir, savePa
   });
   handle(CHANNELS.toggleDevTools, (h, id) => h.toggleDevTools(requireString(id, "tab id")));
   handle(CHANNELS.clearData, (h) => h.clearBrowsingData());
+  handle(CHANNELS.listSignedInSites, (h) => h.listSignedInSites());
+  handle(CHANNELS.signOutSite, (h, site) => h.signOutSite(requireString(site, "site")));
   handle(CHANNELS.openExternal, (h, id) => h.openExternal(requireString(id, "tab id")));
   handle(CHANNELS.setControl, (h, id, control) => h.setControl(requireString(id, "tab id"), control));
   handle(CHANNELS.togglePicking, (h) => h.togglePicking());
@@ -248,6 +253,7 @@ function createBrowserPaneService({ ipcMain, session, shell, userDataDir, savePa
         onToggleRequest: () => send(CHANNELS.command, { kind: "toggle" }),
         onShowRequest: (chat) => send(CHANNELS.command, { kind: "show", chat }),
         onPicked: (event) => send(CHANNELS.picked, event),
+        onSignedInSitesChanged: () => send(CHANNELS.signedInSitesChanged),
         openExternal: (url) => {
           shell.openExternal(url).catch((err) =>
             console.error(`[browser-pane] Could not open ${url} in the system browser: ${err.message}`)

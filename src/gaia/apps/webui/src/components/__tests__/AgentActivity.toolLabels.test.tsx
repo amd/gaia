@@ -116,6 +116,10 @@ it.each([
     ['request_user_input', true, 'Asking you'],
     ['answer_question_about_image', false, 'Looking at image failed'],
     ['generate_image', false, 'Made image'],
+    ['browser_wait_for_login', true, 'Waiting for sign-in in browser'],
+    ['browser_wait_for_login', false, 'Paused for sign-in'],
+    ['browser_tabs', true, 'Checking browser tabs'],
+    ['browser_tabs', false, 'Checked browser tabs'],
 ])('gives the flagship\'s %s step a plain label', (tool, active, label) => {
     const failed = label.endsWith('failed');
     render(<AgentActivity steps={[step(tool, active, !failed)]} isActive={active} />);

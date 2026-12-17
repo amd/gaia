@@ -550,6 +550,9 @@ class TestEveryGaiacppToolHasWords:
             "git_diff",
             "git_log",
             "git_show",
+            "browser_open",
+            "browser_snapshot",
+            "browser_wait_for_login",
         }
         unmarked = [
             tool
@@ -833,3 +836,42 @@ def test_web_search_relays_as_search_web_with_plain_summary_and_errors():
     offline_summary = native_result_summary("web_search", offline_data)
     assert "web_search" not in offline_summary
     assert "didn't search the web" in offline_summary
+
+
+def test_browser_wait_for_login_relays_detail_and_bare_label():
+    with_reason = _relay(
+        {
+            "type": "tool_call",
+            "tool": "browser_wait_for_login",
+            "args": {"reason": "Sign in to GitHub"},
+        }
+    )
+    assert with_reason.events[0]["detail"] == "Waiting for sign-in in browser"
+    assert (
+        with_reason.events[0]["narration"]
+        == "Waiting for sign-in in browser: Sign in to GitHub"
+    )
+
+    with_url = _relay(
+        {
+            "type": "tool_call",
+            "tool": "browser_wait_for_login",
+            "args": {
+                "url": "https://github.com/login",
+                "reason": "Sign in to GitHub",
+            },
+        }
+    )
+    assert (
+        with_url.events[0]["narration"]
+        == "Waiting for sign-in in browser: https://github.com/login"
+    )
+
+    bare = _relay(
+        {
+            "type": "tool_call",
+            "tool": "browser_wait_for_login",
+            "args": {},
+        }
+    )
+    assert bare.events[0]["narration"] == "Waiting for sign-in in browser"
