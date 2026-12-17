@@ -541,6 +541,18 @@ export async function mockApi(page: Page): Promise<string[]> {
     return unhandled;
 }
 
+/** Another chat's own endpoints, answered as the answer chat's are, with `messages` as its messages. */
+export async function answersLike(page: Page, sessionId: string, messages: unknown): Promise<void> {
+    await page.route((url) => url.pathname.includes(sessionId), (route: Route) => {
+        const url = new URL(route.request().url());
+        const path = url.pathname.replace(/^\/api/, '').split(sessionId).join(ANSWER_SESSION);
+        const key = `${route.request().method()} ${path}`;
+        if (key === `GET /sessions/${ANSWER_SESSION}/messages`) return route.fulfill({ json: messages });
+        if (key in ROUTES) return route.fulfill({ json: ROUTES[key] });
+        return route.fallback();
+    });
+}
+
 /** No flagship agent installed, so the app shows its "GAIA agent isn't installed" notice. */
 export async function withoutFlagship(page: Page): Promise<void> {
     await page.route('**/api/agents', (route) => route.fulfill({ json: { agents: [], total: 0 } }));

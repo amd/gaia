@@ -994,7 +994,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="DELETE /api/sessions/{session_id}">
-    Delete a session and all its messages (cascading delete), and its conversation turns and tool history in memory. Facts learned from it are kept. If a chat turn is running on the session, it is stopped and the request returns once that turn has finished. If the memory rows can't be removed, it returns **500** and the session is left in place, so the delete can be retried.
+    Delete a session and all its messages (cascading delete), and its conversation turns and tool history in memory. Facts learned from it are kept. If a chat turn is running on the session, it is stopped and the request returns once that turn has finished. If the memory rows can't be removed, it returns **500** and the session is left in place, so the delete can be retried. Once the row is gone it emits `session_deleted` on `/api/sessions/events`, so a window with the chat open leaves it.
   </Accordion>
 
   <Accordion title="GET /api/sessions/{session_id}/messages">
@@ -1026,8 +1026,11 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="GET /api/sessions/events">
-    SSE stream of system-level session events (e.g. `set_active_session`) —
-    the frontend subscribes on mount.
+    SSE stream of system-level session events — the frontend subscribes on
+    mount. `set_active_session` asks the window to show a chat;
+    `session_deleted` says a chat is gone (deleted by any caller, or by
+    retention), and a window with it open moves to the chat with the latest
+    activity or to a new chat. Both carry `session_id`.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/activate">

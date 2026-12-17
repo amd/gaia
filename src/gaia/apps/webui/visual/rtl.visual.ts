@@ -12,7 +12,7 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
@@ -1128,6 +1128,32 @@ for (const locale of ['ar', 'en']) {
             expect(m.overlap, 'rename, pin and delete cover the title').toBeLessThanOrEqual(0);
         });
     }
+}
+
+const NEXT_CHAT = SESSIONS[1];
+const NEXT_CHAT_MESSAGES = {
+    ...MESSAGES,
+    messages: MESSAGES.messages.map((m) => ({ ...m, session_id: NEXT_CHAT.id, content: m.role === 'user' ? 'Draft the volunteer email' : 'Here is a draft for the Kestrel trail crew.' })),
+};
+
+for (const locale of ['ar', 'en']) {
+    // The open chat was deleted from another window: the view once kept its messages under a "New chat" header (#10931).
+    test(`a chat deleted elsewhere leaves the screen for the next chat (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => answersLike(p, NEXT_CHAT.id, NEXT_CHAT_MESSAGES));
+        await expect(page.locator('.msg-assistant').first()).toContainText('Rainier this weekend');
+        const remaining = SESSIONS.filter((s) => s.id !== ANSWER_SESSION);
+        await page.route((url) => url.pathname === '/api/sessions', (route) => (route.request().method() === 'GET'
+            ? route.fulfill({ json: { sessions: remaining, total: remaining.length } })
+            : route.fallback()));
+        // The chat list is checked every 5 s; the event stream stays quiet in these scenes.
+        await expect(page.locator('.sb-row')).toHaveCount(remaining.length, { timeout: 15_000 });
+        await expect(page.locator('.task-title')).toContainText(NEXT_CHAT.title);
+        await expect(page.locator('.sb-row.is-active .sb-row-title')).toContainText(NEXT_CHAT.title);
+        await expect(page.locator('.msg-assistant')).toHaveCount(1);
+        await expect(page.locator('.msg-assistant')).toContainText('Kestrel trail crew');
+        await shot(page, `chat-deleted-elsewhere-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
 }
 
 const START_TASKS = {
