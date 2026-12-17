@@ -4161,12 +4161,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         return true;
     };
 
-    // Compact first-reply-thinking models (e.g. Qwen3.5-2B) skip update_plan inside a long
-    // tool-calling system prompt, yet classify & decompose multi-step requests accurately in
-    // ~0.5s with a tiny non-thinking JSON call (routed to a spare KV slot on llama-server).
-    // Seeding the plan before Step 1 shows the checklist immediately and lets Step 1 skip
-    // slow thinking, improving both speed and answer structure with zero false positives on
-    // simple requests.
+    // Models often skip update_plan inside a long tool prompt (DeepSeek V4.1 on Venice: 1 in 11
+    // multi-step turns), yet a tiny non-thinking JSON call sorts multi-step from simple in ~0.5s.
     auto countWords = [](const std::string& s) {
         size_t words = 0;
         bool inWord = false;
@@ -4177,9 +4173,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         return words;
     };
-    if (knownThinkFirstReply(cfg.modelId) && cfg.useNativeToolCalls() && stepsLimit > 1 &&
+    // Only where thinking can be turned off: elsewhere a reasoning model can spend the 140 tokens thinking.
+    const auto stageCheckFits = [&] {
+        const std::string provider = resolveCloudProvider(cfg);
+        return provider.empty() || provider == "venice";
+    };
+    if (cfg.useNativeToolCalls() && stepsLimit > 1 &&
         !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
-        countWords(userInput) >= 4) {
+        countWords(userInput) >= 4 && stageCheckFits()) {
         try {
             if (!cfg.modelId.empty()) lemonade_.ensureModelLoaded();
             json gateReq = {
@@ -4187,7 +4188,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 {"stream", false},
                 {"max_tokens", 140},
                 {"temperature", 0.0},
-                {"chat_template_kwargs", {{"enable_thinking", false}}},
                 {"response_format", {{"type", "json_object"}}},
                 {"messages",
                  json::array({
@@ -4195,7 +4195,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                       {"content",
                        "Decide if the user's request is a multi-step task needing 3 or more tool calls "
                        "(e.g. researching and comparing/analyzing, inspecting code and fixing/summarizing, "
-                       "multi-part research + synthesis) OR a simple request (direct question, explanation, math, "
+                       "multi-part research + synthesis, operating an app on the computer: open it, find something, "
+                       "then click, type or draw) OR a simple request (direct question, explanation, math, "
                        "greeting, creative writing, saving a memory, or a single quick lookup like weather/price). "
                        "Reply with JSON only: {\"stages\": null} for simple/1-step requests, or "
                        "{\"stages\": [\"stage 1\", \"stage 2\", ...]} with 2 to 4 short plain-word stages "
@@ -4217,6 +4218,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                      {{"role", "assistant"},
                       {"content",
                        R"({"stages": ["Look up ETH and SOL prices and trends", "Compare momentum and key factors", "Give a clear verdict"]})"}},
+                     {{"role", "user"}, {"content", "Open Notes on my Mac and make a new note with my grocery list."}},
+                     {{"role", "assistant"},
+                      {"content", R"({"stages": ["Open Notes", "Create the note and type the list", "Check the note saved"]})"}},
                      {{"role", "user"},
                       {"content", "Find where auth tokens are checked in this repo and summarize how it works."}},
                      {{"role", "assistant"},
@@ -4225,6 +4229,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                      {{"role", "user"}, {"content", userInput}},
                  })},
             };
+            const std::string provider = resolveCloudProvider(cfg);
+            if (provider.empty()) gateReq["chat_template_kwargs"] = {{"enable_thinking", false}};
+            // Left at its default, DeepSeek on Venice reasons for tens of seconds before the JSON.
+            if (provider == "venice") gateReq["reasoning_effort"] = "none";
             const int gateTimeout =
                 requestTimeout_ ? std::clamp(requestTimeout_(), 1, 30) : 30;
             const std::string gateRaw = lemonade_.chatCompletions(gateReq, gateTimeout);
@@ -4232,7 +4240,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (gateJson.contains("choices") && gateJson["choices"].is_array() && !gateJson["choices"].empty()) {
                 const auto& msg = gateJson["choices"][0]["message"];
                 if (msg.contains("content") && msg["content"].is_string()) {
-                    const json parsedGate = json::parse(msg["content"].get<std::string>());
+                    std::string gateText = stripReasoning(msg["content"].get<std::string>());
+                    if (const std::string object = extractFirstJsonObject(gateText); !object.empty()) {
+                        gateText = object;
+                    }
+                    const json parsedGate = json::parse(gateText);
                     if (parsedGate.is_object() && parsedGate.contains("stages") && parsedGate["stages"].is_array()) {
                         for (const auto& entry : parsedGate["stages"]) {
                             if (!entry.is_string()) continue;
