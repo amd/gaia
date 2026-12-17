@@ -440,3 +440,44 @@ def test_an_agent_failure_in_an_alert_is_shown_but_not_kept_as_news():
     )
     assert "model unloaded" in ad.transport.sent[-1]["text"]
     assert store.load()[0].last_alert == "main is red"
+
+
+@pytest.mark.parametrize(
+    "status, headers, said",
+    [
+        (401, {}, "did not accept this PC's GitHub login"),
+        (403, {}, "refused access"),
+        (403, {"x-ratelimit-remaining": "0"}, "limiting requests"),
+        (429, {}, "limiting requests"),
+        (502, {}, "having trouble"),
+    ],
+)
+def test_a_github_error_is_said_plainly(monkeypatch, status, headers, said):
+    import httpx
+
+    def get(url, **_kwargs):
+        return httpx.Response(
+            status, headers=headers, request=httpx.Request("GET", url)
+        )
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(github_watch, "github_token", lambda: "t")
+    out = []
+    assert cli.run_watch(repo="amd/gaia", mine=None, emit=out.append) == 1
+    [line] = out
+    assert said in line and f"HTTP {status}" in line
+    assert "api.github.com" not in line
+    assert github_watch.load() == []
+    with pytest.raises(RuntimeError, match=f"HTTP {status}"):
+        github_watch._fetch("https://api.github.com/repos/a/b/issues", {}, None)
+
+
+def test_a_watched_repository_that_is_gone_is_said_plainly(monkeypatch):
+    import httpx
+
+    def get(url, **_kwargs):
+        return httpx.Response(404, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+    with pytest.raises(RuntimeError, match="renamed, deleted or made private"):
+        github_watch._fetch("https://api.github.com/repos/a/b/issues", {}, None)
