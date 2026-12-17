@@ -2855,6 +2855,25 @@ TEST(GaiaAgentTest, TheFilesARequestAsksToBeWrittenAreFound) {
     EXPECT_TRUE(GaiaAgent::requestedOutputs("Don't run any tools yet. Plan how to create fib.py.").empty());
 }
 
+// MSVC's std::regex up to VS 2022 matches ^ and $ at every line, not only at the ends of the text.
+TEST(GaiaAgentTest, AQuestionOrCommandOnALaterLineDoesNotSpeakForTheWholeRequest) {
+    using V = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::requestedOutputs("create fib.py with the 20th number\nhow long is it?"), V{"fib.py"});
+    EXPECT_EQ(GaiaAgent::requestedOutputs("can I save it as out.csv?\ncreate fib.py"), (V{"out.csv", "fib.py"}));
+    EXPECT_EQ(GaiaAgent::liveLookup("check the weather in seattle\nexplain it briefly", {}),
+              GaiaAgent::LiveLookup::None);
+    EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile("What else reads this file?\nSure looks odd."));
+    EXPECT_FALSE(GaiaAgent::asksForNoAction("The free tier covers the basic\nplan only. Fix the pricing page."));
+    EXPECT_TRUE(GaiaAgent::asksForNoAction("Plan only. Cover the pricing page."));
+    EXPECT_FALSE(GaiaAgent::asksForNoAction("Plan only. Then create it."));
+}
+
+TEST(GaiaAgentTest, AScriptThatEndsByPrintingStillRanItsTests) {
+    const std::vector<GaiaAgent::CallSeen> ran = {
+        shellRun("bash -c \"pytest -q\necho done\"", 0, "4 passed in 0.10s\ndone")};
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("All tests pass.", ran));
+}
+
 TEST(GaiaAgentTest, ARequestedFileThatWasNeverWrittenIsSentBack) {
     const std::string request = "read todo.txt, count the open items, and write a short summary of them to summary.md";
     auto none = [](const std::string&) { return false; };
