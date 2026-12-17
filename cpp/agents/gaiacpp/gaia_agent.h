@@ -545,6 +545,7 @@ private:
     std::filesystem::file_time_type turnFileClockAt_ = std::filesystem::file_time_type::min();  // the same moment on the file clock
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
+    std::set<std::string> turnRefusedPaths_;  // outside paths the user refused this turn, normalized
     // Guarded-file refusals a later short yes may answer, as RefusedSaves does in memory_store.cpp:
     // the target's key, the lock it flagged (empty for a header guard) and the refusing turn's
     // number, so only the next turn's yes counts. Bounded to 30, guarded by turnListingMu_.
