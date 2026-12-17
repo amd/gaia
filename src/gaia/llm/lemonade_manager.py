@@ -231,12 +231,18 @@ def gpu_display_info(devices) -> Tuple[Optional[str], Optional[float]]:
     When several GPUs are available, :func:`_gpu_rank` picks the one the user
     would call theirs (the discrete card over an APU's integrated graphics).
     """
-    available = [e for e in _iter_gpu_entries(devices) if _device_is_available(e)]
-    if not available:
+    best = primary_gpu_entry(devices)
+    if best is None:
         return None, None
-    best = max(available, key=_gpu_rank)
     name = str(best.get("name") or "").strip() or None
     return name, _coerce_vram_gb(best.get("vram_gb"))
+
+
+def primary_gpu_entry(devices) -> Optional[Dict[str, Any]]:
+    """The raw ``/system-info`` entry for the GPU :func:`gpu_display_info` names,
+    or None when no available GPU is reported."""
+    available = [e for e in _iter_gpu_entries(devices) if _device_is_available(e)]
+    return max(available, key=_gpu_rank) if available else None
 
 
 def gpu_names(devices) -> List[str]:

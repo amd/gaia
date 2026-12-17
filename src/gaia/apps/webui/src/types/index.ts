@@ -3,7 +3,7 @@
 
 /** Types shared across the GAIA Agent UI frontend. */
 
-import type { TurnSummaryResponse } from './api.gen';
+import type { GpuDriverStatus, TurnSummaryResponse } from './api.gen';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import type { SetupNpuProblem } from './setup';
 
@@ -766,6 +766,8 @@ export interface SystemStatus {
     gpu_vram_gb: number | null;
     /** Every available GPU, the one gpu_name names first. */
     gpu_names?: string[];
+    /** The GPU driver, any known problem with it, and whether GAIA works around it. */
+    gpu_driver?: GpuDriverStatus | null;
     tokens_per_second: number | null;
     time_to_first_token: number | null;
     processor_name: string | null;

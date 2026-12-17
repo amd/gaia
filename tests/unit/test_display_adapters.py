@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from gaia.llm import lemonade_embedded, model_fit
+from gaia.llm import gpu_drivers, model_fit
 from gaia.llm.display_adapters import DISPLAY_CLASS_KEY, iter_display_adapters
 
 MEMORY = "HardwareInformation.qwMemorySize"
@@ -94,7 +94,7 @@ def test_embedded_lists_name_and_version_with_blank_for_a_missing_version(
 ):
     fake_winreg()
 
-    assert lemonade_embedded._windows_display_adapters() == [
+    assert gpu_drivers.windows_display_adapters() == [
         ("AMD Radeon(TM) 8060S", "32.0.1"),
         ("Basic Display", ""),
         ("Second GPU", ""),

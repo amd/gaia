@@ -309,6 +309,9 @@ class SetupStatus:
     #: The server answers but its model list could not be read, so nothing is
     #: known about which models are on disk.
     model_list_unread: bool = False
+    #: The GPU and driver, and any known driver problem
+    #: (:meth:`gaia.llm.gpu_drivers.DriverReport.to_json`).
+    gpu_driver: Optional[dict] = None
 
     def to_json(self) -> dict:
         return {
@@ -320,6 +323,7 @@ class SetupStatus:
             "warnings": list(self.warnings),
             "no_agent_build": self.no_agent_build,
             "model_list_unread": self.model_list_unread,
+            "gpu_driver": self.gpu_driver,
         }
 
 
@@ -869,6 +873,41 @@ def check_setup_status(
     load: bool = False,
     chat_model: Optional[str] = None,
 ) -> SetupStatus:
+    """:func:`_check_setup_status`, plus the GPU and driver on every answer."""
+    clients: list = []
+    status = _check_setup_status(
+        profile, skip_chat_model, remote, load, chat_model, _clients=clients
+    )
+    status.gpu_driver = gpu_driver_report(clients[0] if clients else None).to_json()
+    return status
+
+
+def gpu_driver_report(client):
+    """This install's :class:`~gaia.llm.gpu_drivers.DriverReport`.
+
+    *client* is a reachable LemonadeClient, or None; without one, or when its
+    ``/system-info`` fails, this PC's own registry stands in.
+    """
+    from gaia.llm.gpu_drivers import current_driver_report
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    info = None
+    if client is not None:
+        try:
+            info = client.get_system_info(timeout=15)
+        except LemonadeClientError as e:
+            log.warning("GPU driver check: /system-info failed: %s", e)
+    return current_driver_report(info)
+
+
+def _check_setup_status(
+    profile: str = DEFAULT_INIT_PROFILE,
+    skip_chat_model: bool = False,
+    remote: bool = False,
+    load: bool = False,
+    chat_model: Optional[str] = None,
+    _clients: Optional[list] = None,
+) -> SetupStatus:
     """Check whether `gaia init --profile <profile>` still has work to do.
 
     Never installs, prompts, or downloads anything; with the profile's GAIA
@@ -990,6 +1029,8 @@ def check_setup_status(
             ],
             stage="server",
         )
+    if _clients is not None:
+        _clients.append(client)
     if configured:
         too_old = configured_server_too_old(health, base_url)
         if too_old:
@@ -1653,6 +1694,7 @@ class InitCommand:
         keep_trying: bool = False,
         extra_models: Optional[list] = None,
         server_only: bool = False,
+        vulkan_coopmat: Optional[str] = None,
     ):
         """
         Initialize the init command.
@@ -1725,6 +1767,11 @@ class InitCommand:
         self.keep_trying = keep_trying
         self.extra_models = list(extra_models or [])
         self.server_only = server_only
+        if vulkan_coopmat not in (None, "on", "off", "auto"):
+            raise ValueError(
+                f"--vulkan-coopmat takes on, off or auto, not {vulkan_coopmat!r}"
+            )
+        self.vulkan_coopmat = vulkan_coopmat
         # Models in skipped_models that this run left out.
         self._skipped_now: list = []
         self.progress_callback = progress_callback
@@ -2112,6 +2159,9 @@ class InitCommand:
             total_steps += 1
 
         try:
+            if self.vulkan_coopmat:
+                # Saved before the server starts, which is when it applies.
+                self._save_vulkan_coopmat(self.vulkan_coopmat)
             step_num = 1
             if not self._choose_lemonade():
                 return self._fail_before_agent(has_hub_agent_check)
@@ -2121,6 +2171,7 @@ class InitCommand:
                 self._component("server", "failed")
                 return self._fail_before_agent(has_hub_agent_check)
             self._component("server", "done")
+            self._check_gpu_driver()
             if self.server_only:
                 return 0
 
@@ -3074,6 +3125,64 @@ class InitCommand:
             return
         if choice.model_id != DEFAULT_MODEL_NAME or choice.forced_by_free_memory:
             config.default_model = choice.model_id
+
+    def _save_vulkan_coopmat(self, value: str) -> None:
+        from gaia.config import GaiaConfig
+
+        GaiaConfig.save_key("vulkan_coopmat", value)
+
+    def _check_gpu_driver(self) -> None:
+        """Name the GPU and driver, and say what GAIA does about a known problem.
+
+        On GAIA's own server with the problem not worked around, offers to turn
+        Vulkan cooperative matrix off (``--yes`` and a closed stdin decline:
+        the user set it on).
+        """
+        from gaia.llm.gpu_drivers import (
+            AMD_DRIVER_DOWNLOAD_URL,
+            COOPMAT_ENV,
+            apply_vulkan_coopmat,
+        )
+        from gaia.llm.lemonade_client import LemonadeClient
+
+        if apply_vulkan_coopmat():
+            self._print_success(
+                "Restarted Lemonade Server with the new vulkan_coopmat setting"
+            )
+        report = gpu_driver_report(LemonadeClient(verbose=self.verbose))
+        if not report.issues:
+            self._print(f"   {report.summary()}")
+            return
+        issue = report.issues[0]
+        self._print_warning(report.summary())
+        self._print(
+            "   Fix: update the AMD graphics driver (AMD Software: Adrenalin "
+            f"Edition) to {issue.known_good_driver} or newer: "
+            f"{AMD_DRIVER_DOWNLOAD_URL}"
+        )
+        if report.workaround_in_effect or not issue.coopmat_workaround:
+            return
+        if not report.gaia_server:
+            self._print(
+                f"   Until then, start your Lemonade Server with {COOPMAT_ENV}=1 "
+                "set, or models may crash on their first reply."
+            )
+            return
+        if self.vulkan_coopmat == "on" or self.yes or not stdin_is_tty():
+            self._print(
+                "   vulkan_coopmat is on, so models may crash on their first "
+                "reply. `gaia init --vulkan-coopmat auto` turns it off for this "
+                "driver."
+            )
+            return
+        if self._prompt_yes_no(
+            "Use the slower, safe GPU setting (Vulkan cooperative matrix off) "
+            "until the driver is updated?",
+            default=True,
+        ):
+            self._save_vulkan_coopmat("off")
+            if apply_vulkan_coopmat():
+                self._print_success("Restarted Lemonade Server with it off")
 
     def _chat_model_choice(self, client) -> "ChatModelChoice":
         """This machine's :class:`ChatModelChoice`; says why on first resolution."""
@@ -5163,6 +5272,7 @@ def run_init(
     keep_trying: bool = False,
     extra_models: Optional[list] = None,
     server_only: bool = False,
+    vulkan_coopmat: Optional[str] = None,
 ) -> int:
     """
     Entry point for `gaia init` command.
@@ -5186,6 +5296,8 @@ def run_init(
         keep_trying: Retry a dropped download for up to two minutes
         extra_models: Models to download beside the profile's
         server_only: Start the model server and stop
+        vulkan_coopmat: "on", "off" or "auto": save the ``vulkan_coopmat``
+            setting and restart GAIA's server if it changed
 
     Returns:
         Exit code (0 for success, non-zero for failure)
@@ -5211,6 +5323,7 @@ def run_init(
             keep_trying=keep_trying,
             extra_models=extra_models,
             server_only=server_only,
+            vulkan_coopmat=vulkan_coopmat,
         )
         return cmd.run()
     except GaiaConfigError as e:
