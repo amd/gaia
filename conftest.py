@@ -42,6 +42,9 @@ from tests.unit.real_home_guard import account_home, is_temporary_home, is_withi
 
 REPO_ROOT = Path(__file__).resolve().parent
 
+# @pytest.mark.quarantine(issue=N, since=...) and its 14-day check.
+pytest_plugins = ["tests.quarantine"]
+
 
 def _source_roots():
     """Directories to shadow with, newest-wins order handled by the caller.
@@ -130,6 +133,8 @@ _STATE_ENV = {
     "GAIA_GATEWAY_FILE": ("gateway", "gateway.json"),
     # The network policy: a developer's own "Local only" must not change results.
     "GAIA_POLICY_FILE": ("policy", "policy.json"),
+    # "Always allow" answers kept for every chat.
+    "GAIA_ALWAYS_ALLOW_FILE": ("always-allow", "always_allow.json"),
     # The stdio agent writes each session's chat history under it.
     "GAIA_TUI_HOME": ("tui",),
     # Opened when gaia is first imported, so it must be set before that.
@@ -305,6 +310,90 @@ def pytest_configure(config):  # noqa: D103 — pytest hook
         "markers",
         "real_path_refresh: let gaia.program_lookup read PATH from the registry "
         "or the login shell (its sources must be mocked)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "real_default_flagship: an unset flagship_agent follows this PC's "
+        "platform (gaiacpp where a release builds it) instead of gaiapy",
+    )
+    config.addinivalue_line(
+        "markers",
+        "real_build_origin: let gaiacpp_fetch see that GAIA runs from this "
+        "checkout, and look for a gaiacpp built in its cpp/",
+    )
+
+
+_REAL_DEFAULT_HARNESS = {}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _fixed_default_flagship_session():
+    """Run an unset ``flagship_agent`` as gaiapy on every runner.
+
+    The real default depends on the runner's platform (gaiacpp where a release
+    builds it, else gaiapy), so without this a test's agent would change with
+    the CI machine. Session-wide, so module- and session-scoped fixtures that
+    start a sidecar see the pin too. Tests of the default opt out with
+    ``@pytest.mark.real_default_flagship`` and pin the platform themselves.
+    """
+    import gaia.harnesses
+
+    _REAL_DEFAULT_HARNESS["fn"] = gaia.harnesses.default_harness
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            gaia.harnesses, "default_harness", lambda platform_key=None: "gaiapy"
+        )
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _fixed_default_flagship(request, monkeypatch):
+    """Give ``real_default_flagship`` tests the real default back."""
+    if not request.node.get_closest_marker("real_default_flagship"):
+        return
+    import gaia.harnesses
+
+    monkeypatch.setattr(gaia.harnesses, "default_harness", _REAL_DEFAULT_HARNESS["fn"])
+
+
+_REAL_BUILD_ORIGIN = {}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _released_build_origin_session():
+    """Run every test as a released GAIA, whatever checkout it runs from.
+
+    The tests always run from a checkout, which has no gaiacpp download and
+    may hold the developer's own cpp/ build; without this, whether gaiacpp is
+    downloaded, found or the default would follow the machine. Tests of a
+    custom build opt out with ``@pytest.mark.real_build_origin``.
+    """
+    from gaia.daemon.sidecars import fetch, gaiacpp_fetch
+
+    _REAL_BUILD_ORIGIN.update(
+        runs_from_source=gaiacpp_fetch.runs_from_source,
+        checkout_native_flagships=fetch.checkout_native_flagships,
+    )
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(gaiacpp_fetch, "runs_from_source", lambda: False)
+        mp.setattr(fetch, "checkout_native_flagships", lambda: [])
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _released_build_origin(request, monkeypatch):
+    """Give ``real_build_origin`` tests the real checkout detection back."""
+    if not request.node.get_closest_marker("real_build_origin"):
+        return
+    from gaia.daemon.sidecars import fetch, gaiacpp_fetch
+
+    monkeypatch.setattr(
+        gaiacpp_fetch, "runs_from_source", _REAL_BUILD_ORIGIN["runs_from_source"]
+    )
+    monkeypatch.setattr(
+        fetch,
+        "checkout_native_flagships",
+        _REAL_BUILD_ORIGIN["checkout_native_flagships"],
     )
 
 

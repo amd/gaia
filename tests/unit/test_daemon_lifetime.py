@@ -750,9 +750,10 @@ def test_startup_keeps_the_daemon_for_work_after_apps_close(
     clock = mock.Mock()
     clock.job_counts.side_effect = lambda: counts
     monkeypatch.setattr(daemon_server, "_build_clock", lambda _path: clock)
-    clients = {"idle_seconds": lifetime.APPS_CLOSED_GRACE_SECONDS, "app_seen": True}
+    clients = {"app_seen": True}
     client_tracker = mock.Mock()
     client_tracker.snapshot.side_effect = lambda: clients
+    client_tracker.unused_seconds.return_value = lifetime.APPS_CLOSED_GRACE_SECONDS
     monkeypatch.setattr(
         "gaia.daemon.lemonade_clients.LemonadeClients",
         mock.Mock(return_value=client_tracker),

@@ -25,6 +25,9 @@ GAIA_API std::optional<std::string> partialJsonString(const std::string& argumen
 struct ToolCallDraft {
     std::string text;
     std::string target;  // "" while the file is not known
+    //: True when the call adds to the end of the file (its `append` argument
+    //: has fully arrived as true), so `text` is only the new part.
+    bool append = false;
 };
 
 /// The draft `tool` shows for a call whose `arguments` are still arriving.

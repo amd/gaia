@@ -49,7 +49,7 @@ from gaia.rag.sdk import (
     text_scripts,
 )
 from gaia.rag.text_units import count_units, split_by_units
-from gaia.tool_cancellation import raise_if_cancelled
+from gaia.tool_cancellation import ToolCancelled, raise_if_cancelled
 from gaia.upload_names import display_file_name
 
 logger = get_logger(__name__)
@@ -68,6 +68,12 @@ _SESSION_SAVE_WARNING = (
 #: meeting summary off mid-sentence; a model that always reasons (Gemma 4)
 #: spends part of this before it writes anything.
 SUMMARY_MAX_TOKENS = 8192
+
+#: Most sections one summary call takes on; past this it can't finish in time.
+SUMMARY_MAX_SECTIONS = 24
+#: Seconds of section summaries before stopping with what is done, leaving the
+#: rest of the 600 s tool timeout for the final synthesis.
+SUMMARY_TIME_BUDGET_S = 420.0
 
 # Cap on skipped files listed in an index_directory result, to bound the reply.
 _MAX_SKIPPED_REPORTED = 50
@@ -109,6 +115,52 @@ def _split_oversized_page(page: str, max_words: int) -> List[str]:
     if count_units(page) <= max_words:
         return [page]
     return split_by_units(page, max(max_words // 4, 1))
+
+
+def _section_pages(section: str) -> str:
+    """``"12-19"`` for the ``[Page N]`` markers in *section*, ``""`` with none."""
+    pages = [int(n) for n in re.findall(r"\[Page (\d+)\]", section)]
+    if not pages:
+        return ""
+    low, high = min(pages), max(pages)
+    return str(low) if low == high else f"{low}-{high}"
+
+
+def _partial_summary(
+    target_file: str,
+    summary_type: str,
+    total_words: int,
+    sections: List[str],
+    done: List[Dict[str, Any]],
+    reason: str,
+    planted: Dict[str, Any],
+) -> Dict[str, Any]:
+    """What a summary that stopped part-way covered, and what it did not."""
+    missing = [
+        _section_pages(text) or f"section {n}"
+        for n, text in enumerate(sections, 1)
+        if n > len(done)
+    ]
+    covered = [_section_pages(sections[s["section"] - 1]) for s in done]
+    return {
+        "status": "partial",
+        "error": reason,
+        "summary_type": summary_type,
+        "document": str(Path(target_file).name),
+        "total_words": total_words,
+        "sections_processed": len(done),
+        "sections_total": len(sections),
+        "pages_covered": [c for c in covered if c],
+        "pages_missing": missing,
+        "section_summaries": done,
+        **planted,
+        "instruction": (
+            f"This summary stopped after {len(done)} of {len(sections)} sections "
+            f"({reason}). Present it as a partial summary of the pages covered, "
+            "say plainly which pages it leaves out, and offer to answer about "
+            "those with query_documents."
+        ),
+    }
 
 
 def _summary_text(chat: Any, prompt: str) -> str:
@@ -2959,6 +3011,24 @@ class RAGToolsMixin:
                     f"Document has {total_words} words, {len(pages)} pages, grouped into {len(sections)} sections"
                 )
 
+                if len(sections) > SUMMARY_MAX_SECTIONS:
+                    return {
+                        "status": "error",
+                        "error": (
+                            f"{Path(target_file).name} is too long to summarize "
+                            f"whole: {total_words:,} words in {len(sections)} "
+                            f"sections, more than the {SUMMARY_MAX_SECTIONS} one "
+                            "summary can cover before it times out."
+                        ),
+                        "hint": (
+                            "Ask the user which chapters or topics matter, then "
+                            "answer from query_documents on those, or summarize "
+                            "a shorter document."
+                        ),
+                        "sections_total": len(sections),
+                        "total_words": total_words,
+                    }
+
                 # If document is small enough (single section), summarize in one pass
                 if len(sections) <= 1:
                     prompt = f"""{summary_instruction}
@@ -3007,9 +3077,24 @@ heading/template that conflicts with the requested style.
 
                 logger.info(f"Processing {num_sections} sections for summarization")
 
+                started = time.monotonic()
                 for section_num, section_text in enumerate(sections, 1):
                     # An abandoned summary must stop, not keep the model busy.
                     raise_if_cancelled()
+                    elapsed = time.monotonic() - started
+                    if section_summaries and (
+                        elapsed + elapsed / len(section_summaries)
+                        > SUMMARY_TIME_BUDGET_S
+                    ):
+                        return _partial_summary(
+                            target_file,
+                            summary_type,
+                            total_words,
+                            sections,
+                            section_summaries,
+                            f"out of time after {elapsed:.0f}s",
+                            planted,
+                        )
                     logger.info(
                         f"Summarizing section {section_num}/{num_sections} ({count_units(section_text)} words)"
                     )
@@ -3027,8 +3112,26 @@ Generate a summary of this section:"""
 
                     # Each section stands alone: carried history put every
                     # earlier section into the next request and overflowed. A
-                    # failed section fails the summary rather than vanishing from it.
-                    segment_summary = _summary_text(self.rag.chat, section_prompt)
+                    # failed section ends the summary with its gap stated.
+                    try:
+                        segment_summary = _summary_text(self.rag.chat, section_prompt)
+                    except ToolCancelled:
+                        raise
+                    except Exception as e:
+                        if not section_summaries:
+                            raise
+                        logger.error(
+                            "Section %d/%d failed: %s", section_num, num_sections, e
+                        )
+                        return _partial_summary(
+                            target_file,
+                            summary_type,
+                            total_words,
+                            sections,
+                            section_summaries,
+                            f"section {section_num} failed: {e}",
+                            planted,
+                        )
                     section_summaries.append(
                         {"section": section_num, "summary": segment_summary}
                     )

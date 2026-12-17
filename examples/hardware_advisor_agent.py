@@ -21,7 +21,7 @@ from typing import Any, Dict
 
 from gaia import Agent, tool
 from gaia.llm.lemonade_client import LemonadeClient
-from gaia.llm.model_fit import SYSTEM_RAM, ModelFitError, capacity_from_system_info
+from gaia.llm.model_fit import ModelFitError, capacity_from_system_info, reported_gpus
 
 
 class HardwareAdvisorAgent(Agent):
@@ -124,7 +124,7 @@ Always use tools to get real data - never guess specifications."""
 
         @tool(atomic=True)
         def get_hardware_info() -> Dict[str, Any]:
-            """Get detailed system hardware information including RAM, GPU, and NPU."""
+            """Get system hardware: RAM, every GPU with its memory, and the NPU."""
             try:
                 # Use Lemonade Server's system info API for basic info
                 info = client.get_system_info()
@@ -139,15 +139,22 @@ Always use tools to get real data - never guess specifications."""
                 gpu_available = gpu_name != "Not detected"
                 gpu_memory_mb = gpu_info.get("memory_mb", 0)
                 memory_source = "detected" if gpu_memory_mb > 0 else None
-                if gpu_available and gpu_memory_mb <= 0:
-                    # lspci names a GPU but not its memory; Lemonade reports it.
-                    try:
-                        capacity = capacity_from_system_info(info)
-                    except ModelFitError:
-                        capacity = None
-                    if capacity is not None and capacity.memory_source != SYSTEM_RAM:
-                        gpu_memory_mb = int(round(capacity.memory_gb * 1024))
-                        memory_source = capacity.memory_source
+                # Lemonade lists every GPU with its own memory; lspci gives no memory.
+                gpu_error = None
+                try:
+                    gpus = reported_gpus(info)
+                except ModelFitError as e:
+                    gpus, gpu_error = [], str(e)
+                try:
+                    capacity = capacity_from_system_info(info)
+                except ModelFitError as e:
+                    capacity, gpu_error = None, gpu_error or str(e)
+                if gpu_memory_mb <= 0 and capacity is not None and capacity.gpu_name:
+                    # Name the GPU Lemonade measured: lspci's first GPU may be another one.
+                    gpu_name = capacity.gpu_name
+                    gpu_available = True
+                    gpu_memory_mb = int(round(capacity.memory_gb * 1024))
+                    memory_source = capacity.memory_source
                 gpu_memory_gb = (
                     round(gpu_memory_mb / 1024, 2) if gpu_memory_mb > 0 else 0
                 )
@@ -175,6 +182,16 @@ Always use tools to get real data - never guess specifications."""
                         # None: the GPU's memory is unknown, so GPU fit can't be checked.
                         "memory_source": memory_source,
                     },
+                    # Every GPU Lemonade reports; amd_igpu is the one GPU fit is checked on.
+                    "gpus": [
+                        {
+                            "name": gpu.name or f"{gpu.vendor} GPU",
+                            "integrated": gpu.integrated,
+                            "memory_gb": gpu.memory_gb,
+                        }
+                        for gpu in gpus
+                    ],
+                    "gpu_error": gpu_error,
                     "amd_npu": {"name": npu_name, "available": npu_available},
                 }
             except Exception as e:

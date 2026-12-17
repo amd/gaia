@@ -33,11 +33,12 @@ from gaia.llm.lemonade_client import (
     resolve_lemonade_base_url,
     runs_on_npu,
 )
-from gaia.llm.lemonade_manager import gpu_display_info
+from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
 from gaia.logger import get_logger
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
+from ..models import WireModel
 
 logger = get_logger(__name__)
 
@@ -76,7 +77,7 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
 
     Returns ``{"lemonade_running": bool, "npu_detected": Optional[bool],
     "gpu_name": Optional[str], "gpu_vram_gb": Optional[float],
-    "lemonade_error": Optional[str]}``. A ``None`` for
+    "gpu_names": List[str], "lemonade_error": Optional[str]}``. A ``None`` for
     a device means we could not determine it (Lemonade down, or it did not
     report that device) — the caller turns that into a "couldn't verify"
     warning rather than assuming the hardware is present. A ``None`` GPU name
@@ -93,6 +94,7 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
         "npu_detected": None,
         "gpu_name": None,
         "gpu_vram_gb": None,
+        "gpu_names": [],
         "lemonade_error": None,
     }
     try:
@@ -111,6 +113,7 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
             # is present — so absence becomes a definite False, not None.
             npu_seen = False
             result["gpu_name"], result["gpu_vram_gb"] = gpu_display_info(devices)
+            result["gpu_names"] = gpu_names(devices)
             for key, dev in devices.items():
                 if not isinstance(dev, dict):
                     continue
@@ -158,6 +161,8 @@ class PreflightReport(BaseModel):
     npu_detected: Optional[bool] = None
     gpu_name: Optional[str] = None
     gpu_vram_gb: Optional[float] = None
+    #: Every available GPU, the one ``gpu_name`` names first.
+    gpu_names: List[str] = Field(default_factory=list)
     lemonade_running: bool = False
     lemonade_error: Optional[str] = None
     tier: str = "unknown"
@@ -217,6 +222,7 @@ async def onboarding_preflight() -> PreflightReport:
         npu_detected=npu_detected,
         gpu_name=devices["gpu_name"],
         gpu_vram_gb=gpu_vram,
+        gpu_names=devices["gpu_names"],
         lemonade_running=devices["lemonade_running"],
         lemonade_error=devices.get("lemonade_error"),
         tier=_classify_tier(ram_gb, npu_detected),
@@ -230,7 +236,38 @@ async def onboarding_preflight() -> PreflightReport:
     )
 
 
-@router.get("/api/onboarding/start")
+class StartCardView(WireModel):
+    """A task a new chat offers."""
+
+    skill: str
+    title: str
+    note: str
+    prompt: str
+    needs_input: bool
+
+
+class StartWorkingFolder(WireModel):
+    """The folder a new chat's agent works in."""
+
+    path: str
+    name: str
+    gaia_folder: bool
+    choosable: bool
+
+
+class StartScreenResponse(WireModel):
+    """A new chat's task cards and working folder; ``skills_error`` says why there are no cards."""
+
+    cards: List[StartCardView]
+    working_folder: StartWorkingFolder
+    skills_error: Optional[str]
+
+
+@router.get(
+    "/api/onboarding/start",
+    response_model=StartScreenResponse,
+    response_model_exclude_unset=True,
+)
 def new_chat_start(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     """A new chat's task cards and working folder, from what is set up here.
 

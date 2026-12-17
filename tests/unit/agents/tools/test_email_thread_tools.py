@@ -613,6 +613,22 @@ def test_waiting_tool_empty_result_is_success_not_error(provider_api):
     assert out["waiting_on_you"] == []
 
 
+def test_waiting_tool_empty_result_says_first_asks_were_not_checked(provider_api):
+    """A first ask from someone the user never answered is outside the scan,
+    so an empty list must send the model to the inbox, not to "nobody"."""
+    cold = [Mail("c1", "t9", sender="Alex <alex@example.com>", body=ASK)]
+    out = _waiting(provider_api, cold)
+    assert out["count"] == 0
+    assert "list_inbox" in out["note"]
+    assert "before saying nobody is waiting" in out["note"]
+
+
+def test_waiting_tool_found_threads_carry_no_empty_note(provider_api):
+    out = _waiting(provider_api, _conversation())
+    assert out["count"] == 1
+    assert "note" not in out
+
+
 def test_waiting_tool_flags_a_lure_that_qualifies():
     mails = [
         Mail("a1", "t1", sender="IT <it@paypa1-secure.tk>", body="Hi", age_days=9),
@@ -662,6 +678,7 @@ def test_waiting_tool_reports_an_unreadable_long_thread():
     out = _waiting(FakeGraphApi, long, provider="microsoft")
     assert out["threads_unchecked"] == ["conv"]
     assert "incomplete" in out["note"]
+    assert "list_inbox" in out["note"]
 
 
 def test_waiting_tool_surfaces_a_backend_failure():
@@ -743,4 +760,5 @@ def test_tool_docstrings_name_the_ids_the_model_must_pass():
     doc = _TOOL_REGISTRY["get_thread"]["description"]
     assert "thread_id" in doc and "list_waiting_on_you" in doc
     waiting = " ".join(_TOOL_REGISTRY["list_waiting_on_you"]["description"].split())
-    assert "empty list is a real answer" in waiting
+    assert "empty list does not mean nobody is waiting" in waiting
+    assert "list_inbox" in waiting

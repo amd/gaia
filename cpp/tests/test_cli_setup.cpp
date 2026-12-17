@@ -201,6 +201,61 @@ TEST(CliSetupTest, TokensInInstallerOutputNeverReachTheModel) {
     EXPECT_EQ(r["command_output"].get<std::string>().find("ghp_"), std::string::npos);
 }
 
+TEST(CliSetupTest, InstallerOutputThatWasCutSaysSo) {
+    // As the runner returns a cut stream on Windows: line endings folded, so shorter than the cap.
+    std::string folded;
+    while (folded.size() < 60000) folded += "Downloading GitHub.cli\n";
+    Machine m;
+    m.installed = false;
+    m.installResult = printed(folded, 0, "one warning");
+    m.installResult.stdoutTail = "Successfully installed\n";
+    m.installResult.stdoutDropped = 9000;
+    json r = installCli("gh", "brew install gh", m.host());
+    ASSERT_EQ(r["status"], "success") << r["status"];
+    const std::string output = r["command_output"].get<std::string>();
+    EXPECT_NE(output.find("bytes of output left out here"), std::string::npos) << output.substr(output.size() - 300);
+    EXPECT_NE(output.find("Successfully installed"), std::string::npos) << "the end is kept";
+    EXPECT_NE(output.find("one warning"), std::string::npos);
+
+    Machine failing;
+    failing.installed = false;
+    failing.installResult = printed("", 1, std::string(65536, 'e'));
+    failing.installResult.stderrDropped = 4464;
+    json failed = installCli("gh", "brew install gh", failing.host());
+    ASSERT_EQ(failed["status"], "error");
+    EXPECT_NE(failed["error"].get<std::string>().find("[output cut here: 4464 more bytes were not kept"),
+              std::string::npos);
+
+    // Exactly at the cap with nothing after it is whole, and says nothing.
+    Machine full;
+    full.installed = false;
+    full.installResult = printed(std::string(65536, 'x'));
+    json whole = installCli("gh", "brew install gh", full.host());
+    EXPECT_EQ(whole["command_output"].get<std::string>().find("cut"), std::string::npos);
+
+    Machine brief;
+    brief.installed = false;
+    json quiet = installCli("gh", "brew install gh", brief.host());
+    EXPECT_EQ(quiet["command_output"].get<std::string>(), "done");
+}
+
+// The real runner: CRLF output past the cap (cmd.exe's on Windows) still comes back marked as cut.
+TEST(CliSetupRealHostTest, CrLfOutputPastTheCapIsMarkedAsCut) {
+#ifdef _WIN32
+    const std::string command = "cmd /c \"(for /L %i in (1,1,9000) do @echo Downloading_part_%i) & echo DONE\"";
+#else
+    const std::string command = "i=0; while [ $i -lt 9000 ]; do printf 'Downloading_part_%d\\r\\n' $i; "
+                                "i=$((i+1)); done; echo DONE";
+#endif
+    const ProcessResult r = realCliSetupHost().run(command, 60000);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_LT(r.stdout_output.size(), 65537u);
+    EXPECT_TRUE(r.outputCut());
+    const std::string text = r.stdoutText();
+    EXPECT_NE(text.find("bytes of output left out here"), std::string::npos) << text.substr(0, 200);
+    EXPECT_NE(text.find("DONE"), std::string::npos) << "the end is kept";
+}
+
 TEST(CliSetupTest, InstallAlwaysAsksAndGrantsNothingForNext) {
     ToolInfo install = installCliTool();
     EXPECT_EQ(install.policy, ToolPolicy::CONFIRM);

@@ -37,11 +37,17 @@ def prompt(job):
 
 def test_an_open_fix_pr_stops_every_step_that_could_push(job):
     steps = job["steps"]
-    assert steps[0].get("id") == "existing"
-    assert "--state open" in steps[0]["run"]
-    assert "autofix/issue-$ISSUE_NUMBER" in steps[0]["run"]
-    for s in steps[1:]:
-        if s["name"] in ("Check the auto-fix outcome", "Notify on auto-fix failure"):
+    # The egress block runs first, before anything that reads outside text.
+    assert steps[0]["name"] == "Block network egress outside the allowlist"
+    assert steps[1].get("id") == "existing"
+    assert "--state open" in steps[1]["run"]
+    assert "autofix/issue-$ISSUE_NUMBER" in steps[1]["run"]
+    for s in steps[2:]:
+        if s["name"] in (
+            "Check that Claude followed no injection",
+            "Check the auto-fix outcome",
+            "Notify on auto-fix failure",
+        ):
             continue
         if s["name"] in ("Package the fix", "Upload the fix"):
             # Only reachable through the outcome step, which needs Claude to have run.
@@ -300,7 +306,10 @@ def test_a_failing_lookup_stops_the_run_before_it_can_push(run_step):
 
 def test_a_stalled_fix_is_handed_to_a_maintainer(job):
     notify = step(job, "Notify on auto-fix failure")
-    assert notify["if"] == "failure() || steps.outcome.outputs.outcome == 'FAILED'"
+    assert notify["if"] == (
+        "(failure() || steps.outcome.outputs.outcome == 'FAILED')"
+        " && steps.exfil.outputs.flagged != 'true'"
+    )
     assert step(job, "Check the auto-fix outcome")["id"] == "outcome"
     assert job["permissions"]["issues"] == "write"
 
@@ -558,8 +567,9 @@ def test_the_prompt_never_asks_the_agent_to_push_or_open_the_pr(job):
     assert "git push origin" not in text
     assert "gh pr create \\" not in text
     assert "do NOT push or run `gh pr create`" in text
-    for name in ("pr-title.txt", "pr-body.md", "draft", "issue-comment.md"):
+    for name in ("pr-title.txt", "pr-body.md", "issue-comment.md"):
         assert f"/tmp/autofix/{name}" in text
+    assert "/tmp/autofix/draft" not in text
 
 
 def test_packaging_reads_what_the_prompt_writes(job):
@@ -648,11 +658,10 @@ def run_publish(publish, tmp_path):
     fix.mkdir()
     log, comment = tmp_path / "gh.log", tmp_path / "comment.md"
 
-    def run(draft="no", open_pr="", closed_pr=""):
+    def run(open_pr="", closed_pr=""):
         for name, value in (
             ("pr-title.txt", "fix(app): guard a\n"),
             ("pr-body.md", "Fixes it.\n\nCloses #42\n"),
-            ("draft", f"{draft}\n"),
             ("issue-comment.md", "**What was fixed:** a.\n"),
         ):
             (fix / name).write_text(value, encoding="utf-8")
@@ -706,13 +715,6 @@ def test_publish_pushes_opens_the_pr_and_links_it_on_the_issue(run_publish):
     assert "--head autofix/issue-42" in create and "--base main" in create
     assert "--draft" not in create
     assert posted.startswith("Opened #901 with a fix.\n\n**What was fixed:**")
-
-
-@needs_bash
-def test_publish_opens_a_draft_when_asked(run_publish):
-    result, _, calls, _ = run_publish(draft="yes")
-    assert result.returncode == 0, result.stderr
-    assert "--draft" in next(c for c in calls.splitlines() if c.startswith("pr create"))
 
 
 @needs_bash

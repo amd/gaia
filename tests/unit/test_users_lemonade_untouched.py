@@ -26,6 +26,7 @@ from unittest import mock
 import pytest
 
 from gaia.config import GaiaConfig
+from gaia.llm import cloud_providers
 from gaia.llm import lemonade_choice as choice
 
 pytestmark = pytest.mark.allow_network
@@ -46,6 +47,8 @@ class FakeLemonade:
         self.loaded: List[Dict[str, Any]] = []
         self.root_model: Optional[str] = None
         self.catalog: List[Dict[str, Any]] = []
+        # How many models a key handed over finds; 0 is a key that lists none.
+        self.auth_models = 3
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -100,9 +103,24 @@ class FakeLemonade:
                 return self._reply({}, 404)
 
             def do_POST(self):
-                self._record()
+                body = self._record()
+                path = self.path.split("/api/v1/", 1)[-1]
+                if path == "cloud/auth" and isinstance(body, dict):
+                    # Like Lemonade: a held key makes the provider list models.
+                    name = body.get("provider")
+                    entry = next((p for p in fake.providers if p["name"] == name), None)
+                    if entry is None:
+                        entry = {"name": name, "env_var_set": False}
+                        fake.providers.append(entry)
+                    entry.update(
+                        runtime_key_set=True, models_discovered=fake.auth_models
+                    )
                 self._reply(
-                    {"status": "success", "models_discovered": 3, "auth_state": {}}
+                    {
+                        "status": "success",
+                        "models_discovered": fake.auth_models,
+                        "auth_state": {},
+                    }
                 )
 
             def do_DELETE(self):
@@ -177,6 +195,21 @@ def _save(**fields):
     cfg.save()
 
 
+def _yes(*providers):
+    """Save the user's yes for *providers* on the server saved now."""
+    cfg = GaiaConfig.load()
+    key = choice.users_server_key(cfg.lemonade_base_url)
+    cfg.users_server_providers = {key: list(providers)}
+    cfg.save()
+
+
+def _yeses():
+    """The providers the user said yes to on the server saved now."""
+    cfg = GaiaConfig.load()
+    key = choice.users_server_key(cfg.lemonade_base_url or "")
+    return cfg.users_server_providers.get(key, [])
+
+
 @pytest.fixture
 def users_server(server):
     """The fake is the user's own server, chosen with "Use mine"."""
@@ -236,6 +269,84 @@ class TestGuard:
     def test_env_chosen_server_is_not_guarded(self, env_server):
         assert choice.setup_change_refusal(f"{env_server.url}/install", "POST") is None
 
+    def test_a_yes_opens_only_that_providers_registration_and_key(self, users_server):
+        _yes("amd")
+        url = users_server.url
+        amd = {"backend": "cloud", "provider": "amd"}
+        assert choice.setup_change_refusal(f"{url}/install", "POST", amd) is None
+        assert choice.setup_change_refusal(f"{url}/uninstall", "POST", amd) is None
+        assert (
+            choice.setup_change_refusal(
+                f"{url}/cloud/auth", "POST", {"provider": "amd"}
+            )
+            is None
+        )
+        assert choice.setup_change_refusal(f"{url}/cloud/auth/amd", "DELETE") is None
+        # Everything else on their server stays refused.
+        fireworks = {"backend": "cloud", "provider": "fireworks"}
+        assert choice.setup_change_refusal(f"{url}/install", "POST", fireworks)
+        assert choice.setup_change_refusal(f"{url}/cloud/auth/fireworks", "DELETE")
+        assert choice.setup_change_refusal(
+            f"{url}/install", "POST", {"recipe": "llamacpp", "provider": "amd"}
+        )
+        assert choice.setup_change_refusal(f"{url}/install", "POST")
+        assert choice.setup_change_refusal(f"{url}/delete", "POST", {"provider": "amd"})
+        assert choice.setup_change_refusal(f"{url}/unload", "POST", amd)
+
+    def test_a_yes_for_one_server_is_not_a_yes_for_another(self, users_server):
+        _yes("amd")
+        amd = {"backend": "cloud", "provider": "amd"}
+        assert (
+            choice.setup_change_refusal(f"{users_server.url}/install", "POST", amd)
+            is None
+        )
+        other = f"http://127.0.0.1:{users_server.port + 1}/api/v1"
+        _save(lemonade_base_url=other)
+        assert not choice.provider_allowed_on_users_server("amd")
+        assert choice.setup_change_refusal(f"{other}/install", "POST", amd)
+        assert choice.setup_change_refusal(f"{other}/cloud/auth/amd", "DELETE")
+
+    def test_loopback_spellings_share_one_yes(self, users_server):
+        _yes("amd")
+        _save(lemonade_base_url=f"http://localhost:{users_server.port}/api/v1")
+        assert choice.provider_allowed_on_users_server("amd")
+
+    @pytest.mark.parametrize("legacy", [["amd"], ["amd", "fireworks"], []])
+    def test_an_older_list_loads_as_no_yes(self, users_server, legacy):
+        path = GaiaConfig.config_path()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(
+            json.dumps({**data, "users_server_providers": legacy}), encoding="utf-8"
+        )
+        assert GaiaConfig.load().users_server_providers == {}
+        assert not choice.provider_allowed_on_users_server("amd")
+        amd = {"backend": "cloud", "provider": "amd"}
+        assert choice.setup_change_refusal(f"{users_server.url}/install", "POST", amd)
+
+    @pytest.mark.parametrize(
+        "bad", [{"http://localhost:1": "amd"}, {"": ["amd"]}, "amd", 3]
+    )
+    def test_a_malformed_yes_map_fails_loudly(self, users_server, bad):
+        from gaia.config import GaiaConfigError
+
+        path = GaiaConfig.config_path()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(
+            json.dumps({**data, "users_server_providers": bad}), encoding="utf-8"
+        )
+        with pytest.raises(GaiaConfigError, match="users_server_providers"):
+            GaiaConfig.load()
+
+    def test_the_cli_takes_a_json_map_and_refuses_a_bare_list(self):
+        from gaia.config import GaiaConfigError
+
+        assert GaiaConfig._coerce(
+            "users_server_providers", '{"http://localhost:13305": ["amd", "amd"]}'
+        ) == {"http://localhost:13305": ["amd"]}
+        assert GaiaConfig._coerce("users_server_providers", "{}") == {}
+        with pytest.raises(GaiaConfigError, match="JSON object"):
+            GaiaConfig._coerce("users_server_providers", "amd,fireworks")
+
 
 # ---------------------------------------------------------------------------
 # First-run setup: Connect a cloud provider (Agent UI)
@@ -270,22 +381,49 @@ class TestSetupConnect:
             keyring == {}
         ), "a pasted key must not be kept for a server it never reached"
 
-    def test_connect_without_the_provider_refuses_and_writes_nothing(
+    def test_connect_without_the_provider_asks_and_writes_nothing(
         self, client, users_server, keyring
     ):
         r = client.post("/api/providers/amd/connect", json={"api_key": "pasted"})
         assert r.status_code == 409
-        assert "does not change your server's setup" in r.json()["detail"]
-        assert "gaia config set lemonade_mode gaia" in r.json()["detail"]
+        detail = r.json()["detail"]
+        assert detail["status"] == "users_server_ask"
+        assert "doesn't have AMD LLM Gateway set up" in detail["message"]
         assert users_server.setup_writes() == []
+        assert _yeses() == []
+        assert keyring == {}
 
-    def test_connect_with_a_keyless_provider_refuses_and_sends_no_key(
+    def test_connect_with_a_keyless_provider_asks_and_sends_no_key(
         self, client, users_server, keyring
     ):
         users_server.providers = [_provider("fireworks", key=False, models=0)]
         r = client.post("/api/providers/fireworks/connect", json={"api_key": "k"})
         assert r.status_code == 409
-        assert "LEMONADE_FIREWORKS_API_KEY" in r.json()["detail"]
+        assert r.json()["detail"]["status"] == "users_server_ask"
+        assert users_server.setup_writes() == []
+
+    def test_yes_sets_the_provider_up_and_is_remembered(
+        self, client, users_server, keyring
+    ):
+        r = client.post(
+            "/api/providers/amd/connect",
+            json={"api_key": "pasted", "allow_server_change": True},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["models_discovered"] is True
+        routes = [path for _, path, _ in users_server.setup_writes()]
+        assert routes == ["install", "cloud/auth"]
+        assert users_server.posts("install")[0]["backend"] == "cloud"
+        assert _yeses() == ["amd"]
+        assert "pasted" in keyring.values()
+
+    def test_yes_for_one_provider_does_not_cover_another(
+        self, client, users_server, keyring
+    ):
+        _yes("amd")
+        r = client.post("/api/providers/fireworks/connect", json={"api_key": "k"})
+        assert r.status_code == 409
+        assert r.json()["detail"]["status"] == "users_server_ask"
         assert users_server.setup_writes() == []
 
     def test_listing_providers_hands_the_users_server_no_stored_key(
@@ -308,6 +446,154 @@ class TestSetupConnect:
         r = client.delete("/api/providers/fireworks/key")
         assert r.status_code == 200 and r.json()["removed"] is True
         assert users_server.setup_writes() == []
+
+    def test_a_failed_connect_after_a_yes_does_not_keep_the_yes(
+        self, client, users_server, keyring
+    ):
+        users_server.auth_models = 0
+        r = client.post(
+            "/api/providers/fireworks/connect",
+            json={"api_key": "pasted", "allow_server_change": True},
+        )
+        assert r.status_code >= 400, r.text
+        # GAIA added it there under the yes, so it takes it off again.
+        assert users_server.posts("uninstall") == [
+            {"backend": "cloud", "provider": "fireworks"}
+        ]
+        assert _yeses() == []
+        assert keyring == {}
+
+    def test_a_failed_connect_on_a_yes_from_before_removes_nothing(
+        self, client, users_server, keyring
+    ):
+        _yes("fireworks")
+        users_server.auth_models = 0
+        r = client.post("/api/providers/fireworks/connect", json={"api_key": "pasted"})
+        assert r.status_code >= 400, r.text
+        assert users_server.posts("uninstall") == []
+        assert _yeses() == ["fireworks"]
+
+    def test_a_yes_does_not_follow_the_user_to_another_server(
+        self, client, users_server, keyring
+    ):
+        r = client.post(
+            "/api/providers/amd/connect",
+            json={"api_key": "pasted", "allow_server_change": True},
+        )
+        assert r.status_code == 200, r.text
+        second = FakeLemonade()
+        try:
+            _save(lemonade_base_url=second.url)
+            r = client.post("/api/providers/amd/connect", json={"api_key": "pasted"})
+            assert r.status_code == 409
+            assert r.json()["detail"]["status"] == "users_server_ask"
+            assert second.setup_writes() == []
+        finally:
+            second.close()
+
+    def test_a_server_on_another_pc_is_refused_before_the_question(
+        self, client, users_server, keyring, monkeypatch
+    ):
+        from gaia.ui.routers import providers as providers_mod
+
+        monkeypatch.setattr(providers_mod, "_is_local_url", lambda _url: False)
+        for allow in (False, True):
+            r = client.post(
+                "/api/providers/amd/connect",
+                json={"api_key": "pasted", "allow_server_change": allow},
+            )
+            assert r.status_code == 409, r.text
+            assert "not on this PC" in str(r.json()["detail"])
+        r = client.post(
+            "/api/providers", json={**self.ADD, "allow_server_change": True}
+        )
+        assert r.status_code == 409, r.text
+        assert "not on this PC" in str(r.json()["detail"])
+        assert _yeses() == []
+        assert users_server.setup_writes() == []
+        assert cloud_providers.find("venice") is None
+
+    ADD = {
+        "name": "Venice",
+        "base_url": "https://api.venice.ai/api/v1",
+        "api_key": "pasted",
+    }
+
+    def test_adding_a_provider_asks_first_and_writes_nothing(
+        self, client, users_server, keyring
+    ):
+        r = client.post("/api/providers", json=self.ADD)
+        assert r.status_code == 409, r.text
+        detail = r.json()["detail"]
+        assert detail["status"] == "users_server_ask"
+        assert "doesn't have Venice set up" in detail["message"]
+        assert users_server.setup_writes() == []
+        cfg = GaiaConfig.load()
+        assert _yeses() == []
+        assert cloud_providers.find("venice") is None
+        assert keyring == {}
+
+    def test_a_yes_adds_the_provider_on_the_users_server(
+        self, client, users_server, keyring
+    ):
+        r = client.post(
+            "/api/providers", json={**self.ADD, "allow_server_change": True}
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["id"] == "venice"
+        routes = [path for _, path, _ in users_server.setup_writes()]
+        assert routes == ["install", "cloud/auth"]
+        install = users_server.posts("install")[0]
+        assert install["provider"] == "venice"
+        assert install["base_url"] == "https://api.venice.ai/api/v1"
+        assert users_server.posts("cloud/auth") == [
+            {"provider": "venice", "api_key": "pasted"}
+        ]
+        cfg = GaiaConfig.load()
+        assert _yeses() == ["venice"]
+        assert cloud_providers.find("venice") is not None
+
+    def test_a_failed_add_after_a_yes_takes_back_the_setup_and_the_yes(
+        self, client, users_server, keyring
+    ):
+        users_server.auth_models = 0
+        r = client.post(
+            "/api/providers", json={**self.ADD, "allow_server_change": True}
+        )
+        assert r.status_code >= 400, r.text
+        # GAIA set it up there, so it takes it back there too.
+        assert users_server.posts("uninstall") == [
+            {"backend": "cloud", "provider": "venice"}
+        ]
+        cfg = GaiaConfig.load()
+        assert _yeses() == []
+        assert cloud_providers.find("venice") is None
+        assert keyring == {}
+
+    def test_a_yes_from_before_is_not_dropped_by_a_failed_add(
+        self, client, users_server, keyring
+    ):
+        _yes("venice")
+        users_server.auth_models = 0
+        r = client.post("/api/providers", json=self.ADD)
+        assert r.status_code >= 400, r.text
+        assert _yeses() == ["venice"]
+
+    def test_removing_an_added_provider_takes_back_the_yes(
+        self, client, users_server, keyring
+    ):
+        r = client.post(
+            "/api/providers", json={**self.ADD, "allow_server_change": True}
+        )
+        assert r.status_code == 200, r.text
+        r = client.delete("/api/providers/venice")
+        assert r.status_code == 200, r.text
+        assert ("DELETE", "cloud/auth/venice", None) in users_server.setup_writes()
+        assert _yeses() == []
+        # Added again, it asks again.
+        again = client.post("/api/providers", json=self.ADD)
+        assert again.status_code == 409
+        assert again.json()["detail"]["status"] == "users_server_ask"
 
     def test_control_env_chosen_server_is_set_up(self, client, env_server, keyring):
         env_server.providers = [_provider("amd")]
@@ -358,6 +644,28 @@ class TestChatStart:
         with pytest.raises(GatewayError, match="does not change your server's setup"):
             GatewayManager().ensure_authenticated()
         assert users_server.setup_writes() == []
+
+    def test_after_a_yes_the_kept_key_is_replayed_into_the_users_server(
+        self, users_server, keyring
+    ):
+        from gaia.llm.cloud_keys import ensure_authenticated, remember_key
+
+        _yes("fireworks")
+        remember_key("fireworks", "kept")
+        users_server.providers = [_provider("fireworks", key=False, models=0)]
+        assert ensure_authenticated("fireworks") is True
+        assert users_server.posts("cloud/auth") == [
+            {"provider": "fireworks", "api_key": "kept"}
+        ]
+
+    def test_after_a_yes_the_gateway_token_is_replayed(self, users_server, keyring):
+        from gaia.llm.gateway import GatewayManager, remember_token
+
+        _yes("amd")
+        remember_token("kept")
+        users_server.providers = [_provider("amd", key=False, models=0)]
+        assert GatewayManager().ensure_authenticated() is True
+        assert [b["provider"] for b in users_server.posts("cloud/auth")] == ["amd"]
 
     def test_control_stored_key_is_replayed_into_an_env_chosen_server(
         self, env_server, keyring

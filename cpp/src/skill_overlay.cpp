@@ -7,6 +7,7 @@
 #include <map>
 
 #include "sha256.h"
+#include "text_util.h"
 
 namespace gaia {
 
@@ -102,29 +103,6 @@ std::string nextFence(const std::string& line, const std::string& fence) {
     }
     if (mark == fence[0] && marker.size() >= fence.size() && blank(info)) return "";
     return fence;
-}
-
-std::vector<std::string> splitLines(const std::string& body) {
-    std::vector<std::string> lines;
-    size_t start = 0;
-    for (;;) {
-        const size_t nl = body.find('\n', start);
-        if (nl == std::string::npos) {
-            lines.push_back(body.substr(start));
-            return lines;
-        }
-        lines.push_back(body.substr(start, nl - start));
-        start = nl + 1;
-    }
-}
-
-std::string joinLines(const std::vector<std::string>& lines) {
-    std::string out;
-    for (size_t i = 0; i < lines.size(); ++i) {
-        if (i) out += '\n';
-        out += lines[i];
-    }
-    return out;
 }
 
 // A payload value as text. false when it is anything but text; a missing key is empty text.
@@ -284,7 +262,7 @@ std::vector<SkillSection> parseSkillSections(const std::string& body) {
     std::vector<std::string> buf;
 
     auto flush = [&] {
-        const std::string text = joinLines(buf);
+        const std::string text = detail::join(buf, "\n");
         if (slug == kPreambleSlug && blank(text)) return;
         std::string unique = slug;
         auto it = seen.find(slug);
@@ -297,7 +275,7 @@ std::vector<SkillSection> parseSkillSections(const std::string& body) {
     };
 
     std::string fence;
-    for (const std::string& line : splitLines(body)) {
+    for (const std::string& line : detail::splitLines(body)) {
         Heading h;
         if (fence.empty() && matchHeading(line, h)) {
             flush();

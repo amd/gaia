@@ -245,7 +245,9 @@ describe("collectAll", () => {
     };
     await expect(collectAll(env(db), { runDays: 1, fetcher: f, now: new Date("2026-10-26T12:00:00Z") })).rejects.toThrow(/collector:releases/);
     const logs = stmts.filter((s) => s.sql.includes("collect_log")).map((s) => [s.args[1], s.args[2]]);
-    expect(logs).toEqual([["releases", 0], ["repo", 1], ["stars", 1], ["forks", 1], ["issues", 1], ["comments", 1], ["commits", 1], ["code stats", 1], ["package history", 1], ["runs", 1], ["tests", 1], ["evals", 1]]);
+    expect(logs).toEqual([["releases", 0], ["repo", 1], ["stars", 1], ["forks", 1], ["issues", 1], ["comments", 1], ["commits", 1], ["code stats", 1], ["package history", 1], ["runs", 1], ["tests", 1], ["evals", 1], ["eval baselines", 0], ["eval issues", 0], ["coverage", 0]]);
+    // This fake GitHub has no eval/ci_tiers.json and no coverage artifacts, which those sources
+    // report as failures, and eval issues fails on its eval-finding label search, which needs a token this env lacks.
     // SOURCES is what `only=` is validated against; it must name exactly the sources collected.
     expect(logs.map((l) => l[0])).toEqual([...SOURCES]);
   });

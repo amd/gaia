@@ -42,6 +42,7 @@ const os = require("os");
 const https = require("https");
 const http = require("http");
 const tls = require("tls");
+const { daemonInstanceFile, gaiaAgentsDir } = require("./gaia-home.cjs");
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -69,7 +70,7 @@ const APPIMAGE_CORE_DONE = ".copied";
 const STATE_FILE = path.join(GAIA_HOME, "electron-install-state.json");
 const LOG_FILE = path.join(GAIA_HOME, "electron-install.log");
 // hub/installer.py writes this once the flagship is installed; first-run setup installs it.
-const FLAGSHIP_SENTINEL = path.join(GAIA_HOME, "agents", "gaia", ".installed");
+const FLAGSHIP_SENTINEL = path.join(gaiaAgentsDir(), "gaia", ".installed");
 /** `gaia init --agent-only` kept the installed agent: the hub couldn't be reached. */
 const AGENT_KEPT_EXIT = 5;
 
@@ -121,7 +122,7 @@ const FAILURE_REASONS = Object.freeze({
 const DAEMON_STOP_TIMEOUT_MS = 120 * 1000;
 /** `gaia daemon stop` exit code: the daemon stopped, GAIA's Lemonade Server did not. */
 const DAEMON_STOP_LEMONADE_EXIT = 3;
-const DAEMON_INSTANCE_FILE = path.join(GAIA_HOME, "host", "instance.json");
+const DAEMON_INSTANCE_FILE = daemonInstanceFile();
 
 // Stage an older installer recorded while it ran `gaia init`; the package was
 // already in place by then.
@@ -406,7 +407,7 @@ function commandExists(cmd) {
   const [file, args] = IS_WINDOWS
     ? ["where", [cmd]]
     : ["sh", ["-c", 'command -v "$1"', "sh", cmd]];
-  const result = spawnSync(file, args, { stdio: "ignore", shell: false, windowsHide: true });
+  const result = spawnSync(file, args, { stdio: "ignore", shell: false, windowsHide: true }); // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- array-form spawn, explicit shell: false
   if (result.error || result.status === null) {
     const reason = result.error ? result.error.message : `killed by ${result.signal}`;
     throw new InstallError(`Could not check whether "${cmd}" is on PATH: running ${file} failed (${reason}).`, {
@@ -497,7 +498,7 @@ function runCommand(cmd, args, { env, stageLabel, onLine, signal, timeoutMs } = 
     log(`$ ${cmd} ${args.join(" ")}`);
     let proc;
     try {
-      proc = spawn(cmd, args, {
+      proc = spawn(cmd, args, { // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- array-form spawn, explicit shell: false
         cwd: os.homedir(),  // Electron's cwd is "/" on macOS when launched from Finder
         env: env || process.env,
         stdio: ["ignore", "pipe", "pipe"],
@@ -602,7 +603,15 @@ function runCommand(cmd, args, { env, stageLabel, onLine, signal, timeoutMs } = 
 /** End `proc` and what it started: a Windows venv launcher runs Python as a child. */
 function killTree(proc) {
   if (IS_WINDOWS) {
-    const r = spawnSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], {
+    let exe;
+    try {
+      exe = require("./process-tree.cjs").taskkillExe();
+    } catch (e) {
+      logError(`Cannot end the process tree of ${proc.pid}: ${e.message}; ending the direct child only`);
+      proc.kill();
+      return;
+    }
+    const r = spawnSync(exe, ["/PID", String(proc.pid), "/T", "/F"], {
       windowsHide: true,
       timeout: 30 * 1000,
     });
@@ -618,7 +627,7 @@ function killTree(proc) {
   }
 }
 
-/** The pid of the GAIA daemon ~/.gaia/host/instance.json records, when that process is alive. */
+/** The pid of the GAIA daemon its instance.json records, when that process is alive. */
 function liveDaemonPid() {
   let pid;
   try {
@@ -1888,7 +1897,7 @@ function getInstalledVersion(gaiaBin) {
     return venvPackageVersion();
   }
   try {
-    const result = spawnSync(gaiaBin, ["--version"], {
+    const result = spawnSync(gaiaBin, ["--version"], { // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process -- array-form spawn, shell defaults false, resolved binary
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 5000,
       windowsHide: true,

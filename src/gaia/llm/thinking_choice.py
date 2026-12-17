@@ -4,7 +4,7 @@
 """How hard a local model thinks before it answers, as the user chose.
 
 Some models grade their reasoning. A user may pick one of the levels a model
-was tested at in Settings › Agent & model; the choice is kept per model in
+was tested at in Settings › Agent; the choice is kept per model in
 ``config.json``'s ``thinking_levels`` and sent with every chat request to that
 model as ``reasoning_effort``. A model with no saved level thinks as it does
 by default. A saved level the model no longer lists is refused with the fix,
@@ -13,7 +13,9 @@ never sent and never quietly dropped.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Optional, Tuple
+
+from gaia.llm.per_model_config import per_model_value, set_per_model_value
 
 
 class ThinkingChoiceError(ValueError):
@@ -30,15 +32,7 @@ def thinking_levels(model_id: Optional[str]) -> Tuple[str, ...]:
 
 def stored_thinking_level(model_id: Optional[str]) -> Optional[str]:
     """What ``config.json`` holds for *model_id*, whether or not the model takes it."""
-    if not model_id:
-        return None
-    from gaia.config import GaiaConfig
-    from gaia.llm.lemonade_client import _model_ids_match
-
-    for name, level in GaiaConfig.load().thinking_levels.items():
-        if _model_ids_match(name, model_id):
-            return level
-    return None
+    return per_model_value("thinking_levels", model_id)
 
 
 def saved_thinking_level(model_id: Optional[str]) -> Optional[str]:
@@ -55,16 +49,13 @@ def saved_thinking_level(model_id: Optional[str]) -> Optional[str]:
         raise ThinkingChoiceError(
             f"The thinking level saved for {model_id} ({level!r}) is not one it "
             f"takes ({', '.join(offered) or 'it offers no choice'}). Reset it, "
-            "or choose another level, in Settings › Agent & model."
+            "or choose another level, in Settings › Agent."
         )
     return level
 
 
 def save_thinking_level(model_id: str, level: Optional[str]) -> None:
     """Remember *level* for *model_id*; None returns it to the model's default."""
-    from gaia.config import GaiaConfig
-    from gaia.llm.lemonade_client import _model_ids_match
-
     if level is not None:
         offered = thinking_levels(model_id)
         if not offered:
@@ -78,17 +69,4 @@ def save_thinking_level(model_id: str, level: Optional[str]) -> None:
                 f"Choose one of: {', '.join(offered)}."
             )
 
-    def _apply(doc: Dict[str, Any]) -> None:
-        levels = {
-            k: v
-            for k, v in (doc.get("thinking_levels") or {}).items()
-            if not _model_ids_match(k, model_id)
-        }
-        if level is not None:
-            levels[model_id] = level
-        if levels:
-            doc["thinking_levels"] = levels
-        else:
-            doc.pop("thinking_levels", None)
-
-    GaiaConfig.edit_doc(_apply)
+    set_per_model_value("thinking_levels", model_id, level)

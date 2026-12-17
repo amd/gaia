@@ -49,8 +49,8 @@ Schema::
 Atomicity guarantees mirror :mod:`gaia.connectors.grants`:
 
 - Writes go to a unique tempfile via ``tempfile.mkstemp(dir=parent)``,
-  then ``os.replace(tmp, final)`` — POSIX atomic, Windows best-effort
-  via ``MoveFileEx(MOVEFILE_REPLACE_EXISTING)``.
+  then an atomic rename over the ledger, retried for a bounded time while
+  another program has the ledger open on Windows.
 - Tempfile opened with mode ``0o600`` from creation (``O_EXCL``).
 - Per-process ``threading.Lock`` serializes load-modify-save under
   concurrent callers (CLI worker + UI server + tests).
@@ -69,6 +69,11 @@ from typing import Dict, List
 
 from gaia.config import gaia_home
 from gaia.connectors.errors import ConnectorsError
+from gaia.utils.file_lock import (
+    READ_RENAME_SECONDS,
+    read_bytes_retrying,
+    replace_retrying,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +114,7 @@ def _ensure_parent(path: Path) -> None:
     parent.mkdir(parents=True, exist_ok=True)
     if sys.platform != "win32":
         try:
+            # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- private dir mode 0o700 by design
             os.chmod(parent, 0o700)
         except OSError as e:
             logger.warning("activations: could not chmod %s: %s", parent, e)
@@ -130,8 +136,8 @@ def _load_activations_raw() -> Dict[str, object]:
     if not path.exists():
         return _empty_ledger()
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        text = read_bytes_retrying(path, wait=READ_RENAME_SECONDS).decode("utf-8")
+        data = json.loads(text)
     except json.JSONDecodeError as e:
         raise ActivationsLedgerCorrupt(
             f"Activations ledger at {path} is corrupted ({e.msg} at line "
@@ -216,7 +222,7 @@ def _save_activations_locked(data: Dict[str, Dict[str, bool]]) -> None:
             json.dump(payload, f, sort_keys=True, indent=2)
         if sys.platform != "win32":
             os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, path)
+        replace_retrying(tmp_path, path)
         if sys.platform != "win32":
             try:
                 os.chmod(path, 0o600)

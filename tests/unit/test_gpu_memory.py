@@ -223,6 +223,15 @@ class TestWhichPCsSeeTheStep:
         assert words in result["hidden_reason"]
         assert result["method"] == gm.METHOD_UNSUPPORTED
 
+    def test_hidden_when_models_run_on_a_discrete_card_beside_the_igpu(self, box):
+        info = linux_igpu(64, 62.5)
+        info["devices"]["amd_gpu"].append(
+            {"available": True, "integrated": False, "name": "RX 7900", "vram_gb": 24}
+        )
+        result = gm.describe(info, LOCAL)
+        assert result["applies"] is False and result["show_in_setup"] is False
+        assert "discrete GPU (RX 7900)" in result["hidden_reason"]
+
     def test_hidden_for_a_remote_server(self, box):
         result = gm.describe(linux_igpu(128, 62.5), "http://10.0.0.5:13305/api/v1")
         assert result["applies"] is False

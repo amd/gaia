@@ -32,11 +32,18 @@ RELEASE_WORKFLOW = (
 )
 
 
+LOCK_INPUT = (
+    Path(__file__).resolve().parents[1] / "packaging" / "requirements-freeze.in"
+)
+
+
 def _freeze_install_step() -> str:
+    """What the release freeze installs: its hashed lock's inputs."""
     text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
     start = text.index("- name: Install deps + PyInstaller (frozen-binary env)")
     end = text.index("- name:", start + 1)
-    return text[start:end]
+    assert '-r "${PACKAGING}/requirements-freeze.txt"' in text[start:end]
+    return LOCK_INPUT.read_text(encoding="utf-8")
 
 
 def test_claude_client_is_required():
@@ -206,6 +213,24 @@ def test_build_bundles_the_tokenizer_plugin_and_data(tmp_path, monkeypatch):
         "--add-data",
         f"{staged}{os.pathsep}{tiktoken_bundle.BUNDLE_DIR}",
     ) in pairs
+
+
+def test_the_static_file_server_ships_where_dev_server_starts_it(tmp_path):
+    """Previewing a plain HTML folder runs it by path; imports alone miss the file."""
+    from gaiapy.python_runner import interpreter_request
+
+    import gaia
+    from gaia.browser import dev_servers
+
+    argv = dev_servers.static_spec(tmp_path, 8123).argv
+    kind, target, _ = interpreter_request(argv[1:])
+    script = Path(target)
+    assert kind == "file" and script.is_file()
+    bundled = {
+        (Path(dest) / src.name).as_posix() for src, dest in freeze._resolve_add_data()
+    }
+    root = Path(gaia.__file__).resolve().parents[1]
+    assert script.relative_to(root).as_posix() in bundled
 
 
 def test_smoke_test_checks_the_tokenizer_offline():
