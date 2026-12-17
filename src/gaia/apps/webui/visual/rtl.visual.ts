@@ -5587,7 +5587,7 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
-test('Revoke all confirms with a toast above the Settings dialog (en, dark)', async ({ page }) => {
+test('Revoke all offers Undo above the Settings dialog (en, dark)', async ({ page }) => {
     await open(page, '', 'en', async (p) => {
         await withSettingsPanes(p);
         await p.route(`**/api/chat/permissions/${ANSWER_SESSION}/grants`, (route) =>
@@ -5597,11 +5597,16 @@ test('Revoke all confirms with a toast above the Settings dialog (en, dark)', as
     await page.getByRole('dialog').locator('[data-section="permissions"]').click();
     await expect(page.locator('.settings-pane-title')).toBeVisible();
     await page.locator('.permission-chat').first().getByRole('button', { name: 'Revoke all in this chat' }).click();
-    const toast = page.locator('.toast');
-    await expect(toast).toHaveText("Removed this chat's extra permissions.");
-    const box = await toast.boundingBox();
+    const bar = page.locator('.undo-bar');
+    await expect(bar).toContainText('Removed all of them');
+    const box = await bar.boundingBox();
     expect(box && box.y >= 0 && box.y + box.height <= page.viewportSize()!.height).toBe(true);
-    await shot(page, 'revoke-all-toast-en-dark');
+    const onTop = await page.locator('.undo-bar-action').evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+    expect(onTop).toBe(true);
+    await shot(page, 'revoke-all-undo-en-dark');
 });
 
 // Settings › Advanced: one GPU row per card, memory only beside the one it was read for.
