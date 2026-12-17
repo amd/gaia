@@ -11,6 +11,7 @@ import { ThemeProvider } from '@/ui';
 import { SheetHost } from '@/ui/overlays/SheetHost';
 
 import { AssistantBubble } from '../messages/AssistantBubble';
+import { AnswerCards } from './RenderCard';
 
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn(() => Promise.resolve(true)) }));
 jest.mock('expo-constants', () => ({ __esModule: true, default: { expoConfig: { version: 'test' } } }));
@@ -58,5 +59,21 @@ describeNative('answer cards', () => {
         expect(screen.getByText(t('render.cardFailed'))).toBeTruthy();
         expect(screen.getByText('The answer text.')).toBeTruthy();
         error.mockRestore();
+    });
+
+    it('leaves out an app-help card, and says to open an image or audio on the PC', async () => {
+        const cards = [
+            { render: 'app_help', data: { kind: 'app_help', items: [{ control: 'theme' }] } },
+            { render: 'image', data: { src: '/api/media/image/cat.png', caption: 'A cat' } },
+            { render: 'audio', data: { src: '/api/media/audio/rain.wav' } },
+        ];
+        const { rerender } = await render(<AnswerCards cards={cards} />, { wrapper: ThemeProvider });
+        expect(screen.queryByTestId('card-unsupported')).toBeNull();
+        expect(screen.getByText('A cat')).toBeTruthy();
+        expect(screen.getByText(t('mobileApp.render.imageOnPc'))).toBeTruthy();
+        expect(screen.getByText(t('mobileApp.render.audioOnPc'))).toBeTruthy();
+
+        await rerender(<AnswerCards cards={cards.slice(0, 1)} />);
+        expect(screen.queryByTestId('answer-cards')).toBeNull();
     });
 });

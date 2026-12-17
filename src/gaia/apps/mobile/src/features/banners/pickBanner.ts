@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { GaiaApiError, GaiaNetworkError } from '@/api/errors';
+import { GaiaApiError, GaiaNetworkError, GaiaPinMismatchError } from '@/api/errors';
 import type { SystemStatus } from '@/api/client.types';
 import { isStarting } from '@/data';
 import { describeErrorWith, type Translate } from '@/i18n/useT';
@@ -9,7 +9,7 @@ import type { NoticeTone } from '@/ui';
 import { GB_UNIT, MIN_CONTEXT_SIZE } from '@webui/utils/constants';
 
 export interface Banner {
-    id: 'download' | 'starting' | 'unreachable' | 'backendError' | 'configError' | 'serverHung' | 'serverStopped' | 'contextTooSmall';
+    id: 'download' | 'starting' | 'unreachable' | 'pinMismatch' | 'backendError' | 'configError' | 'serverHung' | 'serverStopped' | 'contextTooSmall';
     tone: NoticeTone;
     title: string;
     message?: string;
@@ -29,6 +29,9 @@ const gb = (bytes: number, digits: number) => (bytes / 1e9).toFixed(digits);
  * `fetchError` is the status request's failure, if it failed.
  */
 export function pickBanner(status: SystemStatus | undefined, fetchError: unknown, t: Translate): Banner | null {
+    if (fetchError instanceof GaiaPinMismatchError) {
+        return { id: 'pinMismatch', tone: 'danger', title: t('mobileApp.pairing.pinMismatch.title'), message: t('mobileApp.pairing.pinMismatch') };
+    }
     // An unreachable PC's last status is stale; the web drops it too (App.tsx applyStatus).
     if (fetchError instanceof GaiaNetworkError) status = undefined;
     const progress = status?.download_progress ?? null;

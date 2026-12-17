@@ -12862,10 +12862,43 @@ Do NOT wrap conversational replies in JSON.
         """
         history = getattr(self, "conversation_history", None) or []
         if self.resend_reasoning_across_requests:
-            return list(history)
-        return [
-            {k: v for k, v in m.items() if k != "reasoning_content"} for m in history
-        ]
+            messages = list(history)
+        else:
+            messages = [
+                {k: v for k, v in m.items() if k != "reasoning_content"}
+                for m in history
+            ]
+        for index, message in enumerate(messages):
+            calls = message.get("tool_calls")
+            if message.get("role") != "assistant" or not isinstance(calls, list):
+                continue
+            repaired_calls = []
+            changed = False
+            for call in calls:
+                function = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(function, dict):
+                    repaired_calls.append(call)
+                    continue
+                arguments = function.get("arguments")
+                if isinstance(arguments, dict):
+                    replacement = json.dumps(arguments, ensure_ascii=False)
+                elif isinstance(arguments, str) and arguments:
+                    try:
+                        parsed = json.loads(arguments)
+                    except json.JSONDecodeError:
+                        parsed = None
+                    replacement = arguments if isinstance(parsed, dict) else "{}"
+                else:
+                    replacement = "{}"
+                if replacement == arguments:
+                    repaired_calls.append(call)
+                    continue
+                changed = True
+                repaired_function = {**function, "arguments": replacement}
+                repaired_calls.append({**call, "function": repaired_function})
+            if changed:
+                messages[index] = {**message, "tool_calls": repaired_calls}
+        return messages
 
     def _build_assistant_message(
         self,

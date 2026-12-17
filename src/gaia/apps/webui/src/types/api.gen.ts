@@ -497,6 +497,7 @@ export interface ActiveSkill {
  * An OpenAI-compatible provider to add: its name, API address and key.
  */
 export interface AddProviderRequest {
+  allow_server_change?: boolean;
   api_key: string;
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;
@@ -1038,6 +1039,7 @@ export interface ConfirmToolResponse {
  * Register a cloud provider in Lemonade; ``api_key`` blank keeps the current key.
  */
 export interface ConnectRequest {
+  allow_server_change?: boolean;
   api_key?: string | null;
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;

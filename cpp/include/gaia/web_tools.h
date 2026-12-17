@@ -169,8 +169,9 @@ public:
     /// IPv4 in decimal, octal, hex or short form) and that address is local or
     /// private, or "" when it is public, a name, or malformed. No name is
     /// looked up. Honors the same settings as the web tools: with
-    /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1 nothing is blocked, and a loopback
-    /// literal passes when GAIA_WEB_ALLOWED_HOSTS names `host` exactly.
+    /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1 loopback and the private ranges pass and
+    /// link-local, cloud metadata, multicast and reserved addresses don't, and
+    /// a loopback literal passes when GAIA_WEB_ALLOWED_HOSTS names `host` exactly.
     static std::string blockedLiteralAddress(const std::string& host);
 
     /// True when GAIA_WEB_ALLOWED_HOSTS names `host` exactly, as the web

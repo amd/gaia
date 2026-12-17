@@ -84,7 +84,7 @@ describe('the start-up banner', () => {
 
     it.each([
         ['check_server', 'Checking LLM server', 'Checking the model server', 'جارٍ فحص خادم النماذج'],
-        ['load_libraries', 'Loading ML libraries', 'Getting document search ready', 'جارٍ تجهيز البحث في المستندات'],
+        ['load_model', 'Loading AI model', 'Loading the model', 'جارٍ تحميل النموذج'],
     ])('names the %s step in the interface language, not the server\'s label', (step, name, en, ar) => {
         booting(step, name);
         const { unmount } = render(<ConnectionBanner />);
@@ -137,20 +137,20 @@ describe('the start-up banner', () => {
         lemonade_running: false, init_state: 'initializing',
         init_tasks: [
             { name: 'Checking LLM server', step: 'check_server', status: checkStatus },
-            { name: 'Loading ML libraries', step: 'load_libraries', status: checkStatus === 'running' ? 'pending' : 'running' },
+            { name: 'Loading AI model', step: 'load_model', status: checkStatus === 'running' ? 'pending' : 'running' },
         ],
     } as SystemStatus });
 
-    it('says the server is down, not the next step, once the server check is over', () => {
+    it('says the server is down, not "Loading the model", once the server check is over', () => {
         downAtBoot('done');
         const { container, unmount } = render(<ConnectionBanner />);
         expect(container).toHaveTextContent("The model server isn't answering");
-        expect(container).not.toHaveTextContent('Getting document search ready');
+        expect(container).not.toHaveTextContent('Loading the model');
         unmount();
 
         useChatStore.setState({ locale: 'ar' });
         const ar = render(<ConnectionBanner />);
-        expect(ar.container).not.toHaveTextContent('جارٍ تجهيز البحث في المستندات');
+        expect(ar.container).not.toHaveTextContent('جارٍ تحميل النموذج');
         expect(ar.container.querySelector('.connection-banner--warning')).not.toBeNull();
     });
 

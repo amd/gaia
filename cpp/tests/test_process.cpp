@@ -1493,3 +1493,30 @@ TEST(BashToolsTest, EnvInspectListsThePythonLibrariesForDocuments) {
     ASSERT_TRUE(python.contains("installed") && python.contains("missing")) << python.dump();
     EXPECT_EQ(python["installed"].size() + python["missing"].size(), 8u) << python.dump();
 }
+
+#ifdef _WIN32
+// Windows usually has no HOME. The Git Bash session sets it to the user's folder, so ~ means one folder
+// to the shell and to the command check, which reads HOME from environment().
+TEST(ShellSessionHomeTest, GitBashGetsTheUserFolderAsHomeWhenNoneIsSet) {
+    const std::string bash = BashTools::detectShell();
+    if (bash.empty()) GTEST_SKIP() << "no Git Bash on this machine";
+    std::string savedHome;
+    const bool hadHome = readEnvVar("HOME", savedHome);
+    _putenv_s("HOME", "");
+    const std::string profile = std::filesystem::u8path(getEnvVar("USERPROFILE")).generic_u8string();
+
+    ShellSession session("", bash);
+    EXPECT_EQ(session.environment()["HOME"], profile);
+    const ProcessResult result = session.run("cd ~ && pwd -W");
+    EXPECT_EQ(result.exitCode, 0) << result.stderr_output;
+    EXPECT_NE(result.stdout_output.find(profile), std::string::npos) << result.stdout_output;
+    EXPECT_EQ(session.environment()["HOME"], profile);
+    session.reset();
+    EXPECT_EQ(session.environment()["HOME"], profile);
+
+    _putenv_s("HOME", "C:/somewhere-else");
+    ShellSession withHome("", bash);
+    EXPECT_EQ(withHome.environment().count("HOME"), 0u);
+    _putenv_s("HOME", hadHome ? savedHome.c_str() : "");
+}
+#endif

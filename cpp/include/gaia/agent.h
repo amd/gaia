@@ -705,7 +705,8 @@ private:
     // ---- History summaries (AgentConfig::historyCompaction) ----
 
     /// Tokens of history the window leaves once the reply, system prompt and tools
-    /// (`overheadBytes`) have their room.
+    /// (`overheadBytes`) have their room. When that is little, history borrows up to an
+    /// eighth of the window from the reply, never more than is free; 0 when nothing is.
     long historyBudget(const AgentConfig& cfg, int window, size_t overheadBytes) const;
 
     /// Fold the oldest turns of `messages` into a summary once they pass 90% of the
@@ -715,6 +716,14 @@ private:
     /// False when `window` is too small to summarize in, so old turns drop as before.
     bool foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
                         size_t overheadBytes, size_t& removed);
+
+    /// Without a summary: drop the oldest turns until the rest fits `roomBytes`, before the request.
+    /// `raw` is the history the turn began with, its first `rawOffset` messages already folded.
+    void dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnStart, const std::vector<Message>& raw,
+                               size_t rawOffset, double roomBytes, size_t& removed);
+
+    /// Say, once per conversation, that the oldest turns no longer reach the model.
+    void tellHistoryDropped(int turns, long tokens);
 
     /// One summarizer call: the notes it wrote, cut to `notesCap` tokens.
     std::string writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap);
@@ -939,7 +948,8 @@ private:
         std::string block;
     };
     std::optional<FoldedPrefix> foldedPrefix_;
-    // The prefix whose summary call failed, matched like foldedPrefix_, so a host
+    // The prefix whose summary call failed, or that a window too small to summarize
+    // in has no room for (`count` == `drop`), matched like foldedPrefix_, so a host
     // that resends the whole chat each turn does not pay for the same failure every
     // turn. `drop` is where that attempt stopped sending turns, and `block` is the
     // summary (or note) that preceded them.

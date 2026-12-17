@@ -185,6 +185,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "on",
         "`on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run",
     ),
+    "GAIA_DAEMON_PID": EnvVar(
+        "-",
+        "Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends",
+    ),
     "GAIA_HUB_URL": EnvVar(
         "`https://hub.amd-gaia.ai`", "Skill hub for `skills install`"
     ),
@@ -265,8 +269,9 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_WEB_FETCH_ALLOW_PRIVATE": EnvVar(
         "-",
-        "`1` lets the web tools reach this PC and private network ranges; "
-        "link-local addresses stay refused",
+        "`1` lets the web tools, and fetchers such as `curl` in shell commands, reach this PC "
+        "and private network ranges; link-local addresses stay refused by the web tools, and a "
+        "shell fetch of one still asks",
     ),
     "GAIA_WEB_SEARCH_URL": EnvVar(
         "DuckDuckGo", "Comma-separated search endpoints `web_search` uses instead"

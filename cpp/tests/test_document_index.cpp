@@ -333,7 +333,7 @@ TEST(DocumentIndexTest, APdfIsReadWithoutPdftotext) {
 TEST(DocumentIndexTest, AMissingPdfReaderSaysWhatToInstallOrUseInstead) {
     const MissingDocumentReader missing("C:/docs/report.pdf", "pdftotext");
     const std::string user = MissingDocumentReader::remedy("report.pdf", "pdftotext");
-    for (const char* part : {"report.pdf", "pdftotext", "not installed", "poppler", "Full-featured", "Agent & model",
+    for (const char* part : {"report.pdf", "pdftotext", "not installed", "poppler", "Full-featured", "Settings > Agent",
                              "--agent-program gaiapy"}) {
         EXPECT_NE(user.find(part), std::string::npos) << part << " in: " << user;
     }
