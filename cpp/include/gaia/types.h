@@ -632,6 +632,10 @@ struct AgentConfig {
     /// Resolve featureTier against ``modelId``.
     GAIA_API bool compactFeatures() const;
 
+    /// Light mode: compact and a model of about 2B or fewer (isTinyModel), so the
+    /// advanced tools are withheld too. The apps show it next to the model name.
+    GAIA_API bool lightFeatures() const;
+
     /// What the user can do when a reply is cut off at the limit, where they are. Empty: the
     /// command line's "Raise the limit (--max-tokens; ...)". An app that sets the limit itself
     /// names something its user can do instead.

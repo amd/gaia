@@ -114,6 +114,21 @@ func (m ChatModel) renderModelChip() string {
 	if m.modelDisplay == "" {
 		return m.renderClaudeChip()
 	}
+	if m.lightMode {
+		return m.renderModelName() + lightModeTagStyle.Render(" "+lightModeTag)
+	}
+	return m.renderModelName()
+}
+
+// lightModeTag follows the model name while the agent runs a tiny model with a
+// reduced tool set; /mode carries the longer explanation (lightModeNote).
+const lightModeTag = "light mode"
+
+const lightModeNote = "Light mode: this small model gets a reduced tool set (no automations, skills or tool search) so it stays reliable."
+
+var lightModeTagStyle = lipgloss.NewStyle().Foreground(theme.Dim)
+
+func (m ChatModel) renderModelName() string {
 	// The run mode leads, as the Agent UI's chip says it (runmode.go).
 	if m.modelRemote && m.modelBackend != "claude" {
 		return claudeChipStyle.Render(" │ Cloud · " + lemonade.Label(m.modelBackend) + " · " + strings.TrimPrefix(m.modelDisplay, m.modelBackend+"."))

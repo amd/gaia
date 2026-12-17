@@ -22,6 +22,7 @@
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "../agents/gaiacpp/bash_tools.h"
+#include <gaia/model_registry.h>
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
@@ -2447,6 +2448,211 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("with env_inspect"), std::string::npos);
     EXPECT_GT(fullBody.dump().size(), compactBody.dump().size() + 4000);
+}
+
+TEST(GaiaAgentTest, ATinyModelRunsInLightModeWithoutTheAdvancedTools) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Hi."), 5);
+    GaiaAgent::Options opts = optionsFor(w);
+    opts.automationsPath = (w.path / "automations.json").u8string();
+    AgentConfig tiny = cfgFor(mock);
+    tiny.modelId = "Qwen3.5-2B-GGUF";
+    tiny.nativeToolCalls = NativeToolCalls::Always;
+    ASSERT_TRUE(tiny.lightFeatures());
+    EXPECT_TRUE(isTinyModel("qwen3.5-2b-gguf")) << "Lemonade's case";
+    EXPECT_TRUE(isTinyModel("LFM3-1.7B-GGUF")) << "listed without user.";
+    GaiaAgent agent(tiny, opts);
+    agent.processQuery("hello");
+    const json lightBody = json::parse(mock.receivedBodies().back());
+    const auto light = toolNamesIn(lightBody);
+    for (const auto& name : tinyWithheldTools()) EXPECT_FALSE(has(light, name)) << name;
+    EXPECT_TRUE(has(light, "bash_execute"));
+    EXPECT_TRUE(has(light, "file_write"));
+    EXPECT_EQ(lightBody["messages"][0]["content"].get<std::string>().find("create_automation"), std::string::npos)
+        << "the prompt never names a tool it doesn't offer";
+    EXPECT_FALSE(has(light, "query_documents")) << "no documents attached or named";
+    EXPECT_EQ(lightBody["messages"][0]["content"].get<std::string>().find("query_documents"), std::string::npos);
+    agent.processQuery("summarize notes.md");
+    EXPECT_FALSE(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "query_documents"))
+        << "a text file is read, not searched";
+    agent.processQuery("summarize report.pdf");
+    EXPECT_TRUE(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "query_documents"))
+        << "a named document brings document search back";
+
+    // Gemma is compact but not light: it keeps automations.
+    AgentConfig gemma = tiny;
+    gemma.modelId = "Gemma-4-E4B-it-GGUF";
+    ASSERT_FALSE(gemma.lightFeatures());
+    agent.setConfig(gemma);
+    agent.processQuery("hello again");
+    const auto compact = toolNamesIn(json::parse(mock.receivedBodies().back()));
+    EXPECT_TRUE(has(compact, "create_automation"));
+    EXPECT_TRUE(has(compact, "search_tools"));
+
+    // Forcing the full tier turns light mode off on the 2B too.
+    AgentConfig full = tiny;
+    full.featureTier = "full";
+    EXPECT_FALSE(full.lightFeatures());
+    agent.setConfig(full);
+    agent.processQuery("and again");
+    EXPECT_TRUE(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "create_automation"));
+}
+
+TEST(GaiaAgentTest, OrdinaryRequestsAreNotSentBackByTheNamedFileAndSaveChecks) {
+    auto all = [](const std::string&) { return true; };
+    auto none = [](const std::string&) { return false; };
+    const std::vector<GaiaAgent::CallSeen> noCalls;
+    // Asking about a script is not asking to run it.
+    for (const char* ask : {"explain what deploy.sh does", "how do I run deploy.sh?", "should I run deploy.sh?",
+                            "don't run deploy.sh, just tell me if it looks safe", "what's in deploy.sh?",
+                            "don\u2019t run deploy.sh", "review deploy.sh"}) {
+        const auto note = GaiaAgent::untouchedNamedFileNote(ask, "It deploys the app.", noCalls, all);
+        EXPECT_FALSE(note) << ask << ": " << *note;
+        const auto figures = GaiaAgent::untouchedNamedFileNote(ask, "It has 3 steps.", noCalls, all);
+        EXPECT_TRUE(!figures || figures->find("Run it") == std::string::npos) << ask << ": " << *figures;
+    }
+    // A renamed or deleted file is gone because the request was done.
+    const std::vector<GaiaAgent::CallSeen> moved = {{"bash_execute", {{"command", "mv a.txt b.txt"}}, ""}};
+    EXPECT_FALSE(GaiaAgent::untouchedNamedFileNote("rename a.txt to b.txt", "Renamed.", moved, none));
+    // Both names are the user's own, so neither stands in for the other.
+    const std::vector<GaiaAgent::CallSeen> readOne = {{"file_read", {{"path", "v1.md"}}, "x"}};
+    EXPECT_FALSE(GaiaAgent::untouchedNamedFileNote("turn v1.md into v2.md", "Not done yet.", readOne, none));
+
+    // Remembering to do something is an instruction for this task, not a fact to save.
+    for (const char* ask : {"remember to run the tests after you fix it", "don't forget to add a test",
+                            "note the bug in parse.py and fix it", "note that the build is broken. Explain why"}) {
+        EXPECT_FALSE(GaiaAgent::unbackedSaveNote(ask, "Here is what I found.", noCalls, true, true)) << ask;
+    }
+    const std::vector<GaiaAgent::CallSeen> wrote = {{"file_write", {{"path", "out.md"}}, "ok"}};
+    EXPECT_FALSE(GaiaAgent::unbackedSaveNote("remember that amounts are in USD and write out.md",
+                                             "I've saved it to out.md.", wrote, true, true));
+}
+
+TEST(GaiaAgentTest, ASiblingFolderIsNotTakenForATypoOfTheWorkingFolder) {
+    Workdir w;
+    const fs::path project1 = w.path / "project1", project2 = w.path / "project2", project3 = w.path / "project3";
+    fs::create_directories(project1);
+    fs::create_directories(project2);
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.workspaceRoots = {project1.u8string()};
+    GaiaAgent agent(cfgFor(mock), o);
+    std::vector<std::string> asked;
+    agent.setPathAccessPrompt([&asked](const std::string& path) {
+        asked.push_back(path);
+        return false;
+    });
+    for (const fs::path& other : {project2, project3}) {
+        asked.clear();
+        json r = agent.toolRegistry().executeTool(
+            "file_write", json{{"path", (other / "new.txt").generic_u8string()}, {"content", "x"}});
+        EXPECT_EQ(r.dump().find("typo of the working folder"), std::string::npos) << r.dump();
+        EXPECT_EQ(asked.size(), 1u) << other;
+    }
+}
+
+TEST(GaiaAgentTest, AMisspelledWorkingFolderIsCorrectedNotAskedAbout) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.setPathAccessPrompt([&asked](const std::string& path) {
+        asked.push_back(path);
+        return false;
+    });
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    // One letter dropped from the folder's name, as a small model types it.
+    std::string root = w.path.generic_u8string();
+    std::string typo = root;
+    const size_t at = typo.rfind('/') + 2;
+    typo.erase(at, 1);
+    json r = agent.toolRegistry().executeTool("file_write", json{{"path", typo + "/fib.py"}, {"content", "x"}});
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(r.dump().find("typo of the working folder"), std::string::npos) << r.dump();
+    EXPECT_NE(r.dump().find("fib.py"), std::string::npos) << "names the corrected path: " << r.dump();
+    EXPECT_TRUE(asked.empty()) << "the user was asked about " << asked.front();
+    EXPECT_FALSE(fs::exists(fs::u8path(typo)));
+
+    // A real folder elsewhere is still a question for the user, and a no says where work can go on.
+    json no = agent.toolRegistry().executeTool(
+        "file_write", json{{"path", (elsewhere.path / "a.txt").generic_u8string()}, {"content", "x"}});
+    EXPECT_EQ(asked.size(), 1u);
+    EXPECT_NE(no.dump().find("You can still use"), std::string::npos) << no.dump();
+    EXPECT_NE(json(no).dump().find(json(w.path.u8string()).dump().substr(1, 20)), std::string::npos)
+        << "names the working folder: " << no.dump();
+}
+
+TEST(GaiaAgentTest, ANamedFileNeverOpenedOrAScriptNeverRunIsSentBack) {
+    auto all = [](const std::string&) { return true; };
+    const std::string misquote = "q3_summary.md says Q3 revenue was $20M. What's 10% of the Q3 revenue?";
+    auto note = GaiaAgent::untouchedNamedFileNote(misquote, "10% of $20M is $2M.", {}, all);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("never opened it"), std::string::npos) << *note;
+    const std::vector<GaiaAgent::CallSeen> read = {{"file_read", {{"path", "q3_summary.md"}}, "Revenue was $14.2M"}};
+    EXPECT_FALSE(GaiaAgent::untouchedNamedFileNote(misquote, "It was $14.2M, so $1.42M.", read, all));
+
+    const std::string convert = "use tools/convert_units.py to convert 72 F to Celsius";
+    auto run = GaiaAgent::untouchedNamedFileNote(convert, "72 F is 22.2 C.", {}, all);
+    ASSERT_TRUE(run.has_value());
+    EXPECT_NE(run->find("never ran it"), std::string::npos) << *run;
+    const std::vector<GaiaAgent::CallSeen> ran = {
+        {"bash_execute", {{"command", "python tools/convert_units.py 72 F"}}, "22.2 C"}};
+    EXPECT_FALSE(GaiaAgent::untouchedNamedFileNote(convert, "22.2 C.", ran, all));
+    const std::vector<GaiaAgent::CallSeen> failed = {
+        {"bash_execute", {{"command", "python tools/convert_units.py 72 F"}}, "error", false}};
+    EXPECT_TRUE(GaiaAgent::untouchedNamedFileNote(convert, "22.2 C.", failed, all)) << "a failed run didn't use it";
+    const std::vector<GaiaAgent::CallSeen> other = {{"bash_execute", {{"command", "python convert.py"}}, "ok"}};
+    EXPECT_FALSE(GaiaAgent::untouchedNamedFileNote(misquote, "It's $1.42M.", other, all))
+        << "a program that ran may have read it";
+    EXPECT_FALSE(GaiaAgent::untouchedNamedFileNote(misquote, "I can't open that here.", {}, all))
+        << "no figures to contradict";
+
+    // A file to write over is an output.
+    EXPECT_FALSE(GaiaAgent::untouchedNamedFileNote("write the totals to totals.csv", "Done.", {}, all));
+}
+
+TEST(GaiaAgentTest, AQuietlySwappedFileNameIsSentBack) {
+    auto onlySummary = [](const std::string& p) { return p.find("q3_summary.md") != std::string::npos; };
+    const std::string request = "summarize q3_sumary.md in one sentence";
+    const std::vector<GaiaAgent::CallSeen> read = {{"file_read", {{"path", "C:/work/q3_summary.md"}}, "Revenue"}};
+    auto note = GaiaAgent::untouchedNamedFileNote(request, "Revenue was $14.2M.", read, onlySummary);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("There is no q3_sumary.md, so I used q3_summary.md."), std::string::npos) << *note;
+    EXPECT_NE(note->find("q3_summary.md"), std::string::npos) << *note;
+    EXPECT_FALSE(GaiaAgent::untouchedNamedFileNote(
+        request, "There's no q3_sumary.md; q3_summary.md says revenue was $14.2M.", read, onlySummary));
+}
+
+TEST(GaiaAgentTest, AReminderOrMemoryNobodySavedIsSentBack) {
+    const std::vector<GaiaAgent::CallSeen> none;
+    const std::vector<GaiaAgent::CallSeen> remembered = {{"remember", {{"fact", "call Sam at 5pm"}}, "saved"}};
+    auto noTool = GaiaAgent::unbackedSaveNote("remind me at 5pm today to call Sam",
+                                              "Done. I've set a reminder to call Sam at 5:00 PM.", remembered, false,
+                                              true);
+    ASSERT_TRUE(noTool.has_value()) << "remember is not a reminder";
+    EXPECT_NE(noTool->find("no way to set reminders"), std::string::npos) << *noTool;
+    EXPECT_TRUE(GaiaAgent::unbackedSaveNote("remind me at 5pm", "I'll remind you at 5pm.", none, true, true));
+    EXPECT_FALSE(GaiaAgent::unbackedSaveNote("remind me at 5pm",
+                                             "I can't set reminders here, so I'll remind you of nothing.", none,
+                                             false, true));
+    const std::vector<GaiaAgent::CallSeen> created = {{"create_automation", {{"name", "Sam"}}, "created"}};
+    EXPECT_FALSE(GaiaAgent::unbackedSaveNote("remind me at 5pm", "I've set a reminder for 5pm.", created, true, true));
+
+    const std::string remember = "remember that my favorite color is teal";
+    EXPECT_TRUE(GaiaAgent::unbackedSaveNote(remember, "Lovely! I'll note that you love teal.", none, true, true));
+    EXPECT_FALSE(GaiaAgent::unbackedSaveNote(remember, "Saved: your favorite color is teal.", remembered, true, true));
+    EXPECT_FALSE(GaiaAgent::unbackedSaveNote("what is teal?", "I'll note that teal is a color.", none, true, true))
+        << "only a request to remember";
+    EXPECT_TRUE(GaiaAgent::unbackedSaveNote(remember, "Teal is a gorgeous color!", none, true, true))
+        << "asked to remember, and nothing saved, even with no claim";
+    EXPECT_FALSE(GaiaAgent::unbackedSaveNote("do you remember my favorite color?", "It's teal.", none, true, true))
+        << "a question about memory asks for nothing to be saved";
+    auto off = GaiaAgent::unbackedSaveNote(remember, "I've noted that.", none, true, false);
+    ASSERT_TRUE(off.has_value());
+    EXPECT_NE(off->find("memory is off"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, FeatureTierIsValidatedAndRoundTrips) {

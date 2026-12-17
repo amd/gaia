@@ -97,6 +97,8 @@ const messages: Messages = {
     'modelStatus.runsOn': 'Läuft auf',
     'modelStatus.memory': 'Speicher',
     'modelStatus.context': 'Kontextfenster',
+    'modelStatus.lightMode': 'Leichtmodus',
+    'modelStatus.lightModeNote': 'Leichtmodus: Dieses kleine Modell bekommt weniger Werkzeuge (keine Automatisierungen, Skills oder Werkzeugsuche), damit es zuverlässig bleibt.',
     'modelStatus.memoryUsed': '{size} vom Modell belegt',
     'modelStatus.memoryFree': '{size} frei',
     'modelStatus.memoryTotal': '{size} ({source})',

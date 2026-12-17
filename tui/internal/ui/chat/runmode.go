@@ -121,6 +121,9 @@ func (m ChatModel) describeModes(state preflight.RunModeState, current string) s
 		}
 		lines = append(lines, line)
 	}
+	if m.lightMode {
+		lines = append(lines, lightModeNote)
+	}
 	lines = append(lines, "Cloud moves chat only; reading images, speech, image creation and documents stay on this PC.")
 	if lemonade.LocalOnly() {
 		lines = append(lines, "Local only is on, so Cloud can't be used. "+lemonade.LocalOnlyHint)

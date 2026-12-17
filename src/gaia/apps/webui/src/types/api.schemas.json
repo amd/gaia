@@ -139,6 +139,11 @@
         ],
         "title": "Label"
       },
+      "light_mode": {
+        "default": false,
+        "title": "Light Mode",
+        "type": "boolean"
+      },
       "model": {
         "anyOf": [
           {
@@ -11394,6 +11399,11 @@
         ],
         "title": "Label"
       },
+      "light_mode": {
+        "default": false,
+        "title": "Light Mode",
+        "type": "boolean"
+      },
       "model": {
         "anyOf": [
           {
@@ -11799,6 +11809,17 @@
         },
         "title": "Labels",
         "type": "array"
+      },
+      "light_mode": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Light Mode"
       },
       "note": {
         "anyOf": [

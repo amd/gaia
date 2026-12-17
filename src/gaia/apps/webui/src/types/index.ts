@@ -1100,6 +1100,8 @@ export interface ActiveModel {
     /** Where a new chat would be answered, as the backend resolves it; null when it can't tell. */
     inference_remote?: boolean | null;
     inference_description?: string | null;
+    /** gaiacpp runs this model in light mode: a reduced tool set for a tiny model. */
+    light_mode?: boolean;
     /** `pending` while the model server is still starting; ask again. */
     /** `retry`: a failed cloud restore the backend checks again on the next read. */
     restore?: {
@@ -1192,6 +1194,8 @@ export interface ProviderModel {
     backend_untested?: boolean;
     /** An in-flight (or just-finished) download of this model. */
     download_progress?: DownloadProgress | null;
+    /** gaiacpp runs it in light mode. Local models only. */
+    light_mode?: boolean | null;
     /** List price per million tokens; null when unknown (never shown as $0). Cloud models only. */
     price?: ModelPrice | null;
     /** Added by the user from a Hugging Face link, so it can be removed. */

@@ -150,6 +150,8 @@ On a compact model (Gemma 4 E4B on the GPU or the NPU, and Qwen3.5 4B or 2B), th
 
 `analyze_data_file` still answers questions about CSV and Excel files, and installed skills still load. Asked to load a skill that isn't installed, a compact model tells you so instead of trying to install it. For the full set, pick a larger model in the model list; switching mid-chat gives the tools back, and switching to a compact model takes them away again. `GAIA_FEATURE_TIER=full` gives a compact model every tool anyway, and `GAIA_FEATURE_TIER=compact` gives any model the smaller set. **Tools for small models** on the Developer screen of either app saves the same choice (`feature_tier` in `~/.gaia/config.json`); the environment variable outranks it, and the saved choice applies only while developer mode is on. Compact models have not passed the evals for the extra tools.
 
+**The smallest models run in light mode on Fast and light.** For a compact model of about 2B or fewer, such as Qwen3.5 2B, the native agent also leaves out automations and reminders, skills, tool search, CLI installs and the shell-session controls. The Agent UI shows **Light mode** beside the model; see [Light mode](/guides/agent-ui/control#light-mode). A feature tier forced to `full` turns it off.
+
 ### Setting up a CLI a skill needs
 
 Some skills run a command-line tool rather than calling an API — [`github-triage`](/guides/starter-skills#github-triage) needs the GitHub CLI, which owns its own login. When that tool is missing or logged out, the agent sets it up for you instead of handing you instructions and stopping.

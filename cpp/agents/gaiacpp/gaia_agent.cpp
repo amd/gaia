@@ -405,6 +405,61 @@ std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& p
 
 namespace {
 
+size_t editDistance(const std::string& a, const std::string& b) {
+    std::vector<size_t> row(b.size() + 1);
+    for (size_t j = 0; j <= b.size(); ++j) row[j] = j;
+    for (size_t i = 1; i <= a.size(); ++i) {
+        size_t diag = row[0];
+        row[0] = i;
+        for (size_t j = 1; j <= b.size(); ++j) {
+            const size_t up = row[j];
+            row[j] = (std::min)({row[j] + 1, row[j - 1] + 1, diag + (a[i - 1] == b[j - 1] ? 0 : 1)});
+            diag = up;
+        }
+    }
+    return row[b.size()];
+}
+
+// The working folder a path names with a typo in it (claud for claude, a dropped slash), with the
+// rest of the path kept; nothing for a path that exists or is far from every root.
+std::optional<std::string> misspelledRoot(const std::string& path, const std::vector<std::string>& roots) {
+    std::error_code ec;
+    if (fs::exists(fs::u8path(path), ec)) return std::nullopt;
+    auto norm = [](std::string p) {
+        std::replace(p.begin(), p.end(), '\\', '/');
+        while (p.size() > 1 && p.back() == '/') p.pop_back();
+        return detail::lowerAscii(std::move(p));
+    };
+    const std::string asked = norm(path);
+    for (const auto& root : roots) {
+        const std::string r = norm(root);
+        if (r.size() < 12 || asked.rfind(r, 0) == 0) continue;
+        const size_t limit = (std::min<size_t>)(3, r.size() / 10);
+        size_t best = limit + 1, bestLen = 0;
+        for (size_t len = r.size() > 4 ? r.size() - 4 : 0; len <= (std::min)(asked.size(), r.size() + 4); ++len) {
+            if (len < asked.size() && asked[len] != '/') continue;  // the rest starts at a separator
+            const size_t d = editDistance(asked.substr(0, len), r);
+            if (d < best) best = d, bestLen = len;
+        }
+        if (best == 0 || best > limit) continue;
+        // project2 beside project1 is another folder, there already or about to be made.
+        const std::string typed = asked.substr(0, bestLen);
+        auto digits = [](const std::string& text) {
+            std::string out;
+            for (char c : text) if (std::isdigit(static_cast<unsigned char>(c))) out += c;
+            return out;
+        };
+        if (fs::exists(fs::u8path(typed), ec) || digits(typed) != digits(r)) continue;
+        std::string rest = path.substr(bestLen);
+        std::replace(rest.begin(), rest.end(), '\\', '/');
+        std::string fixed = root;
+        while (!fixed.empty() && (fixed.back() == '/' || fixed.back() == '\\')) fixed.pop_back();
+        return fixed + rest;
+    }
+    return std::nullopt;
+}
+
+
 // Each file's size and write time, so a server turned on or off shows as a change.
 std::string fileStamps(const std::vector<std::string>& paths) {
     std::string out;
@@ -768,12 +823,23 @@ void GaiaAgent::registerTools() {
                 const Workspace::Outside out = judge();
                 if (out.refusal.empty()) return "";
                 if (!askPathAccess_ || out.askPath.empty() || out.askPath == asked) return out.refusal;
+                // A misspelled working folder is a typo to fix, not a new place to ask the user about.
+                if (const auto meant = misspelledRoot(out.askPath, ws->roots())) {
+                    return "There is no " + out.askPath + ": that looks like a typo of the working folder. Use " +
+                           *meant + " instead.";
+                }
                 asked = out.askPath;
                 if (!askPathAccess_(asked)) {
+                    // Name where the model may work, or a small one takes the no as being locked out.
+                    std::string where;
+                    for (const auto& root : ws->roots()) where += (where.empty() ? "" : ", ") + root;
                     return "Refused: the user did not allow GAIA to use " + asked +
-                           ". Don't ask again or reach it another way this turn. Tell the user what you "
-                           "could not do without it. That no is for this turn only: if the user asks for it "
-                           "again in a later message, try again so they can be asked.";
+                           ". Don't ask again or reach it another way this turn." +
+                           (where.empty() ? "" : " You can still use " + where + ": if the files you need are "
+                                                 "there, carry on with them.") +
+                           " Otherwise tell the user what you could not do without it. That no is for this turn "
+                           "only: if the user asks for it again in a later message, try again so they can be "
+                           "asked.";
                 }
                 ws->addRoot(asked);
                 std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -1262,7 +1328,9 @@ std::string GaiaAgent::getSystemPrompt() const {
 )"
         : R"(Check what is installed first with env_inspect, which lists the Python libraries for documents, rather than trying imports in the shell; if a library is missing, say so and use another route rather than guessing.
 )";
-    const std::string documentStep = options_.documentsOff
+    const bool searchesDocuments = !options_.documentsOff && tools().hasTool("query_documents") &&
+                                   tools().isEnabled("query_documents");
+    const std::string documentStep = !searchesDocuments
         ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. )" + checkLibs
         : R"(3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (legacy .xls/.ppt, images, archives), or when you need to compute across a spreadsheet or edit a file, run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
     const AgentConfig cfg = config();
@@ -1359,7 +1427,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                 : std::string()) +
            "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
            turnResearchBrief_ +
-           (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
+           (skills_ ? "\n" + skills_->renderPrompt(!config().lightFeatures()) : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
 }
 
@@ -1815,11 +1883,14 @@ void GaiaAgent::onTurnStart() {
     }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
+    // The model can change between turns, so its tier is applied per turn.
+    const bool compact = config().compactFeatures();
+    const bool tiny = config().lightFeatures();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
         // With skills off the library holds only the configured set: no skill tools to offer.
-        const bool hasSkills = options_.skills && !skills_->skills().empty();
+        const bool hasSkills = options_.skills && !skills_->skills().empty() && !tiny;
         if (hasSkills && !skillToolsRegistered_) {
             skills_->registerTools(toolRegistry());
             skillToolsRegistered_ = true;
@@ -1831,8 +1902,6 @@ void GaiaAgent::onTurnStart() {
         }
         rebuildSystemPrompt();
     }
-    // The model can change between turns, so its tier is applied per turn.
-    const bool compact = config().compactFeatures();
     // Memory tools also follow the chat's switch, so the model isn't offered a tool it would be refused.
     const bool memOff = memoryOff();
     const bool memPrivate = memoryPrivate();
@@ -1855,6 +1924,33 @@ void GaiaAgent::onTurnStart() {
         if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != learn) {
             toolRegistry().setEnabled(name, learn);
         }
+    }
+    // A tiny model gets none of the advanced tools; a background goal run still needs set_loop_state.
+    {
+        const bool goalRun = goalRunCheck_ && goalRunCheck_();
+        bool changed = false;
+        for (const auto& name : tinyWithheldTools()) {
+            if (name == "list_skills" || name == "load_skill") continue;  // the skills block above decides them
+            const bool on = !tiny || (name == "set_loop_state" && goalRun);
+            if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) {
+                toolRegistry().setEnabled(name, on);
+                changed = true;
+            }
+        }
+        // Searching documents that aren't there is a light model's favorite wrong turn on a live
+        // question: offer it only with documents attached or one named in this message (text files are read directly).
+        static const std::regex namesDocument(R"(\.(?:pdf|docx?|pptx?|xlsx?|rtf|odt|epub)\b)",
+                                              std::regex::icase);
+        const bool docs = !tiny || (docs_ && !docs_->files().empty()) ||
+                          std::regex_search(turnRequest(), namesDocument);
+        for (const char* name : {"query_documents", "list_indexed_documents"}) {
+            if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != docs) {
+                toolRegistry().setEnabled(name, docs);
+                changed = true;
+            }
+        }
+        // The prompt names automations and skills only while their tools are offered.
+        if (changed) rebuildSystemPrompt();
     }
     // A compact model gets helpers only when asked for by number: its evals have not earned them.
     if (toolRegistry().hasTool("delegate_task")) {
@@ -5191,6 +5287,155 @@ std::optional<std::string> GaiaAgent::swappedFileNote(const std::string& answer,
     return std::nullopt;
 }
 
+namespace {
+
+// Paths with an extension the request names, relative or absolute: data, documents and scripts.
+std::vector<std::string> namedPathsIn(const std::string& request) {
+    static const std::regex named(
+        R"((?:^|[\s`'"(])([\w~.\\/:-]*\w\.(?:md|txt|csv|tsv|json|ya?ml|ini|toml|log|xml|html?|pdf|docx?|xlsx?)"
+        R"(|pptx?|py|sh|ps1|js|bat))(?=$|[\s`'"),;:!?]|\.(?:\s|$)))",
+        std::regex::icase);
+    std::vector<std::string> out;
+    for (std::sregex_iterator it(request.begin(), request.end(), named), end; it != end; ++it) {
+        out.push_back((*it)[1].str());
+    }
+    return out;
+}
+
+// Whether the request tells GAIA to run this script, rather than asking about it or ruling it out.
+bool asksToRun(const std::string& request, const std::string& path) {
+    static const std::regex notAnOrder(
+        R"(\b(?:how|why|what|whether|should|explain|describe|review|check|safe|without|never|not|avoid)\b|n(?:'|’)t\b)",
+        std::regex::icase);
+    static const std::regex order(R"(\b(?:use|using|run|execute|with|via|call)\s+(?:the\s+|my\s+)?(?:script\s+)?[`'"]?$)",
+                                  std::regex::icase);
+    const std::string before = request.substr(0, request.find(path));
+    return std::regex_search(before, order) && !std::regex_search(request, notAnOrder);
+}
+
+bool isScriptPath(const std::string& path) {
+    static const std::regex script(R"(\.(?:py|sh|ps1|js|bat)$)", std::regex::icase);
+    return std::regex_search(path, script);
+}
+
+
+}  // namespace
+
+std::optional<std::string> GaiaAgent::untouchedNamedFileNote(const std::string& request, const std::string& answer,
+                                                             const std::vector<CallSeen>& calls,
+                                                             const std::function<bool(const std::string&)>& exists) {
+    if (asksForNoAction(request)) return std::nullopt;
+    auto touched = [&calls](const std::string& leaf) {
+        return std::any_of(calls.begin(), calls.end(), [&leaf](const CallSeen& c) {
+            return c.succeeded && c.args.dump().find(leaf) != std::string::npos;
+        });
+    };
+    const bool ranAnything = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) { return c.succeeded; });
+    for (const auto& path : namedPathsIn(request)) {
+        const std::string leaf = fs::u8path(path).filename().u8string();
+        if (leaf.empty()) continue;
+        if (exists(path)) {
+            // Only a turn that ran nothing: a program may have read the file without naming it.
+            if (touched(leaf) || ranAnything) continue;
+            // A file to write over is an output, not something to read first.
+            static const std::regex makes(R"(\b(?:write|save|create|make|export|generate|overwrite)\b)",
+                                          std::regex::icase);
+            const size_t at = request.find(path);
+            const std::string before = request.substr(at > 60 ? at - 60 : 0, at > 60 ? 60 : at);
+            if (std::regex_search(before, makes)) continue;
+            if (isScriptPath(path)) {
+                if (!asksToRun(request, path)) continue;
+                return "The user asked you to use " + path + ", and you never ran it. Run it with bash_execute "
+                       "and answer from its output, then give your whole answer again.";
+            }
+            static const std::regex figure(R"(\d)");
+            if (!std::regex_search(answer, figure)) continue;
+            return "The user named " + path + ", and you never opened it. Read it first: don't take figures or "
+                   "claims in the request on trust, and correct any the file contradicts. Then give your whole "
+                   "answer again.";
+        }
+        // A call that named it dealt with it: a file renamed or deleted on request is gone by now.
+        if (answer.find(leaf) != std::string::npos || touched(leaf)) continue;
+        // A near-named file the run used instead, for example q3_summary.md for q3_sumary.md.
+        const std::string ext = fs::u8path(leaf).extension().u8string();
+        static const std::regex token(R"([\w.-]+)");
+        for (const auto& c : calls) {
+            if (!c.succeeded) continue;
+            const std::string args = c.args.dump();
+            for (std::sregex_iterator it(args.begin(), args.end(), token), end; it != end; ++it) {
+                const std::string used = it->str();
+                if (request.find(used) != std::string::npos || fs::u8path(used).extension().u8string() != ext) continue;
+                if (editDistance(detail::lowerAscii(used), detail::lowerAscii(leaf)) > 2) continue;
+                return "The user asked for " + leaf + ", which does not exist; you used " + used +
+                       " instead and your answer doesn't say so. Give your whole answer again, starting with "
+                       "this sentence: \"There is no " + leaf + ", so I used " + used + ".\"";
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> GaiaAgent::unbackedSaveNote(const std::string& request, const std::string& answer,
+                                                       const std::vector<CallSeen>& calls, bool canRemind,
+                                                       bool canRemember) {
+    static const std::regex sentence(R"([^.!?\n]+)");
+    static const std::regex hedge(R"(\b(?:can'?t|cannot|unable|don'?t|didn'?t|not|no|if|would|could)\b)",
+                                  std::regex::icase);
+    static const std::regex reminderClaim(
+        R"(\b(?:(?:i'?ve|i\s+have|i'?ll|i\s+will)\s+(?:set|scheduled|created|added)\s+(?:up\s+)?(?:a|the|your)?\s*reminder)"
+        R"(|(?:i'?ll|i\s+will)\s+remind\s+you|reminder\s+(?:is|has\s+been)\s+(?:set|scheduled|created))\b)",
+        std::regex::icase);
+    static const std::regex asksToRemember(R"(\b(?:remember|keep\s+in\s+mind|don'?t\s+forget|note\s+that)\b)",
+                                           std::regex::icase);
+    // "Remember that ..." as the request itself, not "do you remember ...?".
+    static const std::regex tellsToRemember(
+        R"(^\s*(?:please\s+)?(?:(?:remember|keep\s+in\s+mind|don'?t\s+forget)\s+that|remember\s+(?:my|our|i|we))\b(?![^?]*\?\s*$))",
+        std::regex::icase);
+    static const std::regex memoryClaim(
+        R"(\b(?:(?:i'?ve|i\s+have)\s+(?:noted|saved|stored|remembered)|(?:i'?ll|i\s+will)\s+)"
+        R"((?:remember|keep\s+(?:that|it)\s+in\s+mind|note)|(?:noted|saved|stored)\s+(?:that|your|it))\b)",
+        std::regex::icase);
+    auto claims = [&](const std::regex& what) {
+        for (std::sregex_iterator it(answer.begin(), answer.end(), sentence), end; it != end; ++it) {
+            const std::string part = it->str();
+            std::smatch m;
+            if (std::regex_search(part, m, what) && !std::regex_search(part.substr(0, m.position(0)), hedge)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto called = [&calls](std::initializer_list<const char*> names) {
+        return std::any_of(calls.begin(), calls.end(), [&names](const CallSeen& c) {
+            return c.succeeded && std::any_of(names.begin(), names.end(), [&c](const char* n) { return c.name == n; });
+        });
+    };
+    if (claims(reminderClaim) && !called({"create_automation", "edit_automation", "resume_automation"})) {
+        if (canRemind) {
+            return std::string("Your answer says a reminder is set, but no reminder was created. Create it with "
+                               "create_automation now, or say it wasn't set.");
+        }
+        return std::string("Your answer says a reminder is set, but you have no way to set reminders in this chat "
+                           "and none was set. Say so plainly (a phone or calendar reminder would do it) and give "
+                           "your whole answer again.");
+    }
+    // Once the turn did other work, "remember that ..." was context for it.
+    if (std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) { return c.succeeded; })) return std::nullopt;
+    if (canRemember && std::regex_search(request, tellsToRemember) && !called({"remember", "update_memory"})) {
+        return std::string("The user asked you to remember something, and nothing was saved. Save it with "
+                           "remember now, then answer in one short sentence.");
+    }
+    if (std::regex_search(request, asksToRemember) && claims(memoryClaim) && !called({"remember", "update_memory"})) {
+        if (canRemember) {
+            return std::string("Your answer says you'll remember this, but nothing was saved. Save it with "
+                               "remember now, then answer.");
+        }
+        return std::string("Your answer says you'll remember this, but memory is off in this chat, so nothing was "
+                           "saved. Say so plainly and give your whole answer again.");
+    }
+    return std::nullopt;
+}
+
 std::optional<std::string> GaiaAgent::uncomputedFiguresNote(const std::string& answer,
                                                             const std::vector<CallSeen>& calls) {
     static const std::regex figure(
@@ -6707,6 +6952,17 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             if (auto note = unwrittenOutputNote(turnRequest(), answer, exists, seen, false)) notes.push_back(*note);
         }
         if (auto note = swappedFileNote(answer, seen)) notes.push_back(*note);
+        {
+            std::vector<CallSeen> ran;
+            for (const auto& c : calls) ran.push_back({c.name, c.args, c.output, c.succeeded});
+            auto there = [&](const std::string& p) { return locate(p).has_value(); };
+            if (auto note = untouchedNamedFileNote(turnRequest(), answer, ran, there)) notes.push_back(*note);
+            const bool canRemind = tools().hasTool("create_automation") && tools().isEnabled("create_automation");
+            const bool canRemember = tools().hasTool("remember") && tools().isEnabled("remember");
+            if (auto note = unbackedSaveNote(turnRequest(), answer, ran, canRemind, canRemember)) {
+                notes.push_back(*note);
+            }
+        }
         if (auto note = skippedQuestionsNote(turnRequest(), answer)) notes.push_back(*note);
         if (auto note = failedScriptNote(answer, seen)) notes.push_back(*note);
         if (auto note = zeroForAbsentNote(answer, seen)) notes.push_back(*note);

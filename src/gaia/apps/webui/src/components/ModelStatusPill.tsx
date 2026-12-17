@@ -105,7 +105,8 @@ export function ModelStatusPill() {
             : sameModelId(systemStatus.model_loaded, active?.model) ? 'loaded' : 'idle';
     const Icon = place ? MODE_ICONS[place.gateway ? 'gateway' : place.remote ? 'cloud' : 'local'] : HelpCircle;
     const name = active?.model ? displayModelName(active.model) : null;
-    const text = [place?.label, name].filter(Boolean).join(' · ') || t('modelStatus.fallbackName');
+    const light = !!active?.light_mode;
+    const text = [place?.label, name, light ? t('modelStatus.lightMode') : null].filter(Boolean).join(' · ') || t('modelStatus.fallbackName');
     const title = !place
         ? UNKNOWN_PLACE_TITLE
         : place.description ?? (place.remote ? t('modelStatus.sentTo', { name: place.label }) : t('modelStatus.runsHere'));
@@ -129,7 +130,14 @@ export function ModelStatusPill() {
             >
                 <Icon size={13} aria-hidden="true" />
                 <span className="sb-location-text">
-                    {place?.label && name && <span className="sb-location-place">{place.label}</span>}
+                    {((place?.label && name) || light) && (
+                        <span className="sb-location-place">
+                            {place?.label && name && place.label}
+                            {place?.label && name && light && ' · '}
+                            {/* Bare: the bracketed English would outgrow this 10px line. */}
+                            {light && <span className="sb-location-light">{t.bare('modelStatus.lightMode')}</span>}
+                        </span>
+                    )}
                     <span className="sb-location-name" dir="auto">{name ?? place?.label ?? t('modelStatus.fallbackName')}</span>
                 </span>
                 {!place?.remote && (
@@ -161,6 +169,7 @@ export function ModelStatusPill() {
                                 {s.state !== 'stopped' && (<><dt>{t('modelStatus.memory')}</dt><dd>{memoryText(s, t) ?? t('modelStatus.unknown')}</dd></>)}
                                 {s.ctx_size != null && (<><dt>{t('modelStatus.context')}</dt><dd>{t('settings.ctx.tokens', { size: ctxLabel(s.ctx_size) })}</dd></>)}
                             </dl>
+                            {light && <span className="settings-hint">{t('modelStatus.lightModeNote')}</span>}
                             {s.placement?.warning && <span className="model-status-warning" role="alert">{s.placement.warning}</span>}
                             {s.error && (
                                 <span className="settings-error" role="alert" title={s.error_detail ?? undefined}><LocalStatusError status={s} /></span>

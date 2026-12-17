@@ -4958,6 +4958,23 @@ for (const locale of ['ar', 'en']) {
             expect(await audit(page)).toEqual([]);
         });
 
+        test('a light-mode model is tagged in its row', async ({ page }) => {
+            const tiny = { ...MODEL_LIST[0], id: 'Qwen3.5-2B-GGUF', display_name: 'Qwen3.5 2B (Multimodal)', state: 'downloaded', size_gb: 3.8, light_mode: true };
+            await openModelPage(page, locale, { models: [...MODEL_LIST, tiny] });
+            const row = page.locator('.model-row').filter({ hasText: 'Qwen3.5 2B (Multimodal)' });
+            await expect(async () => {
+                await page.locator('.settings-disclosure:not([open]) > summary').evaluateAll((els) => els.forEach((el) => (el as HTMLElement).click()));
+                await expect(row).toBeVisible({ timeout: 1_000 });
+            }).toPass({ timeout: 15_000 });
+            const tag = row.locator('.mc-chip.is-light-mode');
+            await expect(tag).toContainText(locale === 'ar' ? 'الوضع الخفيف' : 'Light mode');
+            expect((await tag.boundingBox())!.height).toBeLessThan(24);
+            await expect(page.locator('.mc-chip.is-light-mode')).toHaveCount(1);
+            await row.scrollIntoViewIfNeeded();
+            await shot(page, `model-${locale}-light-mode`);
+            expect(await audit(page)).toEqual([]);
+        });
+
         test('nothing downloaded yet: the download group starts open', async ({ page }) => {
             const none = MODEL_LIST.map((m) => ({ ...m, downloaded: false, state: 'not_downloaded' }));
             await openModelPage(page, locale, { models: none });
@@ -6519,6 +6536,53 @@ for (const locale of ['ar', 'en']) {
             if (locale === 'ar') expect(await untranslated(page, '.popover .model-status')).toEqual([]);
         });
     }
+}
+
+const TINY_STATUS = { ...LOCAL_STATUS, active_model: 'Qwen3.5-2B-GGUF', active_display_name: 'Qwen3.5 2B', model: 'Qwen3.5-2B-GGUF', display_name: 'Qwen3.5 2B' };
+
+for (const locale of ['ar', 'en']) {
+    test(`sidebar pill tags a light-mode model and its popover says why (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await p.route('**/api/providers/local/status', (route) => route.fulfill({ json: TINY_STATUS }));
+            await p.route('**/api/providers/active', (route) => route.fulfill({
+                json: {
+                    provider: 'local', model: 'Qwen3.5-2B-GGUF', display_name: 'Qwen3.5 2B', label: 'Qwen3.5-2B-GGUF · local', remote: false,
+                    provider_name: null, downloaded: true, inference_remote: false, inference_description: null, is_default: false,
+                    config_error: null, light_mode: true, restore: { status: 'none', message: null },
+                },
+            }));
+        });
+        const tag = page.locator('.sb-location .sb-location-place .sb-location-light');
+        await expect(tag).toContainText(locale === 'ar' ? 'الوضع الخفيف' : 'Light mode');
+        // On the place line, so the model name keeps the pill's full width.
+        expect(await page.locator('.sb-location .sb-location-name').evaluate(uncut)).toBe(true);
+        await shot(page, `model-status-pill-light-mode-${locale}`);
+        await page.locator('.sb-location').click();
+        const popover = page.locator('.popover .model-status');
+        await expect(popover.locator('.model-status-grid')).toBeVisible();
+        await expect(popover).toContainText(locale === 'ar' ? 'الوضع الخفيف:' : 'Light mode: this small model');
+        await shot(page, `model-status-${locale}-light-mode`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.popover .model-status')).toEqual([]);
+    });
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`the model list explains light mode behind the row's info icon (${locale})`, async ({ page }) => {
+        const tiny = { ...MODEL_LIST[0], id: 'Qwen3.5-2B-GGUF', display_name: 'Qwen3.5 2B (Multimodal)', state: 'downloaded', size_gb: 3.8, light_mode: true };
+        await open(page, '', locale, (p) => withModelPage(p, [...MODEL_LIST, tiny], SETUP_PLAN));
+        await modeChip(page).click();
+        const menu = page.getByRole('dialog');
+        await menu.locator('.run-mode-expand').first().click();
+        const row = menu.locator('.popover-row').filter({ hasText: 'Qwen3.5 2B' });
+        await row.scrollIntoViewIfNeeded();
+        await row.locator('.info-bubble-icon').hover();
+        const bubble = page.getByRole('tooltip');
+        await expect(bubble).toContainText(locale === 'ar' ? 'الوضع الخفيف:' : 'Light mode: this small model');
+        await shot(page, `run-mode-menu-light-mode-${locale}`);
+        // The bubble's model id sits on the left in Arabic for every model, light or not.
+        expect((await audit(page)).filter((p) => !p.includes('info-bubble-id'))).toEqual([]);
+    });
 }
 
 // The backend words a down server in English; the popover must word it itself.

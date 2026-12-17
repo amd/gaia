@@ -138,6 +138,37 @@ def features_for_model(model_id: Optional[str]) -> ModelFeatures:
         ) from e
 
 
+#: Models of about 2B or fewer that gaiacpp runs in light mode: compact, with its
+#: advanced tools withheld too. Mirrors ``isTinyModel`` in cpp/src/model_registry.cpp.
+LIGHT_MODE_MODELS: FrozenSet[str] = frozenset(
+    {
+        "Qwen3.5-2B-GGUF",
+        "user.Qwen3.5-2B-GGUF",
+        "qwen3.5-2b-FLM",
+        "Qwen3-0.6B-GGUF",
+        "user.LFM3-1.7B-GGUF",
+    }
+)
+
+
+def _lemonade_key(model_id: str) -> str:
+    return model_id.strip().lower().removeprefix("user.")
+
+
+def light_mode(model_id: Optional[str]) -> bool:
+    """Whether gaiacpp runs *model_id* in light mode; a tier forced to "full" turns it off.
+
+    Raises ``ValueError`` when the forced tier is not one GAIA has, as the agent does.
+    """
+    from gaia.harness_modes import vision_original
+
+    tier, _locked = tier_override()
+    if not model_id or tier == "full":
+        return False
+    key = _lemonade_key(vision_original(model_id) or model_id)
+    return key in {_lemonade_key(m) for m in LIGHT_MODE_MODELS}
+
+
 #: Tools that speak with GAIA's local voice, withheld wherever it isn't proven.
 SPEECH_OUTPUT_TOOLS: FrozenSet[str] = frozenset({"dictate_document", "text_to_speech"})
 

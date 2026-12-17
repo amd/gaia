@@ -288,6 +288,7 @@ json StdioServer::statusEvent() {
                   {"model_display", cfg.modelId},
                   {"model_backend", provider.empty() ? "lemonade" : provider},
                   {"model_remote", !provider.empty()},
+                  {"light_mode", cfg.lightFeatures()},
                   {"lemonade_reachable", false},
                   {"lemonade_base_url", base},
                   {"agent_version", options_.agentVersion},

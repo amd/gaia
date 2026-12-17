@@ -132,6 +132,22 @@ describe('RunModeChip model states', () => {
         expect(within(row(/^Qwen3.6 35B A3B/)).getByRole('button', { name: 'Download Qwen3.6 35B A3B' })).toBeInTheDocument();
     });
 
+    it('says light mode behind a light-mode model\'s info icon, and only there', async () => {
+        mockedApi.listProviderModels.mockResolvedValue({
+            provider: 'local',
+            models: [...MODELS, local('Qwen3.5-2B-GGUF', { display_name: 'Qwen3.5 2B', light_mode: true })],
+        });
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        // The row keeps its name; the explanation waits behind the info icon.
+        expect(within(dialog).queryByText(/Light mode/)).not.toBeInTheDocument();
+        fireEvent.mouseEnter(within(dialog).getByRole('button', { name: 'About Qwen3.5 2B' }));
+        expect(await screen.findByRole('tooltip')).toHaveTextContent(/^Qwen3.5 2B.*Light mode: this small model gets a reduced tool set/);
+        fireEvent.mouseLeave(within(dialog).getByRole('button', { name: 'About Qwen3.5 2B' }));
+        fireEvent.mouseEnter(within(dialog).getByRole('button', { name: 'About Gemma 4 E4B' }));
+        expect(await screen.findByRole('tooltip')).not.toHaveTextContent('Light mode');
+    });
+
     it('downloads with progress, then shows the new state', async () => {
         render(<RunModeChip />);
         const dialog = await openPicker();
