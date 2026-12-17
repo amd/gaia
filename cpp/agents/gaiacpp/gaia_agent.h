@@ -19,6 +19,7 @@
 #include <gaia/automation_store.h>
 #include <gaia/document_index.h>
 #include <gaia/egress.h>
+#include <gaia/gh_policy.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/process.h>
@@ -104,8 +105,15 @@ public:
     /// access, --dangerously-skip-permissions). Unset = off.
     void setPreApproval(std::function<bool()> active);
 
-    /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check.
+    /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check,
+    /// or a gh read or write a loaded skill's grant lists.
     bool preApprovableShellCommand(const std::string& command) const;
+
+    /// Where `command` falls under a loaded skill's `shell:execute:gh` grant: a listed read runs
+    /// unasked, a listed write is asked about, a refused call never runs. Other while no loaded
+    /// skill holds the grant, and for a read or write while the shell's exported variables
+    /// change which gh runs or where it points.
+    GhVerdict grantedGh(const std::string& command) const;
 
     /// The folder of GAIA's own or of the system that a shell command would write, make, move
     /// or delete in, by name: the write guard's folders. "" for none, and with full access.

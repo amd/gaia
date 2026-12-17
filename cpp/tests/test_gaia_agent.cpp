@@ -5317,6 +5317,80 @@ TEST(GaiaAgentTest, ASkillTheModelLoadsHasItsFilesReadWithoutAsking) {
     EXPECT_FALSE(fs::exists(skill / "references" / "new.md"));
 }
 
+// A loaded skill's shell:execute:gh grant: reads run unasked, writes still ask, merges never run (#10804).
+TEST(GaiaAgentTest, ALoadedSkillsGhGrantRunsReadsUnaskedAndRefusesMerges) {
+    Workdir w;
+    Workdir home;
+    auto putHome = [](const std::string& v) {
+#ifdef _WIN32
+        _putenv_s("GAIA_HOME", v.c_str());
+#else
+        if (!v.empty()) setenv("GAIA_HOME", v.c_str(), 1);
+        else unsetenv("GAIA_HOME");
+#endif
+    };
+    const std::string prevHome = getEnvVar("GAIA_HOME");
+    putHome(home.path.u8string());
+    struct RestoreEnv {
+        std::string prev;
+        decltype(putHome) fn;
+        ~RestoreEnv() { fn(prev); }
+    } restore{prevHome, putHome};
+
+    const auto writeSkill = [&home](const std::string& name, const std::string& tier) {
+        const fs::path dir = home.path / "skills" / name;
+        fs::create_directories(dir);
+        std::ofstream(dir / "SKILL.md") << "---\nname: " << name << "\ndescription: Read GitHub with gh.\n"
+                                        << "metadata:\n  gaia:\n" << tier
+                                        << "    permissions:\n      - shell:execute:gh\n---\n\nUse gh.\n";
+    };
+    writeSkill("gh-reader", "    security_tier: community\n");
+    writeSkill("gh-unvetted", "");  // no tier: experimental, so it holds no grant
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Ready."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.shell = BashTools::newSession(w.path.u8string());
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("hello");
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    const ToolInfo* sh = agent.tools().findTool("bash_execute");
+    ASSERT_NE(sh, nullptr);
+    ASSERT_TRUE(sh->needsConfirm);
+    const json read = {{"command", "gh issue list -R acme-labs/widgetworks -L 3"}};
+    const std::string write = "gh issue comment 142 -R acme-labs/widgetworks --body 'looking into this'";
+    const std::string merge = "gh pr merge 140 --repo acme-labs/widgetworks";
+
+    EXPECT_TRUE(sh->needsConfirm(read)) << "no skill loaded: every gh command asks";
+    EXPECT_EQ(agent.grantedGh(merge).access, GhAccess::Other);
+
+    json r = agent.toolRegistry().executeTool("load_skill", json{{"name", "gh-unvetted"}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_TRUE(sh->needsConfirm(read)) << "an experimental skill's grant is not consent";
+
+    r = agent.toolRegistry().executeTool("load_skill", json{{"name", "gh-reader"}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_FALSE(sh->needsConfirm(read)) << "a listed read runs unasked once the skill is loaded";
+    EXPECT_TRUE(sh->needsConfirm(json{{"command", write}})) << "a write still shows its command and asks";
+    EXPECT_TRUE(sh->needsConfirm(json{{"command", "gh issue list | head"}})) << "piped elsewhere, it asks";
+    EXPECT_TRUE(agent.preApprovableShellCommand(write)) << "GAIA_AUTO_APPROVE_TOOLS may answer a listed write";
+    EXPECT_FALSE(agent.preApprovableShellCommand("gh auth token"));
+
+    for (const std::string& refused : {merge, std::string("gh api -X POST repos/acme-labs/widgetworks/issues/142/"
+                                                          "labels -f labels=urgent")}) {
+        r = agent.toolRegistry().executeTool("bash_execute", json{{"command", refused}});
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_NE(r.value("error", "").find("No approval changes that"), std::string::npos) << r.dump();
+        EXPECT_FALSE(r.value("executed", true)) << r.dump();
+    }
+    EXPECT_TRUE(asked.empty()) << "a refused call is never offered for approval";
+}
+
 TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) {
     auto plain = GaiaAgent::splitResearchCommand("what is RISC-V");
     EXPECT_FALSE(plain.has_value());

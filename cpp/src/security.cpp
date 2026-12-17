@@ -927,6 +927,12 @@ std::string oneCommandScope(const std::string& cmd) {
     if (withSubcommand.count(program)) {
         // A flag before the subcommand (git -C elsewhere ...) changes what runs.
         if (!(words >> sub) || sub[0] == '-') return "exact:" + cmd;
+        // gh's verbs differ in risk too: "always" for `gh issue comment` is not one for `gh issue close`.
+        if (program == "gh") {
+            std::string action;
+            if (!(words >> action) || action[0] == '-') return "exact:" + cmd;
+            return "cmd:gh " + sub + " " + action;
+        }
         return "cmd:" + program + " " + sub;
     }
     if (plain.count(program)) {

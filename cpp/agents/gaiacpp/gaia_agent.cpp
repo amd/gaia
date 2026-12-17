@@ -438,6 +438,16 @@ std::string joinNames(const std::vector<std::string>& names) {
     return out;
 }
 
+// An exported variable that decides which program a command name runs, or what it loads.
+bool steersShellPrograms(std::string name) {
+    static const std::set<std::string> steering = {
+        "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH", "GCONV_PATH", "BASH_ENV", "ENV", "PS4", "CDPATH", "PROMPT_COMMAND", "IFS"};
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return steering.count(name) > 0;
+}
+
 }  // namespace
 
 std::string GaiaAgent::connectUserMcpServers() {
@@ -584,13 +594,7 @@ void GaiaAgent::registerTools() {
             }
             // An exported PATH or preload decides which program `ls` is.
             for (const auto& [name, value] : session.environment()) {
-                static const std::set<std::string> steering = {
-                    "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES",
-                    "DYLD_LIBRARY_PATH", "GCONV_PATH", "BASH_ENV", "ENV", "PS4", "CDPATH", "PROMPT_COMMAND", "IFS"};
-                std::string upper = name;
-                std::transform(upper.begin(), upper.end(), upper.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-                if (steering.count(upper)) return false;
+                if (steersShellPrograms(name)) return false;
             }
             std::vector<std::vector<std::string>> segments;
             if (!splitShellCommand(dropQuietRedirects(command, posix), posix, segments)) return false;
@@ -618,7 +622,9 @@ void GaiaAgent::registerTools() {
             }
             return result;
         };
-        sh.needsConfirm = [proven](const json& args) { return !proven(args); };
+        sh.needsConfirm = [this, proven](const json& args) {
+            return !proven(args) && grantedGh(args.value("command", "")).access != GhAccess::Read;
+        };
         shellTool = sh;
         reg.registerTool(std::move(sh));
         reg.registerTool(BashTools::envInspect());
@@ -748,6 +754,16 @@ void GaiaAgent::registerTools() {
                             {"executed", false},
                             {"hint", "Ask the user to open the file themselves, or name only the files you need."}};
             }
+            const GhVerdict gh = grantedGh(asRun);
+            if (gh.access == GhAccess::Refused) {
+                return json{{"status", "error"},
+                            {"error", "Refused: `" + briefCommand(asRun) + "` is not allowed, because " + gh.reason +
+                                          ". No approval changes that, and nothing ran."},
+                            {"executed", false},
+                            {"hint", "Tell the user GAIA isn't permitted to do this and nothing changed, and give "
+                                     "them the exact command to run themselves. Don't offer it for approval or "
+                                     "reach it another way."}};
+            }
         }
         if (!ws) return std::nullopt;
         // Canonical/normalized spelling for comparing refused paths (follows symlinks, strips trailing slash).
@@ -844,7 +860,10 @@ void GaiaAgent::registerTools() {
             const std::string asRun = !hasCommand                          ? ""
                                       : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
                                                                           : args["command"].get<std::string>();
-            if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
+            // A gh call a loaded skill's grant lists names issues and repositories, not files here.
+            const GhAccess ghTier = hasCommand ? grantedGh(asRun).access : GhAccess::Other;
+            const bool ghListed = ghTier == GhAccess::Read || ghTier == GhAccess::Write;
+            if (why.empty() && hasCommand && !ghListed && !(readStaysInside && readStaysInside(asRun))) {
                 // Judged afresh each time: a folder the user just allowed is in the next view.
                 why = openOutside([&] {
                     return shellScope(asRun, false)->judgeCommand(asRun, !BashTools::detectShell().empty(),
@@ -1258,7 +1277,22 @@ void GaiaAgent::setGrantedPathOpener(std::function<bool(const std::string& path)
 }
 
 bool GaiaAgent::preApprovableShellCommand(const std::string& command) const {
+    const GhAccess gh = grantedGh(command).access;
+    if (gh == GhAccess::Read || gh == GhAccess::Write) return true;
     return isReadOnlyShellCommand(command, !BashTools::detectShell().empty()) && shellApprovalNote(command).empty();
+}
+
+GhVerdict GaiaAgent::grantedGh(const std::string& command) const {
+    if (!skills_ || !skills_->grantsBinary("gh")) return {};
+    const GhVerdict verdict = classifyGhCommand(command, !BashTools::detectShell().empty());
+    if (verdict.access != GhAccess::Read && verdict.access != GhAccess::Write) return verdict;
+    // An exported GH_HOST, GH_TOKEN or PATH changes where gh points or which gh runs.
+    const ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+    for (const auto& [name, value] : session.environment()) {
+        const std::string lower = detail::lowerAscii(name);
+        if (lower.rfind("gh_", 0) == 0 || lower.rfind("github_", 0) == 0 || steersShellPrograms(name)) return {};
+    }
+    return verdict;
 }
 
 void GaiaAgent::setPreApproval(std::function<bool()> active) {
