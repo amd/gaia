@@ -1081,6 +1081,8 @@ jobs:
     secrets: inherit
     with:
       allowed_non_write_users: "*"
+      # Claude writes any comment here; claude-run.yml posts it only after the injection check passes.
+      comment_file: /tmp/triage.md
       prompt: |
             REPO: ${{ github.repository }}
             ISSUE NUMBER: ${{ github.event.issue.number }}
@@ -1155,8 +1157,9 @@ jobs:
             you just applied labels and have nothing to ask, **post nothing** — the labels
             are the output. Never post a comment that only announces what you labelled.
 
-            When you do comment, write it to /tmp/triage.md and post with
-              `gh issue comment ${{ github.event.issue.number }} --repo ${{ github.repository }} --body-file /tmp/triage.md`
+            When you do comment, write it to /tmp/triage.md. A workflow step posts that file
+            after you exit; do NOT run `gh issue comment` or any other command that posts.
+            With nothing to say, don't create the file.
 
             Keep it SHORT — a few sentences, no headings, no preamble, no restating the
             issue back at the reporter. Claude Opus 5 defaults to longer output than this
@@ -1168,7 +1171,7 @@ jobs:
       claude_args: |
         --max-turns 100
         --model claude-opus-5-5
-        --allowedTools Read,Grep,Glob,Bash
+        --allowedTools "Read,Grep,Glob,Write,Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh issue edit:*)"
         --disallowedTools Agent,Task
 
   # issue-triage labels with GITHUB_TOKEN, and that `labeled` event starts no workflow, so

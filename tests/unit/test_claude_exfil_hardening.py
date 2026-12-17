@@ -277,3 +277,23 @@ def test_an_unreadable_log_fails_instead_of_passing(file, name, tmp_path):
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "flagged" not in output
     assert "Could not read Claude's tool calls" in proc.stdout
+
+
+def test_the_issue_triage_comment_is_posted_after_the_check():
+    """Outside reporters reach this job: its reply must wait for the injection check."""
+    job = _job("claude.yml", "issue-triage")
+    assert job["with"]["comment_file"] == "/tmp/triage.md"
+    prompt = job["with"]["prompt"]
+    assert "do NOT run `gh issue comment`" in prompt
+    assert "--body-file" not in prompt
+
+
+def test_the_issue_triage_shell_is_limited_to_the_gh_issue_commands_it_uses():
+    args = _job("claude.yml", "issue-triage")["with"]["claude_args"]
+    [allowed] = re.findall(r'--allowedTools "([^"]+)"', args)
+    shell = [t for t in allowed.split(",") if t.startswith("Bash")]
+    assert shell == [
+        "Bash(gh issue view:*)",
+        "Bash(gh issue list:*)",
+        "Bash(gh issue edit:*)",
+    ]
