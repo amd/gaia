@@ -4182,13 +4182,15 @@ daemon and its agents.
 A daemon that has served a GAIA app (the desktop app, `npx @amd-gaia/agent-ui`
 or `gaia-cli`) shuts down, with its agents and GAIA's Lemonade Server, 30
 seconds after the last app has closed or been killed, unless something else
-still uses it: a `gaia` command, a turn in a sidecar agent, a scheduled job, an
-active automation, or the Discord bridge. The next app or command starts a
-fresh one. A daemon only `gaia` commands have used is not affected.
+still uses it: a `gaia` command, a request to GAIA's Lemonade Server from any
+program, a turn in a sidecar agent, a scheduled job, an active automation, or
+the Discord bridge. The next app or command starts a fresh one. A daemon only
+`gaia` commands have used is not affected.
 
 A daemon for any home other than `~/.gaia` (a scratch `GAIA_HOME`, say) also
-shuts down after 120 minutes with no client connected, no sidecar busy and no
-scheduled job pending, and the next GAIA command starts a fresh one. Set
+shuts down after 120 minutes with no client connected, no request to GAIA's
+Lemonade Server, no sidecar busy and no scheduled job pending, and the next
+GAIA command starts a fresh one. Set
 `GAIA_DAEMON_IDLE_EXIT_MINUTES` to change that limit, or `0` to keep it running.
 The daemon for `~/.gaia` never idles out on this timer. `gaia kill --daemons`
 finds and stops any daemons that are still left.
