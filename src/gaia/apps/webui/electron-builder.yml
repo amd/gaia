@@ -92,6 +92,10 @@ afterPack: ./scripts/after-pack.cjs
 
 # Encrypt Electron cookies at rest via OS credential storage (Keychain / DPAPI / libsecret)
 # so imported browser-pane logins are never stored in plain text on disk.
+# Verify the packaged binary on Apple silicon from this directory after npm run build.
+#   node_modules/.bin/electron-builder --mac --dir --config electron-builder.yml
+#   node_modules/.bin/electron-fuses read --app dist-app/mac-arm64/gaia-desktop.app
+# Confirm that the output includes "EnableCookieEncryption is Enabled".
 electronFuses:
   enableCookieEncryption: true
 
