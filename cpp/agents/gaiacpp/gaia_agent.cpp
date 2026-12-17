@@ -2976,6 +2976,29 @@ std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
             if (!isLibraryName(*p) && std::find(out.begin(), out.end(), *p) == out.end()) out.push_back(std::move(*p));
         }
     }
+
+    // "File `made.txt` created with ...": no auxiliary, so only a path that opens its sentence counts.
+    static const std::regex bareParticiple(
+        R"(\s+(?:successfully\s+)?(?:created|written|saved|updated|exported|generated)\b(?!\s*[?]))",
+        std::regex::icase);
+    static const std::regex sentenceLead(
+        R"(\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:(?:the|a|new|your)\s+)?(?:(?:text\s+|output\s+)?file\s+)?)",
+        std::regex::icase);
+    for (auto it = std::sregex_iterator(prose.begin(), prose.end(), bareParticiple); it != std::sregex_iterator();
+         ++it) {
+        const size_t vStart = static_cast<size_t>(it->position(0));
+        const size_t vEnd = vStart + static_cast<size_t>(it->length(0));
+        if (isThirdPartyAgentAfterPassive(prose, vEnd)) continue;
+        auto p = extractPrecedingPath(prose, vStart);
+        if (!p || isLibraryName(*p) || std::find(out.begin(), out.end(), *p) != out.end()) continue;
+        size_t pathStart = prose.rfind(*p, vStart);
+        if (pathStart == std::string::npos) continue;
+        while (pathStart > 0 && std::string("`\"'*(").find(prose[pathStart - 1]) != std::string::npos) --pathStart;
+        size_t lineStart = pathStart;
+        while (lineStart > 0 && std::string("\n.!?:;").find(prose[lineStart - 1]) == std::string::npos) --lineStart;
+        const std::string lead = prose.substr(lineStart, pathStart - lineStart);
+        if (std::regex_match(lead, sentenceLead)) out.push_back(std::move(*p));
+    }
     return out;
 }
 

@@ -1965,6 +1965,7 @@ const messages: Messages = {
     'prompt.unchecked.why.cmdExe': 'يشغّله cmd.exe، ولا يقرأ GAIA إلا أوامر bash',
     'prompt.codeRisk': 'يمكنه تشغيل أي تعليمات برمجية بصلاحياتك. يتحقق GAIA من نص التعليمات البرمجية، لا مما تفعله عند تشغيلها.',
     'prompt.timer': 'يُرفض تلقائيًا عند انتهاء الوقت',
+    'prompt.timeLeft': 'يتبقى {time}',
     'prompt.expired': 'انتهت المهلة دون إجابة. لم يُنفَّذ شيء.',
     'prompt.repeated.one': 'سبق أن سمحت بهذا مرة واحدة.',
     'prompt.repeated.other': 'عدد المرات التي سمحت فيها بهذا من قبل: {n}.',

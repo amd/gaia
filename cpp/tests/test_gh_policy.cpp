@@ -24,9 +24,11 @@ TEST(GhPolicyTest, ListedReadsRunUnasked) {
                              "gh auth status --json hosts", "gh api repos/amd/gaia/issues --jq '.[].title'",
                              "gh api -X GET repos/amd/gaia/pulls", "gh api --method=get repos/amd/gaia",
                              "gh api \"notifications?all=false&per_page=50\" --jq \".[]|[.reason]|@tsv\"",
-                             "gh api repos/{owner}/{repo}/issues", "gh issue list 2>/dev/null"}) {
+                             "gh api 'repos/{owner}/{repo}/issues'", "gh issue list 2>/dev/null"}) {
         EXPECT_EQ(tier(read), GhAccess::Read) << read;
     }
+    // The shell parser refuses an unquoted { or }, so that form is asked about rather than run unasked.
+    EXPECT_EQ(tier("gh api repos/{owner}/{repo}/issues"), GhAccess::Other);
     // cmd.exe would run a gh.bat from the current folder, so nothing runs unasked there; refusals still hold.
     EXPECT_EQ(tier("gh issue list -R amd/gaia", false), GhAccess::Other) << "cmd.exe";
     EXPECT_EQ(tier("gh issue comment 1 --body hi", false), GhAccess::Other) << "cmd.exe";
