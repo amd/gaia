@@ -55,6 +55,24 @@ message but aren't listed.
 
 </Accordion>
 
+<Accordion title="Adding documents in the Document library">
+
+Open **Documents** in the sidebar. Drop files on the dashed box, click it to
+pick files, or use **Browse files** inside it; hover over the box for the
+formats it takes. Pick where they go in **Add documents to** first.
+
+To add by path, type or paste a file or folder into **Add a file or folder by
+path** and press **Add**. A folder adds only the files directly inside it unless
+you tick **Include subfolders**.
+
+The list shows the open chat's documents first, under **In this chat**, then the
+rest under **Other documents**. Each row has the name, then its size, when it
+was added and which other chats use it. Hover over a row, or move to it with
+the keyboard, for its buttons: open its folder, add it to the chat, or remove
+it. A long name keeps its end, so the file type stays readable.
+
+</Accordion>
+
 <Accordion title="Limits, indexing progress and links to pages">
 
 A chat searches at most 100 documents, or 10,000 passages (about nine long
@@ -390,9 +408,8 @@ that later change. Undo the later turn first to keep it. To undo every turn at o
 **Undo all** in the session panel's Changes section.
 
 Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file
-changes yet, so under an answer whose turn wrote a file or ran a command it
-shows one line, "Undo isn't available on Fast and light", in place of the two
-buttons. For the same kind of reason, **Context & performance** says that Fast
+changes yet, so its answers show no Undo or Review changes buttons. For the
+same kind of reason, **Context & performance** says that Fast
 and light doesn't report what fills its context, unless Lemonade counted its
 requests: then it shows Lemonade's own count.
 
@@ -512,6 +529,11 @@ Sessions let you organize conversations by topic. They sync between the CLI (`ga
 Deleting a chat removes its queued messages too. They stay queued while the
 Undo toast is up, and go when the delete commits after 10 seconds, or when you
 close the app inside that window.
+
+A chat deleted somewhere else, in another window, in the TUI or by **Delete
+chats older than**, leaves the screen if it is the one open: the view moves to
+the chat with the latest activity, or to a new chat when none is left, and an
+answer it was still writing stops there. Its unsent draft goes with it.
 
 <Accordion title="What stays in Memory">
 

@@ -8,6 +8,7 @@
 #include <gaia/process.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -722,6 +723,131 @@ TEST_F(FileToolsTest, FileSearch_ByNamePattern) {
     EXPECT_FALSE(result.contains("error"));
     EXPECT_EQ(result["total"], 2);
     EXPECT_EQ(result["matches"].size(), 2u);
+}
+
+// The model writes the pattern as the user named the file: a full path, on
+// Windows with backslashes. That names its own search root (#10920).
+TEST_F(FileToolsTest, FileSearch_AbsolutePathToAFileFindsExactlyIt) {
+    writeFile("notes.txt", "9:30 standup\n");
+    writeFile("a.txt", "a\n");
+    writeFile("sub/notes.txt", "another\n");
+
+    ToolInfo tool = FileIOTools::fileSearch();
+    const std::string generic = (tempDir_ / "notes.txt").generic_string();
+    json result = tool.callback({{"pattern", generic}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 1u);
+    EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), generic);
+
+#ifdef _WIN32
+    std::string native = (tempDir_ / "notes.txt").string();
+    std::replace(native.begin(), native.end(), '/', '\\');
+    ASSERT_NE(native.find('\\'), std::string::npos);
+    result = tool.callback({{"pattern", native}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 1u);
+    EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), generic);
+#endif
+}
+
+// A full path to one file is checked directly: no walk of the folder it sits in, which on a
+// drive root or home folder could run out of time before reaching it.
+TEST_F(FileToolsTest, FileSearch_AbsolutePathToAFileChecksItWithoutAWalk) {
+    writeFile("notes.txt", "9:30 standup\n");
+    const std::string file = (tempDir_ / "notes.txt").generic_string();
+
+    // No time at all: any walk would end before reading a folder and come back incomplete.
+    ToolInfo noTime = FileIOTools::fileSearch(std::chrono::milliseconds(0));
+    json result = noTime.callback({{"pattern", file}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_FALSE(result.contains("incomplete")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 1u);
+    EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), file);
+
+    result = noTime.callback({{"pattern", file}, {"content_pattern", "standup"}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    EXPECT_EQ(result["matches"][0]["line"], 1) << result.dump();
+
+    const std::string missing = (tempDir_ / "gone.txt").generic_string();
+    result = noTime.callback({{"pattern", missing}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_FALSE(result.contains("incomplete")) << result.dump();
+    EXPECT_EQ(result["total"], 0) << result.dump();
+    EXPECT_NE(result.value("note", "").find("No file at"), std::string::npos) << result.dump();
+}
+
+TEST_F(FileToolsTest, FileSearchScope_NamesThePlaceSearched) {
+    writeFile("notes.txt", "n\n");
+    const std::string dir = tempDir_.generic_string();
+
+    FileSearchScope scope = fileSearchScope("src", "*.cpp");
+    EXPECT_FALSE(scope.absolutePattern);
+    EXPECT_EQ(scope.target, "src");
+    EXPECT_EQ(scope.pattern, "*.cpp");
+
+    scope = fileSearchScope("elsewhere", dir + "/*.txt");
+    EXPECT_TRUE(scope.absolutePattern);
+    EXPECT_FALSE(scope.singleFile);
+    EXPECT_EQ(fs::path(scope.target), fs::path(dir)) << "the pattern's folder, not path";
+    EXPECT_EQ(scope.pattern, "*.txt");
+
+    scope = fileSearchScope(".", dir + "/notes.txt");
+    EXPECT_TRUE(scope.singleFile);
+    EXPECT_EQ(fs::path(scope.target), fs::path(dir + "/notes.txt"));
+
+    scope = fileSearchScope(".", dir);
+    EXPECT_FALSE(scope.error.empty()) << "a folder is not a file pattern";
+}
+
+TEST_F(FileToolsTest, FileSearch_AbsoluteFolderWithAWildcardSearchesThatFolder) {
+    writeFile("a.txt", "a\n");
+    writeFile("b.txt", "b\n");
+    writeFile("notes.txt", "n\n");
+    writeFile("c.cpp", "c\n");
+    writeFile("sub/d.txt", "d\n"); // a full path means that folder, not its subfolders
+    fs::create_directories(tempDir_ / "elsewhere");
+
+    ToolInfo tool = FileIOTools::fileSearch();
+    std::string pattern = (tempDir_ / "*.txt").string();
+#ifdef _WIN32
+    std::replace(pattern.begin(), pattern.end(), '/', '\\');
+#endif
+    json result = tool.callback({{"pattern", pattern}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 3) << result.dump();
+
+    // An absolute pattern wins over an explicit path.
+    result = tool.callback({{"pattern", pattern}, {"path", (tempDir_ / "elsewhere").string()}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 3) << result.dump();
+}
+
+#ifdef _WIN32
+TEST_F(FileToolsTest, FileSearch_RelativeBackslashPatternIsAPath) {
+    writeFile("src/x.cpp", "x\n");
+    writeFile("src/y.cpp", "y\n");
+    writeFile("z.cpp", "z\n");
+
+    json result = FileIOTools::fileSearch().callback(
+        {{"pattern", "src\\*.cpp"}, {"path", tempDir_.string()}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 2) << result.dump();
+}
+#endif
+
+TEST_F(FileToolsTest, FileSearch_AbsolutePatternInAMissingFolderSaysSo) {
+    std::string pattern = (tempDir_ / "nope" / "*.txt").string();
+#ifdef _WIN32
+    std::replace(pattern.begin(), pattern.end(), '/', '\\');
+#endif
+    json result = FileIOTools::fileSearch().callback({{"pattern", pattern}});
+    ASSERT_TRUE(result.contains("error")) << result.dump();
+    EXPECT_NE(result["error"].get<std::string>().find("does not exist"), std::string::npos)
+        << result.dump();
 }
 
 TEST_F(FileToolsTest, FileSearch_WithContentPattern) {

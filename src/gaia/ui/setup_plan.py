@@ -423,6 +423,7 @@ def _catalog(
         remaining_download_gb,
     )
     from gaia.llm.backend_support import recipe_untested
+    from gaia.llm.custom_models import list_custom_models
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
         FLASH_OPTION_MODEL_NAME,
@@ -433,6 +434,7 @@ def _catalog(
 
     same = model_choice.ids_match
     saved = [chat_id, *model_choice.saved_chat_models()]
+    added = [e["id"] for e in list_custom_models()]
     lemonade_list = (
         client.list_models(show_all=True).get("data", []) if client is not None else []
     )
@@ -444,7 +446,11 @@ def _catalog(
         return any(same(model_id, m) for m in ids)
 
     def chat_entry(entry: Dict[str, Any]) -> bool:
-        offered = experimental or listed(entry.get("id") or "", saved)
+        model_id = entry.get("id") or ""
+        # The Settings model list's rule: only proven NPU builds, or the user's own.
+        if model_choice.withheld_npu_build(model_id, [*saved, *added]):
+            return False
+        offered = experimental or listed(model_id, saved)
         return model_choice.is_chat_catalog_entry(entry, experimental=offered)
 
     order: List[str] = []
@@ -895,6 +901,12 @@ def choose_chat_model(
             f"{_display_name(model_id)} can't be the chat model on this PC: it needs "
             "a Ryzen AI NPU with the memory to hold it and a Lemonade Server that "
             "lists it. Choose another chat model."
+        )
+    if entry is None and model_choice.withheld_npu_build(model_id, ()):
+        raise UnknownModel(
+            f"{_display_name(model_id)} is an NPU build GAIA hasn't tested, so it "
+            "can't be the chat model. Choose another chat model in Settings → "
+            "Model provider."
         )
     if entry is None and runs_on_npu(model_id):
         # The plan lists NPU models only on a PC whose NPU can run them.

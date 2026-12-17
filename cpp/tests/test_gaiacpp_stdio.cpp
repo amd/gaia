@@ -786,11 +786,13 @@ TEST_F(GaiacppStdio, AnswerCheckRetractsStreamedDraftWithoutLeakingReviewPrompt)
 // flag the terminal UI's user cannot pass.
 TEST_F(GaiacppStdio, AReplyThatRunsOutWhileReasoningIsNotBlamedOnTheModelServer) {
     mock_.enableSseStreaming(true);
-    mock_.pushSseStream("data: " + json{{"choices", json::array({{{"index", 0},
-                                                                  {"delta", {{"reasoning_content", "thinking for a long time"}}},
-                                                                  {"finish_reason", "length"}}})}}
-                                           .dump() +
-                              "\n\ndata: [DONE]\n\n");
+    const std::string thought = "data: " + json{{"choices", json::array({{{"index", 0},
+                                                                          {"delta", {{"reasoning_content", "thinking for a long time"}}},
+                                                                          {"finish_reason", "length"}}})}}
+                                                   .dump() +
+                                "\n\ndata: [DONE]\n\n";
+    mock_.pushSseStream(thought);
+    mock_.pushSseStream(thought);  // once more without thinking, which runs out too
     Start s;
     s.streaming = true;
     start(s);
@@ -800,9 +802,20 @@ TEST_F(GaiacppStdio, AReplyThatRunsOutWhileReasoningIsNotBlamedOnTheModelServer)
     EXPECT_EQ(terminal["type"], "final") << terminal.dump();
     const std::string answer = terminal.value("answer", "");
     EXPECT_NE(answer.find("reply limit of"), std::string::npos) << terminal.dump();
-    EXPECT_NE(answer.find("Break the request into smaller steps"), std::string::npos) << terminal.dump();
+    // A one-line request has no steps to break into: it is one to rephrase (#10937).
+    EXPECT_NE(answer.find("couldn't make sense of that message"), std::string::npos) << terminal.dump();
+    EXPECT_NE(answer.find("Try rephrasing it."), std::string::npos) << terminal.dump();
+    EXPECT_EQ(answer.find("smaller steps"), std::string::npos) << terminal.dump();
     EXPECT_EQ(terminal.dump().find("--max-tokens"), std::string::npos) << terminal.dump();
     EXPECT_EQ(terminal.dump().find("did not answer"), std::string::npos) << terminal.dump();
+    EXPECT_EQ(mock_.requestCount(), 2) << "one retry without thinking, then the turn ends";
+    EXPECT_EQ(json::parse(mock_.receivedBodies()[1])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    bool retrying = false;
+    for (const auto& e : events()) {
+        retrying = retrying || (e.value("type", "") == "status" &&
+                                e.value("message", "") == "Trying again without extended reasoning");
+    }
+    EXPECT_TRUE(retrying) << "the user was not told about the retry";
     // While it reasoned, the terminal UI was told so: how much, never what.
     bool progress = false;
     for (const auto& e : events()) {
