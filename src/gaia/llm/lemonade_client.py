@@ -665,12 +665,16 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     cloud = current.startswith("claude-") or bool(
         cloud_model_provider(current) or is_cloud_model(current)
     )
+    chosen = config.vision_model
     # The catalog only changes the answer for an -FLM id, so only that asks it.
     if not cloud and runs_on_npu(current):
         if not is_cloud_model_with_catalog(current):
-            return current if current in VISION_CHAT_MODELS else None
+            if current in VISION_CHAT_MODELS or (
+                chosen and _model_ids_match(chosen, current)
+            ):
+                return current
+            return None
         cloud = True
-    chosen = config.vision_model
     if chosen:
         return chosen
     if cloud:

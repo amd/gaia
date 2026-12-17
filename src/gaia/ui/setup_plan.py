@@ -568,7 +568,7 @@ def _catalog(
                 "image_choice": is_image
                 and downloaded
                 and not same(model_id, DEFAULT_IMAGE_MODEL),
-                # Lemonade's own label: describes the model, never picks it for a job.
+                # Lemonade's own label: never auto-picked, but the user may choose it.
                 "vision_label": "vision"
                 in {str(label).lower() for label in (entry or {}).get("labels") or []},
                 "feature_tier": model_choice.feature_tier(model_id),
@@ -994,7 +994,9 @@ def choose_vision_model(model_id: Optional[str]) -> None:
             None,
         )
         if entry is None or not (
-            entry["reads_images"] or model_choice.ROLE_VISION in entry["roles"]
+            entry["reads_images"]
+            or model_choice.ROLE_VISION in entry["roles"]
+            or entry.get("vision_label")
         ):
             raise UnknownModel(f"{model_id} can't read images.")
         model_id = entry["id"]

@@ -3921,9 +3921,13 @@ class InitCommand:
         if self.skip_chat_model:
             return None
         chat = self._chat_model(client)
-        if runs_on_npu(chat):
-            return chat if model_choice.reads_images(chat) else None
         chosen = GaiaConfig.load().vision_model
+        if runs_on_npu(chat):
+            if model_choice.reads_images(chat) or (
+                chosen and model_choice.ids_match(chosen, chat)
+            ):
+                return chat
+            return None
         if chosen:
             return chosen
         if model_choice.reads_images(chat):

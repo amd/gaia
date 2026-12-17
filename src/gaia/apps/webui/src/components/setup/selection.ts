@@ -29,6 +29,10 @@ export const VISION_NONE = 'none';
 export const catalogOf = (plan: SetupPlan | null): SetupCatalogEntry[] => plan?.catalog ?? [];
 
 export const isVision = (e: SetupCatalogEntry) => e.roles.includes('vision');
+/** A model the user can pick to read images: GAIA's vision models, or any downloaded
+ *  model that reads images or carries Lemonade's vision label (even if untested). */
+export const isVisionChoice = (e: SetupCatalogEntry) =>
+    isVision(e) || (!!e.downloaded && (e.reads_images || !!e.vision_label));
 export const isEmbedding = (e: SetupCatalogEntry) => e.roles.includes('embedding');
 export const isNpu = (e: SetupCatalogEntry) => e.recipe === 'flm';
 /** No second model loads beside an NPU chat model, so it reads images itself or none do. */

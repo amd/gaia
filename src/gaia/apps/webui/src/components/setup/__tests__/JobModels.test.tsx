@@ -139,12 +139,33 @@ describe('models by job: reading images', () => {
         expect(fact('Reading images')).toHaveTextContent(GEMMA.name);
     });
 
-    it("says untested, not can't read images, for a chat model Lemonade labels vision", () => {
+    it("says untested, not can't read images, for a chat model Lemonade labels vision, and lets the user pick it", () => {
         const loom = entry({ id: 'my-vision', name: 'My vision model', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', planned: true, vision_label: true });
-        render(<Harness plan={plan([loom, GEMMA_CHAT, EMBED])} />);
+        const p = plan([loom, GEMMA_CHAT, EMBED]);
+        render(<Harness plan={p} />);
         expect(screen.getByText("My vision model hasn't been tested for reading images, so we picked a tested model for that job.")).toBeInTheDocument();
         expect(screen.queryByText(/can't read images/)).not.toBeInTheDocument();
         expect(vision(/Gemma-4-E4B-it/)).toBeChecked();
+        expect(vision(/My vision model/).closest('li')).toHaveTextContent('Untested');
+
+        fireEvent.click(vision(/My vision model/));
+        expect(vision(/My vision model/)).toBeChecked();
+        expect(pending(p)).not.toContain(GEMMA.id);
+        expect(fact('Reading images')).toHaveTextContent('My vision model');
+    });
+
+    it('offers another downloaded vision-labeled model in Reading images', () => {
+        const customVl = entry({ id: 'custom-vl', name: 'Custom VL', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', vision_label: true });
+        const p = plan([QWEN_READS, GEMMA_CHAT, GPT_OSS, EMBED, customVl]);
+        render(<Harness plan={p} />);
+        fireEvent.click(chat(/gpt-oss 20B/));
+        expect(vision(/Gemma-4-E4B-it/)).toBeChecked();
+        expect(vision(/Custom VL/).closest('li')).toHaveTextContent('Untested');
+
+        fireEvent.click(vision(/Custom VL/));
+        expect(vision(/Custom VL/)).toBeChecked();
+        expect(pending(p)).not.toContain(GEMMA.id);
+        expect(fact('Reading images')).toHaveTextContent('Custom VL');
     });
 
     it('Skip for now says what is lost, drops the download, and shows off in the summary', () => {
