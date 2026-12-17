@@ -625,10 +625,17 @@ export async function watchDownload(page: Page, say: Say, shot: (name: string) =
 /** The Test step runs for real, and Ready comes only when it passed. */
 export async function testToReady(page: Page, say: Say, shot: (name: string) => Promise<void>): Promise<void> {
     // The Download step stays up for as long as the models take.
-    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: STEP_TIMEOUT_MS });
-    await expect(page.locator('.setup-result.is-running, .setup-result.is-passed').first()).toBeVisible();
-    await shot('testing');
+    const title = stepTitle(page);
+    const testing = say('setup.test.title');
+    await expect
+        .poll(async () => [testing, say('setup.ready.heading')].includes((await title.textContent()) ?? ''), { timeout: STEP_TIMEOUT_MS })
+        .toBe(true);
     const ready = page.getByRole('button', { name: say('setup.ready.start') });
+    // Quick tests can pass before the title is read: then Ready is already up.
+    if ((await title.textContent()) === testing) {
+        await expect(page.locator('.setup-result.is-running, .setup-result.is-passed').or(ready).first()).toBeVisible();
+        await shot('testing');
+    }
     const failed = page.locator('.setup-failure');
     await expect(ready.or(failed)).toBeVisible({ timeout: STEP_TIMEOUT_MS });
     if (await failed.count()) {

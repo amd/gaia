@@ -110,6 +110,16 @@ public:
         printInfo(message);
     }
 
+    /// The oldest `turns` turns, about `tokens` tokens, left the model's view: folded into a
+    /// summary, or `lost`. A UI keeps the line in the chat. Default: a warning when lost, else info.
+    virtual void printHistoryCut(const std::string& message, int /*turns*/, long /*tokens*/, bool lost) {
+        if (lost) {
+            printWarning(message);
+        } else {
+            printInfo(message);
+        }
+    }
+
     /// The model is still reasoning and has written `words` words of it so far. Sent every
     /// few seconds, so a long think is not silence. Default: nothing.
     virtual void printReasoningProgress(size_t /*words*/) {}

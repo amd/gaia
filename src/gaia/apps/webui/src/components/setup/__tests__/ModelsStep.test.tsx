@@ -116,9 +116,10 @@ describe('Choose your models', () => {
         expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
     });
 
-    it('says free space is unknown and offers no after-value', () => {
+    it('shows no free space or after-value when free space is unknown', () => {
         render(<Harness plan={plan([QWEN, GEMMA, EMBED], { disk: { path: null, free_gb: null, source: null } })} />);
-        expect(within(summary()).getByText('Free space unknown')).toBeInTheDocument();
+        expect(within(summary()).queryByText('Free')).not.toBeInTheDocument();
+        expect(within(summary()).queryByText(/unknown/i)).not.toBeInTheDocument();
         expect(within(summary()).queryByText('After')).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
     });

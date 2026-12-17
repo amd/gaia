@@ -146,7 +146,7 @@ describe('Test step, when the assistant never installed', () => {
         vi.mocked(api.updateSettings).mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiapy' });
     });
 
-    function notInstalled(kind?: 'transient' | 'no_release' | 'other') {
+    function notInstalled(kind?: 'transient' | 'no_release' | 'custom_build' | 'other') {
         const handlers = { onRetry: vi.fn(), onChooseAnother: vi.fn(), onDownloadAgain: vi.fn() };
         render(
             <TestStep
@@ -168,6 +168,16 @@ describe('Test step, when the assistant never installed', () => {
         const { chat, onRetry } = notInstalled('no_release');
         expect(chat).toHaveTextContent("This GAIA release doesn't include Fast and light, so it couldn't be downloaded. Finish setup on Full-featured, or update GAIA.");
         expect(chat).not.toHaveTextContent('internet');
+        await userEvent.click(finish());
+        await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
+        expect(api.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' });
+    });
+
+    it('calls a custom build what it is, never says to update GAIA, and offers the Python agent', async () => {
+        const { chat, onRetry } = notInstalled('custom_build');
+        expect(chat).toHaveTextContent('This custom build of GAIA has no Fast and light to download. Finish setup on Full-featured.');
+        expect(chat).not.toHaveTextContent('release');
+        expect(chat).not.toHaveTextContent('update GAIA');
         await userEvent.click(finish());
         await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
         expect(api.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' });

@@ -29,6 +29,7 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const { spawn } = require("child_process");
+const { once } = require("events");
 const { pathToFileURL } = require("url");
 
 // ── Shared log path ───────────────────────────────────────────────────────────
@@ -384,6 +385,19 @@ function missingBackendMessage() {
   );
 }
 
+/** The backend program is there but the OS would not run it. */
+function blockedBackendError(gaiaCmd, cause) {
+  return Object.assign(
+    new Error(
+      `GAIA's backend program could not be started (${cause.message}). ` +
+        `Security software may be blocking it: allow ${gaiaCmd}, then choose Restart GAIA. ` +
+        `If that doesn't help, reinstall GAIA from https://amd-gaia.ai/#install. Logs: ${_MAIN_LOG_PATH}`,
+      { cause }
+    ),
+    { terminal: true }
+  );
+}
+
 /**
  * Start the GAIA Python backend. Expects the backend installer to have
  * already ensured the venv is populated — callers should await
@@ -428,34 +442,47 @@ async function startBackend() {
   backendStderrTail = [];
   isIntentionalKill = false;
 
-  const child = spawn(
-    gaiaCmd,
-    ["chat", "--ui", "--ui-port", String(backendPort)],
-    {
-      cwd: os.homedir(),  // Electron's cwd is "/" on macOS when launched from Finder
-      stdio: ["ignore", "pipe", "pipe"],
-      // GAIA_APP_PID: GAIA's daemon unloads its models once this app exits
-      // and no other GAIA client is using them.
-      // GAIA_BUNDLED_LEMONADE_DIR: where EmbeddedLemonade.install() finds the
-      // archive this app ships (electron-builder.yml) instead of downloading it.
-      // GAIA_BROWSER_PANE_DISCOVERY: the agent finds this app's browser pane, never another app's.
-      env: {
-        ...process.env,
-        GAIA_APP_PID: String(process.pid),
-        [PANE_DISCOVERY_ENV]: paneDiscoveryFile(),
-        // Piped stdout is block-buffered: a dying backend's last lines would never arrive.
-        PYTHONUNBUFFERED: "1",
-        ...(app.isPackaged && {
-          GAIA_BUNDLED_LEMONADE_DIR: path.join(process.resourcesPath, "vendor", "lemonade"),
-          // The daemon exits once this is deleted: a Trashed macOS app or a
-          // deleted AppImage runs no uninstall step. An AppImage's exe is a mount.
-          GAIA_APP_PATH: process.env.APPIMAGE || app.getPath("exe"),
-        }),
-      },
-      detached: false,
-      windowsHide: true, // Prevent console window flash on Windows
-    }
-  );
+  let child;
+  try {
+    child = spawn(
+      gaiaCmd,
+      ["chat", "--ui", "--ui-port", String(backendPort)],
+      {
+        cwd: os.homedir(),  // Electron's cwd is "/" on macOS when launched from Finder
+        stdio: ["ignore", "pipe", "pipe"],
+        // GAIA_APP_PID: GAIA's daemon unloads its models once this app exits
+        // and no other GAIA client is using them.
+        // GAIA_BUNDLED_LEMONADE_DIR: where EmbeddedLemonade.install() finds the
+        // archive this app ships (electron-builder.yml) instead of downloading it.
+        // GAIA_BROWSER_PANE_DISCOVERY: the agent finds this app's browser pane, never another app's.
+        env: {
+          ...process.env,
+          GAIA_APP_PID: String(process.pid),
+          [PANE_DISCOVERY_ENV]: paneDiscoveryFile(),
+          // Piped stdout is block-buffered: a dying backend's last lines would never arrive.
+          PYTHONUNBUFFERED: "1",
+          ...(app.isPackaged && {
+            GAIA_BUNDLED_LEMONADE_DIR: path.join(process.resourcesPath, "vendor", "lemonade"),
+            // The daemon exits once this is deleted: a Trashed macOS app or a
+            // deleted AppImage runs no uninstall step. An AppImage's exe is a mount.
+            GAIA_APP_PATH: process.env.APPIMAGE || app.getPath("exe"),
+          }),
+        },
+        detached: false,
+        windowsHide: true, // Prevent console window flash on Windows
+      }
+    );
+  } catch (err) {
+    // Windows throws here, with no "error" event, when a policy blocks the program.
+    spawnedBackendPort = null;
+    throw blockedBackendError(gaiaCmd, err);
+  }
+  // No pid: it never ran, so "error" comes and "exit" never does.
+  if (child.pid === undefined) {
+    const [err] = await once(child, "error");
+    spawnedBackendPort = null;
+    throw blockedBackendError(gaiaCmd, err);
+  }
 
   child.stdout.on("data", (data) => {
     const line = data.toString().trim();
@@ -1350,10 +1377,17 @@ app.whenReady().then(async () => {
   // Start the Python backend
   if (shutdownStarted) return;
   backendStarting = startBackend();
-  backendProcess = await backendStarting;
+  let startFailure = null;
+  try {
+    backendProcess = await backendStarting;
+  } catch (err) {
+    if (!err.terminal) throw err;
+    console.error(`[main] ${err.message}`);
+    startFailure = err.message;
+  }
   // The window reads this state and shows the failure instead of waiting for a backend.
   if (backendProcess) backendSupervisor.running(backendPort);
-  else backendSupervisor.failedToStart(missingBackendMessage());
+  else backendSupervisor.failedToStart(startFailure || missingBackendMessage());
   if (shutdownStarted) {
     console.log("[main] Quit during startup — not opening the window");
     return;

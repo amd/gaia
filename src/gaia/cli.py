@@ -515,7 +515,6 @@ async def async_main(action, **kwargs):
         "prompt": "minimal",  # Basic prompts use minimal profile
         "chat": "chat",
         "talk": "talk",
-        "stats": "minimal",
     }
 
     # `gaia prompt --device npu` must run the NPU twin, not the GPU default
@@ -807,7 +806,21 @@ async def async_main(action, **kwargs):
         log.info("Voice chat session ended.")
         return
     elif action == "stats":
-        stats = client.get_stats()
+        try:
+            stats = client.get_stats()
+        except (LemonadeClientError, ConnectionError) as e:
+            down = isinstance(e, ConnectionError) or _probe_error_is_unreachable(e)
+            hint = (
+                " It isn't running; stats cover its last request, so start a chat first."
+                if down
+                else ""
+            )
+            print(
+                f"❌ Error: Couldn't read stats from the LLM server.{hint}\n"
+                f"   Details: {_cli_wording(e)}",
+                file=sys.stderr,
+            )
+            return 1
         if stats:
             return {"stats": stats}
         print("No stats yet — run `gaia prompt` or `gaia chat` first.")
@@ -7277,10 +7290,10 @@ def handle_config_command(args):
         _set_run_mode(args.value, config_file)
         return
 
-    if action == "set" and args.key == "run_profiles":
+    if action == "set" and args.key in ("run_profiles", "remote_profiles"):
         print(
-            "❌ run_profiles holds each run mode's chat model. Change it in the "
-            "Agent UI under Settings › Run mode, or edit config.json by hand.",
+            f"❌ {args.key} holds each run mode's chat model. Change it in the "
+            "Agent UI under Settings › Model provider, or edit config.json by hand.",
             file=sys.stderr,
         )
         sys.exit(1)

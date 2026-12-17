@@ -5,6 +5,8 @@
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "long_option.h"
+#include "path_utils.h"
 #include "sha256.h"
 #include "text_util.h"
 
@@ -130,17 +132,8 @@ const std::vector<std::string>& systemDirs() {
     return dirs;
 }
 
-std::string expandHome(const std::string& p) {
-    if (p.size() >= 1 && p[0] == '~' && (p.size() == 1 || p[1] == '/')) {
-#ifdef _WIN32
-        const std::string home = getEnvVar("USERPROFILE");
-#else
-        const std::string home = getEnvVar("HOME");
-#endif
-        if (!home.empty()) return home + p.substr(1);
-    }
-    return p;
-}
+// The file tools expand ~ with the same function, so what is judged is what is opened.
+std::string expandHome(const std::string& p) { return paths::expandUser(p); }
 
 // Git Bash spells C:\Users as /c/Users or /cygdrive/c/Users.
 std::string fromShellPath(std::string p) {
@@ -152,6 +145,12 @@ std::string fromShellPath(std::string p) {
     }
 #endif
     return p;
+}
+
+// expandHome for a word of a command. To a shell, ~\x is a name and not a place in the home folder.
+std::string homeInShell(const std::string& word) {
+    const std::string named = fromShellPath(word);
+    return named.rfind("~\\", 0) == 0 ? named : expandHome(named);
 }
 
 #ifdef _WIN32
@@ -692,6 +691,16 @@ bool Workspace::contains(const std::string& path) const {
                        [&](const std::string& r) { return under(abs, r); });
 }
 
+std::string Workspace::noFolderRefusal() const {
+    if (!roots().empty()) return "";
+    std::string limits;
+    for (const auto& limit : ceiling_.value_or(std::vector<std::string>{})) limits += (limits.empty() ? "" : ", ") + limit;
+    return "Refused: no folder is open to GAIA in this chat, so it can't run commands. "
+           "GAIA_ALLOWED_PATHS limits GAIA to " + (limits.empty() ? "no folder" : limits) +
+           ", and the chat's folder is outside that. Don't try another command. Tell the user to choose a "
+           "folder inside that limit for this chat, or to change GAIA_ALLOWED_PATHS.";
+}
+
 std::string Workspace::refusal(const std::string& path) const {
     std::string list, remedy;
     {
@@ -707,6 +716,7 @@ std::string Workspace::refusal(const std::string& path) const {
         for (const auto& c : *ceiling_) limits += (limits.empty() ? "" : ", ") + c;
         remedy = "GAIA_ALLOWED_PATHS limits this run to " + limits + ", and no approval can widen that. " + remedy;
     }
+    if (list.empty()) list = "none are open";
     return "Refused: " + path + " is outside the folders this agent may use (" + list +
            "). Work inside them. " + remedy;
 }
@@ -717,7 +727,7 @@ std::string Workspace::outsideRefusal(const std::string& word, const std::string
 
 Workspace::Place Workspace::locate(const std::string& path, const std::string& cwd) const {
     const std::vector<std::string> roots = this->roots();
-    const std::string expanded = expandHome(fromShellPath(path));
+    const std::string expanded = homeInShell(path);
     if (outsideNetworkPath(expanded, roots)) return {};
     fs::path p = fs::u8path(expanded);
     const bool absolute = p.has_root_directory();
@@ -930,7 +940,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             }
             if (w == "'" || w == "\"") continue;  // the quote this word opens with
             if (w[0] != '-') return false;  // an earlier plain argument was the pattern
-            if (w.rfind("--regexp", 0) == 0 || w.rfind("--file", 0) == 0) return false;
+            if (detail::mayBeLongOption(w, "--regexp") || detail::mayBeLongOption(w, "--file")) return false;
             if (w.rfind("--", 0) != 0 && w.find_first_of("ef") != std::string::npos) return false;
         }
         return sawProgram;
@@ -992,7 +1002,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         // Not files: no folder check can place them, and they reach the clipboard and the registry.
         if (posixShell && isGitBashDevicePath(token)) return refused(refusal(token));
 #endif
-        std::string expanded = expandHome(fromShellPath(token));
+        std::string expanded = homeInShell(token);
 #ifdef _WIN32
         if (cmdRelativeAt.count(tokenAt)) {
             // A lone \ is the root only as a whole argument, and echo only prints it.
@@ -1275,7 +1285,10 @@ bool followsLinks(const std::vector<std::string>& words) {
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
         if (w.size() < 2 || w[0] != '-') continue;
-        if (w == "--dereference" || w == "--dereference-recursive" || w == "--follow" || w == "-follow") return true;
+        if (w == "-follow") return true;
+        for (const char* option : {"--dereference", "--dereference-recursive", "--follow"}) {
+            if (detail::mayBeLongOption(w, option)) return true;
+        }
         if (w[1] == '-') continue;
         if (program == "find") {
             if (w == "-L") return true;
@@ -1304,11 +1317,9 @@ size_t grepPatternIndex(const std::vector<std::string>& words) {
             return i + 1 < words.size() ? i + 1 : 0;
         }
         if (w[1] == '-') {
-            const size_t eq = w.find('=');
-            const std::string name = w.substr(0, eq);
-            // Without = it may take the next word; --file and --regexp (--reg, --rege...) give the pattern.
-            if (eq == std::string::npos || name == "--file") return 0;
-            if (name.size() >= 5 && std::string("--regexp").rfind(name, 0) == 0) return 0;
+            // Without = it may take the next word; --file and --regexp give the pattern.
+            if (w.find('=') == std::string::npos) return 0;
+            if (detail::mayBeLongOption(w, "--file") || detail::mayBeLongOption(w, "--regexp")) return 0;
             continue;
         }
         if (w.find_first_of("ef") != std::string::npos) return 0;
@@ -1331,7 +1342,7 @@ constexpr size_t kMaxCredentialScan = 20000;
 
 // Programs that print what is in the files they are given.
 bool printsFileContents(const std::string& program) {
-    static const std::set<std::string> printers = {"cat", "head", "tail", "grep", "type"};
+    static const std::set<std::string> printers = {"cat", "head", "tail", "grep", "type", "sort", "uniq", "sed"};
     return printers.count(program) != 0;
 }
 
@@ -1452,18 +1463,20 @@ size_t grepSearchTextIndex(const std::vector<std::string>& words) {
             }
             continue;
         }
-        const std::string name = w.substr(0, w.find('='));
-        if (name == "--file" || (name.size() >= 5 && std::string("--regexp").rfind(name, 0) == 0)) return 0;
-        if (w.find('=') == std::string::npos && !flags.count(w)) return kPatternUnknown;
+        if (w.find('=') == std::string::npos && flags.count(w)) continue;
+        if (detail::mayBeLongOption(w, "--file") || detail::mayBeLongOption(w, "--regexp")) return 0;
+        if (w.find('=') == std::string::npos) return kPatternUnknown;
     }
     return 0;
 }
 
+// The --include patterns of a grep; none when one is spelled another way, so every file counts.
 std::vector<std::string> grepIncludes(const std::vector<std::string>& words) {
     static const std::string option = "--include=";
     std::vector<std::string> includes;
     for (const std::string& w : words) {
         if (w.rfind(option, 0) == 0) includes.push_back(w.substr(option.size()));
+        else if (detail::mayBeLongOption(w, "--include")) return {};
     }
     return includes;
 }
@@ -1511,6 +1524,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
     };
     // `cd` in a pipeline changes nothing and `cd` after ; or && does, so a
     // later word is checked against every folder the command could be in.
+    if (roots.empty()) return false;
     const std::string start = normalized(fs::u8path(cwd.empty() ? roots.front() : fromShellPath(cwd)));
     if (start.empty()) return false;
     std::vector<Folder> folders = {{start, inside(start)}};
@@ -1534,7 +1548,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
             for (size_t i = 1; i < words.size(); ++i) {
                 if (words[i].empty() || words[i][0] == '-') continue;
                 for (const auto& folder : folders) {
-                    const fs::path p = fs::u8path(expandHome(fromShellPath(words[i])));
+                    const fs::path p = fs::u8path(homeInShell(words[i]));
                     const fs::path dir = p.is_absolute() ? p : fs::u8path(folder.path) / p;
                     std::error_code ec;
                     if (!fs::is_directory(dir, ec)) continue;
@@ -1572,7 +1586,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                 const size_t end = w.find_first_of("/\\", at);
                 if (w.substr(at, end - at).find_first_of("*?[") != std::string::npos) return false;
             }
-            const fs::path p = fs::u8path(expandHome(fromShellPath(w)));
+            const fs::path p = fs::u8path(homeInShell(w));
             const bool relative = !p.has_root_directory() && !p.has_root_name();
             if (wildcard) {
                 for (const auto& folder : folders) {

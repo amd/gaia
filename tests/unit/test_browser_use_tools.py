@@ -106,6 +106,13 @@ def test_render_lists_every_element_with_its_ref():
     assert "Body text here." in out
 
 
+def test_render_names_the_tools_that_act_outside_the_page_block():
+    """Inside the block it would be page data, which the model must not follow."""
+    before, _, _ = render(_snap()).partition("<page_data_")
+    assert "browser_click" in before and "browser_type" in before
+    assert "browser_click" not in render(_snap(elements=[]))
+
+
 def test_render_can_omit_page_text():
     out = render(_snap(), include_text=False)
     assert "Body text here." not in out

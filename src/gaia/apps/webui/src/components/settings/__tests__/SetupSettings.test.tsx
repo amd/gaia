@@ -124,8 +124,8 @@ describe('SetupSettings', () => {
     it('sends each row to the setting it names, not the top of a tab', async () => {
         render(<SetupSettings />);
         fireEvent.click(await screen.findByRole('button', { name: /Context window/ }));
-        expect(useChatStore.getState().settingsSection).toBe('model');
-        expect(useChatStore.getState().settingsJump).toEqual({ section: 'model', target: '#ctx-size', from: 'setup' });
+        expect(useChatStore.getState().settingsSection).toBe('agent');
+        expect(useChatStore.getState().settingsJump).toEqual({ section: 'agent', target: '#ctx-size', from: 'setup' });
         fireEvent.click(await screen.findByRole('button', { name: /GPU memory/ }));
         expect(useChatStore.getState().settingsJump?.target).toBe('#settings-gpu-title');
         expect(useChatStore.getState().settingsProvider).toBe('local');

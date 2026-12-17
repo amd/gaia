@@ -833,7 +833,7 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1–3650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings › Privacy and `gaia config set chat_retention_days` |
 | `/agents` | List agents installed on this machine and switch to one, without quitting |
 | `/developer` | Developer settings: turn developer mode on or off (space), read what it does, choose who does a fix (GAIA or Claude Code) and whether small models get every tool (↑↓ to move, space to change), and see whether this launch has diagnostics, a trace or the control API. Developer mode runs only on DeepSeek on Fireworks with `gaiapy`, and a change applies when GAIA is restarted — see [Improve GAIA while using it](/guides/harness-engineering) |
-| `/update` | Check for a newer GAIA. `/update now` installs the newest, `/update v0.25.1` installs and pins that exact one, `/update back` returns to the version before the last update, `/update auto on` installs new releases when you quit (off by default), `/update rc on` offers release candidates too. See [Updating GAIA](/guides/install#updating-gaia) |
+| `/update` | Check for a newer GAIA. `/update now` installs the newest, `/update v0.28.0` installs and pins that exact one, `/update back` returns to the version before the last update, `/update auto on` installs new releases when you quit (off by default), `/update rc on` offers release candidates too. See [Updating GAIA](/guides/install#updating-gaia) |
 | `/sessions` | Reopen a past session — see [Reopening a session](#reopening-a-session) |
 | `/sessions all` | The same list with eval and scheduled runs included |
 | `/quit` | Quit, like `Ctrl+C`. `/exit` does the same |
@@ -1298,7 +1298,7 @@ does not answer the offer. The download shows its progress on one line (Esc
 cancels it), is checked against the release's checksums, and is installed in
 `~/.gaia/bin` only if it passes. Then the switch carries on as above. It is the
 same download the [Agent UI](/guides/agent-ui/settings) does in Settings ›
-Agent & model.
+Agent.
 
 When this GAIA release has no `gaiacpp` for your PC, or the release can't be
 reached, `/agent gaiacpp` says which and changes nothing. A `gaiacpp` that fails

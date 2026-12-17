@@ -211,6 +211,7 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 		if e.Recommended != nil {
 			kv = e.Recommended.KVCacheGB()
 		}
+		kv += RuntimeExtraGB(e.Model.Recipe, size)
 		pool := capacity
 		if e.OnNPU() {
 			npuMem, ok := capacity.NPU()

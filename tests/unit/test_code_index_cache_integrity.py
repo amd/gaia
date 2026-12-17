@@ -8,8 +8,10 @@ count, wrong metadata) while get_status reported the cache as indexed.
 
 import hashlib
 import json
+import os
 import pathlib
 import shutil
+import threading
 
 import pytest
 
@@ -133,23 +135,37 @@ def test_a_crash_between_the_two_renames_is_caught(repo, cache, monkeypatch):
     # Same chunk count, different content: only a fingerprint can tell.
     (repo / "uart.py").write_text("def uart():\n    return 'rs232'\n", "utf-8")
 
-    real_replace = pathlib.Path.replace
+    real_replace = os.replace
     calls = []
 
-    def crash_on_second(self, target):
-        calls.append(self.name)
+    def crash_on_second(source, target):
+        calls.append(pathlib.Path(source).name)
         if len(calls) == 2:
             raise OSError("simulated crash")
-        return real_replace(self, target)
+        return real_replace(source, target)
 
-    monkeypatch.setattr(pathlib.Path, "replace", crash_on_second)
+    monkeypatch.setattr(os, "replace", crash_on_second)
     with pytest.raises(OSError, match="simulated crash"):
         _sdk(repo, cache).index_repository()
-    monkeypatch.setattr(pathlib.Path, "replace", real_replace)
+    monkeypatch.setattr(os, "replace", real_replace)
 
     assert calls[0].endswith(".json"), "metadata must be published first"
     with pytest.raises(CodeIndexCacheError):
         _sdk(repo, cache).search("uart")
+
+
+def test_a_reindex_waits_for_a_search_reading_the_index(repo, cache):
+    """Windows refuses to rename over a file a search has open."""
+    sdk = _built(repo, cache)
+    (repo / "uart.py").write_text("def uart():\n    return 'rs232'\n", "utf-8")
+    # pylint: disable-next=consider-using-with
+    readers = [open(p, "rb") for p in (sdk._meta_path, sdk._index_path)]
+    for reader in readers:
+        threading.Timer(0.2, reader.close).start()
+
+    _sdk(repo, cache).index_repository()
+
+    assert _sdk(repo, cache).search("uart")
 
 
 def test_reindexing_repairs_an_inconsistent_cache(tmp_path, repo, cache):
