@@ -1233,11 +1233,17 @@ describe("Browsing history import, search, and clearing", () => {
     expect(host.searchHistory("")).toEqual([]);
   });
 
-  test("fileHistoryStore writes atomically with 0600 mode, caps at 500, and IPC searchHistory/importChromeLogins validate boundaries", async () => {
+  test("fileHistoryStore encrypts with safeStorage, writes atomically with 0600 mode, caps at 500, and IPC searchHistory/importChromeLogins validate boundaries", async () => {
+    const makeSafeStorage = (available = true) => ({
+      isEncryptionAvailable: () => available,
+      encryptString: (plain) => Buffer.from(Buffer.from(plain, "utf8").reverse()),
+      decryptString: (buf) => Buffer.from(buf).reverse().toString("utf8"),
+    });
+    const safeStorage = makeSafeStorage(true);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-history-store-"));
     try {
       const file = path.join(dir, "browser-pane-history.json");
-      const store = fileHistoryStore(file);
+      const store = fileHistoryStore(file, safeStorage);
       expect(store.load()).toEqual([]);
 
       const many = Array.from({ length: 520 }, (_, i) => ({
@@ -1249,9 +1255,35 @@ describe("Browsing history import, search, and clearing", () => {
       store.save(many);
       const mode = fs.statSync(file).mode & 0o777;
       expect(mode).toBe(0o600);
+      const rawOnDisk = fs.readFileSync(file, "utf8");
+      expect(rawOnDisk).not.toContain("site-0.example");
+      expect(JSON.parse(rawOnDisk)).toMatchObject({ v: 1, enc: "safeStorage", data: expect.any(String) });
       expect(store.load()).toHaveLength(500);
 
+      // Clearing history removes the file from disk.
+      store.save([]);
+      expect(fs.existsSync(file)).toBe(false);
+
+      // When OS encryption is unavailable, refuse to write plaintext history to disk.
       const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+      const noEncStore = fileHistoryStore(file, makeSafeStorage(false));
+      noEncStore.save([{ url: "https://secret.example/", title: "Secret", visitCount: 1, lastVisitedAt: 100 }]);
+      expect(fs.existsSync(file)).toBe(false);
+      expect(errorSpy).toHaveBeenCalled();
+
+      // Legacy plaintext history is migrated to encrypted format on load.
+      fs.writeFileSync(
+        file,
+        JSON.stringify([{ url: "https://legacy.example/", title: "Legacy", visitCount: 2, lastVisitedAt: 200 }]),
+        { mode: 0o600 }
+      );
+      expect(store.load()).toEqual([
+        { url: "https://legacy.example/", title: "Legacy", visitCount: 2, lastVisitedAt: 200 },
+      ]);
+      const migratedRaw = fs.readFileSync(file, "utf8");
+      expect(migratedRaw).not.toContain("legacy.example");
+      expect(JSON.parse(migratedRaw)).toMatchObject({ v: 1, enc: "safeStorage" });
+
       fs.writeFileSync(file, "{bad json");
       expect(store.load()).toEqual([]);
       expect(errorSpy).toHaveBeenCalled();
@@ -1264,6 +1296,7 @@ describe("Browsing history import, search, and clearing", () => {
         ipcMain,
         session: ses,
         shell: { openExternal: jest.fn(() => Promise.resolve()) },
+        safeStorage,
         userDataDir: dir,
         savePathFor: (name) => path.join("/dl", name),
         blockedPorts: () => [],
@@ -1283,7 +1316,8 @@ describe("Browsing history import, search, and clearing", () => {
       const res = await invoke(CHANNELS.importChromeLogins, window.webContents, [], "Default", { includeHistory: true });
       expect(res.importedHistoryCount).toBe(1);
       expect(host.chromeImporter.importChromeSites).not.toHaveBeenCalled();
-      expect(fileHistoryStore(file).load()).toEqual([
+      expect(fs.readFileSync(file, "utf8")).not.toContain("https://amd.com/");
+      expect(fileHistoryStore(file, safeStorage).load()).toEqual([
         { url: "https://amd.com/", title: "AMD", visitCount: 12, lastVisitedAt: 9000 },
       ]);
 
@@ -1634,12 +1668,18 @@ describe("BrowserImportStatus persistence, IPC, and clear reset", () => {
       errorSpy.mockRestore();
       fs.unlinkSync(statusFile);
 
+      const safeStorage = {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(Buffer.from(plain, "utf8").reverse()),
+        decryptString: (buf) => Buffer.from(buf).reverse().toString("utf8"),
+      };
       const { ses } = makeMockSession();
       const window1 = new BrowserWindow();
       const service1 = createBrowserPaneService({
         ipcMain,
         session: ses,
         shell: { openExternal: jest.fn(() => Promise.resolve()) },
+        safeStorage,
         userDataDir: dir,
         savePathFor: (name) => path.join("/dl", name),
         blockedPorts: () => [],
@@ -1698,6 +1738,7 @@ describe("BrowserImportStatus persistence, IPC, and clear reset", () => {
         ipcMain,
         session: ses,
         shell: { openExternal: jest.fn(() => Promise.resolve()) },
+        safeStorage,
         userDataDir: dir,
         savePathFor: (name) => path.join("/dl", name),
         blockedPorts: () => [],
@@ -1714,6 +1755,68 @@ describe("BrowserImportStatus persistence, IPC, and clear reset", () => {
         importedSiteCount: 0,
         historyImportedCount: 0,
       });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("after-pack enables Electron EnableCookieEncryption fuse on macOS, Windows, and Linux", async () => {
+    const afterPack = require(path.join(WEBUI, "scripts/after-pack.cjs"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "after-pack-fuses-"));
+    try {
+      const macApp = path.join(dir, "GAIA.app");
+      const winExe = path.join(dir, "GAIA.exe");
+      const linuxBin = path.join(dir, "gaia-ui");
+      fs.mkdirSync(macApp);
+      fs.writeFileSync(winExe, "");
+      fs.writeFileSync(linuxBin, "");
+
+      const flipFuses = jest.fn(async () => 1);
+      const fakeFuses = {
+        flipFuses,
+        FuseVersion: { V1: "1" },
+        FuseV1Options: { EnableCookieEncryption: 1 },
+      };
+
+      await afterPack.enableCookieEncryptionFuse(
+        {
+          appOutDir: dir,
+          electronPlatformName: "darwin",
+          packager: { appInfo: { productFilename: "GAIA" } },
+        },
+        fakeFuses
+      );
+      await afterPack.enableCookieEncryptionFuse(
+        {
+          appOutDir: dir,
+          electronPlatformName: "win32",
+          packager: { appInfo: { productFilename: "GAIA" } },
+        },
+        fakeFuses
+      );
+      await afterPack.enableCookieEncryptionFuse(
+        {
+          appOutDir: dir,
+          electronPlatformName: "linux",
+          packager: { executableName: "gaia-ui" },
+        },
+        fakeFuses
+      );
+
+      expect(flipFuses).toHaveBeenNthCalledWith(1, macApp, { version: "1", 1: true });
+      expect(flipFuses).toHaveBeenNthCalledWith(2, winExe, { version: "1", 1: true });
+      expect(flipFuses).toHaveBeenNthCalledWith(3, linuxBin, { version: "1", 1: true });
+
+      await expect(
+        afterPack.enableCookieEncryptionFuse(
+          {
+            appOutDir: dir,
+            electronPlatformName: "darwin",
+            packager: { appInfo: { productFilename: "Missing" } },
+          },
+          fakeFuses
+        )
+      ).rejects.toThrow(/EnableCookieEncryption/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

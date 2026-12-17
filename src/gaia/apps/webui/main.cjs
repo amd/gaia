@@ -22,6 +22,7 @@ const {
   dialog,
   ipcMain,
   powerMonitor,
+  safeStorage,
   session,
   shell,
 } = require("electron");
@@ -1130,6 +1131,7 @@ function initializeServices() {
     ipcMain,
     session: session.fromPartition(PANE_PARTITION),
     shell,
+    safeStorage,
     userDataDir: app.getPath("userData"),
     savePathFor: saveFolderFor,
     // GAIA's backend, the bridge and GAIA's other local services: no pane page may reach any.

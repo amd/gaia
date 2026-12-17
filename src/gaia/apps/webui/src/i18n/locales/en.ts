@@ -5517,7 +5517,7 @@ export const enMessages = {
     'browserPane.chromeImport.action': 'Import from browser',
     'browserPane.chromeImport.actionGoogle': 'Import Google login',
     'browserPane.chromeImport.title': 'Import from browser',
-    'browserPane.chromeImport.subtitle': 'Stay signed in across restarts in GAIA Browser. Everything stays on your Mac.',
+    'browserPane.chromeImport.subtitle': 'Imported logins and history are stored encrypted on this Mac. Once imported, GAIA can open your signed-in sites in the browser pane, and when you use a cloud model their page content is sent to that provider.',
     'browserPane.chromeImport.close': 'Close',
     'browserPane.chromeImport.cancel': 'Cancel',
     'browserPane.chromeImport.loading': 'Looking for browser profiles…',

@@ -646,4 +646,16 @@ describe('Chrome login import entry points', () => {
         await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
         expect(screen.queryByRole('button', { name: 'Import from browser' })).toBeNull();
     });
+
+    it('discloses on the consent screen that GAIA can open signed-in sites and cloud models receive page content', async () => {
+        const { api } = mockPaneApi(makePreview());
+        render(<ChromeLoginImportModal open onClose={() => {}} api={api} />);
+
+        const dialog = await screen.findByRole('dialog', { name: 'Import from browser' });
+        expect(
+            within(dialog).getByText(
+                /GAIA can open your signed-in sites in the browser pane.*cloud model.*page content is sent to that provider/i,
+            ),
+        ).toBeTruthy();
+    });
 });

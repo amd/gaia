@@ -372,7 +372,7 @@ export function ChromeLoginImportModal({
 
                     {phase.kind !== 'loading' && phase.kind !== 'success' && (
                         <>
-                            {hasImportableSites && (
+                            {canImportAnything && (
                                 <p className="bp-chrome-import-subtitle">
                                     {t('browserPane.chromeImport.subtitle')}
                                 </p>

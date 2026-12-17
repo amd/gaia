@@ -101,8 +101,65 @@ function fileRecentStore(filePath) {
   };
 }
 
-/** Imported browsing history entries, kept as a capped JSON array with owner-only permissions. */
-function fileHistoryStore(filePath) {
+/** Validate and normalize parsed browsing history entries. */
+function validateHistoryEntries(parsed) {
+  if (!Array.isArray(parsed)) {
+    throw new Error("expected browsing history array");
+  }
+  const valid = [];
+  for (const entry of parsed) {
+    if (
+      entry &&
+      typeof entry === "object" &&
+      typeof entry.url === "string" &&
+      entry.url.length > 0 &&
+      typeof entry.title === "string" &&
+      typeof entry.visitCount === "number" &&
+      Number.isFinite(entry.visitCount) &&
+      entry.visitCount >= 0 &&
+      typeof entry.lastVisitedAt === "number" &&
+      Number.isFinite(entry.lastVisitedAt) &&
+      entry.lastVisitedAt >= 0
+    ) {
+      valid.push({
+        url: entry.url,
+        title: entry.title,
+        visitCount: entry.visitCount,
+        lastVisitedAt: entry.lastVisitedAt,
+      });
+    }
+  }
+  return valid.slice(0, HISTORY_STORE_LIMIT);
+}
+
+/**
+ * Imported browsing history entries, encrypted at rest with Electron's
+ * safeStorage (OS keychain / DPAPI / libsecret) and owner-only file permissions.
+ * Refuses to write plaintext history to disk when OS encryption is unavailable.
+ */
+function fileHistoryStore(filePath, safeStorage = null) {
+  const canEncrypt = () =>
+    Boolean(
+      safeStorage &&
+        typeof safeStorage.isEncryptionAvailable === "function" &&
+        typeof safeStorage.encryptString === "function" &&
+        typeof safeStorage.decryptString === "function" &&
+        safeStorage.isEncryptionAvailable()
+    );
+
+  const writeEncrypted = (capped) => {
+    const cipherBuf = safeStorage.encryptString(JSON.stringify(capped));
+    const envelope = JSON.stringify({
+      v: 1,
+      enc: "safeStorage",
+      data: Buffer.from(cipherBuf).toString("base64"),
+    });
+    const tmp = `${filePath}.tmp`;
+    fs.writeFileSync(tmp, envelope, { mode: 0o600 });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, filePath);
+  };
+
   return {
     /** @returns {HistoryEntry[]} */
     load() {
@@ -116,33 +173,37 @@ function fileHistoryStore(filePath) {
       }
       try {
         const parsed = JSON.parse(raw);
-        if (!Array.isArray(parsed)) {
-          throw new Error("expected browsing history array");
-        }
-        const valid = [];
-        for (const entry of parsed) {
-          if (
-            entry &&
-            typeof entry === "object" &&
-            typeof entry.url === "string" &&
-            entry.url.length > 0 &&
-            typeof entry.title === "string" &&
-            typeof entry.visitCount === "number" &&
-            Number.isFinite(entry.visitCount) &&
-            entry.visitCount >= 0 &&
-            typeof entry.lastVisitedAt === "number" &&
-            Number.isFinite(entry.lastVisitedAt) &&
-            entry.lastVisitedAt >= 0
-          ) {
-            valid.push({
-              url: entry.url,
-              title: entry.title,
-              visitCount: entry.visitCount,
-              lastVisitedAt: entry.lastVisitedAt,
-            });
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          parsed.v === 1 &&
+          parsed.enc === "safeStorage" &&
+          typeof parsed.data === "string"
+        ) {
+          if (!canEncrypt()) {
+            console.error(
+              `[browser-pane] Cannot decrypt browsing history in ${filePath}: OS encryption is unavailable`
+            );
+            return [];
           }
+          const decrypted = safeStorage.decryptString(Buffer.from(parsed.data, "base64"));
+          return validateHistoryEntries(JSON.parse(decrypted));
         }
-        return valid.slice(0, HISTORY_STORE_LIMIT);
+        if (Array.isArray(parsed)) {
+          // Legacy unencrypted file from before encryption: migrate on load when available.
+          const valid = validateHistoryEntries(parsed);
+          if (canEncrypt()) {
+            try {
+              if (valid.length === 0) fs.rmSync(filePath, { force: true });
+              else writeEncrypted(valid);
+            } catch (err) {
+              console.error(`[browser-pane] Could not migrate browsing history to encrypted format: ${err.message}`);
+            }
+          }
+          return valid;
+        }
+        throw new Error("expected encrypted browsing history envelope");
       } catch (err) {
         console.error(`[browser-pane] Ignoring unreadable browsing history in ${filePath}: ${err.message}`);
         return [];
@@ -151,13 +212,24 @@ function fileHistoryStore(filePath) {
     /** @param {HistoryEntry[]} entries */
     save(entries) {
       const capped = Array.isArray(entries) ? entries.slice(0, HISTORY_STORE_LIMIT) : [];
-      const tmp = `${filePath}.tmp`;
+      if (capped.length === 0) {
+        try {
+          fs.rmSync(filePath, { force: true });
+        } catch (err) {
+          console.error(`[browser-pane] Could not clear browsing history file ${filePath}: ${err.message}`);
+        }
+        return;
+      }
+      if (!canEncrypt()) {
+        console.error(
+          `[browser-pane] Refusing to save unencrypted browsing history to ${filePath}: OS encryption is unavailable`
+        );
+        return;
+      }
       try {
-        fs.writeFileSync(tmp, JSON.stringify(capped), { mode: 0o600 });
-        fs.chmodSync(tmp, 0o600);
-        fs.renameSync(tmp, filePath);
+        writeEncrypted(capped);
       } catch (err) {
-        console.error(`[browser-pane] Could not save browsing history to ${filePath}: ${err.message}`);
+        console.error(`[browser-pane] Could not save encrypted browsing history to ${filePath}: ${err.message}`);
       }
     },
   };
@@ -276,13 +348,23 @@ function parseViewportChoice(choice) {
  *   ipcMain: Electron.IpcMain,
  *   session: Electron.Session,
  *   shell: Electron.Shell,
+ *   safeStorage?: Electron.SafeStorage,
  *   userDataDir: string,
  *   savePathFor: (filename: string) => string,
  *   blockedPorts: () => number[],
  *   devServers: import("./dev-servers.cjs").DevServerSupervisor,
  * }} deps
  */
-function createBrowserPaneService({ ipcMain, session, shell, userDataDir, savePathFor, blockedPorts, devServers }) {
+function createBrowserPaneService({
+  ipcMain,
+  session,
+  shell,
+  safeStorage = null,
+  userDataDir,
+  savePathFor,
+  blockedPorts,
+  devServers,
+}) {
   /** @type {PaneHost | null} */
   let host = null;
   /** The dev servers are app-wide, not the window's, so they join the state here. */
@@ -290,7 +372,7 @@ function createBrowserPaneService({ ipcMain, session, shell, userDataDir, savePa
   /** Deleted chats, for every window this run: a window made later must refuse them too. */
   const goneChats = new Set();
   const recentStore = fileRecentStore(path.join(userDataDir, "browser-pane-recent.json"));
-  const historyStore = fileHistoryStore(path.join(userDataDir, "browser-pane-history.json"));
+  const historyStore = fileHistoryStore(path.join(userDataDir, "browser-pane-history.json"), safeStorage);
   const importStatusStore = fileImportStatusStore(path.join(userDataDir, "browser-pane-import-status.json"));
 
   installSessionPolicy(session, {

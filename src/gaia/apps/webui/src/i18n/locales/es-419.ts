@@ -5270,7 +5270,7 @@ const messages: Messages = {
     'browserPane.chromeImport.action': 'Importar desde el navegador',
     'browserPane.chromeImport.actionGoogle': 'Importar sesión de Google',
     'browserPane.chromeImport.title': 'Importar desde el navegador',
-    'browserPane.chromeImport.subtitle': 'Mantén tu sesión iniciada entre reinicios en GAIA Browser. Todo se queda en tu Mac.',
+    'browserPane.chromeImport.subtitle': 'Los inicios de sesión y el historial importados se guardan cifrados en este Mac. Una vez importados, GAIA puede abrir tus sitios con sesión iniciada en el panel del navegador y, si usas un modelo en la nube, el contenido de esas páginas se envía a ese proveedor.',
     'browserPane.chromeImport.close': 'Cerrar',
     'browserPane.chromeImport.cancel': 'Cancelar',
     'browserPane.chromeImport.loading': 'Buscando perfiles del navegador…',

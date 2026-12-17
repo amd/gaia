@@ -5512,7 +5512,7 @@ const messages: Messages = {
     'browserPane.chromeImport.action': 'استيراد من المتصفح',
     'browserPane.chromeImport.actionGoogle': 'استيراد تسجيل دخول Google',
     'browserPane.chromeImport.title': 'استيراد من المتصفح',
-    'browserPane.chromeImport.subtitle': 'ابقَ مسجّلًا للدخول بعد إعادة التشغيل في ⁦GAIA Browser⁩. يبقى كل شيء على جهاز Mac.',
+    'browserPane.chromeImport.subtitle': 'تُخزَّن تسجيلات الدخول والسجل المستوردة مشفّرةً على جهاز Mac هذا. بعد الاستيراد، يمكن لـ ⁦GAIA⁩ فتح مواقعك المسجّل دخولك إليها في جزء المتصفح، وعند استخدام نموذج سحابي يُرسَل محتوى صفحاتها إلى ذلك المزوّد.',
     'browserPane.chromeImport.close': 'إغلاق',
     'browserPane.chromeImport.cancel': 'إلغاء',
     'browserPane.chromeImport.loading': 'جارٍ البحث عن ملفات المتصفح…',

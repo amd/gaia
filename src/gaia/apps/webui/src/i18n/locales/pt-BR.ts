@@ -5270,7 +5270,7 @@ const messages: Messages = {
     'browserPane.chromeImport.action': 'Importar do navegador',
     'browserPane.chromeImport.actionGoogle': 'Importar login do Google',
     'browserPane.chromeImport.title': 'Importar do navegador',
-    'browserPane.chromeImport.subtitle': 'Continue conectado entre reinicializações no GAIA Browser. Tudo fica no seu Mac.',
+    'browserPane.chromeImport.subtitle': 'Os logins e o histórico importados são armazenados criptografados neste Mac. Depois de importados, o GAIA pode abrir seus sites conectados no painel do navegador e, ao usar um modelo na nuvem, o conteúdo dessas páginas é enviado a esse provedor.',
     'browserPane.chromeImport.close': 'Fechar',
     'browserPane.chromeImport.cancel': 'Cancelar',
     'browserPane.chromeImport.loading': 'Procurando perfis do navegador…',
