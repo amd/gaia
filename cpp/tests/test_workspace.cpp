@@ -31,6 +31,8 @@
 #include <unistd.h>
 #endif
 
+#include "support/env.h"
+
 using namespace gaia;
 namespace fs = std::filesystem;
 
@@ -1197,6 +1199,22 @@ TEST(AllowedPathsTest, KeepsOnlyThePartOfARootInsideTheSetting) {
     }
 }
 
+TEST(AllowedPathsTest, AChatLeftWithNoFolderIsRefusedPlainly) {
+    Dirs d;
+    AllowedPathsEnv env(envValue({d.other}));
+    Workspace ws({u8(d.work)});
+    ASSERT_TRUE(ws.roots().empty());
+    const std::string why = ws.noFolderRefusal();
+    EXPECT_NE(why.find("no folder is open to GAIA"), std::string::npos) << why;
+    EXPECT_NE(why.find("GAIA_ALLOWED_PATHS limits GAIA to"), std::string::npos) << why;
+    EXPECT_EQ(ws.checkPath(u8(d.work / "a.txt")).find("()"), std::string::npos) << "an empty list reads as a bug";
+    for (const std::string& cwd : {std::string(), u8(d.work), u8(d.other)}) {
+        EXPECT_FALSE(staysInside(ws, "ls", cwd)) << "'" << cwd << "'";
+        EXPECT_FALSE(staysInside(ws, "pwd", cwd)) << "'" << cwd << "'";
+    }
+    EXPECT_EQ(Workspace({u8(d.other)}).noFolderRefusal(), "");
+}
+
 TEST(AllowedPathsTest, AWiderSettingNarrowsNothingAndGrantsNothing) {
     Dirs d;
     AllowedPathsEnv env(envValue({d.base}));
@@ -1287,4 +1305,24 @@ TEST(AllowedPathsTest, AMalformedSettingStopsTheWorkspace) {
         EXPECT_THROW(envAllowedPaths(), std::invalid_argument) << "'" << value << "'";
         EXPECT_THROW((void)Workspace(std::vector<std::string>{w}), std::invalid_argument) << "'" << value << "'";
     }
+}
+
+// The folder check and the file tool must read every spelling of ~ as the same place.
+TEST(WorkspaceTest, AHomePathIsJudgedWhereTheFileToolOpensIt) {
+    Dirs d;
+    const testsupport::ScopedHome home;
+    InFolder in(d.work);
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    const ToolInfo write = Workspace::confine(FileIOTools::fileWrite(), ws, {"path"});
+    for (const std::string path : {"~/a.txt", "~\\b.txt", "~//c.txt", "~/../d.txt", "~"}) {
+        const json r = write.callback({{"path", path}, {"content", "x"}});
+        const bool wrote = !r.contains("error");
+        EXPECT_TRUE(fs::is_empty(home.path())) << path << ": " << r.dump();
+        EXPECT_FALSE(fs::exists(home.path().parent_path() / "d.txt")) << path;
+        if (wrote) EXPECT_TRUE(ws->contains(r.value("path", ""))) << path << ": " << r.dump();
+    }
+    ws->addRoot(home.str());
+    const json r = write.callback({{"path", "~//c.txt"}, {"content", "x"}});
+    EXPECT_FALSE(r.contains("error")) << r.dump();
+    EXPECT_TRUE(fs::exists(home.path() / "c.txt"));
 }

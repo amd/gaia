@@ -58,6 +58,7 @@ from gaia.env import child_env
 from gaia.llm.display_adapters import iter_display_adapters
 from gaia.logger import get_logger
 from gaia.utils.archive import ArchiveError, safe_extract
+from gaia.utils.file_lock import replace_retrying
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
@@ -1258,7 +1259,7 @@ class EmbeddedLemonade:
         tmp = path.with_name(path.name + ".tmp")
         try:
             tmp.write_text(json.dumps(merged, indent=2), encoding="utf-8")
-            os.replace(tmp, path)
+            replace_retrying(tmp, path)
         except OSError:
             tmp.unlink(missing_ok=True)
             raise
@@ -1312,14 +1313,12 @@ class EmbeddedLemonade:
                     path,
                 )
                 del entry["llamacpp_backend"]
-            args = str(entry.get("llamacpp_args") or "")
-            if entry.get("llamacpp_backend") != "vulkan":
-                # The token-table override names a Vulkan device.
-                args = without_gpu_token_embd(args)
-                if args:
-                    entry["llamacpp_args"] = args
+            # Always strip GAIA's Vulkan token-table override from saved embedder
+            # options: embedders no longer use it, and an older RC may have saved it.
+            args = without_gpu_token_embd(str(entry.get("llamacpp_args") or ""))
             if "--ubatch-size" not in args:
-                entry["llamacpp_args"] = f"{args} {EMBEDDER_LLAMACPP_ARGS}".strip()
+                args = f"{args} {EMBEDDER_LLAMACPP_ARGS}".strip()
+            entry["llamacpp_args"] = args
             options[model] = entry
         path.write_text(json.dumps(options, indent=2), encoding="utf-8")
 

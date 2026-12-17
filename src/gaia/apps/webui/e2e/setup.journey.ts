@@ -104,33 +104,37 @@ test('Customize picks another chat model, vision follows it, and the labels say 
     expect(pulled.find((r) => r.model === UNTESTED_CHAT_MODEL)?.body_keys).toEqual(expect.arrayContaining(['checkpoint', 'recipe']));
 });
 
-test('the cloud path hides an unreachable gateway, and offers it once the host answers', async ({ page, journey, say, shot, open }) => {
+test('setup leaves an unreachable gateway out, and offers it as its own choice once the host answers', async ({ page, journey, say, shot, open }) => {
     const gatewayPort = await journey.closedPort();
     await journey.startFake();
     await journey.startBackend({ GAIA_GATEWAY_BASE_URL: `http://127.0.0.1:${gatewayPort}/Unified/v1` });
-    const toKey = async () => {
+    const toPlan = async () => {
         await open();
         await pastChecks(page, say);
-        await page.getByRole('radio', { name: say('setup.plan.cloud') }).check();
-        await page.getByRole('button', { name: say('setup.continue') }).click();
-        await expect(stepTitle(page)).toHaveText(say('setup.key.title'));
+        await expect(page.getByRole('radio', { name: say('setup.plan.cloud') })).toBeVisible();
     };
-    await toKey();
+    const gatewayCard = page.getByRole('radio', { name: say('setup.plan.gateway') });
+    await toPlan();
+    await expect(gatewayCard).toHaveCount(0);
 
-    const gateway = page.getByRole('radio', { name: /AMD LLM Gateway/ });
+    // Cloud is third-party providers only: the gateway is never one of them.
+    await page.getByRole('radio', { name: say('setup.plan.cloud') }).check();
+    await page.getByRole('button', { name: say('setup.continue') }).click();
+    await expect(stepTitle(page)).toHaveText(say('setup.key.title'));
     await expect(page.getByRole('radio', { name: /Fireworks/ })).toBeVisible();
-    await expect(gateway).toHaveCount(0);
-    await expect(page.getByRole('button', { name: say('setup.key.checkAgain') })).toHaveCount(0);
+    await expect(page.getByRole('radio', { name: /AMD LLM Gateway/ })).toHaveCount(0);
     await shot('gateway-unreachable');
 
-    // The gateway is checked as setup opens: once the host answers, the next visit offers it.
+    // The gateway is checked as setup opens: once the host answers, the next visit offers its card.
     await journey.listen(gatewayPort);
-    await toKey();
-    await expect(gateway).toBeEnabled();
-    await expect(gateway).toContainText(say('setup.where.amdNote'));
-    await gateway.click();
-    await expect(gateway).toHaveAttribute('aria-checked', 'true');
-    await expect(page.getByRole('button', { name: say('setup.key.connect') })).toBeEnabled();
+    await toPlan();
+    await expect(gatewayCard).toBeEnabled();
+    await gatewayCard.check();
+    await page.getByRole('button', { name: say('setup.continue') }).click();
+    await expect(stepTitle(page)).toHaveText(say('setup.gateway.title'));
+    // Its own step: no provider list to pick the gateway from a second time.
+    await expect(page.getByRole('radio', { name: /Fireworks/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: say('setup.key.connect') })).toBeVisible();
     await shot('gateway-reachable');
 });
 
@@ -415,7 +419,7 @@ test('a Lemonade on another port with an admin key: setup connects, asks for tha
     await page.getByRole('button', { name: say('setup.ready.start') }).click();
     const settings = page.getByRole('dialog', { name: say('sidebar.settings') });
     await page.getByRole('button', { name: say('sidebar.settings') }).first().click();
-    await settings.getByRole('button', { name: say('settings.section.model'), exact: true }).click();
+    await settings.getByRole('button', { name: say('settings.section.agent'), exact: true }).click();
     const ctx = settings.locator('#ctx-size');
     await ctx.scrollIntoViewIfNeeded();
     await expect(ctx.locator('option').first()).toContainText('1M');

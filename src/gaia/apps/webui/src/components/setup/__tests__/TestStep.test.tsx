@@ -119,7 +119,7 @@ describe('Test step', () => {
     it('for a broken model offers to download that model again', () => {
         const { onDownloadAgain } = show([row('chat', 'failed', { subject: QWEN.id, kind: 'broken', error: 'bad file' })], 'failed');
         const alert = screen.getByRole('alert');
-        expect(alert).toHaveTextContent("Something didn't work, so GAIA isn't ready yet. Your downloads are safe.");
+        expect(alert).toHaveTextContent("GAIA isn't ready yet.");
         // One damaged model: its row names it, the button just says what it does.
         fireEvent.click(within(alert).getByRole('button', { name: 'Download it again' }));
         expect(onDownloadAgain).not.toHaveBeenCalled();
@@ -177,7 +177,7 @@ describe('Test step', () => {
             row('voice', 'failed', { subject: WHISPER.id, kind: 'broken', error: 'no audio' }),
             row('chat', 'failed', { subject: QWEN.id, kind: 'stuck', error: 'timed out' }),
         ], 'failed');
-        expect(screen.getByRole('alert')).toHaveTextContent("Something didn't work");
+        expect(screen.getByRole('alert')).toHaveTextContent("GAIA isn't ready yet.");
         expect(screen.queryByRole('button', { name: /Download .* again/ })).not.toBeInTheDocument();
     });
 

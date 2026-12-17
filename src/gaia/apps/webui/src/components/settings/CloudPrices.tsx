@@ -17,10 +17,12 @@ interface Props {
     pickDisabled?: boolean;
     /** Told the row shown as chosen when nothing is picked (null with no priced rows), once per load. */
     onDefault?: (model: string | null) => void;
+    /** Show nothing rather than a failed load or an empty list. */
+    quiet?: boolean;
 }
 
 /** A provider's list prices, shown before it is connected or a model is picked. */
-export function CloudPrices({ provider, limit, picked = null, onPick, pickDisabled = false, onDefault }: Props) {
+export function CloudPrices({ provider, limit, picked = null, onPick, pickDisabled = false, onDefault, quiet = false }: Props) {
     const t = useT();
     const [list, setList] = useState<CloudPriceList | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -42,11 +44,11 @@ export function CloudPrices({ provider, limit, picked = null, onPick, pickDisabl
         return () => { live = false; };
     }, [provider]);
 
+    if (quiet && (error || list?.models.length === 0)) return null;
     if (error) return <p className="settings-error" role="alert">{t('settings.price.loadFailed', { reason: error })}</p>;
     if (!list) return <p className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.price.loading')}</p>;
-    if (list.models.length === 0) {
-        return <p className="settings-hint cloud-prices-note">{t('settings.price.unknownSentence')} <bdi>{list.note}</bdi></p>;
-    }
+    // No prices known (the gateway's are set by whoever runs it): nothing to show.
+    if (list.models.length === 0) return null;
     const top = limit ? list.models.slice(0, limit) : list.models;
     // A pick beyond the top rows (the model in use) stays in view.
     const extra = picked ? list.models.find((m) => m.model === picked && !top.includes(m)) : undefined;

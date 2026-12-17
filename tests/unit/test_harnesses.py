@@ -60,6 +60,29 @@ def test_the_default_is_gaiapy_where_no_gaiacpp_can_be_downloaded(key):
     assert default_harness(key) == "gaiapy"
 
 
+@pytest.mark.real_build_origin
+def test_gaia_from_source_defaults_to_gaiapy_until_gaiacpp_is_built(
+    tmp_path, monkeypatch
+):
+    from gaia import version
+    from gaia.daemon.sidecars import fetch
+
+    root = tmp_path / "checkout"
+    (root / "cpp").mkdir(parents=True)
+    monkeypatch.delenv(gaiacpp_fetch.ASSETS_URL_ENV, raising=False)
+    monkeypatch.delenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, raising=False)
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(version, "runs_from_checkout", lambda: True)
+    monkeypatch.setattr(version, "checkout_root", lambda: root)
+    assert default_harness("win32-x64") == "gaiapy"
+
+    built = root / "cpp" / "build" / "Release" / fetch.native_flagship_executable_name()
+    built.parent.mkdir(parents=True)
+    built.write_bytes(b"gaiacpp")
+    built.chmod(0o755)
+    assert default_harness("win32-x64") == "gaiacpp"
+
+
 def test_the_default_platforms_are_the_ones_a_release_attaches():
     assert set(NATIVE_DEFAULT_PLATFORMS) == set(gaiacpp_fetch.ASSETS)
 

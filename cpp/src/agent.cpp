@@ -15,6 +15,7 @@
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
 #include "gaia/utf8.h"
+#include "path_utils.h"
 #include "retry_after.h"
 #include "settings.h"
 #include "sha256.h"
@@ -88,13 +89,16 @@ std::string textForChecks(const std::string& text, size_t maxBytes, size_t maxRu
     out.reserve((std::min)(text.size(), maxBytes) + 16);
     // One pass over [from, to): a run is cut at maxRun and the rest of it skipped.
     const auto append = [&](size_t from, size_t to) {
-        size_t run = 0;
+        size_t run = 0, spaces = 0;
         for (size_t i = from; i < to; ++i) {
             const char c = text[i];
             if (isSpace(c)) {
                 run = 0;
-                out += c;
-            } else if (run >= maxRun && !continues(i)) {
+                if (++spaces <= maxRun) out += c;
+                continue;
+            }
+            spaces = 0;
+            if (run >= maxRun && !continues(i)) {
                 out += ' ';
                 while (i + 1 < to && !isSpace(text[i + 1])) ++i;
                 run = 0;
@@ -806,6 +810,30 @@ std::string cloudProviderPhrase(const std::string& provider) {
     return provider;
 }
 
+/// Whether the server lists another model under `modelId`'s provider prefix, which means
+/// it still holds the provider. An unreadable list counts as no.
+bool providerListsOtherModels(LemonadeClient& client, const std::string& modelId) {
+    const auto dot = modelId.find('.');
+    if (dot == std::string::npos) return false;
+    const std::string prefix = modelId.substr(0, dot + 1);
+    try {
+        const json catalog = client.listModels(true);
+        if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) return false;
+        for (const auto& model : catalog["data"]) {
+            if (!model.is_object()) continue;
+            const auto id = model.find("id");
+            if (id == model.end() || !id->is_string()) continue;
+            const std::string& listed = id->get_ref<const std::string&>();
+            if (listed != modelId && listed.rfind(prefix, 0) == 0) return true;
+        }
+    } catch (const std::exception& e) {
+        if (client.debug()) {
+            std::cerr << "[agent] no model catalog at " << client.displayUrl() << ": " << e.what() << "\n";
+        }
+    }
+    return false;
+}
+
 std::string raiseLimit(const AgentConfig& cfg) {
     return cfg.replyLimitRemedy.empty()
                ? "Raise the limit (--max-tokens; at most half the context window, --ctx-size)"
@@ -1012,6 +1040,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 // A restarted Lemonade forgets cloud keys, so a cloud model vanishes with its
                 // provider: say that, not "no such model" (CloudProviderDisconnectedError).
                 if (const std::string where = cloudProviderPhrase(resolveCloudProvider(cfg)); !where.empty()) {
+                    // Its other models still listed: the provider is there and lacks this one.
+                    if (providerListsOtherModels(lemonade_, cfg.modelId)) {
+                        // Full-featured's words (LemonadeCloudModelUnavailableError).
+                        throw ModelNotListed("`" + cfg.modelId + "` isn't available on " + where +
+                                             " (HTTP 404): it isn't deployed there, was renamed, or your "
+                                             "account has no access to it. Trying again won't help. Pick "
+                                             "another model with /model in the TUI.");
+                    }
                     throw ModelNotListed("GAIA's AI engine lost its connection to " + where +
                                          " (it may have restarted), so `" + cfg.modelId +
                                          "` isn't available. Reconnect " + where +
@@ -1086,14 +1122,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     int timeoutSec =
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
     // Under a time limit a model call ends with it, by the wall clock: a reply that keeps streaming
-    // never trips the read timeout. A step's call leaves the closing answer its reserve.
+    // never trips the read timeout. A step's or a summary's call leaves the closing answer its reserve.
     struct ClearCutoff {
         std::atomic<std::chrono::steady_clock::rep>& at;
         ~ClearCutoff() { at = 0; }
     } clearCutoff{callCutoff_};
     if (turnDeadline_) {
         const auto reserve = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-            std::chrono::duration<double>(allowTools ? closingReserveSec(cfg.timeLimitSec) : 0.0));
+            std::chrono::duration<double>(allowTools || sideCallTimeoutSec_ > 0 ? closingReserveSec(cfg.timeLimitSec)
+                                                                         : 0.0));
         const auto cutoff = *turnDeadline_ - reserve;
         const double left = std::chrono::duration<double>(cutoff - turnClock()).count();
         if (left <= 0) throw TimeLimitReached("no time was left for another model call");
@@ -1623,6 +1660,45 @@ size_t trimLongReplies(std::vector<Message>& messages) {
 } // namespace
 
 namespace {
+// Every string a tool result holds, unescaped, with JSON inside those strings opened too; a
+// result cut short of valid JSON is unescaped by hand, keeping each level.
+std::string textShownBy(const std::string& content) {
+    std::string out;
+    const std::function<void(const json&, int)> walk = [&](const json& value, int depth) {
+        if (value.is_string()) {
+            const std::string& text = value.get_ref<const std::string&>();
+            out += text;
+            out += '\n';
+            const size_t lead = text.find_first_not_of(" \t\r\n");
+            if (depth < 4 && lead != std::string::npos && (text[lead] == '{' || text[lead] == '[')) {
+                const json inner = parseBoundedJsonOrDiscarded(text);
+                if (!inner.is_discarded()) walk(inner, depth + 1);
+            }
+        } else if (value.is_structured()) {
+            for (const auto& item : value) walk(item, depth);
+        }
+    };
+    const json parsed = parseBoundedJsonOrDiscarded(content);
+    if (!parsed.is_discarded()) walk(parsed, 0);
+    std::string raw = content;
+    out += raw;
+    for (int pass = 0; pass < 3 && raw.find('\\') != std::string::npos; ++pass) {
+        std::string next;
+        for (size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i] == '\\' && i + 1 < raw.size()) {
+                const char c = raw[++i];
+                next += c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c;
+            } else {
+                next += raw[i];
+            }
+        }
+        raw = std::move(next);
+        out += '\n';
+        out += raw;
+    }
+    return out;
+}
+
 // A reply that holds a tool call nothing ran: a call with words after it, or a plan with no call
 // and no answer. Returns what to tell the model, or nullopt when the reply is an answer.
 std::optional<std::string> strandedCallNote(const std::string& reply, const ToolRegistry& tools) {
@@ -1882,11 +1958,15 @@ namespace {
 
 namespace hs = history_summary;
 
-// Below this history budget (a window under about 8K) a summary and a turn or two fill it.
+// Below this history budget a summary and a turn or two fill it.
 constexpr long kMinSummaryBudget = 4096;
 constexpr double kFoldFraction = 0.9;
 constexpr double kTargetFraction = 0.5;
 constexpr double kRequestsShare = 0.4;
+// Until the server has counted this chat: text can cost a third of a token per byte, while GAIA's own
+// English instructions and tool schemas cost a quarter.
+constexpr double kGuessedTokensPerByte = 1.0 / 3;
+constexpr double kGuessedOverheadPerByte = 1.0 / 4;
 // One summary call's transcript takes at most this share of the window.
 constexpr double kSummaryInputShare = 0.35;
 constexpr size_t kExcerptChars = 2000, kMinExcerptChars = 300;
@@ -1982,7 +2062,7 @@ size_t keepFrom(const std::vector<Message>& messages, const std::vector<size_t>&
 }  // namespace
 
 long Agent::historyBudget(const AgentConfig& cfg, int window, size_t overheadBytes) const {
-    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : 1.0 / 3;
+    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedOverheadPerByte;
     return historyRoom(window, cfg.maxTokens) - static_cast<long>(static_cast<double>(overheadBytes) * perByte);
 }
 
@@ -2000,6 +2080,10 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
         ~SideCall() { timeout = 0; }
     } sideCall{sideCallTimeoutSec_};
     sideCallTimeoutSec_ = kSummaryTimeoutSeconds;
+    if (turnDeadline_) {  // at most half the time left, so the turn keeps room to answer
+        const double left = std::chrono::duration<double>(*turnDeadline_ - turnClock()).count();
+        sideCallTimeoutSec_ = std::clamp(static_cast<int>(left / 2), 1, kSummaryTimeoutSeconds);
+    }
     Message ask;
     ask.role = MessageRole::USER;
     ask.content = prompt;
@@ -2014,20 +2098,53 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
     return hs::fitNotes(notes, notesCap);
 }
 
+void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnStart, const std::vector<Message>& raw,
+                                  size_t rawOffset, double roomBytes, size_t& removed) {
+    if (turnStart == 0 || static_cast<double>(historyBytes(messages)) <= roomBytes) return;
+    size_t drop = 0;
+    std::string block = hs::blockOf(openingText(messages.front()));
+    if (failedPrefix_ && failedPrefix_->drop > rawOffset && failedPrefix_->drop <= raw.size() &&
+        failedPrefix_->count == failedPrefix_->drop && prefixHash(raw, failedPrefix_->count) == failedPrefix_->hash) {
+        // A resent chat carries no summary, so the one kept at the last cut is put back.
+        if (block.empty()) block = failedPrefix_->block;
+        // Cut where the last turn did while that still fits, so the prompt cache holds.
+        const size_t same = failedPrefix_->drop - rawOffset;
+        if (static_cast<double>(bytesBetween(messages, same, messages.size()) + block.size()) <= roomBytes) drop = same;
+    }
+    if (drop == 0) {
+        std::vector<size_t> starts;
+        for (size_t i = 0; i < messages.size(); ++i) {
+            if (startsTurn(messages[i])) starts.push_back(i);
+        }
+        const double left = (std::max)(0.0, roomBytes - static_cast<double>(block.size()));
+        drop = keepFrom(messages, starts, left * 3 / 4, turnStart);
+    }
+    if (drop == 0 || drop >= messages.size()) return;
+    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
+    const long tokens = std::lround(static_cast<double>(bytesBetween(messages, 0, drop)) * perByte);
+    const int turns = static_cast<int>(
+        std::count_if(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop), startsTurn));
+    messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
+    turnStart -= drop;
+    removed += drop;
+    openWithHiddenTurnsNote(messages.front(), block);
+    foldedPrefix_.reset();
+    failedPrefix_ = FailedPrefix{rawOffset + drop, prefixHash(raw, rawOffset + drop), rawOffset + drop, block};
+    tellHistoryDropped(turns, tokens);
+}
+
+void Agent::tellHistoryDropped(int turns, long tokens) {
+    if (toldHistoryDropped_) return;
+    toldHistoryDropped_ = true;
+    console_->printHistoryCut(
+        "This conversation has outgrown the model's context window, so the oldest turns are no longer "
+        "sent to the model. Start a new chat for a new topic, or repeat what it should still know.",
+        turns, tokens, true);
+}
+
 bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
                            size_t overheadBytes, size_t& removed) {
     long budget = historyBudget(cfg, window, overheadBytes);
-    if (budget < kMinSummaryBudget) {
-        if (!toldSummaryFloor_) {
-            toldSummaryFloor_ = true;
-            std::cerr << "gaia: chat summaries are on, but this window leaves " << budget
-                      << " tokens of history, under the " << kMinSummaryBudget
-                      << " a summary needs, so older turns are dropped instead. Load the model with a larger "
-                         "context window to summarize them."
-                      << std::endl;
-        }
-        return false;
-    }
     // A host that re-sent the whole chat gets back the summary it was given last turn.
     const std::vector<Message> raw(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(turnStart));
     size_t rawOffset = 0;
@@ -2041,18 +2158,32 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         removed += rawOffset;
     }
 
-    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : 1.0 / 3;
+    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
     const double used = static_cast<double>(historyBytes(messages)) * perByte;
-    if (used <= budget * kFoldFraction) return true;
-    if (!cfg.maxTokensFromWindow) {
+    if (used > budget * kFoldFraction && !cfg.maxTokensFromWindow) {
         // Another program may have loaded the model with a larger window than the configured one.
         const LemonadeHealth h = lemonade_.healthCheck();
         if (h.running && h.modelId == cfg.modelId && h.contextSize > window) {
             window = h.contextSize;
             budget = historyBudget(cfg, window, overheadBytes);
-            if (used <= budget * kFoldFraction) return true;
         }
     }
+    if (budget < kMinSummaryBudget) {
+        if (!toldSummaryFloor_) {
+            toldSummaryFloor_ = true;
+            std::cerr << "gaia: chat summaries are on, but this window leaves " << budget
+                      << " tokens of history, under the " << kMinSummaryBudget
+                      << " a summary needs, so older turns are dropped instead. Load the model with a larger "
+                         "context window to summarize them."
+                      << std::endl;
+        }
+        // Now and not only at the turn's end: a host that resends the whole chat undoes that cut.
+        // The newest turns may borrow up to an eighth of the window from the reply's quarter.
+        dropTurnsThatDoNotFit(messages, turnStart, raw, rawOffset, (std::max)(budget, window / 8L) / perByte,
+                              removed);
+        return false;
+    }
+    if (used <= budget * kFoldFraction) return true;
     if (summaryBackoff_ && used <= budget) return true;
 
     // A host that resends the whole chat (the Agent UI's sidecar) would otherwise pay
@@ -2095,9 +2226,10 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         requests = previous->requests;
         notes = previous->notes;
     }
-    console_->printInfo("Summarizing " + std::to_string(foldedTurns) + " earlier " +
-                        (foldedTurns == 1 ? "turn" : "turns") +
-                        " so this conversation fits the model's context window.");
+    const std::string foldedCount = std::to_string(foldedTurns) + " earlier " + (foldedTurns == 1 ? "turn" : "turns");
+    const long foldedTokens = std::lround(static_cast<double>(bytesBetween(messages, 0, keep)) * perByte);
+    console_->printToolProgress("summarizing", "Summarizing " + foldedCount +
+                                                   " so this conversation fits the model's context window.");
     try {
         for (size_t i = 0; i < keep; ++i) {
             if (!startsTurn(messages[i])) continue;
@@ -2153,6 +2285,7 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         }
         int dropped = 0;
         for (size_t i = 0; i < drop; ++i) dropped += startsTurn(messages[i]) ? 1 : 0;
+        const long tokens = std::lround(static_cast<double>(bytesBetween(messages, 0, drop)) * perByte);
         // The summary of turns before these still holds; the note says some are missing after it.
         const std::string oldBlock = hs::blockOf(openingText(messages.front()));
         messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
@@ -2162,9 +2295,10 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         foldedPrefix_.reset();
         failed.drop = rawOffset + drop;
         failedPrefix_ = std::move(failed);
-        console_->printWarning("Couldn't summarize earlier messages (" + reason + "), so the oldest " +
-                               std::to_string(dropped) + (dropped == 1 ? " turn is" : " turns are") +
-                               " no longer sent to the model. Repeat what it should still know.");
+        console_->printHistoryCut("Couldn't summarize earlier messages (" + reason + "), so the oldest " +
+                                      std::to_string(dropped) + (dropped == 1 ? " turn is" : " turns are") +
+                                      " no longer sent to the model. Repeat what it should still know.",
+                                  dropped, tokens, true);
         return true;
     }
     summaryBackoff_ = false;
@@ -2176,6 +2310,8 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
     stripOpening(messages.front());
     openWith(messages.front(), block);
     foldedPrefix_ = FoldedPrefix{rawOffset + keep, prefixHash(raw, rawOffset + keep), block};
+    console_->printHistoryCut("Summarized " + foldedCount + " so this conversation can keep going.", foldedTurns,
+                              foldedTokens, false);
     return true;
 }
 
@@ -2250,7 +2386,7 @@ std::string pathArgument(const json& args) {
 
 void Agent::stampFileSource(const json& toolArgs, const std::string& callId) {
     if (callId.empty()) return;
-    const std::string path = pathArgument(toolArgs);
+    const std::string path = paths::expandUser(pathArgument(toolArgs));
     if (path.empty()) return;
     std::error_code ec;
     const auto p = std::filesystem::u8path(path);
@@ -3637,6 +3773,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     // Each turn gets the whole run budget; none of it outlives the turn.
     RunBudget::Turn budgetTurn(budget_, cfg.maxTurnTokens, cfg.maxTurnSeconds);
+    const auto turnStarted = turnClock();
 
     // The server may serve a larger window than the configured one, so only what none can hold.
     size_t requestBytes = 0;
@@ -3691,6 +3828,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::optional<ContextEvictor> evictor;
     // Stubbed content -> the whole result; history keeps the whole one, as output ids don't outlive the process.
     std::map<std::string, std::string> evictedOriginals;
+    // Per tool message of this turn: its content's hash, and the text it showed, squashed.
+    std::map<size_t, std::pair<size_t, std::string>> shownByMessage;
     size_t clearedResults = 0;
     long clearedTokens = 0;
     if (resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedAtStart)) {
@@ -3748,6 +3887,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Agent* self;
         ~TurnEndGuard() { self->onTurnEnd(); }
     } turnEndGuard{this};
+    // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
+    // stops for a closing answer shortly before it.
+    turnDeadline_.reset();
+    if (cfg.timeLimitSec > 0) turnDeadline_ = turnStarted + std::chrono::seconds(cfg.timeLimitSec);
+    struct ClearDeadline {
+        std::optional<std::chrono::steady_clock::time_point>& d;
+        ~ClearDeadline() { d.reset(); }
+    } clearDeadline{turnDeadline_};
     prepareTurnMessages(turnMessages);
 
     size_t turnStart = messages.size();
@@ -4296,15 +4443,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         finalAnswer = "[" + why + " after " + std::to_string(stepsTaken) + " step(s)]";
     };
 
-    // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
-    // stops for a closing answer shortly before it.
-    const auto turnStarted = turnClock();
-    turnDeadline_.reset();
-    if (cfg.timeLimitSec > 0) turnDeadline_ = turnStarted + std::chrono::seconds(cfg.timeLimitSec);
-    struct ClearDeadline {
-        std::optional<std::chrono::steady_clock::time_point>& d;
-        ~ClearDeadline() { d.reset(); }
-    } clearDeadline{turnDeadline_};
     int timeLevelSent = 0;  // 1: half the time gone, 2: 80% gone
     const auto minutes = [](double sec) {
         if (sec < 120) return "about " + std::to_string(static_cast<long>(sec + 0.5)) + " seconds";
@@ -4532,12 +4670,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!llmResult.toolCalls.empty() && llmResult.finishReason == "length") {
             const size_t sent = llmResult.toolCalls.size();
             bool pastingRows = false;
+            bool writingFile = false;
             while (!llmResult.toolCalls.empty()) {
                 try {
                     llmResult.toolCalls.back().parsedArgs();
                     break;
                 } catch (const std::exception&) {
                     pastingRows = pastingRows || looksLikePastedRows(llmResult.toolCalls.back().arguments);
+                    writingFile = writingFile || llmResult.toolCalls.back().name == "file_write";
                     llmResult.toolCalls.pop_back();
                 }
             }
@@ -4550,6 +4690,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                             " unfinished tool call(s) at the end did not run. Send fewer calls "
                             "per reply and keep arguments short; write long content in parts, and refer to "
                             "a file by its path instead of pasting its contents.]";
+                if (writingFile) {
+                    batchNote += " [The cut-off call was a file_write too long for one reply. Write the file in "
+                                 "parts: file_write its first part (a few hundred lines at most), then add each "
+                                 "next part with file_write and append set to true.]";
+                }
                 if (pastingRows) {
                     batchNote += " [The cut-off call was pasting rows of data. Don't copy a file's rows into a "
                                  "command: a short script that opens the file is enough, for example python -c "
@@ -4872,9 +5017,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         ParsedResponse parsed =
             parseLlmResponse(response, [this](const std::string& name) { return tools_.hasTool(name); });
 
-        // Tool-call text repeated from the request or from a file read this turn is a quote, not a call.
+        // Tool-call text repeated from the request or from a file read this turn is a quote, not a call,
+        // even one that could not be run as written.
         bool quotedCall = false;
-        if (parsed.toolName.has_value()) {
+        if (parsed.toolName.has_value() || parsed.malformedToolCall.has_value()) {
             const auto squash = [](const std::string& text) {
                 std::string out;
                 for (const char c : text) {
@@ -4883,6 +5029,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 return out;
             };
             const std::string said = squash(response);
+            // The call alone: "a file says to run {...}, which I did not" quotes one line of it.
+            const std::string callSaid = squash(parsed.callText);
             bool quoted = said.size() >= 20 && squash(turnRequest_).find(said) != std::string::npos;
             for (size_t i = turnStart; !quoted && said.size() >= 20 && i + 1 < messages.size(); ++i) {
                 const Message& m = messages[i];
@@ -4897,6 +5045,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                          shown.find("\"arguments\"") != std::string::npos;
                 quoted = shown.size() >= 20 && (shown.find(said) != std::string::npos ||
                                                 (shownIsCall && said.find(shown) != std::string::npos));
+                // Only a tool result: a user may ask in words for a call they spelled out.
+                if (!quoted && m.role == MessageRole::TOOL && callSaid.size() >= 20) {
+                    const size_t hash = std::hash<std::string>{}(m.content);
+                    auto& [seenHash, text] = shownByMessage[i];
+                    if (text.empty() || seenHash != hash) {
+                        const auto original = evictedOriginals.find(m.content);
+                        text = squash(textShownBy(m.content) + "\n" +
+                                      (original == evictedOriginals.end() ? "" : textShownBy(original->second)));
+                        seenHash = hash;
+                    }
+                    quoted = text.find(callSaid) != std::string::npos;
+                }
             }
             if (quoted) {
                 quotedCall = true;
@@ -4985,7 +5145,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (parsed.toolName.has_value()) {
             if (cancelRequested()) {
                 messages.erase(messages.begin() + static_cast<std::ptrdiff_t>(assistantMessageIndex));
-                finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+                halt(true);
                 break;
             }
             std::string toolName = parsed.toolName.value();
@@ -5293,6 +5453,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Prune to maxHistoryMessages
     int droppedTurns = 0;
+    long droppedTokens = 0;
     const size_t beforePrune = messages.size();
     if (cfg.maxHistoryMessages > 0 &&
         static_cast<int>(messages.size()) > cfg.maxHistoryMessages) {
@@ -5312,7 +5473,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                               : counted) +
                          restoredTokens;
             }
-            if (counted > 0 && foldsHistory) {
+            if (counted > 0 && cfg.historyCompaction) {
                 // How this model's tokenizer counts this chat, so the next fold point is measured, not guessed.
                 tokensPerByte_ = std::clamp(
                     static_cast<double>(counted + restoredTokens) /
@@ -5352,14 +5513,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 const size_t now = historyBytes(messages);
                 const size_t keep = static_cast<size_t>(static_cast<double>(now) * (room * 3 / 4) / tokens);
                 droppedTurns += dropOldestTurns(messages, keep);
+                const double gone = static_cast<double>(now - historyBytes(messages)) / (std::max<size_t>)(now, 1);
+                droppedTokens = std::lround(tokens * gone);
             }
         }
-        if (droppedTurns > 0 && !toldHistoryDropped_) {
-            toldHistoryDropped_ = true;
-            console_->printWarning(
-                "This conversation has outgrown the model's context window, so the oldest turns are no longer "
-                "sent to the model. Start a new chat for a new topic, or repeat what it should still know.");
-        }
+        if (droppedTurns > 0) tellHistoryDropped(droppedTurns, droppedTokens);
     }
     const bool cutFront = beforePrune > messages.size();
     removedFront += beforePrune - messages.size();

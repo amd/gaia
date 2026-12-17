@@ -90,6 +90,27 @@ def get_git_hash(hash_length: int = 8, cwd: Optional[str] = None) -> str:
         return ""
 
 
+def runs_from_checkout() -> bool:
+    """True when this code runs from a source checkout rather than a published build.
+
+    Code outside any site-packages runs from a checkout, whatever the package
+    metadata says; a frozen binary is a published build.
+    """
+    if getattr(sys, "frozen", False):
+        return False
+    here = {part.lower() for part in Path(__file__).resolve().parts}
+    return not here & {"site-packages", "dist-packages"}
+
+
+def checkout_root() -> Optional[Path]:
+    """The source checkout this GAIA runs from (the folder holding ``cpp/``); else ``None``."""
+    if not runs_from_checkout():
+        return None
+    # src/gaia/version.py -> the repository root.
+    root = Path(__file__).resolve().parents[2]
+    return root if (root / "cpp" / "CMakeLists.txt").is_file() else None
+
+
 def build_info() -> Dict[str, Optional[str]]:
     """Which GAIA is running: a published ``release`` or ``release_candidate``,
     a ``local`` build installed from a wheel file, or ``source`` run from a
@@ -98,8 +119,7 @@ def build_info() -> Dict[str, Optional[str]]:
     from importlib.metadata import distribution
 
     current = get_package_version()
-    rc = re.search(r"rc(\d+)$", current)
-    kind = "release_candidate" if rc else "release"
+    kind = "release"
     try:
         recorded = distribution("amd-gaia").read_text("direct_url.json")
     except PackageNotFoundError:
@@ -111,17 +131,16 @@ def build_info() -> Dict[str, Optional[str]]:
             kind = "source"
         elif str(origin.get("url", "")).startswith("file:"):
             kind = "local"
-    # Code outside any site-packages runs from a checkout, whatever metadata says;
-    # a frozen binary is a published build.
-    here = {part.lower() for part in Path(__file__).resolve().parts}
-    if not getattr(sys, "frozen", False) and not here & {
-        "site-packages",
-        "dist-packages",
-    }:
+    if runs_from_checkout():
         kind = "source"
     commit = None
     if kind == "source":
+        # The metadata may belong to another install; a checkout's version is its own.
+        current = __version__
         commit = get_git_hash(cwd=str(Path(__file__).resolve().parent)) or None
+    rc = re.search(r"rc(\d+)$", current)
+    if rc and kind == "release":
+        kind = "release_candidate"
     return {
         "version": current,
         "kind": kind,

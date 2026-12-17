@@ -12,6 +12,7 @@
 #include <random>
 #include <thread>
 
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 #include "support/wait_until.h"
 
@@ -94,6 +95,38 @@ TEST(MediaToolsTest, TranscribeUploadsTheFileAsMultipart) {
 
     json bad = reg.executeTool("transcribe_audio", json{{"path", (d.path / "notes.txt").string()}});
     EXPECT_EQ(bad["status"], "error");
+}
+
+TEST(MediaToolsTest, APathInTheHomeFolderIsJudgedAndOpenedThere) {
+    MediaServer s;
+    testsupport::ScopedHome home;
+    std::ofstream(home.path() / "standup.wav", std::ios::binary) << std::string(64, '\1');
+    std::vector<std::string> judged;
+    MediaToolsOptions o;
+    o.transcribeModel = "Whisper-Base";
+    o.imageModel = "SDXL-Turbo";
+    o.chatEndpoint = [&s] { return MediaEndpoint{s.url(), ""}; };
+    o.checkPath = [&judged](const std::string& p) {
+        judged.push_back(p);
+        return std::string();
+    };
+    ToolRegistry reg;
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    MediaTools::registerAll(reg, o);
+    const json heard = reg.executeTool("transcribe_audio", json{{"path", "~/standup.wav"}});
+    EXPECT_EQ(heard["status"], "success") << heard.dump();
+    const json drawn = reg.executeTool("generate_image", json{{"prompt", "a cat"}, {"output_path", "~/cat.png"}});
+    EXPECT_EQ(drawn["status"], "success") << drawn.dump();
+    EXPECT_TRUE(fs::is_regular_file(home.path() / "cat.png"));
+    // Refused before a capture starts, so only the judged path is read here.
+    const ToolInfo shot = MediaTools::screenshotTool([&judged](const std::string& p) {
+        judged.push_back(p);
+        return std::string("Refused");
+    });
+    shot.callback(json{{"output_path", "~/shot.png"}});
+    ASSERT_EQ(judged.size(), 3u);
+    const char* const names[] = {"standup.wav", "cat.png", "shot.png"};
+    for (size_t i = 0; i < 3; ++i) EXPECT_EQ(fs::u8path(judged[i]), home.path() / names[i]);
 }
 
 TEST(MediaToolsTest, GenerateImageWritesTheDecodedPng) {

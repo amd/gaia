@@ -613,6 +613,15 @@ void JsonEventOutputHandler::printToolProgress(const std::string& phase, const s
     emit({{"type", "status"}, {"message", message}, {"phase", phase}});
 }
 
+void JsonEventOutputHandler::printHistoryCut(const std::string& message, int turns, long tokens, bool lost) {
+    if (!stdio()) {
+        OutputHandler::printHistoryCut(message, turns, tokens, lost);
+        return;
+    }
+    flushTokens();
+    emit({{"type", "status"}, {"message", message}, {"history_cut", {{"turns", turns}, {"tokens", tokens}}}});
+}
+
 void JsonEventOutputHandler::printReasoningProgress(size_t words) {
     if (!stdio()) return;
     emit({{"type", "status"}, {"phase", "reasoning"}, {"words", words},
