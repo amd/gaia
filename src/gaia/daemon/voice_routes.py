@@ -194,7 +194,7 @@ def require_microphone(sd) -> Dict[str, Any]:
 def _speaker_stopped(detail: str = "") -> VoiceError:
     return VoiceError(
         "mic_missing",
-        "The speaker stopped playing, so GAIA can't speak her replies. Check "
+        "The speaker stopped playing, so GAIA can't read its replies aloud. Check "
         "your speaker or headphones, then open voice mode again.",
         detail=detail,
     )
