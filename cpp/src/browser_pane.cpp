@@ -1009,7 +1009,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     "",
                     el.value("name", ""),
                     detail::lowerAscii(el.value("role", "")),
-                    trimCopy(el.value("href", "")),
+                    detail::trimAllSpace(el.value("href", "")),
                 };
             }
             filteredElements.push_back(el);
@@ -1033,7 +1033,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     fid,
                     el.value("name", ""),
                     detail::lowerAscii(el.value("role", "")),
-                    trimCopy(el.value("href", "")),
+                    detail::trimAllSpace(el.value("href", "")),
                 };
                 filteredElements.push_back(std::move(copy));
             }
