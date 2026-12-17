@@ -544,6 +544,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
         _model_ids_match,
         find_model_requirement,
         kv_cache_for,
+        listed_download_gb,
         runs_on_npu,
     )
     from gaia.llm.model_fit import (
@@ -562,10 +563,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
             size = entry.get("size")
             break
     mr = find_model_requirement(model_id)
-    size = size or (mr.size_gb if mr else None)
-    if mr and mr.ram_gb:
-        # Lemonade lists what such a model loads; the pickers judge its download.
-        size = mr.size_gb
+    size = listed_download_gb(model_id, size) or (mr.size_gb if mr else None)
     if size:
         capacity = capacity_from_system_info(client.get_system_info(timeout=15))
         if runs_on_npu(model_id):
@@ -599,7 +597,11 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
     when neither Lemonade's catalog nor GAIA's registry knows its size.
 
     *full* gives a downloaded model's size instead of 0.0."""
-    from gaia.llm.lemonade_client import _model_ids_match, find_model_requirement
+    from gaia.llm.lemonade_client import (
+        _model_ids_match,
+        find_model_requirement,
+        listed_download_gb,
+    )
 
     catalog = client.list_models(show_all=True).get("data", [])
     sizes = {}
@@ -610,10 +612,9 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
         if entry and entry.get("downloaded") and not full:
             sizes[model_id] = 0.0
             continue
-        size = entry.get("size") if entry else None
-        mr = find_model_requirement(model_id)
-        # Lemonade lists what a model loads, which is less than some download.
-        if not isinstance(size, (int, float)) or (mr and mr.ram_gb):
+        size = listed_download_gb(model_id, entry.get("size") if entry else None)
+        if not isinstance(size, (int, float)):
+            mr = find_model_requirement(model_id)
             size = mr.size_gb if mr else None
         sizes[model_id] = float(size) if isinstance(size, (int, float)) else None
     return sizes

@@ -2816,6 +2816,15 @@ def find_model_requirement(model_id: Optional[str]) -> Optional[ModelRequirement
     return requirement_for(entry) if entry is not None else None
 
 
+def listed_download_gb(model_id: Optional[str], listed_size: Any) -> Any:
+    """*listed_size* (Lemonade's catalog ``size``), or GAIA's own figure for a model
+    whose download is larger than what it loads, since Lemonade lists the smaller."""
+    mr = find_model_requirement(model_id)
+    if mr is not None and mr.ram_gb and mr.size_gb:
+        return mr.size_gb
+    return listed_size
+
+
 def _pull_registration(
     model_name: str, given: Dict[str, Any]
 ) -> Tuple[str, Dict[str, Any]]:
@@ -6762,7 +6771,7 @@ class LemonadeClient:
         # Without show_all, /models omits every model that isn't downloaded yet.
         for model in self.list_models(show_all=True).get("data", []):
             if _model_ids_match(model.get("id"), model_name):
-                size = model.get("size")
+                size = listed_download_gb(model_name, model.get("size"))
                 return {
                     "id": model.get("id"),
                     "size_gb": (

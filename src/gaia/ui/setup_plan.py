@@ -1113,7 +1113,7 @@ def remove_model(model_id: str) -> float:
     It joins ``skipped_models`` so the next setup does not pull it back.
     """
     from gaia.config import GaiaConfigError
-    from gaia.llm.lemonade_client import LemonadeClientError
+    from gaia.llm.lemonade_client import LemonadeClientError, listed_download_gb
 
     client = _require_client(f"remove {model_id}")
     try:
@@ -1139,7 +1139,7 @@ def remove_model(model_id: str) -> float:
             f"{model_id} was removed, but GAIA could not record it as skipped, so "
             f"the next setup downloads it again: {e}"
         ) from e
-    size = entry.get("size")
+    size = listed_download_gb(model_id, entry.get("size"))
     return round(float(size), 1) if isinstance(size, (int, float)) else 0.0
 
 
