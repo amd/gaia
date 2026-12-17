@@ -59,7 +59,7 @@
     "@types/node": "25.9.12",
     "@types/react": "19.3.0",
     "@typescript-eslint/parser": "8.72.2",
-    "eslint": "9.39.5",
+    "eslint": "10.16.0",
     "eslint-config-expo": "58.0.4",
     "eslint-import-resolver-typescript": "4.4.6",
     "jest": "30.5.2",
