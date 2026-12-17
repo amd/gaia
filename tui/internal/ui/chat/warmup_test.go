@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -203,6 +204,56 @@ func TestNoHintWhenAQuestionIsAlreadyWaiting(t *testing.T) {
 		if strings.Contains(msg.Content, firstPromptHint) {
 			t.Fatalf("hint shown although a question was queued: %q", msg.Content)
 		}
+	}
+}
+
+// The ready time counts from process launch, through the readiness gate and
+// agent spawn, not from the warm-up turn. The launch time is consumed by the
+// first warm-up, so a later warm-up on the same chat (an /agents switch back)
+// falls back to the startup turn or to now. Issue #5030 defect 2.
+func TestWarmUpClockStartsAtLaunchAndConsumesIt(t *testing.T) {
+	launch := time.Now().Add(-12 * time.Second)
+	began := launch.Add(time.Second)
+	c := &warmClient{followUpClient: followUpClient{supported: true}}
+	m := NewChatModelForFlagship(c, "gaia", "GAIA", true).
+		WithLaunchTime(launch)
+	m.width, m.height = 100, 30
+	m.startup.confirmed = true
+	m.startup.began = began
+
+	updated, _ := m.startWarmUp()
+	m = updated.(ChatModel)
+	if !m.warmStart.Equal(launch) {
+		t.Fatalf("warmStart = %v, want launch time %v (began was %v)", m.warmStart, launch, began)
+	}
+	if !m.launchTime.IsZero() {
+		t.Fatalf("launch time must be consumed by the first warm-up, still %v", m.launchTime)
+	}
+
+	before := time.Now()
+	updated, _ = m.startWarmUp()
+	m = updated.(ChatModel)
+	if m.warmStart.Equal(launch) {
+		t.Fatalf("second warm-up reused the process launch time %v", launch)
+	}
+	if !m.warmStart.Equal(began) {
+		t.Fatalf("second warm-up without a launch time must fall back to startup.began=%v, got %v", began, m.warmStart)
+	}
+
+	// With no confirmed startup turn either, the clock starts now.
+	m.startup.confirmed = false
+	updated, _ = m.startWarmUp()
+	m = updated.(ChatModel)
+	if m.warmStart.Before(before) || m.warmStart.After(time.Now()) {
+		t.Fatalf("warm-up without launch or startup time must start now, got %v", m.warmStart)
+	}
+}
+
+func TestWarmUpWithoutLaunchTimeStartsNow(t *testing.T) {
+	before := time.Now()
+	m, _ := warmModel(t)
+	if m.warmStart.Before(before) || m.warmStart.After(time.Now()) {
+		t.Fatalf("warmStart = %v, want approximately now", m.warmStart)
 	}
 }
 

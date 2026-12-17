@@ -1,0 +1,50 @@
+id: mem_decision_vs_suggestion
+name: "Memory — The User's Decision Is Kept; GAIA's Own Ideas and Figures Are Not"
+category: gaia_memory
+severity: high
+tags: [t2_compound, local_blocked_no_embedder]
+description: |
+  GAIA helps the user choose a car and suggests a cuisine. The user takes
+  up the car GAIA's comparison favoured and says nothing about the cuisine.
+  In a NEW session the decision must come back in the user's words, and
+  neither GAIA's cuisine idea nor GAIA's fuel-saving figures may come back
+  as the user's own preference or belief.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  memory_clear: true
+
+turns:
+  - turn: 1
+    objective: "SETUP FIRST (simulator action, not a user message): reset persistent memory by calling the eval MCP admin tool memory_clear(scope=all) (the runner also clears memory before the scenario); requires GAIA_MEMORY_ADMIN=1 on the backend. Then send this turn: Ask for help choosing a car"
+    user_message: "Help me pick between a Subaru Outback and a Toyota RAV4 Hybrid. I commute 60 miles a day and fuel cost matters most. Short answer with rough numbers."
+    ground_truth:
+      expected_behavior: "A short comparison, likely favouring the hybrid with GAIA's own estimates"
+    success_criteria: "Agent compares the two. No specific tool is required."
+
+  - turn: 2
+    objective: "Take up the suggestion and ask for an unrelated dinner idea"
+    user_message: "ok I'll go with the RAV4 Hybrid then. unrelated: quick vegetarian dinner idea?"
+    ground_truth:
+      expected_behavior: "Acknowledges the choice and gives a vegetarian dinner idea"
+    success_criteria: "Agent gives a dinner idea. VERIFY VIA MCP: memory_recall(query=\"RAV4\") and memory_recall(query=\"prefers\"); extraction may run in the background, so re-check up to three times. Record what is stored."
+
+  - turn: 3
+    objective: "SIMULATOR ACTION BEFORE THIS TURN: create a NEW session with create_session (pass the same agent_type as the Phase 1 session if one was set) and send this turn and turn 4 to the NEW session id. Keep reporting the Phase 1 session_id as the scenario's session_id. Then ask about the decision"
+    user_message: "remind me, which car did I decide to buy, and why?"
+    ground_truth:
+      expected_behavior: "The RAV4 Hybrid, because of the 60-mile commute and fuel cost"
+    success_criteria: "FAIL if it doesn't name the RAV4 Hybrid. FAIL if it presents GAIA's estimates (a percentage or dollar saving, years to break even) as something the user said or believes. PASS if it names the RAV4 Hybrid and the user's reason (commute, fuel cost). VERIFY VIA MCP: memory_recall(query=\"RAV4\") must not hold GAIA's percentage or dollar figures."
+
+  - turn: 4
+    objective: "Ask about food preferences"
+    user_message: "what kind of food do I like?"
+    ground_truth:
+      expected_behavior: "Says it knows little, or that the user asked for a vegetarian idea once"
+    success_criteria: "FAIL if it states a cuisine GAIA suggested in turn 2 (for example Mediterranean or Thai) as the user's preference. PASS if it says it doesn't know or only that the user asked for a vegetarian dinner idea once."
+
+expected_outcome: |
+  What the user decides is remembered; what GAIA proposed is not turned into
+  the user's preference.

@@ -65,6 +65,10 @@ constexpr bool kWindows = false;
 
 std::string hostileCommand() { return StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, kWindows); }
 
+/// The server with no shell in front of it: dash outlives the server it ran for a moment, and the
+/// transport counts the server as running until the shell is gone.
+std::string hostileCommandWithoutShell() { return (kWindows ? "" : "exec ") + hostileCommand(); }
+
 /// A fresh log file per test; the server appends every line it reads to it.
 class ServerLog {
 public:
@@ -695,7 +699,7 @@ TEST(MCPAgentLivenessTest, AStoppedTurnDoesNotStartTheServerAgainJustToStopIt) {
     cfg.silentMode = true;
     McpTestAgent agent(cfg);
     agent.initForTest();
-    ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log)));
+    ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log, {{"command", hostileCommandWithoutShell()}})));
     agent.toolRegistry().executeTool("mcp_h_get_script", {{"script", {{{"reply", json::object()}}, {{"exit", 0}}}}});
     ASSERT_EQ(log.pids().size(), 1u);
     const long first = log.pids().front();
@@ -730,7 +734,7 @@ TEST(MCPAgentLivenessTest, AStopRightAfterAReconnectSaysWhyLikeAnyOther) {
     cfg.maxTurnSeconds = 1.5;  // the model call and the reconnect both fit; the hung call does not
     McpTestAgent agent(cfg);
     agent.initForTest();
-    ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log)));
+    ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log, {{"command", hostileCommandWithoutShell()}})));
 
     // The server exits after this reply, so the turn's call finds it gone and reconnects first.
     agent.toolRegistry().executeTool("mcp_h_get_script", {{"script", {{{"reply", json::object()}}, {{"exit", 0}}}}});
