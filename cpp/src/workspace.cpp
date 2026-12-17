@@ -778,6 +778,73 @@ bool looksLikeCmdSwitch(const std::string& token) {
 
 // No network-share host holds these, so a "host" that does is a regex (`\\S+`, `/\d{3}`).
 const char* const kRegexSyntax = "+*{}()[]|^$";
+
+// The /g or //g closing a lone s command of sed; anything it can't prove from the text stays a path.
+bool closesPlainSedSubstitution(const std::string& command, size_t at, const std::string& token) {
+    const size_t slashes = token.find_first_not_of('/');
+    if (slashes != 1 && slashes != 2) return false;
+    if (slashes + 1 != token.size() || std::string("gpiIMm").find(token.back()) == std::string::npos) return false;
+    const size_t end = at + token.size();
+    if (end >= command.size()) return false;
+    if (end + 1 < command.size() && std::string(" \t\n;|&<>").find(command[end + 1]) == std::string::npos) return false;
+    static const std::string kPlain = "-_./,:+@%";
+    static const std::set<std::string> kOptions = {"-n", "-E", "-r", "-i", "-e", "-s", "-u", "-z"};
+    std::vector<std::pair<std::string, bool>> words;  // the segment's finished words, and whether quoted
+    std::string word;
+    bool inWord = false, quotedWord = false, scriptOpensWord = false;
+    char quote = '\0';
+    size_t scriptStart = 0;
+    const auto flush = [&] {
+        if (inWord) words.emplace_back(word, quotedWord);
+        word.clear();
+        inWord = quotedWord = false;
+    };
+    for (size_t i = 0; i < at; ++i) {
+        const char c = command[i];
+        if (quote != '\0') {
+            if (c == quote) {
+                quote = '\0';
+            } else if (quote == '"') {
+                // Only what bash leaves as written inside double quotes.
+                if (c == '$' || c == '`') return false;
+                if (c == '\\' && !std::isalnum(static_cast<unsigned char>(command[i + 1]))) return false;
+            }
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            quote = c;
+            scriptStart = i + 1;
+            scriptOpensWord = !inWord;
+            inWord = quotedWord = true;
+        } else if (c == ' ' || c == '\t') {
+            flush();
+        } else if (c == '|' || c == ';' || c == '&' || c == '\n') {
+            flush();
+            words.clear();
+        } else if (std::isalnum(static_cast<unsigned char>(c)) || kPlain.find(c) != std::string::npos) {
+            word += c;
+            inWord = true;
+        } else {
+            return false;
+        }
+    }
+    if (quote == '\0' || command[end] != quote || !scriptOpensWord) return false;
+    if (words.empty() || words[0].second || words[0].first != "sed") return false;
+    bool sawExpression = false;
+    for (size_t i = 1; i < words.size(); ++i) {
+        if (words[i].second) {
+            // A quoted word before the script is an earlier -e script, never a bare argument.
+            if (words[i - 1].second || words[i - 1].first != "-e") return false;
+            continue;
+        }
+        if (!kOptions.count(words[i].first)) return false;
+        sawExpression = sawExpression || words[i].first == "-e";
+    }
+    if (sawExpression && (words.back().second || words.back().first != "-e")) return false;
+    const std::string script = command.substr(scriptStart, at - scriptStart);
+    if (script.rfind("s/", 0) != 0 || script.find('\n') != std::string::npos) return false;
+    return std::count(script.begin(), script.end(), '/') == (slashes == 1 ? 2 : 1);
+}
 } // namespace
 
 bool Workspace::isGitBashDevicePath(const std::string& path) {
@@ -950,6 +1017,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         if (!posixShell && looksLikeCmdSwitch(token)) continue;
         // A size is not the files' contents: a folder df or du -s names gets a run card, never a grant of it.
         if (reportsOnlySizes(programBefore(tokenAt), argsAround(tokenAt))) continue;
+        if (posixShell && closesPlainSedSubstitution(command, tokenAt, token)) continue;
         if (token.rfind("//", 0) == 0) {
             // After a colon it is the tail of a URL (https://…).
             const size_t at = tokenAt;
@@ -983,6 +1051,8 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             const std::string host =
                 from == std::string::npos ? "" : token.substr(from, token.find_first_of("\\/", from) - from);
             if (host.find_first_of(kRegexSyntax) != std::string::npos) continue;
+            // sed's s/x/\n/ or s/x/\1/: a one-letter name with nothing after it is an escape.
+            if (host.size() == 1 && from + 1 == token.size()) continue;
         }
         if (token == "/") {
             // The root only as a standalone word (find / …), not a regex

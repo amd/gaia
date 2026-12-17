@@ -220,10 +220,37 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
         EXPECT_EQ(ws.checkCommand(code, true), "") << code;
         EXPECT_EQ(ws.checkCommand(code, false), "") << code;
     }
+    // A sed or awk replacement (a newline, a backreference, an empty one) names no host either.
+    for (const char* code : {"sed 's/<row /\\n<row /g' x.xml > rows.txt",
+                             "sed -e \"s/<c /\\n<c /g\" -e \"s/<[^>]*>//g\" x.xml",
+                             "grep E x.log | sed 's/^\\([0-9-]* [0-9:,]*\\).*- /\\1 /' | sort",
+                             "cut -c31-110 x.log | sed 's/2005[^ ]* //g' | sort",
+                             "sed -i 's/, /,/g' x.csv",
+                             "awk '{ gsub(/&amp;/, \"\\\\&\", t); print t }' x.xml"}) {
+        EXPECT_EQ(ws.checkCommand(code, true), "") << code;
+    }
+    EXPECT_NE(ws.checkCommand("cat //server/share/x", true), "") << "a share as a whole argument still is one";
+    // A file a sed script reads or writes is still judged.
+    const std::string outside = (d.other / "x.txt").generic_string();
+    EXPECT_NE(ws.checkCommand("sed 's/a/b/w " + outside + "' f.txt", true), "");
+    EXPECT_NE(ws.checkCommand("sed -n '1r " + outside + "' f.txt", true), "");
+    EXPECT_NE(ws.checkCommand("sed 's/a/b/' " + outside, true), "") << "a file after the script";
+    // Text inside the script can't vouch for the file after it, and `e` runs a command.
+    for (const std::string& code : {"sed 's/a\\|sed b/X/' " + outside, "sed 's/a/&sed /' " + outside,
+                                    "sed 's/a/b/;sed x/eye' " + outside, "sed '1e cat " + outside + "' f.txt"}) {
+        EXPECT_NE(ws.checkCommand(code, true), "") << code;
+    }
 #ifdef _WIN32
     // Git Bash spells a drive as /c/.
     EXPECT_NE(ws.checkCommand("cat /c/Users/Public/x.txt"), "");
     EXPECT_NE(ws.checkCommand("cat /cygdrive/c/Users/Public/x.txt"), "");
+    // A drive root or a one-letter host is a flag only where it closes a plain sed substitution.
+    for (const char* code : {"ls /g", "ls //g", "sh -c 'ls /g'", "sh -c 'ls //g'", "xargs sed 's/x //g'",
+                             "sed '1e ls /g' f.txt", "sed 's/a/ls /e' f.txt", "sed -n 'r //g' f.txt",
+                             "sed 's/a/b/w //g' f.txt", "sed \"s/$(ls) //g\" f.txt", "sed -f 's/x //g' f.txt",
+                             "sed -e 's/a/b/' 's/x //g'", "sed 's/x //g'e f.txt"}) {
+        EXPECT_NE(ws.checkCommand(code, true), "") << code;
+    }
 #else
     EXPECT_NE(ws.checkCommand("cat /proc/1/environ"), "") << "another program's environment";
     EXPECT_EQ(ws.checkCommand("cat /proc/cpuinfo"), "");
