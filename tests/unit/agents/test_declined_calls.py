@@ -901,3 +901,16 @@ def test_declined_command_ignores_display_title_only():
     assert declined.declined("run_shell_command", _shell(ECHO)) == ECHO
     assert declined.declined("run_shell_command", dict(args, command="pwd")) is None
     assert args["description"] == "Checking the output"
+
+
+@pytest.mark.parametrize("script", [{"code": "print(1)"}, {"path": "report.py"}])
+def test_declined_python_ignores_display_title_only(script):
+    declined = DeclinedCalls()
+    args = dict(script, description="Checking the output")
+    declined.record("run_python", args)
+
+    assert declined.declined("run_python", dict(args, description="Retry")) is not None
+    assert declined.declined("run_python", script) is not None
+    assert declined.declined("run_python", dict(script, args="--verbose")) is None
+    assert declined.pop_exact("run_python", script) is not None
+    assert declined.declined("run_python", args) is None
