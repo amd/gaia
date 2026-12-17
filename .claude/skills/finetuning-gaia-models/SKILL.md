@@ -58,10 +58,15 @@ other.
 4. Convert with `record/traj_to_sft.py`, merge and screen with `record/screen_rows.py`,
    verify with `record/check_template.py`. Read what the teacher failed: its misses show
    what even a strong model gets wrong, and only passed turns are kept.
-5. Train with `train/pod_train.sh NAME rows.jsonl --epochs 1`. Confirm no pod is left.
-6. Evaluate base and adapter with `evaluate/eval_queue.sh` and `evaluate/ape_queue.sh`,
+5. **Read the traces before paying for training.** Count the rows whose latest tool
+   result is an error, a refusal or a timeout, per category, and read a few whole traces
+   end to end. A large share of one error is the harness or the setup, not the task:
+   fix that and record again. The first run skipped this and trained on 500 rows shaped
+   by a harness fault.
+6. Train with `train/pod_train.sh NAME rows.jsonl --epochs 1`. Confirm no pod is left.
+7. Evaluate base and adapter with `evaluate/eval_queue.sh` and `evaluate/ape_queue.sh`,
    under the lock, on the same build the data was recorded on.
-7. Read the traces, not only the totals (next section). Then decide what the next data
+8. Read the result's traces, not only the totals (next section). Then decide what the next data
    set needs.
 
 ## Reading a result
