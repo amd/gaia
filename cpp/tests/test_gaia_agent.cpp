@@ -6760,26 +6760,141 @@ TEST(GaiaAgentPreApproval, AFolderOutsideIsStillAskedForAndNeverGranted) {
     EXPECT_EQ(asked, 0);
 }
 
-TEST(GaiaAgentPreApproval, AShellCommandThatChangesThingsIsRefusedNotAsked) {
+// The operator who set the switch already said yes: a command that changes things runs, unasked.
+TEST(GaiaAgentPreApproval, AShellCommandThatChangesThingsRunsWithoutAsking) {
     Workdir w;
     bench::MockLlmServer mock;
-    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    GaiaAgent::Options o = optionsFor(w);
+    o.shell = std::make_shared<ShellSession>(w.path.u8string(), BashTools::detectShell());
+    GaiaAgent agent(cfgFor(mock), o);
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, 0) << r.dump();
+    EXPECT_EQ(r.value("exit_code", -1), 0) << r.dump();
+    EXPECT_EQ(r.dump().find("safe to run unattended"), std::string::npos) << r.dump();
+    EXPECT_TRUE(fs::is_directory(w.path / "made")) << r.dump();
+}
+
+// A command GAIA can't read (an interpreter, a script) is covered by the same yes.
+TEST(GaiaAgentPreApproval, ACommandGaiaCannotCheckRunsWithoutAsking) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.shell = std::make_shared<ShellSession>(w.path.u8string(), BashTools::detectShell());
+    GaiaAgent agent(cfgFor(mock), o);
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    // Without bash every command that changes something is unchecked.
+    std::ofstream(w.path / "make.sh") << "mkdir inner\n";
+    const std::string command = BashTools::detectShell().empty() ? "mkdir inner" : ". ./make.sh";
+    ASSERT_FALSE(agent.shellApprovalNote(command).empty()) << "the test needs a command GAIA can't check";
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+    EXPECT_EQ(asked, 0) << r.dump();
+    EXPECT_EQ(r.value("exit_code", -1), 0) << r.dump();
+    EXPECT_TRUE(fs::is_directory(w.path / "inner")) << r.dump();
+}
+
+// A headless run refuses a command GAIA can't check until the operator's own switch says yes.
+TEST(GaiaAgentPreApproval, AHeadlessRunRunsACommandGaiaCannotCheckOnceTheOperatorSaidYes) {
+    for (const bool operatorApproved : {false, true}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        GaiaAgent::Options o = optionsFor(w);
+        o.shell = std::make_shared<ShellSession>(w.path.u8string(), BashTools::detectShell());
+        o.unattended = true;
+        o.operatorApproved = operatorApproved;
+        GaiaAgent agent(cfgFor(mock), o);
+        // As -p answers: yes with --dangerously-skip-permissions, nobody without.
+        agent.toolRegistry().setConfirmCallback([operatorApproved](const std::string&, const json&) {
+            return operatorApproved ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::UNATTENDED;
+        });
+        std::ofstream(w.path / "make.sh") << "mkdir inner\n";
+        const std::string command = BashTools::detectShell().empty() ? "mkdir inner" : ". ./make.sh";
+        ASSERT_FALSE(agent.shellApprovalNote(command).empty()) << "the test needs a command GAIA can't check";
+        const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+        EXPECT_EQ(fs::is_directory(w.path / "inner"), operatorApproved) << r.dump();
+        EXPECT_EQ(r.dump().find("needs a person's approval") == std::string::npos, operatorApproved) << r.dump();
+    }
+}
+
+// What no approval lifts stays refused: a credential file, and a folder outside the allowed ones.
+TEST(GaiaAgentPreApproval, AShellCommandStillStopsAtTheHardBlocks) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.shell = std::make_shared<ShellSession>(w.path.u8string(), BashTools::detectShell());
+    GaiaAgent agent(cfgFor(mock), o);
     int asked = 0;
     agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
         ++asked;
         return ToolConfirmResult::ALLOW_ONCE;
     });
     agent.setPreApproval([] { return true; });
-    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
-    EXPECT_EQ(asked, 0) << r.dump();
+    std::ofstream(w.path / ".env") << "TOKEN=hard-block-4471\n";
+
+    json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "cat .env"}});
     EXPECT_EQ(r.value("status", ""), "error") << r.dump();
     EXPECT_EQ(r.value("executed", true), false) << r.dump();
-    const std::string why = r.value("error", "");
-    EXPECT_NE(why.find("Nobody said no"), std::string::npos) << why;
-    EXPECT_NE(why.find("file_write"), std::string::npos) << why;
-    EXPECT_EQ(why.find("GAIA_AUTO_APPROVE_TOOLS"), std::string::npos) << "the model is told the route, not the switch";
+    EXPECT_EQ(r.dump().find("hard-block-4471"), std::string::npos) << r.dump();
+
+    const fs::path outside = elsewhere.path / "made";
+    r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir " + outside.generic_u8string()}});
+    EXPECT_TRUE(r.contains("error")) << r.dump();
+    EXPECT_FALSE(fs::exists(outside)) << r.dump();
+    EXPECT_EQ(asked, 0);
+}
+
+// A person's no outlasts the switch: the same command is not run once pre-approval answers.
+TEST(GaiaAgentPreApproval, ACommandThePersonDeclinedStaysDeclined) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.shell = std::make_shared<ShellSession>(w.path.u8string(), BashTools::detectShell());
+    GaiaAgent agent(cfgFor(mock), o);
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    bool preApproved = false;
+    agent.setPreApproval([&preApproved] { return preApproved; });
+    json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, 1) << "without the switch a person is asked: " << r.dump();
+    EXPECT_EQ(r.value("status", ""), "denied") << r.dump();
+
+    preApproved = true;
+    r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, 1) << r.dump();
+    EXPECT_TRUE(r.value("already_declined", false)) << r.dump();
     EXPECT_FALSE(fs::exists(w.path / "made"));
-    EXPECT_FALSE(fs::exists(fs::current_path() / "made"));
+}
+
+// Never set, the shell asks as it always did.
+TEST(GaiaAgentPreApproval, WithoutItAShellCommandStillAsks) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.shell = std::make_shared<ShellSession>(w.path.u8string(), BashTools::detectShell());
+    GaiaAgent agent(cfgFor(mock), o);
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, 1) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "denied") << r.dump();
+    EXPECT_FALSE(fs::exists(w.path / "made"));
 }
 
 #ifndef _WIN32
