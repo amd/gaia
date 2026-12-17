@@ -697,6 +697,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Documents, files and history › Ask about a document › Adding documents in the Document library",
+        "Open **Documents** in the sidebar. Drop files on the dashed box, click it to\npick files, or use **Browse files** inside it; hover over the box for the\nformats it takes. Pick where they go in **Add documents to** first.\n\nTo add by path, type or paste a file or folder into **Add a file or folder by\npath** and press **Add**. A folder adds only the files directly inside it unless\nyou tick **Include subfolders**.\n\nThe list shows the open chat's documents first, under **In this chat**, then the\nrest under **Other documents**. Each row has the name, then its size, when it\nwas added and which other chats use it. Hover over a row, or move to it with\nthe keyboard, for its buttons: open its folder, add it to the chat, or remove\nit. A long name keeps its end, so the file type stays readable.",
+    ),
+    (
+        "agent_ui",
         "Documents, files and history › Ask about a document › Limits, indexing progress and links to pages",
         'A chat searches at most 100 documents, or 10,000 passages (about nine long\nbooks), at once. Attach more and the bar above the chat says so, naming the\nlimit the chat reached: the document count, or the passages a few long\ndocuments fill. The first ones attached are searched, and asking about any\nother attached file by name loads it for that question.\n\nWhile a large document indexes, its row in the library shows how far it has\ngot: "Reading page 37 of 229" for a PDF, then "Embedding 412 of 1,180", each\nwith a percent. Formats without a page count show a moving bar and the count\nso far.\n\nWhen an answer names a document from your library, the name is a link that\nopens the document. For a PDF, each page it cites ("pages 175 and 205",\n"الصفحتان 6–7") opens that page; other formats open at the start. In the\ndesktop app they open in your web browser.\nWhen two documents share a name, each link shows the folder that tells them\napart (`2023/report.pdf`), and a bare shared name stays plain text rather than\nopening the wrong one.',
     ),

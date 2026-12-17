@@ -1388,6 +1388,23 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Documents, files and history \342\200\272 Ask about a document \342\200\272 Adding documents in the Document library",
+     "Open **Documents** in the sidebar. Drop files on the dashed box, click it to\n"
+         "pick files, or use **Browse files** inside it; hover over the box for the\n"
+         "formats it takes. Pick where they go in **Add documents to** first.\n"
+         "\n"
+         "To add by path, type or paste a file or folder into **Add a file or folder by\n"
+         "path** and press **Add**. A folder adds only the files directly inside it unless\n"
+         "you tick **Include subfolders**.\n"
+         "\n"
+         "The list shows the open chat's documents first, under **In this chat**, then the\n"
+         "rest under **Other documents**. Each row has the name, then its size, when it\n"
+         "was added and which other chats use it. Hover over a row, or move to it with\n"
+         "the keyboard, for its buttons: open its folder, add it to the chat, or remove\n"
+         "it. A long name keeps its end, so the file type stays readable.",
+     "",
+     ""},
+    {"agent_ui",
      "Documents, files and history \342\200\272 Ask about a document \342\200\272 Limits, indexing progress and links to pages",
      "A chat searches at most 100 documents, or 10,000 passages (about nine long\n"
          "books), at once. Attach more and the bar above the chat says so, naming the\n"
