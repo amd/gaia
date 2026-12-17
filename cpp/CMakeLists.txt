@@ -544,6 +544,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
+        agents/gaiacpp/daemon_watch.cpp
         agents/gaiacpp/gaia_setup.cpp
         agents/gaiacpp/result_schema.cpp
         agents/gaiacpp/embedded_skills.cpp

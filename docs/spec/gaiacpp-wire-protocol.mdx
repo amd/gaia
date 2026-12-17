@@ -197,7 +197,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | Route | What it does |
 |---|---|
 | `GET /health` | `{"status": "ok", "service": "gaia-agent-gaia", "active_runs": 0}`; `active_runs` counts turns running or waiting on an answer. No token |
-| `GET /version`, `GET /v1/gaia/version` | `apiVersion` (`2.27`), the agent version, `capabilities` (with `one_shot_fields`, and `turns_complete: true`) and `harness_settings`: `memory`, `web`, `skills`, `documents`, `vision`, `max_helpers`, `ctx_size`. No token |
+| `GET /version`, `GET /v1/gaia/version` | `apiVersion` (`2.27`), the agent version, `capabilities` (with `one_shot_fields`, `turns_complete: true` and `end_session: true`) and `harness_settings`: `memory`, `web`, `skills`, `documents`, `vision`, `max_helpers`, `ctx_size`. No token |
 | `GET /v1/gaia/init` | Whether the model server answers and the model is there: 200 when ready, 503 with a `hint` otherwise |
 | `POST /v1/gaia/query` | Runs a turn; the reply is an SSE stream (below) |
 | `POST /v1/gaia/query/{run_id}/cancel` | Stops the run. An id not seen yet is remembered, so a cancel that races the query still lands |
@@ -208,6 +208,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `POST /v1/gaia/sessions/{id}/internet` | `internet_off`: the chat's internet switch |
 | `GET`, `DELETE /v1/gaia/sessions/{id}/grants` | The chat's "always" answers; `DELETE ?key=` removes one |
 | `GET /v1/gaia/sessions/{id}/tools` | The chat's tools |
+| `DELETE /v1/gaia/sessions/{id}` | Forgets the chat, freeing its memory and stopping its MCP servers. 404 unknown, 409 while it is answering |
 | `GET`, `POST /v1/gaia/memory`; `PUT`, `DELETE /v1/gaia/memory/{id}` | The shared memory store. See [the memory routes](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui) |
 | `GET /v1/gaia/skills` | Installed skills |
 | `POST /v1/gaia/events` | Experimental. `session_id`, `source`, `payload`: hands a chat's agent an event. 200 `{"session_id", "queued": true, "delivery"}`, where `delivery` is `running` (the running turn takes it at its next step) or `next_turn`; 404 for an unknown chat or one whose first turn hasn't built its agent, 409 with 64 waiting. Never starts a turn. Posting counts as using the chat: of the 256 idle chats kept, the ones with events waiting are forgotten last. See §5.7 of the flagship contract |

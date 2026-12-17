@@ -1219,9 +1219,10 @@ constexpr SectionEntry kSections[] = {
          "of view, and the chat says why.\n"
          "\n"
          "This is on by default. Turn it off under Settings \342\200\272 Memory (**Summarize long\n"
-         "chats**). It runs in every mode, Light included, except when the history budget is\n"
-         "under 4K tokens (a context window under about 28K, since GAIA's own instructions\n"
-         "take part of it), where the oldest turns drop as before.\n"
+         "chats**). It runs in every mode, Light included, except in a context window too\n"
+         "small for it, since GAIA's own instructions take part of the window: under about\n"
+         "20K tokens with the Fast and light agent, or about 28K with Full-featured. There the\n"
+         "oldest turns drop as before.\n"
          "A smaller context window, including one you set, makes it fold sooner.",
      "",
      "settings.memory"},
@@ -3497,6 +3498,11 @@ constexpr SectionEntry kSections[] = {
          "window counts as on screen, and so does GAIA open in a browser tab or in\n"
          "`gaia-cli`: those keep their models for as long as they run. A scheduled run or\n"
          "a phone on mobile access counts as a request, so it restarts the wait.\n"
+         "\n"
+         "The models that speak, transcribe, and make pictures or sounds are freed sooner:\n"
+         "each one unloads after 5 minutes without use, even with the window open. The next\n"
+         "time you use one, it takes a few seconds longer while it loads. No setting turns\n"
+         "this off; the settings above are for the chat model and the server.\n"
          "\n"
          "None of this applies to a Lemonade Server you run yourself and point GAIA at\n"
          "with `LEMONADE_BASE_URL`: GAIA never unloads its models or stops it.",

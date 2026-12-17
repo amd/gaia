@@ -18,6 +18,7 @@ from gaia.messaging.discord import state
 
 EPOCH_MS = 1420070400000
 _SEQUENCE = itertools.count()
+_MADE = []
 
 
 def snowflake(at: float) -> str:
@@ -130,7 +131,11 @@ DM = "555"
 @pytest.fixture(autouse=True)
 def gaia_home(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_CONFIG_DIR", str(tmp_path))
-    return tmp_path
+    yield tmp_path
+    # An unanswered approval's timer would fire minutes later, into the real home.
+    while _MADE:
+        for pending in _MADE.pop()._pending.values():
+            pending.timer.cancel()
 
 
 class Clock:
@@ -158,6 +163,7 @@ def make(paired=True, **kwargs):
         hostname="desk",
         **kwargs,
     )
+    _MADE.append(adapter)
     adapter.start_agent()
     return adapter, clock
 

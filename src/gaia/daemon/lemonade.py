@@ -15,7 +15,8 @@ The daemon owns every instance of GAIA's own server, whoever started it. One
 that ``gaia init`` or ``gaia lemonade embedded start`` brought up is claimed the
 first time the daemon finds it healthy, and stops with the daemon. One a
 crashed daemon left behind is adopted while it still answers on the right
-version, and reaped otherwise. Nothing is signalled until
+version, and reaped otherwise; normally there is none, because the OS ends the
+server with the daemon (:mod:`gaia.utils.end_with_me`). Nothing is signalled until
 :meth:`~gaia.llm.lemonade_embedded.EmbeddedLemonade.stop` has confirmed the pid
 is GAIA's lemond, so a user's Lemonade or a recycled pid is never touched.
 
@@ -25,6 +26,7 @@ whoever started it.
 """
 
 import os
+import subprocess
 import threading
 from dataclasses import asdict, dataclass
 from typing import Callable, Optional, Tuple
@@ -61,6 +63,17 @@ class EnsuredLemonade:
 
 
 @dataclass(frozen=True)
+class LoadedModel:
+    """One model in GAIA's server. ``kind`` is Lemonade's, e.g. ``image``."""
+
+    name: str
+    kind: str
+    last_use: str
+    busy: bool = False
+    pinned: bool = False
+
+
+@dataclass(frozen=True)
 class LemonadeActivity:
     """What GAIA's server is doing right now, from its ``/health``.
 
@@ -73,6 +86,7 @@ class LemonadeActivity:
     busy: bool
     marker: Tuple
     detail: str = ""
+    models: Tuple[LoadedModel, ...] = ()
 
 
 def activity_from_health(health: dict) -> LemonadeActivity:
@@ -93,6 +107,16 @@ def activity_from_health(health: dict) -> LemonadeActivity:
         busy=bool(busy),
         marker=marker,
         detail=f"serving {', '.join(busy)}" if busy else "",
+        models=tuple(
+            LoadedModel(
+                name=str(m.get("model_name")),
+                kind=str(m.get("type")),
+                last_use=str(m.get("last_use")),
+                busy=bool(m.get("is_busy") or m.get("is_streaming")),
+                pinned=bool(m.get("pinned")),
+            )
+            for m in models
+        ),
     )
 
 
@@ -181,6 +205,8 @@ class EmbeddedLemonadeOwner:
             owner. Defaults to the current process.
         owner_alive: Whether a recorded owner ``(pid, start time)`` still runs.
             Injected so tests can stage a crashed daemon.
+        tie: Has the OS end the server's process when this one ends, so a
+            killed daemon does not leave a loaded model behind.
     """
 
     def __init__(
@@ -189,8 +215,11 @@ class EmbeddedLemonadeOwner:
         owner_pid: Optional[int] = None,
         owner_alive: Optional[Callable[[int, Optional[float]], bool]] = None,
         restore_keys: Callable[[], None] = lambda: None,
+        tie: Callable[[int], None] = lambda pid: None,
     ):
         self._factory = factory
+        self._tie = tie
+        self._tie_refused: Optional[int] = None  # said once per server, not per request
         self._restore_keys = restore_keys
         self._lock = threading.Lock()
         self._owner_pid = owner_pid if owner_pid is not None else os.getpid()
@@ -227,10 +256,31 @@ class EmbeddedLemonadeOwner:
         for what is raised.
         """
         ensured = self._ensure_running()
+        self._tie_to_daemon(ensured.pid)
         if ensured.started:
             # Outside the lock: the replay finds the server through this daemon.
             self._restore_keys()
         return ensured
+
+    def _tie_to_daemon(self, pid: Optional[int]) -> None:
+        """Have the server end with this daemon; a failure is logged, as it still serves."""
+        import psutil
+
+        if pid is None:
+            return
+        try:
+            self._tie(pid)
+        except (OSError, subprocess.SubprocessError, psutil.Error) as e:
+            if pid == self._tie_refused:
+                return
+            self._tie_refused = pid
+            logger.warning(
+                "daemon: could not tie embedded Lemonade (pid %s) to this daemon: "
+                "%s. If the daemon is killed, the server keeps running until GAIA "
+                "starts again or `gaia daemon stop` is run.",
+                pid,
+                e,
+            )
 
     def _ensure_running(self) -> EnsuredLemonade:
         """Return the running embedded server, starting it if it is stopped.
@@ -475,6 +525,23 @@ class EmbeddedLemonadeOwner:
         if self.configured_url() or not still_wanted():
             return False
         return self._factory().unload_models()
+
+    def unload_model(self, name: str, still_wanted: Callable[[], bool]) -> bool:
+        """Unload one model from GAIA's own server; the others stay.
+
+        Args:
+            name: The model, as ``/health`` names it.
+            still_wanted: Checked last, so a request that just landed wins.
+
+        Returns:
+            True if this call unloaded it.
+
+        Raises:
+            EmbeddedLemonadeError: The server refused the unload.
+        """
+        if self.configured_url() or not still_wanted():
+            return False
+        return self._factory().unload_models(name)
 
     def stop(
         self,

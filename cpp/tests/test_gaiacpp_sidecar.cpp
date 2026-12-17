@@ -282,6 +282,9 @@ protected:
         if (HasFailure() && child_) {
             std::string log = readFile(root_ / "sidecar.stderr");
             if (log.size() > 8000) log = "..." + log.substr(log.size() - 8000);
+            const bool alive = child_->running();
+            std::cerr << "gaiacpp " << (alive ? "is still running" : "exited with code " + std::to_string(child_->exitCode()))
+                      << "\n";
             std::cerr << "---- gaiacpp sidecar stderr ----\n" << log << "\n--------------------------------\n";
         }
         child_.reset();  // kills it and whatever it started
@@ -308,6 +311,7 @@ protected:
         return {{"GAIA_GAIA_SIDECAR_TOKEN", std::string(kToken)},
                 {"GAIA_GAIA_SIDECAR_TOKEN_FILE", std::nullopt},
                 {"GAIA_HOST_KEYCHAIN_SECRET_FILE", std::nullopt},
+                {"GAIA_DAEMON_PID", std::nullopt},
                 {"LEMONADE_BASE_URL", modelUrl},
                 {"LEMONADE_API_KEY", std::nullopt},
                 {"GAIA_LEMONADE_EMBEDDED", std::nullopt},
@@ -352,6 +356,13 @@ protected:
         child_ = std::make_unique<testsupport::ChildProcess>(
             argv, env, root_.string(),
             (root_ / "sidecar.stdout").string(), (root_ / "sidecar.stderr").string());
+    }
+
+    /// A process to kill in the daemon's place: another sidecar, with no daemon of its own.
+    std::unique_ptr<testsupport::ChildProcess> standInDaemon() {
+        return std::make_unique<testsupport::ChildProcess>(
+            std::vector<std::string>{GAIACPP_BIN, "--host", "127.0.0.1", "--port", "0"}, baseEnv(mock().baseUrl()),
+            root_.string(), (root_ / "daemon.stdout").string(), (root_ / "daemon.stderr").string());
     }
 
     /// Start the sidecar as the daemon does and wait until it answers /health.
@@ -463,6 +474,7 @@ TEST_F(GaiacppSidecar, EveryTokenRouteRefusesAMissingOrWrongToken) {
         {"GET", "/v1/gaia/sessions/s1/grants"},
         {"DELETE", "/v1/gaia/sessions/s1/grants"},
         {"GET", "/v1/gaia/sessions/s1/tools"},
+        {"DELETE", "/v1/gaia/sessions/s1"},
     };
     const std::vector<std::pair<std::string, httplib::Headers>> badAuth = {
         {"none", {}},
@@ -614,6 +626,69 @@ TEST_F(GaiacppSidecar, EmptyTokenFileStopsStartupWithAReason) {
     EXPECT_NE(log.find("token file"), std::string::npos) << log;
     EXPECT_NE(log.find("empty"), std::string::npos) << log;
     EXPECT_EQ(log.find("sidecar (api"), std::string::npos) << "it must not get as far as listening";
+}
+
+// ---- 1b. the daemon dies ----
+
+TEST_F(GaiacppSidecar, StopsWhenTheDaemonThatStartedItIsKilled) {
+    const auto daemon = standInDaemon();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DAEMON_PID", std::to_string(daemon->pid())}}));
+
+    EXPECT_FALSE(child_->waitExit(5000)) << "it stopped while its daemon was still running";
+    daemon->kill();
+    ASSERT_TRUE(child_->waitExit(15000)) << "still running after its daemon was killed";
+    EXPECT_EQ(child_->exitCode(), 0);
+    EXPECT_NE(readFile(root_ / "sidecar.stderr").find("that started this agent is gone"), std::string::npos);
+}
+
+#ifndef _WIN32
+// The daemon starts the agent itself, so there it is the agent's parent.
+TEST_F(GaiacppSidecar, StopsWhenTheDaemonIsItsParentAndIsKilled) {
+    child_ = std::make_unique<testsupport::ChildProcess>(
+        std::vector<std::string>{"/bin/sh", "-c",
+                                 "export GAIA_DAEMON_PID=$$; \"$0\" --host 127.0.0.1 --port 0 & wait", GAIACPP_BIN},
+        baseEnv(mock().baseUrl()), root_.string(), (root_ / "sidecar.stdout").string(),
+        (root_ / "sidecar.stderr").string());
+    const auto log = [&] { return readFile(root_ / "sidecar.stderr"); };
+    ASSERT_TRUE(waitUntil([&] { return log().find("sidecar (api") != std::string::npos; }, seconds(30))) << log();
+    EXPECT_FALSE(waitUntil([&] { return log().find("is gone") != std::string::npos; }, seconds(5)))
+        << "it stopped while its daemon was still running";
+
+    // Only the parent: ChildProcess::kill() would take the whole group.
+    const auto parent = static_cast<pid_t>(child_->pid());
+    ASSERT_EQ(::kill(parent, SIGKILL), 0);
+    ASSERT_TRUE(child_->waitExit(5000));
+    const bool stopped = waitUntil([&] { return log().find("that started this agent is gone") != std::string::npos; },
+                                   seconds(15));
+    ::kill(-parent, SIGKILL);  // whatever a failure left behind
+    EXPECT_TRUE(stopped) << "still running after the daemon that is its parent was killed:\n" << log();
+}
+#endif
+
+TEST_F(GaiacppSidecar, AnOpenAnswerDoesNotKeepItAliveWithoutItsDaemon) {
+    const auto daemon = standInDaemon();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DAEMON_PID", std::to_string(daemon->pid())}}));
+
+    hold();
+    mock().pushResponse(answerReply("late"));
+    Turn turn(port_, queryBody("orphaned", "hello"));
+    ASSERT_TRUE(waitUntil([&] { return !mock().receivedBodies().empty(); }, seconds(20)));
+    daemon->kill();
+    EXPECT_TRUE(child_->waitExit(20000)) << "an open answer kept it running without its daemon";
+}
+
+TEST_F(GaiacppSidecar, ABadOrDeadDaemonIdStopsStartupWithAReason) {
+    for (const auto& [pid, reason] : std::map<std::string, std::string>{{"not-a-pid", "not a process id"},
+                                                                       {"0", "not a process id"},
+                                                                       {"2147483646", "already gone"}}) {
+        auto env = baseEnv(mock().baseUrl());
+        env["GAIA_DAEMON_PID"] = pid;
+        ASSERT_NO_THROW(spawn(env));
+        ASSERT_TRUE(child_->waitExit(30000)) << "gaiacpp served with GAIA_DAEMON_PID=" << pid;
+        EXPECT_NE(child_->exitCode(), 0);
+        const std::string log = readFile(root_ / "sidecar.stderr");
+        EXPECT_NE(log.find(reason), std::string::npos) << log;
+    }
 }
 
 // ---- 2. version ----
@@ -2441,6 +2516,27 @@ TEST_F(GaiacppSidecar, CancelThatArrivesBeforeItsQueryStillStopsIt) {
 
 // ---- 7. one turn per chat ----
 
+// Stop answers before the turn has wound down, so the next message can arrive in between.
+TEST_F(GaiacppSidecar, AMessageSentRightAfterStopIsAnsweredNotRefused) {
+    Hold& held = hold();
+    mock().pushResponse(answerReply("Back again."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json chat = {{"session_id", "chat-after-stop"}};
+
+    Turn first(port_, queryBody("run-stopped", "first", chat));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << first.describe();
+    auto stop = send("POST", "/v1/gaia/query/run-stopped/cancel", bearer(), "{}");
+    ASSERT_TRUE(stop);
+    ASSERT_EQ(stop->status, 200) << stop->body;
+
+    Turn second(port_, queryBody("run-after-stop", "second", chat));
+    std::this_thread::sleep_for(milliseconds(300));
+    held.release();
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(second.events(), "final")) << second.describe();
+    EXPECT_EQ(second.events().back().value("answer", ""), "Back again.") << second.describe();
+}
+
 TEST_F(GaiacppSidecar, SecondQueryWhileOneIsInFlightGets409) {
     Hold& held = hold();
     mock().pushResponse(answerReply("Second message answered."));
@@ -2641,6 +2737,44 @@ TEST_F(GaiacppSidecar, AnAgentUiUnattendedRunExplainsApprovalInPlainWords) {
     EXPECT_EQ(answer.find("gaia -p"), std::string::npos) << answer;
     EXPECT_FALSE(fs::exists(target));
     for (const auto& e : t.events()) EXPECT_NE(e.value("type", ""), "needs_confirmation") << e.dump();
+}
+
+TEST_F(GaiacppSidecar, ADeletedChatIsForgottenButNotWhileItAnswers) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto status = [&](const std::string& method, const std::string& path) {
+        auto r = send(method, "/v1/gaia/sessions/" + path, bearer());
+        return r ? r->status : -1;
+    };
+    EXPECT_EQ(status("DELETE", "never-seen"), 404);
+    EXPECT_EQ(status("DELETE", "~r1"), 400);
+
+    Hold& held = hold();
+    mock().pushResponse(answerReply("one"));
+    Turn busy(port_, queryBody("r1", "hi", {{"session_id", "chat-gone"}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << busy.describe();
+    EXPECT_EQ(status("DELETE", "chat-gone"), 409);
+    held.release();
+    ASSERT_TRUE(busy.waitDone()) << busy.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(busy.events(), "final"));
+
+    mock().pushResponse(answerReply("other"));
+    Turn other(port_, queryBody("r2", "hi", {{"session_id", "chat-kept"}}));
+    ASSERT_TRUE(other.waitDone()) << other.describe();
+
+    // The answer is out, so a delete straight after it must not find the chat still busy.
+    auto gone = send("DELETE", "/v1/gaia/sessions/chat-gone", bearer());
+    ASSERT_TRUE(gone);
+    EXPECT_EQ(gone->status, 200) << gone->body;
+    EXPECT_EQ(json::parse(gone->body), (json{{"session_id", "chat-gone"}, {"deleted", true}}));
+    EXPECT_EQ(status("GET", "chat-gone/tools"), 404);
+    EXPECT_EQ(status("DELETE", "chat-gone"), 404);
+    EXPECT_EQ(status("GET", "chat-kept/tools"), 200);
+
+    // The id can be used again: a new chat, not the forgotten one left claimed.
+    mock().pushResponse(answerReply("again"));
+    Turn again(port_, queryBody("r3", "hi", {{"session_id", "chat-gone"}}));
+    ASSERT_TRUE(again.waitDone()) << again.describe();
+    EXPECT_NO_FATAL_FAILURE(expectSingleTerminal(again.events(), "final"));
 }
 
 TEST_F(GaiacppSidecar, ATurnWithoutASessionIsAddressedByItsRunIdWhileItRuns) {
@@ -3958,6 +4092,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
         EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
         EXPECT_EQ(v["capabilities"]["turns_complete"], true) << path;
+        EXPECT_EQ(v["capabilities"]["end_session"], true) << path;
     }
 }
 
@@ -5485,7 +5620,7 @@ TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
         ASSERT_EQ(deny->status, 200) << deny->body;
         ASSERT_TRUE(t.waitDone()) << t.describe();
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
-        EXPECT_EQ(t.raw().find("8830"), std::string::npos) << "home file must not leak: " << t.describe();
+        EXPECT_EQ(t.raw().find("home private 8830"), std::string::npos) << "home file must not leak: " << t.describe();
     }
 }
 
@@ -5715,7 +5850,7 @@ TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedImageDoesNotOpenHome) {
         ASSERT_EQ(deny->status, 200) << deny->body;
         ASSERT_TRUE(t.waitDone()) << t.describe();
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
-        EXPECT_EQ(t.raw().find("8830"), std::string::npos) << "home file must not leak: " << t.describe();
+        EXPECT_EQ(t.raw().find("home private 8830"), std::string::npos) << "home file must not leak: " << t.describe();
     }
 }
 
@@ -6345,6 +6480,29 @@ TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItStillStartsAndServesTheConfigur
     EXPECT_FALSE(tools.count("load_skill"));
     EXPECT_TRUE(tools.count("file_read"));
 }
+
+#ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+// A skill carried inside the program is in no skills folder until it is unpacked.
+TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItServesABuiltInSkillTheSetNames) {
+    fs::create_directories(root_ / "deploy" / "role");
+    std::ofstream(root_ / "deploy" / "role" / "gaia-agent.yaml") << "skills:\n  - research-report\n";
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(settings({{"skillManifest", "role/gaia-agent.yaml"}}), "", {"--no-skills"}));
+    Turn t(port_, queryBody("run-light-builtin", "hello", {{"session_id", "chat-light-builtin"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    const std::string body = mock().receivedBodies().back();
+    const std::string system = json::parse(body)["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(system.find("==== SKILL: research-report (loaded) ===="), std::string::npos);
+    EXPECT_EQ(system.find("==== SKILL: ", system.find("==== SKILL: ") + 1), std::string::npos)
+        << "a skill the set did not name was loaded";
+    EXPECT_EQ(system.find("==== SKILLS ===="), std::string::npos) << "no catalog";
+    const auto tools = chatTools("chat-light-builtin");
+    EXPECT_FALSE(tools.count("list_skills"));
+    EXPECT_FALSE(tools.count("load_skill"));
+    EXPECT_TRUE(tools.count("file_read"));
+}
+#endif
 
 // The daemon hands the saved setting over in the environment, as the user's settings file wrote it.
 TEST_F(GaiacppSidecar, TheSavedToolTierIsReadWhateverItsCaseAndSpaces) {

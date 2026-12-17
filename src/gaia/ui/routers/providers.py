@@ -3326,7 +3326,10 @@ def _memory_view(
         # the pool has left once this model is in it.
         "free_gb": (
             round(
-                min(free.free_gb, max(0.0, capacity.memory_gb - (model_gb or 0.0))), 1
+                min(
+                    free.total_free_gb, max(0.0, capacity.memory_gb - (model_gb or 0.0))
+                ),
+                1,
             )
             if free
             else None

@@ -705,7 +705,8 @@ private:
     // ---- History summaries (AgentConfig::historyCompaction) ----
 
     /// Tokens of history the window leaves once the reply, system prompt and tools
-    /// (`overheadBytes`) have their room.
+    /// (`overheadBytes`) have their room. When that is little, history borrows up to an
+    /// eighth of the window from the reply, never more than is free; 0 when nothing is.
     long historyBudget(const AgentConfig& cfg, int window, size_t overheadBytes) const;
 
     /// Fold the oldest turns of `messages` into a summary once they pass 90% of the
