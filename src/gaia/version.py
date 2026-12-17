@@ -125,6 +125,9 @@ def build_info() -> Dict[str, Optional[str]]:
     except PackageNotFoundError:
         # No package metadata at all: running straight from a checkout.
         recorded, kind = None, "source"
+    if getattr(sys, "frozen", False):
+        # A packaged build carries the build machine's own install record.
+        recorded, kind = None, "release"
     if recorded:
         origin = json.loads(recorded)
         if (origin.get("dir_info") or {}).get("editable"):

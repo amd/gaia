@@ -23,10 +23,19 @@ describe('resolveTypedAnswer', () => {
 describe('questionCardData', () => {
     it('keeps the deadline of a replayed question and ignores one with no id', () => {
         const event = { type: 'needs_input', request_id: 'r1', question: 'Q?', timeout_seconds: 300, expires_at: 2000 } as const;
-        expect(questionCardData('s', event, 1_000_000)?.expiresAt).toBe(2_000_000);
-        expect(questionCardData('s', { ...event, expires_at: undefined }, 1_000_000)?.expiresAt).toBe(1_300_000);
-        expect(questionCardData('s', { ...event, sensitive: true }, 0)?.sensitive).toBe(true);
+        expect(questionCardData('s', event)?.expiresAt).toBe(2_000_000);
+        expect(questionCardData('s', { ...event, sensitive: true })?.sensitive).toBe(true);
         expect(questionCardData('s', { type: 'needs_input' })).toBeNull();
+    });
+
+    it('counts a timeout from when the question first appeared, however often it is read', () => {
+        const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        const event = { type: 'needs_input', request_id: 'timed', question: 'Q?', timeout_seconds: 300 } as const;
+        expect(questionCardData('s', event)?.expiresAt).toBe(1_300_000);
+        now.mockReturnValue(1_200_000);
+        expect(questionCardData('s', event)?.expiresAt).toBe(1_300_000);
+        expect(questionCardData('s', { ...event, request_id: 'next' })?.expiresAt).toBe(1_500_000);
+        now.mockRestore();
     });
 });
 

@@ -296,7 +296,7 @@ saved session carry it, and it changes only at the next fold. Turn it on only
 when the agent keeps its history or the caller hands it the whole chat each turn;
 a caller that already cut the chat would summarize a fragment. A failed or
 timed-out summary call drops turns as before, only once they no longer fit, with a
-`printWarning` and a note to the model that earlier turns are missing. Under 4096
+`printWarning` and a note to the model that earlier turns are missing. Under 2048
 tokens of history room it drops instead. `gaia/history_summary.h` holds the
 summary format, shared with the Python agent, and `envOverride()` reads
 `GAIA_HISTORY_COMPACTION`. `gaiacpp` turns it on unless that variable or

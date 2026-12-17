@@ -45,6 +45,7 @@ enum class Setting : std::size_t {
     ConfirmTimeoutMs,
     GaiacppConfig,
     SidecarTokenFile,
+    DaemonPid,
     HostKeychainSecretFile,
     LemonadeEmbedded,
     LemonadeBaseUrl,

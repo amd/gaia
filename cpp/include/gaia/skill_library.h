@@ -188,6 +188,10 @@ private:
     BodyResolver resolver_;
     Skill loadIntoPrompt(const std::string& name, const Skill& meta);
     std::string learnedBody(const Skill& authored, size_t* applied) const;
+    /// What a skill needs and this agent lacks: its own tools, and built-in ones it names.
+    std::string toolsNotice(const Skill& skill) const;
+
+    const ToolRegistry* registry_ = nullptr;  // owned by the agent that owns this library
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam

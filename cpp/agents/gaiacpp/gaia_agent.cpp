@@ -125,7 +125,7 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
     if (checkSkillConfig(cfg.skillManifest, cfg.skillSet)) {
         if (!skills_) {
             // Skills are off: nothing is listed for the model to pick, only the named set loads.
-            std::vector<SkillRoot> roots = SkillLibrary::defaultRoots();
+            std::vector<SkillRoot> roots = gaiacppSkillRoots(/*configuredSetOnly=*/true);
             for (SkillRoot& root : roots) root.listed = false;
             skills_ = std::make_unique<SkillLibrary>(std::move(roots));
             setSkillLoader(skills_.get());
@@ -570,8 +570,7 @@ void GaiaAgent::registerTools() {
         };
         readStaysInside = [ws, shell](const std::string& command) {
             const bool posix = !BashTools::detectShell().empty();
-            std::string cmd = " " + command + " ";
-            if (!isReadOnlyShellCommand(cmd, posix)) return false;
+            if (!isReadOnlyShellCommand(command, posix)) return false;
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
             const std::shared_ptr<const Workspace> view = ws->forReading();  // a read may also open a loaded skill
             if (posix && !judgeShellCommand(command, session.cwd(), session.environment(), view.get()).inside()) {
@@ -587,11 +586,8 @@ void GaiaAgent::registerTools() {
                                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
                 if (steering.count(upper)) return false;
             }
-            for (const char* q : {" 2>/dev/null ", " >/dev/null ", " 2>nul ", " >nul ", " 2>&1 "}) {
-                for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");
-            }
             std::vector<std::vector<std::string>> segments;
-            if (!splitShellCommand(cmd, posix, segments)) return false;
+            if (!splitShellCommand(dropQuietRedirects(command, posix), posix, segments)) return false;
             return view->readsStayInside(segments, session.cwd(), posix);
         };
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
@@ -1635,12 +1631,7 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
         }
         try {
             const Skill loaded = skills_->activateSkill(cmd->name);
-            std::string note;
-            if (!loaded.isInstructionOnly()) {
-                note = "This skill also ships Python tools (" + json(loaded.toolNames()).dump() +
-                       "), which need the Python GAIA runtime. Follow the instructions with the tools you have.";
-            }
-            *textField = skillCommandMessage(*cmd, true, loaded.directory(), note);
+            *textField = skillCommandMessage(*cmd, true, loaded.directory(), "");
             rebuildSystemPrompt();
         } catch (const std::exception& e) {
             *textField = skillCommandMessage(*cmd, false, "", e.what());

@@ -730,6 +730,25 @@ TEST(RunBudgetCancel, ACancelSeenAtTheSameCheckAsTheBudgetWins) {
     EXPECT_EQ(r["result"], "[Cancelled after 1 step(s)]");
 }
 
+// gaiacpp -p stops itself when an action needs approval; nobody cancelled it.
+TEST(RunBudgetCancel, OnlyAWatchedRunSaysTheUserCancelled) {
+    for (const bool headless : {false, true}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", {{"a", 1}}, 10, 5));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = headless;
+        BudgetAgent agent(cfg);
+        agent.initForTest();
+        const bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
+        agent.setCancelCheck([&] { return mock.requestCount() >= 1; });
+
+        EXPECT_EQ(agent.processQuery("go")["status"], "cancelled");
+        const auto said = console->warnings();
+        ASSERT_EQ(said.size(), 1u) << "headless: " << headless;
+        EXPECT_EQ(said[0], headless ? "Stopped early" : "Cancelled by user");
+    }
+}
+
 TEST(RunBudgetCancel, ABudgetSeenBeforeTheCancelWins) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "nap", json::object()));

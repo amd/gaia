@@ -3899,7 +3899,7 @@ View performance statistics from the most recent model run.
 gaia stats [OPTIONS]
 ```
 
-Exits `0` and says so when no run has recorded stats yet. If the stats cannot be fetched — for example, the LLM server is unreachable — it prints the cause to stderr and exits `1`.
+It only reads what the LLM server recorded: it starts no server and loads no model. Exits `0` and says so when no run has recorded stats yet. If the stats cannot be fetched — for example, the LLM server is unreachable — it prints the cause to stderr and exits `1`.
 
 ---
 
@@ -4047,6 +4047,10 @@ server's memory when GAIA is not in use:
   apps against the 20 to 60 seconds a cold model load costs. Change it with
   `gaia config set lemonade_idle_timeout_minutes <minutes>`, or turn it off
   with `0`.
+- **Speech, transcription, image and sound models unload after 5 minutes
+  without use,** even while an app is open. Each loads again on its next
+  request. The chat model and the document embedder stay. The setting above
+  doesn't change this, even at `0`.
 - **A stopped server comes back on the next request.** A GAIA process that
   finds the server gone mid-request has the daemon start it again and sends
   the request once more, so the turn still answers. A stream already under way
@@ -4065,8 +4069,10 @@ server's memory when GAIA is not in use:
 - **`gaia daemon stop` stops the server, whoever started it,** including the one
   first-time setup starts. If the daemon is not running, it still stops GAIA's
   server.
-- **A server a crashed daemon left behind** is taken over by the next daemon
-  while it still answers, and stopped and replaced when it does not.
+- **A daemon that crashes or is killed takes the server with it,** so no model
+  stays loaded with nothing using it. Your next message starts both again. If a
+  server is left behind anyway, the next daemon takes it over while it still
+  answers, and stops and replaces it when it does not.
 
 Before stopping anything, GAIA checks that the process is its own server: the
 `lemond` binary under `~/.gaia/lemonade/dist/`, on the recorded port, with the
@@ -4175,13 +4181,15 @@ daemon and its agents.
 A daemon that has served a GAIA app (the desktop app, `npx @amd-gaia/agent-ui`
 or `gaia-cli`) shuts down, with its agents and GAIA's Lemonade Server, 30
 seconds after the last app has closed or been killed, unless something else
-still uses it: a `gaia` command, a turn in a sidecar agent, a scheduled job, an
-active automation, or the Discord bridge. The next app or command starts a
-fresh one. A daemon only `gaia` commands have used is not affected.
+still uses it: a `gaia` command, a request to GAIA's Lemonade Server from any
+program, a turn in a sidecar agent, a scheduled job, an active automation, or
+the Discord bridge. The next app or command starts a fresh one. A daemon only
+`gaia` commands have used is not affected.
 
 A daemon for any home other than `~/.gaia` (a scratch `GAIA_HOME`, say) also
-shuts down after 120 minutes with no client connected, no sidecar busy and no
-scheduled job pending, and the next GAIA command starts a fresh one. Set
+shuts down after 120 minutes with no client connected, no request to GAIA's
+Lemonade Server, no sidecar busy and no scheduled job pending, and the next
+GAIA command starts a fresh one. Set
 `GAIA_DAEMON_IDLE_EXIT_MINUTES` to change that limit, or `0` to keep it running.
 The daemon for `~/.gaia` never idles out on this timer. `gaia kill --daemons`
 finds and stops any daemons that are still left.

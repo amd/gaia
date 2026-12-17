@@ -4149,6 +4149,10 @@ class InitCommand:
                     )
                     vision_tested = True
                     if success:
+                        self.console.print(
+                            f"   [green]✓[/green]  [cyan]{vision}[/cyan] "
+                            "[dim]- reads images[/dim]"
+                        )
                         models_passed += 1
                     else:
                         self.console.print(
@@ -4285,7 +4289,7 @@ class InitCommand:
                 names = ", ".join(m for m, _ in extras_failed)
                 self._print_warning(f"Optional models that failed their test: {names}")
             if not models_failed:
-                self._print_success(f"All {models_passed} model(s) verified")
+                self._print_success(f"All {models_passed} check(s) passed")
 
             if models_ctx_unverified:
                 self.console.print()

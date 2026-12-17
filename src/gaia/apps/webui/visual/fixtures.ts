@@ -238,7 +238,6 @@ export const SYSTEM_STATUS = {
     expected_model_loaded: true, download_progress: null, init_state: 'ready',
     init_tasks: [
         { name: 'Checking LLM server', step: 'check_server', status: 'done' },
-        { name: 'Loading ML libraries', step: 'load_libraries', status: 'done' },
         { name: 'Loading AI model', step: 'load_model', status: 'done' },
     ],
     warm_up: { state: 'done', elapsed_seconds: 2.0, prompt_tokens: 1800, cached_tokens: 1800, error: null },

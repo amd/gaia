@@ -451,8 +451,8 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
 }
 
 std::string WebTools::blockedLiteralAddress(const std::string& host) {
-    if (gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1") return "";
-    const auto literal = literalHostCheck(host, Admit{loopbackAllowedFor(host), false});
+    const bool allowPrivate = gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1";
+    const auto literal = literalHostCheck(host, Admit{loopbackAllowedFor(host), allowPrivate});
     return literal ? literal->blocked : "";
 }
 
