@@ -803,6 +803,8 @@ class AgentStepResponse(BaseModel):
     autoDeclined: Optional[bool] = None
     # A memory save was refused (private chat, memory off); nothing was stored, and it did not fail.
     skipped: Optional[bool] = None
+    # It ran without asking: "full_access" or "accept_edits" was on.
+    autoApproved: Optional[Literal["full_access", "accept_edits"]] = None
     # A structured warning's locale key and params (#7116), so a reopened chat
     # renders the saved warning in the reader's language, not its English label.
     key: Optional[str] = None
@@ -811,7 +813,11 @@ class AgentStepResponse(BaseModel):
     planSteps: Optional[List[str]] = None
     planNarrations: Optional[List[str]] = None
     currentStep: Optional[int] = None
+    # An update_plan list: each stage's "pending", "in_progress" or "completed".
+    stageStatuses: Optional[List[Literal["pending", "in_progress", "completed"]]] = None
     narration: Optional[str] = None
+    # The narration is the model's own words for the step, shown untranslated.
+    modelTitle: Optional[bool] = None
     timestamp: int = 0
     commandOutput: Optional[CommandOutputResponse] = None
     fileList: Optional[FileListResponse] = None

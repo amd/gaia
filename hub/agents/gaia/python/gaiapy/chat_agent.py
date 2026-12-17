@@ -138,6 +138,7 @@ from gaia.agents.tools import (  # Web browsing and search; Shared tools
     FileIOToolsMixin,
     FileSearchToolsMixin,
     FileToolsMixin,
+    PlanToolsMixin,
     RAGToolsMixin,
     ReasoningEffortToolsMixin,
     ScreenshotToolsMixin,
@@ -145,6 +146,7 @@ from gaia.agents.tools import (  # Web browsing and search; Shared tools
     WaitToolsMixin,
 )
 from gaia.agents.tools.path_access import read_access_error, write_access_error
+from gaia.agents.tools.plan_tools import PLAN_RULE
 from gaia.agents.tools.rag_tools import (
     _forget_evicted,
     attached_not_loaded,
@@ -986,6 +988,7 @@ class ChatAgent(
     AudioGenerationToolsMixin,
     WaitToolsMixin,
     AppHelpToolsMixin,
+    PlanToolsMixin,
     DictationToolsMixin,
     ReasoningEffortToolsMixin,
     MCPClientMixin,
@@ -2532,6 +2535,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             if "app_help" in spec.tool_groups
             else ""
         )
+        plan_rule = PLAN_RULE if "plan" in spec.tool_groups else ""
 
         # ── Tool usage rules (always present) ──
         tool_rules = f"""
@@ -2540,7 +2544,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 {app_help_rule}- Files/system info → matching tool; show `display_message` when present.
 - The user ruled a step out ("don't use the shell", "don't change permissions") → never call it, not even to ask; say what it blocks and stop. Tool safety refusal (local/private, outside folders): same this turn, all tools off limits, no hand-off command.
 
-**POST-INDEX QUERY RULE (mandatory):** After `index_document`, next MUST be `query_specific_file` or `query_documents`; never answer from the filename or from `list_indexed_documents` (filenames only, no content).
+{plan_rule}**POST-INDEX QUERY RULE (mandatory):** After `index_document`, next MUST be `query_specific_file` or `query_documents`; never answer from the filename or from `list_indexed_documents` (filenames only, no content).
 
 **FILE SEARCH:** Quick search first (no `deep_search`); `deep_search=true` only on a second ask after no hits. Multiple matches → numbered list, user picks.
 
@@ -3432,6 +3436,8 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             @tool(
                 timeout_arg="timeout",
                 preflight=python_code_preflight(self, may_write_files),
+                # A reworded description is the same script run again.
+                dedup_key=("code", "path", "args", "timeout"),
             )
             @_lists_script_libraries
             def run_python(
@@ -3439,6 +3445,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 path: str = "",
                 args: str = "",
                 timeout: int = DEFAULT_PYTHON_TIMEOUT,
+                description: str = "",
             ) -> dict:
                 """Run a Python snippet (`code`) or saved script (`path`).
 
@@ -3456,7 +3463,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                     path: A saved .py file to run instead of `code`.
                     args: Space-separated CLI arguments for the script at `path`.
                     timeout: Max seconds to run (default 120, max 1800). Raise it for big data jobs.
+                    description: What this is for, in 3-8 plain words in the user's language ("Totaling sales by month"). Shown as the step's title; never changes what runs.
                 """
+                del description  # Only the step's title; never part of what runs.
                 import tempfile
                 import time
 
@@ -4549,6 +4558,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
     # - FileIOToolsMixin (file_io_tools.py): read_file, write_file, edit_file (3 generic tools only)
     # - WaitToolsMixin (wait_tools.py): sleep, to wait out a rate limit
     # - AppHelpToolsMixin (app_help_tools.py): app_help, answers about the GAIA app
+    # - PlanToolsMixin (plan_tools.py): update_plan, the stages the user sees ticked off
     # - DictationToolsMixin (dictation_tools.py): dictate_document
     # - MCPClientMixin (mcp/mixin.py): MCP server tools (loaded from <gaia_home>/mcp_servers.json)
 

@@ -138,6 +138,7 @@ def test_core_is_the_list_every_session_starts_on():
         "search_tools",
         "search_web",
         "set_loop_state",
+        "update_plan",
         "write_file",
     }
 

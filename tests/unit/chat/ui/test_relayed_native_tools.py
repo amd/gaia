@@ -212,7 +212,7 @@ class TestActivityLines:
         )
 
         assert handler.events[0]["tool"] == "run_shell_command"
-        assert handler.events[0]["narration"] == "Running command: pytest -q"
+        assert handler.events[0]["narration"] == "Running tests"
         assert handler.events[-1]["summary"] == "3 passed"
         assert handler.events[-1]["success"] is True
 

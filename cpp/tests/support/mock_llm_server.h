@@ -198,6 +198,18 @@ public:
         return receivedPullBodies_;
     }
 
+    /// When true, /api/v1/chat/completions forwards autoStages classifier requests to the queue.
+    /// By default (false), those background pre-checks receive {"stages": null} without touching
+    /// receivedBodies_ or responseQueue_, keeping non-stage tests deterministic.
+    void passStageGateToQueue(bool enabled) { passStageGateToQueue_ = enabled; }
+
+    /// True when @p body is the autoStages pre-check classifier request.
+    static bool isStageGateRequest(const std::string& body) {
+        return body.find("\"response_format\"") != std::string::npos &&
+               body.find("\"json_object\"") != std::string::npos &&
+               body.find("Decide if the user's request is a multi-step task") != std::string::npos;
+    }
+
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status) { loadStatus_ = status; }
 
@@ -312,6 +324,12 @@ private:
 
         server_->Post("/api/v1/chat/completions",
                       [this](const httplib::Request& req, httplib::Response& res) {
+                          if (!passStageGateToQueue_ && isStageGateRequest(req.body)) {
+                              res.set_content(
+                                  R"({"id":"mock-stage-gate","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"stages\": null}"},"finish_reason":"stop"}]})",
+                                  "application/json");
+                              return;
+                          }
                           // Store the body BEFORE incrementing requestCount_ so
                           // that any observer polling requestCount() >= N is
                           // guaranteed to find the corresponding body already
@@ -543,6 +561,7 @@ private:
     std::atomic<int> slowCount_{0};
     std::atomic<int> modelsCount_{0};
     std::atomic<bool> sseStreaming_{false};
+    std::atomic<bool> passStageGateToQueue_{false};
 };
 
 } // namespace GAIA_MOCK_LLM_SERVER_NAMESPACE

@@ -136,6 +136,18 @@ std::string ToolRegistry::resolveName(const std::string& name) const {
     return "";
 }
 
+json ToolRegistry::callIdentity(const std::string& name, const json& args) const {
+    const ToolInfo* tool = findTool(name);
+    if (!tool) {
+        const std::string resolved = resolveName(name);
+        if (!resolved.empty()) tool = findTool(resolved);
+    }
+    if (!tool || tool->displayOnlyArgs.empty() || !args.is_object()) return args;
+    json out = args;
+    for (const auto& key : tool->displayOnlyArgs) out.erase(key);
+    return out;
+}
+
 bool ToolRegistry::hasTool(const std::string& name) const {
     return tools_.count(name) > 0;
 }
@@ -450,6 +462,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     const std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";
 
     // 3. CONFIRM check
+    // A reworded title is the same call: yes and no are remembered without it.
+    const json callArgs = callIdentity(resolvedName, effectiveArgs);
     if (!riskNote.empty() ||
         (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
         // Fast path: already permanently allowed (only when the tool permits standing grants)
@@ -466,7 +480,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 return json{{"status", "error"}, {"error", "Tool '" + resolvedName + "' requires confirmation but no callback is set"}};
             }
 
-            if (auto refused = declinedRefusal(resolvedName, effectiveArgs)) return *refused;
+            if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
             const bool preApproved = preApproval_ && preApproval_(*tool, effectiveArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
@@ -480,14 +494,14 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 if (decision == ToolConfirmResult::ALWAYS_ALLOW) decision = ToolConfirmResult::ALLOW_ONCE;
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW || decision == ToolConfirmResult::ALLOW_ONCE) {
-                noteApproved(resolvedName, effectiveArgs);
+                noteApproved(resolvedName, callArgs);
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW) {
                 if (allowedStore_ && !grantKey.empty()) {
                     allowedStore_->addAlwaysAllowed(grantKey);
                 }
             } else if (decision == ToolConfirmResult::DENY) {
-                noteDeclined(resolvedName, effectiveArgs);
+                noteDeclined(resolvedName, callArgs);
                 return json{{"status", "denied"},
                             {"error", deniedActionLabel(resolvedName) +
                                         " was declined by the user, so it did not run."},

@@ -272,7 +272,7 @@ json wireFixture() {
 std::set<std::string> allowedKeys(const json& spec) {
     std::set<std::string> keys = {"type"};
     for (const char* list : {"fields", "stdio_extension", "phase_extension", "history_cut_extension",
-                             "retracts_answer_extension", "event_inbox_extension"}) {
+                             "retracts_answer_extension", "event_inbox_extension", "command_output_extension"}) {
         if (!spec.contains(list)) continue;
         for (const auto& k : spec[list]) keys.insert(k.get<std::string>());
     }
@@ -337,7 +337,13 @@ public:
             loaded_.store(true);
             res.set_content(bench::kLoadOk, "application/json");
         });
-        server_.Post("/api/v1/chat/completions", [this](const httplib::Request&, httplib::Response& res) {
+        server_.Post("/api/v1/chat/completions", [this](const httplib::Request& req, httplib::Response& res) {
+            if (bench::MockLlmServer::isStageGateRequest(req.body)) {
+                res.set_content(
+                    R"({"id":"mock-stage-gate","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"stages\": null}"},"finish_reason":"stop"}]})",
+                    "application/json");
+                return;
+            }
             res.set_chunked_content_provider("text/event-stream", [this](size_t, httplib::DataSink& sink) {
                 if (sent_ >= 6000) {
                     sink.done();
@@ -1174,6 +1180,51 @@ TEST_F(GaiacppStdio, ALineThatDeletesOrHidesAStepIsNotOfferedAlways) {
     decide("deny", single["confirm_id"]);
     ASSERT_TRUE(waitTerminal(query).is_object());
 }
+
+#ifndef _WIN32
+TEST_F(GaiacppStdio, ARunningCommandShowsItsLastLinesOnTheCommandOutputPhase) {
+    Start s;
+    s.shell = true;
+    s.fullAccess = true;
+    start(s);
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "for i in 1 2 3; do echo step $i; sleep 0.6; done"}}));
+    mock_.pushResponse(answer("It printed three steps."));
+    ask("run it");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    std::vector<json> live;
+    bool afterResult = false;
+    for (const auto& e : events()) {
+        if (e.value("type", "") == "tool_result") afterResult = true;
+        if (e.value("type", "") != "status" || e.value("phase", "") != "command_output") continue;
+        EXPECT_FALSE(afterResult) << "live output after the command ended";
+        live.push_back(e);
+    }
+    ASSERT_GE(live.size(), 2u) << "the steps arrived as the command printed them";
+    EXPECT_EQ(live.front()["lines"], json::array({"step 1"}));
+    for (const auto& e : live) EXPECT_EQ(e["message"], e["lines"].back()) << e.dump();
+}
+
+// Output that isn't UTF-8 (a Latin-1 file, a binary) still shows, with its bad bytes replaced.
+TEST_F(GaiacppStdio, ACommandPrintingBytesThatArentUtf8StillShowsItsLines) {
+    Start s;
+    s.shell = true;
+    s.fullAccess = true;
+    start(s);
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "printf 'caf\\351 \\377\\n'; sleep 0.6; echo after"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("run it");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    std::vector<json> live;
+    for (const auto& e : events()) {
+        if (e.value("type", "") == "status" && e.value("phase", "") == "command_output") live.push_back(e);
+    }
+    ASSERT_FALSE(live.empty());
+    EXPECT_EQ(live.front()["lines"], json::array({"caf\xEF\xBF\xBD \xEF\xBF\xBD"})) << live.front().dump();
+    EXPECT_EQ(live.back()["lines"].back(), "after");
+}
+#endif
 
 // "Always" on "mkdir a && cp x a/y" covers lines of those programs, as Full-featured's grant does, and nothing more.
 TEST_F(GaiacppStdio, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
