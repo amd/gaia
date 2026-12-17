@@ -74,8 +74,12 @@ PC. The simulator must reach the PC's home-network address, so run both on the s
   route guards (`python -m gaia.ui.export_route_access` from the repo root) and classifies each
   route as `pc`, `remote` and so on; do not edit it. `api/constants.test.ts` fails if the app
   calls a route a paired phone can't reach.
-- **Multiple PCs.** `pairedPcs.ts` and `PairedPcsScreen.tsx` keep several paired PCs. A pairing
-  code may name home-network addresses only; the rules are in `homeNetwork.ts`, with a Swift twin
+- **Running chats.** `state/chatRuns.ts` merges the PC's list of running chats (`GET /api/chat/active`,
+  polled by `AppPolls.tsx`) with the turns this phone follows. The drawer's dots and
+  `ChatAlertFeed.tsx` read only that, so a chat in both raises one alert.
+- **Multiple PCs.** `pairedPcs.ts` and `PairedPcsScreen.tsx` keep several paired PCs. Whenever
+  the PC in use changes, `useDropPcDataOnChange` drops everything the last one sent; add any new per-PC
+  store to it. A pairing code may name home-network addresses only; the rules are in `homeNetwork.ts`, with a Swift twin
   in `HomeNetwork.swift`.
 
 ## Strings, Arabic and design rules
@@ -141,9 +145,8 @@ the native fingerprint needs a new build.
   only `10.0.2.2` (the emulator's alias for this computer), `127.0.0.1` and `localhost`. On the
   Android emulator, reach Metro at `10.0.2.2`, or at `localhost` through `adb reverse`; a LAN
   address is refused. A production phone build never sends plain HTTP: it reaches a PC only by
-  pairing, over TLS pinned to the PC's certificate, and ignores `EXPO_PUBLIC_GAIA_URL`. iOS keeps
-  App Transport Security's local-network exception in every build, because the paired PC is a
-  home-network address.
+  pairing, over TLS pinned to the PC's certificate, and ignores `EXPO_PUBLIC_GAIA_URL`. Only a
+  development build has App Transport Security's local-network exception (`app.config.ts`).
 - **Android C++ compiles** run at most `GAIA_BUILD_JOBS` (default 4) at a time in each module.
 - **iOS builds with fastlane:** `bundle exec fastlane ios check` (an unsigned simulator build),
   `ios device` and `ios sideload` (a signed build on your own iPhone). Every account value comes
