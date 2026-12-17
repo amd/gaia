@@ -2648,11 +2648,12 @@ An instance you start here is still GAIA's: a running daemon takes it over,
 stops it with `gaia daemon stop`, and stops it after the idle timeout like any
 other — see [GAIA's Lemonade Server](#gaias-lemonade-server).
 
-After a Lemonade version bump, stop the old instance before starting the new one —
-`start` refuses rather than silently leaving the previous version serving:
+After a Lemonade version bump, restart the daemon so it replaces the old instance —
+`embedded start` refuses rather than silently leaving the previous version serving, and
+`embedded stop` refuses while a daemon owns the server:
 
 ```bash
-gaia lemonade embedded stop && gaia lemonade embedded start
+gaia daemon restart
 ```
 
 ---

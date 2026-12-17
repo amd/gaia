@@ -457,10 +457,10 @@ downloaded but will not load:
   > [!]   Language model      user.embeddinggemma-300m-GGUF will not load
           It is downloaded, but the model server could not start it, so
           document search and memory will not work. Chat still does.
-          Stop GAIA's model server, then press r — it starts again with
+          Restart GAIA's model server, then press r — it starts again with
           current settings. If it still fails, attach the output of
           `gaia diagnostics` to a bug report.
-          run:    gaia lemonade embedded stop
+          run:    gaia daemon restart
           look:   https://github.com/amd/gaia/issues
 ```
 

@@ -202,9 +202,9 @@ def stop_refusal(
     me = os.getpid()
     what = f"GAIA's Lemonade Server (pid {server_pid}) in {home}"
     remedy = (
-        "Stop it through that daemon: run `gaia daemon stop` with the same "
-        "GAIA_HOME and GAIA_DAEMON_HOME it was started with. A test's cleanup "
-        "must set both to its own temporary folders."
+        "Stop it through that daemon: run `gaia daemon stop` (or `gaia daemon "
+        "restart`) with the same GAIA_HOME and GAIA_DAEMON_HOME it was "
+        "started with."
     )
     if owner_pid and owner_pid != me and owner_alive(owner_pid, owner_started):
         return (
