@@ -201,8 +201,10 @@ GhVerdict classifyGhCommand(const std::string& command, bool posixShell) {
         const GhVerdict v = classifyArgs(argv);
         if (v.access == GhAccess::Refused) return v;
     }
+    // cmd.exe runs a gh.bat in the current folder before the real gh, so there the grant only refuses.
+    if (!posixShell) return {};
     if (segments.size() != 1 || segments[0].empty() || !isGh(segments[0][0], posixShell)) return {};
-    if (posixShell && expands(command)) return {};
+    if (expands(command)) return {};
     return classifyArgs(segments[0]);
 }
 

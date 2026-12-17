@@ -27,7 +27,11 @@ TEST(GhPolicyTest, ListedReadsRunUnasked) {
                              "gh api repos/{owner}/{repo}/issues", "gh issue list 2>/dev/null"}) {
         EXPECT_EQ(tier(read), GhAccess::Read) << read;
     }
-    EXPECT_EQ(tier("gh issue list -R amd/gaia", false), GhAccess::Read) << "cmd.exe";
+    // cmd.exe would run a gh.bat from the current folder, so nothing runs unasked there; refusals still hold.
+    EXPECT_EQ(tier("gh issue list -R amd/gaia", false), GhAccess::Other) << "cmd.exe";
+    EXPECT_EQ(tier("gh issue comment 1 --body hi", false), GhAccess::Other) << "cmd.exe";
+    EXPECT_EQ(tier("gh pr merge 1", false), GhAccess::Refused) << "cmd.exe";
+    EXPECT_EQ(tier("gh.exe issue close 1", false), GhAccess::Refused) << "cmd.exe";
 }
 
 TEST(GhPolicyTest, ListedWritesAreAskedAbout) {

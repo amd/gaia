@@ -63,7 +63,8 @@ Four tiers. Which one a command lands in is decided by GAIA, not by this skill.
 Both GAIA agents apply them. On the native agent (gaiacpp) an API write
 (`gh api -X POST`, `-f`/`--field`, `graphql`) is refused outright rather than
 offered once. A command GAIA can't place in a tier, such as one piped or chained
-to another, asks like any other shell command.
+to another, asks like any other shell command. On Windows without Git Bash,
+gaiacpp asks about every `gh` command it doesn't refuse.
 *Reading code* below is not part of the grant: clone first and keep each command
 pure `gh` on every agent, with or without Full access.
 
