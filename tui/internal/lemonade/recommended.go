@@ -13,9 +13,9 @@ import (
 )
 
 // Recommended is a model GAIA points users at ahead of the rest of Lemonade's
-// catalog. The list lives in recommended_models.json; the Python side
-// (gaia.llm.lemonade_client.MODELS, gaia.llm.model_fit) must agree with it, and
-// tests/unit/test_model_fit.py fails when the two drift.
+// catalog. The list lives in recommended_models.json, which is generated: edit
+// MODELS or PICKER_ROWS in src/gaia/llm/lemonade_client.py (or the fit constants
+// in gaia.llm.model_fit) and run `python util/gen_model_tables.py`.
 type Recommended struct {
 	ID       string `json:"id"`
 	Provider string `json:"provider"`

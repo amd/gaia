@@ -21,8 +21,8 @@ loads with (``ModelRequirement.kv_bytes_per_token``). :func:`largest_context`
 turns the rule around: given the memory left after the weights, how large a
 window the KV cache can take.
 
-``tui/internal/lemonade/recommended_models.json`` carries the same fit constants for
-the Go picker; ``tests/unit/test_model_fit.py`` fails if they drift.
+``util/gen_model_tables.py`` writes the fit constants below into
+``tui/internal/lemonade/recommended_models.json`` for the Go picker.
 
 Total memory says which models this machine can ever run. Before a load, what
 is *free right now* decides too: other apps, and models another Lemonade holds,

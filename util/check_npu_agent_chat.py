@@ -239,7 +239,8 @@ def optional_npu_catalog_problems(models: Dict[str, Any]) -> List[str]:
             problems.append(
                 f"Lemonade does not list {model_id}, which GAIA offers on the NPU. "
                 "This Lemonade renamed or dropped it: update NPU_OPTIONAL_CHAT_MODELS "
-                "in src/gaia/llm/lemonade_client.py and the TUI's recommended_models.json"
+                "and PICKER_ROWS in src/gaia/llm/lemonade_client.py, then run "
+                "`python util/gen_model_tables.py`"
             )
             continue
         if entry.get("recipe") != "flm":

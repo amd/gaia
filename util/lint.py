@@ -1046,6 +1046,35 @@ def check_cpp_doc_tables() -> CheckResult:
     return CheckResult("C++ Doc Tables", True, False, 0, "")
 
 
+def check_model_tables() -> CheckResult:
+    """Check gaiacpp's and the terminal UI's model tables match Python's MODELS."""
+    print("\nChecking the generated model tables match MODELS...")
+    print("-" * 40)
+
+    util_dir = str(Path(__file__).parent)
+    if util_dir not in sys.path:
+        sys.path.insert(0, util_dir)
+    try:
+        from gen_model_tables import run_check
+
+        exit_code = run_check()
+    except ImportError as exc:
+        print(f"[!] Could not import the model tables: {exc}")
+        print("    Run lint via: uv run python util/lint.py --all")
+        return CheckResult("Model Tables", False, False, 1, str(exc))
+
+    if exit_code != 0:
+        return CheckResult(
+            "Model Tables",
+            False,
+            False,
+            1,
+            "See output above; run `python util/gen_model_tables.py` and commit.",
+        )
+
+    return CheckResult("Model Tables", True, False, 0, "")
+
+
 def check_doc_versions() -> CheckResult:
     """Check documentation version consistency."""
     print("\n[12/12] Checking documentation version consistency...")
@@ -1293,6 +1322,11 @@ def main():
         help="Check the C++ docs' env-var and header tables (util/gen_cpp_doc_tables.py)",
     )
     parser.add_argument(
+        "--model-tables",
+        action="store_true",
+        help="Check the generated gaiacpp and TUI model tables (util/gen_model_tables.py)",
+    )
+    parser.add_argument(
         "--doc-versions",
         action="store_true",
         help="Check doc version consistency",
@@ -1340,6 +1374,7 @@ def main():
                 ("--test-lanes", args.test_lanes),
                 ("--ci-paths", args.ci_paths),
                 ("--tool-descriptions", args.tool_descriptions),
+                ("--model-tables", args.model_tables),
                 ("--doc-versions", args.doc_versions),
                 ("--release-versions", args.release_versions),
             )
@@ -1375,6 +1410,7 @@ def main():
             args.cpp_helpers,
             args.tool_descriptions,
             args.cpp_doc_tables,
+            args.model_tables,
             args.doc_versions,
             args.release_versions,
             args.all,
@@ -1499,6 +1535,9 @@ def run_checks(
 
     if args.cpp_doc_tables or run_all:
         results.append(check_cpp_doc_tables())
+
+    if args.model_tables or run_all:
+        results.append(check_model_tables())
 
     if args.doc_versions or run_all:
         results.append(check_doc_versions())

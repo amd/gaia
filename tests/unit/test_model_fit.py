@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: MIT
 """Which chat model a machine gets, and which models it may download.
 
-The rule is shared with the TUI's model picker (Go), which carries its own copy
-of the fit constants and the recommended-model registrations in
-``tui/internal/lemonade/recommended_models.json``. The drift tests below are
-the only thing that sees both sides.
+The rule is shared with the TUI's model picker (Go), which reads the fit
+constants and the recommended-model registrations from
+``tui/internal/lemonade/recommended_models.json``, a file
+``util/gen_model_tables.py`` writes from this side.
 """
 
 import json
@@ -671,18 +671,12 @@ def doc():
 
 
 class TestTuiDrift:
-    """recommended_models.json is the TUI's copy of this rule."""
+    """recommended_models.json is the TUI's copy of this rule.
 
-    def test_fit_constants_match(self, doc):
-        assert doc["fit"]["memory_overhead_factor"] == model_fit.MEMORY_OVERHEAD_FACTOR
-        assert doc["fit"]["memory_overhead_gb"] == model_fit.MEMORY_OVERHEAD_GB
-        assert (
-            doc["fit"]["windows_igpu_shared_ram_fraction"]
-            == model_fit.WINDOWS_IGPU_SHARED_RAM_FRACTION
-        )
-        assert doc["fit"]["app_reserve_min_gb"] == model_fit.APP_RESERVE_MIN_GB
-        assert doc["fit"]["app_reserve_fraction"] == model_fit.APP_RESERVE_FRACTION
-        assert doc["fit"]["loom_runtime_fraction"] == model_fit.LOOM_RUNTIME_FRACTION
+    ``util/gen_model_tables.py`` writes it from the fit constants and MODELS
+    (``test_cpp_model_registry_mirror.py`` fails when it is stale); these pin
+    what the picker relies on in the result.
+    """
 
     def test_custom_registrations_match_the_python_registry(self, doc):
         custom = [m for m in doc["models"] if m.get("register_as")]
@@ -710,19 +704,6 @@ class TestTuiDrift:
         assert all(m in local for m in lc.DEFAULT_MODEL_LADDER)
         positions = [local.index(m) for m in lc.DEFAULT_MODEL_LADDER]
         assert positions == sorted(positions)
-
-    def test_fit_inputs_match_the_python_registry(self, doc):
-        """The TUI's fit check must judge a model as Python does."""
-        for entry in doc["models"]:
-            mr = lc.find_model_requirement(entry.get("register_as") or entry["id"])
-            if mr is not None:
-                assert (
-                    entry.get("kv_bytes_per_token", 0) == mr.kv_bytes_per_token
-                ), entry["id"]
-                if mr.kv_bytes_per_token:
-                    assert entry["min_ctx_size"] == mr.min_ctx_size, entry["id"]
-                size = mr.size_gb
-                assert entry.get("size_gb") == size, entry["id"]
 
     def test_the_default_leads_the_local_list(self, doc):
         local = [m["id"] for m in doc["models"] if m["provider"] == "local"]
