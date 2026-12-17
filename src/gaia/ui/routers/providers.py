@@ -562,7 +562,6 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
     from gaia.installer import model_choice
     from gaia.llm.backend_support import recipe_untested
     from gaia.llm.lemonade_client import (
-        NPU_OFFERED_MODELS,
         _model_ids_match,
         catalog_context_window,
         find_model_requirement,
@@ -586,7 +585,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
             )
     added = _added_models() if provider == LOCAL else []
     offered += [e["id"] for e in added]
-    npu_kept = [*NPU_OFFERED_MODELS, *offered, *_last_local_model()]
+    npu_kept = [*offered, *_last_local_model()]
     experimental, saved = (
         _untested_engines_offered() if provider == LOCAL else (True, [])
     )
@@ -603,9 +602,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
             ):
                 continue
             # Only the NPU builds GAIA offers, or one the user already chose.
-            if runs_on_npu(model_id) and not any(
-                _model_ids_match(model_id, k) for k in npu_kept
-            ):
+            if model_choice.withheld_npu_build(model_id, npu_kept):
                 continue
             # Setup's rule: an untested engine only when asked for, or already chosen.
             if not model_choice.is_chat_catalog_entry(
