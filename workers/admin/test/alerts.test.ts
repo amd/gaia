@@ -209,6 +209,7 @@ describe("reconcile", () => {
       return s;
     } } as unknown as D1Database;
     await expect(reconcile(racing, everything([finding("ci.flaky", "bad")]))).resolves.toBeDefined();
+    expect(raced).toBe(true);
     expect(await open(db)).toEqual([expect.objectContaining({ key: "ci.flaky", severity: "bad", resolved_at: null })]);
   });
 
@@ -263,6 +264,24 @@ describe("the webhook", () => {
     expect(webhookBody("slack", "https://a/admin", [row(1)], [])).toHaveProperty("text");
     const j = webhookBody("json", "https://a/admin", [row(1)], []) as { opened: { url: string }[] };
     expect(j.opened[0]!.url).toBe("https://a/admin/ci");
+  });
+
+  it("keeps the webhook address out of every error, whether the address is malformed or the send fails", async () => {
+    for (const bad of ["https://hooks.example/s3cret path", "https://"]) {
+      expect(() => webhookConfig({ DB: memoryD1(), ...hook, ALERT_WEBHOOK_URL: bad })).toThrow(/^ALERT_WEBHOOK_URL must be one valid https:\/\/ address\. Set it again with `wrangler secret put ALERT_WEBHOOK_URL`\.$/);
+    }
+    const db = memoryD1();
+    await reconcile(db, everything([finding("ci.flaky")]));
+    const down = async (u: string) => {
+      throw new TypeError(`fetch failed: ${u}`);
+    };
+    const err = await notify(env(db, hook), down).catch((e: Error) => e.message);
+    expect(err).toMatch(/could not be reached \(TypeError\)/);
+    expect(err).not.toContain("hooks.example");
+    await put(db, "collect_log", ["finished_at", "source", "ok", "detail"], [[iso(0.01), "stars", 0, "boom"]]);
+    await expect(checkAlerts(env(db, hook), down)).rejects.toThrow(/could not be reached/);
+    expect(JSON.stringify(await alertsPayload(env(db, hook)))).not.toContain("hooks.example");
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE notified_at IS NOT NULL").first()).toEqual({ n: 0 });
   });
 
   it("sends red alerts once, retries after a failed send, and reports the resolution of what it sent", async () => {

@@ -265,6 +265,13 @@ describe("collectAll", () => {
     expect(stmts.filter((s) => s.sql.includes("INTO collect_log")).map((s) => s.args[1])).toEqual(["repo", "alerts"]);
   });
 
+  it("fails the collection, and logs the alerts step as failed, when the alert check cannot finish", async () => {
+    const { db, stmts } = fakeDb();
+    const half = { ...env(db), ALERT_WEBHOOK_URL: "https://hooks.example/x" };
+    await expect(collectAll(half, { runDays: 1, only: ["repo"], fetcher: async () => ok({ stargazers_count: 1, forks_count: 2, open_issues_count: 3 }) })).rejects.toThrow(/ALERT_WEBHOOK_FORMAT/);
+    expect(stmts.filter((s) => s.sql.includes("INTO collect_log")).map((s) => [s.args[1], s.args[2]])).toEqual([["repo", 1], ["alerts", 0]]);
+  });
+
   it("refuses an unknown source before collecting anything", async () => {
     const { db, stmts } = fakeDb();
     const f = async () => {

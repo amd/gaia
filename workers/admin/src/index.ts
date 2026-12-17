@@ -106,7 +106,9 @@ export default {
       if (Number(req.headers.get("content-length") ?? 0) > MAX_TEAM_BYTES) return text(`Refused: an alert option is at most ${MAX_TEAM_BYTES} bytes.`, 413);
       let body: { rule?: unknown; enabled?: unknown; notify?: unknown; key?: unknown; days?: unknown } | null;
       try {
-        body = JSON.parse(await req.text()) as typeof body;
+        const raw = await req.text();
+        if (new TextEncoder().encode(raw).length > MAX_TEAM_BYTES) return text(`Refused: an alert option is at most ${MAX_TEAM_BYTES} bytes.`, 413);
+        body = JSON.parse(raw) as typeof body;
       } catch {
         return text("Send JSON.", 400);
       }

@@ -346,7 +346,7 @@ function api(path){return fetch('/admin'+path+(path.indexOf('?')<0?'?':'&')+'ran
 var GEN=0;
 function load(jobs,render){var g=++GEN,got={},errs=[];
   return Promise.all(jobs.map(function(j){return api(j[1]).then(function(r){got[j[0]]=r;}).catch(function(e){got[j[0]]=null;errs.push('<div class="banner">Could not load '+esc(j[0])+': '+esc(e.message)+'</div>');});}))
-    .then(function(){if(g!==GEN)return;Object.keys(got).forEach(function(k){D[k]=got[k];});Z={};el('errors').innerHTML=errs.join('');render();
+    .then(function(){if(g!==GEN)return;Object.keys(got).forEach(function(k){D[k]=got[k];});Z={};el('errors').innerHTML=errs.join('');render();drawPageAlerts();
       if(!load.h&&location.hash.length>1){load.h=1;var t=el(location.hash.slice(1));if(t)t.scrollIntoView({behavior:'instant'});}});}
 /* Alerts: the count beside the Alerts tab on every page, and this page's own alerts that no card already shows. */
 var SEVC={bad:'var(--bad)',warn:'var(--warn)'};
@@ -356,8 +356,9 @@ function drawBell(){var a=D.alerts,b=el('bell-n');if(!b)return;if(!a){b.textCont
   b.textContent=broken?'!':bad+warn?String(bad+warn):'';b.className='bell-n'+(bad||broken?' bad':warn?' warn':'');
   b.parentNode.title=broken?(!a.check?'Alerts have not been checked yet':a.stale?'Alerts were last checked '+a.check.finished_at.slice(0,16).replace('T',' ')+' UTC; the nightly check has stopped':'The last alert check could not finish'):bad+warn?bad+' red and '+warn+' amber alerts open':'No open alerts';}
 function drawPageAlerts(){var box=el('alerts-here'),a=D.alerts;if(!box||!a)return;
-  /* A card covers an alert only while it shows the same thing: on Evals, the suite the alert is about. */
-  var carded=function(x){return x.card&&!(x.page==='evals'&&typeof P!=='undefined'&&P.suite&&x.key.slice(-P.suite.length-1)!==':'+P.suite);};
+  /* A card covers an alert only while it shows what the alert measured: the same window, people, and eval runs. */
+  var same=S.range===String(a.windowDays)&&(PAGE!=='developers'||(!P.exclude.length&&P.bots))&&(PAGE!=='evals'||(P.trig==='main'&&!P.tier&&!P.model&&!P.cat));
+  var carded=function(x){return x.card&&same&&!(x.page==='evals'&&x.key.slice(-P.suite.length-1)!==':'+P.suite);};
   var mine=a.open.filter(function(x){return !x.mutedUntil&&!carded(x)&&(x.page===PAGE||x.page==='data');});
   box.innerHTML=mine.length?'<div class="attn"><b>Alerts</b>'+mine.map(function(x){return '<a href="'+esc(x.href)+'" title="'+esc(x.detail)+'"><span class="lvdot" style="background:'+SEVC[x.severity]+'"></span>'+esc(x.title)+'</a>';}).join('')+'<a href="/admin/alerts" style="color:var(--mute)">All alerts →</a></div>':'';}
 function loadAlerts(){return fetch('/admin/api/alerts').then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));D.alerts=j;});}).catch(function(){D.alerts=null;}).then(function(){drawBell();drawPageAlerts();});}

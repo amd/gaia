@@ -554,7 +554,8 @@ const FORMATS: WebhookFormat[] = ["slack", "discord", "json"];
 export function webhookConfig(env: AlertEnv): { url: string; format: WebhookFormat; adminUrl: string } | null {
   const url = env.ALERT_WEBHOOK_URL?.trim();
   if (!url) return null;
-  if (!/^https:\/\//.test(url)) throw new Error("ALERT_WEBHOOK_URL must be an https:// address. Set it again with `wrangler secret put ALERT_WEBHOOK_URL`.");
+  // The address is a secret: no error here may repeat it.
+  if (!/^https:\/\/\S+$/.test(url) || !URL.canParse(url)) throw new Error("ALERT_WEBHOOK_URL must be one valid https:// address. Set it again with `wrangler secret put ALERT_WEBHOOK_URL`.");
   const format = env.ALERT_WEBHOOK_FORMAT?.trim();
   if (!FORMATS.includes(format as WebhookFormat)) {
     throw new Error(`ALERT_WEBHOOK_URL is set but ALERT_WEBHOOK_FORMAT is ${format ? `"${format}"` : "not"}; set it to one of ${FORMATS.join(", ")} in wrangler.toml.`);
@@ -615,7 +616,13 @@ export async function notify(env: AlertEnv, f: Fetcher, now = Date.now()): Promi
       .all<AlertRow>()
   ).results.filter((a) => options.get(a.rule)?.notify !== 0);
   if (!unsent.length && !resolved.length) return "nothing to send";
-  const res = await f(hook.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(webhookBody(hook.format, hook.adminUrl, unsent, resolved)) });
+  let res: Response;
+  try {
+    res = await f(hook.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(webhookBody(hook.format, hook.adminUrl, unsent, resolved)) });
+  } catch (e) {
+    // A network error's message can quote the address, which is a secret; keep its kind only.
+    throw new Error(`The alert webhook could not be reached (${(e as Error).name}). Check ALERT_WEBHOOK_URL and the service's status; the send is retried at the next check.`);
+  }
   if (!res.ok) throw new Error(`The alert webhook answered HTTP ${res.status}. Check ALERT_WEBHOOK_URL and that ALERT_WEBHOOK_FORMAT (${hook.format}) matches the service.`);
   const mark = (col: string, rows: AlertRow[]) => env.DB.prepare(`UPDATE alerts SET ${col} = ? WHERE id IN (${rows.map(() => "?").join(",")})`).bind(nowIso, ...rows.map((a) => a.id));
   const marks = [...(unsent.length ? [mark("notified_at", unsent)] : []), ...(resolved.length ? [mark("resolve_notified_at", resolved)] : [])];
