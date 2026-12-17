@@ -825,9 +825,13 @@ ProcessResult ProcessRunner::run(
         const std::string& command,
         int timeoutMs,
         const std::string& cwd,
-        const std::map<std::string, std::string>& env,
+        const std::map<std::string, std::string>& callEnv,
         size_t maxOutputBytes,
         size_t maxTailBytes) {
+
+    // A ChildEnvScope's variables win: the call's own can't clear one.
+    std::map<std::string, std::string> env = ChildEnvScope::current();
+    env.insert(callEnv.begin(), callEnv.end());
 
     // A name holding '=' or a NUL anywhere would set some other variable in the child.
     for (const auto& kv : env) {
@@ -1186,6 +1190,8 @@ struct ShellSession::Impl {
     /// editor, `sudo`, `npm login`) would otherwise sit until the timeout.
     std::string buildScript(const std::string& commandFile, const std::string& stateFile,
                             const std::string& baselineFile) const {
+        // What a ChildEnvScope gives the shell is the scope's to set, not the session's.
+        const std::map<std::string, std::string>& scoped = ChildEnvScope::current();
         std::ostringstream s;
         if (posixScript) {
             // bash lists its own exported variables; another sh needs awk, whose ENVIRON gives
@@ -1208,11 +1214,11 @@ struct ShellSession::Impl {
                 s << "__gaia_env > " << posixQuote(genericPath(baselineFile)) << " 2>/dev/null\n";
             }
             for (const auto& name : unset) {
-                if (!isValidEnvName(name)) continue;
+                if (!isValidEnvName(name) || scoped.count(name)) continue;
                 s << "unset " << name << "\n";
             }
             for (const auto& kv : overrides) {
-                if (!isValidEnvName(kv.first)) continue;
+                if (!isValidEnvName(kv.first) || scoped.count(kv.first)) continue;
                 s << kv.first << "=" << posixQuote(kv.second) << "; export "
                   << kv.first << "\n";
             }
@@ -1236,11 +1242,11 @@ struct ShellSession::Impl {
             s << "if errorlevel 1 exit /b 127\r\n";
             if (!baselineFile.empty()) s << "> \"" << batchQuote(baselineFile) << "\" set\r\n";
             for (const auto& name : unset) {
-                if (!isValidEnvName(name)) continue;
+                if (!isValidEnvName(name) || scoped.count(name)) continue;
                 s << "set \"" << name << "=\"\r\n";
             }
             for (const auto& kv : overrides) {
-                if (!isValidEnvName(kv.first)) continue;
+                if (!isValidEnvName(kv.first) || scoped.count(kv.first)) continue;
                 s << "set \"" << kv.first << "=" << batchQuote(kv.second)
                   << "\"\r\n";
             }
@@ -1304,17 +1310,18 @@ struct ShellSession::Impl {
                                           : parseEnvLines(envText);
         if (captured.empty()) return;
 
+        const std::map<std::string, std::string>& scoped = ChildEnvScope::current();
         overrides.clear();
         unset.clear();
         for (const auto& kv : captured) {
-            if (volatileEnvNames().count(kv.first)) continue;
+            if (volatileEnvNames().count(kv.first) || scoped.count(kv.first)) continue;
             auto base = baselineEnv.find(kv.first);
             if (base == baselineEnv.end() || base->second != kv.second) {
                 overrides[kv.first] = kv.second;
             }
         }
         for (const auto& kv : baselineEnv) {
-            if (volatileEnvNames().count(kv.first)) continue;
+            if (volatileEnvNames().count(kv.first) || scoped.count(kv.first)) continue;
             if (captured.find(kv.first) == captured.end()) {
                 unset.insert(kv.first);
             }
@@ -1478,7 +1485,8 @@ ProcessResult ShellSession::run(const std::string& command,
     result = runSessionScript(build, impl_->posixScript, impl_->shell, command, timeoutMs, maxOutputBytes,
                               maxTailBytes, state, impl_->baselineFromShell ? nullptr : &baseline);
     if (!impl_->baselineFromShell) {
-        const auto own = impl_->posixScript ? parseEnvRecordsNul(baseline) : parseEnvLines(baseline);
+        auto own = impl_->posixScript ? parseEnvRecordsNul(baseline) : parseEnvLines(baseline);
+        for (const auto& kv : ChildEnvScope::current()) own.erase(kv.first);
         if (!own.empty()) {
             impl_->baselineEnv = own;
             impl_->baselineFromShell = true;

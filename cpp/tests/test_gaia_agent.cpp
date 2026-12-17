@@ -6488,9 +6488,35 @@ TEST(GaiaAgentPreApproval, AShellCommandThatChangesThingsIsRefusedNotAsked) {
     EXPECT_FALSE(fs::exists(fs::current_path() / "made"));
 }
 
+// gaiacpp has no Python tool to route to, so the model is told not to invent what the script prints.
+TEST(GaiaAgentPreApproval, APythonRunIsRefusedWithoutARouteToMakeUpItsOutput) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.setPreApproval([] { return true; });
+    for (const char* command : {"python script.py", "echo Sam | python script.py", "python3 -u script.py",
+                                "env X=1 python.exe script.py"}) {
+        const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+        EXPECT_EQ(r.value("executed", true), false) << command << ": " << r.dump();
+        const std::string why = r.value("error", "");
+        EXPECT_NE(why.find("Python can't run"), std::string::npos) << command << ": " << why;
+        EXPECT_NE(why.find("did not run"), std::string::npos) << command << ": " << why;
+        EXPECT_EQ(why.find("file_write"), std::string::npos) << command << ": " << why;
+    }
+    // A command that only names Python keeps the file-tool route.
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir python"}});
+    EXPECT_EQ(r.value("error", "").find("Python can't run"), std::string::npos) << r.dump();
+    EXPECT_EQ(asked, 0);
+}
+
 #ifndef _WIN32
-// A read-only command that would show a card (df on the root) runs unasked, as on the Python agent's no-prompt list.
-TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAsking) {
+// A read inside the folders runs unasked; one that reaches outside them is left unrun, as on the Python agent.
+TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAskingOnlyInsideTheFolders) {
     Workdir w;
     bench::MockLlmServer mock;
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
@@ -6500,9 +6526,12 @@ TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAsking) {
         return ToolConfirmResult::DENY;
     });
     agent.setPreApproval([] { return true; });
-    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "df -h /"}});
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "df -h ."}});
     EXPECT_EQ(asked, 0) << r.dump();
     EXPECT_EQ(r.value("exit_code", -1), 0) << r.dump();
+    const json outside = agent.toolRegistry().executeTool("bash_execute", json{{"command", "df -h /"}});
+    EXPECT_EQ(asked, 0) << outside.dump();
+    EXPECT_FALSE(outside.value("executed", true)) << outside.dump();
 }
 #endif
 

@@ -42,6 +42,7 @@
 #include "path_utils.h"
 #include "tool_search.h"
 #include "wait_condition.h"
+#include "shell_words.h"
 #include "text_util.h"
 #include "settings.h"
 
@@ -430,6 +431,17 @@ std::string briefCommand(const std::string& command) {
     return command.substr(0, cut) + (cut < command.size() ? "…" : "");
 }
 
+// Whether a command starts Python (`python x.py`, `echo Sam | python3 x.py`).
+bool startsPython(const std::string& command) {
+    for (const auto& seg : detail::shellWords(command).segments) {
+        const size_t at = detail::programIndex(seg);
+        if (at >= seg.size()) continue;
+        const std::string name = detail::programName(seg[at]);
+        if (name == "py" || name.rfind("python", 0) == 0) return true;
+    }
+    return false;
+}
+
 std::string joinNames(const std::vector<std::string>& names) {
     std::string out;
     for (const auto& n : names) out += (out.empty() ? "" : ", ") + n;
@@ -626,6 +638,9 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
+    shellReadStaysInside_ = readStaysInside;
+    // As on the Python agent: what a tool starts is marked as an agent's, except with full access.
+    if (!options_.fullAccess) toolRegistry().setToolChildEnv({{kAgentChildEnvVar, "1"}});
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
@@ -738,13 +753,33 @@ void GaiaAgent::registerTools() {
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
             const std::string asRun =
                 tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>();
-            const std::string secret = shellCredentialReadRefusal(
-                asRun, shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd());
+            const std::string folder =
+                shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd();
+            const std::string secret = shellCredentialReadRefusal(asRun, folder);
             if (!secret.empty()) {
                 return json{{"status", "error"},
                             {"error", secret},
                             {"executed", false},
                             {"hint", "Ask the user to open the file themselves, or name only the files you need."}};
+            }
+            // As on the Python agent, full access aside: no wildcard or search takes a credential file in.
+            const std::string swept = ws ? shellFolderWideCredentialRefusal(asRun, folder) : "";
+            if (!swept.empty()) {
+                return json{{"status", "error"},
+                            {"error", swept},
+                            {"executed", false},
+                            {"hint", "Name the files to read or search, or search with file_search, which leaves "
+                                     "credential files out. Ask the user to open a credential file themselves."}};
+            }
+            const std::string userOnly = ws ? humanOnlyShellCommand(asRun) : "";
+            if (!userOnly.empty()) {
+                return json{{"status", "error"},
+                            {"error", humanOnlyRefusal(asRun, userOnly)},
+                            {"executed", false},
+                            {"hint", "Tell the user plainly what was asked for and the exact command, so they can "
+                                     "decide whether to run it themselves. Nothing ran, and no approval can change "
+                                     "that: GAIA will not run this command as written, so never ask the user to "
+                                     "approve it."}};
             }
         }
         if (!ws) return std::nullopt;
@@ -830,19 +865,24 @@ void GaiaAgent::registerTools() {
                 }
             }
             // Pre-approval answers prompts; it does not widen the shell past its read-only commands.
-            if (why.empty() && hasCommand && preApprovalActive() && !(readStaysInside && readStaysInside(asRun)) &&
-                !preApprovableShellCommand(asRun)) {
+            if (why.empty() && hasCommand && preApprovalActive() && !preApprovableShellCommand(asRun)) {
                 const std::string command = args["command"].get<std::string>();
                 size_t cut = std::min<size_t>(command.size(), 80);
                 while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
                 std::cerr << "[gaiacpp] refused " << tool.name << ": " << kAutoApproveToolsVar
                           << " pre-approves prompts, which does not extend to commands outside the read-only list\n";
-                why = "Not run: `" + command.substr(0, cut) + (cut < command.size() ? "…" : "") +
-                      "` needs your approval, and this run can only approve commands that are safe to run "
-                      "unattended. Nobody said no: this is not a refusal. Finish the task with file_write or "
-                      "file_edit to create or change files, or with file_read, file_search and read-only commands "
-                      "(ls, cat, grep, find) to read. If it can't be done that way, tell the user the exact command "
-                      "so they can run it themselves.";
+                const std::string shown = command.substr(0, cut) + (cut < command.size() ? "…" : "");
+                why = startsPython(asRun)
+                          ? "Not run: `" + shown + "` needs your approval, and this run can only approve commands "
+                            "that are safe to run unattended, so Python can't run in it. Nobody said no: this is "
+                            "not a refusal. Don't work out what it would have printed: tell the user it did not "
+                            "run and give them the exact command so they can run it themselves."
+                          : "Not run: `" + shown +
+                                "` needs your approval, and this run can only approve commands that are safe to "
+                                "run unattended. Nobody said no: this is not a refusal. Finish the task with "
+                                "file_write or file_edit to create or change files, or with file_read, file_search "
+                                "and read-only commands (ls, cat, grep, find) to read. If it can't be done that "
+                                "way, tell the user the exact command so they can run it themselves.";
             }
             if (args.contains("command") && args["command"].is_string()) {
                 if (why.empty()) {
@@ -1204,6 +1244,8 @@ void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)>
 }
 
 bool GaiaAgent::preApprovableShellCommand(const std::string& command) const {
+    // The same proof a person's card is skipped on: read-only, and every path inside the folders.
+    if (shellReadStaysInside_) return shellReadStaysInside_(command);
     return isReadOnlyShellCommand(command, !BashTools::detectShell().empty()) && shellApprovalNote(command).empty();
 }
 
