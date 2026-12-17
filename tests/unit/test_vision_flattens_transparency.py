@@ -114,7 +114,10 @@ def test_a_phone_photo_with_a_second_picture_is_sent_unchanged():
 def test_a_high_depth_tiff_is_refused_not_sent_blank(mode):
     buf = io.BytesIO()
     Image.new(mode, (40, 20), 30000).save(buf, format="TIFF")
-    with pytest.raises(UnreadableImageError, match="8-bit PNG or JPEG"):
+    with pytest.raises(
+        UnreadableImageError,
+        match=r"^Could not read the image: it is a TIFF with .* as an 8-bit PNG or JPEG and try again\.$",
+    ):
         flatten_image_bytes(buf.getvalue())
 
 

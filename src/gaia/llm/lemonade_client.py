@@ -11021,7 +11021,7 @@ class LemonadeClient:
         call_ledger.note_memory_check(
             model_name,
             window=window,
-            size_gb=requirement.size_gb,
+            size_gb=requirement.loaded_gb,
             fits=None if verdict is None else verdict.fits,
             reason=None if verdict is None else verdict.reason,
         )

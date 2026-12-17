@@ -140,7 +140,9 @@ installed, which `gaia init` does on a PC with an NPU. The model lists then show
 as **Qwen4 35B A3B NPU**, marked **Untested**: GAIA's agent evals have not run on it yet,
 so `gaia init --profile npu` never picks it. It is a 45 GB download that sees images and
 calls tools natively. FastFlowLM asks for a PC with 64 GB of RAM or more, so GAIA lists it
-only there, and the model fails to load when other apps leave too little of that free.
+only where about 50 GB of RAM is left after the share set aside for graphics: a 64 GB PC
+that gives 16 GB or more to graphics does not see it. The model fails to load when other
+apps leave too little of that free.
 
 The NPU trades speed for power: expect long first answers in a fresh chat. For the
 fastest replies, stay on the GPU (`gaia init`). The model lists show the NPU model

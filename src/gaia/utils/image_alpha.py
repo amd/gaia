@@ -74,6 +74,8 @@ def flatten_image_bytes(image_bytes: bytes) -> bytes:
                 if rgba.getchannel("A").getextrema()[0] == 255 and sent_as_is:
                     return image_bytes
                 flat = flatten_transparency(rgba)
+    except UnreadableImageError:
+        raise
     except UnidentifiedImageError as e:
         raise UnreadableImageError(
             f"Could not read the image: its {len(image_bytes)} bytes are not an "

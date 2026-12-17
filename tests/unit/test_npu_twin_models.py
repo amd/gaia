@@ -201,7 +201,7 @@ class TestOffered:
 
     @pytest.mark.parametrize("npu_gb", [32.0, 48.0])
     def test_qwen4_npu_needs_a_64gb_pc(self, npu_gb):
-        """FastFlowLM's requirement: 22 GB loaded plus a 22 GB table read from disk."""
+        """FastFlowLM's requirement: 25 GB loaded plus a 22 GB table read from disk."""
         cap = MachineCapacity(16.0, "AMD iGPU", 500.0, npu_memory_gb=npu_gb)
         assert lc.npu_chat_models_that_fit(cap, [lc.NPU_LARGE_MODEL_NAME]) == [
             lc.NPU_DEFAULT_MODEL_NAME
@@ -214,6 +214,12 @@ class TestOffered:
         assert lc._footprint_gb(mr, 65536) < 30
         gemma = lc.find_model_requirement(lc.NPU_DEFAULT_MODEL_NAME)
         assert gemma.loaded_gb == gemma.size_gb
+
+    def test_the_memory_panel_shows_what_qwen4_npu_holds_not_its_download(self):
+        from gaia.ui.routers import providers
+
+        view = providers._memory_view(STRIX_HALO_128, lc.NPU_LARGE_MODEL_NAME, 65536)
+        assert 25 < view["model_gb"] < 32
 
     def test_qwen4_npu_needs_disk_for_its_45gb_download(self):
         cap = MachineCapacity(16.0, "AMD iGPU", 30.0, npu_memory_gb=62.4)
