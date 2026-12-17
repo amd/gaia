@@ -1284,6 +1284,8 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withGuideCards);
         await expect(page.locator('.render-guide__title', { hasText: 'خبز الموز' })).toBeVisible();
         await expect(page.locator('.render-calc')).toBeVisible();
+        // The card's buttons are its own explanation: no tip banner over them.
+        await expect(page.locator('.render-guide [role="note"]')).toHaveCount(0);
         expect(await audit(page)).toEqual([]);
         const boxDrop = await page.locator('.render-calc__field').evaluateAll((fields) =>
             fields.map((f) => Math.round(f.querySelector('.render-calc__box')!.getBoundingClientRect().top - f.getBoundingClientRect().top)));
@@ -2848,6 +2850,8 @@ test('resource usage strip', async ({ page }) => {
     // The unit follows the Arabic figures, not only the English in brackets, which a narrow tile cuts.
     await expect(strip.locator('.kind-network')).toContainText(/↑[^(]*0[^(]*↓[^(]*8\.0[^(]*Kbps/);
     await expect(strip.locator('.kind-speed .resource-value')).toHaveText('41.2 tok/s');
+    // Stats appear without a banner explaining that they do.
+    await expect(page.locator('.resource-hidden-note')).toHaveCount(0);
     // The close button sits at the row's end, which is the left in rtl.
     const closeBox = (await strip.getByRole('button', { name: 'إخفاء استخدام الموارد' }).boundingBox())!;
     const firstTile = (await strip.locator('li').first().boundingBox())!;
@@ -2923,13 +2927,14 @@ test.describe('on a touch screen', () => {
     }
 });
 
-test('closing the resource usage strip says how to bring it back', async ({ page }) => {
+test('closing the resource usage strip offers it back in one short line', async ({ page }) => {
     await withPanelOpen(page);
     await open(page, `#${ANSWER_SESSION}`, 'ar', withResourceStrip);
     await page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' }).getByRole('button', { name: 'إخفاء استخدام الموارد' }).click();
     const note = page.locator('.resource-hidden-note');
-    await expect(note).toContainText('أيقونة النبض');
+    await expect(note).toContainText('استخدام الموارد مخفي.');
     await expect(note.getByRole('button')).toBeVisible();
+    expect((await note.boundingBox())!.height, 'the note wraps onto a second line').toBeLessThan(40);
     await expectClearOfPanel(page);
     expect(await audit(page)).toEqual([]);
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar-closed.png' });
@@ -4418,12 +4423,12 @@ test.describe('English', () => {
         expect(await audit(page)).toEqual([]);
     });
 
-    test('closing the resource usage strip says how to bring it back', async ({ page }) => {
+    test('closing the resource usage strip offers it back in one short line', async ({ page }) => {
         await withPanelOpen(page);
         await open(page, `#${ANSWER_SESSION}`, 'en', withResourceStrip);
         await page.getByRole('button', { name: 'Hide resource usage' }).click();
         const note = page.locator('.resource-hidden-note');
-        await expect(note).toContainText('pulse icon');
+        await expect(note).toHaveText(/^Resource usage hidden\./);
         await expectClearOfPanel(page);
         expect(await audit(page)).toEqual([]);
         await page.screenshot({ path: 'visual/test-results/resource-strip-en-closed.png' });
