@@ -582,11 +582,13 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     return result;
 }
 
-json StdioServer::switchableModels() {
+json StdioServer::switchableModels() { return gaia::switchableModels(agent_); }
+
+json switchableModels(GaiaAgent& agent) {
     static const std::set<std::string> notChat = {"embeddings", "image", "reranker", "reranking", "transcription",
                                                   "realtime-transcription", "tts", "audio-generation",
                                                   "voice-design", "classification", "upscaling", "3d"};
-    const json catalog = agent_.lemonade().listModels(true);
+    const json catalog = agent.lemonade().listModels(true);
     if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
         throw std::runtime_error("its model list had no 'data' array");
     }

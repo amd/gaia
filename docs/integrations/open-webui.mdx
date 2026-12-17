@@ -1,0 +1,98 @@
+---
+title: "Open WebUI"
+description: "Chat with GAIA's agent from Open WebUI: gaiacpp speaks the Agent Client Protocol, so Open WebUI lists GAIA's local models as an agent that reads files, runs commands and asks before it changes anything"
+icon: "comments"
+---
+
+[Open WebUI](https://openwebui.com) can talk to coding agents over the
+[Agent Client Protocol](https://agentclientprotocol.com) (ACP). `gaiacpp --acp`
+is GAIA's native agent speaking it, so a chat in Open WebUI runs on GAIA's tools and
+the models GAIA set up on this PC.
+
+## What you get
+
+- **GAIA's models in the model picker**, listed as `acp-gaia/<model>`: every chat model
+  GAIA has downloaded, plus any cloud model it is set up for.
+- **Tool steps as cards** in the chat: what GAIA read, searched or ran, and what came back.
+- **Approvals in Open WebUI**: a file write, a shell command that changes something, or a
+  web fetch asks first, with Allow, Always allow and Deny.
+- **Chats that continue**: each turn is saved in `~/.gaia/sessions/`, so the next message
+  picks up where the last one ended.
+- **Images**: an attached image is saved to a temporary file and GAIA reads it with its
+  image tools.
+
+The agent works in the folder Open WebUI gives it (Open Terminal's working folder) and
+can't leave it without asking.
+
+## Set it up
+
+You need GAIA installed with a model (`gaia init`), and
+[Open Terminal](https://github.com/open-webui/open-terminal), the companion server Open
+WebUI starts ACP agents through.
+
+<Steps>
+  <Step title="Check gaiacpp runs">
+    ```bash
+    gaiacpp --version
+    ```
+    GAIA's installer puts it in `~/.gaia/bin`. If the command isn't found, add that folder
+    to `PATH`, or use the full path in the next step (forward slashes on Windows).
+  </Step>
+  <Step title="Register GAIA with Open Terminal">
+    Start Open Terminal with GAIA in its agent list:
+
+    ```bash
+    OPEN_TERMINAL_ACP_AGENTS='{"gaia":{"name":"GAIA","command":"gaiacpp --acp"}}' open-terminal run
+    ```
+
+    On Windows PowerShell:
+
+    ```powershell
+    $env:OPEN_TERMINAL_ACP_AGENTS = '{"gaia":{"name":"GAIA","command":"gaiacpp --acp"}}'
+    open-terminal run
+    ```
+  </Step>
+  <Step title="Connect Open WebUI to Open Terminal">
+    In Open WebUI, add Open Terminal as a terminal server (Settings › Integrations), with
+    the URL and API key it printed when it started.
+  </Step>
+  <Step title="Pick a GAIA model">
+    Start a new chat and choose an `acp-gaia/…` model. The model loads on the first
+    message, not when you pick it.
+  </Step>
+</Steps>
+
+## Options
+
+Add flags to the `command` to change how GAIA behaves:
+
+| Flag | Effect |
+|---|---|
+| `--accept-edits` | File edits inside the working folder run without asking. Everything else still asks |
+| `--full-access` | No approval prompts. The tools still stay inside the working folder, and a shell command GAIA can't check still asks |
+| `--base-url URL`, `-m ID` | Use another model server or start on another model; see the [gaiacpp reference](/cpp/gaiacpp-reference) |
+
+## Limits
+
+- **One chat per agent process.** Open WebUI starts a new process for each message, so
+  this doesn't show there; an ACP client that keeps one process for several sessions
+  must start one process per session.
+- **The streamed text is a draft.** GAIA checks each answer before it settles, and ACP
+  can't take text back, so the text appears first in the reasoning block and the final
+  answer follows as the message.
+- **MCP servers the client offers aren't connected yet.** Give GAIA its own with
+  `--mcp-config`.
+- **No audio.** Attach a transcript instead.
+
+## Other ACP clients
+
+Any ACP client that starts an agent as a program can run `gaiacpp --acp`. In
+[Zed](https://zed.dev), add it to `agent_servers` in `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "GAIA": { "command": "gaiacpp", "args": ["--acp"] }
+  }
+}
+```

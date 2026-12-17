@@ -410,6 +410,7 @@
             "group": "Integrations",
             "pages": [
               "integrations/claude-code",
+              "integrations/open-webui",
               "integrations/vscode",
               "integrations/mcp",
               "integrations/n8n",
