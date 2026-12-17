@@ -1663,7 +1663,35 @@ def test_gateway_token_prompt_without_a_terminal_exits_1_and_names_the_alternati
         raise EOFError
 
     monkeypatch.delenv("GAIA_GATEWAY_TOKEN", raising=False)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(getpass, "getpass", no_terminal)
+    args = SimpleNamespace(token_stdin=False, token=None)
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli._resolve_gateway_token(args, prompt="Gateway API token (input hidden): ")
+
+    assert excinfo.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "needs a terminal" in captured.err
+    assert "--token-stdin" in captured.err
+    assert "GAIA_GATEWAY_TOKEN" in captured.err
+
+
+def test_gateway_token_prompt_never_calls_getpass_when_stdin_is_not_a_terminal(
+    monkeypatch, capsys
+):
+    """On Windows getpass reads the console and would block, so check first."""
+    import getpass
+
+    import gaia.cli as cli
+
+    def must_not_prompt(_prompt):
+        raise AssertionError("getpass was called with no terminal")
+
+    monkeypatch.delenv("GAIA_GATEWAY_TOKEN", raising=False)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(getpass, "getpass", must_not_prompt)
     args = SimpleNamespace(token_stdin=False, token=None)
 
     with pytest.raises(SystemExit) as excinfo:
