@@ -1853,7 +1853,12 @@ constexpr SectionEntry kSections[] = {
      "Documents, files and history \342\200\272 Your chats \342\200\272 Delete a chat",
      "Deleting a chat removes its queued messages too. They stay queued while the\n"
          "Undo toast is up, and go when the delete commits after 10 seconds, or when you\n"
-         "close the app inside that window.",
+         "close the app inside that window.\n"
+         "\n"
+         "A chat deleted somewhere else, in another window, in the TUI or by **Delete\n"
+         "chats older than**, leaves the screen if it is the one open: the view moves to\n"
+         "the chat with the latest activity, or to a new chat when none is left, and an\n"
+         "answer it was still writing stops there. Its unsent draft goes with it.",
      "",
      ""},
     {"agent_ui",

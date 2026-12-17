@@ -530,6 +530,11 @@ Deleting a chat removes its queued messages too. They stay queued while the
 Undo toast is up, and go when the delete commits after 10 seconds, or when you
 close the app inside that window.
 
+A chat deleted somewhere else, in another window, in the TUI or by **Delete
+chats older than**, leaves the screen if it is the one open: the view moves to
+the chat with the latest activity, or to a new chat when none is left, and an
+answer it was still writing stops there. Its unsent draft goes with it.
+
 <Accordion title="What stays in Memory">
 
 Deleting a chat, one at a time or with **Settings → Privacy → Delete all chats**,
