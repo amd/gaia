@@ -23,6 +23,7 @@ LOCAL_VISION = "Qwen3.8-27B-GGUF"
 CUSTOM_VISION = "user.Qwen4-35B-A3B-UD-IQ4_XS-GGUF"
 TEXT_ONLY = "Qwen3-0.6B-GGUF"
 NPU_TEXT_ONLY = "qwen3-4b-FLM"
+NPU_UNTESTED_VISION = "gemma4-it-e2b-FLM"
 
 
 @pytest.fixture
@@ -110,6 +111,47 @@ def test_npu_text_only_model_keeps_vision_off(config, monkeypatch):
 
     assert model is None
     assert reason is not None
+
+
+def test_untested_npu_model_labeled_vision_keeps_vision_off(config, monkeypatch):
+    config(default=NPU_UNTESTED_VISION, vision_model=None)
+    assert NPU_UNTESTED_VISION not in lc.VISION_CHAT_MODELS
+    client = _mock_client(
+        {"id": NPU_UNTESTED_VISION, "labels": ["chat", "vision"], "downloaded": True},
+        {"id": GEMMA, "labels": ["chat", "vision"], "downloaded": True},
+    )
+    monkeypatch.setattr(lc, "LemonadeClient", lambda **_k: client)
+
+    model, reason = lc.vision_reader(NPU_UNTESTED_VISION, client)
+
+    assert model is None
+    assert reason is not None
+
+
+def test_tested_npu_vision_model_reads_its_own_images(config, monkeypatch):
+    npu = lc.NPU_DEFAULT_MODEL_NAME
+    config(default=npu, vision_model=None)
+    assert npu in lc.VISION_CHAT_MODELS
+    client = _mock_client(
+        {"id": npu, "labels": ["chat", "vision"], "downloaded": True},
+        {"id": GEMMA, "labels": ["chat", "vision"], "downloaded": True},
+    )
+    monkeypatch.setattr(lc, "LemonadeClient", lambda **_k: client)
+
+    model, reason = lc.vision_reader(npu, client)
+
+    assert model == npu
+    assert reason is None
+
+
+def test_resident_vision_model_ignores_loaded_untested_npu_vision_model(config):
+    config(vision_model=None)
+    client = _mock_client(
+        {"id": NPU_UNTESTED_VISION, "labels": ["chat", "vision"], "downloaded": True},
+        loaded=(NPU_UNTESTED_VISION,),
+    )
+
+    assert lc.resident_vision_model(GEMMA, client=client) == GEMMA
 
 
 @pytest.mark.parametrize("pinned", [GEMMA, QWEN])

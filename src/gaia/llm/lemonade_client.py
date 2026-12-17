@@ -743,7 +743,7 @@ def resident_vision_model(
             continue
         if name in VISION_CHAT_MODELS:
             return name
-        if entry.get("type") in (None, "llm"):
+        if entry.get("type") in (None, "llm") and not runs_on_npu(name):
             candidate_names.append(name)
     if candidate_names:
         if catalog_entries is not None:
@@ -857,8 +857,15 @@ def vision_reader(
                 cloud_model_provider(effective_chat, entry)
                 or is_cloud_model(effective_chat)
             )
+            # On the NPU only tested models read images (else VISION_OFF_ON_NPU).
+            untested_npu = (
+                not is_cloud
+                and runs_on_npu(effective_chat)
+                and effective_chat not in VISION_CHAT_MODELS
+            )
             if (
                 entry is not None
+                and not untested_npu
                 and _entry_has_vision_label(entry)
                 and (is_cloud or entry.get("downloaded") is not False)
             ):
