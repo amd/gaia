@@ -566,6 +566,17 @@ TEST_F(GaiacppAcp, ATurnIsSavedAndAResumedSessionRemembersIt) {
         << "the resumed turn carries the first turn's conversation";
 }
 
+// Open WebUI's Stop can end the process mid-turn; the chat's next message still resumes it.
+TEST_F(GaiacppAcp, AChatIsSavedWhenItsFirstTurnStarts) {
+    const fs::path out = work_ / "project" / "out.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));
+    start();
+    const std::string session = newSession();
+    send("session/prompt", {{"sessionId", session}, {"prompt", json::array({{{"type", "text"}, {"text", "write it"}}})}});
+    ASSERT_TRUE(agentRequest("session/request_permission").is_object());
+    EXPECT_TRUE(fs::exists(home_ / "sessions" / (session + ".json"))) << "saved while the first turn still runs";
+}
+
 TEST_F(GaiacppAcp, LoadReplaysTheConversationBeforeAnswering) {
     mock_.pushResponse(answer("Noted."));
     start();

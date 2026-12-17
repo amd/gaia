@@ -358,6 +358,7 @@ struct AcpServer::Impl {
         }
         if (!history.empty()) backend.agent->setHistory(history);
         sessionId_ = resumeId.empty() ? SessionStore::generateId() + "-" + wire::randomHex(8) : resumeId;
+        saved_ = !resumeId.empty();
         folder_ = folder.u8string();
         agent_ = std::move(backend.agent);
         StdioOptions so = std::move(backend.stdio);
@@ -468,6 +469,16 @@ struct AcpServer::Impl {
         if (turnRunning_) {
             throw AcpError(kInvalidParams, "A turn is already running in this session: wait for it to end, or "
                                            "send session/cancel.");
+        }
+        // Saved before the turn runs too: a client may kill the process mid-turn and resume next message.
+        if (!saved_) {
+            try {
+                store().save(sessionId_, agent_->history(), folder_);
+            } catch (const std::exception& ex) {
+                throw AcpError(kInternalError, "Could not save session " + sessionId_ + ", so the chat could not "
+                                               "continue past this message: " + ex.what());
+            }
+            saved_ = true;
         }
         turnRunning_ = true;
         cancelRequested_ = false;
@@ -698,6 +709,7 @@ struct AcpServer::Impl {
 
     // The session. Set up once, by the reader thread, before its StdioServer starts.
     std::string sessionId_, folder_;
+    bool saved_ = false;  // on disk, so a later process can resume it
     std::vector<std::string> models_;
     std::unique_ptr<GaiaAgent> agent_;
     LinePipe pipe_;
