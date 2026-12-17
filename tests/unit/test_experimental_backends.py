@@ -233,7 +233,7 @@ def _npu_models(rows):
     return {i for i in rows if i in (NPU_OFFERED, NPU_FOLDER)}
 
 
-def test_an_npu_build_gaia_does_not_offer_is_in_neither_list(lemonade):
+def test_off_lists_only_the_npu_builds_gaia_offers_in_setup_and_settings(lemonade):
     setup, settings = _setup_rows(), _settings_rows()
     assert _npu_models(setup) == _npu_models(settings) == {NPU_OFFERED}
     assert setup[NPU_OFFERED]["chat_choice"] is True
@@ -242,21 +242,23 @@ def test_an_npu_build_gaia_does_not_offer_is_in_neither_list(lemonade):
     )
 
 
-def test_the_experimental_switch_does_not_offer_it_either(lemonade, config_file):
+def test_on_lists_the_users_npu_builds_in_both_tagged_untested(lemonade, config_file):
     _save(config_file, experimental_backends=True)
-    assert _npu_models(_setup_rows()) == _npu_models(_settings_rows()) == {NPU_OFFERED}
+    setup, settings = _setup_rows(), _settings_rows()
+    assert _npu_models(setup) == _npu_models(settings) == {NPU_OFFERED, NPU_FOLDER}
+    assert setup[NPU_FOLDER]["chat_choice"] is True
+    assert setup[NPU_FOLDER]["support"] == settings[NPU_FOLDER]["support"] == "untested"
 
 
-def test_the_npu_build_the_user_chose_stays_listed(lemonade, config_file):
+def test_off_still_lists_the_npu_build_the_user_chose(lemonade, config_file):
     _save(config_file, default_model=NPU_FOLDER, last_model=NPU_FOLDER)
     setup, settings = _setup_rows(), _settings_rows()
     assert _npu_models(setup) == _npu_models(settings) == {NPU_OFFERED, NPU_FOLDER}
     assert setup[NPU_FOLDER]["chat_choice"] is True
-    assert setup[NPU_FOLDER]["support"] == "untested"
 
 
-def test_choosing_an_unoffered_npu_build_is_refused_with_a_reason(lemonade):
-    with pytest.raises(sp.UnknownModel, match="hasn't evaluated"):
+def test_off_refuses_an_unoffered_npu_build_as_the_default_with_a_reason(lemonade):
+    with pytest.raises(sp.UnknownModel, match="Experimental backends"):
         sp.choose_chat_model(NPU_FOLDER, save=False)
 
 

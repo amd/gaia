@@ -602,9 +602,12 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 or any(_model_ids_match(model_id, o) for o in offered)
             ):
                 continue
-            # Only the NPU builds GAIA offers, or one the user already chose.
-            if runs_on_npu(model_id) and not any(
-                _model_ids_match(model_id, k) for k in npu_kept
+            # Only the NPU builds GAIA offers, or one the user already chose,
+            # unless they asked for untested ones.
+            if (
+                runs_on_npu(model_id)
+                and not experimental
+                and not any(_model_ids_match(model_id, k) for k in npu_kept)
             ):
                 continue
             # Setup's rule: an untested engine only when asked for, or already chosen.

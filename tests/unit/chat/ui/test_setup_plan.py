@@ -975,8 +975,12 @@ def test_setup_does_not_offer_qwen4_npu_a_lemonade_does_not_list(running):
 
 
 @pytest.fixture
-def flm_box(monkeypatch):
+def flm_box(monkeypatch, config_file):
+    """A PC whose Lemonade holds the user's own FLM model, offered because they
+    asked for untested models: with the switch off only GAIA's NPU builds are."""
+
     def use(capacity=SMALL_GPU, downloaded=(FLM,), free_gb=None):
+        config_file.write_text(json.dumps({"experimental_backends": True}))
         fake = _LemonadeWithFlm(capacity, downloaded, free_gb=free_gb)
         monkeypatch.setattr(sp, "_client", lambda url: fake)
         return fake
@@ -1142,9 +1146,11 @@ def test_a_listed_image_model_is_removed_like_any_other_model(
     ],
 )
 def test_catalog_tells_a_local_model_from_a_cloud_one(
-    flm_box, monkeypatch, entry, kept
+    flm_box, config_file, monkeypatch, entry, kept
 ):
     fake = flm_box()
+    # The engine rule under test is the one with Experimental backends off.
+    config_file.write_text("{}")
     listed = fake.list_models
     row = {"downloaded": True, "recipe": "llamacpp", **entry}
     monkeypatch.setattr(

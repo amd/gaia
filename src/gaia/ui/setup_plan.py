@@ -447,10 +447,10 @@ def _catalog(
     def chat_entry(entry: Dict[str, Any]) -> bool:
         model_id = entry.get("id") or ""
         chosen = listed(model_id, saved)
-        # Settings' Models panel rule: an NPU build only when GAIA offers it or the user chose it.
+        # An NPU build GAIA hasn't evaluated only with Experimental backends on, or once chosen.
         if (
             runs_on_npu(model_id)
-            and not chosen
+            and not (experimental or chosen)
             and not listed(model_id, NPU_OFFERED_MODELS)
         ):
             return False
@@ -873,8 +873,10 @@ def choose_chat_model(
     only checks.
     """
     from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.llm.backend_support import experimental_backends_on
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
+        NPU_OFFERED_MODELS,
         NPU_OPTIONAL_CHAT_MODELS,
         LemonadeClientError,
         below_gemma,
@@ -910,12 +912,18 @@ def choose_chat_model(
     if (
         entry is None
         and runs_on_npu(model_id)
-        and client.check_model_available(model_id)
+        and not any(model_choice.ids_match(model_id, m) for m in NPU_OFFERED_MODELS)
     ):
-        # Downloaded, but not an NPU build GAIA offers: never a default it sets.
+        # Not an NPU build GAIA offers: a default only once the user asked for untested ones.
+        remedy = (
+            "Choose another chat model."
+            if experimental_backends_on()
+            else "Turn on Experimental backends under Settings → Model provider to "
+            "choose it anyway, or choose another chat model."
+        )
         raise UnknownModel(
             f"{_display_name(model_id)} is an NPU model GAIA hasn't evaluated, so it "
-            "can't be the default chat model. Choose another chat model."
+            f"can't be the default chat model. {remedy}"
         )
     if entry is None and runs_on_npu(model_id):
         # The plan lists NPU models only on a PC whose NPU can run them.
