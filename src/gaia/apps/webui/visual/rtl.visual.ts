@@ -12,9 +12,9 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
-import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
-import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
+import { AGENT_DOWNLOAD_FAILED, AGENT_DOWNLOADING, ANSWER_SESSION, AUTO_LIGHT_16GB, AUTOMATIONS, CHAT_CONTEXT_FIT, cloudMedia, DEVICE_STATES, DISCORD_STATES, harness, holdOnToolStatus, MESSAGES, mockApi, MODEL_LIST, NOW, RESOURCES, runModes, SESSIONS, SETTINGS, shownText, SYSTEM_STATUS, TOOL_STATUS, type AgentProgramsAnswers, type MemoryState, useLocale, useTheme, withAgentPrograms, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withHarness, withMemory, withModelPage, withoutFlagship, withResourceStrip, withSettingsPanes } from './fixtures';
+import { ARABIC_DOCUMENT_TEXT, declineDraft, DOCUMENT_PATH, DOCUMENT_TEXT, holdOnDraft, withDocument, WRAPPED_DOCUMENT_TEXT } from './document-scenes';
+import { agentRow, ENGINE_FAILED, expectSnugTags, NARROW_SCENES, PLAN_COLD, scene, SETUP_SCENES, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
 test.use({ viewport: { width: 1400, height: 900 } });
@@ -3693,6 +3693,30 @@ for (const [locale, theme] of [['ar', 'light'], ['ar', 'dark'], ['en', 'light']]
         expect(height).toBeLessThan(160);
         expect(await audit(page)).toEqual([]);
     });
+
+    for (const state of ['picked', 'keyless', 'blocked'] as const) {
+        test(`images, voice and transcription in the cloud, ${state} (${locale}, ${theme})`, async ({ page }) => {
+            const answer = cloudMedia({ picked: true, keyless: state === 'keyless', blocked: state === 'blocked' });
+            await open(page, '', locale, async (p) => {
+                await p.route('**/api/cloud-media/settings', (route) =>
+                    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) }),
+                );
+            }, theme);
+            await page.getByRole('button', { name: /Settings/ }).first().click();
+            await page.getByRole('dialog').locator('[data-section="images"]').click();
+            await expect(page.locator('#cloud-media-image')).toHaveValue('venice:z-image-turbo');
+            if (state !== 'blocked') await expect(page.locator('#cloud-media-image-size')).toHaveValue('1536x1024');
+            await expect(page.locator('#image-size')).toHaveCount(0);
+            expect(await audit(page)).toEqual([]);
+            await shot(page, `cloud-media-images-${state}-${locale}-${theme}`);
+            await page.getByRole('dialog').locator('[data-section="voice"]').click();
+            await expect(page.locator('#cloud-media-speech')).toHaveValue('venice:tts-xai-v1');
+            await expect(page.locator('#cloud-media-transcription')).toHaveValue('venice:openai/whisper-large-v3');
+            await expect(page.locator('#read-aloud-voice')).toHaveCount(0);
+            expect(await audit(page)).toEqual([]);
+            await shot(page, `cloud-media-voice-${state}-${locale}-${theme}`);
+        });
+    }
 
     test(`image creation settings on Fast and light (${locale}, ${theme})`, async ({ page }) => {
         await open(page, '', locale, (p) => withAgentPrograms(p, { current: 'gaiacpp' }), theme);

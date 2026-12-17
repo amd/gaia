@@ -305,15 +305,14 @@ class DictationToolsMixin:
         from gaia.agents.tools.path_access import read_access_error, write_access_error
         from gaia.agents.tools.workspace_paths import _workspace_target
         from gaia.audio import dictation
-        from gaia.audio.lemonade_tts import (
-            DEFAULT_TTS_MODEL,
-            LemonadeTTSClient,
-            LemonadeTTSError,
-        )
+        from gaia.audio.cloud_audio import speech_client, voice_for
+        from gaia.audio.lemonade_tts import DEFAULT_TTS_MODEL, LemonadeTTSError
+        from gaia.llm.cloud_media import CloudMediaError
         from gaia.llm.lemonade_client import (
             LemonadeClientError,
             resolve_lemonade_base_url,
         )
+        from gaia.llm.local_only import CloudDisabledError
         from gaia.tool_cancellation import ToolCancelled
         from gaia.upload_names import display_file_name
 
@@ -358,11 +357,12 @@ class DictationToolsMixin:
             spoken_pages = [n for n, _body in dictation.split_pages(text) if n]
             chosen, reasons = dictation.choose_form(text, form)
             # Before the rewrite: a missing voice must not cost its model calls.
-            client = LemonadeTTSClient(
+            client = speech_client(
                 base_url=resolve_lemonade_base_url(getattr(self, "_base_url", None)),
                 model=DEFAULT_TTS_MODEL,
             )
             client.check_model_available()
+            voice = voice_for(client, voice)
 
             script: Optional[str] = None
             user_script: Optional[Path] = None
@@ -454,6 +454,8 @@ class DictationToolsMixin:
         except (
             dictation.DictationError,
             LemonadeTTSError,
+            CloudMediaError,
+            CloudDisabledError,
             LemonadeClientError,
             ConnectionError,
             ImportError,

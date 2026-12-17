@@ -651,6 +651,7 @@ class AudioToolsMixin:
         from tempfile import TemporaryDirectory
 
         from gaia.agents.base.tools import ToolCancelled, raise_if_cancelled
+        from gaia.audio.cloud_audio import CloudASRClient, transcription_client
         from gaia.audio.lemonade_asr import (
             DEFAULT_ASR_MODEL,
             LemonadeASRClient,
@@ -773,7 +774,7 @@ class AudioToolsMixin:
 
             raise_if_cancelled()
             self._report_stage("decode", "Audio ready", state=STAGE_DONE)
-            client = LemonadeASRClient(model=model or DEFAULT_ASR_MODEL)
+            client = transcription_client(model)
             self._download_speech_model(client)
             expected = media_seconds / REALTIME_FACTOR
             self._report_stage(
@@ -808,8 +809,14 @@ class AudioToolsMixin:
             _write_timings(destination, transcript, speaker_spans, source)
             # Kept until here: Stop during voice separation must not lose them.
             shutil.rmtree(chunks_dir, ignore_errors=True)
-            spans = transcript.low_confidence_spans(
-                threshold=DEFAULT_CONFIDENCE_THRESHOLD
+            # A cloud model reports no word confidence, so there is nothing to flag.
+            cloud = isinstance(client, CloudASRClient)
+            spans = (
+                []
+                if cloud
+                else transcript.low_confidence_spans(
+                    threshold=DEFAULT_CONFIDENCE_THRESHOLD
+                )
             )
 
             # The transcript goes back by PATH, never inline. A 46-minute
@@ -825,6 +832,16 @@ class AudioToolsMixin:
                 "audio_duration": _clock(media_seconds),
                 "language": transcript.language,
                 "model": transcript.model,
+                **(
+                    {
+                        "confidence_note": (
+                            "Transcribed in the cloud, which reports no word "
+                            "confidence, so no words are flagged as unsure."
+                        )
+                    }
+                    if cloud
+                    else {}
+                ),
                 "segment_count": len(transcript.segments),
                 "character_count": len(full_text),
                 "preview": full_text[:PREVIEW_CHARS],

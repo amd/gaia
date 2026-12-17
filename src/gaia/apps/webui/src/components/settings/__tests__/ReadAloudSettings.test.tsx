@@ -6,7 +6,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReadAloudSettings } from '../ReadAloudSettings';
 import * as api from '../../../services/api';
 import * as speechApi from '../../../services/speechApi';
+import * as cloudApi from '../../../services/cloudMediaApi';
 import { useReadAloudStore } from '../../../stores/readAloudStore';
+
+vi.mock('../../../services/cloudMediaApi', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../../services/cloudMediaApi')>();
+    const none = { value: null, voice: null, size: null, choices: [], problem: null };
+    return {
+        ...actual,
+        getCloudMediaSettings: vi.fn(async () => ({ blocked: false, image: none, speech: none, transcription: none })),
+        updateCloudMediaSettings: vi.fn(),
+    };
+});
 
 vi.mock('../../../services/speechApi', async (importOriginal) => {
     const actual = await importOriginal<typeof import('../../../services/speechApi')>();
@@ -37,6 +48,23 @@ beforeEach(() => {
 });
 
 describe('ReadAloudSettings', () => {
+    it('hides the local voice while a cloud voice is chosen', async () => {
+        const none = { value: null, voice: null, size: null, choices: [], problem: null };
+        const xai = {
+            value: 'venice:tts-xai-v1', provider: 'venice', provider_name: 'Venice', model: 'tts-xai-v1',
+            label: 'xAI voice', price: '$0.019 per 1,000 characters', sizes: [], voices: ['eve'],
+            default_voice: 'eve', has_key: true,
+        };
+        vi.mocked(cloudApi.getCloudMediaSettings).mockResolvedValueOnce({
+            blocked: false, image: none, transcription: none,
+            speech: { ...none, value: xai.value, choices: [xai] },
+        });
+        render(<ReadAloudSettings />);
+        expect(await screen.findByLabelText('Cloud voice')).toBeTruthy();
+        await waitFor(() => expect(screen.queryByLabelText('Voice')).toBeNull());
+        expect(screen.getByLabelText('Speed')).toBeTruthy();
+    });
+
     it('groups the voices by accent and gender', async () => {
         render(<ReadAloudSettings />);
         const voice = await screen.findByLabelText('Voice');

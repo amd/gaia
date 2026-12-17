@@ -1,0 +1,347 @@
+---
+title: Cloud image, speech and transcription models
+description: Running image creation, reading aloud and transcription on a cloud provider the user added, offered only where a benchmark beats the local model
+---
+
+**Goal:** let a user who has added a cloud provider (Venice first) run image
+generation, text-to-speech, speech-to-text and possibly embeddings on that
+provider instead of on the PC, one feature at a time, from the Agent UI. Local
+stays the default. A feature is offered in the cloud only once a benchmark shows
+the cloud model beats GAIA's local one on quality, latency or reach, at a cost
+the user can see.
+
+**Status (2026-12-10):** Phases 1 and 2 (this survey and the benchmark,
+[§6](#6-benchmark-results), reproducible with `util/bench_cloud_modalities.py`)
+are done, and Phase 3 ships images, reading aloud and transcription
+([§8](#8-what-phase-3-built)). Embeddings stay local: no cloud model beat
+GAIA's local one.
+
+**Short answer:**
+
+- Venice serves all four modalities behind OpenAI-shaped endpoints, with
+  private (no-retention) models for each.
+- GAIA already sends every one of these requests to Lemonade with a model id, so
+  if Lemonade routes `venice.<model>` for them, GAIA's changes are small.
+- **Lemonade cannot do that today.** Its cloud backend discovers and routes chat
+  only, and Venice's `/models` lists only text models unless asked for a type.
+  An open Lemonade PR adds cloud image generation; embeddings, speech and
+  transcription have nothing. A draft issue is in [§7](#7-draft-lemonade-issue).
+- Recommended route: through Lemonade, not a second HTTP path in GAIA. It keeps
+  one key store, one model catalog, and the existing Local-only guard, which
+  already refuses any model whose recipe is `cloud`. Lemonade still routes chat
+  only, so Phase 3 took option B ([§8](#8-what-phase-3-built)); moving to A
+  once Lemonade routes these requests changes only `gaia.llm.cloud_media`.
+
+## 1. How GAIA runs these features today
+
+All four go through `LemonadeClient` to Lemonade's OpenAI-style paths. None has a
+cloud branch.
+
+| Feature | GAIA entry points | Lemonade call | Default model | Model setting today |
+|---|---|---|---|---|
+| Image generation | `SDToolsMixin` (`generate_image`, `edit_image`, `upscale_image`), Agent UI `/api/images/settings` | `POST /images/generations` `{prompt, model, n:1, response_format:b64_json, size, steps, cfg_scale, seed}` → PNG | `SDXL-Turbo`, 512×512, 4 steps, cfg 1 | `image_model`, `image_size`, `image_steps` in `config.json` |
+| Text-to-speech | `dictate_document`, flagship `text_to_speech`, Agent UI read-aloud `/api/speech`, `gaia talk` (`KokoroTTS`) | `POST /audio/speech` `{model, input, voice, speed, response_format: pcm\|mp3}` → 24 kHz PCM / MP3 | `kokoro-v1`, voice `af_bella` | voice and speed only (`read_aloud_*`); model hard-coded |
+| Speech-to-text | `transcribe_media` (audio tool), `gaia talk` (`WhisperAsr`) | multipart `POST /audio/transcriptions` `{model, response_format: verbose_json, language}` → text + segments + words | `Whisper-Large-v3-Turbo` (media), Whisper-Base (`gaia talk`) | none; `--whisper-model-size` for talk |
+| Embeddings | RAG SDK, agent memory | `POST /embeddings` `{model, input:[…]}` | `user.embeddinggemma-300m-GGUF` (768-dim) | `embedding_device` only (gpu offered) |
+
+The Agent UI has no microphone input today, so speech-to-text means file and
+video transcription (`transcribe_media`) and `gaia talk`.
+
+**What blocks a cloud id in each path** (any of these must change in Phase 3):
+
+- Image: `_generate_image` always calls `load_model` first, and `load_model`
+  raises for a cloud id. `generate_image` also requires the id in
+  `list_sd_models()` (catalog label `image` or an sd-cpp recipe).
+- Speech: `check_model_available` / `ensure_model_pulled` assume a download;
+  `dictate_document`, `text_to_speech` and read-aloud hard-code
+  `DEFAULT_TTS_MODEL`.
+- Transcription: GAIA asks for `verbose_json` and reads segments. Venice returns
+  `json` or `text` only, with optional word timestamps and no segments (§2).
+- Embeddings: a different embedder re-embeds every RAG index (vectors are keyed
+  on the model id) and all memory (`reconcile_embedder`), and memory assumes
+  `EMBEDDING_DIM = 768`. Every document would also leave the PC at index time,
+  not just at question time.
+- Local only: `guard_inference` already wraps `embeddings`, `generate_image` and
+  `generate_audio`, and refuses a model whose catalog recipe is `cloud`. Speech
+  and transcription use `_refuse_unless_local`. Both hold if the cloud model is a
+  Lemonade catalog entry; a direct-to-provider path would need its own guard.
+
+## 2. What Venice offers
+
+`GET https://api.venice.ai/api/v1/models` returns **only text models** (141) by
+default. `?type=image|tts|asr|embedding` (or `?type=all`, 437 models) lists the
+rest. Each entry carries `model_spec.privacy`: `private` (Venice says it keeps no
+prompts or outputs) or `anonymized` (passed to a third party without the user's
+identity). GAIA should offer private models only.
+
+| Type | Count (private) | OpenAI-shaped endpoint | Differences from OpenAI that matter to GAIA |
+|---|---|---|---|
+| Image | 52 (13) | `POST /images/generations` | `size` is an enum (256², 512², 1024², 1536×1024, 1024×1536, 1792×1024, 1024×1792, auto); no `steps`, `cfg_scale` or `seed`; `n` = 1; `moderation` low/auto. The native `POST /image/generate` takes width, height, steps, cfg, seed, `safe_mode` (default **on**, blurs adult content; response header `x-venice-is-blurred`) and `hide_watermark` (default **off**). |
+| Text-to-speech | 11 (6) | `POST /audio/speech` | Same body plus `language`, `prompt`, `temperature`; `input` ≤ 4,096 chars (GAIA chunks already); formats per model (`model_spec.supported_formats`). |
+| Speech-to-text | 5 (4) | `POST /audio/transcriptions` (multipart) | `response_format` json\|text only; `timestamps: true` adds word timings; **no segments**. |
+| Embeddings | 9 (6) | `POST /embeddings` | OpenAI shape; `dimensions` accepted; token-id arrays rejected. |
+
+**Private candidates worth benchmarking** (prices from `/models`, 2026-12-01):
+
+| Feature | Local today | Venice private candidates | Price |
+|---|---|---|---|
+| Image | SDXL-Turbo 512², 4 steps | `z-image-turbo` (Z-Image-Turbo), `chroma` (Chroma1-HD), `venice-sd35` (SD 3.5 Large), `krea-2-turbo`, `hunyuan-image-v3`, `grok-imagine-image` | $0.01 / $0.01 / $0.01 / $0.04 / $0.09 / $0.03 per image |
+| Text-to-speech | Kokoro-82M (`kokoro-v1`) | `tts-kokoro` (same model), `tts-qwen3-1-7b`, `tts-chatterbox-hd`, `tts-orpheus`, `tts-xai-v1` | $3.50 / $112.50 / $50 / $62.50 / $18.75 per 1M chars |
+| Speech-to-text | Whisper-Large-v3-Turbo | `openai/whisper-large-v3`, `nvidia/parakeet-tdt-0.6b-v3`, `stt-xai-v1` | $0.36 / $0.36 / $0.11 per audio hour |
+| Embeddings | embeddinggemma-300m (768) | `text-embedding-qwen3-0-6b` (1024), `text-embedding-qwen3-8b` (4096), `text-embedding-bge-m3` (1024) | $0.0125 / $0.0125 / $0.15 per 1M tokens |
+
+Venice's `tts-kokoro` is the same Kokoro-82M GAIA runs locally, so it can only
+win on speed or on PCs that can't run speech locally, not on quality.
+
+## 3. What Lemonade's cloud backend does today
+
+Read from `src/cpp/server/backends/cloud/cloud_server.cpp` and
+`src/cpp/include/lemon/server_capabilities.h` (lemonade-sdk/lemonade `main`,
+release v2026.48.3):
+
+- **Discovery is chat-only by design.** `discover_models` calls `{base_url}/models`
+  and skips every entry `is_chat_model` rejects ("embeddings/audio/reranking/image
+  belong in sibling backends with diverging wire formats"). Every kept entry is
+  `ModelType::LLM` with recipe `cloud`.
+- **Routing is chat-only.** `CloudServer` implements `chat_completion`,
+  `completion` and `responses` (plus `/v1/messages`). It does not implement
+  `IImageServer`, `IEmbeddingsServer`, `ITextToSpeechServer` or
+  `ITranscriptionServer`, which the router needs to send those paths to it.
+- **Venice hides the models anyway:** its unfiltered `/models` returns only text,
+  so even without the filter discovery would see no image, speech or embedding
+  model. Discovery has to ask for `?type=…` (provider-specific) or accept a
+  per-provider discovery query.
+- **In flight:** lemonade-sdk/lemonade#3566 (open PR, outside contributor) adds
+  `IImageServer` to the cloud backend: image classification in discovery and
+  forwarding of `/images/generations`. Nothing covers embeddings, speech or
+  transcription. #4321 (open) asks for per-provider default headers and body
+  fields, which Venice image generation would also need (`safe_mode`,
+  `hide_watermark` are body fields on its native endpoint).
+
+## 4. Architecture options
+
+| Option | GAIA work | Lemonade work | Local-only guard | Verdict |
+|---|---|---|---|---|
+| **A. Through Lemonade** (`venice.<model>` ids) | Skip `load_model`/download checks for cloud ids; per-feature model setting; ASR response adapter if Lemonade passes Venice's shape through | Discovery by type; four capability interfaces in `CloudServer`; per-provider discovery query | Already works (recipe `cloud`) | **Recommended**: one key store, one catalog, one guard |
+| B. GAIA calls the provider directly | A small OpenAI-shaped client per feature, keys from `cloud_keys`, its own guard and error mapping in four paths | None | New code in four places; easy to miss one | Faster to start, but a second network path to keep private |
+
+B is the fallback only if Lemonade won't take the change; even then GAIA should
+not switch between A and B on its own. Either way, the choice is per feature and
+fails loudly: a cloud feature whose provider is unreachable, out of credit or
+refusing the model reports that, and never quietly runs locally (or the reverse).
+
+## 5. Phase 3 shape (only for features the benchmark justifies)
+
+- Settings › per feature: **Where it runs** = This PC (default) or a provider the
+  user added, plus that provider's private models of the right type. Saved as
+  e.g. `image_cloud_model: "venice.z-image-turbo"` (absent = local).
+- Local only and Offline hide the cloud choice and refuse a saved one with the
+  policy message; the setting is kept, not erased.
+- Errors name the provider, the reason (key missing, 401, 402 out of credit,
+  model gone, blurred by the provider's safety filter) and the fix (Settings ›
+  Providers).
+- Each cloud generation shows its cost where the chat cost shows today.
+- Embeddings get extra care: switching re-embeds every index and memory, sends
+  every document off the PC, and is a one-way cost; it would need its own
+  confirmation, so it is the last candidate even if it benchmarks well.
+- Tests: request-shape tests per path (model id, fields Venice rejects), the
+  Local-only refusal, the no-silent-fallback cases; a `require_lemonade` live test
+  per feature. UI review in English and Arabic per `reviewing-agent-ui`.
+
+## 6. Benchmark results
+
+Method: `util/bench_cloud_modalities.py` sends the same inputs to the local
+Lemonade model and to each Venice candidate through their OpenAI-shaped
+endpoints, and records wall time, output and cost.
+
+- **Image:** 8 fixed prompts (objects, text in image, people, counting, scenes).
+  Quality is prompt adherence 1–5, scored blind from a side-by-side gallery the
+  script writes.
+- **Text-to-speech:** 5 passages (prose, numbers and dates, a long paragraph).
+  Quality is intelligibility: round-trip word error rate through one fixed
+  transcriber (local Whisper-Large-v3-Turbo) for every voice, plus a listen.
+  Latency is time to the full file.
+- **Speech-to-text:** 73 real-speech LibriSpeech clips (validation sample,
+  CC BY 4.0) with reference transcripts. Quality is WER after lower-casing and
+  stripping punctuation; latency is real-time factor.
+- **Embeddings:** the `gaia eval retrieval` `pr` suite's pipeline on two
+  datasets (`repo_docs`, 48 questions; `technical_docs`, 55 questions), retrieval
+  only, with only the embedder swapped.
+
+Local runs used a private Lemonade 2026.48.3 on a Ryzen AI MAX+ 395 (Radeon
+8060S). Two other sessions' Lemonade instances were running on the same GPU, so
+local timings are an upper bound. Venice runs were on 2026-12-02 from the same
+PC; total Venice spend for every run, including reruns, was about $1.80
+(estimated from list prices; the key can't read the billing endpoint).
+
+### Verdict
+
+| Feature | Best Venice option | vs local | Offer it? |
+|---|---|---|---|
+| Image | `z-image-turbo` (private) | Clearly better pictures (4.5 vs 3.25 of 5), 1024² vs 512², about as fast (3.1 s vs 2.5 s), $0.01 each | **Yes**, once routed |
+| Speech-to-text | `nvidia/parakeet-tdt-0.6b-v3` (private) | A third fewer errors (3.8% vs 5.6% WER), faster (0.20× vs 0.37× real time), $0.36 per audio hour | **Yes, if** its word timestamps can stand in for the segments `transcribe_media` needs |
+| Text-to-speech | `tts-xai-v1` (private) | Fewer round-trip errors (3.8% vs 5.0%) and faster (1.2 s vs 2.1 s), $0.019 per 1,000 characters | **Maybe**: naturalness needs a human listen; Kokoro is already good |
+| Embeddings | `text-embedding-bge-m3` (private) | Same retrieval within noise (R@5 69.1% vs 67.3% on the hard set), 45× slower per query (1.9 s vs 40 ms), every document leaves the PC | **No** |
+
+### Image (8 prompts, scored blind 1–5)
+
+Quality is one judge's blind score of prompt adherence and visible defects
+(the six images for each prompt were shuffled under letter tags before
+scoring); `blind_scores.json` and `gallery_key.json` are in the run folder.
+Local ran at GAIA's defaults (512², 4 steps); Venice at 1024² through
+`/images/generations`. No image came back blurred or watermarked.
+
+| Model | Mean score | Text in image ("FRESH BREAD") | Counting (3 apples, 2 oranges) | Median time | Cost |
+|---|---|---|---|---|---|
+| Local SDXL-Turbo | 3.25 | misspelled | wrong | 2.5 s | $0 |
+| `z-image-turbo` | **4.50** | correct | correct | 3.1 s | $0.01 |
+| `hunyuan-image-v3` | 4.38 | correct | wrong | 63 s (193 s first) | $0.09 |
+| `krea-2-turbo` | 4.12 | correct | wrong | 4.3 s | $0.04 |
+| `chroma` | 3.88 | correct | wrong | 5.3 s | $0.01 |
+| `venice-sd35` | 2.88 | misspelled | wrong (no oranges) | 7.6 s | $0.01 |
+
+### Speech-to-text (73 LibriSpeech clips, 481 s of audio)
+
+Real-time factor is wall time over audio length, read from each file's header.
+Local includes its first-call model load.
+
+| Model | WER | Real-time factor | Median per clip | Cost per audio hour |
+|---|---|---|---|---|
+| Local Whisper-Large-v3-Turbo | 5.6% | 0.37× | 2.4 s | $0 |
+| `openai/whisper-large-v3` | 5.4% | 0.24× | 1.5 s | $0.36 |
+| `nvidia/parakeet-tdt-0.6b-v3` | **3.8%** | 0.20× | 1.3 s | $0.36 |
+| `stt-xai-v1` | 5.8% | 0.17× | 0.9 s | $0.11 |
+
+`stt-xai-v1` returned HTTP 429 once at the start; the run used the script's
+opt-in `--rate-limit-retries`.
+
+### Text-to-speech (5 passages, 477 characters)
+
+Round-trip WER is the local Whisper transcribing each file against the source
+text. With five passages one misread phone number moves a score by several
+points, so treat differences under ~3 points as noise. Naturalness was not
+measured; the files are in the run folder for a listen.
+
+| Model | Round-trip WER | Median per passage | Real-time factor | Cost per 1,000 chars |
+|---|---|---|---|---|
+| Local kokoro-v1 (af_bella) | 5.0% | 2.1 s | 0.35× | $0 |
+| `tts-kokoro` (af_bella) | 9.9% | 1.6 s | 0.21× | $0.0035 |
+| `tts-xai-v1` | **3.8%** | **1.2 s** | 0.16× | $0.019 |
+| `tts-qwen3-1-7b` | 3.8% | 11.8 s | 1.48× | $0.11 |
+| `tts-orpheus` | 5.0% | 7.5 s (170 s first) | 5.2× | $0.063 |
+| `tts-chatterbox-hd` | 6.8% | 32.4 s | 4.6× | $0.05 |
+
+Venice's `tts-kokoro` is the same model as local; its higher WER is one passage
+(a phone number read as "550-50, 1 for 2").
+
+### Embeddings (`gaia eval retrieval`, retrieval only)
+
+GAIA sends no query or document prefix to any embedder, so this is a drop-in
+swap; Qwen3 embeddings might do better with their recommended query
+instruction.
+
+| Model | repo_docs R@1 / R@5 / MRR | technical_docs R@1 / R@5 / MRR | Query p95 | Cost to index both |
+|---|---|---|---|---|
+| Local embeddinggemma-300m | 83.3% / 95.8% / 0.887 | 41.8% / 67.3% / 0.537 | 40 ms | $0 |
+| `text-embedding-bge-m3` | 81.3% / 100% / 0.887 | 40.0% / 69.1% / 0.533 | 1.9 s | $0.075 |
+| `text-embedding-qwen3-8b` | 89.6% / 100% / 0.938 | 40.0% / 65.5% / 0.519 | 4.4–11.2 s | $0.006 |
+| `text-embedding-qwen3-0-6b` | 77.1% / 100% / 0.872 | 36.4% / 54.5% / 0.450 | 1.4 s | $0.006 |
+
+Most of the text-to-speech and speech-to-text errors are number formatting and
+name spelling ("The 20s" for "the twenties", "Calico" for "Kaliko", "14, 5" for
+"14.5"), and every model's output goes through the same normalizer.
+
+## 7. Draft Lemonade issue
+
+Not posted. Written in the style of lemonade-sdk/lemonade#4321.
+
+````markdown
+**Title:** Cloud providers: discover and route embeddings, speech, transcription and image models
+
+A cloud provider's non-chat models can't be used through Lemonade: discovery
+keeps only chat models, and the cloud backend routes only chat, completions,
+responses and messages. A provider that serves all of them behind OpenAI-shaped
+endpoints (Venice: 52 image, 11 speech, 5 transcription, 9 embedding models)
+is reachable for chat only, so an app that already sends `/v1/embeddings`,
+`/v1/audio/speech`, `/v1/audio/transcriptions` or `/v1/images/generations`
+through Lemonade can't switch one feature to the cloud.
+
+| Request through Lemonade, provider `venice` | Result |
+|---|---|
+| `POST /v1/chat/completions` `venice.<text model>` | Works |
+| `POST /v1/embeddings` `venice.text-embedding-qwen3-0-6b` | `model_not_found` (never discovered) |
+| `POST /v1/audio/speech` `venice.tts-kokoro` | `model_not_found` |
+| `POST /v1/audio/transcriptions` `venice.openai/whisper-large-v3` | `model_not_found` |
+
+Two things stop it. Discovery skips non-chat entries on purpose, and some
+providers list only text models from a bare `/models` (Venice needs
+`?type=embedding` etc.), so even without the filter nothing else is seen.
+
+**Proposal:**
+- Discovery keeps non-chat entries and types them from provider metadata
+  (`type` field, then the existing `infer_type`), and a provider registration
+  can name extra discovery queries (e.g. `discovery_queries: ["type=image",
+  "type=tts", "type=asr", "type=embedding"]`), stored with the provider like
+  #4321's fields.
+- `CloudServer` implements `IEmbeddingsServer`, `ITextToSpeechServer` and
+  `ITranscriptionServer` (and `IImageServer`, which #3566 adds) by forwarding
+  the request with the model rewritten and the provider's auth, streaming
+  binary audio back unchanged and passing multipart uploads through.
+- Models of a type the provider has no route for stay out of `/v1/models`.
+
+**Environment:** Lemonade 2026.48.3, Windows 11.
+
+<details>
+<summary>🔍 Technical details</summary>
+
+- **Discovery:** `discover_models` currently `continue`s on `!is_chat_model(m)`
+  and sets `info.type = ModelType::LLM`. Replace with a type classifier and set
+  `type`/labels per kind (`embeddings`, `tts`, `transcription`, `image`).
+- **Capabilities:** add the interfaces to `CloudServer`; `post_with_auth`
+  already covers JSON bodies. Speech needs a binary pass-through into the
+  `DataSink`; transcription needs multipart forwarding.
+- **Response shapes differ:** Venice transcription returns `{text, duration,
+  timestamps.segment[]}` and accepts `response_format` json|text only; a client
+  asking for `verbose_json` gets a 400 upstream. Either pass the upstream error
+  through unchanged or map `verbose_json` → json + `timestamps=true` and say so.
+- **Tests:** discovery with a mock provider listing mixed types (bare and
+  `?type=` queries), routing per path with a mock upstream asserting auth,
+  model rewrite and body pass-through.
+- **Out of scope:** provider-native image parameters (steps, seed) beyond the
+  OpenAI shape; voice cloning.
+</details>
+````
+
+Before posting, the four `model_not_found` rows must be reproduced on a real
+Lemonade with Venice registered.
+
+## 8. What Phase 3 built
+
+Option B, in one place per concern:
+
+- `gaia.llm.cloud_media` holds the tested models (`PROVEN`, keyed by the
+  provider's host), resolves a saved `<provider>:<model>` choice, builds the
+  provider's auth header from the OS key store, checks Local only on every
+  request, and turns 401, 402, 404, 429, timeouts and a blurred image into
+  errors that say what to do.
+- `gaia.audio.cloud_audio` subclasses the Lemonade speech and transcription
+  clients, so read-aloud, dictation, `text_to_speech` and `transcribe_media`
+  keep one code path. Transcription asks for `timestamps=true` and maps the
+  segments into the verbose_json shape GAIA already parses; long recordings go
+  up in 10-minute pieces.
+- The image tool takes the cloud branch only for agents that follow the user's
+  image settings, and only when the request names no other model.
+- Settings: `GET`/`PUT /api/cloud-media/settings`, shown as **Where images are
+  made**, **Where the voice runs** and **Where recordings are transcribed**.
+
+Offered: Z-Image Turbo for images (Krea and Chroma also beat SDXL-Turbo but
+cost more or scored lower, so one model keeps the choice simple), the xAI and
+Kokoro voices, and Whisper Large v3 for transcription. Parakeet scored best on
+transcription but returns no timestamps, which timed transcripts and subtitles
+need, so it isn't offered.
+
+Not done yet:
+
+- The cost of each cloud image or reading isn't shown where chat cost shows.
+- Voice input, talk mode and the TUI's read-aloud still run locally.
+

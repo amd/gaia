@@ -8,6 +8,7 @@ import * as speechApi from '../../services/speechApi';
 import { useReadAloudStore } from '../../stores/readAloudStore';
 import { useT } from '../../i18n/useT';
 import { ReadAloudError } from '../ReadAloudButton';
+import { CloudMediaChoice } from './CloudMediaChoice';
 import { PREVIEW_ID, PREVIEW_TEXT, VOICE_GROUPS, speedChoices } from '../../utils/readAloudSettings.core';
 
 function errorText(err: unknown): string {
@@ -26,6 +27,7 @@ export function ReadAloudSettings() {
     const [loadError, setLoadError] = useState<string | null>(null);
     const [saveError, setSaveError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
+    const [onCloud, setOnCloud] = useState(false);
 
     useEffect(() => {
         speechApi.getSpeechSettings().then(setSettings).catch((err) => setLoadError(errorText(err)));
@@ -59,6 +61,7 @@ export function ReadAloudSettings() {
             <div className="settings-pane">
                 <h2 className="settings-pane-title">{t('settings.section.voice')}</h2>
                 <p className="settings-pane-lede" role="status">{t('readAloud.settings.unavailable')}</p>
+                <CloudMediaChoice feature="transcription" />
             </div>
         );
     }
@@ -66,12 +69,13 @@ export function ReadAloudSettings() {
     return (
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.voice')}</h2>
-            <p className="settings-pane-lede">{t('readAloud.settings.lede')}</p>
+            <p className="settings-pane-lede">{onCloud ? t('readAloud.settings.ledeCloud') : t('readAloud.settings.lede')}</p>
 
+            <CloudMediaChoice feature="speech" onCloudChange={setOnCloud} />
             <div className="settings-field">
-                <label className="settings-label" htmlFor="read-aloud-voice">{t('readAloud.settings.voice')}</label>
+                {!onCloud && <label className="settings-label" htmlFor="read-aloud-voice">{t('readAloud.settings.voice')}</label>}
                 <div className="read-aloud-voice-row">
-                    <select
+                    {!onCloud && <select
                         id="read-aloud-voice"
                         className="settings-input"
                         value={settings.voice}
@@ -87,7 +91,7 @@ export function ReadAloudSettings() {
                                     ))}
                             </optgroup>
                         ))}
-                    </select>
+                    </select>}
                     <button
                         type="button"
                         className="btn-secondary"
@@ -99,7 +103,7 @@ export function ReadAloudSettings() {
                         {previewing ? t('readAloud.stop') : t('readAloud.settings.preview')}
                     </button>
                 </div>
-                <span className="settings-hint">{t('readAloud.settings.englishOnly')}</span>
+                {!onCloud && <span className="settings-hint">{t('readAloud.settings.englishOnly')}</span>}
                 <ReadAloudError messageId={PREVIEW_ID} />
             </div>
 
@@ -134,8 +138,9 @@ export function ReadAloudSettings() {
                     <span className="toggle-track" />
                 </span>
             </label>
-            <p className="settings-hint">{t('readAloud.settings.shared')}</p>
+            {!onCloud && <p className="settings-hint">{t('readAloud.settings.shared')}</p>}
             {saveError && <p className="settings-error" role="alert">{t('readAloud.settings.saveFailed', { reason: saveError })}</p>}
+            <CloudMediaChoice feature="transcription" />
         </div>
     );
 }

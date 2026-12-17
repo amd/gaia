@@ -499,14 +499,7 @@ class LemonadeTTSClient(LemonadeAudioService):
                 speech for *text*.
         """
         response = self._speech_response(text, voice, speed, "pcm")
-        content_type = response.headers.get("Content-Type", "")
-        rate_match = _RATE_RE.search(content_type)
-        if not _L16_RE.match(content_type) or not rate_match:
-            raise LemonadeTTSError(
-                f"Lemonade returned '{content_type or 'no content type'}' for a "
-                "pcm speech request; expected 'audio/l16;rate=<hz>'. Check the "
-                "Lemonade Server version."
-            )
+        rate = self._pcm_rate(response.headers.get("Content-Type", ""))
         if len(response.content) % 2:
             raise LemonadeTTSError(
                 f"Lemonade returned {len(response.content)} bytes of 16-bit PCM, "
@@ -515,14 +508,25 @@ class LemonadeTTSClient(LemonadeAudioService):
         samples = (
             np.frombuffer(response.content, dtype="<i2").astype(np.float32) / 32768.0
         )
+        check_speech_length(text, len(samples) / rate, speed)
+        return samples, rate
+
+    def _pcm_rate(self, content_type: str) -> int:
+        """The sample rate of a pcm reply, from its ``audio/l16;rate=<hz>`` type."""
+        rate_match = _RATE_RE.search(content_type)
+        if not _L16_RE.match(content_type) or not rate_match:
+            raise LemonadeTTSError(
+                f"Lemonade returned '{content_type or 'no content type'}' for a "
+                "pcm speech request; expected 'audio/l16;rate=<hz>'. Check the "
+                "Lemonade Server version."
+            )
         rate = int(rate_match.group(1))
         if rate <= 0:
             raise LemonadeTTSError(
                 f"Lemonade returned an unusable sample rate in '{content_type}'. "
                 "Check the Lemonade Server version."
             )
-        check_speech_length(text, len(samples) / rate, speed)
-        return samples, rate
+        return rate
 
     def synthesize_to_wav(
         self,
