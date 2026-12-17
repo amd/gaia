@@ -995,7 +995,7 @@ function CommandOutputView({ output }: { output: CommandOutput }) {
                     {hasOutput && (
                         <button
                             className={`cmd-copy ${copyState === 'idle' ? '' : copyState}`}
-                            onClick={() => copy(output.stdout || output.stderr || '')}
+                            onClick={() => copy([output.stdout, output.stderr].filter(Boolean).join('\n'))}
                             title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('activity.copyOutput')}
                             aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('activity.copyOutputAria')}
                         >

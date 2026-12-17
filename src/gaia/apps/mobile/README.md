@@ -54,9 +54,13 @@ PC. The simulator must reach the PC's home-network address, so run both on the s
 - **Routes vs features.** `src/app` holds thin Expo Router routes. Each screen's logic lives in
   `src/features/<name>`.
 - **API and types.** `src/api` has `GaiaClient` (`client.types.ts`, `http.ts`, `sse.ts`) and the
-  endpoint table (`constants.ts`). Shared code is not copied: the app imports it from the web
-  Agent UI through the `@webui/*` alias (`../webui/src/*`): types (type-only) and the translator
-  and locale registry. API shapes come from the generated `webui/src/types/api.gen.ts`.
+  endpoint table (`constants.ts`). API shapes come from the generated
+  `webui/src/types/api.gen.ts`.
+- **Code shared with the web Agent UI.** It is imported through the `@webui/*` alias
+  (`../webui/src/*`), never copied: types (type-only), the translator and locale registry, and the
+  logic that needs no browser, from `utils/` (Markdown plugins, activity steps, citations, palettes)
+  and a few files under `components/` and `services/`. A change there changes both apps, so run
+  both test suites.
 - **State.** `src/data` is TanStack Query (queries, mutations, the chat stream). `src/state` is
   zustand (the connection, notifications, locale, per-chat stream state). `src/platform` holds
   per-platform code as file trios: `x.types.ts`, `x.ts`, `x.web.ts`. `src/ui` is the component
@@ -84,9 +88,9 @@ PC. The simulator must reach the PC's home-network address, so run both on the s
 
 ## Strings, Arabic and design rules
 
-New copy goes in the web Agent UI's catalogs, `../webui/src/i18n/locales/en.ts` and `ar.ts`, under a
-`mobileApp.` key, in both languages in the same change. Never edit a desktop key for the phone. Copy
-speaks from the phone: say "your PC", not "this PC". Use `useT`
+New copy goes in the web Agent UI's catalogs, under a `mobileApp.` key, in every file of
+`../webui/src/i18n/locales/` (`en`, `ar`, `de`, `es-419` and `pt-BR`) in the same change. Never edit
+a desktop key for the phone. Copy speaks from the phone: say "your PC", not "this PC". Use `useT`
 (`src/i18n/useT.ts`). Arabic shows the English in brackets as the desktop does, so compact controls
 (chips, tabs, badges) and text-field placeholders use `t.bare(key)`, and their accessibility label
 keeps the full `t(key)`. Layout is right-to-left in Arabic, so use logical properties and keep
