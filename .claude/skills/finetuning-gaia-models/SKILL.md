@@ -24,10 +24,8 @@ other.
    (12 to 21 of 30) did not carry over at all.
 2. **Check the teacher can do the job.** A teacher is worth using when it passes the
    target benchmark (Qwen4-35B: 29 of 30). Its pass rate is the ceiling for the data.
-3. **Check the harness build can run commands unattended.** Run one task that needs
-   `python` through `gaiacpp -p` and read the answer. If it says the command needs an
-   approval nobody can give, fix or replace the build before going further. The traps
-   table says what this cost.
+3. **Record and evaluate on the same `gaiacpp` build.** Rows recorded on one build's
+   behaviour do not describe another's.
 4. **Write training scenarios as their own `train_*` categories.** Never record from the
    smoke tier, a CI lane or ai-pc-evals: that leaks answers and voids every later score.
    Write them without reading the benchmark's tasks. Aim them at the failure types you
@@ -38,7 +36,6 @@ other.
 
 | Trap | What happened | Guard |
 |---|---|---|
-| Harness refuses the shell | Recording and the benchmark both ran on a build that refused `python` headless. 500 of 1,293 rows had a refused command in the conversation, so the student learned to explain refusals. On the benchmark the teacher rerouted with `awk`; the student looped or did sums in its head. | Same unattended-capable build for record and evaluate. `screen_rows.py` drops rows with a refusal in context. Grep final answers for "approval" before trusting a score. |
 | Adapter silently not loaded | A run scored the base model under the adapter's name. | `ft_load_condition` aborts when no `--lora` shows in the Lemonade log. |
 | Adapter lost mid-run | llama-server crashed eight minutes in; Lemonade restarted it and the log does not say with what arguments. | `ape_queue.sh` checks the running server's command line after each run and aborts if the adapter is gone. |
 | Other evals on the GPU | Three comparisons were lost to another session's eval sharing the GPU. | Every local run goes under `evaluate/hold_lock.py`. Never set `GAIA_EVAL_NO_LOCK` to get past someone else's eval. |
@@ -76,8 +73,6 @@ Totals hide the cause. For each run, pull from the scorecards:
   is a lost run.
 - **How the run ended.** Count runs that ended in an error or a context overflow.
 - **The judge's sub-scores**, fabrication above all.
-- **Final answers that mention a refusal, a block or an approval.** These are harness
-  failures counted as model failures.
 - **Which tasks fail in every run and which flip.** Only the first group is signal from
   one run.
 

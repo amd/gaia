@@ -34,10 +34,8 @@ env.sh     settings every script sources
   machine-wide eval lock and holds it across every category of the queue:
   `python evaluate/hold_lock.py my-label -- bash evaluate/eval_queue.sh ...`.
   Create `$FT_WORK/PAUSE` to stop a waiting queue from taking the lock.
-- **Record and evaluate on the same `gaiacpp` build, one that can run commands
-  unattended.** A build that refuses `python` in a headless run teaches the student to
-  explain refusals and makes every benchmark score a measure of the build.
-  `.claude/skills/finetuning-gaia-models/SKILL.md` has the full list of such traps.
+- **Record and evaluate on the same `gaiacpp` build.**
+  `.claude/skills/finetuning-gaia-models/SKILL.md` lists the traps earlier runs hit.
 - While recording, the student never loads: the proxy answers its calls with the teacher,
   and `record_queue.sh` aborts if any local model other than the teacher loads. A local
   teacher uses the GPU, so run that recording under `hold_lock.py` too.
