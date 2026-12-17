@@ -3432,6 +3432,17 @@ void repairToolCallPairing(std::vector<Message>& messages) {
             std::vector<ToolCall> live;
             for (auto& tc : msg.toolCalls) {
                 if (answered.count(tc.id)) {
+                    // Replayed history must satisfy strict servers even when an older run saved
+                    // malformed arguments; the paired tool result retains the original error text.
+                    if (tc.arguments.empty()) {
+                        tc.arguments = "{}";
+                    } else {
+                        try {
+                            (void)tc.parsedArgs();
+                        } catch (const std::exception&) {
+                            tc.arguments = "{}";
+                        }
+                    }
                     requested.insert(tc.id);
                     live.push_back(std::move(tc));
                 }
