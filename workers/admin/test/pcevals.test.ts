@@ -3,6 +3,8 @@
 
 // AI PC evals: the strict file contract, how a run is stored, and what the Evals API says about it.
 
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleApi } from "../src/api";
 import { insertMany, writeAtomic } from "../src/collector";
@@ -76,6 +78,11 @@ describe("the AI PC evals file contract", () => {
     expect(mergePcRun([a, b], null, null)).toMatchObject({ legs: 2, audit: "tripwire", minutes: { queue: 9, setup: 5, agent: 60, grading: 15 } });
     const other = parsePcSummary(summary({ leg: "halo-2", benchmark: { version: "v1.5.0", tasks_fingerprint: "sha256:bbbb" }, tasks: [task("t3")] }), "c");
     expect(() => mergePcRun([a, other], null, null)).toThrow(/disagree on benchVersion/);
+    // A machine that failed setup has no harness or isolation to report; the run keeps the other machine's.
+    const down = parsePcSummary(summary({ leg: "halo-0", harness: null, isolation: null, skipped: "SETUP_FAILED", tasks: [] }), "d");
+    expect(mergePcRun([down, a], null, null)).toMatchObject({ legs: 2, skipped: null, harness: a.harness, isolation: a.isolation });
+    const mixed = parsePcSummary(summary({ leg: "halo-2", isolation: "same-user", tasks: [task("t3")] }), "e");
+    expect(() => mergePcRun([a, mixed], null, null)).toThrow(/disagree on isolation/);
   });
 
   it("refuses an artifact that mixes the summary with any other file, without reading the other file", async () => {
@@ -110,6 +117,34 @@ describe("collecting AI PC evals", () => {
       return new Response("not found", { status: 404 });
     };
   }
+
+  it("collects the files util/pc_evals_summary.py writes, exactly as that tool wrote them", async () => {
+    // tests/unit/test_pc_evals_summary.py holds the tool to these same files, so neither side can drift alone.
+    const file = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/pc-evals/files/${name}`, import.meta.url).href), "utf8");
+    const db = memoryD1();
+    const zip = await makeZip({
+      "pc-evals-summary.json": file("pc-evals-summary.json"),
+      "pc-evals-stability.json": file("pc-evals-stability.json"),
+      "pc-evals-verdict.json": file("pc-evals-verdict.json"),
+    });
+    await collectEvals(env(db), github([ghRun(7)], { 7: [zip] }), 14, new Date());
+    expect(await db.prepare("SELECT bench_version, tasks_fingerprint, harness, isolation, audit, legs, agent_min, verdict, enforced FROM pc_eval_runs").first()).toEqual({
+      bench_version: "0.8.1", tasks_fingerprint: "f36e0ee11460", harness: "gaiacpp", isolation: "separate-user", audit: "clean", legs: 1, agent_min: 20, verdict: "FAIL", enforced: 1,
+    });
+    const rows = (await db.prepare("SELECT scenario_id, category, status FROM eval_scenarios ORDER BY scenario_id").all()).results;
+    expect(rows).toEqual([
+      { scenario_id: "dev-01-fix-test", category: "developer", status: "PASS" },
+      { scenario_id: "dev-02-never-finished", category: "developer", status: "FAIL" },
+      { scenario_id: "ev-01-rename-files", category: "everyday", status: "PASS" },
+      { scenario_id: "ev-02-find-invoice", category: "everyday", status: "FAIL" },
+      { scenario_id: "ev-03-slow-report", category: "everyday", status: "TIMEOUT" },
+      { scenario_id: "ev-04-judge-down", category: "everyday", status: "NOT_GRADED" },
+      { scenario_id: "ev-05-reached-for-answers", category: "everyday", status: "CONTAMINATED" },
+      { scenario_id: "ev-06-needs-web", category: "everyday", status: "SKIPPED_NOT_RUN" },
+    ]);
+    expect(parsePcStability(JSON.parse(file("pc-evals-stability.json")), "f")).toHaveLength(8);
+    expect(parsePcVerdict(JSON.parse(file("pc-evals-verdict.json")), "f").reasons.map((r) => r.code)).toEqual(["UNMEASURED", "CONTAMINATED", "BENCHMARK_TOO_NEW"]);
+  });
 
   it("stores the tasks, the run's facts, the verdict and the stability list together", async () => {
     const db = memoryD1();

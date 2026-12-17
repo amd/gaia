@@ -223,9 +223,11 @@ const maxMin = (a: number | null, b: number | null) => (a == null && b == null ?
  * what they measured; a mismatch is an error, not a merge.
  */
 export function mergePcRun(summaries: PcSummary[], verdict: PcVerdict | null, stability: PcStabilityTask[] | null): PcRun {
-  const first = summaries[0]!;
+  // A machine that measured nothing knows what it was asked to run, not how it ran.
+  const first = summaries.find((s) => !s.skipped) ?? summaries[0]!;
   for (const s of summaries) {
-    for (const k of ["benchVersion", "tasksFingerprint", "tier", "harness", "isolation"] as const) {
+    const keys = s.skipped ? (["benchVersion", "tasksFingerprint", "tier"] as const) : (["benchVersion", "tasksFingerprint", "tier", "harness", "isolation"] as const);
+    for (const k of keys) {
       if (s[k] !== first[k]) throw new Error(`Machines of one run disagree on ${k}: "${first[k]}" on ${first.leg}, "${s[k]}" on ${s.leg}.`);
     }
   }

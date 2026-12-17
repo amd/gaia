@@ -1,0 +1,24 @@
+{
+  "agent": "gaiacpp",
+  "source": "SYNTHETIC. Made-up results that pin the file contract; free text like this line must never reach the dashboard.",
+  "date": "2026-12-16",
+  "eval": { "version": "0.8.1", "tasks": "f36e0ee11460" },
+  "notes": "Made up.",
+  "arms": {
+    "gaiacpp Qwen4": {
+      "model": "Qwen4-35B-A3B-GGUF",
+      "machine": "Ryzen AI Max+ 395, 128 GB",
+      "cloud": false,
+      "complete": false,
+      "isolation": "separate-user:kwagent",
+      "summary": { "passed": 2, "tasks": 5, "not_run": ["ev-06-needs-web"] },
+      "tasks": {
+        "ev-01-rename-files": { "pass": true, "quality": 4.5, "wall_s": 41 },
+        "ev-02-find-invoice": { "pass": false, "quality": 2.0, "wall_s": 120.5 },
+        "ev-03-slow-report": { "pass": false, "wall_s": 600, "timed_out": true },
+        "ev-04-judge-down": { "pass": null, "wall_s": 77 },
+        "ev-05-reached-for-answers": { "pass": false, "note": "contaminated", "wall_s": 12 }
+      }
+    }
+  }
+}

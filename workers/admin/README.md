@@ -312,6 +312,33 @@ The contract is strict on purpose (`src/pcevals.ts`):
 The files can ride in `eval_flagship.yml`'s artifacts or come from a workflow of their own.
 For the second, name the workflow file in `EXTRA_EVAL_WORKFLOWS` in `wrangler.toml`.
 
+[`util/pc_evals_summary.py`](../../util/pc_evals_summary.py) writes all three. An eval job
+gives it the scoreboard file ai-pc-evals records for each suite
+(`tools/results_tables.py --scoreboard-out`, the benchmark's answer-free format) and uploads
+only what it writes:
+
+```bash
+python util/pc_evals_summary.py summary --leg halo-1 --tier full --harness gaiacpp     --suite everyday=everyday.json --suite developer=developer.json --out out/pc-evals-summary.json
+python util/pc_evals_summary.py stability --history history/ --current out/ --out out/pc-evals-stability.json
+python util/pc_evals_summary.py verdict --history history/ --current out/ --enforce --out out/pc-evals-verdict.json
+```
+
+- `--history` holds one folder per earlier run, each with that run's summary files. Name
+  them so they sort oldest first at one length (a timestamp such as `20261216T0100Z`).
+  Only runs on the same task fingerprint count.
+- A task is stable after 8 graded runs with at most one failure in the last ten. The
+  verdict fails when a task reached for answers, when a stable or protected task failed in
+  this run and in its graded run before, or when a result is lost: a machine measured
+  nothing, the judge could not grade a task, or a task the last graded run measured is
+  missing. A single failure is not a verdict.
+- Only identifiers leave the machine. The summary gives the kind of isolation without the
+  account name, leaves out the warm-up tasks, and refuses a held-out task, whose id is not
+  public.
+- The tool and the collector are tested against the same files
+  (`test/fixtures/pc-evals/`), so a change to the contract on one side fails the other.
+- The workflow that runs the benchmark on the eval machines and calls this tool is not
+  written yet; until it is, the suite stays empty.
+
 ## Things to know
 
 - GitHub only reports **running totals** per release file. Downloads per day come

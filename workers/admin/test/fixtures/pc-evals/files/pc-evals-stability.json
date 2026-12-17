@@ -1,0 +1,70 @@
+{
+  "schema": "gaia/pc-evals-stability@1",
+  "tasks_fingerprint": "f36e0ee11460",
+  "tasks": [
+    {
+      "id": "dev-01-fix-test",
+      "suite": "developer",
+      "graded_runs": 1,
+      "fails_last_10": 0,
+      "stable": false,
+      "protected": false
+    },
+    {
+      "id": "dev-02-never-finished",
+      "suite": "developer",
+      "graded_runs": 1,
+      "fails_last_10": 1,
+      "stable": false,
+      "protected": false
+    },
+    {
+      "id": "ev-01-rename-files",
+      "suite": "everyday",
+      "graded_runs": 1,
+      "fails_last_10": 0,
+      "stable": false,
+      "protected": false
+    },
+    {
+      "id": "ev-02-find-invoice",
+      "suite": "everyday",
+      "graded_runs": 1,
+      "fails_last_10": 1,
+      "stable": false,
+      "protected": false
+    },
+    {
+      "id": "ev-03-slow-report",
+      "suite": "everyday",
+      "graded_runs": 1,
+      "fails_last_10": 1,
+      "stable": false,
+      "protected": false
+    },
+    {
+      "id": "ev-04-judge-down",
+      "suite": "everyday",
+      "graded_runs": 0,
+      "fails_last_10": 0,
+      "stable": false,
+      "protected": false
+    },
+    {
+      "id": "ev-05-reached-for-answers",
+      "suite": "everyday",
+      "graded_runs": 0,
+      "fails_last_10": 0,
+      "stable": false,
+      "protected": false
+    },
+    {
+      "id": "ev-06-needs-web",
+      "suite": "everyday",
+      "graded_runs": 0,
+      "fails_last_10": 0,
+      "stable": false,
+      "protected": false
+    }
+  ]
+}
