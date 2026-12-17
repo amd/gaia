@@ -16,7 +16,7 @@
     "@expo-google-fonts/inter": "0.4.2",
     "@expo-google-fonts/jetbrains-mono": "0.4.1",
     "@expo/metro-runtime": "58.0.17",
-    "@react-native-async-storage/async-storage": "2.2.0",
+    "@react-native-async-storage/async-storage": "3.1.1",
     "@tanstack/react-query": "5.107.1",
     "expo": "58.0.25",
     "expo-asset": "58.0.21",
