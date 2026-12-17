@@ -2818,7 +2818,11 @@ def find_model_requirement(model_id: Optional[str]) -> Optional[ModelRequirement
 
 def listed_download_gb(model_id: Optional[str], listed_size: Any) -> Any:
     """*listed_size* (Lemonade's catalog ``size``), or GAIA's own figure for a model
-    whose download is larger than what it loads, since Lemonade lists the smaller."""
+    whose download is larger than what it loads, since Lemonade lists the smaller.
+
+    For the bytes a pull fetches. The pickers show ``model_choice.download_size_gb``,
+    GAIA's figure for every model it lists, which agrees with this for such a model.
+    """
     mr = find_model_requirement(model_id)
     if mr is not None and mr.ram_gb and mr.size_gb:
         return mr.size_gb
