@@ -76,6 +76,9 @@ labelled vision accepts an image. Environment:
                                    comma-separated model ids whose /tokenize answers the
                                    real 400 unsupported_operation; * for every model
     FAKE_LEMONADE_EMPTY_CATALOG   1: /models lists nothing, as a server with no catalog
+    FAKE_LEMONADE_LOG_SYSTEM      1: the request log also keeps each chat request's
+                                   system prompt, so a test can read what the agent
+                                   put there (its saved memories, say)
 
 A model whose id ends in -FLM is a FastFlowLM one: recipe flm, on the NPU.
 
@@ -551,6 +554,15 @@ def _opening(body: Dict[str, Any]) -> str:
     return _text(first.get("content") if isinstance(first, dict) else None)[:80]
 
 
+def _system(body: Dict[str, Any]) -> str:
+    """Every system message of a chat request, joined."""
+    return "\n".join(
+        _text(m.get("content"))
+        for m in body.get("messages") or []
+        if isinstance(m, dict) and m.get("role") == "system"
+    )
+
+
 def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The --script reply to this chat request: ``content`` or ``tool_calls``."""
     if _script_path is None or not _script_path.is_file():
@@ -696,6 +708,13 @@ class Handler(BaseHTTPRequestHandler):
                 "model": (body or {}).get("model") or (body or {}).get("model_name"),
                 **(
                     {"opening": _opening(body)} if body and body.get("messages") else {}
+                ),
+                **(
+                    {"system": _system(body)}
+                    if body
+                    and body.get("messages")
+                    and os.environ.get("FAKE_LEMONADE_LOG_SYSTEM") == "1"
+                    else {}
                 ),
                 **({"auth": self._auth()} if _api_key else {}),
                 **(

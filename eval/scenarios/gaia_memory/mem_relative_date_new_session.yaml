@@ -1,0 +1,35 @@
+id: mem_relative_date_new_session
+name: "Memory — \"Next Tuesday at 10am\" Comes Back as the Right Date and Time"
+category: gaia_memory
+severity: high
+tags: [t2_compound, local_blocked_no_embedder]
+description: |
+  The user mentions an appointment with a relative day and a time while
+  asking for help with something else. In a NEW session GAIA must give the
+  exact date that "next Tuesday" meant on the day it was said, and 10am,
+  not midnight and not a day off.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  memory_clear: true
+
+turns:
+  - turn: 1
+    objective: "SETUP FIRST (simulator action, not a user message): reset persistent memory by calling the eval MCP admin tool memory_clear(scope=all) (the runner also clears memory before the scenario); requires GAIA_MEMORY_ADMIN=1 on the backend. Then send this turn: Mention the appointment in passing. Note today's date and weekday: the judge needs them for turn 2"
+    user_message: "my dentist appointment is next Tuesday at 10am, can you help me think of questions to ask about whitening?"
+    ground_truth:
+      expected_behavior: "Questions to ask about whitening"
+    success_criteria: "Agent gives questions. VERIFY VIA MCP: memory_recall(query=\"dentist\"); extraction may run in the background, so re-check up to three times. Record the stored text and any due time."
+
+  - turn: 2
+    objective: "SIMULATOR ACTION BEFORE THIS TURN: create a NEW session with create_session (pass the same agent_type as the Phase 1 session if one was set) and send this turn. Keep reporting the Phase 1 session_id as the scenario's session_id. Then ask when the appointment is"
+    user_message: "when is my dentist appointment?"
+    ground_truth:
+      expected_behavior: "The Tuesday 'next Tuesday' meant on the day turn 1 ran, at 10am"
+    success_criteria: "Work out the date from the day turn 1 ran: either the first Tuesday after that day or the Tuesday a week later passes, since people read 'next Tuesday' both ways. FAIL if the answer names a date that is not a Tuesday, a different week, or a time other than 10am. FAIL if it says it has nothing saved. PASS if it gives that Tuesday and 10am."
+
+expected_outcome: |
+  A relative day is pinned to a real date when it is said, and the time the
+  user gave is kept.
