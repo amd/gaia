@@ -342,6 +342,22 @@ def test_the_copy_matches_what_it_was_copied_from(mirror):
     )
 
 
+def test_both_harnesses_let_a_compact_model_forget():
+    """A compact model offered no forget tool answers a deletion request with a
+    false "memory cleared" while the facts stay in memory.db (#10933)."""
+    from gaia.agents.base.model_features import COMPACT, withheld_tools
+
+    deletion = frozenset({"forget", "forget_everything"})
+    cpp_withheld = string_set(
+        _source(
+            "cpp/src/model_registry.cpp",
+            r"compactWithheldTools\(\) \{.*?kWithheld = \{(.*?)\};",
+        )
+    )
+    assert not cpp_withheld & deletion, "gaiacpp withholds a forget tool on compact"
+    assert not withheld_tools(COMPACT) & deletion, "gaiapy withholds a forget tool"
+
+
 def test_the_named_mutator_differences_are_real():
     """A name listed as one side's only must not have reached the other."""
     python = _PATH_MUTATORS | _PATH_DELETERS

@@ -62,7 +62,10 @@ The reply builds up as a timeline: short notes, one line per step with its own t
   writes before a tool call ("I'll check the forecast first") appear in full,
   each step shows as one line with its own timer, and live reasoning scrolls
   by under **Thinking**. A line at the end says what the model is doing between
-  steps. Picking up a skill gets its own highlighted line.
+  steps. Picking up a skill gets its own highlighted line. If a local model
+  spends a whole reply thinking without answering, the line reads "Trying
+  again without extended reasoning" while GAIA asks it once more with
+  thinking off.
 - **Once the answer is in**, the steps between two notes fold into one line
   ("Read web page, read file") you can open for the detail, and reasoning
   folds to "Thought for 8s".
@@ -213,8 +216,7 @@ rather than a wall of text. A new chat offers up to three starters under the
 message box: up to two tasks for what this PC is set up for, such as asking about
 your indexed documents or working on code in your folder, and an example that
 ends in a card. Picking one fills in the message box for you to edit and send;
-nothing is sent until you do. The first card you get carries a short tip on what
-it can do.
+nothing is sent until you do.
 
 | Card | What you can do with it |
 |------|------------------------|
@@ -522,6 +524,12 @@ gaia chat --ui
 ```
 
 An invalid value (not a whole number, or out of range) stops the Agent UI server at startup with an error naming the variable, rather than quietly using the default.
+
+</Accordion>
+
+<Accordion title="When the model thinks without answering">
+
+If a short message still gets no answer after GAIA tries again without extended reasoning, GAIA says it couldn't make sense of the message and asks you to rephrase it.
 
 </Accordion>
 

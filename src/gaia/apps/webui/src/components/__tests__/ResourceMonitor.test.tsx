@@ -425,7 +425,7 @@ describe('closing and choosing stats', () => {
         expect(reading(tile('Temp'))).toBe('Temp 147 °F');
     });
 
-    it('shows hardware that becomes busy, and the one-time explanation with it', async () => {
+    it('shows hardware that becomes busy, with no banner explaining it', async () => {
         window.localStorage.clear();
         useResourceMonitorStore.getState().reload();
         useResourceMonitorStore.setState({ visible: true, chosen: true });
@@ -435,11 +435,7 @@ describe('closing and choosing stats', () => {
         await waitFor(() => expect(document.querySelector('.kind-gpu')).not.toBeNull());
         expect(document.querySelector('.kind-cpu')).toBeNull();
         expect(document.querySelector('.kind-npu')).toBeNull();
-        const hint = screen.getByRole('status');
-        expect(hint).toHaveTextContent("Live stats appear here when there's activity.");
-        fireEvent.click(within(hint).getByRole('button', { name: 'Got it' }));
-        expect(screen.queryByText(/Live stats appear here/)).toBeNull();
-        expect(useResourceMonitorStore.getState().hintSeen).toBe(true);
+        expect(document.querySelector('.resource-hidden-note')).toBeNull();
     });
 });
 

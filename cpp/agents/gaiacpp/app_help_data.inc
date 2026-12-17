@@ -915,7 +915,10 @@ constexpr SectionEntry kSections[] = {
          "  writes before a tool call (\"I'll check the forecast first\") appear in full,\n"
          "  each step shows as one line with its own timer, and live reasoning scrolls\n"
          "  by under **Thinking**. A line at the end says what the model is doing between\n"
-         "  steps. Picking up a skill gets its own highlighted line.\n"
+         "  steps. Picking up a skill gets its own highlighted line. If a local model\n"
+         "  spends a whole reply thinking without answering, the line reads \"Trying\n"
+         "  again without extended reasoning\" while GAIA asks it once more with\n"
+         "  thinking off.\n"
          "- **Once the answer is in**, the steps between two notes fold into one line\n"
          "  (\"Read web page, read file\") you can open for the detail, and reasoning\n"
          "  folds to \"Thought for 8s\".",
@@ -1060,8 +1063,7 @@ constexpr SectionEntry kSections[] = {
          "message box: up to two tasks for what this PC is set up for, such as asking about\n"
          "your indexed documents or working on code in your folder, and an example that\n"
          "ends in a card. Picking one fills in the message box for you to edit and send;\n"
-         "nothing is sent until you do. The first card you get carries a short tip on what\n"
-         "it can do.\n"
+         "nothing is sent until you do.\n"
          "\n"
          "| Card | What you can do with it |\n"
          "|------|------------------------|\n"
@@ -1331,6 +1333,11 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Chatting with GAIA \342\200\272 Long responses \342\200\272 When the model thinks without answering",
+     "If a short message still gets no answer after GAIA tries again without extended reasoning, GAIA says it couldn't make sense of the message and asks you to rephrase it.",
+     "",
+     ""},
+    {"agent_ui",
      "Chatting with GAIA \342\200\272 Long responses \342\200\272 If the PC sleeps mid-reply",
      "**If the PC sleeps mid-reply** (S3 sleep or hibernation), that time doesn't count toward this limit, the model-stall check, a running tool's time limit or the retry budget, so the reply isn't cut off the moment the PC wakes. A local model and a running tool pick up where they left off. A hosted model's connection may have dropped during the sleep; that is handled like any other dropped connection. A model that stays silent after the PC wakes is still caught. Modern Standby, the sleep most current Windows laptops use, counts as running time.",
      "",
@@ -1385,6 +1392,23 @@ constexpr SectionEntry kSections[] = {
          "(or in the library) and the chat can no longer read it; ask about it and GAIA\n"
          "says to attach it again. Images and recordings you attach are read with the\n"
          "message but aren't listed.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Ask about a document \342\200\272 Adding documents in the Document library",
+     "Open **Documents** in the sidebar. Drop files on the dashed box, click it to\n"
+         "pick files, or use **Browse files** inside it; hover over the box for the\n"
+         "formats it takes. Pick where they go in **Add documents to** first.\n"
+         "\n"
+         "To add by path, type or paste a file or folder into **Add a file or folder by\n"
+         "path** and press **Add**. A folder adds only the files directly inside it unless\n"
+         "you tick **Include subfolders**.\n"
+         "\n"
+         "The list shows the open chat's documents first, under **In this chat**, then the\n"
+         "rest under **Other documents**. Each row has the name, then its size, when it\n"
+         "was added and which other chats use it. Hover over a row, or move to it with\n"
+         "the keyboard, for its buttons: open its folder, add it to the chat, or remove\n"
+         "it. A long name keeps its end, so the file type stays readable.",
      "",
      ""},
     {"agent_ui",
@@ -1718,9 +1742,8 @@ constexpr SectionEntry kSections[] = {
          "**Undo all** in the session panel's Changes section.\n"
          "\n"
          "Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file\n"
-         "changes yet, so under an answer whose turn wrote a file or ran a command it\n"
-         "shows one line, \"Undo isn't available on Fast and light\", in place of the two\n"
-         "buttons. For the same kind of reason, **Context & performance** says that Fast\n"
+         "changes yet, so its answers show no Undo or Review changes buttons. For the\n"
+         "same kind of reason, **Context & performance** says that Fast\n"
          "and light doesn't report what fills its context, unless Lemonade counted its\n"
          "requests: then it shows Lemonade's own count.\n"
          "\n"
@@ -1830,7 +1853,12 @@ constexpr SectionEntry kSections[] = {
      "Documents, files and history \342\200\272 Your chats \342\200\272 Delete a chat",
      "Deleting a chat removes its queued messages too. They stay queued while the\n"
          "Undo toast is up, and go when the delete commits after 10 seconds, or when you\n"
-         "close the app inside that window.",
+         "close the app inside that window.\n"
+         "\n"
+         "A chat deleted somewhere else, in another window, in the TUI or by **Delete\n"
+         "chats older than**, leaves the screen if it is the one open: the view moves to\n"
+         "the chat with the latest activity, or to a new chat when none is left, and an\n"
+         "answer it was still writing stops there. Its unsent draft goes with it.",
      "",
      ""},
     {"agent_ui",
@@ -3097,8 +3125,9 @@ constexpr SectionEntry kSections[] = {
          "  - **Only tell me**. Nothing downloads until you click **Update now** on the chip or\n"
          "    **Update to vX** here.\n"
          "- **Include release candidates** \342\200\224 off by default. On, GAIA also offers `vX.Y.Z-rcN`\n"
-         "  test builds, handled the same way as any other update. A release candidate build\n"
-         "  is offered newer candidates either way.\n"
+         "  test builds, handled the same way as any other update. On a release candidate\n"
+         "  build the switch shows on and can't be changed, because newer candidates are\n"
+         "  offered either way.\n"
          "- **Check for updates**, then **Update to vX** or **Restart to install** when one is\n"
          "  waiting.\n"
          "- **Not now** \342\200\224 the \342\234\225 on the chip skips that version: the chip stays away for it,\n"

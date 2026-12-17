@@ -211,6 +211,8 @@ def test_flm_only_user_picks_their_npu_model_and_gets_no_gguf_chat_model(
     lemonade, home, capsys
 ):
     fake = lemonade(downloaded=[FLM], npu=True)
+    # Already chats on it: GAIA offers an NPU build it hasn't proven only then.
+    home.write_text(json.dumps({"last_model": FLM}))
     sp.choose_chat_model(FLM)
     assert _config(home)["default_model"] == FLM
 
@@ -222,6 +224,7 @@ def test_flm_only_user_picks_their_npu_model_and_gets_no_gguf_chat_model(
 
 def test_flm_only_user_who_also_skips_the_embedder_downloads_nothing(lemonade, home):
     fake = lemonade(downloaded=[FLM], npu=True)
+    home.write_text(json.dumps({"last_model": FLM}))
     sp.choose_chat_model(FLM)
     sp.set_model_skipped(DEFAULT_EMBEDDING_MODEL, True)
     assert _download(InitCommand(profile="gaia", yes=True))

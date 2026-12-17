@@ -63,6 +63,7 @@ from gaia.llm.providers.lemonade import (
 )
 from gaia.llm.reasoning import THINK_CLOSE, THINK_OPEN, has_lone_close
 from gaia.ui import scripted_user
+from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     DEBUG_CHANNEL,
     derive_narration,
@@ -2770,7 +2771,9 @@ class SSEOutputHandler(OutputHandler):
                 # The model the turn needs is gone and can't be loaded:
                 # end the turn before the approved tool runs, and say why.
                 logger.error("Model check after the user answered failed: %s", exc)
-                self._emit({"type": "agent_error", "content": str(exc), "fatal": True})
+                self._emit(
+                    {"type": "agent_error", "content": plain_error(exc), "fatal": True}
+                )
                 self.cancelled.set()
                 return False
         return None if self.cancelled.is_set() else True

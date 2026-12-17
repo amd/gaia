@@ -975,13 +975,38 @@ def test_setup_does_not_offer_qwen4_npu_a_lemonade_does_not_list(running):
 
 
 @pytest.fixture
-def flm_box(monkeypatch):
+def flm_box(monkeypatch, config_file):
+    """The user already chats on *FLM*, an NPU build GAIA hasn't proven."""
+
     def use(capacity=SMALL_GPU, downloaded=(FLM,), free_gb=None):
         fake = _LemonadeWithFlm(capacity, downloaded, free_gb=free_gb)
         monkeypatch.setattr(sp, "_client", lambda url: fake)
+        config_file.write_text(json.dumps({"last_model": FLM}))
         return fake
 
     return use
+
+
+def test_catalog_leaves_out_an_npu_build_gaia_has_not_proven(monkeypatch, config_file):
+    """Settings' Default chat model offers what the model list does (#10947)."""
+    fake = _LemonadeWithFlm(SMALL_GPU, (FLM,))
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+    for experimental in (False, True):
+        config_file.write_text(json.dumps({"experimental_backends": experimental}))
+        assert FLM not in [e["id"] for e in sp.build_plan()["catalog"]]
+    with pytest.raises(sp.UnknownModel, match="NPU build GAIA hasn't tested"):
+        sp.choose_chat_model(FLM)
+
+
+@pytest.mark.parametrize("saved", ["default_model", "last_model"])
+def test_catalog_keeps_an_unproven_npu_build_the_user_already_chose(
+    monkeypatch, config_file, saved
+):
+    fake = _LemonadeWithFlm(SMALL_GPU, (FLM,))
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+    config_file.write_text(json.dumps({saved: FLM}))
+    entry = _entry(sp.build_plan(), FLM)
+    assert entry["chat_choice"] and entry["downloaded"]
 
 
 def _entry(plan, model_id):

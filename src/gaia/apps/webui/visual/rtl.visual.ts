@@ -12,7 +12,7 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
@@ -1130,6 +1130,32 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
+const NEXT_CHAT = SESSIONS[1];
+const NEXT_CHAT_MESSAGES = {
+    ...MESSAGES,
+    messages: MESSAGES.messages.map((m) => ({ ...m, session_id: NEXT_CHAT.id, content: m.role === 'user' ? 'Draft the volunteer email' : 'Here is a draft for the Kestrel trail crew.' })),
+};
+
+for (const locale of ['ar', 'en']) {
+    // The open chat was deleted from another window: the view once kept its messages under a "New chat" header (#10931).
+    test(`a chat deleted elsewhere leaves the screen for the next chat (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => answersLike(p, NEXT_CHAT.id, NEXT_CHAT_MESSAGES));
+        await expect(page.locator('.msg-assistant').first()).toContainText('Rainier this weekend');
+        const remaining = SESSIONS.filter((s) => s.id !== ANSWER_SESSION);
+        await page.route((url) => url.pathname === '/api/sessions', (route) => (route.request().method() === 'GET'
+            ? route.fulfill({ json: { sessions: remaining, total: remaining.length } })
+            : route.fallback()));
+        // The chat list is checked every 5 s; the event stream stays quiet in these scenes.
+        await expect(page.locator('.sb-row')).toHaveCount(remaining.length, { timeout: 15_000 });
+        await expect(page.locator('.task-title')).toContainText(NEXT_CHAT.title);
+        await expect(page.locator('.sb-row.is-active .sb-row-title')).toContainText(NEXT_CHAT.title);
+        await expect(page.locator('.msg-assistant')).toHaveCount(1);
+        await expect(page.locator('.msg-assistant')).toContainText('Kestrel trail crew');
+        await shot(page, `chat-deleted-elsewhere-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 const START_TASKS = {
     cards: [
         { skill: 'document-brief', title: 'Ask about your documents', note: '12 indexed documents', prompt: 'Using my indexed documents, give me the key points and anything I should act on.', needs_input: false },
@@ -1284,6 +1310,8 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withGuideCards);
         await expect(page.locator('.render-guide__title', { hasText: 'خبز الموز' })).toBeVisible();
         await expect(page.locator('.render-calc')).toBeVisible();
+        // The card's buttons are its own explanation: no tip banner over them.
+        await expect(page.locator('.render-guide [role="note"]')).toHaveCount(0);
         expect(await audit(page)).toEqual([]);
         const boxDrop = await page.locator('.render-calc__field').evaluateAll((fields) =>
             fields.map((f) => Math.round(f.querySelector('.render-calc__box')!.getBoundingClientRect().top - f.getBoundingClientRect().top)));
@@ -1703,32 +1731,14 @@ async function withNativeWrite(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
-    test(`a gaiacpp turn that wrote a file says undo is not available (${locale})`, async ({ page }) => {
+    test(`a gaiacpp turn that wrote a file shows no undo area at all (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withNativeWrite);
-        const note = page.locator('.msg-assistant .turn-changes.is-unavailable');
-        await expect(note).toBeVisible();
-        await expect(note).toContainText(locale === 'ar' ? 'سريع وخفيف' : 'Fast and light');
-        await shot(page, `native-no-undo-chip-${locale}`);
-        await note.locator('.quiet-note-chip').click();
-        await expect(note.locator('.quiet-note-detail')).toContainText(locale === 'ar' ? 'لا يسجّل' : "doesn't record");
+        await expect(page.locator('.msg-assistant')).toBeVisible();
+        await nextFrames(page);
+        await expect(page.locator('.msg-assistant .turn-changes')).toHaveCount(0);
         await expect(page.locator('.msg-assistant .turn-changes-btn')).toHaveCount(0);
-        if (locale === 'ar') expect(await untranslated(page, '.turn-changes')).toEqual([]);
         await shot(page, `native-no-undo-${locale}`);
         expect(await audit(page)).toEqual([]);
-    });
-
-    test(`the same turn on the Python agent has no such line (${locale})`, async ({ page }) => {
-        // The line waits on this answer, so its absence is only checked once it has arrived.
-        const asked = page.waitForResponse((res) => new URL(res.url()).pathname === `/api/sessions/${ANSWER_SESSION}/capabilities`);
-        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
-            await withNativeWrite(p);
-            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/capabilities`, (route) =>
-                route.fulfill({ json: { session_id: ANSWER_SESSION, agent_type: 'gaia', skills: [], program: 'gaiapy', tools: [] } }));
-        });
-        await expect(page.locator('.msg-assistant')).toBeVisible();
-        await asked;
-        await nextFrames(page);
-        await expect(page.locator('.turn-changes.is-unavailable')).toHaveCount(0);
     });
 }
 
@@ -2850,6 +2860,8 @@ test('resource usage strip', async ({ page }) => {
     // The unit follows the Arabic figures, not only the English in brackets, which a narrow tile cuts.
     await expect(strip.locator('.kind-network')).toContainText(/↑[^(]*0[^(]*↓[^(]*8\.0[^(]*Kbps/);
     await expect(strip.locator('.kind-speed .resource-value')).toHaveText('41.2 tok/s');
+    // Stats appear without a banner explaining that they do.
+    await expect(page.locator('.resource-hidden-note')).toHaveCount(0);
     // The close button sits at the row's end, which is the left in rtl.
     const closeBox = (await strip.getByRole('button', { name: 'إخفاء استخدام الموارد' }).boundingBox())!;
     const firstTile = (await strip.locator('li').first().boundingBox())!;
@@ -2943,13 +2955,14 @@ test.describe('on a touch screen', () => {
     }
 });
 
-test('closing the resource usage strip says how to bring it back', async ({ page }) => {
+test('closing the resource usage strip offers it back in one short line', async ({ page }) => {
     await withPanelOpen(page);
     await open(page, `#${ANSWER_SESSION}`, 'ar', withResourceStrip);
     await page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' }).getByRole('button', { name: 'إخفاء استخدام الموارد' }).click();
     const note = page.locator('.resource-hidden-note');
-    await expect(note).toContainText('أيقونة النبض');
+    await expect(note).toContainText('استخدام الموارد مخفي.');
     await expect(note.getByRole('button')).toBeVisible();
+    expect((await note.boundingBox())!.height, 'the note wraps onto a second line').toBeLessThan(40);
     await expectClearOfPanel(page);
     expect(await audit(page)).toEqual([]);
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar-closed.png' });
@@ -3236,7 +3249,7 @@ for (const locale of ['en', 'ar']) {
             await p.route('**/api/documents', (route) => route.fulfill({ json: { documents: docs, total: docs.length, total_size_bytes: 1, total_chunks: 1 } }));
         });
         await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
-        await expect(page.locator('.doc-usage')).toHaveCount(docs.length);
+        await expect(page.locator('.doc-meta')).toHaveCount(docs.length);
         await expect(page.locator('.doc-filter-input')).toBeVisible();
         await page.locator('.doc-row').nth(1).hover();
         await shot(page, `documents-${locale}-long-library`);
@@ -3244,6 +3257,61 @@ for (const locale of ['en', 'ar']) {
         await page.locator('.doc-filter-input').fill('notes');
         await expect(page.locator('.doc-row:visible')).toHaveCount(2);
         await shot(page, `documents-${locale}-filtered`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const locale of ['en', 'ar']) {
+    // Every line in the library was the same grey weight: seven lines of explanation before the first document.
+    test(`the document library leads with one action and reads as grouped rows (${locale})`, async ({ page }) => {
+        const docs = [
+            { id: 'h1', filename: 'Quarterly business review for the regional sales team final draft v7.pdf', sessions_using: 3 },
+            { id: 'o1', filename: 'garden-notes.txt', sessions_using: 0 },
+            { id: 'o2', filename: 'تقرير الميزانية.xlsx', sessions_using: 2 },
+        ].map((d) => ({ ...d, filepath: `C:/docs/${d.filename}`, file_size: 82, chunk_count: 1, indexing_status: 'complete', indexed_at: new Date(NOW.getTime() - 3 * 60_000).toISOString(), last_accessed_at: null }));
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route((url) => url.pathname === '/api/documents', (route) =>
+                route.fulfill({ json: { documents: docs, total: docs.length, total_size_bytes: 246, total_chunks: 3 } }));
+            const sessions = SESSIONS.map((s) => (s.id === ANSWER_SESSION ? { ...s, document_ids: ['h1'] } : s));
+            await p.route((url) => url.pathname === '/api/sessions', (route) =>
+                route.fulfill({ json: { sessions, total: sessions.length } }));
+        });
+        await page.locator('.sb').getByRole('button', { name: /Documents|المستندات/ }).click();
+        const modal = page.locator('.doc-modal');
+        await expect(modal.locator('.doc-row')).toHaveCount(3);
+        // Browse sits inside the drop zone; the formats are its tooltip, not a line of text.
+        await expect(modal.locator('.drop-zone .drop-zone-browse')).toBeVisible();
+        await expect(modal.locator('.drop-zone')).toHaveAttribute('title', /PDF/);
+        await expect(modal.locator('.drop-hint, .doc-target-hint, .doc-path-hint, .path-hint')).toHaveCount(0);
+        await expect(modal.locator('.path-subfolders input[type="checkbox"]')).not.toBeChecked();
+        // The open chat's documents come first, under a heading; no per-row usage tag.
+        const titles = modal.locator('.doc-group-title');
+        await expect(titles).toHaveCount(2);
+        await expect(modal.locator('.doc-group').first().locator('.doc-row')).toHaveCount(1);
+        // Rows: no border, a bolder name than the muted line under it, actions hidden until hover or focus.
+        const look = await modal.locator('.doc-row').first().evaluate((row) => {
+            const name = getComputedStyle(row.querySelector('.doc-name')!);
+            const meta = getComputedStyle(row.querySelector('.doc-meta')!);
+            return {
+                border: getComputedStyle(row).borderTopWidth,
+                nameWeight: Number(name.fontWeight), metaWeight: Number(meta.fontWeight),
+                nameColor: name.color, metaColor: meta.color,
+                actions: getComputedStyle(row.querySelector('.doc-row-actions')!).opacity,
+            };
+        });
+        expect(look.border).toBe('0px');
+        expect(look.nameWeight).toBeGreaterThan(look.metaWeight);
+        expect(look.nameColor).not.toBe(look.metaColor);
+        expect(look.actions).toBe('0');
+        // A long name loses its middle, so the extension stays in view.
+        await expect(modal.locator('.doc-name-tail').first()).toHaveText(/\.pdf$/);
+        await expect(modal.locator('.doc-name-tail').first()).toBeInViewport();
+        await shot(page, `documents-${locale}-grouped`);
+        expect(await audit(page)).toEqual([]);
+        // Keyboard focus reveals a row's actions as hover does.
+        await modal.locator('.doc-row').nth(1).locator('.doc-delete').focus();
+        await expect.poll(() => modal.locator('.doc-row').nth(1).locator('.doc-row-actions').evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
+        await shot(page, `documents-${locale}-grouped-focus`);
         expect(await audit(page)).toEqual([]);
     });
 }
@@ -3271,6 +3339,7 @@ for (const locale of ['en', 'ar']) {
         await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
         await expect(page.locator('.empty-docs')).toBeVisible();
         const topEmpty = await settledTop();
+        await shot(page, `documents-${locale}-empty`);
         listed = true;
         // Re-open, which lists again: the same dialog with three rows.
         await page.keyboard.press('Escape');
@@ -3477,9 +3546,9 @@ for (const locale of ['ar', 'en']) {
 
         listable = true;
         await page.locator('.doc-load-error button').click();
-        // Row actions used to be invisible until hover, even with keyboard focus on them.
+        // Row actions rest hidden for a clean list, but keyboard focus must still reveal them.
         const actions = page.locator('.doc-row-actions').first();
-        expect(Number(await actions.evaluate((el) => getComputedStyle(el).opacity))).toBeGreaterThanOrEqual(0.5);
+        await expect(actions).toHaveCSS('opacity', '0');
         await page.locator('.doc-delete').focus();
         await expect(actions).toHaveCSS('opacity', '1');
         await page.locator('.doc-delete').click();
@@ -4438,12 +4507,12 @@ test.describe('English', () => {
         expect(await audit(page)).toEqual([]);
     });
 
-    test('closing the resource usage strip says how to bring it back', async ({ page }) => {
+    test('closing the resource usage strip offers it back in one short line', async ({ page }) => {
         await withPanelOpen(page);
         await open(page, `#${ANSWER_SESSION}`, 'en', withResourceStrip);
         await page.getByRole('button', { name: 'Hide resource usage' }).click();
         const note = page.locator('.resource-hidden-note');
-        await expect(note).toContainText('pulse icon');
+        await expect(note).toHaveText(/^Resource usage hidden\./);
         await expectClearOfPanel(page);
         expect(await audit(page)).toEqual([]);
         await page.screenshot({ path: 'visual/test-results/resource-strip-en-closed.png' });
@@ -5600,7 +5669,7 @@ for (const locale of ['ar', 'en']) {
             await expect(notice).toBeVisible();
             // First thing in the dialog, above the controls it turns off.
             expect(await notice.evaluate((el) => el.parentElement?.firstElementChild === el)).toBe(true);
-            await expect(page.locator('.doc-modal .drop-zone')).toHaveAttribute('aria-disabled', 'true');
+            await expect(page.locator('.doc-modal .drop-zone-target')).toHaveAttribute('aria-disabled', 'true');
             await expect(page.locator('.doc-modal .path-input')).toBeDisabled();
             await expect(page.getByRole('button', { name: /Browse files/ })).toBeDisabled();
             await shot(page, `documents-${locale}-features-off`);
@@ -9856,6 +9925,20 @@ test('the library path row fits a phone', async ({ page }) => {
         }).length,
     );
     expect(clipped).toBe(0);
+    // A row's muted line wraps on a phone; the part that wraps must not start its line with a dot.
+    const leadingDots = await page.locator('.doc-meta').evaluateAll((metas) => metas.flatMap((meta) => {
+        const box = meta.getBoundingClientRect();
+        const rtl = getComputedStyle(meta).direction === 'rtl';
+        const parts = [...meta.querySelectorAll('.doc-meta-items > *')];
+        return parts.filter((part, i) => {
+            const r = part.getBoundingClientRect();
+            const dotShown = rtl ? r.right <= box.right + 0.5 : r.left >= box.left - 0.5;
+            const afterAnother = parts.slice(0, i).some((p) => Math.abs(p.getBoundingClientRect().top - r.top) < 2);
+            return dotShown && !afterAnother;
+        }).map((part) => part.textContent);
+    }));
+    expect(leadingDots).toEqual([]);
+    await shot(page, 'documents-ar-phone');
 });
 
 test('each line of an email being approved takes its own direction', async ({ page }) => {

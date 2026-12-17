@@ -2090,7 +2090,8 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
          "Glob pattern to match file names or relative paths "
-         "(e.g. '*.cpp', 'test_*', 'src/**/*.h')"},
+         "(e.g. '*.cpp', 'test_*', 'src/**/*.h'), or a full path such as "
+         "'C:\\work\\notes.txt' or '/home/me/*.txt', which searches that folder"},
         {"path", ToolParamType::STRING, /*required=*/false,
          "Root directory to search in (default: current directory)"},
         {"content_pattern", ToolParamType::STRING, /*required=*/false,
@@ -2100,6 +2101,51 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     };
     info.callback = [timeLimit](const json& args) { return doFileSearch(args, timeLimit); };
     return info;
+}
+
+FileSearchScope fileSearchScope(const std::string& path, std::string pattern) {
+    FileSearchScope scope;
+#ifdef _WIN32
+    // On Windows `\` separates folders; the glob escape it would be elsewhere has no use here.
+    std::replace(pattern.begin(), pattern.end(), '\\', '/');
+#endif
+    scope.absolutePattern = !pattern.empty() && fs::u8path(pattern).is_absolute();
+    if (!scope.absolutePattern) {
+        scope.target = paths::expandUser(path);
+        scope.pattern = pattern;
+        return scope;
+    }
+    // The folders before the first wildcard are the root; the rest is matched under it.
+    std::string dir;
+    std::string rest;
+    bool wild = false;
+    for (const fs::path& part : fs::u8path(pattern)) {
+        const std::string piece = part.generic_u8string();
+        if (piece.empty()) continue;
+        if (piece == "/") {
+            if (dir.empty() || dir.back() != '/') dir += '/';
+            continue;
+        }
+        wild = wild || piece.find_first_of("*?[") != std::string::npos;
+        std::string& side = wild ? rest : dir;
+        if (!side.empty() && side.back() != '/') side += '/';
+        side += piece;
+    }
+    if (!wild) {
+        std::error_code dirEc;
+        if (fs::is_directory(fs::u8path(dir), dirEc)) {
+            scope.target = dir;
+            scope.error = "pattern " + pattern +
+                          " names a folder. Pass it as path and a pattern such as * to list what is in it.";
+            return scope;
+        }
+        scope.target = dir;
+        scope.singleFile = true;
+        return scope;
+    }
+    scope.target = dir;
+    scope.pattern = rest;
+    return scope;
 }
 
 json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeLimit) {
@@ -2122,10 +2168,98 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                              "pass content_pattern for a substring search."}};
         }
 
-        const std::string searchPath = paths::expandUser(args.value("path", "."));
+        const FileSearchScope scope = fileSearchScope(args.value("path", "."), pattern);
+        if (!scope.error.empty()) return json{{"error", scope.error}};
+        const bool absolutePattern = scope.absolutePattern;
+        const std::string searchPath = scope.singleFile ? std::string() : scope.target;
+        pattern = scope.pattern;
         std::string contentPattern = args.value("content_pattern", "");
         int maxResults = args.value("max_results", 50);
         if (maxResults <= 0) maxResults = 50;
+
+        json matches = json::array();
+        int total = 0;
+        int ignoredSkipped = 0;
+        int credentialSkipped = 0;
+        int tooLargeSkipped = 0;
+        bool stopped = false;
+        bool outOfTime = false;
+        const auto ended = [&] {
+            if (!stopped && !outOfTime) {
+                stopped = CommandCancelScope::requested();
+                outOfTime = !stopped && std::chrono::steady_clock::now() >= deadline;
+            }
+            return stopped || outOfTime;
+        };
+        // getline reads a file with no line breaks into one string.
+        constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
+
+        // Records a file whose name matched: as one hit, or as its lines holding content_pattern.
+        const auto consider = [&](const fs::path& file, const std::string& filename, const std::string& shown) {
+            if (contentPattern.empty()) {
+                ++total;
+                if (static_cast<int>(matches.size()) < maxResults) matches.push_back(json{{"path", shown}});
+                return;
+            }
+            // A match line would hand over what file_read refuses to show.
+            if (isCredentialFileName(filename)) {
+                ++credentialSkipped;
+                return;
+            }
+            std::error_code sizeEc;
+            if (fs::file_size(file, sizeEc) > kMaxSearchedFileBytes && !sizeEc) {
+                ++tooLargeSkipped;
+                return;
+            }
+            std::ifstream in(file);
+            if (!in.is_open()) return;
+            std::string line;
+            int lineNum = 0;
+            while (std::getline(in, line)) {
+                ++lineNum;
+                if (lineNum % 4096 == 0 && ended()) break;
+                if (line.find(contentPattern) == std::string::npos) continue;
+                ++total;
+                if (static_cast<int>(matches.size()) < maxResults) {
+                    std::string context = line;
+                    if (context.size() > 200) context = context.substr(0, 200) + "...";
+                    matches.push_back(json{{"path", shown}, {"line", lineNum}, {"context", context}});
+                }
+            }
+        };
+        const auto finish = [&] {
+            json result{
+                {"matches", matches},
+                {"total", total},
+                {"ignored_skipped", ignoredSkipped},
+            };
+            if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
+            if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
+            if (stopped) {
+                result["incomplete"] = true;
+                result["note"] = "The search was stopped before it finished, so there may be more matches.";
+            } else if (outOfTime) {
+                result["incomplete"] = true;
+                result["note"] =
+                    "The search reached its " +
+                    std::to_string(std::chrono::duration_cast<std::chrono::seconds>(timeLimit).count()) +
+                    "-second time limit before every folder was read, so there may be more matches. "
+                    "Search a smaller folder with path.";
+            }
+            return result;
+        };
+
+        // A full path to one file is that file: no walk of the folder it sits in.
+        if (scope.singleFile) {
+            const fs::path file = fs::u8path(scope.target);
+            std::error_code fileEc;
+            if (fs::is_regular_file(file, fileEc)) {
+                consider(file, file.filename().u8string(), file.generic_u8string());
+            }
+            json result = finish();
+            if (total == 0 && contentPattern.empty()) result["note"] = "No file at " + scope.target + ".";
+            return result;
+        }
 
         const fs::path searchDir = fs::u8path(searchPath);
         if (!fs::exists(searchDir)) {
@@ -2167,27 +2301,10 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             return !fromRoot.empty() && *fromRoot.begin() != fs::path("..");
         };
 
-        // A pattern with a separator addresses a path; otherwise a file name.
-        const bool pathPattern = pattern.find('/') != std::string::npos;
+        // A pattern with a separator, or one that began as a full path, addresses a path; otherwise a file name.
+        const bool pathPattern = absolutePattern || pattern.find('/') != std::string::npos;
         const GlobOptions globOpts{/*pathMode=*/pathPattern,
                                    /*caseInsensitive=*/false};
-
-        json matches = json::array();
-        int total = 0;
-        int ignoredSkipped = 0;
-        int credentialSkipped = 0;
-        int tooLargeSkipped = 0;
-        bool stopped = false;
-        bool outOfTime = false;
-        const auto ended = [&] {
-            if (!stopped && !outOfTime) {
-                stopped = CommandCancelScope::requested();
-                outOfTime = !stopped && std::chrono::steady_clock::now() >= deadline;
-            }
-            return stopped || outOfTime;
-        };
-        // getline reads a file with no line breaks into one string.
-        constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
 
         WorkingFolderHandoff::release();
         std::error_code ec;
@@ -2256,71 +2373,10 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             }
             if (!nameMatches) continue;
 
-            // If content_pattern is specified, search within file
-            if (!contentPattern.empty()) {
-                // A match line would hand over what file_read refuses to show.
-                if (isCredentialFileName(filename)) {
-                    ++credentialSkipped;
-                    continue;
-                }
-                std::error_code sizeEc;
-                if (fs::file_size(entryPath, sizeEc) > kMaxSearchedFileBytes && !sizeEc) {
-                    ++tooLargeSkipped;
-                    continue;
-                }
-                std::ifstream file(entryPath);
-                if (!file.is_open()) continue;
-
-                std::string line;
-                int lineNum = 0;
-                while (std::getline(file, line)) {
-                    ++lineNum;
-                    if (lineNum % 4096 == 0 && ended()) break;
-                    if (line.find(contentPattern) != std::string::npos) {
-                        ++total;
-                        if (static_cast<int>(matches.size()) < maxResults) {
-                            json match;
-                            match["path"] = shownPath(entryPath);
-                            match["line"] = lineNum;
-                            // Trim context to reasonable length
-                            std::string context = line;
-                            if (context.size() > 200) {
-                                context = context.substr(0, 200) + "...";
-                            }
-                            match["context"] = context;
-                            matches.push_back(std::move(match));
-                        }
-                    }
-                }
-            } else {
-                // Name match only
-                ++total;
-                if (static_cast<int>(matches.size()) < maxResults) {
-                    json match;
-                    match["path"] = shownPath(entryPath);
-                    matches.push_back(std::move(match));
-                }
-            }
+            consider(entryPath, filename, shownPath(entryPath));
         }
 
-        json result{
-            {"matches", matches},
-            {"total", total},
-            {"ignored_skipped", ignoredSkipped},
-        };
-        if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
-        if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
-        if (stopped) {
-            result["incomplete"] = true;
-            result["note"] = "The search was stopped before it finished, so there may be more matches.";
-        } else if (outOfTime) {
-            result["incomplete"] = true;
-            result["note"] = "The search reached its " +
-                             std::to_string(std::chrono::duration_cast<std::chrono::seconds>(timeLimit).count()) +
-                             "-second time limit before every folder was read, so there may be more matches. "
-                             "Search a smaller folder with path.";
-        }
-        return result;
+        return finish();
     } catch (const std::exception& e) {
         return json{{"error", std::string("file_search failed: ") + e.what()}};
     }
