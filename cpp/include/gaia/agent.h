@@ -54,6 +54,10 @@ namespace gaia {
 /// An unclosed <think> is reasoning only when the reply opens with it.
 GAIA_API std::string stripReasoning(const std::string& text);
 
+/// Drop tool-call markup a model wrote as text (<tool_call>, <function…>, <parameter…>, their closing
+/// tags and what they hold), keeping any prose around it. Text without such markup comes back unchanged.
+GAIA_API std::string stripToolCallMarkup(const std::string& text);
+
 /// `text` as the request and answer checks read it: at most `maxBytes` (the start
 /// and the end are kept) and no unbroken run of spaces, or of anything else, longer
 /// than `maxRun`. A backtracking pattern costs the square of such a run and may run
