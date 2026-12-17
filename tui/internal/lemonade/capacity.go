@@ -335,6 +335,15 @@ func RequiredMemoryGB(sizeGB, kvCacheGB float64) float64 {
 	return sizeGB*fitRule.MemoryOverheadFactor + fitRule.MemoryOverheadGB + kvCacheGB
 }
 
+// RuntimeExtraGB is what an engine holds beyond RequiredMemoryGB's charge:
+// Loom sizes its own cache and pool, so its download size undercounts it.
+func RuntimeExtraGB(recipe string, sizeGB float64) float64 {
+	if strings.EqualFold(recipe, "loom") {
+		return sizeGB * fitRule.LoomRuntimeFraction
+	}
+	return 0
+}
+
 // Fit reports whether a local model of sizeGB fits, and if not why — in the
 // same words as gaia.llm.model_fit.check_fit.
 func (c Capacity) Fit(sizeGB, kvCacheGB float64) (bool, string) {

@@ -7,16 +7,43 @@ import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 
 import { cleanToolCallContent } from '@webui/utils/toolCallContent';
+import remarkDunderNames from '@webui/utils/remarkDunderNames';
 import remarkWindowsPaths from '@webui/utils/remarkWindowsPaths';
 import { remarkSoftBreaks } from '@webui/utils/remarkSoftBreaks';
 
-// The same plugins, in the same order, as the web UI's answer renderer.
-const processor = unified().use(remarkParse).use(remarkGfm).use(remarkWindowsPaths).use(remarkSoftBreaks);
+import { holdFormulas, putBackFormulas } from './texSource';
+
+// The web UI's answer plugins that a phone needs, in the same order; `texSource` stands in for its maths.
+const processor = unified().use(remarkParse).use(remarkGfm).use(remarkDunderNames).use(remarkWindowsPaths).use(remarkSoftBreaks);
+
+/** The text of a node and what it holds. */
+export function plainText(node: object): string {
+    const { value, children = [] } = node as { value?: string; children?: object[] };
+    return typeof value === 'string' ? value : children.map(plainText).join(' ');
+}
+
+/** How a footnote is named at its mark and beside its text, which the phone shows where it was written. */
+export function footnoteLabel(node: { label?: string | null; identifier: string }): string {
+    return `[${node.label ?? node.identifier}]`;
+}
+
+/** Where each reference link or image points, by its identifier; the first definition wins, as in CommonMark. */
+export function linkTargets(tree: Root): ReadonlyMap<string, string> {
+    const targets = new Map<string, string>();
+    const walk = (node: Root | RootContent) => {
+        if (node.type === 'definition' && !targets.has(node.identifier)) targets.set(node.identifier, node.url);
+        if ('children' in node) node.children.forEach(walk);
+    };
+    walk(tree);
+    return targets;
+}
 
 /** The answer's Markdown tree, after the tool-call JSON and think tags are cleaned out. */
 export function parseAnswer(text: string, streaming: boolean): Root {
-    const cleaned = cleanToolCallContent(text, streaming);
-    return processor.runSync(processor.parse(cleaned), { value: cleaned }) as Root;
+    const { text: source, formulas } = holdFormulas(cleanToolCallContent(text, streaming));
+    const tree = processor.runSync(processor.parse(source), { value: source }) as Root;
+    putBackFormulas(tree, formulas);
+    return tree;
 }
 
 function formattingInline(nodes: PhrasingContent[]): PhrasingContent[] {
@@ -28,8 +55,9 @@ function formattingInline(nodes: PhrasingContent[]): PhrasingContent[] {
                 return formattingInline(node.children);
             case 'image':
             case 'imageReference':
-            case 'footnoteReference':
                 return [];
+            case 'footnoteReference':
+                return [{ type: 'text', value: footnoteLabel(node) }];
             case 'html':
                 return [{ type: 'text', value: node.value }];
             case 'strong':
@@ -40,8 +68,8 @@ function formattingInline(nodes: PhrasingContent[]): PhrasingContent[] {
             case 'break':
                 return [node];
             default:
-                // Only allowed types pass, so a new mdast type can't slip a link through.
-                return [];
+                // Only allowed types pass as they are, so a new mdast type can't slip a link through.
+                return [{ type: 'text', value: plainText(node) }];
         }
     });
 }
@@ -71,8 +99,15 @@ function formattingBlocks(nodes: RootContent[]): RootContent[] {
                 ];
             case 'code':
                 return [node];
-            default:
+            case 'footnoteDefinition': {
+                const label = { type: 'paragraph' as const, children: [{ type: 'text' as const, value: footnoteLabel(node) }] };
+                return [label, ...formattingBlocks(node.children)];
+            }
+            case 'thematicBreak':
+            case 'definition':
                 return [];
+            default:
+                return [{ type: 'paragraph', children: [{ type: 'text', value: plainText(node) }] }];
         }
     });
 }

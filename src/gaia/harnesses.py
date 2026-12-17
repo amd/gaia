@@ -68,14 +68,20 @@ def default_harness(platform_key: Optional[str] = None) -> str:
 
     *platform_key* defaults to this PC's. A PC with no gaiacpp build can never
     download one, so defaulting it there would leave the agent unable to start.
+    GAIA run from source has no download either: gaiacpp is its default only
+    once one is on the PC, such as a build from the checkout's ``cpp/``.
     """
     if platform_key is None:
         from gaia.daemon.sidecars.platform import current_platform_key
 
         platform_key = current_platform_key()
-    return (
-        DEFAULT_HARNESS if platform_key in NATIVE_DEFAULT_PLATFORMS else PYTHON_HARNESS
-    )
+    if platform_key not in NATIVE_DEFAULT_PLATFORMS:
+        return PYTHON_HARNESS
+    from gaia.daemon.sidecars import fetch, gaiacpp_fetch
+
+    if gaiacpp_fetch.runs_from_source() and fetch.native_flagship() is None:
+        return PYTHON_HARNESS
+    return DEFAULT_HARNESS
 
 
 def harness(name: Optional[str]) -> Optional[Harness]:

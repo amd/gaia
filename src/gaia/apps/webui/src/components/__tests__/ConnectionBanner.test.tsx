@@ -84,7 +84,6 @@ describe('the start-up banner', () => {
 
     it.each([
         ['check_server', 'Checking LLM server', 'Checking the model server', 'جارٍ فحص خادم النماذج'],
-        ['load_libraries', 'Loading ML libraries', 'Getting document search ready', 'جارٍ تجهيز البحث في المستندات'],
         ['load_model', 'Loading AI model', 'Loading the model', 'جارٍ تحميل النموذج'],
     ])('names the %s step in the interface language, not the server\'s label', (step, name, en, ar) => {
         booting(step, name);

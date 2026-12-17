@@ -91,7 +91,7 @@ describe('MemorySettings', () => {
         expect(mockedApi.updateMemorySettings).toHaveBeenCalledExactlyOnceWith({ memory_enabled: false });
     });
 
-    it('tells Fast and light users to switch to Full-featured for the settings it hides, and links to Agent & model', async () => {
+    it('tells Fast and light users to switch to Full-featured for the settings it hides, and links to Agent', async () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<MemorySettings />);
         const notice = screen.getByRole('status');
@@ -101,8 +101,8 @@ describe('MemorySettings', () => {
         expect(screen.queryByRole('region', { name: 'Embedding model' })).toBeNull();
         expect(screen.queryByText('Summarize long chats')).toBeNull();
         expect(await screen.findByRole('checkbox', { name: REMEMBER })).toBeEnabled();
-        fireEvent.click(screen.getByRole('button', { name: /Agent & model/i }));
-        expect(useChatStore.getState().settingsSection).toBe('model');
+        fireEvent.click(screen.getByRole('button', { name: 'Change agent in Settings › Agent' }));
+        expect(useChatStore.getState().settingsSection).toBe('agent');
     });
 
     it('shows the chat summary and embedding model settings on Full-featured, with no Fast and light notice', async () => {

@@ -10,7 +10,7 @@ import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { GeneralSettings } from './GeneralSettings';
 import { ModelSettings } from './ModelSettings';
 import { ImageSettings } from './ImageSettings';
-import { RunModeSettings } from './RunModeSettings';
+import { AgentSettings } from './AgentSettings';
 import { FeatureSettings } from './FeatureSettings';
 import { PermissionsSettings } from './PermissionsSettings';
 import { SkillsSettings } from './SkillsSettings';
@@ -139,8 +139,8 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
         switch (section) {
             case 'general': return <GeneralSettings />;
             case 'setup': return <SetupSettings />;
+            case 'agent': return <AgentSettings />;
             case 'model': return <ModelSettings />;
-            case 'mode': return <RunModeSettings />;
             case 'features': return <FeatureSettings />;
             case 'images': return <ImageSettings />;
             case 'permissions': return <PermissionsSettings />;

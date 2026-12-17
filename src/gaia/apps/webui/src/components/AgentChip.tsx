@@ -104,7 +104,7 @@ export function AgentChip() {
                 <button
                     type="button"
                     className="popover-item"
-                    onClick={() => { setOpen(false); openSettings('model'); }}
+                    onClick={() => { setOpen(false); openSettings('agent'); }}
                 >
                     <span className="popover-item-check" />
                     <span className="popover-item-body"><span className="popover-item-title">{t('agentMenu.settings')}</span></span>

@@ -488,7 +488,8 @@ TEST(ContextEvictionAdversarial, PromptJsonResultsEvictAndReadBack) {
     ASSERT_EQ(run.result.value("status", ""), "success") << run.result.dump().substr(0, 1000);
     expectEveryEvictedResultReadsBack(model, payloads);
     for (const auto& body : run.bodies) {
-        for (const auto& m : json::parse(body)["messages"]) EXPECT_NE(m.value("role", ""), "tool");
+        const json request = json::parse(body);
+        for (const auto& m : request["messages"]) EXPECT_NE(m.value("role", ""), "tool");
     }
     for (const Message& m : run.history) EXPECT_FALSE(isEvictedStub(m.content.substr(resultBodyOffset(m))));
 }

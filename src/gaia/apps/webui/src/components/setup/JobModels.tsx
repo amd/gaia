@@ -150,7 +150,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
     const sizeOf = (e: SetupCatalogEntry) => {
         if (e.downloaded) return t(onDiskKey(remote));
         if (e.size_gb === 0) return t('setup.models.status.found');
-        return e.size_gb != null ? formatSize(e.size_gb) : t('setup.contents.sizeOnDownload');
+        return e.size_gb != null ? formatSize(e.size_gb) : '';
     };
     const set = (id: string, on: boolean) => onSelection(toggle(selection, catalog, id, on));
     const chooseChat = (id: string) => onSelection(pickChat(selection, catalog, id));

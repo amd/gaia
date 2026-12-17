@@ -34,7 +34,7 @@ export function TerminalOutput({ output }: { output: CommandOutput }) {
     const view = terminalWindow(text, expanded);
 
     const copy = () => {
-        Clipboard.setStringAsync(output.stdout || output.stderr || '').then(
+        Clipboard.setStringAsync(text).then(
             () => {
                 setCopied(true);
                 if (timer.current) clearTimeout(timer.current);

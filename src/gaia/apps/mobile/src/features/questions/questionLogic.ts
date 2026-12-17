@@ -6,6 +6,7 @@ import { GaiaApiError } from '@/api/errors';
 import { spokenDuration } from '@webui/utils/spokenDuration.core';
 
 import type { Translate } from '@/i18n/useT';
+import { deadlineFor } from '@/state/permissionPrompts';
 
 export interface QuestionOption {
     value: string;
@@ -28,10 +29,13 @@ export interface QuestionCardData {
 export const SENSITIVE_MASK = '••••••';
 
 /** The card's data from the stream's needs_input event; null when it carries no id to answer by. */
-export function questionCardData(sessionId: string, event: StreamEvent, receivedAt: number = Date.now()): QuestionCardData | null {
+export function questionCardData(sessionId: string, event: StreamEvent): QuestionCardData | null {
     if (event.type !== 'needs_input' || !event.request_id) return null;
     const deadline = event.expires_at != null ? event.expires_at * 1000 : null;
-    const timeout = typeof event.timeout_seconds === 'number' && event.timeout_seconds > 0 ? receivedAt + event.timeout_seconds * 1000 : null;
+    const timeout =
+        deadline === null && typeof event.timeout_seconds === 'number' && event.timeout_seconds > 0
+            ? deadlineFor(sessionId, event.request_id, event.timeout_seconds)
+            : null;
     return {
         sessionId,
         requestId: event.request_id,
