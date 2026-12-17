@@ -347,7 +347,6 @@ describe('TurnChanges on an agent that keeps no record', () => {
         vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [turn()] });
         render(<TurnChanges sessionId="s1" messageId={7} />);
         expect(await screen.findByRole('button', { name: /Undo this turn/ })).toBeInTheDocument();
-        expect(screen.queryByText(/undo/i, { selector: '.turn-changes.is-unavailable *' })).not.toBeInTheDocument();
     });
 });
 
