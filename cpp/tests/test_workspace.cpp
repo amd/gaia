@@ -225,6 +225,7 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
                              "sed -e \"s/<c /\\n<c /g\" -e \"s/<[^>]*>//g\" x.xml",
                              "grep E x.log | sed 's/^\\([0-9-]* [0-9:,]*\\).*- /\\1 /' | sort",
                              "cut -c31-110 x.log | sed 's/2005[^ ]* //g' | sort",
+                             "sed -i 's/, /,/g' x.csv",
                              "awk '{ gsub(/&amp;/, \"\\\\&\", t); print t }' x.xml"}) {
         EXPECT_EQ(ws.checkCommand(code, true), "") << code;
     }
@@ -243,6 +244,13 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
     // Git Bash spells a drive as /c/.
     EXPECT_NE(ws.checkCommand("cat /c/Users/Public/x.txt"), "");
     EXPECT_NE(ws.checkCommand("cat /cygdrive/c/Users/Public/x.txt"), "");
+    // A drive root or a one-letter host is a flag only where it closes a plain sed substitution.
+    for (const char* code : {"ls /g", "ls //g", "sh -c 'ls /g'", "sh -c 'ls //g'", "xargs sed 's/x //g'",
+                             "sed '1e ls /g' f.txt", "sed 's/a/ls /e' f.txt", "sed -n 'r //g' f.txt",
+                             "sed 's/a/b/w //g' f.txt", "sed \"s/$(ls) //g\" f.txt", "sed -f 's/x //g' f.txt",
+                             "sed -e 's/a/b/' 's/x //g'", "sed 's/x //g'e f.txt"}) {
+        EXPECT_NE(ws.checkCommand(code, true), "") << code;
+    }
 #else
     EXPECT_NE(ws.checkCommand("cat /proc/1/environ"), "") << "another program's environment";
     EXPECT_EQ(ws.checkCommand("cat /proc/cpuinfo"), "");
