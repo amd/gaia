@@ -38,6 +38,7 @@ from gaia.voice.lemonade import (
     pick_asr_model,
     resolve_target,
 )
+from gaia.voice.settings import saved_voice
 
 logger = get_logger(__name__)
 
@@ -156,18 +157,6 @@ def _config() -> GaiaConfig:
         return GaiaConfig.load()
     except GaiaConfigError as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
-
-
-def _voice_now() -> tuple:
-    """What is saved right now, as (voice, speed, chime)."""
-    from gaia.audio.lemonade_tts import DEFAULT_VOICE
-
-    config = GaiaConfig.load()
-    return (
-        config.read_aloud_voice or DEFAULT_VOICE,
-        config.read_aloud_speed / 100,
-        config.voice_chime,
-    )
 
 
 def _language(config: GaiaConfig, app_language: str) -> str:
@@ -352,7 +341,7 @@ async def voice_session(websocket: WebSocket) -> None:
             sink=_Sink(),
             synthesizer=tts,
             catalog=_catalog,
-            voice_settings=_voice_now,
+            voice_settings=saved_voice,
         )
 
     try:

@@ -123,3 +123,15 @@ def change_voice_setting(setting: str, value: Any) -> Dict[str, Any]:
         return {"status": "success", "changed": name, **current_voice_settings()}
     except GaiaConfigError as e:
         return {"status": "error", "error": str(e)}
+
+
+def saved_voice() -> tuple:
+    """What is saved right now, as (voice, speed, chime), read before each reply."""
+    from gaia.audio.lemonade_tts import DEFAULT_VOICE
+
+    config = GaiaConfig.load()
+    return (
+        config.read_aloud_voice or DEFAULT_VOICE,
+        config.read_aloud_speed / 100,
+        config.voice_chime,
+    )

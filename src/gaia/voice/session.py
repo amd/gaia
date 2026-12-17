@@ -63,7 +63,8 @@ MAX_UNSPOKEN_CHARS = 4000
 class AudioSink(Protocol):
     """Where synthesized speech goes. PCM16 mono at :data:`pcm.TTS_RATE`."""
 
-    async def write(self, frame: bytes) -> None: ...
+    async def write(self, frame: bytes) -> None:
+        """Queue *frame*. A :class:`VoiceError` means the speaker is gone."""
 
     async def flush(self) -> None:
         """Drop anything queued but not yet heard."""
@@ -135,6 +136,7 @@ class VoiceSession:
         self._listener: Optional[RealtimeListener] = None
         self._reader: Optional[asyncio.Task] = None
         self._speaker: Optional[asyncio.Task] = None
+        self._warm: Optional[asyncio.Task] = None
         self._queue: "asyncio.Queue[_Piece]" = asyncio.Queue()
         self._generation = 0
         self._chunker = ClauseChunker()
@@ -184,7 +186,7 @@ class VoiceSession:
         if wants_speech and self._sink is not None:
             self._speaker = asyncio.create_task(self._speak_loop())
             # Warm Kokoro so the first reply doesn't pay its load.
-            asyncio.create_task(self._warm_tts())
+            self._warm = asyncio.create_task(self._warm_tts())
         await self._emit(
             {
                 "type": "ready",
@@ -200,10 +202,11 @@ class VoiceSession:
         self._closed = True
         self._cancel("_hold")
         self._cancel("_duck")
-        for task in (self._reader, self._speaker):
+        tasks = (self._reader, self._speaker, self._warm)
+        for task in tasks:
             if task is not None:
                 task.cancel()
-        for task in (self._reader, self._speaker):
+        for task in tasks:
             if task is not None:
                 try:
                     await task
@@ -347,7 +350,23 @@ class VoiceSession:
             and self.options.purpose == "voice"
             and self.options.chime
         ):
-            await self._sink.write(pcm.earcon())
+            try:
+                await self._sink.write(pcm.earcon())
+            except VoiceError as e:
+                await self._sink_failed(e)
+
+    async def _sink_failed(self, error: VoiceError) -> None:
+        """The speaker stopped: drop the reply in flight so listening resumes,
+        and say why."""
+        self._generation += 1
+        self._chunker = ClauseChunker()
+        while not self._queue.empty():
+            self._queue.get_nowait()
+        self._turns.speaking_done()
+        if self.speaking:
+            self.speaking = False
+            await self._emit({"type": "speaking_done"})
+        await self._emit(error.to_event())
 
     # ---- internals -------------------------------------------------------
 
@@ -641,7 +660,11 @@ class VoiceSession:
                 if piece.generation != self._generation:
                     break
                 chunk = samples[i : i + step]
-                await self._sink.write(pcm.float_to_pcm16(chunk))
+                try:
+                    await self._sink.write(pcm.float_to_pcm16(chunk))
+                except VoiceError as e:
+                    await self._sink_failed(e)
+                    break
                 await self._emit(
                     {
                         "type": "level",

@@ -40,6 +40,7 @@ from gaia.voice.lemonade import (
     resolve_target,
 )
 from gaia.voice.session import FRAME_MS, VoiceOptions, VoiceSession
+from gaia.voice.settings import saved_voice
 
 logger = get_logger(__name__)
 
@@ -49,6 +50,8 @@ DOWNLOADABLE = (ENGLISH_ASR_MODEL, MULTILINGUAL_ASR_MODEL, TTS_MODEL)
 #: How far ahead of the speaker synthesized audio may be queued. Keeps the
 #: ``level`` events in step with what is heard, and bounds what a flush drops.
 MAX_AHEAD_SECONDS = 0.3
+#: A write gives up when the speaker plays nothing for this long.
+SPEAKER_STALL_SECONDS = 2.0
 #: Room echo after the last sample; capture stays paused this much longer.
 ECHO_TAIL_SECONDS = 0.25
 _WS_LIBRARIES = ("websockets", "wsproto")
@@ -188,6 +191,15 @@ def require_microphone(sd) -> Dict[str, Any]:
     return default
 
 
+def _speaker_stopped(detail: str = "") -> VoiceError:
+    return VoiceError(
+        "mic_missing",
+        "The speaker stopped playing, so GAIA can't speak her replies. Check "
+        "your speaker or headphones, then open voice mode again.",
+        detail=detail,
+    )
+
+
 class Speaker:
     """Speech out through the local speaker: an :class:`AudioSink`.
 
@@ -202,6 +214,7 @@ class Speaker:
         self._buffer = bytearray()
         self._last_sound = 0.0
         self._max_ahead = int(rate * MAX_AHEAD_SECONDS) * 2
+        self._stalled = False
         try:
             self._stream = sd.RawOutputStream(
                 samplerate=rate,
@@ -234,13 +247,28 @@ class Speaker:
         return time.monotonic() - self._last_sound < ECHO_TAIL_SECONDS
 
     async def write(self, frame: bytes) -> None:
+        """Queue *frame*; raise ``mic_missing`` if the speaker stops playing."""
+        if self._stalled:
+            raise _speaker_stopped()
         with self._lock:
             self._buffer.extend(frame)
+        lowest, since = None, time.monotonic()
         while True:
             with self._lock:
                 ahead = len(self._buffer)
             if ahead <= self._max_ahead:
                 return
+            now = time.monotonic()
+            if lowest is None or ahead < lowest:
+                lowest, since = ahead, now
+            if not self._stream.active or now - since >= SPEAKER_STALL_SECONDS:
+                # Unplugged or switched: drop the queue so capture reopens.
+                with self._lock:
+                    self._buffer.clear()
+                self._stalled = True
+                raise _speaker_stopped(
+                    "stream inactive" if not self._stream.active else "no progress"
+                )
             await asyncio.sleep(0.02)
 
     async def flush(self) -> None:
@@ -623,6 +651,7 @@ async def serve_voice_socket(websocket: WebSocket) -> None:
                 hands_free=config.voice_turn_taking == "hands_free",
                 speak=language == "en",
                 english=language == "en",
+                chime=config.voice_chime,
             )
             session = DaemonVoiceSession(
                 target,
@@ -634,6 +663,7 @@ async def serve_voice_socket(websocket: WebSocket) -> None:
                     target.base_url, TTS_MODEL, target.api_key
                 ),
                 catalog=_catalog,
+                voice_settings=saved_voice,
             )
         except BaseException:
             microphone.close()

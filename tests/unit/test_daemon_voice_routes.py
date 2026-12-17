@@ -24,6 +24,7 @@ from starlette.testclient import WebSocketDenialResponse
 from gaia.audio import lemonade_tts
 from gaia.daemon import voice_routes
 from gaia.voice import session as session_mod
+from gaia.voice.errors import VoiceError
 from gaia.voice.lemonade import LemonadeTarget
 from gaia.voice.session import VoiceOptions
 
@@ -74,6 +75,10 @@ class FakeStream:
         while self.running:
             self.callback(frame, self.blocksize, None, None)
             time.sleep(0.01)
+
+    @property
+    def active(self):
+        return self.running and not self.closed
 
     def stop(self):
         self.running = False
@@ -373,6 +378,29 @@ def test_interrupt_drops_queued_speech_at_once(client, sd, catalog):
     assert speaker.closed
 
 
+def test_the_tui_session_follows_saved_voice_settings(client, catalog, monkeypatch):
+    # Like the Agent UI: the chime is the saved one, and /voice applies next reply.
+    for entry in catalog:
+        entry["downloaded"] = True
+    use_config(monkeypatch, voice_chime=False)
+    made = []
+
+    class _Recording(voice_routes.DaemonVoiceSession):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            made.append(self)
+
+    monkeypatch.setattr(voice_routes, "DaemonVoiceSession", _Recording)
+    with client.websocket_connect("/daemon/v1/voice/session", headers=AUTH) as ws:
+        ws.send_text(json.dumps({"type": "start", "purpose": "voice"}))
+        assert ws.receive_json()["type"] == "ready"
+        [session] = made
+        assert session.options.chime is False
+        assert session._voice_settings is voice_routes.saved_voice
+        ws.send_text(json.dumps({"type": "stop"}))
+        _until(ws, "closed")
+
+
 # ---------------------------------------------------------------- capture gate
 
 
@@ -485,6 +513,70 @@ async def test_speaker_write_waits_for_playback():
     await speaker.flush()
     await asyncio.wait_for(task, 1)
     speaker.close()
+
+
+async def test_speaker_write_gives_up_when_nothing_plays(monkeypatch):
+    # An unplugged device can leave the stream "active" with no callbacks.
+    monkeypatch.setattr(voice_routes, "SPEAKER_STALL_SECONDS", 0.1)
+    speaker = voice_routes.Speaker(fake_sounddevice())
+    with pytest.raises(VoiceError) as e:
+        await asyncio.wait_for(speaker.write(b"\x01\x00" * 24000), 1)
+    assert e.value.code == "mic_missing" and "speaker stopped" in str(e.value)
+    assert not speaker.busy, "the stalled queue would keep the microphone paused"
+    with pytest.raises(VoiceError):
+        await asyncio.wait_for(speaker.write(b"\x01\x00" * 10), 0.05)
+    speaker.close()
+
+
+async def test_speaker_write_gives_up_when_the_stream_stops():
+    sd = fake_sounddevice()
+    speaker = voice_routes.Speaker(sd)
+    task = asyncio.create_task(speaker.write(b"\x01\x00" * 24000))
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    sd.streams[-1].stop()
+    with pytest.raises(VoiceError) as e:
+        await asyncio.wait_for(task, 0.5)
+    assert e.value.detail == "stream inactive"
+    speaker.close()
+
+
+async def test_a_dead_speaker_is_reported_and_listening_resumes():
+    class _DeadSpeaker(_FakeSpeaker):
+        async def write(self, frame):
+            raise voice_routes._speaker_stopped("no progress")
+
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    speaker = _DeadSpeaker()
+    session = voice_routes.DaemonVoiceSession(
+        LemonadeTarget("http://127.0.0.1:13305/api/v1", None),
+        VoiceOptions(purpose="voice"),
+        emit=emit,
+        microphone=_FakeMic(),
+        speaker=speaker,
+        synthesizer=FakeTTS(),
+        catalog=lambda: [dict(e, downloaded=True) for e in CATALOG],
+        listener_factory=lambda *a, **k: FakeListener(None, "Moonshine-Tiny-Streaming"),
+    )
+    await session.start()
+    try:
+        await session.speak("Hello there. This is a second sentence.")
+        await session.speak_end()
+        for _ in range(100):
+            if any(e["type"] == "error" for e in events):
+                break
+            await asyncio.sleep(0.01)
+        errors = [e for e in events if e["type"] == "error"]
+        assert len(errors) == 1, events
+        assert errors[0]["code"] == "mic_missing"
+        assert "speaker stopped" in errors[0]["message"]
+        assert not session.speaking and session.capture_open
+    finally:
+        await session.close()
 
 
 def test_push_to_talk_messages_are_handled_by_the_daemon(client, catalog, monkeypatch):

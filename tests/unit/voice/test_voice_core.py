@@ -505,6 +505,15 @@ async def test_session_tts_failure_is_reported(fake_lemonade):
     await s.close()
 
 
+async def test_close_cancels_the_tts_warm_up(fake_lemonade):
+    _, target = await fake_lemonade()
+    s, _, _ = await _session(target, FakeSynth(delay=0.5))
+    await s.start()
+    assert s._warm is not None and not s._warm.done()
+    await s.close()
+    assert s._warm.done()
+
+
 async def test_session_refuses_missing_model(fake_lemonade):
     _, target = await fake_lemonade()
     catalog = [dict(CATALOG[0]), dict(CATALOG[1], downloaded=False)]
