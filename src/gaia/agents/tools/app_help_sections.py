@@ -853,7 +853,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats › Delete a chat",
-        "Deleting a chat removes its queued messages too. They stay queued while the\nUndo toast is up, and go when the delete commits after 10 seconds, or when you\nclose the app inside that window.",
+        "Deleting a chat removes its queued messages too. They stay queued while the\nUndo toast is up, and go when the delete commits after 10 seconds, or when you\nclose the app inside that window.\n\nA chat deleted somewhere else, in another window, in the TUI or by **Delete\nchats older than**, leaves the screen if it is the one open: the view moves to\nthe chat with the latest activity, or to a new chat when none is left, and an\nanswer it was still writing stops there. Its unsent draft goes with it.",
     ),
     (
         "agent_ui",
