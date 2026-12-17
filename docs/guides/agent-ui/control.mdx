@@ -22,10 +22,10 @@ The chip beside Send in the message box shows where chat runs; click it to switc
 | Mode | Chat | Everything else |
 |---|---|---|
 | **Local** | A model on this PC | On this PC |
-| **AMD LLM Gateway** | A model AMD hosts on its own network | On this PC |
-| **Cloud** | Fireworks AI, or another third-party provider you connected | On this PC |
+| **AMD LLM Gateway** | A model AMD hosts on its own network | On this PC (except images on a `vision` model) |
+| **Cloud** | Fireworks AI, or another third-party provider you connected | On this PC (except images on a `vision` model) |
 
-The gateway and Cloud move chat only. Reading images, transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in every mode: the providers don't offer speech or image creation, and GAIA hasn't tested the rest there yet.
+The gateway and Cloud move chat, and reading images when the selected hosted model carries the `vision` label in the model catalog (unless a local `vision_model` is pinned). Hosted models without that label still read images on this PC. Transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in every mode: the providers don't offer speech or image creation, and GAIA hasn't tested the rest there yet.
 
 </Accordion>
 
