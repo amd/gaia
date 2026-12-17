@@ -70,6 +70,12 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Fixed
 
+- **gaiacpp on a compact model can forget.** On Gemma 4 E4B and the other
+  compact-tier models, `forget` and `forget_everything` were left out of the
+  tool set, so "forget everything you know about me" ran nothing and the model
+  said memory was cleared while every fact, private ones included, stayed in
+  `memory.db`. Both tools are now offered on every tier; `update_memory` stays
+  off the compact tier, where `forget` then `remember` replaces a fact.
 - **gaiacpp stops asking about ordinary commands that only read.** A search such
   as `grep "a\|b" notes.txt`, `2>/dev/null` right before a `;` or `|`, `sort` with
   ordering flags, `uniq` with no file, and `sed -n '1,5p'` now run without a card

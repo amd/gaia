@@ -260,7 +260,9 @@ const std::vector<std::string>& compactWithheldTools() {
     static const std::vector<std::string> kWithheld = {
         "git_status", "git_diff", "git_log", "git_show",  // bash runs git
         "index_codebase", "search_code", "get_index_status", "clear_code_index",  // grep and file_search find code
-        "update_memory", "forget", "forget_everything",  // remember and recall stay
+        // remember, recall, forget and forget_everything stay: a deletion request has no other way
+        // to be honoured, and forget + remember covers a correction.
+        "update_memory",
         "env_inspect",                                    // the prompt names the shell and Python
         "generate_image", "list_sd_models",               // mirrors Python COMPACT image_generation=False
     };
